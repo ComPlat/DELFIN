@@ -10,6 +10,11 @@ contract in :mod:`delfin.gibbs_profile.types`):
 * **Nothing is guessed.** An output that did not terminate normally, did
   not converge, or has no Gibbs energy is kept with ``g_eh=None`` and a
   warning -- never dropped, never filled in.
+* **One block, one temperature.** G, T and the entropy treatment all come
+  from ONE ``read_thermochemistry`` block: a run requested at several
+  ``%freq Temp`` values prints one block per temperature, and taking the
+  first ``Temperature`` line with the last ``Final Gibbs free energy``
+  priced a 373 K enthalpy as a 298 K one.
 * **Minimum or saddle is read, not named.** ``classify`` reads the
   imaginary-mode count of the last frequency block; nothing else names a
   state.
@@ -20,10 +25,14 @@ contract in :mod:`delfin.gibbs_profile.types`):
   section index (:mod:`delfin.tools.orca_out_index`) locates the blocks,
   and the parsers read the last block, never the whole file twice.
 
-Reusable parsers, per the reuse table: ``delfin.agent.energy_profile``
-reads energies, composition, charge and imaginary-mode counts, and
-``delfin.tools.orca_out_index`` locates output sections. No second
-parser lives here.
+Reusable parsers, per the reuse table: ``delfin.orca_read`` reads the
+thermochemistry blocks and the disposition of the run,
+``delfin.energies`` the electronic energy, ``delfin.agent.energy_profile``
+the composition, charge and imaginary-mode count. The only regions read
+here are the ones no other reader hands over in this shape -- the input
+echo and the NORMAL MODES table -- and those live in
+:mod:`delfin.gibbs_profile.orca_text`. No second parser of a shared line
+lives here.
 """
 from __future__ import annotations
 
@@ -35,6 +44,10 @@ from dataclasses import replace as _replace
 from pathlib import Path
 from typing import Optional, Sequence
 
+from delfin.agent.energy_profile import _FREE_LINES, _last
+from delfin.gibbs_profile.orca_text import (
+    input_echo, level_of_theory, normal_mode,
+)
 from delfin.gibbs_profile.types import (
     GibbsProfileError,
     SMALL_IMAG_CM,
@@ -78,13 +91,10 @@ _LOG_SUFFIXES = (".log.txt", ".err")
 _LOG_PREFIXES = ("slurm-", "slurm_", "delfin_")
 _LOG_NAMES = ("slurm.out",)
 
-#: The ``!`` command line of an ORCA output's input echo. ORCA 6 prefixes
-#: every echoed line with ``|  1> ``, so the line is matched mid-line, not
-#: only at its start. Anchored on ``!`` alone on purpose: the ``INPUT FILE``
-#: header also matches an ``INPUT\s+`` alternative and would win as the first
-#: match, capturing ``FILE`` instead of the command.
-_INPUT_LINE = re.compile(
-    r"!\s*(?P<cmd>[A-Za-z].*)$", re.IGNORECASE | re.MULTILINE)
+#: The ``!`` command line is NOT matched here: ORCA 6 prints it behind a
+#: ``|  1> `` gutter, and reading it is :func:`~.orca_text.level_of_theory`'s
+#: one job. A line-anchored ``^\s*!`` missed every real output, which is why
+#: every real record carried an empty method and basis.
 
 # ---------------------------------------------------------------------------
 # classify / imaginary_frequencies -- what the frequencies say
@@ -142,9 +152,13 @@ _FREQ_TABLES = ("VIBRATIONAL FREQUENCIES",
                 "projected vibrational frequencies")
 _MODES_TABLE = "NORMAL MODES"
 
-#: One frequency line of the ORCA table: ``   1:    -32.19 cm**-1``.
+#: One frequency line of the ORCA table, with the mode's ORCA index:
+#: ``   6:    -32.19 cm**-1  ***imaginary mode***``. The index is what the
+#: NORMAL MODES table's columns are numbered by, so the imaginary frequency
+#: and its displacement are found by the same number.
 _FREQ_LINE = re.compile(
-    r"^\s*\d+\s*:\s*(-?\d+\.\d+)\s+cm\*\*-1", re.IGNORECASE)
+    r"^\s*(?P<index>\d+)\s*:\s*(-?\d+\.\d+)\s+cm\*\*-1",
+    re.IGNORECASE)
 
 
 def imaginary_frequencies(text: str) -> tuple[float, ...]:
@@ -155,6 +169,17 @@ def imaginary_frequencies(text: str) -> tuple[float, ...]:
     (the same rule ``imaginary_modes`` of ``delfin.agent.energy_profile``
     keeps for the count). Returns ``()`` without a frequency block.
     """
+    return tuple(frequency for _, frequency in _imaginary_lines(text))
+
+
+def _imaginary_lines(text: str) -> tuple[tuple[int, float], ...]:
+    """``(mode index, frequency)`` of every imaginary mode, negative first.
+
+    The ORCA mode index is what links a frequency to its displacement: the
+    NORMAL MODES table numbers its columns with the same index, so the
+    animation is drawn from the column that belongs to THIS frequency rather
+    than from whichever column came first.
+    """
     at = max((text.rfind(b) for b in _FREQ_TABLES),
              default=-1)
     if at < 0:
@@ -163,11 +188,11 @@ def imaginary_frequencies(text: str) -> tuple[float, ...]:
     end = block.find(_MODES_TABLE)
     if end > 0:
         block = block[:end]
-    found: list[float] = []
+    found: list[tuple[int, float]] = []
     for line in block.splitlines():
         m = _FREQ_LINE.match(line)
-        if m and float(m.group(1)) < 0:
-            found.append(float(m.group(1)))
+        if m and float(m.group(2)) < 0:
+            found.append((int(m.group("index")), float(m.group(2))))
     return tuple(found)
 
 # ---------------------------------------------------------------------------
@@ -175,59 +200,51 @@ def imaginary_frequencies(text: str) -> tuple[float, ...]:
 # ---------------------------------------------------------------------------
 
 #: ORCA banner that says the run finished. An output without it did not
-#: terminate normally and is kept with a warning and ``g_eh=None``.
+#: terminate normally: it was cut off, and nothing it printed after the last
+#: SCF cycle belongs to a geometry the optimiser accepted.
 _TERMINATED = "ORCA TERMINATED NORMALLY"
 
-#: ``OPTIMIZATION converged`` / ``NOT converged`` -- the optimizer's own
-#: verdict, read from the LAST occurrence (a restarted run prints one per
-#: pass, the last one counts).
-_CONVERGED = re.compile(r"OPTIMIZATION (?:NOT CONVERGED|CONVERGED)", re.I)
+#: ``Final Gibbs free energy ... -76.3 Eh``. NOT matched here any more: the
+#: Gibbs line is read from ONE thermochemistry block by
+#: :func:`delfin.orca_read.read_thermochemistry` (see :func:`_thermochemistry`).
+#: A local regex takes the LAST such line while a local temperature regex
+#: takes the FIRST temperature line, and an output with two ``%freq Temp``
+#: blocks then reports G(373 K) as a 298.15 K value.
 
-#: ``Final Gibbs free energy`` in Eh -- the thermochemistry line ORCA
-#: prints at the end of a frequency run. ORCA fills the gap before the
-#: number with ``...`` (6.1 writes ``Final Gibbs free energy    ...   -76.3
-#: Eh``), so the leader is spelled out as optional dots *and* spaces: with
-#: ``\s+`` alone the line never matched a real output and every record's
-#: ``g_eh`` stayed ``None``.
-_GIBBS_EH = re.compile(
-    r"Final Gibbs free energy[\s.]*?(-?\d+\.\d+)\s*Eh", re.I)
-
-#: ``TOTAL FREE ENERGY   -12.5 Eh`` -- xtb's free-energy line (the same
-#: line ``delfin.agent.energy_profile`` reads; no second parser here).
-_XTB_GIBBS_EH = re.compile(
-    r"TOTAL FREE ENERGY\s+(-?\d+\.\d+)\s+Eh", re.I)
+#: ``TOTAL FREE ENERGY   -12.5 Eh`` -- xtb's free-energy line, read from
+#: ``delfin.agent.energy_profile._FREE_LINES`` (the same pattern object the
+#: energy-profile path uses; no second copy here).
+_XTB_GIBBS_EH = _FREE_LINES
 
 #: ``TOTAL ENERGY   -12.5 Eh`` -- xtb's electronic energy line.
 _XTB_E_EH = re.compile(
     r"TOTAL ENERGY\s+(-?\d+\.\d+)\s+Eh", re.I)
 
-#: ``! wB97X-D4 def2-TZVP CPCM(dichloromethane)`` -- the method echo of
-#: DELFIN-written inputs (the ``!`` command line). Method, basis and
-#: solvation read from one line always agree with what was run. The
-#: synthetic fixture marker (``# SYNTHETIC ...``) is not a method line
-#: and is skipped: ``#`` lines are comments in an ORCA input.
-_METHOD_LINE = re.compile(
-    r"^\s*!\s*(?P<method>[A-Za-z0-9\-\+]+)\s+(?P<basis>\S+)"
-    r"(?:\s+(?P<solv>CPCM\(\S+\)|SMD\(\S+\)|COSMO\(\S+\)))?",
-    re.MULTILINE)
+#: ``OPTIMIZATION RUN DONE`` / ``OPTIMIZATION DID NOT CONVERGE`` -- the
+#: optimizer's own verdicts (the words ``delfin.tools.result_checks`` reads),
+#: plus ORCA 6's gave-up line. Read from the LAST verdict in the text: a
+#: restarted run prints one per pass, and the last one decides. ``THE
+#: OPTIMIZATION HAS CONVERGED`` -- the banner a converged Opt actually prints
+#: -- was missing from the old pattern, so every real record read ``None``.
+_GEOM_CONVERGED = re.compile(
+    r"OPTIMIZATION RUN DONE|THE OPTIMIZATION HAS CONVERGED|"
+    r"OPTIMIZATION DID NOT CONVERGE|"
+    r"FAILED TO CONVERGE THE GEOMETRY OPTIMIZATION|"
+    r"The optimization did not converge",
+    re.IGNORECASE)
 
-#: ``CPCM(dichloromethane)`` anywhere in the method region.
-_SOLV_PAREN = re.compile(r"\b(CPCM|SMD|COSMO)\((?P<solv>[^)]+)\)", re.I)
+#: The optimiser's verdicts, split into what counts as converged.
+_NOT_CONVERGED = ("DID NOT CONVERGE", "FAILED TO CONVERGE")
 
-#: ``Temperature 298.15 K`` of the thermochemistry block.
-#: ``Temperature   ...   298.15 K`` -- the leader ORCA prints is dots as
-#: often as spaces, so both are allowed (a ``Temperature (K) 298.15`` table
-#: header elsewhere in the output still matches).
-_TEMPERATURE = re.compile(
-    r"Temperature(?:[ .]*[(]?K[)]?)?[ .]*(-?[0-9]+[.][0-9]+)", re.I)
-
-#: ``CHARGE           0`` / ``Total Charge`` of the output.
-_CHARGE = re.compile(
-    r"(?:CHARGE\s+|Total\s+Charge\s+\.+\s+)(-?\d+)", re.I)
-
-#: ``MULTIPlicity  1`` / ``MULTIPLICITY          1`` of the output.
+#: ``Total Charge           Charge          ....    0`` -- read by
+#: :func:`delfin.agent.energy_profile.total_charge`, which is the one parser
+#: of that line in the tree (a local ``Total\\s+Charge\\s+\\.+`` pattern missed
+#: the two-column layout ORCA 6 prints, so every real charge stayed ``None``).
+#: ``Multiplicity          Mult            ....    1`` has no other reader yet;
+#: this is its one pattern, and the fixture writer prints that layout.
 _MULTIPLICITY = re.compile(
-    r"(?:MULTIPLICITY|Multy Plicity)\s+(\d+)", re.I)
+    r"Multiplicity\s+Mult\s+\.+\s*(\d+)", re.I)
+
 
 def _sha256_of(path: Path) -> str:
     """sha256 of a file, read in chunks (outputs are tens of MB)."""
@@ -306,16 +323,22 @@ def _calc_kind(input_text: str, has_freq_block: bool) -> str:
     frequency block confirms the ``Freq`` word: an input that says
     ``Opt Freq`` whose output carries no frequency table is still ``opt``,
     and ``imag_cm`` stays empty -- nothing is guessed.
+
+    The command comes from :func:`~.orca_text.input_echo`, which reads ORCA
+    6's ``|  1> ! ...`` gutter; a bare ``^\\s*!`` line is still accepted
+    because that is how ORCA 5 and older echoed the input.
     """
-    m = _INPUT_LINE.search(input_text)
-    cmd = (m.group("cmd") if m else "").strip()
-    words = cmd.upper().split()
+    echo = input_echo(input_text).lstrip("!")
+    if not echo:
+        bare = re.search(r"^\s*!\s*(?P<cmd>\S.*)$", input_text, re.M)
+        echo = bare.group("cmd") if bare else ""
+    words = echo.upper().split()
     has_freq = "FREQ" in words or "FREQUENCY" in words
     if "OPTTS" in words:
         return "optts"
     if "OPT" in words:
         return "opt"
-    if "SP" in words or "SINGLE POINT" in cmd.upper():
+    if "SP" in words or "SINGLE POINT" in echo.upper():
         return "sp"
     if has_freq or has_freq_block:
         return "freq"
@@ -376,10 +399,22 @@ def _xtb_composition(text: str) -> dict:
     return counts or None
 
 
-def _xtb_charge(text: str) -> int:
+def _xtb_charge(text: str):
     """``$charge`` of an xtb output (its own block when printed)."""
     m = re.search(r"\$charge\s+(-?\d+)", text)
     return int(m.group(1)) if m else None
+
+
+def _orca_charge(text: str):
+    """``Total Charge           Charge          ....    0`` -> ``0``.
+
+    Read by ``delfin.agent.energy_profile.total_charge``, the one parser of
+    that line in the tree. A local ``Total\s+Charge\s+\.+`` pattern missed
+    the two-column layout ORCA 6 prints (the second column's label sits
+    between the dots and the number), so every real charge stayed ``None``.
+    """
+    from delfin.agent.energy_profile import total_charge
+    return total_charge(text)
 
 
 def _program(text: str) -> str:
@@ -427,27 +462,38 @@ def _key_of(rel: Path | str) -> str:
     return "/".join(p for p in parts if p)
 
 
-def _entropy_model(path, program, temperature_k) -> Optional[str]:
-    """``"qRRHO"``, ``"RRHO"`` or ``None`` for one output's thermal correction.
+def _thermochemistry(path, program: str,
+                     temperature_k: Optional[float] = None):
+    """The ONE thermochemistry block a record is priced from, and all T seen.
 
-    The one reader of this is :func:`delfin.orca_read.read_thermochemistry`,
-    which already recognises the two ORCA wordings (the quasi-RRHO line of
-    S. Grimme, else any plain ``RRHO`` line, else ``None``). Nothing is
-    re-derived here -- a second parser is how the two disagree later.
+    Returns ``(reading, temperatures)``: the block whose G, T and entropy
+    treatment the record carries, and every temperature the output printed,
+    in file order.
 
-    The block taken is the one the record's own temperature names, so a run
-    with several ``%freq Temp`` blocks reports the treatment of the G that
-    :func:`read_record` actually read. xtb is left ``None``: its output
-    does not state the treatment, and silence is not a value.
+    Which block: the one at ``temperature_k`` when the caller passes the
+    route's temperature, else the LAST block. One block for all three
+    numbers is the point -- the old reader took the first ``Temperature``
+    line and the last ``Final Gibbs free energy``, so an output with a
+    298.15 K and a 373.15 K block reported G(373 K) as a 298.15 K value.
+
+    ``temperatures`` is what the record reports: a run asked for several
+    temperatures is a finding (the person has to pick one for the route),
+    not something to hide behind a single number.
+
+    xtb has no thermochemistry block: its free energy and electronic energy
+    come from ``energy_profile._FREE_LINES`` and the record's temperature
+    stays ``None`` -- silence is not a value.
     """
     if program != "ORCA":
-        return None
+        return None, ()
     try:
         readings = read_thermochemistry(path)
-    except Exception:                       # an unreadable block is no model
-        return None
+    except Exception:                    # an unreadable block prices nothing
+        return None, ()
     if not readings:
-        return None
+        return None, ()
+    temperatures = tuple(r.temperature_K for r in readings
+                         if r.temperature_K is not None)
     chosen = readings[-1]
     if temperature_k is not None:
         for reading in readings:
@@ -456,21 +502,65 @@ def _entropy_model(path, program, temperature_k) -> Optional[str]:
             if abs(reading.temperature_K - float(temperature_k)) < 0.01:
                 chosen = reading
                 break
-    if chosen.quasirrho is None:
+    return chosen, temperatures
+
+
+def _entropy_model(reading) -> Optional[str]:
+    """``"qRRHO"``, ``"RRHO"`` or ``None`` for ONE thermochemistry block.
+
+    ``read_thermochemistry`` already recognises the two ORCA wordings (the
+    quasi-RRHO line of S. Grimme, else any plain ``RRHO`` line, else
+    ``None``), so nothing is re-derived here -- a second parser is how the
+    two disagree later. ``None`` when the output does not say, which is a
+    finding and not a reason to guess.
+    """
+    if reading is None or reading.quasirrho is None:
         return None
-    return "qRRHO" if chosen.quasirrho else "RRHO"
+    return "qRRHO" if reading.quasirrho else "RRHO"
 
 
-def read_record(path, root) -> SpeciesRecord:
+def _converged_verdict(text: str, terminated: bool) -> tuple[Optional[bool], str]:
+    """``(converged, note)`` from the optimiser's own words.
+
+    ``None`` when the output carries no verdict at all (an SP run never
+    prints one, so it is not an un-converged optimisation). The LAST verdict
+    wins: a restarted run prints one per pass.
+
+    Two things make a run unusable as a state even when a Gibbs line is
+    there, and both are reported so ``g_eh`` can be dropped by the caller:
+    the optimiser said it did not converge, or the output never reached
+    ``ORCA TERMINATED NORMALLY`` (the run was cut off, and the last
+    thermochemistry block belongs to a geometry the optimiser had not
+    finished with).
+    """
+    verdicts = _GEOM_CONVERGED.findall(text)
+    converged: Optional[bool] = None
+    if verdicts:
+        last = verdicts[-1].upper()
+        converged = not any(word in last for word in _NOT_CONVERGED)
+    note = ""
+    if converged is False:
+        note = "optimization did not converge"
+    elif not terminated:
+        note = "output did not terminate normally"
+    return converged, note
+
+
+def read_record(path, root, temperature_k: Optional[float] = None) -> SpeciesRecord:
     """One output file -> one :class:`SpeciesRecord`.
 
     ``path`` is the file; ``root`` is the discovery root the ``key``
-    and ``path`` of the record are relative to. Reads only the regions
-    needed: the section index locates the frequency block, the geometry
-    block and the thermochemistry lines; the file is never read whole
-    twice. An output that did not terminate normally, did not converge
-    or has no Gibbs energy is kept with ``g_eh=None`` and a warning --
-    never dropped, never guessed.
+    and ``path`` of the record are relative to. ``temperature_k`` is the
+    route's temperature when the caller has one: every number is then read
+    from the thermochemistry block at that temperature, and an output that
+    only carries another temperature keeps ``g_eh=None`` with a note naming
+    both temperatures (pricing a 373 K enthalpy as a 298 K one is exactly
+    the bug this parameter exists to close).
+
+    Reads only the regions needed: the section index locates the geometry
+    block, and the file is never read whole twice. An output that did not
+    terminate normally, did not converge or has no Gibbs energy is kept with
+    ``g_eh=None`` and a warning -- never dropped, never guessed.
     """
     path = Path(path)
     root = Path(root)
@@ -478,63 +568,82 @@ def read_record(path, root) -> SpeciesRecord:
     warnings: list[str] = []
 
     program = _program(text)
-    imag_cm = imaginary_frequencies(text)
+    imag_lines = _imaginary_lines(text)
+    imag_cm = tuple(frequency for _, frequency in imag_lines)
     calc_kind = _calc_kind(text, bool(imag_cm))
     has_freq_block = any(b in text for b in _FREQ_TABLES)
     kind, kind_warnings = classify(imag_cm if has_freq_block else None)
     warnings.extend(kind_warnings)
 
-    g_eh = None
+    # ---- the disposition of the run: one verdict, wherever it is read ----
+    terminated = _TERMINATED in text
+    if program == "xtb" and "normal end of the xtb program" not in text:
+        terminated = False
+    converged: Optional[bool] = None
     if program == "ORCA":
-        m = _GIBBS_EH.findall(text)
-        if m:
-            g_eh = float(m[-1])
-        elif "FINAL SINGLE POINT ENERGY" in text:
+        converged, note = _converged_verdict(text, terminated)
+        if note:
+            warnings.append(note)
+    elif program == "xtb" and not terminated:
+        warnings.append("xtb output did not end normally")
+
+    # ---- G, T and the entropy treatment: ONE block ----
+    reading, temperatures = _thermochemistry(path, program, temperature_k)
+    g_eh: Optional[float] = None
+    temperature_out: Optional[float] = None
+    entropy_model: Optional[str] = None
+    if program == "ORCA":
+        if reading is not None:
+            g_eh = reading.g_Eh
+            temperature_out = reading.temperature_K
+            entropy_model = _entropy_model(reading)
+        if len(temperatures) > 1:
+            listed = ", ".join(f"{t:g} K" for t in temperatures)
+            warnings.append(
+                f"{len(temperatures)} thermochemistry blocks ({listed}): "
+                f"G read from {temperature_out:g} K"
+                if temperature_out is not None else
+                f"{len(temperatures)} thermochemistry blocks ({listed}): "
+                "none chosen")
+        if (reading is not None and temperature_k is not None
+                and temperature_out is not None
+                and abs(temperature_out - float(temperature_k)) >= 0.01):
+            warnings.append(
+                f"no thermochemistry block at the route temperature "
+                f"{float(temperature_k):g} K (output has "
+                f"{temperature_out:g} K): g_eh=None")
+            g_eh = None
+        elif g_eh is None and "FINAL SINGLE POINT ENERGY" in text:
             # an SP output carries only an electronic energy: kept for
             # composite energies, g_eh stays None (the contract: an SP
             # record exists to be combined, not drawn on its own).
             warnings.append("no Gibbs energy (SP output): kept for "
                             "composite energies, g_eh=None")
     elif program == "xtb":
-        m = _XTB_GIBBS_EH.findall(text)
-        if m:
-            g_eh = float(m[-1])
+        m = _last(_XTB_GIBBS_EH, text)
+        if m is not None:
+            g_eh = m
         else:
             warnings.append("no TOTAL FREE ENERGY line: g_eh=None")
 
+    # a run that never finished, or one the optimiser gave up on, has no
+    # Gibbs energy to draw: the block prices a geometry it did not accept.
+    # The warning above already said WHY it is not a state; this one says
+    # what happened to the number, so a reader of g_eh=None finds the reason.
+    if (program == "ORCA" and g_eh is not None
+            and (converged is False or not terminated)):
+        why = ("the optimization did not converge" if converged is False
+               else "the output did not terminate normally")
+        warnings.append(f"g_eh=None although the block carries one: {why}")
+        g_eh = None
+
     e_eh = _electronic_eh(text, program)
 
-    if program == "ORCA" and _TERMINATED not in text:
-        warnings.append("output did not terminate normally")
-    elif program == "xtb" and "normal end of the xtb program" not in text:
-        warnings.append("xtb output did not end normally")
-    converged = None
-    if program == "ORCA":
-        verdicts = _CONVERGED.findall(text.upper())
-        if verdicts:
-            converged = "NOT CONVERGED" not in verdicts[-1].upper()
-            if not converged:
-                warnings.append("optimization did not converge")
+    method, basis, solvation = level_of_theory(text)
+    if not method and program == "ORCA":
+        warnings.append("no input echo in the output: method and basis "
+                        "unknown")
 
-    method = basis = solvation = ""
-    m = _METHOD_LINE.search(text)
-    if m:
-        method = m.group("method") or ""
-        basis = m.group("basis") or ""
-        solvation = m.group("solv") or ""
-    if not solvation:
-        s = _SOLV_PAREN.search(text)
-        solvation = f"{s.group(1).upper()}({s.group('solv')})" if s else ""
-
-    temperature_k = None
-    t = _TEMPERATURE.search(text)
-    if t:
-        temperature_k = float(t.group(1))
-    entropy_model = _entropy_model(path, program, temperature_k)
-    charge = None
-    c = _CHARGE.search(text)
-    if c:
-        charge = int(c.group(1))
     multiplicity = None
     mp = _MULTIPLICITY.search(text)
     if mp:
@@ -550,11 +659,30 @@ def read_record(path, root) -> SpeciesRecord:
             warnings.append("no final structure in the output: xyz is empty")
         composition = counts
     else:
+        charge = _orca_charge(text)
         composition = composition_of(text)
         xyz = _last_geometry_xyz(path, text)
         if not xyz:
             warnings.append("no final geometry in the output: xyz is empty")
     formula = formula_of(composition, charge)
+
+    # ---- the displacement of the imaginary mode (drives the TS animation) ----
+    imag_mode: tuple = ()
+    if program == "ORCA" and imag_lines:
+        biggest_index = min(imag_lines, key=lambda pair: pair[1])[0]
+        vector = normal_mode(text, biggest_index)
+        if vector:
+            n_atoms = len(xyz.strip().splitlines()) - 2 if xyz else 0
+            if n_atoms and len(vector) != 3 * n_atoms:
+                warnings.append(
+                    f"normal mode {biggest_index} has {len(vector)} "
+                    f"components for {n_atoms} atoms: imag_mode left empty")
+            else:
+                imag_mode = vector
+        else:
+            warnings.append(
+                f"no NORMAL MODES column for imaginary mode {biggest_index}: "
+                "imag_mode empty")
 
     rel = path.relative_to(root) if path.is_relative_to(root) else path
     key = _key_of(rel)
@@ -572,11 +700,12 @@ def read_record(path, root) -> SpeciesRecord:
         formula=formula,
         charge=charge,
         multiplicity=multiplicity,
-        temperature_k=temperature_k,
+        temperature_k=temperature_out,
         entropy_model=entropy_model,
         converged=converged,
         kind=kind,
         xyz=xyz,
+        imag_mode=imag_mode,
         sha256=_sha256_of(path),
         warnings=tuple(warnings),
     )
@@ -631,7 +760,8 @@ def _outputs(root: Path, exclude, skipped: list):
             yield path
 
 
-def discover(root, *, include=None, exclude=DEFAULT_EXCLUDE) -> list[SpeciesRecord]:
+def discover(root, *, include=None, exclude=DEFAULT_EXCLUDE,
+             temperature_k: Optional[float] = None) -> list[SpeciesRecord]:
     """Every finished ORCA/xtb output under ``root`` -> ``[SpeciesRecord]``.
 
     IRC, NEB, scan, scratch and the cluster's own logs are skipped: they
@@ -639,6 +769,14 @@ def discover(root, *, include=None, exclude=DEFAULT_EXCLUDE) -> list[SpeciesReco
     on ``discover.skipped`` (see ``discover_with_report`` for the second
     return). ``include`` narrows the discovery to named subfolders of
     ``root``; ``exclude`` replaces ``DEFAULT_EXCLUDE``.
+
+    ``temperature_k`` is the route's temperature. An output that ran its
+    thermochemistry at several temperatures (``%freq Temp``) carries one
+    block per temperature, and every record is then priced from the block
+    AT that temperature -- G, T and the entropy model together, never G
+    from one block under the temperature of another. Without it the last
+    block is taken, and every temperature the output printed is listed in
+    the record's warnings.
 
     **Duplicates**: two records are the same structure when their element
     column matches AND their final geometry matches within
@@ -666,7 +804,7 @@ def discover(root, *, include=None, exclude=DEFAULT_EXCLUDE) -> list[SpeciesReco
             raise GibbsProfileError(
                 f"{base}: include names a folder the root does not have")
         for path in _outputs(base, exclude, skipped):
-            record = read_record(path, root)
+            record = read_record(path, root, temperature_k=temperature_k)
             fp = _fingerprint_of(record)
             earlier = next((one for one in seen.get(fp, ())
                             if _same_structure(record, one)), None)
@@ -687,15 +825,19 @@ def discover(root, *, include=None, exclude=DEFAULT_EXCLUDE) -> list[SpeciesReco
     return records
 
 
-def discover_with_report(root, *, include=None, exclude=DEFAULT_EXCLUDE):
+def discover_with_report(root, *, include=None, exclude=DEFAULT_EXCLUDE,
+                         temperature_k: Optional[float] = None):
     """``([SpeciesRecord], skipped)`` -- the records and the skip report.
 
     The report lists ``(path, reason)`` for every skipped path: IRC, NEB,
     scan, scratch, logs, non-outputs. It is the same list ``discover``
     puts on its module-level ``discover.skipped``, returned alongside so
     a caller never has to reach for module state.
+
+    ``temperature_k`` is passed through to :func:`discover`.
     """
-    records = discover(root, include=include, exclude=exclude)
+    records = discover(root, include=include, exclude=exclude,
+                       temperature_k=temperature_k)
     return records, list(discover.skipped)
 
 
