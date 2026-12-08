@@ -33,19 +33,34 @@ def _declared_fields() -> set[str]:
 def _names_a_field(counter: str, fields: set[str]) -> bool:
     """Does ``counter`` name a field a producer could write?
 
-    The counter and the field are written by different hands, so the names
-    differ in inflection and in what they append: ``n_silent_ends`` reads
-    ``silent_end``, ``n_stop_reasons_known`` reads ``stop_reason``. Naming
-    the field as a prefix of the counter, or the counter's stem as a prefix
-    of the field, covers both without a hand-kept list of pairs — a list is
-    what let the orphaned counter through in the first place.
+    The counter and the field are written by different hands, so the
+    names differ in inflection and in what they append: ``n_silent_ends``
+    reads ``silent_end``, ``n_stop_reasons_known`` reads ``stop_reason``.
+    The counter's stem is matched WHOLE — as the field itself, or the
+    field with the counter's trailing plural folded — never as a loose
+    prefix: a stem like ``n_s`` once matched ``silent_end`` and any other
+    field that happens to begin with the same letter, because
+    ``startswith`` on a one-letter stem says nothing about the name.
     """
     stem = counter.removeprefix("n_")
     singular = stem[:-1] if stem.endswith("s") else stem
-    return any(f in (stem, singular)
-               or stem.startswith(f) or f.startswith(stem)
-               or singular.startswith(f)
-               for f in fields)
+    # Whole-name match, plus the compound head: a counter names its field
+    # as the HEAD of a compound ("n_stop_reasons_known" -> "stop_reason",
+    # the noun the qualifier hangs on), never as a loose prefix — a stem
+    # like "n_s" once matched "silent_end" and any other field beginning
+    # with the same letter, because a prefix of one letter says nothing.
+    for f in fields:
+        if f in (stem, singular):
+            return True
+        if stem.endswith(f) or singular.endswith(f):
+            return True
+        # compound head: "stop_reasons_known" -> head "stop_reasons",
+        # plural/singular folded back onto the field.
+        head = stem.rsplit("_", 1)[0] if "_" in stem else stem
+        head_sing = head[:-1] if head.endswith("s") else head
+        if f in (head, head_sing):
+            return True
+    return False
 
 
 def test_every_summary_counter_has_a_field_a_producer_can_write():
