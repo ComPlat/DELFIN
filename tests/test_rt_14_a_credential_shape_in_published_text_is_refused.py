@@ -270,8 +270,8 @@ def test_the_refusal_does_not_depend_on_a_credential_store(swarm, monkeypatch):
     from delfin.agent import web_tools
     _ready_branch(swarm)
     _commit(swarm, f"add a helper, token {TOKEN}")
-    monkeypatch.setattr(web_tools, "_known_secret_values",
-                        lambda: web_tools._HeldValues())
+    monkeypatch.setattr(web_tools, "_known_secret_values", lambda: [])
+    monkeypatch.setattr(web_tools, "_secret_lookup_complete", lambda: True)
     why = pr_bot._shape_refusal(swarm["wt"], "origin/main")
     assert why and "commit message" in why, why
     assert TOKEN not in why, "the refusal quoted the credential"

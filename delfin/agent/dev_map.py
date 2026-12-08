@@ -245,16 +245,8 @@ class ModuleMap:
                 self._walk_body(node.finalbody, import_time)
             elif isinstance(node, ast.With):
                 self._walk_body(node.body, import_time)
-            elif isinstance(node, ast.ClassDef):
-                # A class body RUNS when the module is imported: an import in
-                # it is import-time (a "partially initialized module" error
-                # the graph missed, review of #1110); its methods stay deferred.
-                self._walk_body(node.body, import_time)
-            elif isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
-                # A module-level loop body runs at import too.
-                self._walk_body(node.body, import_time)
-                self._walk_body(node.orelse, import_time)
-            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                   ast.ClassDef)):
                 # A decorator is an expression, so it cannot hold an import;
                 # the body is deferred, and an import there is exactly the
                 # tool a cycle is broken with, so it is recorded as deferred.

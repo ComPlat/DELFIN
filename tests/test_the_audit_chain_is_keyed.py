@@ -41,6 +41,7 @@ def store(tmp_path, monkeypatch):
                         lambda: tmp_path / "trust_store")
     trust_store.forget_cached_keys()
     SE.clear()
+    monkeypatch.setattr(AL, "_WRITE_FAILURE_NOTED", False, raising=False)
     yield tmp_path / "trust_store"
     trust_store.forget_cached_keys()
     SE.clear()

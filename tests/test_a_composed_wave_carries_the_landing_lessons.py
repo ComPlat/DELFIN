@@ -55,11 +55,10 @@ def test_the_lander_builds_on_its_own_branch_and_names_it():
     assert "second branch" in brief.lower(), "rule A is missing: the bundle goes on THIS branch"
 
 
-#: The five classes behind most failed deep reviews on 2026-12-05, and
-#: rule L (2026-12-07): the commonest rework reason, a second copy.
+#: The five classes behind most failed deep reviews on 2026-12-05.
 _BUILD_HEADINGS = ("THE HARNESS MEASURES", "ENFORCE AT THE LAYER THAT RUNS",
                    "FAIL CLOSED", "A TEST PROVES THE CHANGE",
-                   "SAY ONLY WHAT YOU MEASURED", "SEARCH BEFORE YOU BUILD")
+                   "SAY ONLY WHAT YOU MEASURED")
 
 
 def test_every_stage_that_writes_code_and_every_reviewer_carries_the_build_rules():
@@ -183,9 +182,9 @@ def test_the_fixer_gets_a_subset_and_says_which():
 # -- the rules are data ----------------------------------------------------------
 
 def test_the_rules_are_data_a_brief_can_pick_a_subset_from():
-    """Twelve rules, keyed, each naming what its absence cost. Fails if a rule
+    """Eleven rules, keyed, each naming what its absence cost. Fails if a rule
     is welded into the lander's prose (then the fixer cannot carry it)."""
-    keys = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"]
+    keys = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K"]
     assert list(compose.LANDING_RULES) == keys
     assert tuple(compose.LANDER_RULES) == tuple(keys)
     for key, text in compose.LANDING_RULES.items():

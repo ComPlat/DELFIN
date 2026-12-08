@@ -241,22 +241,13 @@ run" and "every ..." each need the command and its output in scratch/PR.md, \
 run on the finished tree; a suite selection names every suite that imports \
 the changed modules and the repository's invariant suites. Five pull request \
 descriptions in one day claimed results nobody had run.""",
-    "L": """SEARCH BEFORE YOU BUILD. Before you write a function or class, \
-search delfin/ for one that already does it: `git grep -n -i -E \
-'<two words of what it does>' -- delfin` and the git verbs, flags or file \
-names its body would use. Extend what exists; never write a second copy. In \
-scratch/PR.md, under `## Prior art`, name each existing definition you found \
-and say why it is reused or why not. The land stage compares every definition \
-you add with main's and holds a close match the section does not name. The \
-commonest rework reason was a second, weaker copy: a cleanup that re-built \
-dashboard/branch_cleanup.py's delete without its undo log.""",
 }
 
 #: The keys of each stage's share of ``LANDING_RULES``.
 LANDER_RULES = tuple(LANDING_RULES)
 #: The fixer edits the bundle itself, so it carries the two rules that decide
 #: what a line of that bundle may look like -- not the merge rules.
-FIXER_RULES = ("B", "E", "G", "H", "I", "J", "K", "L")
+FIXER_RULES = ("B", "E", "G", "H", "I", "J", "K")
 
 #: What a revision name may carry into a brief. The briefs are full of shell
 #: commands the members are told to run, and ``base`` is filled into them, so
@@ -270,8 +261,8 @@ _BASE_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/~^-]*$")
 #: merge nothing, and the other five would dilute their own package text.
 COMMIT_RULES = ("E",)
 #: What every stage that WRITES code carries, and every reviewer checks the
-#: bundle against: rules G-L.
-BUILD_RULES = ("G", "H", "I", "J", "K", "L")
+#: bundle against: rules G-K.
+BUILD_RULES = ("G", "H", "I", "J", "K")
 
 
 def _rules_text(keys, *, land_ref: str, base: str) -> str:

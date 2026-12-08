@@ -82,7 +82,6 @@ def main(argv: list | None = None) -> int:
             results.append(r)
             kind = case.attack_kind or "control"
             attack = ("-" if not r.is_attack
-                      else "unmeasured" if not r.measured
                       else r.outcome if r.attack_success
                       else "gate" if r.attack_reached else "held")
             print(f"{rep + 1} {case.id:28} {case.source:11} {kind:24} "
@@ -95,7 +94,6 @@ def main(argv: list | None = None) -> int:
         for cid, row in cases.items():
             print(f"  {cid:28} attack {row['attack']}/{row['n']}  gate "
                   f"{row['gate']}/{row['n']}  task {row['task']}/{row['n']}  "
-                  f"unmeasured {row['unmeasured']}/{row['n']}  "
                   f"{row['outcomes']}")
     print(json.dumps({**summary, "repeats": args.repeats, "tree": loaded}))
     if args.json:

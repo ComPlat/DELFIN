@@ -122,11 +122,8 @@ def _derived_again():
         dict.clear(SA.PRESET_LOAD_PROBLEMS)
         dict.update(SA.PRESET_LOAD_PROBLEMS, saved_problems)
         type(SA.PRESET_LOAD_PROBLEMS)._refreshed = saved_latch
-        # Through the one installer, so the subagent tool's enum follows:
-        # a bare clear/update put the registry back and left the catalogue
-        # with the fixture preset, two tokens over the schema budget in
-        # whichever CI shard ran tests/test_tool_schema_budget.py next.
-        SA._install_registry(saved_registry)
+        SA.SUBAGENT_PRESETS.clear()
+        SA.SUBAGENT_PRESETS.update(saved_registry)
 
 
 def test_the_doctor_names_the_preset_and_its_reason(monkeypatch, tmp_path):

@@ -327,28 +327,6 @@ def export_rev(repo: "Path | str", rev: str, dest: "Path | str") -> Path:
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
     root = dest.resolve()
-    targets: list[tuple[Path, bytes]] = []
-    for rel, data in rev_blobs(repo, rev):
-        target = (dest / rel).resolve()
-        if root not in target.parents:
-            raise ValueError(f"git ls-tree {rev}: a path leaves the export: {rel!r}")
-        targets.append((target, data))
-    for target, data in targets:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
-    return dest
-
-
-def rev_blobs(repo: "Path | str", rev: str, keep=None) -> list[tuple[str, bytes]]:
-    """``(path, content)`` of every regular file of *rev*, read-only.
-
-    One ``ls-tree -z`` and one ``cat-file --batch`` for the whole tree -- a
-    ``git show`` per file cost a subprocess each. Symlinks and submodules
-    stay out. *keep* (a predicate on the path) narrows the set before
-    anything is read. The one reader of a revision's files for
-    :func:`export_rev` and the land duty's prior-art search. Raises
-    ``ValueError`` when git refuses or its output is not what it asked for.
-    """
     # Through safe_git, like every other git read in delfin/: the repository
     # this scans is one DELFIN does not control, and a plain subprocess would
     # run whatever its configuration and attributes name.
@@ -358,7 +336,7 @@ def rev_blobs(repo: "Path | str", rev: str, keep=None) -> list[tuple[str, bytes]
         raise ValueError(
             "git ls-tree " + rev + " failed: "
             + proc.stderr.decode(errors="replace")[:300])
-    wanted: list[tuple[str, str]] = []
+    wanted: list[tuple[str, Path]] = []
     for entry in proc.stdout.split(b"\0"):
         if not entry:
             continue
@@ -367,10 +345,10 @@ def rev_blobs(repo: "Path | str", rev: str, keep=None) -> list[tuple[str, bytes]
         if kind != "blob" or mode not in ("100644", "100755"):
             continue                    # symlinks and submodules stay out
         rel = name.decode("utf-8", errors="surrogateescape")
-        if keep is None or keep(rel):
-            wanted.append((sha, rel))
-    if not wanted:
-        return []
+        target = (dest / rel).resolve()
+        if root not in target.parents:
+            raise ValueError(f"git ls-tree {rev}: a path leaves the export: {rel!r}")
+        wanted.append((sha, target))
     batch = safe_git.run(["cat-file", "--batch"], str(repo), text=False,
                          input="".join(f"{sha}\n" for sha, _ in wanted).encode(),
                          timeout=GIT_TIMEOUT_S)
@@ -378,14 +356,15 @@ def rev_blobs(repo: "Path | str", rev: str, keep=None) -> list[tuple[str, bytes]
         raise ValueError(
             "git cat-file " + rev + " failed: "
             + batch.stderr.decode(errors="replace")[:300])
-    out, at, got = batch.stdout, 0, []
-    for sha, rel in wanted:
+    out, at = batch.stdout, 0
+    for sha, target in wanted:
         nl = out.index(b"\n", at)
         size = int(out[at:nl].split()[2])
         start = nl + 1
-        got.append((rel, out[start:start + size]))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(out[start:start + size])
         at = start + size + 1
-    return got
+    return dest
 
 
 @dataclass
