@@ -1214,6 +1214,9 @@ class ResultsOverviewPanel:
         tex = self._latex_bytes()
         n_img = len(self._latex_images)
         # Units: the .tex itself plus every image that goes into the archive.
+        # The denominator is only known after the source is built (the image
+        # list comes out of that call), so the first tick above is a coarse
+        # "started" and every later one counts against the real total.
         total = 1 + n_img
         out = _io.BytesIO()
         with _zipfile.ZipFile(out, "w", _zipfile.ZIP_DEFLATED) as zf:
