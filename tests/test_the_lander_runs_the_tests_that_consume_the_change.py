@@ -525,3 +525,45 @@ def test_a_fixture_inside_a_test_class_is_not_counted_either(member_wt):
     got = lc.added_tests(wt, "refs/remotes/origin/main")
     assert "tests/test_added.py::TestGroup::tests_only_tree" not in got, got
     assert "tests/test_added.py::TestGroup::test_inside_the_class" in got, got
+
+
+def test_a_listing_that_cannot_run_refuses_instead_of_running_unguarded(
+        member_wt, monkeypatch):
+    """A guard that cannot list the deletions must refuse, not run blind.
+
+    The run is filtered by what git records as deleted. If that listing RAISES
+    -- a git that is missing, a worktree mid-archive, a permission it does not
+    have -- there is no way to tell a measurable file from one the branch
+    removed, so the only honest answer is a refusal. Failing OPEN here (the
+    mutant: ``except Exception: deleted = set()``) leaves every other test in
+    this file green and hands pytest a name it cannot resolve, which is the
+    exit 4 this whole guard exists to prevent: a gate that cannot measure
+    would report a run that measured nothing.
+
+    INPUT THAT FAILS IT: make the deleted-path listing raise; the duty must
+    return ``ok: False`` with a reason and must never reach the cage (which
+    would have run pytest over an unguarded selection).
+    """
+    reached: list[str] = []
+
+    def fake_run(cmd, tree, *, env=None, timeout=1800, write=()):
+        reached.append(str(tree))
+        raise AssertionError("the cage must not be reached when the guard "
+                             "cannot list the deletions")
+
+    real_git = pr_bot.git
+
+    def boom(args, wt, **kwargs):
+        # Only the DELETED-PATH listing fails: the selection is computed by
+        # other git calls, and those must still answer, or this would measure
+        # a broken worktree instead of the guard under test.
+        if "--diff-filter=D" in list(args):
+            raise OSError("git is not there")
+        return real_git(args, wt, **kwargs)
+
+    monkeypatch.setattr(pr_bot, "run_branch_code", fake_run)
+    monkeypatch.setattr(pr_bot, "git", boom)
+    got = pr_bot.test_duty(member_wt["wt"], "origin/main")
+    assert got["ok"] is False, got
+    assert "cannot be listed" in (got.get("why") or ""), got
+    assert not reached, reached
