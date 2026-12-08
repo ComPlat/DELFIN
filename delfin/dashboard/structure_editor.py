@@ -13550,6 +13550,13 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                         f'{len(points)} loads and nothing gave: '
                         f'{last["energy"]:+.1f} kcal/mol of deformation.'
                         f'{settled_at} Aim harder, or aim somewhere else.'))
+                # A settle that never converged is said, not published as one.
+                # The box then holds the last loaded level, which is a minimum
+                # of the loaded surface and is labelled as that -- silently
+                # keeping the wreck under "settled" is the report the walk
+                # exists to avoid.
+                if got.get('settled_said'):
+                    said.insert(0, got['settled_said'].rstrip('.'))
                 _set_mol_status(*said)
 
             schedule_ui_update(_done)

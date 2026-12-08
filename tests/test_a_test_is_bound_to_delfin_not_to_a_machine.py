@@ -94,6 +94,12 @@ _HOST = re.compile(
     r"shutil\.which|\bwhich\(|os\.environ|\.exists\(\)|\.is_dir\(\)"
     r"|sys\.platform|available\(\)")
 _SKIPIF = re.compile(r"skipif\s*\(([^\n]{0,200})")
+#: And the same gate written as a call rather than a mark.  ``importorskip``
+#: takes the module name as its first argument, so a host facility asked for
+#: this way read as nothing at all: 586 statements in tests/ and the guard saw
+#: none of them.  One pattern over both spellings, so a second reader of
+#: skips does not have to know which one an author reached for.
+_SKIPS = re.compile(r"(?:skipif|importorskip)\s*\(([^\n]{0,200})")
 
 _TESTS = pathlib.Path(__file__).resolve().parent
 _SELF = pathlib.Path(__file__).name
@@ -108,7 +114,7 @@ def _machine_bound() -> dict:
             text = path.read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
-        n = sum(1 for m in _SKIPIF.finditer(text) if _HOST.search(m.group(1)))
+        n = sum(1 for m in _SKIPS.finditer(text) if _HOST.search(m.group(1)))
         if n:
             out[path.name] = n
     return out
@@ -132,6 +138,40 @@ def test_the_baseline_only_shrinks():
     assert not stale, (
         "these are universal now and can leave the list: "
         + ", ".join(stale))
+
+
+def test_the_guard_sees_the_skip_written_as_a_call_too():
+    """Both spellings of "ask the host first" are the same gate.
+
+    ``pytest.importorskip("orca")`` skips exactly like
+    ``@pytest.mark.skipif(not shutil.which("orca"))``, and it was invisible:
+    the pattern matched the mark's ``skipif(`` text, which a call never
+    contains.  Written as a call it read as nothing, so a file could gate on
+    an installed binary and the ratchet would not name it.
+
+    Built from strings rather than from a file, so the case is the pattern and
+    not whichever test happens to spell it this way today.
+    """
+    import re
+
+    host = "shutil.which('orca')"
+    # The case the ratchet exists for: a skip whose reason is on the host,
+    # written as a call rather than as a mark.
+    call = 'orca = pytest.importorskip("orca" if %s else "none")' % host
+    found = _SKIPS.search(call)
+    assert found is not None, call
+    assert _HOST.search(found.group(1)), (
+        'the guard reads an importorskip call and does not see the host '
+        'inside it: ' + call)
+    # The mark keeps working, unchanged.
+    mark = '@pytest.mark.skipif(not %s)' % host
+    assert _HOST.search(_SKIPS.search(mark).group(1)), mark
+    # And a plain importorskip of a library is not a host gate: it must not
+    # start firing on every `importorskip("numpy")` in the suite.
+    plain = 'np = pytest.importorskip("numpy")'
+    assert not _HOST.search(_SKIPS.search(plain).group(1)), plain
+
+    assert re.search(r"importorskip", _SKIPS.pattern)
 
 
 def test_the_agent_is_told_the_rule_it_is_measured_by():

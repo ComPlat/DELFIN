@@ -283,9 +283,16 @@ def relax_under_load(loaded: _Loaded, bohr: Any, forces: Any, *,
     """Let the structure settle under a load it cannot move away from.
 
     *forces* are already the deforming part, in Hartree per Bohr, one row an
-    atom.  Returns ``{'ok', 'bohr', 'energy', 'gradients', 'status'}`` where
-    *energy* is the plain energy of the geometry it settled at -- not the
-    biased one it was found by.
+    atom.  Returns ``{'ok', 'bohr', 'energy', 'gradients', 'converged',
+    'status'}`` where *energy* is the plain energy of the geometry it settled
+    at -- not the biased one it was found by.
+
+    *converged* is the minimiser's own verdict, and it is reported rather than
+    folded into *ok*: an L-BFGS-B run that stopped at its iteration cap still
+    answers an energy at the geometry it returned, so *ok* says the method had
+    an answer and *converged* says whether that geometry is a minimum.  They
+    differ exactly where it matters -- a structure still travelling when the
+    budget ran out is a geometry, not a settled one.
 
     L-BFGS with the analytic gradient, which is what makes this affordable: the
     engine answers energy and gradient together in one call, and a load level
@@ -360,11 +367,12 @@ def relax_under_load(loaded: _Loaded, bohr: Any, forces: Any, *,
     if not answered:
         return {'ok': False, 'bohr': settled, 'energy': None,
                 'gradients': spent['calls'], 'stopped': spent['stopped'],
-                'refused': spent['refused'],
+                'refused': spent['refused'], 'converged': False,
                 'status': 'the method had no answer for this geometry'}
     return {'ok': True, 'bohr': settled, 'energy': float(energy),
             'gradients': spent['calls'], 'stopped': spent['stopped'],
             'refused': spent['refused'],
+            'converged': bool(getattr(answer, 'success', False)),
             'status': str(getattr(answer, 'message', '') or '')}
 
 
@@ -434,6 +442,7 @@ def walk_under_load(xyz_text: str, loads: Sequence[Dict[str, Any]],
     was_bonded: Any = None
     gave: Optional[Dict[str, Any]] = None
     settled: Optional[Dict[str, Any]] = None
+    settle_said = ''
     reached: Optional[Dict[str, Any]] = None
     try:
         here = loaded.bohr.copy()
@@ -558,7 +567,34 @@ def walk_under_load(xyz_text: str, loads: Sequence[Dict[str, Any]],
                                     np.zeros_like(settle_from),
                                     reach=SETTLE_REACH,
                                     should_stop=should_stop)
-            if free.get('ok') and free.get('energy') is not None:
+            # A settle the minimiser gave up on is not a settled structure.
+            #
+            # L-BFGS-B answers an energy at the geometry it stopped at whether
+            # or not that geometry is a minimum, so *ok* alone accepts a
+            # structure still travelling when its iteration budget ran out.
+            # Measured: released from a hard pull with the budget cut, the
+            # ethane came back at 4.89 A and +130 kcal/mol and the walk
+            # published that as "settled with the load off" -- the wreck, under
+            # the one label that says it is not the wreck.
+            #
+            # Once more from where it got to, which is a fresh budget on a
+            # structure already most of the way there; if that does not
+            # converge either, the reason is carried and nothing is published
+            # under the word settled.
+            if free.get('ok') and not free.get('converged'):
+                again = relax_under_load(loaded, free['bohr'],
+                                         np.zeros_like(settle_from),
+                                         reach=SETTLE_REACH,
+                                         should_stop=should_stop)
+                if again.get('ok'):
+                    free = again
+            if free.get('ok') and free.get('energy') is not None \
+                    and not free.get('converged'):
+                settle_said = ('The load came off, but the structure had not '
+                               'stopped moving: %s' % (free.get('status')
+                                                       or 'no minimum'))
+            if free.get('ok') and free.get('energy') is not None \
+                    and free.get('converged'):
                 rested = _turned_onto(free['bohr'], loaded.bohr)
                 text = _climb.xyz_document(
                     symbols, rested * _climb.BOHR,
@@ -577,8 +613,14 @@ def walk_under_load(xyz_text: str, loads: Sequence[Dict[str, Any]],
                 # load and not about the molecule.
                 settled = {
                     'xyz': text,
-                    'energy': ((float(free['energy']) - first)
-                               * _climb.HARTREE_IN_KCAL),
+                    # Against the unloaded start, or 0.0 when the start had no
+                    # energy -- the same convention, in the same place, as the
+                    # levels of the walk itself (see the point above): a
+                    # reference that failed is not one, and the profile it
+                    # would be quoted against is the zero one.
+                    'energy': (((float(free['energy']) - first)
+                                * _climb.HARTREE_IN_KCAL)
+                               if first is not None else 0.0),
                     'gradients': int(free.get('gradients') or 0),
                     'said': _gfn.graph_changed(
                         _gfn.bond_graph(points[0]['xyz']),
@@ -589,7 +631,8 @@ def walk_under_load(xyz_text: str, loads: Sequence[Dict[str, Any]],
 
     if not points:
         return {'ok': False, 'points': [], 'rigid': rigid_share, 'gave': None,
-                'settled': None,
+                'settled': None, 'settled_said': '',
                 'status': 'The load could not be applied.'}
     return {'ok': True, 'points': points, 'rigid': rigid_share, 'gave': gave,
-            'reached': reached, 'settled': settled, 'status': ''}
+            'reached': reached, 'settled': settled,
+            'settled_said': settle_said, 'status': ''}
