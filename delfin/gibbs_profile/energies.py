@@ -381,6 +381,40 @@ def _level_warnings(used: Sequence[SpeciesRecord]) -> Tuple[str, ...]:
     return tuple(out)
 
 
+def _entropy_warnings(used: Sequence[SpeciesRecord]) -> Tuple[str, ...]:
+    """Mixed entropy treatment across the records: which G carries what.
+
+    The same shape as :func:`_level_warnings`, for the same reason: a dG
+    compared against another dG means nothing unless both thermal
+    corrections were computed the same way. qRRHO and RRHO differ by
+    several kcal/mol on a floppy molecule, so a profile that mixes them is
+    refused at the same grade as a mixed level of theory. A record that
+    does not say which it used is named, because silence cannot be
+    compared either.
+    """
+    out: list[str] = []
+    named = {r.entropy_model for r in used if r.entropy_model}
+    if len(named) > 1:
+        by_model: dict = {}
+        for record in used:
+            if record.entropy_model:
+                by_model.setdefault(record.entropy_model, []).append(record.key)
+        detail = "; ".join(f"{model}: {', '.join(keys)}"
+                           for model, keys in sorted(by_model.items()))
+        out.append(
+            f"mixed entropy model across the records ({detail}) -- one "
+            f"profile is one entropy treatment: the quasi-RRHO of S. Grimme "
+            f"and the plain RRHO give different thermal corrections, so the "
+            f"dG values are not comparable")
+    unknown = [r.key for r in used if r.entropy_model is None]
+    if unknown:
+        out.append(
+            f"entropy model not stated by: {', '.join(sorted(unknown))} -- "
+            f"their G carries a thermal correction of unknown treatment; "
+            f"re-run with the entropy line in the output or state it")
+    return tuple(out)
+
+
 def _record_warnings(used: Sequence[SpeciesRecord]) -> Tuple[str, ...]:
     """Everything one record says about itself, named by its key."""
     out: list[str] = []
@@ -457,6 +491,7 @@ def build_profile(route: Route, records: Iterable[SpeciesRecord], *,
     points: list[ProfilePoint] = []
     missing: list[str] = []
     warnings: list[str] = list(_level_warnings(used))
+    warnings.extend(_entropy_warnings(used))
     warnings.extend(_record_warnings(used))
 
     for state in route.states:
