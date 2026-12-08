@@ -70,10 +70,10 @@ def _method_signature(method: Method) -> Tuple[str, ...]:
 def delta_e_st_from_one_calculation(property_: Property, context=None):
     """ΔE_ST must be derived from an S1 and a T1 of ONE calculation.
 
-    Fails when the property is not a ``delta_e_st`` (a rule asked about the
-    wrong kind reports nothing rather than a pass it cannot justify), when no
-    S1/T1 sources are declared at all, or when the declared sources name more
-    than one calculation. The message names what to fix.
+    A property that is not a ``delta_e_st`` is skipped with ``ok`` and the
+    skipped kind as evidence. Fails when no S1/T1 sources are declared, when
+    the declared sources name no calculation at all, or when they name more
+    than one. The message names what to fix.
     """
     if property_.property_kind != "delta_e_st":
         return ok("rule_delta_e_st_from_one_calculation",
@@ -91,6 +91,13 @@ def delta_e_st_from_one_calculation(property_: Property, context=None):
     for source in sources:
         if isinstance(source, Property):
             calculations.update(source.generated_by)
+    if not calculations:
+        return error(
+            "rule_delta_e_st_from_one_calculation",
+            "the s1_energy and t1_energy a delta_e_st is derived from name no "
+            "calculation (empty generated_by), so 'one calculation' cannot be "
+            "shown",
+            (("derived_from", ",".join(property_.derived_from)),))
     if len(calculations) > 1:
         return error(
             "rule_delta_e_st_from_one_calculation",
@@ -99,7 +106,7 @@ def delta_e_st_from_one_calculation(property_: Property, context=None):
             "levels of theory, not one number",
             (("calculations", ",".join(sorted(calculations))),))
     return ok("rule_delta_e_st_from_one_calculation",
-              (("calculation", next(iter(calculations), "")),))
+              (("calculation", next(iter(calculations))),))
 
 
 def derived_from_one_method(property_: Property, context=None):
@@ -109,13 +116,19 @@ def derived_from_one_method(property_: Property, context=None):
     same method signature as the calculation that produced the derived value.
     Nothing is checked when the property declares no sources -- there is no
     derivation to be inconsistent -- and the finding says so instead of
-    passing silently.
+    passing silently. A declared derivation whose records are not handed over
+    is an ERROR, not a pass: the rule could not look.
     """
     name = "rule_derived_from_one_method"
     if not property_.derived_from:
         return ok(name, (("no_derivation", "true"),))
     if not context:
-        return ok(name, (("no_context", "true"),))
+        # Not a pass: the derivation is declared and the records it names are
+        # absent, which is the same verdict as a context lacking them below.
+        return error(name,
+                     "a derived quantity was handed over without the records "
+                     "it was derived from, so its method cannot be checked",
+                     (("derived_from", ",".join(property_.derived_from)),))
     own = _calculation_of(property_, context)
     if own is None:
         return error(name,
