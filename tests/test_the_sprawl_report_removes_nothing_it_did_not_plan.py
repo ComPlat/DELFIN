@@ -1019,6 +1019,10 @@ def test_a_plan_tampered_to_name_an_outside_directory_is_refused(
     plan = json.loads(plan_path.read_text())
     real = next(r for r in plan["removable"] if r["kind"] == "worktree")
     plan["removable"] = [dict(real, path=str(outside))]
+    # Both lists are text the person owns, so a tamper edits both: the
+    # ``listed`` check is consistency, and the refusal that matters here is
+    # ``branch_cleanup.delete``'s.
+    plan["listed"] = [*plan["listed"], str(outside)]
     plan_path.write_text(json.dumps(plan))
 
     out = _apply(plan_path, tmp_path)
@@ -1057,8 +1061,6 @@ def test_every_removal_sprawl_makes_is_in_the_undo_log(planted, tmp_path,
         "the log entry carries no restore command")
 
 
-if __name__ == "__main__":  # pragma: no cover
-    raise SystemExit(pytest.main([__file__, "-q"]))
 
 
 # ---------------------------------------------------------------------------
@@ -1208,3 +1210,81 @@ def test_a_branch_kept_for_no_holder_names_the_base_it_is_ahead_of(
     assert row["merged"] is False, row
     assert row["removable"] is False, row["why"]
     assert "origin/main does not contain" in row["why"], row["why"]
+
+
+# ---------------------------------------------------------------------------
+# The window's edge, and a row the report never offered
+# ---------------------------------------------------------------------------
+
+def test_a_row_exactly_at_the_window_is_inside_it(planted):
+    """``older than N days counts as abandoned`` -- a row aged exactly N is not.
+
+    The report prints that sentence, and ``branch_cleanup``'s own idle rule
+    reads it the same way (``idle > stale_days``). The offer rule used
+    ``age < stale_days`` for "inside the window", so a row aged exactly N was
+    offered: the two screens disagreed at the edge, and the report
+    contradicted its own header. The clock is the report's documented
+    ``now`` argument, set to the fixture's commit time plus exactly N days,
+    so the edge is hit to the second without a future-dated commit.
+
+    FALSIFIED on the lander's head: ``wt-merged`` and ``feat-bare`` are
+    offered at age 14.0 under a 14-day window. A CONTROL inside the same test:
+    one second later both are offered.
+    """
+    from delfin.agent import sprawl
+
+    repo = planted["repo"]
+    stamp = int(_git(planted["merged_wt"], "log", "-1", "--format=%ct", "HEAD"))
+    assert stamp == int(_git(repo, "log", "-1", "--format=%ct", "feat-bare"))
+    window = 14
+
+    at_edge = sprawl.report(repo, stale_days=window,
+                            now=stamp + window * 86400)
+    wts = {r.path: r for r in at_edge.worktrees}
+    brs = {r.name: r for r in at_edge.branches}
+    assert wts[str(planted["merged_wt"])].age_days == float(window)
+    assert not wts[str(planted["merged_wt"])].removable, (
+        wts[str(planted["merged_wt"])].why)
+    assert "inside the 14-day window" in wts[str(planted["merged_wt"])].why
+    assert not brs["feat-bare"].removable, brs["feat-bare"].why
+    assert "inside the 14-day window" in brs["feat-bare"].why
+
+    past_edge = sprawl.report(repo, stale_days=window,
+                              now=stamp + window * 86400 + 1)
+    assert {str(planted["merged_wt"]), "feat-bare"} <= {
+        r.ident() for r in past_edge.removable}
+
+
+def test_a_row_the_report_never_offered_is_refused_by_the_apply(planted,
+                                                               tmp_path):
+    """``listed`` is what the report offered; a row outside it is refused.
+
+    The plan file is text a person can edit, and deleting rows from it is how
+    a person applies a subset. ADDING a row is different: the row for
+    ``wt-unmerged`` -- clean, but on a branch the base does not contain -- was
+    kept by the report. Handed to ``branch_cleanup.delete`` it passes every
+    check that function makes (same sha, clean, no hold, nothing ignored, no
+    process), because "is it merged?" is the report's rule, not delete's.
+
+    FALSIFIED on the lander's head: ``listed`` was read only for being
+    present, the row reached ``delete`` and the worktree was removed.
+    """
+    plan_path = tmp_path / "plan.json"
+    _sprawl("--repo", str(planted["repo"]), "--plan", str(plan_path),
+            cwd=str(tmp_path))
+    plan = json.loads(plan_path.read_text())
+    target = str(planted["unmerged_wt"])
+    row = next(r for r in plan["worktrees"] if r["path"] == target)
+    assert row["removable"] is False, "the fixture's unmerged row was offered"
+    plan["removable"] = [dict(row, removable=True)]
+    plan_path.write_text(json.dumps(plan))
+
+    out = _apply(plan_path, tmp_path)
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert planted["unmerged_wt"].exists(), (
+        "a worktree the report kept was removed because a row named it")
+    assert "the report did not offer it" in out.stdout, out.stdout
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(pytest.main([__file__, "-q"]))

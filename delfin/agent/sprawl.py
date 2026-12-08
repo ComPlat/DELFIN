@@ -133,9 +133,9 @@ class Plan:
         self.branches: list[Row] = []
         self.removable: list[Row] = []
         self.kept: list[Row] = []
-        #: The shape of ``removable`` when it was written: a row appended to
-        #: the file by hand does not appear here, and `apply_plan` refuses
-        #: the whole plan rather than trusting a row the report never made.
+        #: The shape of ``removable`` when it was written: a row added to
+        #: ``removable`` by hand does not appear here, and `apply_plan`
+        #: refuses that row. Dropping rows (applying a subset) is allowed.
         self.listed: list[str] = []
 
     def as_dict(self) -> dict[str, Any]:
@@ -156,6 +156,17 @@ def _age_days(stamp: float, now: float) -> float:
     if not stamp:
         return 0.0
     return max(0.0, (now - stamp) / 86400.0)
+
+
+def _inside_window(age: float, stale_days: float) -> bool:
+    """Is a row aged *age* days too fresh to offer under *stale_days*?
+
+    Inclusive: the report's header says "older than N days counts as
+    abandoned", and ``branch_cleanup``'s idle rule offers only
+    ``idle > stale_days`` -- a row aged exactly N is inside the window on
+    both screens.
+    """
+    return age <= float(stale_days)
 
 
 def _head_date(path: str) -> str:
@@ -239,8 +250,7 @@ def _offerable(repo, base: str, branch: str, sha: str, exists: bool, cand,
     if branch:
         saves_it = branch in merged
     else:
-        saves_it = bool(sha) and BL._git(
-            repo, "merge-base", "--is-ancestor", sha, base).returncode == 0
+        saves_it = BC._base_contains(repo, sha, base)
     if not saves_it:
         # ``branch_cleanup`` reaches this row through its idle rule, so its
         # reason says "no change for N days". That is exactly the reading this
@@ -248,7 +258,7 @@ def _offerable(repo, base: str, branch: str, sha: str, exists: bool, cand,
         # it, and only the age column or the dashboard's own view would.
         return False, ("it is not saved by a merge, so only idle time would "
                        "offer it")
-    if age < float(stale_days):
+    if _inside_window(age, stale_days):
         return False, (f"its last commit is {age:.1f} days old, inside the "
                        f"{float(stale_days):g}-day window")
     return True, cand.reason
@@ -292,9 +302,7 @@ def _worktree_rows(repo, base: str, merged: set[str], now: float,
         if branch:
             in_base = branch in merged
         else:
-            in_base = bool(sha) and BL._git(
-                repo, "merge-base", "--is-ancestor", sha,
-                base).returncode == 0
+            in_base = BC._base_contains(repo, sha, base)
         candidate = cands.get(path)
         offer, why = _offerable(repo, base, branch, sha, exists, candidate,
                                 age, stale_days, merged)
@@ -348,7 +356,7 @@ def _branch_rows(repo, base: str, merged: set[str], now: float,
         offer = False
         why = ""
         if candidate is not None:
-            if age < float(stale_days):
+            if _inside_window(age, stale_days):
                 why = (f"its newest commit is {age:.1f} days old, inside the "
                        f"{float(stale_days):g}-day window")
             else:
@@ -508,16 +516,19 @@ def apply_plan(plan: dict[str, Any], *,
     result: dict[str, list] = {"removed": [], "refused": []}
     selected: list = []
     # The file is text a person can edit, so the plan carries its own
-    # signature: ``listed`` is what the report offered. A person may
-    # apply a SUBSET of the listed rows -- that is their own selection,
-    # not a tampering (measured: the item-2 apply picks one prunable
-    # row out of the report and the unplanned entry survives it). A row
-    # the report never offered is not refused here: it is handed to
-    # ``BC.delete``, whose own checks refuse it -- a swapped-in path is
-    # not a worktree ("no longer a worktree"), a moved one does not
-    # match its sha. Fail closed at the layer that runs, not by a
-    # second list comparison in front of it.
+    # record: ``listed`` is what the report offered. A person may apply a
+    # SUBSET of the listed rows -- that is their own selection (measured:
+    # the item-2 apply picks one prunable row out of the report and the
+    # unplanned entry survives it). A row ADDED to ``removable`` is
+    # refused: "is it saved by a merge, and old enough?" is this report's
+    # rule, and ``BC.delete`` does not ask it of a worktree -- a clean
+    # worktree on an unmerged branch passes every check delete makes.
+    # This is a consistency check on a file the person owns, not a
+    # security boundary (both lists are editable); the safety of each
+    # removal stays with ``BC.delete``'s re-check below.
     listed = plan.get("listed")
+    listed = ({str(x) for x in listed} if isinstance(listed, list)
+              else None)
     for entry in plan["removable"]:
         if not isinstance(entry, dict):
             result["refused"].append((str(entry), "not a plan row"))
@@ -529,6 +540,11 @@ def apply_plan(plan: dict[str, Any], *,
                 "row of it can be trusted"))
             continue
         kind = str(entry.get("kind") or "")
+        ident = str((entry.get("path") if kind == "worktree"
+                     else entry.get("name")) or "")
+        if ident and ident not in listed:
+            result["refused"].append((ident, "the report did not offer it"))
+            continue
         if kind == "worktree":
             path = str(entry.get("path") or "")
             if not path:
