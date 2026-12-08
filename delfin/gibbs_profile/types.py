@@ -41,13 +41,18 @@ from dataclasses import asdict, dataclass, field
 from enum import Enum
 from typing import Any, Dict, Optional, Tuple
 
+from delfin.common import units as _units
+
 #: Written into every route and profile file and checked on every read.
 SCHEMA = "delfin-gibbs-profile/1"
 
-#: Hartree -> kcal/mol, the value ``delfin.dashboard.reaction_graph`` uses.
-HARTREE_TO_KCAL = 627.5094740631
+#: Hartree -> kcal/mol, from DELFIN's one table of conversion factors.
+HARTREE_TO_KCAL = _units.HARTREE_TO_KCAL_MOL
 
 #: Molar gas constant in kcal/(mol K) (CODATA 2018: 8.314462618 J/(mol K)).
+#: No canonical R exists to import: DELFIN spells it in five places, four
+#: agreeing and ``tools/adapters/crest_ensemble.py`` differing in the eighth
+#: digit. This is the one this package uses, and the one place to change.
 R_KCAL = 8.314462618 / 4184.0
 
 #: Below this magnitude (cm^-1) an imaginary mode on a minimum is a warning,
@@ -64,7 +69,7 @@ _STANDARD_LABELS = {"1atm": "1 atm", "1M": "1 M"}
 
 #: Energy units a profile can be reported in.
 UNITS = ("kcal/mol", "kJ/mol")
-KCAL_TO_KJ = 4.184
+KCAL_TO_KJ = _units.KCAL_TO_KJ
 
 #: What a calculation was, as its input line says. Only OPT and OPTTS with
 #: frequencies are offered as states; SP records exist to be combined with
