@@ -5,7 +5,7 @@ The Python side is the owner of the route: the browser only reports
 gestures through the hidden-``Text`` sync pattern of ``molecule_viewer.py``
 (property setter + ``input`` event into a ``display:none`` Text widget).
 No foreign script and no network access: every number and name reaches the
-page through ``js_string_literal`` / ``json.dumps``, never string assembly
+page through ``escape_text`` / ``_attr`` / ``json.dumps``, never string assembly
 of unescaped values.
 """
 from __future__ import annotations
@@ -18,7 +18,6 @@ import ipywidgets as widgets
 from delfin.agent.energy_profile import Pathway as _LayoutPathway
 from delfin.agent.energy_profile import placed as _placed
 from delfin.dashboard import output_guard
-from delfin.dashboard.molecule_viewer import js_string_literal
 from delfin.gibbs_profile.types import Kind, Pathway, Profile
 
 #: Largest atom displacement in Angstrom the animation aims for.
@@ -141,6 +140,18 @@ def escape_text(value: str) -> str:
             .replace('>', '&gt;').replace('"', '&quot;'))
 
 
+def _attr(value) -> str:
+    """A complete, safe HTML attribute value: ``"escaped"``, quotes included.
+
+    The SVG is markup, not JavaScript: ``js_string_literal`` backslash-escapes
+    a quote, which the HTML parser does NOT treat as escaped -- it ends the
+    attribute at that quote and the rest of the element becomes garbage. The
+    HTML rule is what applies here, so ``&quot;`` is used and the attribute is
+    returned with its own quotes to make the mistake impossible to repeat.
+    """
+    return '"%s"' % (escape_text(value).replace("'", '&#39;'))
+
+
 def _points_layout(profile: Profile, order: Optional[List[str]] = None,
                    pathways: Optional[List[Pathway]] = None) -> List[Dict[str, Any]]:
     """One entry per state: its column, its bar centre and its dG.
@@ -196,18 +207,18 @@ def _connectors(profile: Profile, points: List[Dict[str, Any]],
                     '<path class="gibbs-connector gibbs-hump-connector" '
                     'data-pathway=%s data-from=%s data-to=%s '
                     'd="M %.2f %.2f Q %.2f %.2f %.2f %.2f" stroke=%s/>'
-                    % (js_string_literal(pathway.label),
-                       js_string_literal(left), js_string_literal(right),
+                    % (_attr(pathway.label),
+                       _attr(left), _attr(right),
                        x0, y0, (x0 + x1) / 2.0, top, x1, y1,
-                       js_string_literal(colour)))
+                       _attr(colour)))
             else:
                 parts.append(
                     '<line class="gibbs-connector" data-pathway=%s '
                     'data-from=%s data-to=%s x1="%.2f" y1="%.2f" '
                     'x2="%.2f" y2="%.2f" stroke=%s/>'
-                    % (js_string_literal(pathway.label),
-                       js_string_literal(left), js_string_literal(right),
-                       x0, y0, x1, y1, js_string_literal(colour)))
+                    % (_attr(pathway.label),
+                       _attr(left), _attr(right),
+                       x0, y0, x1, y1, _attr(colour)))
     return parts
 
 
@@ -288,12 +299,12 @@ def _svg_profile(profile: Profile, points: List[Dict[str, Any]],
             base = _y_for(low, low, high)
             parts.append('<path class="gibbs-hump" data-state=%s '
                          'd="M %.2f %.2f Q %.2f %.2f %.2f %.2f" fill="none" '
-                         'stroke="%s"/>'
-                         % (js_string_literal(pt['state']),
+                         'stroke=%s/>'
+                         % (_attr(pt['state']),
                             x - BAR_HALF, base,
                             x, top, x + BAR_HALF, base,
-                            js_string_literal(
-                                PATHWAY_COLOURS[index % len(PATHWAY_COLOURS)])))
+                            _attr(PATHWAY_COLOURS[
+                                index % len(PATHWAY_COLOURS)])))
             parts.append('<text class="gibbs-hump-label" x="%.2f" y="%.2f">%s'
                          '</text>' % (x - BAR_HALF, top - 6,
                                       escape_text(pt['state'])))
@@ -301,12 +312,12 @@ def _svg_profile(profile: Profile, points: List[Dict[str, Any]],
             y = _y_for(pt['dg'], low, high)
             parts.append('<rect class="gibbs-bar" data-state=%s '
                          'data-dg="%.4f" data-column="%d" x="%.2f" y="%.2f" '
-                         'width="%.0f" height="6" fill="%s"/>'
-                         % (js_string_literal(pt['state']), float(pt['dg']),
+                         'width="%.0f" height="6" fill=%s/>'
+                         % (_attr(pt['state']), float(pt['dg']),
                             pt['column'], x - BAR_HALF, y - 3,
                             2 * BAR_HALF,
-                            js_string_literal(
-                                PATHWAY_COLOURS[index % len(PATHWAY_COLOURS)])))
+                            _attr(PATHWAY_COLOURS[
+                                index % len(PATHWAY_COLOURS)])))
             parts.append('<text class="gibbs-bar-label" x="%.2f" y="%.2f">%s'
                          '</text>' % (x - BAR_HALF, y - 8,
                                       escape_text(pt['state'])))
@@ -408,6 +419,7 @@ class ProfileView:
         if kind == 'order' and isinstance(data.get('order'), list):
             names = [str(n) for n in data['order']]
             self._apply_order(names)
+            self._refresh()
             if self.on_order:
                 self.on_order(list(self._order or names))
         elif kind == 'select' and data.get('state'):
