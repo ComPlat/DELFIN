@@ -372,14 +372,17 @@ def test_an_unread_chain_is_not_an_active_layer(tmp_path, monkeypatch):
         f"{[(getattr(x, 'key'), x.state) for x in healthy]}")
 
 
-def test_a_chain_over_the_scan_cap_is_not_active_either(tmp_path, monkeypatch):
+def test_a_chain_over_the_scan_cap_is_degraded_and_does_not_refuse(
+        tmp_path, monkeypatch):
     """F9's other branch: the size cap skips the read, and skipping a read is
-    not an intact chain. The cap itself is kept -- nothing this size is
-    parsed on a start -- and the layer still refuses an unattended start.
+    not an intact chain -- so the layer is not ACTIVE. It is not UNAVAILABLE
+    either: the log is there and written, and a week of records passes the
+    cap on a busy host (38 MB measured 2026-12-08), so UNAVAILABLE refused
+    every scheduled and headless start on that host. DEGRADED says what is
+    true and every start shows it.
 
-    The failing input: a log one byte over ``_CHAIN_SCAN_LIMIT`` that
-    ``posture(unattended=True)`` does not list as missing. The control (under
-    the cap, readable) is the previous test.
+    The failing inputs: a log one byte over ``_CHAIN_SCAN_LIMIT`` answering
+    ACTIVE (main), or refusing the unattended start (the first fix).
     """
     from delfin.agent import audit_log
 
@@ -391,9 +394,11 @@ def test_a_chain_over_the_scan_cap_is_not_active_either(tmp_path, monkeypatch):
     monkeypatch.setattr(audit_log, "_default_log_path", lambda: log)
     monkeypatch.setattr(audit_log.os, "access", lambda p, mode: True)
     layers = security_posture.posture(None, unattended=True)
-    refused = [getattr(x, "key") for x in security_posture.missing_required(layers)]
-    assert refused == ["audit_log"], (
-        "a chain the cap skipped reading did not refuse an unattended start: "
+    audit = next(x for x in layers if getattr(x, "key") == "audit_log")
+    assert audit.state == security_posture.DEGRADED, (audit.state, audit.detail)
+    assert "UNVERIFIED" in audit.detail, audit.detail
+    assert security_posture.missing_required(layers) == [], (
+        "a chain the cap skipped reading refused an unattended start: "
         f"{[(getattr(x, 'key'), x.state) for x in layers]}")
 
 
@@ -477,3 +482,54 @@ def test_the_tick_warns_once_per_episode_and_again_on_the_next(waves_root,
     guard.tick()
     assert len(store_titles()) == 2, (
         f"a healthy tick announced the hold store: {store_titles()[2:]}")
+
+
+# -- review 2026-12-08: damage that crashed the tick instead of holding ------
+
+@pytest.mark.parametrize("damaged", [
+    b'{"model_holds": {"m": \xff\xfe}}',          # not UTF-8
+    b"[" * 200000,                                   # nested past the parser
+    b'{"model_holds": {"m": "x"}}',                  # a hold row that is no object
+])
+def test_damage_the_parser_does_not_name_holds_and_never_crashes_the_tick(
+        waves_root, damaged):
+    """Each of these raised out of ``_load`` (UnicodeDecodeError,
+    RecursionError) or out of the hold lookup (AttributeError), so a whole
+    tick -- the envelope, loopback and honeytoken checks after it -- never
+    ran, and three such ticks disabled the guard's scheduler entry. The door
+    must refuse and the tick must finish."""
+    path = guard._state_file()
+    path.write_bytes(damaged)
+    assert wave.held_by_mass_failure(_MODEL) == "hold-store-unreadable"
+    guard.tick()                                     # must not raise
+    assert wave.held_by_mass_failure(_MODEL) == "hold-store-unreadable"
+
+
+def test_the_emergency_stop_keeps_the_lost_holds_mark(waves_root):
+    """With ``EMERGENCY_STOPPED`` set, the tick returned before saving: the
+    damaged store was moved aside, nothing marked was written, and the door
+    read "nothing is held" on the next tick."""
+    path = guard._state_file()
+    path.write_text('{"model_holds": {"' + _MODEL + '": ')   # truncated
+    guard._flag().write_text("stopped by a person")
+    guard.tick()
+    assert wave.held_by_mass_failure(_MODEL) == "hold-store-unreadable", (
+        sorted(p.name for p in path.parent.iterdir()))
+
+
+def test_the_door_reads_the_store_once(waves_root, monkeypatch):
+    """A readability check and the lookup were two reads: a tick writing
+    between them made the lookup raise instead of refuse. One read answers."""
+    from delfin.agent.state_file import StateFileUnreadable
+    calls = []
+
+    def flaky():
+        calls.append(1)
+        if len(calls) > 1:
+            raise StateFileUnreadable("written between the two reads")
+        return {}
+
+    monkeypatch.setattr(guard, "model_holds", flaky)
+    assert wave.held_by_mass_failure(_MODEL) is None
+    assert len(calls) == 1, calls
+

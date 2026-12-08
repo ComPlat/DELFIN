@@ -267,13 +267,12 @@ def _audit_log() -> Layer:
     except OSError:
         size = 0
     if size > _CHAIN_SCAN_LIMIT:
-        # F9: the size cap keeps the posture check fast (no unbounded read),
-        # but a chain that was NOT read cannot report "active" -- that is
-        # the one layer every unattended start requires, and an unread
-        # layer answering active can never refuse a start. The cap's
-        # purpose survives (nothing large is parsed); the verdict is
-        # degraded: the chain is unverified, and `missing` sees it.
-        return Layer("audit_log", "audit log", UNAVAILABLE,
+        # F9: a chain that was NOT read cannot report "active". It is not
+        # UNAVAILABLE either: the log is there and writable, and a week of
+        # records passes the cap on a busy host (38 MB measured 2026-12-08),
+        # so UNAVAILABLE refused every scheduled start. Degraded says what
+        # is true -- written, not verified -- and every start shows it.
+        return Layer("audit_log", "audit log", DEGRADED,
                      f"{where} is writable; the chain is UNVERIFIED -- not "
                      f"read ({size} bytes, over the {_CHAIN_SCAN_LIMIT}-byte "
                      "posture limit -- `delfin-agent audit verify`)")

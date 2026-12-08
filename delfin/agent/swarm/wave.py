@@ -1690,9 +1690,14 @@ def held_by_mass_failure(model: str) -> str | None:
     if not model:
         return None
     from . import guard
-    if guard.store_unreadable():
+    from ..state_file import StateFileUnreadable
+    # One read: a tick writing between a separate "is it readable?" and the
+    # lookup made the lookup raise instead of refuse.
+    try:
+        holds = guard.model_holds()
+    except (StateFileUnreadable, OSError, ValueError):
         return "hold-store-unreadable"
-    return guard.held(model)
+    return guard.held(model, holds)
 
 
 def _model_holds_for_status() -> dict:

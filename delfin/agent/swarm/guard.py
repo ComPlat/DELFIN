@@ -253,6 +253,8 @@ def _store_shape_damage(got: object) -> str | None:
     holds = got.get("model_holds")
     if holds is not None and not isinstance(holds, dict):
         return "holds a model_holds that is not an object"
+    if holds and not all(isinstance(row, dict) for row in holds.values()):
+        return "holds a model_holds row that is not an object"
     return None
 
 
@@ -786,6 +788,10 @@ def _tick(start_tasks: bool) -> dict:
         for run in wave.runs():
             did["runs"][run] = {"events": wave.observe(run)}
         did["held"] = flag.read_text().strip()
+        if _STORE_NOTE:
+            # The store was moved aside above; without this write the next
+            # tick finds no file and the door reads "nothing is held".
+            _save(st)
         return did
     why = outside_envelope()
     members = wave.live_members()
@@ -1392,6 +1398,8 @@ def model_holds() -> dict:
     holds = state.get("model_holds")
     if holds is not None and not isinstance(holds, dict):
         raise StateFileUnreadable(f"{path.name} model_holds is not an object")
+    if holds and not all(isinstance(row, dict) for row in holds.values()):
+        raise StateFileUnreadable(f"{path.name} has a hold row that is not an object")
     return holds or {}
 
 
