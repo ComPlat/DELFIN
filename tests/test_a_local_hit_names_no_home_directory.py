@@ -33,7 +33,6 @@ import pytest
 from delfin.agent import search_sources as ss
 from delfin.agent import web_tools as w
 
-
 # -- 1. a local hit publishes no home directory and no account name -----------
 
 def test_a_local_hit_names_a_path_relative_to_the_checkout():
