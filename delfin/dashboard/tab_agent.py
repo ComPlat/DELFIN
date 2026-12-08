@@ -5593,72 +5593,6 @@ def _text_requests_confirmation(agent_text: str) -> bool:
     return any(p in haystack for p in _CONFIRMATION_PATTERNS)
 
 
-#: RDKit sanitisation flags kept when a structure contains a metal atom.
-#: The default ``MolFromSmiles`` sanitisisation valences every atom against
-#: the organic template, and a coordination metal then comes back as a
-#: sanitisation failure -- the skeleton lost its central atom. Skipping only
-#: kekulisation, aromaticity typing and property calculation keeps the metal
-#: and its dative-style bonds while rings still get bond orders ordered.
-def _metal_skip_flags():
-    from rdkit import Chem
-    return (
-        Chem.SanitizeFlags.SANITIZE_KEKULIZE
-        | Chem.SanitizeFlags.SANITIZE_SETAROMATICITY
-        | Chem.SanitizeFlags.SANITIZE_PROPERTIES
-    )
-
-
-def _parse_smiles_keep_metals(smiles: str):
-    """An RDKit Mol for a SMILES, keeping coordination metals.
-
-    Plain ``Chem.MolFromSmiles`` fails on metal complexes whose metal has
-    an organic-invalid valence: the whole molecule comes back ``None`` and
-    the skeleton loses its centre. Metal-bearing SMILES are instead parsed
-    without sanitisation and sanitised with the flags that would strip the
-    metal (kekulisation, aromaticity, properties) left out -- the metal and
-    its bonds survive; organic ring bond orders still get laid out.
-    """
-    from rdkit import Chem, RDLogger
-    try:
-        mol = Chem.MolFromSmiles(smiles)
-        if mol is not None:
-            return mol
-        raw = Chem.MolFromSmiles(smiles, sanitize=False)
-        if raw is None:
-            return None
-        RDLogger.DisableLog("rdApp.warning")
-        try:
-            Chem.SanitizeMol(
-                raw, Chem.SanitizeFlags.SANITIZE_ALL ^ _metal_skip_flags()
-            )
-        except Exception:
-            pass  # draw what parsed rather than lose the structure
-        finally:
-            RDLogger.EnableLog("rdApp.warning")
-        return raw
-    except Exception:
-        return None
-
-
-#: Element symbols counted as coordination metals when deciding whether a
-#: molecule needs the metal-preserving parse. Period-4 and heavier
-#: transition metals plus common main-group coordination centres.
-_METAL_SYMBOLS = frozenset({
-    "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Y", "Zr",
-    "Nb", "Mo", "Tc", "Ru", "Rh", "Pd", "Ag", "Cd", "Hf", "Ta", "W", "Re",
-    "Os", "Ir", "Pt", "Au", "Hg", "La", "Ce", "Eu", "Gd", "Yb", "Lu",
-    "Al", "Ga", "In", "Sn", "Pb", "Bi",
-})
-
-
-def _mol_has_metal(mol) -> bool:
-    """True when any atom is one of the coordination metals."""
-    try:
-        return any(a.GetSymbol() in _METAL_SYMBOLS for a in mol.GetAtoms())
-    except Exception:
-        return False
-
-
 def _smiles_line_html(smiles: str) -> str:
     """A SMILES string as a wrapping ``<code>`` line.
 
@@ -5692,6 +5626,9 @@ def _render_molecule_svg_b64(
         return None
     try:
         if isinstance(mol_or_smiles, str):
+            from delfin.analysis.results_overview import (
+                _parse_smiles_keep_metals,
+            )
             mol = _parse_smiles_keep_metals(mol_or_smiles)
         else:
             mol = mol_or_smiles
@@ -5738,6 +5675,9 @@ def _render_molecule_to_png_b64(
         return None
     try:
         if isinstance(mol_or_smiles, str):
+            from delfin.analysis.results_overview import (
+                _parse_smiles_keep_metals,
+            )
             mol = _parse_smiles_keep_metals(mol_or_smiles)
         else:
             mol = mol_or_smiles
@@ -6728,28 +6668,28 @@ def _img_box(data: bytes) -> str:
     return f' width="{w}" height="{h}"'
 
 
-def _img_box_b64(b64: str, mime: str = "image/png") -> str:
+def _img_box_b64(b64: str) -> str:
     """``_img_box`` of a base64-encoded image, read from its own header.
 
-    ``mime`` says how to read the head, because the two formats start
-    differently: a PNG begins with its 8-byte signature, an SVG with an XML
-    prolog and then ``<svg``. Decoding an SVG as if it were a PNG read two
-    ASCII characters as an IHDR length and returned no box at all, so every
-    vector structure was drawn without the reserved height and the chat
-    jumped as it decoded -- the one thing the box exists to prevent.
+    The head is the first 4 KiB, the window ``_img_box`` reads an SVG root
+    element in; ``_img_box`` tells PNG, GIF, JPEG, WebP and SVG apart by
+    their own first bytes. RDKit's SVG carries an XML prolog and four
+    namespace attributes before ``width=`` (about 290 bytes), so the
+    192-byte head read before ended ahead of the size and every vector
+    structure card was drawn without its reserved box -- the chat jumped as
+    it decoded, the one thing the box exists to prevent.
     ``""`` when the head cannot be read: no attributes are better than a
     wrong box, and the browser then sizes it from the image.
     """
     import base64
     try:
-        head = base64.b64decode(b64[:256], validate=False)
+        # 5464 base64 characters are 4098 bytes, a whole number of quads.
+        head = base64.b64decode(b64[:5464], validate=False)
     except Exception:
         return ""
     if not head:
         return ""
-    if mime == "image/svg+xml" or head.lstrip()[:4].lower() == b"<svg":
-        return _img_box(head)
-    return _img_box(head[:32])
+    return _img_box(head)
 
 
 def _xyz_skeleton_svg_html(path, n_atoms: int, formula: str) -> str:
@@ -6812,7 +6752,7 @@ def _xyz_skeleton_svg_html(path, n_atoms: int, formula: str) -> str:
         '<div style="font-size:11px;color:#6b7280;margin-bottom:4px;">'
         '🧬 2D skeleton (vector)</div>'
         f'<img src="data:image/svg+xml;base64,{data}"'
-        f'{_img_box_b64(data, "image/svg+xml")} '
+        f'{_img_box_b64(data)} '
         f'alt="{_html.escape(formula)}"'
         'style="display:block;border-radius:4px;max-width:100%;'
         'height:auto;margin:0 auto 4px;"/>'
@@ -6987,6 +6927,7 @@ def _render_artifact_body(path) -> str | None:
             f'</div>'
             f'{_smiles_line_html(first)}'
             f'<img src="data:image/svg+xml;base64,{b64}"'
+            f'{_img_box_b64(b64)} '
             f'style="display:block;border-radius:4px;max-width:100%;'
             f'height:auto;margin:4px auto 0;" '
             f'alt="{name_html}"/></div>'
@@ -7018,6 +6959,7 @@ def _render_artifact_body(path) -> str | None:
             f'🧪 <code>{name_html}</code> '
             f'({mol.GetNumAtoms()} atoms, {mol.GetNumBonds()} bonds)</div>'
             f'<img src="data:image/svg+xml;base64,{b64}"'
+            f'{_img_box_b64(b64)} '
             f'style="display:block;border-radius:4px;max-width:100%;'
             f'height:auto;margin:0 auto;" '
             f'alt="{name_html}"/></div>'
