@@ -184,16 +184,36 @@ def test_the_model_is_served_one_hit_for_one_work(monkeypatch):
     monkeypatch.setattr(w, "_fetch_bytes", fetch)
     monkeypatch.setattr(w, "_fetch_index", lambda url, t: fetch(url, t)[:2])
     monkeypatch.setattr(w, "_keyed_search", lambda q, m, t: ([], "", ""))
+
+    # The work arrives twice, spelled two ways, from the two indexes the
+    # search asks -- which is what the real APIs do with a registry DOI
+    # (one answers the registrar's lower-case DOI, the other the
+    # publisher's landing page under ``dx.doi.org``). The pool ``web_search``
+    # ranks is assembled from exactly these two answers.
+    one_work = [
+        {"title": "Triazatruxene: a rigid donor for TADF",
+         "url": "https://doi.org/10.1002/advs.201700989",
+         "snippet": "Advanced Science, 2018", "source": "openalex"},
+        {"title": "Triazatruxene: a rigid donor for TADF",
+         "url": "https://dx.doi.org/10.1002/ADVS.201700989",
+         "snippet": "Advanced Science, 2018", "source": "crossref"},
+    ]
+
+    def gather(query, fetch, clock, max_results, extra=None, always=None,
+               metadata=None):
+        # The real gather's call: one pool of every source that answered.
+        return {"openalex": list(one_work[:1]), "crossref": list(one_work[1:])}
+
+    monkeypatch.setattr(ss, "gather", gather)
     monkeypatch.setenv("DELFIN_WEB_METASEARCH", "off")
     ssl_clear = ss._INDEX_CACHE
     ssl_clear.clear()
     w._QUERY_CACHE.clear()
 
-    # The same work arrives twice: once from OpenAlex, once from the fallback
-    # loop that asks the indexes again for the narrowed query.
     out = w.web_search("triazatruxene TADF donor", max_results=5)
     urls = [r["url"] for r in out.get("results") or []]
     assert urls, out
-    assert len(urls) == len(set(urls)), urls
+    # One work, one hit: the two spellings of the one DOI are one document.
+    assert len(urls) == 1, f"the same work was served {len(urls)} times: {urls}"
     lowered = [u.lower() for u in urls]
     assert len(lowered) == len(set(lowered)), urls
