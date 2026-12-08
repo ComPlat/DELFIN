@@ -3,6 +3,9 @@ docs/*.pdf
 
 # Ignore build artifacts
 build/
+
+# Base-commit control extract for RED/GREEN measurement (throwaway)
+.base-control/
 dist/
 *.egg-info/
 own_auto_tree.json

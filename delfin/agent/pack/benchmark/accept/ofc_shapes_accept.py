@@ -277,7 +277,7 @@ def _compared_category(body: str) -> tuple[str, str] | None:
     accepted the wrong winner.
     """
     text = transliterate(body).lower()
-    for clause in re.split(r"[.;!?\n]", text):
+    for clause in re.split(r"[.;!?\n,]", text):
         if not clause.strip():
             continue
         if _EQUAL_RE.search(clause):
