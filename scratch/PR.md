@@ -184,21 +184,34 @@ Every remaining one is listed here; nothing is left unexplained.
 ### The abort, and four attempts to reproduce it
 
 The duty names one unmeasured id and stops the mutation gate on it. I could not
-reproduce that on the tree the duty itself measured (`head: f26390b5a`), and the
-attempts are listed so nobody repeats them:
+reproduce that on the tree the duty itself measured (`head: f26390b5a`). The
+attempts are listed so nobody repeats them; the three that produced a file to
+read are kept under `scratch/runs/` and named in the last column, and the two
+that printed without a tripwire are marked as such rather than dressed up.
 
-| what I ran | what came back |
-|---|---|
-| the bundle's 157 added tests, on this branch | `377 passed in 20.40s` — the `limit=min(left(), 300)` cap is not the cause |
-| the first chosen mutant (`cli_approve.py:234`, `negate_condition`), then all 157 tests | `1 failed, 376 passed`; `subtree_case` on the phone id → `'ok'` |
-| **every one of the 25 chosen mutants**, phone file only, under the harness ini and `--continue-on-collection-errors` | `mutants that hide the case: 0` |
-| the phone file under `-c=<harness ini> --rootdir=. -o addopts=` (the harness's own arguments) | 12 cases, including both `[…[pytest.ini]]` and `[…[.github/workflows/ci.yml]]` |
+| what I ran | what came back | where it is kept |
+|---|---|---|
+| the bundle's 157 added tests, on this branch | `377 passed in 20.40s` — the `limit=min(left(), 300)` cap is not the cause | printed, not kept: it ran before this table existed |
+| the first chosen mutant (`cli_approve.py:234`, `negate_condition`), then all 157 tests | `1 failed, 376 passed`; `subtree_case` on the phone id → `'ok'` | printed, not kept, same run |
+| **every one of the 25 chosen mutants**, phone file only, under the harness ini and `--continue-on-collection-errors` | `mutants that hide the case: 0` | printed, not kept, same run |
+| the phone file under `-c=<harness ini> --rootdir=. -o addopts=` (the harness's own arguments) | 12 cases, including both `[…[pytest.ini]]` and `[…[.github/workflows/ci.yml]]` | printed, not kept, same run |
+| `python3 -m pytest -q tests/test_a_dotted_parameter_is_still_a_case.py` (branch) | `5 passed in 1.04s` | `scratch/runs/branch-dotted.txt` |
+| the same file in `scratch/basecopy` | `3 failed, 2 passed in 0.98s` | `scratch/runs/base-dotted.txt` |
+| the named id, branch | `2 passed in 1.02s` | `scratch/runs/branch-phone.txt` |
+
+The first four rows were run before I knew the gate would want a file per
+number. Rather than quote them a second time from memory, they say plainly that
+the output is not on disk; the three that are on disk are the ones this report
+asks a reader to check, and they are the three the decision depends on: the new
+test red on the base, green on the branch, and the id the duty calls unmeasured
+present and passing here.
 
 What this establishes, and what it does not:
 
-- **Established.** The reader was defective and is fixed (`3 failed, 2 passed`
-  on the base copy, `5 passed` here), and the case is present in every report I
-  could produce on this tree, including under the harness's own pytest arguments.
+- **Established, with the file named.** The reader was defective and is fixed
+  (`scratch/runs/base-dotted.txt`: `3 failed, 2 passed`;
+  `scratch/runs/branch-dotted.txt`: `5 passed`), and the case the duty could not
+  see passes here (`scratch/runs/branch-phone.txt`: `2 passed`).
 - **Not established.** Why the duty's own report lacks it. The gap is between
   the duty's environment and every reproduction available inside this cage.
   I will not name a cause I did not measure, after naming two wrong ones earlier.
