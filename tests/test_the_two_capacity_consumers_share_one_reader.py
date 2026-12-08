@@ -242,10 +242,10 @@ def test_an_unreadable_join_costs_a_decision_and_not_the_tick(swarm):  # noqa: F
     Both consumers catch their own failures and answer ``{"decision": "error"}``
     so that a broken state file never stops the tick's real work -- a start, a
     stop or a hold. On the base the join was read INSIDE those two ``try``
-    blocks; this package moved it up to the tick so both could share one walk,
-    which put it outside them, and the guarantee had to be carried over by hand.
-    This case pins the guarantee, so a later refactor that hoists the read again
-    without it fails here rather than in production.
+    blocks; this package shares one walk between them through a once-only
+    reader the tick hands to both, and the walk still runs inside whichever
+    decision asks first. This case pins the guarantee, so a later refactor that
+    hoists the read out of those blocks fails here rather than in production.
 
     The failure is injected at the JOIN itself -- ``autoscale.member_index`` on
     the branch, its per-module predecessors on the base -- because that is the
