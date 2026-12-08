@@ -141,6 +141,27 @@ def test_a_source_that_answered_emptily_is_not_named_as_failed(monkeypatch):
     assert "openalex" in (out.get("sources_asked") or []), out
 
 
+def test_a_failed_wikipedia_lookup_is_named_and_does_not_end_the_answer(monkeypatch):
+    """RED on the base, and the half-wave the other tests left unmeasured: the
+    Wikipedia full-text lookup is a second exception path, and it is the one
+    that returns ``None`` rather than ``[]`` so the caller can tell a failed
+    ask from an empty one.
+
+    Without this case the path was never reached by any test: the mutant that
+    inverts the accounting guard here survived the whole suite, which says the
+    guard was measured by nothing. A source that could not be asked is named;
+    the answer still comes back from the index that did answer.
+    """
+    out = _drive(monkeypatch, wikipedia="raise")
+    failed = out.get("sources_failed") or {}
+    assert failed.get("wikipedia"), out
+    assert "network" in str(failed["wikipedia"]).lower(), failed
+    assert "wikipedia" in (out.get("sources_asked") or []), out
+    # The index that answered is still an answer: one source failing is not
+    # the search failing.
+    assert out.get("results"), out
+
+
 def test_a_failure_is_reported_by_kind_and_never_pasted(monkeypatch):
     """An exception's text can carry a host, a path or an account name, and
     this answer goes to the model and into the transcript. The kind is said;
