@@ -68,6 +68,7 @@ import time
 from pathlib import Path
 
 from . import friction, stages, wave
+from ..state_file import StateFileUnreadable, read_json
 
 PROMPT_MARKER = "[swarm-guard]"
 
@@ -643,6 +644,32 @@ def _tick(start_tasks: bool) -> dict:
     st = _load()
     lim = _limits()
     flag = _flag()
+    # F7: a hold store that cannot be read is not "no holds". The tick says
+    # so once per episode (a marker beside the damaged file, cleared when
+    # the store reads again), and still runs every safety check below --
+    # the envelope, the loopback and the honeytoken scan do not depend on
+    # the store, and a tick that cannot read the holds must not stop
+    # protecting the host. Starts stay refused: ``wave.start`` gates every
+    # pick through ``held_by_mass_failure``, which answers
+    # ``hold-store-unreadable`` while the store cannot be read.
+    unreadable_marker = wave.root() / ".guard-unreadable"
+    if store_unreadable():
+        if not unreadable_marker.exists():
+            _attention("session_state", "Swarm hold store unreadable: not "
+                       "starting until .guard.json is repaired",
+                       "guard.model_holds could not parse .guard.json; "
+                       "wave.start refuses every model until it is readable")
+            try:
+                unreadable_marker.write_text(
+                    time.strftime("%Y-%m-%dT%H:%M:%S"))
+            except OSError:
+                pass
+    else:
+        if unreadable_marker.exists():
+            try:
+                unreadable_marker.unlink()
+            except OSError:
+                pass
     if flag.exists():
         for run in wave.runs():
             did["runs"][run] = {"events": wave.observe(run)}
@@ -1213,11 +1240,23 @@ def _holds(state: dict, now: float, lim: dict | None = None) -> dict:
 def model_holds() -> dict:
     """The holds the tick currently keeps, straight from its state on disk
     ({} when there are none). The starter reads this: a member never starts
-    on a held model, and ``wave status`` shows the holds beside the runs."""
-    try:
-        return json.loads(_state_file().read_text()).get("model_holds") or {}
-    except (OSError, ValueError):
+    on a held model, and ``wave status`` shows the holds beside the runs.
+
+    F7: a store that exists but cannot be parsed is NOT read as "nothing is
+    held" -- that would let the start door start members on a model the
+    tick may still be holding. It raises :class:`StateFileUnreadable`, so
+    the two cases stop being indistinguishable; ``held`` and the start
+    door turn the raise into a refusal, and ``wave status`` reports the
+    store as unreadable instead of showing ``model_holds: {}``. Read
+    through :func:`delfin.agent.state_file.read_json` ``strict`` -- one
+    strict reader, one quarantine, not a second parser here. An ABSENT
+    file stays "nothing held": nothing was ever stored."""
+    path = _state_file()
+    if not path.exists():
         return {}
+    state = read_json(path, default=None, strict=True)
+    holds = (state or {}).get("model_holds")
+    return holds or {}
 
 
 def held(model: str, holds: dict | None = None) -> str | None:
@@ -1228,6 +1267,21 @@ def held(model: str, holds: dict | None = None) -> str | None:
     h = holds if holds is not None else model_holds()
     row = h.get(model)
     return row.get("kind") if row else None
+
+
+def store_unreadable() -> bool:
+    """Whether the tick's hold store exists but cannot be read (F7).
+
+    One seam so every door that reads the holds can distinguish "nothing
+    is held" from "the holds could not be read" without each one
+    re-derving the try/except. False for an absent file (nothing was ever
+    stored) and for a store that parses; True only for a store that is
+    there and unreadable -- the case that must stop starts."""
+    try:
+        model_holds()
+    except (StateFileUnreadable, OSError, ValueError):
+        return True
+    return False
 
 
 # -- the scheduler entry -------------------------------------------------------------
