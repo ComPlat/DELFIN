@@ -27,7 +27,9 @@ installer can read the list with any Python before DELFIN's venv exists::
 from __future__ import annotations
 
 import os
+import re
 import shlex
+import shutil
 import subprocess
 import sys
 import threading
@@ -366,6 +368,63 @@ def _core_constraints(root: Path) -> Optional[Path]:
     return target
 
 
+_COMPILER_VARS = (("CC", "gcc"), ("CXX", "g++"), ("FC", "gfortran"), ("F77", "gfortran"), ("F90", "gfortran"))
+_FLAG_VARS = ("CFLAGS", "CXXFLAGS", "FFLAGS", "FCFLAGS")
+_INTEL_FLAG = re.compile(r"(^|\s)-a?x[A-Z]")
+
+
+def _compiler_is_gnu(command: str) -> bool:
+    try:
+        done = subprocess.run([command.split()[0], "--version"], capture_output=True, text=True, timeout=20)
+    except (OSError, IndexError, subprocess.SubprocessError):
+        return False
+    first = (done.stdout or "").splitlines()[:1]
+    return bool(first) and ("GCC" in first[0] or "GNU" in first[0])
+
+
+def _has_foreign_toolchain(env: Dict[str, str]) -> bool:
+    if any(env.get(var) and not _compiler_is_gnu(env[var]) for var, _ in _COMPILER_VARS):
+        return True
+    return any(_INTEL_FLAG.search(env.get(var, "")) for var in _FLAG_VARS)
+
+
+def gnu_build_env(env: Dict[str, str]) -> Tuple[Dict[str, str], str]:
+    """The environment a tool build runs in, and what was set aside ('' if nothing).
+
+    The same rule install.sh applies (use_gnu_toolchain / use_own_openmpi), for
+    the two routes that do not go through it: the Settings tab's install
+    buttons and the install a calculation starts when it needs a tool. Beside a
+    compiler module that is not GNU (HAICORE loads Intel oneAPI: CC=icx,
+    CFLAGS=-xCORE-AVX2, MPICC at an icx-built OpenMPI 5.0) builds get the
+    system's gcc/g++/gfortran without the shell's flags, and MPI builds the
+    OpenMPI ~/.delfin_env.sh names. Anything else is returned unchanged;
+    DELFIN_KEEP_COMPILER_ENV=1 keeps it in any case.
+    """
+    if env.get("DELFIN_KEEP_COMPILER_ENV") == "1" or not _has_foreign_toolchain(env):
+        return env, ""
+    out = dict(env)
+    changed = [var for var in _FLAG_VARS if out.pop(var, "")]
+    for var, gnu in _COMPILER_VARS:
+        was = out.get(var, "")
+        if shutil.which(gnu, path=out.get("PATH")):
+            if was and was != gnu:
+                changed.append(var)
+            out[var] = gnu
+        elif was:
+            changed.append(var)
+            out.pop(var)
+    ompi = out.get("OPENMPI_PREFIX", "")
+    if ompi and os.access(os.path.join(ompi, "bin", "mpicc"), os.X_OK):
+        out.update(MPICC=os.path.join(ompi, "bin", "mpicc"), MPICXX=os.path.join(ompi, "bin", "mpicxx"),
+                   MPIFC=os.path.join(ompi, "bin", "mpifort"), MPIRUN=os.path.join(ompi, "bin", "mpirun"),
+                   MPI_ROOT=ompi)
+        out["PATH"] = os.path.join(ompi, "bin") + os.pathsep + out.get("PATH", "")
+        lib = os.path.join(ompi, "lib")
+        out["LD_LIBRARY_PATH"] = lib + (os.pathsep + out["LD_LIBRARY_PATH"] if out.get("LD_LIBRARY_PATH") else "")
+    return out, ("builds use the system GNU compilers; set aside from this shell: " + " ".join(changed)
+                 + " (DELFIN_KEEP_COMPILER_ENV=1 keeps them)")
+
+
 def _install_family(group: str, tools: List[Tool], *, on_line, env, timeout) -> Tuple[bool, List[str]]:
     import sysconfig
 
@@ -391,6 +450,9 @@ def _install_family(group: str, tools: List[Tool], *, on_line, env, timeout) -> 
         run_env.setdefault("INSTALL_STD2_FROM_SOURCE", "1")
     if env:
         run_env.update({str(key): str(value) for key, value in env.items()})
+    run_env, toolchain_note = gnu_build_env(run_env)
+    if toolchain_note:
+        _say(on_line, toolchain_note)
     command = ["bash", str(script)]
     if group == "qm":
         command.extend(tool.name for tool in tools)
