@@ -43,6 +43,7 @@ from delfin.dashboard import branch_cleanup as BC
 from delfin.dashboard import branch_list as BL
 from delfin.dashboard import branch_preview as BP
 from delfin.dashboard import header_ui as HU
+from delfin.dashboard.widget_lifecycle import close_dropped, replace_children
 
 SWITCH_NOTE = ("Test opens the selected branch in its own preview; the shared "
                "checkout stays on main.")
@@ -156,8 +157,14 @@ class BranchPanel:
         self._starting: dict = {}
         self._closing: dict = {}
         self._chips: dict = {}
+        self._chip_keys: dict = {}
         self._previews: list = []
         self._pending: list = []
+        # render_rows and render_chips both run from the kernel thread and
+        # from the preview poll's thread. Each swap of a container's children
+        # is done while holding this, so two renders cannot interleave a
+        # close with a display.
+        self._render_lock = threading.RLock()
         prefs = HU.load_prefs()
 
         # -- the switcher
@@ -320,11 +327,17 @@ class BranchPanel:
             except Exception:
                 pass
         self._shown = rows
-        widgets = [self._row_for(r).box for r in rows]
-        if not rows:
-            widgets.append(self.W.HTML('<span class="delfin-pop-note">No branch matches.</span>'))
-        widgets.append(self.new_row)
-        self.rows_box.children = tuple(widgets)
+        with self._render_lock:
+            widgets = [self._row_for(r).box for r in rows]
+            if not rows:
+                widgets.append(self.W.HTML('<span class="delfin-pop-note">No branch matches.</span>'))
+            widgets.append(self.new_row)
+            # A row whose data changed (a commit landed, a pull request
+            # appeared) is built anew, and the previous one is no longer
+            # shown: closing it is what keeps the kernel from growing by a
+            # whole row per refresh. A row that stays in the list stays open.
+            replace_children(self.rows_box, widgets)
+            self._forget_hidden_rows()
         self.pop_note.value = (f"{more} more — type to narrow the list." if more else
                                "Your list is personal; the shared checkout stays on main.")
         self.branch_btn.description = f"⎇ {self.value} ▾"
@@ -339,6 +352,21 @@ class BranchPanel:
             if r.ref == ref:
                 return self._row_for(r)
         return None
+
+    def _forget_hidden_rows(self) -> None:
+        """Drop the rows the list no longer shows, closing them.
+
+        ``_rows`` is the cache ``_row_for`` answers from. A row it keeps for
+        a branch that is no longer listed is a widget nothing displays and
+        nothing reuses, so it is closed and forgotten here: answering
+        ``row_widgets`` for a hidden branch must not hand back a closed
+        widget. Called with ``_render_lock`` held, after the swap, so the
+        page and the cache agree.
+        """
+        keep = {r.ref for r in self._shown}
+        for ref in [ref for ref in self._rows if ref not in keep]:
+            key, row = self._rows.pop(ref)
+            close_dropped([row.box], [])
 
     def _row_for(self, r: BL.BranchRow) -> RowW:
         refusal = self._refusals.get(r.ref, "x") if (r.kind == "local" and r.merged) else "x"
@@ -652,37 +680,74 @@ class BranchPanel:
     def render_chips(self) -> None:
         W = self.W
         chips: dict = {}
+        keys: dict = {}
+
+        def _reuse(ref: str, key: tuple, build) -> None:
+            """The chip already on the page when it still says the same thing.
+
+            The poll redraws these every ten seconds and nothing about a
+            running preview changes in between, so a chip whose content is
+            unchanged is kept rather than rebuilt: the same widget, the same
+            click handlers, and nothing for anyone to close.
+            """
+            if self._chip_keys.get(ref) == key and ref in self._chips:
+                chips[ref] = self._chips[ref]
+            else:
+                chips[ref] = build()
+            keys[ref] = key
+
         for p in self._previews:
             if p.slug in self._closing:
                 continue
-            text = W.HTML(f'<span class="dot"></span>Preview: <b>{_esc(p.ref)}</b>')
-            link = W.HTML(preview_link_html(p))
-            close = HU.icon_button("✕", "Close this preview", "delfin-icon-btn")
-            close.on_click(lambda _b, s=p.slug, ref=p.ref: self.close_preview(s, ref))
-            box = HU.classed(W.HBox([text, link, close]), "delfin-chip")
-            chips[p.ref] = ChipW(box, text, link, close)
+
+            def _build(p=p) -> ChipW:
+                text = W.HTML(f'<span class="dot"></span>Preview: <b>{_esc(p.ref)}</b>')
+                link = W.HTML(preview_link_html(p))
+                close = HU.icon_button("✕", "Close this preview", "delfin-icon-btn")
+                close.on_click(lambda _b, s=p.slug, ref=p.ref: self.close_preview(s, ref))
+                return ChipW(HU.classed(W.HBox([text, link, close]), "delfin-chip"),
+                             text, link, close)
+
+            _reuse(p.ref, ("preview", p.slug, p.ref, p.port, p.url_path, p.token), _build)
         for ref in list(self._starting):
             if ref in chips:
                 continue
-            text = W.HTML(f'<span class="dot"></span>Starting <b>{_esc(ref)}</b> …')
-            chips[ref] = ChipW(HU.classed(W.HBox([text]), "delfin-chip", "is-busy"), text)
+
+            def _build(ref=ref) -> ChipW:
+                text = W.HTML(f'<span class="dot"></span>Starting <b>{_esc(ref)}</b> …')
+                return ChipW(HU.classed(W.HBox([text]), "delfin-chip", "is-busy"), text)
+
+            _reuse(ref, ("starting", ref), _build)
         for _s, ref in list(self._closing.items()):
-            text = W.HTML(f'<span class="dot"></span>Closing <b>{_esc(ref)}</b> …')
-            chips[ref] = ChipW(HU.classed(W.HBox([text]), "delfin-chip", "is-busy"), text)
+
+            def _build(ref=ref) -> ChipW:
+                text = W.HTML(f'<span class="dot"></span>Closing <b>{_esc(ref)}</b> …')
+                return ChipW(HU.classed(W.HBox([text]), "delfin-chip", "is-busy"), text)
+
+            _reuse(ref, ("closing", ref), _build)
         for p in self._pending:
             if p.ref in chips:
                 continue
-            text = W.HTML(f'<span class="dot"></span><b>{_esc(p.ref)}</b> closed; its '
-                          'folder was kept')
-            rm = HU.icon_button("Remove", "Delete the preview folder (it has changes or "
-                                "was still in use)", "delfin-link-btn")
-            keep = HU.icon_button("Keep", "Keep the preview folder", "delfin-link-btn")
-            rm.on_click(lambda _b, s=p.slug: self.answer_close(s, True))
-            keep.on_click(lambda _b, s=p.slug: self.answer_close(s, False))
-            chips[p.ref] = ChipW(HU.classed(W.HBox([text, rm, keep]), "delfin-chip",
-                                            "is-error"), text)
-        self._chips = chips
-        self.chips.children = tuple(c.box for c in chips.values())
+
+            def _build(p=p) -> ChipW:
+                text = W.HTML(f'<span class="dot"></span><b>{_esc(p.ref)}</b> closed; its '
+                              'folder was kept')
+                rm = HU.icon_button("Remove", "Delete the preview folder (it has changes "
+                                    "or was still in use)", "delfin-link-btn")
+                keep = HU.icon_button("Keep", "Keep the preview folder", "delfin-link-btn")
+                rm.on_click(lambda _b, s=p.slug: self.answer_close(s, True))
+                keep.on_click(lambda _b, s=p.slug: self.answer_close(s, False))
+                return ChipW(HU.classed(W.HBox([text, rm, keep]), "delfin-chip", "is-error"),
+                             text)
+
+            _reuse(p.ref, ("pending", p.slug, p.ref), _build)
+        with self._render_lock:
+            self._chips = chips
+            self._chip_keys = keys
+            # Whatever the new row does not show is closed: a preview that
+            # ended, a chip that changed what it says. One left open is one
+            # the kernel sends again on every page reload for nothing.
+            replace_children(self.chips, tuple(c.box for c in chips.values()))
 
     def close_preview(self, s: str, ref: str = "") -> None:
         ref = ref or s

@@ -38,6 +38,7 @@ from delfin.agent.swarm import merge as _merge
 from delfin.agent.swarm import status as _status
 from delfin.agent.swarm import triage as _triage
 from delfin.agent.swarm.spec import SpecError, load_spec
+from delfin.dashboard.widget_lifecycle import replace_children
 
 
 def available_actions(_report: dict[str, Any] | None = None) -> tuple[str, ...]:
@@ -656,8 +657,8 @@ def create_tab(ctx: Any):
         if not spec_path or not Path(spec_path).exists():
             status_html.value = ("<em>No swarm.yaml loaded yet: pick or "
                                  "create one in step 1.</em>")
-            board_box.children = ()
-            waits_box.children = ()
+            replace_children(board_box, ())
+            replace_children(waits_box, ())
             return
         spec = load_spec(Path(spec_path))
         # The jobs _refresh_jobs just read: a RUNNING job of this spec is
@@ -671,14 +672,17 @@ def create_tab(ctx: Any):
                 f"<b>{_html.escape(card['name'])}</b> — "
                 f"{_html.escape(card['phase'])}<br>"
                 f"<small>{_html.escape(healths)}</small>"))
-        board_box.children = tuple(rows) or (
-            widgets.HTML("<em>No packages.</em>"),)
+        # The board is redrawn from the status on every refresh, so the cards
+        # it no longer shows are closed here; a whole board per refresh is
+        # what a running swarm's tab would otherwise keep in the kernel.
+        replace_children(board_box, tuple(rows) or (
+            widgets.HTML("<em>No packages.</em>"),))
         wait_rows = [widgets.HTML(
             f"<b>{_html.escape(w['member'])}</b> waits on: "
             f"{_html.escape(str(w.get('waits_on', '')))}")
             for w in waiting_panel(report)]
-        waits_box.children = tuple(wait_rows) or (
-            widgets.HTML("<em>Nothing waits on you.</em>"),)
+        replace_children(waits_box, tuple(wait_rows) or (
+            widgets.HTML("<em>Nothing waits on you.</em>"),))
         status_html.value = ""
 
     def _refresh_jobs() -> None:
