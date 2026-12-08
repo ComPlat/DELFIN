@@ -36,6 +36,17 @@ Codes are UCUM where UCUM defines one (the standard the draft names, E4), and
 UCUM writes a unit it does not define in square brackets -- the brackets are
 the code, not decoration.
 
+Where the numbers live: ``delfin.common.units``
+===============================================
+This module is the mechanism (codes, dimensions, the refusal of a
+cross-dimension conversion), not a second store of conversion factors. A
+factor DELFIN already states -- the energy conversions in
+:mod:`delfin.common.units` -- is read from there by the domain that registers
+the code, so a conversion through this table and the plain constant are one
+number. The ~40 open-coded factors elsewhere in ``delfin/`` migrate onto
+``delfin.common.units``, not onto this table: product code needs a float, not
+a registry.
+
 What this table does NOT do
 ==========================
 ``delfin/lab/units.py`` is a second table of the same shape, deliberately not
@@ -56,16 +67,15 @@ from dataclasses import dataclass
 
 from delfin.lab.units import UnitError
 
-#: CODATA 2018 constants. The electron charge, Planck constant, Boltzmann
-#: constant and Avogadro constant are exact by the 2019 SI redefinition; c is
-#: exact by definition.
+#: Defining constants of the SI (2019 redefinition): exact by definition, so
+#: no CODATA adjustment can change them and every science shares them. A
+#: MEASURED constant (an atomic unit, a particle mass) is not one of these;
+#: it belongs to the domain that uses it, and a conversion that already has a
+#: home in ``delfin.common.units`` is read from there, never restated.
 ELEMENTARY_CHARGE_C = 1.602176634e-19
 PLANCK_J_S = 6.62607015e-34
 SPEED_OF_LIGHT_M_S = 299792458.0
 AVOGADRO_PER_MOL = 6.02214076e23
-BOHR_RADIUS_M = 5.29177210903e-11
-#: Thermochemical calorie, exact by definition: 4.184 J.
-CALORIE_J = 4.184
 
 
 @dataclass(frozen=True)
