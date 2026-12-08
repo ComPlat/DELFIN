@@ -978,9 +978,9 @@ def test_the_kept_structure_does_not_depend_on_how_hard_the_ramp_ends():
     one answer, or the reported structure is an artefact of where the ceiling
     was set.
 
-    So the settle is asked from both ends the walk already has -- the loaded
-    end and the last level before the bond graph changed -- and keeps the lower
-    energy (under_load.settle_the_load_off).
+    So when the loaded end settles as more than one piece, the settle is asked
+    again from the last level before the bond graph changed, and a start that
+    recombines wins (under_load.settle_the_load_off).
     """
     import numpy as np
 
@@ -1069,7 +1069,8 @@ def _downhill(wells, start, pull=0.0):
 
 
 def _walk_a_diatomic(monkeypatch, wells, *, ramp, force_from=60.0,
-                     force_to=240.0, steps=6, calls=None):
+                     force_to=240.0, steps=6, calls=None,
+                     arrives=lambda start: True, no_first_energy=False):
     """walk_under_load on the diatomic, reporting what each settle did.
 
     *ramp* is the C-C distance each level of the walk relaxes to, one per
@@ -1077,6 +1078,11 @@ def _walk_a_diatomic(monkeypatch, wells, *, ramp, force_from=60.0,
     the case needs them.  What a settle does with a start is not handed over:
     every settle is a descent on *wells*, biased by the force it is given.
     *calls* is appended to, one entry per settle start asked.
+    *arrives* answers, for the C-C distance a settle started from, whether
+    that settle arrives -- what L-BFGS-B's ``success`` says of a real one; a
+    settle that does not arrive stops halfway down, as one that ran out of
+    iterations does.  *no_first_energy* makes the method refuse the unloaded
+    structure, as a self-consistent field that does not converge there does.
     """
     from delfin.dashboard import climb as _climb
 
@@ -1090,6 +1096,8 @@ def _walk_a_diatomic(monkeypatch, wells, *, ramp, force_from=60.0,
 
     class _Engine:
         def __call__(self, bohr):
+            if no_first_energy:
+                raise RuntimeError('no SCF convergence')
             return 0.0, np.zeros_like(np.asarray(bohr, dtype=float))
 
     class _FakeLoaded:
@@ -1123,16 +1131,21 @@ def _walk_a_diatomic(monkeypatch, wells, *, ramp, force_from=60.0,
             landed = _apart(bohr)
         return {'ok': True, 'bohr': _place(bohr, landed),
                 'energy': _surface(wells, landed) / _climb.HARTREE_IN_KCAL,
-                'gradients': 1}
+                'gradients': 1, 'converged': True}
 
     def _settle(loaded, start, also_from=None, *, reach=None,
                 should_stop=None):
         here = _apart(start)
         asked.append(round(here, 3))
         landed, energy = _downhill(wells, here)
+        arrived = bool(arrives(here))
+        if not arrived:
+            landed = here + 0.5 * (landed - here)
+            energy = _surface(wells, landed)
         out = _place(start, landed)
         return {'ok': True, 'bohr': out,
-                'energy': energy / _climb.HARTREE_IN_KCAL, 'gradients': 1}
+                'energy': energy / _climb.HARTREE_IN_KCAL, 'gradients': 1,
+                'converged': arrived}
 
     monkeypatch.setattr(load, '_Loaded', _FakeLoaded)
 
@@ -1238,3 +1251,161 @@ def test_a_walk_that_broke_nothing_is_settled_once(monkeypatch):
     assert got['gave'] is None, got['gave']
     assert got['settled'] is not None, 'the load was never taken off'
     assert len(asked) == 1, asked
+
+
+def _apart_in(rested):
+    """The C-C distance of a settled diatomic, in A."""
+    rows = [one.split() for one in rested['xyz'].splitlines()[2:] if one.strip()]
+    return float(rows[1][3]) - float(rows[0][3])
+
+
+def test_a_settle_that_did_not_arrive_is_not_published(monkeypatch):
+    """A release still on its way down is not where the structure landed.
+
+    Input: the ethane's surface (recombined at 1.52 A, shelf at 6.7 A) and a
+    ramp that ends on the shelf -- but neither settle arrives: L-BFGS-B ran
+    out of iterations from both starts ("STOP: TOTAL NO. OF ITERATIONS
+    REACHED LIMIT", ``success`` False), the case measured on a real ethane at
+    4.87-4.90 A and +130 kcal/mol, published as the settled structure.
+
+    Output: nothing settled.  The walk keeps its loaded points and says
+    nothing about where the load came off to, which is a smaller claim than
+    a broken bond that was only mid-journey.  Before: the loaded end's
+    unfinished geometry was published.
+    """
+    wells = [(1.52, 0.0, 20.0), (6.7, 130.0, 20.0)]
+    got, asked = _walk_a_diatomic(monkeypatch, wells,
+                                  ramp=[1.60, 1.90, 2.60, 4.80, 6.50],
+                                  force_to=240.0, arrives=lambda start: False)
+
+    assert got['ok'], got['status']
+    assert got['gave'] is not None, 'the ramp never recorded the break'
+    assert got['settled'] is None, got['settled']
+    assert len(asked) == 2, asked
+
+
+def test_a_near_side_that_arrived_wins_over_a_loaded_end_that_did_not(
+        monkeypatch):
+    """Only a settle that arrived is an answer, from either start.
+
+    Input: a surface whose only minimum is the shelf at 6.7 A; the loaded
+    end's settle runs out of iterations halfway down (6.6 A), the near
+    side's arrives -- on the shelf too, two pieces, so the "it recombined"
+    rule does not pick it.
+
+    Output: the near side's 6.7 A, the only settle that arrived.  Before:
+    the loaded end's unfinished 6.6 A was published.
+    """
+    got, asked = _walk_a_diatomic(monkeypatch, [(6.7, 130.0, 20.0)],
+                                  ramp=[1.60, 1.90, 2.60, 4.80, 6.50],
+                                  force_to=240.0,
+                                  arrives=lambda start: start < 4.0)
+
+    assert got['gave'] is not None, 'the ramp never recorded the break'
+    rested = got['settled']
+    assert rested is not None, 'the settle that arrived was dropped'
+    assert _apart_in(rested) == pytest.approx(6.7, abs=0.02), rested['xyz']
+    assert len(asked) == 2, asked
+
+
+def test_a_walk_whose_start_has_no_energy_still_reports_its_settle(
+        monkeypatch):
+    """No energy for the unloaded structure is no zero, not a crash.
+
+    Input: the method refuses the structure as it was handed over (a
+    self-consistent field that does not converge there), so the walk has no
+    zero to quote energies against; every level already reports 0.0 for
+    that reason.
+
+    Output: the walk completes and the settled structure is reported, its
+    energy 0.0 like every level's.  Before: ``float(free['energy']) - first``
+    with ``first`` None raised ``TypeError`` out of the walk.
+    """
+    got, _asked = _walk_a_diatomic(monkeypatch, [(1.40, 0.0, 40.0)],
+                                   ramp=[1.45, 1.50, 1.56, 1.62],
+                                   force_to=120.0, steps=4,
+                                   no_first_energy=True)
+
+    assert got['ok'], got['status']
+    assert got['settled'] is not None, 'the load was never taken off'
+    assert got['settled']['energy'] == 0.0, got['settled']
+    assert _apart_in(got['settled']) == pytest.approx(1.40, abs=0.02)
+
+
+def test_an_unreadable_shelf_keeps_the_loaded_end(monkeypatch):
+    """When the pieces cannot be counted, the loaded end is not overruled.
+
+    A control -- green on main as well, where the loaded end's is the only
+    settle.  With ``climb.pieces_in`` unable to answer, ``settled_pieces``
+    says 0, "cannot be said", and that is no reason to prefer the near side.
+
+    Input: a break on a surface with the reactant at 1.40 A and a product at
+    1.87 A; the loaded end settles into the product, the near side's start
+    into the reactant.  Output: the loaded end's 1.87 A.
+    """
+    def _cannot_count(*_a, **_k):
+        raise RuntimeError('no bonding table')
+
+    monkeypatch.setattr(load._climb, 'pieces_in', _cannot_count)
+    got, asked = _walk_a_diatomic(monkeypatch,
+                                  [(1.40, 0.0, 60.0), (1.87, 8.0, 60.0)],
+                                  ramp=[1.45, 1.55, 1.70, 2.20, 2.35],
+                                  force_to=200.0)
+
+    assert got['gave'] is not None, 'the ramp never recorded the break'
+    assert got['settled'] is not None
+    assert _apart_in(got['settled']) == pytest.approx(1.87, abs=0.02)
+
+
+@_needs_xtb
+def test_a_real_release_that_runs_out_of_iterations_is_not_published(
+        monkeypatch):
+    """The measured defect, on the real minimiser and the real ethane.
+
+    Every release is held to three L-BFGS-B iterations: the budget runs out
+    with the pieces still on their way back (the audit measured 4.87-4.90 A
+    and +130 kcal/mol published that way).  Output: no settled structure.
+    Before: the unfinished one was published.
+    """
+    real = load.relax_under_load
+
+    def _short(loaded, bohr, forces, **kw):
+        if not np.any(forces):
+            kw['steps'] = 3
+        return real(loaded, bohr, forces, **kw)
+
+    monkeypatch.setattr(load, 'relax_under_load', _short)
+    got = load.walk_under_load(
+        _ETHANE, [{'atom': 0, 'vector': (0.0, 0.0, 1.0)},
+                  {'atom': 1, 'vector': (0.0, 0.0, -1.0)}],
+        'gfn2', steps=10, force_to=260.0)
+
+    assert got['ok'], got['status']
+    assert got['gave'] is not None, 'the ramp never broke the C-C'
+    assert got['settled'] is None, got['settled']['xyz']
+
+
+@_needs_xtb
+def test_a_relaxation_says_whether_it_arrived():
+    """``converged`` is the minimiser's success, and a stop is not one."""
+    from delfin.dashboard import climb as _climb
+    found = _climb._elements(_ETHANE)
+    stretched = np.asarray(found['angstrom'], dtype=float).copy()
+    stretched[1, 2] -= 0.6
+    loaded = load._Loaded(found['symbols'], found['numbers'], stretched,
+                          'gfn2', 0, 0, None, 1)
+    try:
+        zero = np.zeros_like(loaded.bohr)
+        cut = load.relax_under_load(loaded, loaded.bohr, zero, steps=2,
+                                    reach=load.SETTLE_REACH)
+        whole = load.relax_under_load(loaded, loaded.bohr, zero,
+                                      reach=load.SETTLE_REACH)
+        stopped = load.relax_under_load(loaded, loaded.bohr, zero,
+                                        reach=load.SETTLE_REACH,
+                                        should_stop=lambda: True)
+    finally:
+        loaded.close()
+
+    assert cut['ok'] and cut['converged'] is False, cut['status']
+    assert whole['ok'] and whole['converged'] is True, whole['status']
+    assert stopped['converged'] is False, stopped['status']

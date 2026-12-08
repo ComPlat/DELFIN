@@ -360,12 +360,34 @@ def relax_under_load(loaded: _Loaded, bohr: Any, forces: Any, *,
     if not answered:
         return {'ok': False, 'bohr': settled, 'energy': None,
                 'gradients': spent['calls'], 'stopped': spent['stopped'],
-                'refused': spent['refused'],
+                'refused': spent['refused'], 'converged': False,
                 'status': 'the method had no answer for this geometry'}
+    # Whether it ARRIVED is a separate answer from whether the method had an
+    # energy for where it stopped.  L-BFGS-B stops at its iteration limit and
+    # still has an energy there ("STOP: TOTAL NO. of ITERATIONS REACHED
+    # LIMIT"), and a released ethane measured that way was published at
+    # 4.87-4.90 A and +130 kcal/mol, on its way back rather than back.  A stop
+    # is not an arrival either: ``biased`` hands the minimiser a zero gradient
+    # when ``should_stop`` fires, so it reports success.
+    converged = bool(getattr(answer, 'success', False)) and not spent['stopped']
     return {'ok': True, 'bohr': settled, 'energy': float(energy),
             'gradients': spent['calls'], 'stopped': spent['stopped'],
-            'refused': spent['refused'],
+            'refused': spent['refused'], 'converged': converged,
             'status': str(getattr(answer, 'message', '') or '')}
+
+
+def _rise_in_kcal(energy: Any, first: Any) -> float:
+    """*energy* against the unloaded structure, in kcal/mol.
+
+    The zero is the structure as it was handed over (:func:`walk_under_load`
+    says why).  When the method had no answer for that structure there is
+    nothing to be relative to, and every number of the walk reports 0.0
+    alike -- the levels always did, and the settle raised ``TypeError`` on
+    the subtraction instead.
+    """
+    if first is None:
+        return 0.0
+    return (float(energy) - float(first)) * _climb.HARTREE_IN_KCAL
 
 
 def settled_pieces(loaded: _Loaded, bohr: Any) -> int:
@@ -427,14 +449,26 @@ def settle_the_load_off(loaded: _Loaded, settled_from: Any,
     structure, a ring flip or a torsion turned over has no pre-break level)
     and one relaxation instead of two.
 
+    Only a settle that ARRIVED (``converged``) is an answer from its start:
+    one that ran out of iterations is a geometry on its way down, so its
+    pieces are not counted and it never wins over a start that arrived.
+    When neither arrived the result says ``converged: False`` and the walk
+    publishes nothing.
+
     Returns what :func:`relax_under_load` returns, plus ``settled_from``, which
     names the start the answer came from.
     """
-    load_end = relax_under_load(loaded, settled_from,
-                                np.zeros_like(np.asarray(settled_from,
-                                                        dtype=float)),
+    def _release(start: Any) -> Dict[str, Any]:
+        start = np.asarray(start, dtype=float)
+        return relax_under_load(loaded, start, np.zeros_like(start),
                                 reach=SETTLE_REACH, should_stop=should_stop)
-    holds = bool(load_end.get('ok') and load_end.get('energy') is not None)
+
+    def _arrived(answer: Dict[str, Any]) -> bool:
+        return bool(answer.get('ok') and answer.get('energy') is not None
+                    and answer.get('converged'))
+
+    load_end = _release(settled_from)
+    holds = _arrived(load_end)
     if also_from is None:
         # Nothing broke: the loaded end *is* the structure, and a second start
         # would be a relaxation of the same walk it already made.
@@ -447,13 +481,10 @@ def settle_the_load_off(loaded: _Loaded, settled_from: Any,
     if should_stop is not None and should_stop():
         return _said(load_end, 'the load')
 
-    near = relax_under_load(
-        loaded, _turned_onto(np.asarray(_gfn.coordinates_of(also_from['xyz']),
-                                        float).reshape(-1, 3) / _climb.BOHR,
-                             loaded.bohr),
-        np.zeros_like(loaded.bohr), reach=SETTLE_REACH,
-        should_stop=should_stop)
-    near_holds = bool(near.get('ok') and near.get('energy') is not None)
+    near = _release(_turned_onto(
+        np.asarray(_gfn.coordinates_of(also_from['xyz']),
+                   float).reshape(-1, 3) / _climb.BOHR, loaded.bohr))
+    near_holds = _arrived(near)
     if near_holds and settled_pieces(loaded, near['bohr']) == 1:
         # The near side found one piece where the shelf had more: recombined.
         return _said(near, 'before the bond gave')
@@ -461,14 +492,14 @@ def settle_the_load_off(loaded: _Loaded, settled_from: Any,
         # It settled as more than one piece and the near start did not put it
         # back together: the shelf stands.
         return _said(load_end, 'the load')
-    # Neither start holds together -- or the shelf could not be read at all,
-    # which is not a reason to prefer either.  The one that holds, the loaded
-    # end first; and when neither does, a refusal rather than an empty
-    # success.
+    # The shelf could not be read at all, which is not a reason to prefer
+    # either start: the loaded end, which arrived.  Otherwise the loaded end
+    # did not arrive, and the near side's answer is the one left -- arrived,
+    # or carrying its own ``converged: False`` / ``ok: False`` so the walk
+    # publishes nothing.
     if holds:
         return _said(load_end, 'the load')
-    return _said(near if near_holds or near.get('ok') is False else load_end,
-                 'before the bond gave')
+    return _said(near, 'before the bond gave')
 
 
 def _said(answer: Dict[str, Any], where: str) -> Dict[str, Any]:
@@ -584,8 +615,7 @@ def walk_under_load(xyz_text: str, loads: Sequence[Dict[str, Any]],
             here = _turned_onto(got['bohr'], loaded.bohr)
             point = {
                 'force': strength,
-                'energy': ((float(got['energy']) - first)
-                           * _climb.HARTREE_IN_KCAL) if first is not None else 0.0,
+                'energy': _rise_in_kcal(got['energy'], first),
                 'xyz': _climb.xyz_document(
                     symbols, here * _climb.BOHR,
                     f'pulled at {strength:.0f} kcal/mol/A'),
@@ -672,7 +702,12 @@ def walk_under_load(xyz_text: str, loads: Sequence[Dict[str, Any]],
             free = settle_the_load_off(loaded, settle_from,
                                         intact if gave is not None else None,
                                         should_stop=should_stop)
-            if free.get('ok') and free.get('energy') is not None:
+            # Only a settle that arrived is published.  One still on its way
+            # back is the load coming off but not yet gone; handed back as
+            # None the caller keeps the loaded points and says so, a smaller
+            # claim than a broken bond that was only mid-journey.
+            if (free.get('ok') and free.get('energy') is not None
+                    and free.get('converged')):
                 rested = _turned_onto(free['bohr'], loaded.bohr)
                 text = _climb.xyz_document(
                     symbols, rested * _climb.BOHR,
@@ -691,8 +726,7 @@ def walk_under_load(xyz_text: str, loads: Sequence[Dict[str, Any]],
                 # load and not about the molecule.
                 settled = {
                     'xyz': text,
-                    'energy': ((float(free['energy']) - first)
-                               * _climb.HARTREE_IN_KCAL),
+                    'energy': _rise_in_kcal(free['energy'], first),
                     'gradients': int(free.get('gradients') or 0),
                     'said': _gfn.graph_changed(
                         _gfn.bond_graph(points[0]['xyz']),
