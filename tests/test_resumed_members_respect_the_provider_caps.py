@@ -134,7 +134,14 @@ def test_a_resume_over_the_provider_cap_waits(waves, monkeypatch):
     assert _live("r") == ["b", "c"], _live("r")
     _one_cap(waves, monkeypatch, "prov", 2)
 
-    got = json.loads(M.h_resume("r", "a", "take your turn"))
+    # The resume's brief carries a sleep token, like the two members planted
+    # above, so the relaunched member is still a live process when the line
+    # below reads the state.  Measured 2026-12-08: a member whose brief has no
+    # `sleep:` token exits in 25 ms, and `_live()` then reports the member it
+    # just watched launch as gone -- the launch happened, the assertion about
+    # it raced it.  That is the flake CI reported for this test on 2026-12-07,
+    # not a cap that let a third member of one provider run.
+    got = json.loads(M.h_resume("r", "a", "sleep:60 take your turn"))
     assert got["resumed"] is False, got
     assert "prov" in got.get("why", ""), got
     assert got.get("queued") is True, got
