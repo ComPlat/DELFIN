@@ -11,7 +11,6 @@ from __future__ import annotations
 import inspect
 
 from delfin.agent import repl
-from delfin.agent import repl_fresh
 from delfin.dashboard import tab_agent
 
 # hook -> what it is; each must appear in BOTH surfaces' source.
@@ -54,6 +53,12 @@ def test_under_budget_the_prompt_is_sent_unchanged():
 
 def test_over_budget_the_turn_starts_fresh_with_the_prompt_kept(monkeypatch):
     archived = []
+    # `repl_fresh` is imported HERE, not at module level: on a tree without it
+    # this file must still COLLECT, so that the one test that needs the new
+    # module is red on that tree by failing here -- an ImportError at module
+    # level instead takes every other test in the file down uncollected, and a
+    # file that never ran is not a red test.
+    from delfin.agent import repl_fresh
     # `prepare_fresh_turn` is the dashboard's entry and it moved to
     # `repl_fresh`, so the archive it calls is resolved THERE. A patch on
     # `repl._archive_cut_history` would still be applied and never consulted:

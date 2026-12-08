@@ -96,7 +96,14 @@ def test_every_name_repl_had_before_the_move_is_still_there():
 
 
 @pytest.mark.parametrize("module,name", [
-    (module, name) for module, names in GROUPS.items() for name in names])
+    pytest.param(module, name,
+                 # A DOTTED parameter id is not readable by a JUnit-report
+                 # matcher that splits the case name on ".", which reads
+                 # `...[delfin.agent.repl.X]` as a name ending in "X]". The ids
+                 # are spelled without dots so a reader of the report can find
+                 # these cases at all; nothing they assert changes.
+                 id=f"{module.rsplit('.', 1)[-1]}-{name}")
+    for module, names in GROUPS.items() for name in names])
 def test_a_moved_name_is_the_same_object_in_both_modules(module, name):
     """Re-export, not a wrapper.
 
@@ -110,7 +117,10 @@ def test_a_moved_name_is_the_same_object_in_both_modules(module, name):
         f"repl.{name} is not {module}.{name}; the split has two copies")
 
 
-@pytest.mark.parametrize("module", sorted(GROUPS))
+@pytest.mark.parametrize("module", sorted(GROUPS),
+                         # Same reason as the parametrize above: a dotted id
+                         # is unreadable from the JUnit report.
+                         ids=lambda m: m.rsplit(".", 1)[-1])
 def test_no_new_module_imports_repl(module):
     """The split's one hard rule: no import-time cycle back into repl.
 
