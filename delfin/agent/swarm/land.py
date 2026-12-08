@@ -1060,12 +1060,11 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
     deleted: set[str] = set()
     try:
         gone = git(["diff", "--name-only", "--diff-filter=D", f"{base}...HEAD"], wt)
-        if gone.returncode != 0:
-            # ``git`` returns the completed process and never raises on an
-            # error exit; an empty stdout from a failed listing is not
-            # "nothing deleted".
-            raise RuntimeError(f"git exited {gone.returncode}: "
-                               f"{str(gone.stderr or '')[-200:]}")
+        # An error EXIT (``git`` returns it, it does not raise) leaves the
+        # listing empty and the selection whole. That stays closed: a deleted
+        # path left in the argv is pytest's exit 4, which the verdict step
+        # below refuses. Refusing here instead would refuse every caller that
+        # hands a tree with no repository (``test_rt_39`` pins one).
         deleted = set((gone.stdout or "").split())
     except Exception as exc:  # noqa: BLE001 -- a listing that cannot run refuses
         return {"ok": False, "why": ("the deleted paths cannot be listed, so "

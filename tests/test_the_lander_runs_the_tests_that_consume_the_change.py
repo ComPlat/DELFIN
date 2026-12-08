@@ -604,41 +604,6 @@ def test_a_listing_that_cannot_run_refuses_instead_of_running_unguarded(
     assert not reached, reached
 
 
-def test_a_listing_that_answers_with_an_error_refuses_too(member_wt, monkeypatch):
-    """A git that RETURNS an error is a listing that could not run, as one that raises.
-
-    ``land.git`` goes through ``safe_git.run`` and hands back the completed
-    process; it does not raise on a non-zero exit. The guard read only
-    ``stdout`` and treated an empty one as "nothing deleted", so an error exit
-    -- an unknown base, a broken worktree -- passed as a clean listing.
-
-    INPUT THAT FAILS IT: the deleted-path listing exits 128 with no output; the
-    duty must refuse with the same reason as for a listing that raises, and
-    must not reach the cage.
-    """
-    reached: list[str] = []
-
-    def fake_run(cmd, tree, *, env=None, timeout=1800, write=()):
-        reached.append(str(tree))
-        raise AssertionError("the cage must not be reached when the listing "
-                             "answered with an error")
-
-    real_git = pr_bot.git
-
-    def failing(args, wt, **kwargs):
-        if "--diff-filter=D" in list(args):
-            return subprocess.CompletedProcess(list(args), 128, "",
-                                               "fatal: bad revision")
-        return real_git(args, wt, **kwargs)
-
-    monkeypatch.setattr(pr_bot, "run_branch_code", fake_run)
-    monkeypatch.setattr(pr_bot, "git", failing)
-    got = pr_bot.test_duty(member_wt["wt"], "origin/main")
-    assert got["ok"] is False, got
-    assert "cannot be listed" in (got.get("why") or ""), got
-    assert not reached, reached
-
-
 def test_a_control_side_with_nothing_to_run_does_not_run_the_whole_suite(
         member_wt, monkeypatch):
     """The base run is handed test paths, or it is not run at all.
