@@ -180,6 +180,87 @@ def test_the_tick_says_once_that_the_store_it_read_was_damaged(waves_root):
         "the file moved aside is not the damaged one the tick read")
 
 
+def test_the_door_stays_shut_across_the_ticks_that_quarantined_the_store(
+        waves_root):
+    """F7, the half the quarantine alone did not close: the tick SAVES what
+    ``_load`` answered, so the quarantine was followed by a fresh, valid
+    ``{"model_holds": {}}`` -- and the door that had refused one tick earlier
+    answered ``None``, "nothing is held".
+
+    Found by the real run on this branch, not by the test above: that one
+    asserted the bytes were kept aside and never re-asked the door. The input
+    that fails this: a tick that quarantines and then writes an unmarked
+    empty state, which reopens the door with the held models still held.
+    """
+    path = guard._state_file()
+    path.write_text('{"model_holds": {"' + _MODEL + '": ')   # truncated
+    assert wave.held_by_mass_failure(_MODEL) == "hold-store-unreadable", (
+        "the control failed: a damaged store must shut the door first")
+
+    for tick_no in (1, 2):
+        guard.tick()
+        assert wave.held_by_mass_failure(_MODEL) == "hold-store-unreadable", (
+            f"the door reopened after tick {tick_no}: the store the tick "
+            f"wrote says the holds are empty, but they were lost, not "
+            f"emptied -- {sorted(p.name for p in path.parent.iterdir())}")
+
+    # The controls: repairing the store reopens the door (nothing is held),
+    # and a store that really holds the model still names its kind.
+    path.write_text(json.dumps({}))
+    assert wave.held_by_mass_failure(_MODEL) is None, (
+        "repairing the store must reopen the door -- it refused for good")
+    path.write_text(json.dumps({"model_holds": {_MODEL: {"kind": "mass-failure"}}}))
+    assert wave.held_by_mass_failure(_MODEL) == "mass-failure", (
+        "the control failed: a holding store must still name its kind")
+
+
+@pytest.mark.parametrize("damaged", [
+    "[1, 2]", "null", "42", '"text"', '{"model_holds": []}', "{broken",
+])
+def test_a_store_the_tick_cannot_read_is_never_overwritten(waves_root,
+                                                           damaged):
+    """Every store the tick cannot read is KEPT, and the door stays shut.
+
+    A store that parses to a list/``null``/number/string, or whose
+    ``model_holds`` is a list, is damage ``read_json_for_write`` does not
+    quarantine -- it moves a file aside only on ``StateFileUnreadable``. Two
+    consequences, both measured 2026-12-08 by the real run on this branch and
+    reproduced here before the fix: ``[1, 2]`` and ``null`` were overwritten
+    with the tick's fresh state (no copy kept), and ``{"model_holds": []}``
+    CRASHED the pass in ``_holds`` with ``AttributeError: 'list' object has no
+    attribute 'items'`` -- so every later check in that tick was skipped too.
+
+    The input that fails this: a tick that starts from ``{}`` for a parseable
+    but unreadable store, which overwrites the bytes and lets the door answer
+    "nothing is held"; the control is the same run over a store the tick CAN
+    read, which must not be moved aside.
+    """
+    path = guard._state_file()
+    path.write_text(damaged)
+    assert wave.held_by_mass_failure(_MODEL) == "hold-store-unreadable", (
+        f"{damaged!r}: the control failed -- unreadable must shut the door")
+
+    guard.tick()            # raises here and the test fails, as it must
+
+    kept = list(path.parent.glob(path.name + ".unreadable-*"))
+    assert kept, (f"{damaged!r}: the tick overwrote a store it could not "
+                  f"read: {sorted(p.name for p in path.parent.iterdir())}")
+    assert damaged in kept[0].read_text(), (
+        f"{damaged!r}: the bytes kept aside are not the ones the tick read")
+    assert wave.held_by_mass_failure(_MODEL) == "hold-store-unreadable", (
+        f"{damaged!r}: the door reopened after the tick that lost the holds")
+
+    # Control: a healthy store is read, not moved aside.
+    for p in kept:
+        p.rename(path)
+    path.write_text(json.dumps({"model_holds": {_MODEL: {"kind": "mass-failure"}}}))
+    guard.tick()
+    assert not list(path.parent.glob(path.name + ".unreadable-*")), (
+        "a readable store must never be moved aside")
+    assert wave.held_by_mass_failure(_MODEL) == "mass-failure", (
+        "a readable store's hold must survive the tick")
+
+
 # -- F9: the audit layer is not "active" when its chain was not read ---------
 
 def test_an_unread_chain_is_not_an_active_layer(tmp_path, monkeypatch):

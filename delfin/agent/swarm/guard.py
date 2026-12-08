@@ -214,18 +214,72 @@ def _load() -> dict:
     tick's own log.
     """
     global _STORE_NOTE
-    from ..state_file import read_json_for_write
+    from ..state_file import quarantine, read_json_for_write
     got, moved = read_json_for_write(_state_file(), default={})
     _STORE_NOTE = ""
     if moved is not None:
         _STORE_NOTE = (f"the tick's state {moved.name} could not be read and "
                        f"was moved aside; the holds it carried are unknown")
         _record_store_damage(_STORE_NOTE)
-    if isinstance(got, dict):
+        return _lost_holds(got)
+    why = _store_shape_damage(got)
+    if why is None:
         return got
-    _STORE_NOTE = f"{_state_file().name} does not hold a state object"
+    # A store that PARSES but is not the shape the tick reads is damage of the
+    # same kind as one that does not parse, and ``read_json_for_write`` does
+    # not move it aside -- it quarantines only on ``StateFileUnreadable``. Left
+    # at that, the tick started from ``{}`` and ``_save`` overwrote the damage
+    # (measured 2026-12-08 by the real run on this branch: ``[1, 2]`` and
+    # ``null`` kept no copy), and a dict whose ``model_holds`` is a list
+    # CRASHED the pass in ``_holds`` (``AttributeError: 'list' object has no
+    # attribute 'items'``), so no later check in that tick ran either.
+    aside = quarantine(_state_file())
+    _STORE_NOTE = (f"the tick's state {aside.name if aside else _state_file().name}"
+                   f" {why}; the holds it carried are unknown")
     _record_store_damage(_STORE_NOTE)
-    return {}
+    return _lost_holds({})
+
+
+def _store_shape_damage(got: object) -> str | None:
+    """Why *got* is not a state the tick can read, or None when it is one.
+
+    The tick's own writer always produces an object whose ``model_holds`` is
+    an object (``_holds`` does ``setdefault("model_holds", {})`` and ``_save``
+    dumps the whole state), so anything else came from outside the tick -- a
+    truncated write that happens to parse, a hand edit, another tool.
+    """
+    if not isinstance(got, dict):
+        return "does not hold a state object"
+    holds = got.get("model_holds")
+    if holds is not None and not isinstance(holds, dict):
+        return "holds a model_holds that is not an object"
+    return None
+
+
+#: State key recording that this store's holds were lost, not emptied.
+_HOLDS_UNKNOWN = "holds_unknown"
+
+
+def _lost_holds(got: object) -> dict:
+    """The state to carry on with, MARKED with the holds that were lost.
+
+    The tick ``_save``s what ``_load`` answers, so a quarantine alone was not
+    enough: the next ``_save`` wrote a fresh ``{"model_holds": {}}``, the file
+    parsed again, and the start door -- which had refused with
+    ``hold-store-unreadable`` one tick earlier -- answered ``None``, i.e.
+    "nothing is held". Measured 2026-12-08 by the real run on this branch and
+    reproduced here: ``door BEFORE tick: hold-store-unreadable`` /
+    ``door AFTER tick: None``. The held models are still held; only the record
+    of them was lost, so the store must say so until a person repairs it.
+
+    The mark lives IN the store rather than in a second file, so the one
+    reader every door already goes through (``model_holds``) sees it, it
+    survives a restart, and clearing it is the same act as repairing the
+    store.
+    """
+    state = dict(got) if isinstance(got, dict) else {}
+    state[_HOLDS_UNKNOWN] = _STORE_NOTE
+    return state
 
 
 #: What the last ``_load`` found wrong with the store, for ``_tick``'s report.
@@ -1318,6 +1372,14 @@ def model_holds() -> dict:
     # the fail-open this function exists to close, reachable with valid JSON.
     if not isinstance(state, dict):
         raise StateFileUnreadable(f"{path.name} does not hold a state object")
+    # The tick recorded that this store's holds were lost to a quarantine
+    # (``_lost_holds``). They are still held -- only the record of WHICH is
+    # gone -- so the store reads exactly like the damaged one it replaced:
+    # the door must keep refusing instead of answering "nothing is held".
+    if state.get(_HOLDS_UNKNOWN):
+        raise StateFileUnreadable(
+            f"{path.name} lost its holds to a quarantine: "
+            f"{str(state.get(_HOLDS_UNKNOWN))[:200]}")
     holds = state.get("model_holds")
     if holds is not None and not isinstance(holds, dict):
         raise StateFileUnreadable(f"{path.name} model_holds is not an object")
