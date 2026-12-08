@@ -245,16 +245,19 @@ def test_the_transcript_row_names_a_carriage_return():
 #
 # terminal_confirm.py, kit_confirm.py and dashboard/tab_agent.py are on
 # ``api_client._DEFAULT_PATH_PROTECTED_GLOBS``: a person confirms a change
-# to them, so an agent delivers the change as a patch under ``patches/``.
-# Each test below therefore checks whether its patch is applied, and SKIPS
-# with the reason when it is not (a bare base tree). It never passes by
-# finding nothing: the skip message names the patch to apply.
+# to them, so the change is delivered as a patch under ``patches/`` and a
+# tree without it does not have the behaviour. Each test below therefore
+# asserts that its patch is applied and FAILS naming the patch when it is
+# not. It must not skip: a skipped test never runs, so it is neither red on
+# a tree without the change nor green on one with it, and it reports
+# nothing either way.
 
 def test_the_terminal_dialog_shows_both_lines_inside_its_frame():
     import inspect
     from delfin.agent import terminal_confirm as tc
-    if "command_lines" not in inspect.getsource(tc.render_request):
-        pytest.skip("needs patches/terminal_confirm.approval-exact.patch")
+    assert "command_lines" in inspect.getsource(tc.render_request), (
+        "needs patches/terminal_confirm.approval-exact.patch: "
+        "render_request still draws the preview without the shared funnel")
     req = tc.ConfirmRequest(kind=tc.CONFIRM, tool="bash",
                             args={"command": TWO_LINES},
                             preview="$ " + TWO_LINES)
@@ -273,8 +276,9 @@ def test_the_terminal_dialog_shows_both_lines_inside_its_frame():
 def _kit_dialog(command: str) -> str:
     import inspect
     from delfin.agent import kit_confirm as kc
-    if "_visible_pre" not in inspect.getsource(kc):
-        pytest.skip("needs patches/kit_confirm_pre.patch")
+    assert "_visible_pre" in inspect.getsource(kc), (
+        "needs patches/kit_confirm_pre.patch: kit_confirm has no "
+        "_visible_pre, so it draws the command without the shared funnel")
     return kc._visible_pre("$ " + command)
 
 
@@ -289,8 +293,9 @@ def test_the_action_confirmation_list_keeps_every_line():
     import inspect
     from delfin.dashboard import tab_agent as T
     src = inspect.getsource(T._render_action_confirmation_html)
-    if "command_lines" not in src:
-        pytest.skip("needs patches/tab_agent_actions.patch")
+    assert "command_lines" in src, (
+        "needs patches/tab_agent_actions.patch: the action confirmation "
+        "list still joins the lines without the shared funnel")
     html = T._render_action_confirmation_html([TWO_LINES])
     assert COLLAPSED not in html
     assert "true\ngit stash pop" in html
