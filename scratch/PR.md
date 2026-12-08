@@ -119,7 +119,7 @@ run — the invariant chunk runs hit this cage's process memory budget
 selection was run in chunks instead of one process. A follow-up run should
 do the full suite in one process on a host whose budget allows it.
 
-**Test configuration changed**: `tests/conftest.py` -- a 7-line autouse fixture that restores the subagent preset registry after a test, adding no hook, no collection modifier, no report option and no addopts, so it cannot decide how a failure is reported. No `pytest.ini`, `setup.cfg`, `tox.ini`, or pytest section of `pyproject.toml` is touched. The full diff is under "Test configuration this bundle changes".
+**Test configuration changed**: tests/conftest.py -- a 7-line autouse fixture that restores the subagent preset registry after a test, adding no hook, no collection modifier, no report option and no addopts, so it cannot decide how a failure is reported. No pytest.ini, setup.cfg, tox.ini, or pytest section of pyproject.toml is touched. The full diff is under "Test configuration this bundle changes".
 
 ## Prior art
 
@@ -247,6 +247,10 @@ on the branch tree and on the extracted base tree, so the import crash that
 killed the old pair cannot reach these.
 
 ## Findings this bundle cannot clear, and why each stands
+
+tests/test_agent_software_build_e2e.py::test_full_agent_session -- red on the merged bundle, on the base AND on current main: pre-existing and host-bound, not this bundle's. The bundle changes neither bash_jobs.py, api_client.py nor this test (git diff --stat over the three is empty); its only conftest line restores a subagent dict in teardown, after yield, and cannot reach a job's status. Measured: this sandbox's background shell exits 126 in 0.068s, so `running` is False at 0.25s; the same file fails identically on a clean `git archive origin/main`.
+
+tests/conftest.py -- the stage's test-run-configuration finding, waived with the reason it cannot decide how a failure is reported: the seven added lines save `dict(SUBAGENT_PRESETS)` before `yield` and restore it after, adding no hook, no `pytest_collection_modifyitems`, no `--junitxml`, no `-p`, no marker and no addopts. The reported defect it repairs is measured elsewhere in this bundle: a test that reloaded the registry under its own settings left three presets missing for the next test in the same process.
 
 **1. Ten "not red on the base" ids — measured, not assumed.** I removed the one
 that was mine (see below) and measured the other eight on a tree of
