@@ -47,24 +47,28 @@ RUN, TID = "w98i", "zz-plant"
 #: duty runs the SAME code CI runs -- not a stand-in that mimics it.
 LEDGER_TEST = "tests/test_the_unmounted_ledger_points_at_live_code.py"
 
-#: The planted product module: ``calibration_record`` is defined at line 5
-#: of the BASE copy; the branch prepends three comment lines, which shifts
-#: the definition to line 8. The ledger row stays at :5 -- that is the
-#: planted drift, and it is the ONLY change the branch makes.
+#: The planted product module: ``calibration_record`` is its one definition.
+#: The branch RENAMES it and leaves the ledger row naming the old name (it
+#: used to prepend three comment lines and leave the row's ``:5`` stale -- a
+#: line anchor, which the ledger no longer reads: 2026-12-08 the row's anchor
+#: became the symbol's NAME, so only a rename or a move can break a row now,
+#: and a plain line shift must NOT. That line-shift case is pinned by
+#: ``tests/test_the_ledger_anchors_a_row_by_the_symbols_name.py``.)
 PLANTED_LAND = """\
 # planted copy of a product module
 from __future__ import annotations
 
 
 def calibration_record(model: str):
-    \"\"\"Planted definition; the ledger anchors it at line 5.\"\"\"
+    \"\"\"Planted definition; the ledger anchors this name.\"\"\"
     return None
 """
-SHIFT = "# line added by the member branch\n" * 3
+RENAME = "calibration_record"
+RENAMED_TO = "calibration_record_v2"
 
 PLANTED_LEDGER = (
     "# A planted ledger with the SAME row format as the real one.\n"
-    "test-only\tcalibration_record\tdelfin/agent/swarm/land.py:5\n"
+    "test-only\tcalibration_record\tdelfin/agent/swarm/land.py\n"
 )
 
 
@@ -109,11 +113,13 @@ def planted_tree(tmp_path, monkeypatch):
     _git("add", "-A", cwd=wt)
     _git("commit", "-qm", "base", cwd=wt)
     _git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=wt)
-    # The branch: shift the definition, leave the ledger row pointing at 5.
+    # The branch: RENAME the definition and leave the ledger row naming the
+    # old name. That is the rot a name anchor catches; a line shift is no
+    # longer one.
     land_p = wt / "delfin" / "agent" / "swarm" / "land.py"
-    land_p.write_text(SHIFT + land_p.read_text())
+    land_p.write_text(land_p.read_text().replace(RENAME, RENAMED_TO))
     _git("add", "-A", cwd=wt)
-    _git("commit", "-qm", "shift the definition, forget the ledger", cwd=wt)
+    _git("commit", "-qm", "rename the definition, forget the ledger", cwd=wt)
 
     run = tmp_path / RUN
     run.mkdir()
