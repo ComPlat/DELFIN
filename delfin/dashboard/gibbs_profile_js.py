@@ -165,7 +165,14 @@ _JS_ZOOM = r"""
     var done = drag;
     drag = null;
     svg.classList.remove("gibbs-panning");
-    swallowClick = (done.mode === "bar" && done.moved);
+    swallowClick = (done.mode === "bar");
+    if (done.mode === "bar" && !done.moved) {
+      // A press on a bar that did not move is a click. The pointer capture
+      // taken for the drag retargets the browser's own click event to the
+      // SVG, so it cannot be told which bar was pressed: report it here.
+      clickBar(done.bar);
+      return;
+    }
     if (done.mode === "pan" || !done.moved) { return; }
     var bars = Array.prototype.slice.call(svg.querySelectorAll(".gibbs-bar"));
     var me = bars.indexOf(done.bar);
@@ -207,6 +214,10 @@ _JS_CLICK = r"""
     if (swallowClick) { swallowClick = false; return; }
     var bar = barAt(ev.target);
     if (!bar) { return; }
+    clickBar(bar);
+  });
+
+  function clickBar(bar) {
     var name = bar.getAttribute("data-state");
     if (!name) { return; }
     if (!pathwayMode) {
@@ -221,7 +232,7 @@ _JS_CLICK = r"""
     pending.push(name);
     bar.classList.add("gibbs-selected");
     showPending();
-  });
+  }
 
   // The buttons are Python widgets; they set a CSS class on the SVG and the
   // live text here, so the two halves agree without a second channel.
