@@ -106,12 +106,37 @@ def redact_args(args: dict) -> str:
 
 
 def redact_preview(preview: str) -> str:
-    """Strip control characters, then mask credential-looking lines."""
+    """Strip control characters, then mask credential-looking lines.
+
+    Kept for the callers that hold the preview as TEXT (a window's
+    payload, a log line). A surface that DRAWS the preview asks
+    :func:`command_lines` instead: this one deletes an escape sequence,
+    which is right for storage and wrong for an approval, where the
+    reader has to see that the text contained one.
+    """
     text = rr.strip_control(str(preview or ""))
     out = []
     for line in text.splitlines():
         out.append(redact(line))
     return "\n".join(out)
+
+
+def command_lines(preview: str, *, max_lines: int = 0, width: int = 0,
+                  more: str = "more lines") -> list[str]:
+    """The lines an approval surface draws for *preview*.
+
+    The one funnel every renderer goes through (the terminal prompt, the
+    dashboard card, the Jupyter dialog, the phone). It composes the two
+    rules that were separate implementations before: the credential mask
+    (:func:`redact`, applied to the raw line) and the exact rendering of
+    control and invisible characters
+    (:func:`repl_render.visible_command`).
+
+    ``max_lines``/``width`` cut, and say by how much; a surface with room
+    for everything passes 0.
+    """
+    return rr.visible_command(preview, max_lines=max_lines, width=width,
+                              more=more, mask=redact)
 
 
 def _inline_args(args: dict) -> str:
@@ -196,32 +221,40 @@ class Confirm:
     # -- rendering ----------------------------------------------------------
     def _render(self, tool: str, args: dict, preview: str) -> None:
         name = rr.short_tool_name(tool) or tool or "?"
-        body = redact_preview(preview)
+        # Every line stays a line and every deceptive character is
+        # named: this prompt used to print `command=true` and then let
+        # the command's own newline start a row outside the frame, so
+        # `true\ngit stash pop` showed as the one word `truegit stash pop`.
         lines = [f"┌─ {name}"]
         if tool in _WRITE_TOOLS:
             lines.append("│  command:")
-            for ln in redact_args(args).splitlines() or ["{}"]:
-                lines.append("│    " + rr.truncate_middle(ln, 96))
-            if body.strip():
+            arg_rows = command_lines(redact_args(args), width=96) or ["{}"]
+            for ln in arg_rows:
+                lines.append("│    " + ln)
+            body = command_lines(preview)
+            if any(row.strip() for row in body):
                 lines.append("│  diff:")
                 lines.extend(self._diff_lines(body))
         else:
-            lines.append("│  command: " + rr.truncate_middle(
-                _inline_args(args), 96))
-            for ln in body.splitlines()[:24]:
-                lines.append("│  " + rr.truncate_middle(ln, 96))
+            arg_rows = command_lines(_inline_args(args), width=96)
+            lines.append("│  command: " + (arg_rows[0] if arg_rows else "{}"))
+            for ln in arg_rows[1:]:
+                lines.append("│            " + ln)
+            for ln in command_lines(preview, max_lines=24, width=96):
+                lines.append("│  " + ln)
         keys = ("[y] allow   [n] deny   [s] allow for this session"
                 + (f"   ({int(self.timeout_s)}s)" if self.timeout_s else ""))
         lines.append("└─ " + keys)
         self._say("\n".join(lines))
 
     @staticmethod
-    def _diff_lines(body: str, max_lines: int = 40) -> list[str]:
-        shown = body.splitlines()[:max_lines]
+    def _diff_lines(body: "str | list[str]", max_lines: int = 40) -> list[str]:
+        rows = rr.visible_command(body) if isinstance(body, str) else list(body)
+        shown = rows[:max_lines]
         out = []
         for ln in shown:
             out.append("│    " + ln)
-        hidden = max(0, len(body.splitlines()) - max_lines)
+        hidden = max(0, len(rows) - max_lines)
         if hidden:
             out.append(f"│    … {hidden} more diff lines")
         return out

@@ -1,0 +1,19 @@
+--- a/delfin/agent/terminal_confirm.py
++++ b/delfin/agent/terminal_confirm.py
+@@ -739,10 +739,18 @@ def render_request(req: ConfirmRequest, *, theme: rr.Theme | None = None,
+       body = _shown(rest).splitlines()
+       shown, hidden = body[:body_lines], max(0, len(body) - body_lines)
+       for line in shown:
+-          lines.append("│  " + rr.truncate_middle(line, max(20, width - 4)))
++          line_w = max(20, width - 4)
++          if len(line) > line_w:
++              # The counted cut from the funnel (repl_render.visible_command's
++              # rule), not a bare truncate_middle: a silent middle cut is the
++              # defect the real run measured (probe approval-long-command-cut,
++              # base side) -- the card said nothing about what was dropped.
++              lines.append("│  " + line[:line_w]
++                           + theme.dim(f"  … {len(line) - line_w} chars hidden"))
++          else:
++              lines.append("│  " + line)
+       if hidden:
+           lines.append(theme.dim(f"│  … {hidden} more lines"))

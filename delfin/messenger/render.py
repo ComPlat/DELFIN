@@ -75,6 +75,22 @@ def _code(text: str) -> str:
     return '```\n' + text.replace('```', "'''") + '\n```'
 
 
+def _shown_code(preview: str) -> str:
+    """A preview inside a code block, every deceptive character named.
+
+    The phone is a terminal-shaped surface: a real tab, a carriage return
+    or a bidi override in a command reads on a handset exactly as it
+    reads in a shell. The card draws through the same funnel as the
+    terminal prompt (``cli_approve.command_lines``), so the two cannot
+    disagree about what the command is. No line cap: a card already says
+    "Whole action: reply show" past ``SHORT_PREVIEW``, and the block that
+    IS drawn here is the whole of a short action.
+    """
+    from delfin.agent.cli_approve import command_lines
+    rows = command_lines(preview)
+    return _code('\n'.join(rows) if rows else '-')
+
+
 def _diff_file_name(preview: str) -> str:
     """The file a diff preview edits, from its ``+++ b/<path>`` header;
     '' when the preview does not name one."""
@@ -124,7 +140,7 @@ def approval_card(item: dict, machine: str = '') -> str:
             body = body.strip('\n') or preview
             lines, preview = body.splitlines(), body
     if lines and len(lines) <= SHORT_PREVIEW:
-        out.append(_code(preview))
+        out.append(_shown_code(preview))
     elif lines:
         out.append(t('Whole action: reply `{cmd}`.').format(
             cmd='show' if english() else 'zeige'))
@@ -168,7 +184,7 @@ def tap_line(token: str) -> str:
 
 def preview_block(item: dict) -> str:
     """The whole action of an approval, on ``show``."""
-    return _code(str(item.get('text') or '').strip('\n') or '-')
+    return _shown_code(str(item.get('text') or '').strip('\n') or '-')
 
 
 _FENCE = re.compile(r"```.*?```", re.S)

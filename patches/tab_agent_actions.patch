@@ -1,0 +1,18 @@
+--- a/delfin/dashboard/tab_agent.py
++++ b/delfin/dashboard/tab_agent.py
+@@ -5565,9 +5565,14 @@
+     """Render the proposed ACTION list as a compact preview."""
+     if not commands:
+         return ""
++    # Every line of each command, and every deceptive character named:
++    # a 160-character cut showed an approval that was not the command.
++    # cli_approve.command_lines is the same funnel as the dialog.
++    from delfin.agent.cli_approve import command_lines
+     rows = "".join(
+         f'<li style="font-family:monospace;font-size:11px;color:#92400e;'
+-        f'padding:2px 0;">{_html.escape(cmd[:160])}</li>'
++        f'padding:2px 0;white-space:pre-wrap;">'
++        f'{_html.escape(chr(10).join(command_lines(cmd, max_lines=8, width=120)))}</li>'
+         for cmd in commands
+     )
+     return (
