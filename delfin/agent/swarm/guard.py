@@ -650,6 +650,16 @@ def _log_stopped_before_boot(a: dict, boot: float) -> bool:
     member chose: nothing was written after the machine came back, so nothing
     ran after it. A log that cannot be stat'ed is NOT evidence of that -- it
     answers False, and the member keeps whatever its stage would have done.
+
+    False is the answer that resumes NOBODY, and that is the point: this
+    decision spends a member's error-resume budget and starts work in its
+    worktree, so it needs positive evidence, never the absence of a reading.
+    A log that is gone, or a record that names no ``log`` at all, is not a
+    reading; answering True there would start a member on nothing.
+
+    The case ``test_a_member_whose_log_cannot_be_read_is_not_resumed`` pins
+    this direction at the tick: with the member's log deleted it must not be
+    resumed, so a mutant that flips this ``return`` is killed.
     """
     try:
         return Path(a["log"]).stat().st_mtime < boot

@@ -44,6 +44,7 @@ from pathlib import Path
 
 import pytest
 
+from delfin.agent import proc_identity
 from delfin.agent.swarm import guard, mcp_server as M, wave
 
 _MEMBER = r'''
@@ -186,7 +187,19 @@ def test_a_member_the_reboot_ended_is_resumed_once(waves, monkeypatch):
     assert [r for r in first.get("reboot_resumes") or [] if r.get("id") == "arm"], first
     after = wave.load_state("rb1")["agents"]["arm"]
     assert after["pid"] != before, "the member the reboot ended was not resumed"
-    assert wave.alive(after["pid"]), "the resume recorded a pid and started nothing"
+    # Launch PROOF, not liveness: ``wave.alive`` here asked about a ~25 ms
+    # window (a stand-in member's whole life) and answered "started nothing"
+    # once in 16 runs on a cold import. The launch itself is what this case
+    # is about, and the launcher records it deterministically: ``resumes``
+    # is bumped only by ``wave._launch_resume``, and ``proc_start`` is that
+    # process's own start fingerprint (None when the launch could not read
+    # it). Wave.resume's other paths -- queued for room, still running,
+    # stopped by a person -- return without touching either.
+    assert int(after.get("resumes") or 0) >= 1, \
+        f"the resume recorded a pid and launched nothing: {after.get('resumes')!r}"
+    if proc_identity.process_start(after["pid"]) is not None:
+        assert after.get("proc_start") is not None, \
+            "the launch recorded no process fingerprint for a live pid"
     assert len(_events("rb1", "resumed_after_reboot")) == 1
 
     # The same boot, a second tick: the resume already happened.
@@ -289,6 +302,39 @@ def test_a_final_member_is_not_resumed_by_a_reboot(waves, monkeypatch):
     assert not [r for r in did.get("reboot_resumes") or [] if r.get("id") == "arm"], did
     assert wave.load_state("rb4")["agents"]["arm"]["pid"] == before
     assert not _events("rb4", "resumed_after_reboot")
+
+
+def test_a_member_whose_log_cannot_be_read_is_not_resumed(waves, monkeypatch):
+    """No log to read is NOT the reboot's evidence, and must not resume anyone.
+
+    This is the case that kills the surviving mutant at
+    ``guard._log_stopped_before_boot``'s ``except`` line: flipping that
+    ``return False`` to True resumes a member on the ABSENCE of a reading,
+    and every other case in this file stays green when it does -- measured,
+    not assumed: the land stage reported exactly this mutant surviving
+    against the eight cases that stood before this one.
+
+    The member is otherwise exactly the reboot case -- really gone, no
+    ``.final``, no hold marker, its log last written before the boot -- so
+    the boot question is the only thing between it and a resume. Deleting
+    the log removes the evidence without changing anything else: the tick
+    has nothing to compare against the boot moment, and must leave the
+    member where its stage can deal with it.
+
+    ``wave.alive`` is deliberately not asserted: a member that must NOT be
+    resumed is only ever asked whether its pid MOVED. Its whole life is
+    ~25 ms, so a liveness check races the process instead of the decision.
+    """
+    before = _started_and_ended(waves, "rb9", stages_on=False)
+    log = _log_before_boot(waves, "rb9")
+    log.unlink()
+    assert not log.exists(), "the case's premise: the log is gone"
+    _booted(monkeypatch, 10)
+    did = guard.tick()
+    assert not [r for r in did.get("reboot_resumes") or [] if r.get("id") == "arm"], did
+    assert wave.load_state("rb9")["agents"]["arm"]["pid"] == before, \
+        "a member with no readable log was resumed: the boot question answered on nothing"
+    assert not _events("rb9", "resumed_after_reboot")
 
 
 def test_a_held_member_is_left_to_the_person_holding_it(waves, monkeypatch):
