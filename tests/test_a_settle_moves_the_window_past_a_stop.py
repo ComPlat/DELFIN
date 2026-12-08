@@ -30,7 +30,7 @@ implementation that is wrong.
 
 This file is ADDED by the change, so the base does not hold it: it is red there
 because it is not there, and red again -- for the reason named above -- when
-copied onto the package's base. There are three cases here; the land duty runs
+copied onto the package's base. There are four cases here; the land duty runs
 each of them on both trees and says which came back red. Each case states which
 of the two it is measured to be.
 
@@ -193,5 +193,44 @@ def test_a_settlement_that_cannot_sweep_opens_no_window(swarm):
     settled = capacity.decide()
     assert settled["decision"] == "held", settled
     assert "stop is over" in settled["why"], settled
+
+
+def test_a_mark_that_cannot_be_looked_for_holds_the_decision(swarm):
+    """FAIL CLOSED: a stop mark nobody can ``stat`` is not an absent mark.
+
+    The detection asks by ``stat`` rather than ``exists`` because
+    ``Path.exists`` answers False for a permission error -- and a stop nobody
+    could see must hold the decision, not release it into a window that would
+    then measure the interval the stop covered. This is the arm that decides
+    that, and it cannot be reached through a real filesystem without root: a
+    mode-``000`` file is still stat-able by its owner, so the unreadable case is
+    raised at the seam instead.
+
+    A plain ``Path`` cannot raise here -- ``stat`` walks to the real one -- so
+    the mark is answered by a path whose ``stat`` reports what the filesystem
+    says when it will not answer at all.
+    """
+    _seed_cap(swarm, "m-a", 40)
+    _flag(swarm)
+    assert capacity.decide()["decision"] == "held"
+    (swarm["root"] / "EMERGENCY_STOPPED").unlink()
+    mark = swarm["root"] / ".capacity.stopped"
+    assert mark.exists(), "the held pass records the stop it saw"
+
+    real = type(mark)
+
+    class _Unanswerable(real):        # a path that cannot be looked for
+        def stat(self, *, follow_symlinks=True):
+            raise PermissionError("the mark cannot be looked for")
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(capacity, "_stop_mark", lambda: _Unanswerable(str(mark)))
+        got = capacity.decide()
+
+    # Held, and by the settle's own reason rather than by a missing mark: a
+    # decision that read this as "no stop" would open a window over the interval
+    # the stop covered.
+    assert got["decision"] == "held", got
+    assert "stop is over" in got["why"], got
 
 
