@@ -157,6 +157,44 @@ def test_a_created_path_diff_that_fails_is_refused_not_empty(repo,
 # -- the control: the same bundle, an honest diff ---------------------------
 
 
+def test_a_class_that_raises_anything_is_unmeasured_not_a_crash(repo,
+                                                                monkeypatch):
+    """RED on the branch before this fix: only ``RuntimeError``/``OSError``
+    were caught around the ``config_files`` / ``removed_invariants`` pair.
+
+    The sibling loop below it catches ``Exception``, and its comment claims all
+    the classes are fail-closed. The narrower tuple made that claim false for
+    this pair: a ``TypeError`` from a shape the code did not expect -- a
+    ``None`` stdout split, a handler returning the wrong type -- propagated out
+    of ``run``, which left the duty unanswered instead of recording NOT
+    MEASURED. A guard that cannot run must refuse and say why.
+
+    The exception raised here is ``AttributeError``, which no ``git`` refusal
+    produces: a refused diff comes back as a ``CompletedProcess`` with a
+    non-zero ``returncode`` and raises ``RuntimeError``. What is injected here
+    is a boundary answer of the wrong SHAPE -- the "handler returned something
+    the code did not expect" case -- so the test cannot pass by the diff
+    simply failing.
+    """
+    repo.change("delfin/fresh.py", "def fresh():\n    return 1\n")
+    repo.commit()
+    real = landcheck._git
+
+    class _NotAResult:
+        """No ``returncode``: reading it is the unexpected exception."""
+
+    def malformed(args, wt, **kw):
+        if args[:1] == ["diff"]:
+            return _NotAResult()
+        return real(args, wt, **kw)
+
+    monkeypatch.setattr(landcheck, "_git", malformed)
+    result = _result(repo)
+    unmeasured = " ".join(result["classes_not_measured"])
+    assert "config_files:" in unmeasured, result
+    assert result["ok"] is False
+
+
 def test_the_control_bundle_measures_both_classes(repo):
     """The control that must pass on BOTH trees: an honest diff, no defect.
 

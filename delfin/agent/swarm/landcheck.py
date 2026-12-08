@@ -2098,7 +2098,14 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
                     ("removed_invariants", lambda: removed_invariants(wt, at))):
         try:
             result[key] = fn()
-        except (RuntimeError, OSError) as exc:
+        except Exception as exc:
+            # ``Exception``, not ``(RuntimeError, OSError)``: a refused diff is
+            # RuntimeError, but a boundary answer of the wrong shape (a handler
+            # returning None, a None stdout being split, a property that
+            # raises) is the same finding -- the class was not measured -- and
+            # the narrower tuple let it propagate out of ``run``, leaving the
+            # duty unanswered instead of recording NOT MEASURED. This is what
+            # the sibling loop below catches, and what "fail closed" means.
             result["classes_not_measured"].append(
                 f"{key}: {type(exc).__name__}: {str(exc)[:200]}")
     # The five review classes, measured HERE -- before the cage is consulted and
@@ -2146,18 +2153,22 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
     # could not run says so; it never reads as "nothing resembles it".
     try:
         result["prior_art"] = prior_art(wt, base_sha)
-    except (RuntimeError, OSError, ValueError, IndexError) as exc:
+    except Exception as exc:
+        # ``Exception``, not a tuple of the shapes a git refusal happens to
+        # raise: "a search that could not run says so" has to hold for a search
+        # that could not run for ANY reason, or the field is absent and the
+        # bundle reads as having nothing resembling it. The error is reported
+        # by ``blocking_findings`` from ``prior_art_error`` below.
         result["prior_art_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
     try:
         _measure(wt, base_sha, result, timeout=timeout, cap=cap, started=started,
                  caged_pytest=caged_pytest)
-    except RuntimeError as exc:
-        # A run that left no verdict (no JUnit report, a report that is not
-        # one, the cage gone mid-duty) is a measurement NOT MADE, and the
-        # findings already known -- the shipped configuration above all --
-        # still reach the lander. A bundle whose ``pytest.ini`` has no
-        # section header stops pytest before it writes a report (measured
-        # 2026-12-06), and raising here dropped the P6 finding with it.
+    except Exception as exc:
+        # Any exception from the measurement is a measurement NOT MADE -- the
+        # reasoning below holds for every cause, not only the ``RuntimeError``
+        # family, and a ``TypeError`` from an unreadable shape is exactly the
+        # case where a silent absence would read as clean. ``CageUnavailable``
+        # is a ``RuntimeError`` subclass, so the branch below still sees it.
         result["not_measured"] = f"{type(exc).__name__}: {str(exc)[:300]}"
         from .branch_cage import CageUnavailable
         if isinstance(exc, CageUnavailable):
