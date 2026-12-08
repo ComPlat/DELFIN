@@ -176,7 +176,8 @@ SOFTWARE.
 ## 2. Downloaded at install time, not distributed
 
 DELFIN's installers fetch these programs from their upstream into
-`delfin/qm_tools`, `~/.delfin/qm_tools` or `~/.delfin/tools`. They are not part
+`delfin/qm_tools`, `~/.delfin/qm_tools`, `~/.delfin/tools` or
+`~/.local/share/delfin/bio_tools`. They are not part
 of any DELFIN sdist or wheel (`scripts/check_distribution.py` fails a build that
 contains them). Whoever redistributes a prepared installation that includes them
 (a container image, an environment archive, a cluster module) conveys them under
@@ -199,6 +200,9 @@ their Corresponding Source or a written offer for it.
 | rxembed | <https://github.com/aligfellow/rxembed> (commit 9c0ba5a6) | MIT | `python -m delfin.installer --install rxembed` (own environment, run as an external program) |
 | Molassembler (scine-molassembler 3.0.1) | <https://github.com/qcscine/molassembler> | BSD-3-Clause | `python -m delfin.installer --install molassembler` (own environment, run as an external program) |
 | MetalloGen | <https://github.com/kyunghoonlee777/MetalloGen> (commit fa26e2ad) | BSD-3-Clause | `python -m delfin.installer --install metallogen` (own environment, run as an external program with ORCA) |
+| smina 2019-10-15 | <https://sourceforge.net/projects/smina/> | GPL-2.0 (upstream project licence; OpenBabel-linked static executable) | `python -m delfin.installer --install smina` (fixed SHA-256; external executable, never bundled) |
+| GNINA 1.3.3 | <https://github.com/gnina/gnina/releases/tag/v1.3.3> | Upstream GPL/Apache licensing; the supplied OpenBabel-linked binary uses the GPL terms (see upstream `LICENSE.GNU` and README) | `python -m delfin.installer --install gnina` (fixed release URL and SHA-256; external executable, never bundled) |
+| ProteinMPNN (commit 8907e667) | <https://github.com/dauparas/ProteinMPNN/tree/8907e6671bfbfc92303b5f79c4b5e6ce47cdef57> | MIT | Externally supplied local scripts and model assets; script hashes checked before execution, never bundled or implicitly downloaded |
 | ORCA | <https://www.faccts.de/> | proprietary (ORCA EULA) | never downloaded; each user installs a licensed copy |
 
 A compiled terminal window (`tui/scripts/build-binary.ts`, `bun build --compile`)
