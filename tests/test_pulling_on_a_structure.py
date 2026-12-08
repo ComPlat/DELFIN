@@ -1022,3 +1022,219 @@ def test_the_kept_structure_does_not_depend_on_how_hard_the_ramp_ends():
     for force_to, (distance, energy) in answers.items():
         assert distance < 1.8, (force_to, distance)
         assert abs(energy) < 5.0, (force_to, energy)
+
+
+# ---------------------------------------------------------------------------
+# Which settle wins, and whether a second one is asked at all
+# ---------------------------------------------------------------------------
+# Above, the settle is built on a real ethane because the numbers are the
+# point.  Which start wins is a question about the walk's policy, so these
+# drive walk_under_load with a molecule whose energy surface is written down:
+# a diatomic along z whose energy depends only on the C-C distance, and whose
+# minimiser is a real descent on that surface.  Everything else the walk does
+# -- the ramp, the graph watch, the settle call, the structure and energy it
+# reports -- is the code in delfin/dashboard/under_load.py, unpatched.
+#
+# That is what makes the question answerable without xtb: a settle's answer is
+# decided by the basin its start belongs to, and here that is geometry.
+
+#: :data:`gfn_optimize.BOND_STARTS_AT` against two carbon radii: past this the
+#: module's own test calls the two atoms two pieces.
+_CC_APART = 1.3 * (0.76 + 0.76)
+
+
+def _surface(wells, d):
+    """The energy at *d* A on a surface made of parabolic wells."""
+    return min(energy + k * (d - centre) ** 2
+               for centre, energy, k in wells)
+
+
+def _downhill(wells, start, pull=0.0):
+    """Where a minimiser starting at *start* A lands, and what it lands at."""
+    def biased(d):
+        return _surface(wells, d) - pull * d
+
+    step = 0.002
+    here, value = float(start), biased(start)
+    for _ in range(20000):
+        down = biased(here - step)
+        up = biased(here + step)
+        if down < value and down <= up:
+            here, value = here - step, down
+        elif up < value:
+            here, value = here + step, up
+        else:
+            break
+    return here, _surface(wells, here)
+
+
+def _walk_a_diatomic(monkeypatch, wells, *, ramp, force_from=60.0,
+                     force_to=240.0, steps=6, calls=None):
+    """walk_under_load on the diatomic, reporting what each settle did.
+
+    *ramp* is the C-C distance each level of the walk relaxes to, one per
+    level -- the walk's own trajectory, handed over so the levels land where
+    the case needs them.  What a settle does with a start is not handed over:
+    every settle is a descent on *wells*, biased by the force it is given.
+    *calls* is appended to, one entry per settle start asked.
+    """
+    from delfin.dashboard import climb as _climb
+
+    asked = calls if calls is not None else []
+    levels = iter(ramp)
+
+    def _document(d):
+        return _climb.xyz_document(['C', 'C'],
+                                   np.array([[0.0, 0.0, 0.0],
+                                             [0.0, 0.0, d]]))
+
+    class _Engine:
+        def __call__(self, bohr):
+            return 0.0, np.zeros_like(np.asarray(bohr, dtype=float))
+
+    class _FakeLoaded:
+        symbols = ['C', 'C']
+
+        def __init__(self, symbols, numbers, angstrom, *more):
+            self.bohr = np.asarray(angstrom, dtype=float) / _climb.BOHR
+            self.engine = _Engine()
+
+        def close(self):
+            pass
+
+    def _place(bohr, d):
+        """*bohr* with the two atoms *d* A apart along z.
+
+        Along the axis from the first atom, so the distance is readable off
+        the document the walk hands back -- which is what the assertions
+        below check, and what :func:`climb.pieces_in` judges.
+        """
+        out = np.asarray(bohr, dtype=float).copy()
+        out[1] = out[0] + np.array([0.0, 0.0, d / _climb.BOHR])
+        return out
+
+    def _apart(bohr):
+        where = np.asarray(bohr, dtype=float)
+        return float(np.linalg.norm(where[1] - where[0]) * _climb.BOHR)
+
+    def _relax(loaded, bohr, forces, *, reach=None, should_stop=None):
+        landed = next(levels, None)
+        if landed is None:
+            landed = _apart(bohr)
+        return {'ok': True, 'bohr': _place(bohr, landed),
+                'energy': _surface(wells, landed) / _climb.HARTREE_IN_KCAL,
+                'gradients': 1}
+
+    def _settle(loaded, start, also_from=None, *, reach=None,
+                should_stop=None):
+        here = _apart(start)
+        asked.append(round(here, 3))
+        landed, energy = _downhill(wells, here)
+        out = _place(start, landed)
+        return {'ok': True, 'bohr': out,
+                'energy': energy / _climb.HARTREE_IN_KCAL, 'gradients': 1}
+
+    monkeypatch.setattr(load, '_Loaded', _FakeLoaded)
+
+    def _settling(loaded, start, forces, *, reach=None, should_stop=None):
+        """One descent: a load moves the geometry, no load settles it.
+
+        The walk calls both; the settle is always the zero-force call, which
+        is why one function stands in for both and the policy above it --
+        which start wins, and whether a second is asked -- is the code under
+        test rather than something this file re-implements.
+        """
+        if not np.any(forces):
+            return _settle(loaded, start)
+        return _relax(loaded, start, forces)
+
+    monkeypatch.setattr(load, 'relax_under_load', _settling)
+    got = load.walk_under_load(
+        _document(1.52),
+        [{'atom': 0, 'vector': (0.0, 0.0, 1.0)},
+         {'atom': 1, 'vector': (0.0, 0.0, -1.0)}],
+        'gfn2', steps=steps, force_from=force_from, force_to=force_to)
+    return got, asked
+
+
+def test_a_product_above_the_reactant_is_the_one_kept(monkeypatch):
+    """The product loses on energy, and must still be the structure kept.
+
+    Input: a walk whose load opens the structure to 2.20 A -- past the
+    covalent criterion, so the ramp records a break -- and a surface with two
+    bonded minima: the reactant at 1.40 A, and the product at 1.87 A sitting
+    8 kcal/mol ABOVE it.  Both are one piece; a ring opened to a diradical
+    that stays bonded is this shape, and so is an electrocyclic product.
+
+    Output: the product, 1.87 A and +8.0 kcal/mol.
+
+    On the base the settle kept whichever start landed lower, so the pre-break
+    start won with the reactant at 1.40 A and 0.0 -- the walk's product was
+    discarded and reported under the product's name.  Measured on the base:
+    1.40 A and 0.0 kcal/mol.
+    """
+    wells = [(1.40, 0.0, 60.0), (1.87, 8.0, 60.0)]
+    got, asked = _walk_a_diatomic(monkeypatch, wells,
+                                  ramp=[1.45, 1.55, 1.70, 2.20, 2.35],
+                                  force_to=200.0)
+
+    assert got['ok'], got['status']
+    assert got['gave'] is not None, 'the ramp never recorded the break'
+    rested = got['settled']
+    assert rested is not None, 'the load was never taken off'
+    rows = [one.split() for one in rested['xyz'].splitlines()[2:] if one.strip()]
+    apart = float(rows[1][3]) - float(rows[0][3])
+    assert apart == pytest.approx(1.87, abs=0.02), apart
+    assert rested['energy'] == pytest.approx(8.0, abs=0.1), rested['energy']
+
+
+def test_a_settle_that_lands_on_the_shelf_is_released_from_the_near_side(
+        monkeypatch):
+    """The case the second start exists for, and the control for the fix.
+
+    Input: the ethane's measured surface -- the recombined minimum at 1.52 A
+    and the shelf at 6.7 A, 130 kcal/mol up, with the ridge at 4.74 -- and a
+    ramp whose last level sits on the shelf.
+
+    Output: 1.52 A.  A start that has the pieces apart cannot answer whether
+    the pieces recombine, so the pre-break start is asked; it is the one that
+    finds the recombined minimum.  This holds on the base as well and is here
+    so the fix cannot buy the product by abandoning the second start: it is
+    the behaviour that must survive.
+    """
+    wells = [(1.52, 0.0, 20.0), (6.7, 130.0, 20.0)]
+    got, asked = _walk_a_diatomic(monkeypatch, wells,
+                                  ramp=[1.60, 1.90, 2.60, 4.80, 6.50],
+                                  force_to=240.0)
+
+    assert got['ok'], got['status']
+    rested = got['settled']
+    assert rested is not None, 'the load was never taken off'
+    rows = [one.split() for one in rested['xyz'].splitlines()[2:] if one.strip()]
+    apart = float(rows[1][3]) - float(rows[0][3])
+    assert apart == pytest.approx(1.52, abs=0.02), apart
+    assert len(asked) == 2, asked
+
+
+def test_a_walk_that_broke_nothing_is_settled_once(monkeypatch):
+    """Nothing broke, so there is no second basin to ask about.
+
+    Input: a ramp on a surface whose one minimum stays inside the covalent
+    criterion -- 1.40 A stretching to 1.75 A, still bonded by the module's own
+    test -- so the graph watch records nothing giving.
+
+    Output: one settle, from the loaded end.  A ring flip or a torsion turned
+    over has no pre-break level, and asking a second start there spends a
+    relaxation to re-find the minimum the first one already has.  On the base
+    both starts were asked regardless: measured, two settles for a walk that
+    broke nothing.
+    """
+    wells = [(1.40, 0.0, 40.0)]
+    got, asked = _walk_a_diatomic(monkeypatch, wells,
+                                  ramp=[1.45, 1.50, 1.56, 1.62],
+                                  force_to=120.0, steps=4)
+
+    assert got['ok'], got['status']
+    assert got['gave'] is None, got['gave']
+    assert got['settled'] is not None, 'the load was never taken off'
+    assert len(asked) == 1, asked

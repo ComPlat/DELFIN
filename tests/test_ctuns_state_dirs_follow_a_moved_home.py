@@ -174,8 +174,43 @@ def test_the_xdg_variables_decide_at_call_time(tmp_path, monkeypatch):
     assert {str((cfg / CTUN).resolve()), str((cache / CTUN).resolve())} <= dirs, dirs
 
 
+def test_a_moved_home_moves_the_xdg_roots_too(moved_home, tmp_path,
+                                              monkeypatch):
+    """The second anchor: with XDG roots set, the home still decides.
+
+    appdirs is steered by two things, and ``$HOME`` is only the first.  With
+    ``XDG_CONFIG_HOME`` and ``XDG_CACHE_HOME`` set to directories outside the
+    home -- which is what a great many desktops do -- appdirs builds ctun's
+    directories under those roots and never mentions ``$HOME`` at all, so a
+    path built from them is inside neither home.  A process that moved its
+    home then wrote into the USER'S XDG directories: the home it left behind,
+    by another name.
+
+    Input: both XDG roots set to the test's own scratch directories, and
+    ``Path.home`` moved the way ``conftest`` moves it.
+    Output: ctun's directories under the moved home's ``.config``/``.cache``;
+    neither XDG root created.  On the base: both created under the XDG roots
+    and nothing under the moved home.
+    """
+    env_home, reported = moved_home
+    cfg = tmp_path / "xdg-config"
+    cache = tmp_path / "xdg-cache"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(cfg))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache))
+
+    from delfin.remote import state_dirs
+    dirs = {str(Path(d).resolve()) for d in state_dirs()}
+
+    assert {str(reported / ".config" / CTUN),
+            str(reported / ".cache" / CTUN)} <= dirs, dirs
+    assert _ctun_dirs(cfg) == set(), (
+        f"the user's XDG config root was written to: {_ctun_dirs(cfg)}")
+    assert _ctun_dirs(cache) == set(), (
+        f"the user's XDG cache root was written to: {_ctun_dirs(cache)}")
+
+
 def test_an_ordinary_process_gets_exactly_what_it_got_before(tmp_path,
-                                                             monkeypatch):
+                                                              monkeypatch):
     """The control: when the two homes agree, the answer is unchanged.
 
     Every real run is this case. It has to stay byte-identical to the base

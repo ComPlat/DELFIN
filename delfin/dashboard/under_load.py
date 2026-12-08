@@ -368,14 +368,36 @@ def relax_under_load(loaded: _Loaded, bohr: Any, forces: Any, *,
             'status': str(getattr(answer, 'message', '') or '')}
 
 
+def settled_pieces(loaded: _Loaded, bohr: Any) -> int:
+    """How many separate structures *bohr* is, or 0 when it cannot be said.
+
+    The shelf test, and it is :func:`climb.pieces_in` doing the work: the same
+    covalent-radius bonding (:data:`gfn_optimize.BOND_STARTS_AT`) every other
+    bonding question in this module is asked with.  More than one piece means
+    there is no bond across the gap the load opened -- two radicals sitting
+    apart, which is the shelf and not a product.
+
+    Zero, never one, when the atom list is not at hand: a caller that cannot
+    answer the question must not be told the answer.
+    """
+    symbols = getattr(loaded, 'symbols', None)
+    if not symbols:
+        return 0
+    try:
+        return int(_climb.pieces_in(_climb.xyz_document(
+            list(symbols), np.asarray(bohr, dtype=float) * _climb.BOHR)))
+    except Exception:
+        return 0
+
+
 def settle_the_load_off(loaded: _Loaded, settled_from: Any,
                         also_from: Optional[Dict[str, Any]] = None, *,
                         should_stop: Optional[Callable[[], bool]] = None,
                         ) -> Dict[str, Any]:
-    """Let the structure settle with the load off, from both ends the walk has.
+    """Let the structure settle with the load off, and keep the real product.
 
     A minimiser from one start finds the minimum of the basin that start
-    belongs to, and a pulled-and-broken structure has two of them: the
+    belongs to, and a pulled-and-broken structure can have two of them: the
     recombined one and the shelf where two radicals sit apart.  Measured on an
     ethane pulled along its C-C under GFN2 with a ramp to 240 kcal/mol/A,
     released from the level it stopped at: 6.689 A apart and +130.2 kcal/mol,
@@ -383,53 +405,77 @@ def settle_the_load_off(loaded: _Loaded, settled_from: Any,
     same arrows, opposite answer -- so the reported structure depended on where
     the ramp's ceiling was set rather than on the molecule.
 
-    So it is asked from both ends and the lower energy is kept.  *also_from*
-    is the last level of the walk at which the structure was still bonded --
-    the geometry on the near side of the barrier -- and it is the start that
-    finds the recombined minimum every time (measured: 1.521 A from every start
-    from 4.95 to 5.60 A, where the loaded end alone settled anywhere from 4.5
-    to 6.2 A).  The loaded end is still offered because it is the only honest
-    start for a walk that broke nothing: a ring flip or a torsion turned over
-    has no pre-break level to fall back to, and releasing from where the ramp
-    stopped is the answer there.
+    So a start on the near side of the break is offered as well -- *also_from*,
+    the last level at which the structure was still bonded.  Measured, it finds
+    the recombined minimum every time: 1.521 A from every start from 4.95 to
+    5.60 A, where the loaded end alone settled anywhere from 4.5 to 6.2 A.
 
-    The comparison is on the plain energy of the two settled geometries, both
-    quoted against nothing -- the caller subtracts its own zero -- so the lower
-    one is a like-for-like comparison and not a preference for a start.
+    WHO WINS.  Not the lower energy.  Choosing between the two starts on the
+    plain energy keeps whichever landed lower, and a real product minimum --
+    a ring opened to a diradical that stays bonded, an electrocyclic product
+    sitting above the reactant it was pushed from -- is HIGHER than the relaxed
+    reactant the pre-break start falls back into.  Measured on the walk this
+    was reported against, that discarded the product and reported the reactant
+    under the product's name.  So the pre-break start is used in one case only:
+    when the loaded end settled on the shelf, i.e. as more than one piece by
+    :func:`settled_pieces` -- no bond between the pulled fragments inside the
+    covalent criterion the rest of the module uses.  Anything the loaded end
+    settles that still holds together is the product, higher or lower.
+
+    And when nothing broke there is nothing to ask twice: the second start is
+    skipped entirely, which is both the honest answer (the loaded end *is* the
+    structure, a ring flip or a torsion turned over has no pre-break level)
+    and one relaxation instead of two.
 
     Returns what :func:`relax_under_load` returns, plus ``settled_from``, which
     names the start the answer came from.
     """
-    starts = [('the load', settled_from)]
-    if also_from is not None:
-        starts.append(('before the bond gave', _turned_onto(
-            np.asarray(_gfn.coordinates_of(also_from['xyz']), float)
-            .reshape(-1, 3) / _climb.BOHR, loaded.bohr)))
+    load_end = relax_under_load(loaded, settled_from,
+                                np.zeros_like(np.asarray(settled_from,
+                                                        dtype=float)),
+                                reach=SETTLE_REACH, should_stop=should_stop)
+    holds = bool(load_end.get('ok') and load_end.get('energy') is not None)
+    if also_from is None:
+        # Nothing broke: the loaded end *is* the structure, and a second start
+        # would be a relaxation of the same walk it already made.
+        return _said(load_end, 'the load')
+    pieces = settled_pieces(loaded, load_end['bohr']) if holds else 0
+    if pieces == 1:
+        # It broke, and what came back holds together: that is the product,
+        # higher in energy than the reactant or not.  Not asked twice.
+        return _said(load_end, 'the load')
+    if should_stop is not None and should_stop():
+        return _said(load_end, 'the load')
 
-    best: Optional[Dict[str, Any]] = None
-    won = ''
-    failed: Optional[Dict[str, Any]] = None
-    for label, start in starts:
-        if should_stop is not None and should_stop():
-            break
-        got = relax_under_load(loaded, start, np.zeros_like(start),
-                               reach=SETTLE_REACH, should_stop=should_stop)
-        if not got.get('ok') or got.get('energy') is None:
-            if failed is None:
-                failed = got
-            continue
-        if best is None or float(got['energy']) < float(best['energy']):
-            best, won = got, label
-    if best is None:
-        # Neither start settled: hand back the first one's refusal rather than
-        # an empty success, and say nothing settled.
-        return failed if failed is not None else {
-            'ok': False, 'bohr': np.asarray(settled_from, dtype=float),
-            'energy': None, 'gradients': 0, 'stopped': False, 'refused': 0,
-            'status': 'the method had no answer for this geometry'}
-    best = dict(best)
-    best['settled_from'] = won
-    return best
+    near = relax_under_load(
+        loaded, _turned_onto(np.asarray(_gfn.coordinates_of(also_from['xyz']),
+                                        float).reshape(-1, 3) / _climb.BOHR,
+                             loaded.bohr),
+        np.zeros_like(loaded.bohr), reach=SETTLE_REACH,
+        should_stop=should_stop)
+    near_holds = bool(near.get('ok') and near.get('energy') is not None)
+    if near_holds and settled_pieces(loaded, near['bohr']) == 1:
+        # The near side found one piece where the shelf had more: recombined.
+        return _said(near, 'before the bond gave')
+    if holds and pieces != 0:
+        # It settled as more than one piece and the near start did not put it
+        # back together: the shelf stands.
+        return _said(load_end, 'the load')
+    # Neither start holds together -- or the shelf could not be read at all,
+    # which is not a reason to prefer either.  The one that holds, the loaded
+    # end first; and when neither does, a refusal rather than an empty
+    # success.
+    if holds:
+        return _said(load_end, 'the load')
+    return _said(near if near_holds or near.get('ok') is False else load_end,
+                 'before the bond gave')
+
+
+def _said(answer: Dict[str, Any], where: str) -> Dict[str, Any]:
+    """*answer* with the start it came from named beside it."""
+    out = dict(answer)
+    out['settled_from'] = where
+    return out
 
 
 def walk_under_load(xyz_text: str, loads: Sequence[Dict[str, Any]],
@@ -623,7 +669,8 @@ def walk_under_load(xyz_text: str, loads: Sequence[Dict[str, Any]],
                 settle_from = _turned_onto(
                     np.asarray(_gfn.coordinates_of(reached['xyz']), float)
                     .reshape(-1, 3) / _climb.BOHR, loaded.bohr)
-            free = settle_the_load_off(loaded, settle_from, intact,
+            free = settle_the_load_off(loaded, settle_from,
+                                        intact if gave is not None else None,
                                         should_stop=should_stop)
             if free.get('ok') and free.get('energy') is not None:
                 rested = _turned_onto(free['bohr'], loaded.bohr)
