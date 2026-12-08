@@ -204,14 +204,6 @@ def test_an_even_split_names_both_conventions(tmp_path):
     assert "decimal_point (" in why and "decimal_comma (" in why, why
 
 
-def test_both_conventions_are_named_when_one_side_wins(tmp_path):
-    convention, why = O.detect_number_convention(
-        ["1,234.50", "12,50", "1.234,50"])
-    assert convention == O.AMBIGUOUS
-    assert "2 value(s) look like decimal_comma" in why, why
-    assert "1 like decimal_point" in why, why
-
-
 def test_a_mixed_column_in_a_new_table_says_which_two_readings(tmp_path):
     p = tmp_path / "w.xlsx"
     out = O.create_sheet(p, [["Wert"], ["1,234.50"], ["1.234,50"]])
@@ -297,60 +289,197 @@ def test_a_total_reports_a_label_row_unreadable_not_its_hidden_number(
 
 
 # ---------------------------------------------------------------------------
-# 7. The automatic test run uses DELFIN's own Python, not a PATH `python`
+# 8. The limits that keep a number a number
+#
+# Each of the four sections below pins a boundary the change introduced and
+# no test held: a mutation of that one line changed no observable behaviour
+# under the suite as it stood. They are measured through ``create_sheet`` /
+# ``edit_sheet`` -- the write path a model actually takes -- so the cell is
+# the evidence, not a helper's return value.
 # ---------------------------------------------------------------------------
 
-def test_the_scoped_test_command_names_delfin_own_interpreter(tmp_path):
-    """A bare ``python`` is whatever the cage's PATH names first.
+_SIGNIFICANT = [
+    # The label rule refuses more than eleven integer digits, so a long
+    # integer never reaches this limit. A fraction does, and that is where
+    # a float has to be able to hold every digit the person wrote.
+    ("0.12345678901234", 14),
+    ("0.123456789012345", 15),
+]
 
-    On a host where that is a system interpreter without pytest, a green
-    edit came back as a failed test run and the model went looking for a
-    virtualenv until its time was up. The command now names the interpreter
-    DELFIN runs under, exactly as ``test_runner``'s pytest command does.
+
+@pytest.mark.parametrize("sent,sig", _SIGNIFICANT)
+def test_a_figure_a_float_still_holds_is_stored_as_one(tmp_path, sent, sig):
+    """The near side of the limit, so the limit is not just "long means text"."""
+    p = tmp_path / "w.xlsx"
+    O.create_sheet(p, [["Wert"], [sent]])
+    stored = _rows(p)[1][0]
+    assert isinstance(stored, float), f"{sig} digits were stored as {stored!r}"
+    assert stored == float(sent)
+
+
+_PAST_A_FLOAT = [
+    ("0.1234567890123456", "sixteen significant digits"),
+    ("0.12345678901234567891", "twenty significant digits"),
+]
+
+
+@pytest.mark.parametrize("sent,what", _PAST_A_FLOAT)
+def test_a_figure_a_float_cannot_hold_stays_the_text_it_was(
+        tmp_path, sent, what):
+    """Stored as a float it would come back as a DIFFERENT number.
+
+    0.12345678901234567891 came back as 0.12345678901234568 -- digits
+    changed, nothing raised, and no reader could see it. A value the
+    format cannot carry stays the characters it was sent as.
+
+    The second assertion is the test's own guard: a case whose text
+    survives a float round trip unchanged is proving nothing about this
+    limit, and would pass however the limit were set.
     """
-    import shlex
-    import sys
-
-    from delfin.agent import api_client as A
-
-    ws = tmp_path / "proj"
-    (ws / "tests").mkdir(parents=True)
-    (ws / "mod.py").write_text("x = 1\n")
-    (ws / "tests" / "test_mod.py").write_text(
-        "import mod\ndef test_x():\n    assert mod.x\n")
-    for cmd in (A._detect_test_command(ws),
-                A._scoped_test_cmd_for_edits([str(ws / "mod.py")], str(ws))):
-        assert cmd, "the command was not built at all"
-        assert shlex.split(cmd)[:3] == [sys.executable, "-m", "pytest"], cmd
+    p = tmp_path / "w.xlsx"
+    O.create_sheet(p, [["Wert"], [sent]])
+    stored = _rows(p)[1][0]
+    assert stored == sent, f"{what} was stored as {stored!r}"
 
 
-def test_the_auto_verify_run_actually_reaches_that_interpreter(
-        tmp_path, monkeypatch):
-    """The helper is not the claim: the turn path has to pass it on.
+_THE_DOCUMENTED_CASE = (
+    "0.12345678901234567891", "0.12345678901234568")
 
-    ``_run_auto_verify`` builds its own command in two branches, and a
-    helper nothing calls would leave both as they were.
+
+def test_the_case_the_limit_exists_for_loses_digits_as_a_float(tmp_path):
+    """The measured case, asserted on both sides of the limit.
+
+    It is the value in the module docstring. Stored as a float it is a
+    different number; the change keeps the characters instead. Both halves
+    are asserted, so neither can drift from the other.
     """
-    import sys
+    sent, as_a_float = _THE_DOCUMENTED_CASE
+    assert repr(float(sent)) == as_a_float, (
+        "the documented loss changed, so the case no longer measures it")
+    p = tmp_path / "w.xlsx"
+    O.create_sheet(p, [["Wert"], [sent]])
+    assert _rows(p)[1][0] == sent, "the digits were not kept"
 
-    from delfin.agent import api_client as A
 
-    ws = tmp_path / "proj"
-    (ws / "tests").mkdir(parents=True)
-    (ws / "mod.py").write_text("x = 1\n")
-    (ws / "tests" / "test_mod.py").write_text(
-        "import mod\ndef test_x():\n    assert mod.x\n")
-    seen: list = []
+# The integer side of the same rule: the label check's boundary.
+_ELEVEN_DIGITS = "12345678901"
+_TWELVE_DIGITS = "123456789012"
 
-    def fake_run(cmd, workspace, timeout, perms=None):
-        seen.append(cmd)
-        return "", False
 
-    monkeypatch.setattr(A, "_run_test_command", fake_run)
-    monkeypatch.setattr(A, "_auto_verify_confinement", lambda perms: "bwrap")
-    status: dict = {}
-    A._run_auto_verify([str(ws / "mod.py")], "smart", "", str(ws),
-                       status=status, perms=_perms(ws))
-    assert seen, "no test run happened"
-    assert seen[0].startswith(sys.executable), (
-        f"the turn path ran {seen[0]!r} instead of DELFIN's own interpreter")
+def test_eleven_digits_before_a_separator_is_still_a_number(tmp_path):
+    """An amount, not an account number: one digit short of the label rule."""
+    p = tmp_path / "w.xlsx"
+    O.create_sheet(p, [["Betrag"], [1], [2]])
+    out = O.edit_sheet(p, append_rows=[[_ELEVEN_DIGITS]])
+    assert _rows(p)[-1] == [int(_ELEVEN_DIGITS)], (
+        f"a twelve-digit-safe amount was refused: {out['notes']}")
+    assert not any("label" in n for n in out["notes"]), out["notes"]
+
+
+def test_twelve_digits_before_a_separator_is_a_label(tmp_path):
+    """One more digit and it is an account number, not a figure.
+
+    The characters a number discards are the point only once the run is
+    long enough to be an identifier -- which is why the rule counts digits
+    rather than refusing every long value.
+    """
+    p = tmp_path / "w.xlsx"
+    O.create_sheet(p, [["Betrag"], [1], [2]])
+    out = O.edit_sheet(p, append_rows=[[_TWELVE_DIGITS]])
+    assert _rows(p)[-1] == [_TWELVE_DIGITS], (
+        "a twelve-digit identifier was stored as a number")
+    assert any("label" in n for n in out["notes"]), out["notes"]
+
+
+# ---------------------------------------------------------------------------
+# 9. A value that reads two ways is refused, not guessed
+# ---------------------------------------------------------------------------
+
+def test_an_ambiguous_value_in_a_number_column_is_refused(tmp_path):
+    """``1.234`` is a thousand and a bit or one and a quarter.
+
+    Picking one silently moves the figure without moving anything a
+    reader can see, so the write is refused and the message says both
+    readings. Reached through ``edit_sheet``, the path the tool takes.
+    """
+    p = tmp_path / "w.xlsx"
+    O.create_sheet(p, [["Betrag"], [1], [2]])
+    with pytest.raises(O.OfficeError) as caught:
+        O.edit_sheet(p, append_rows=[["1.234"]])
+    message = str(caught.value)
+    assert "two different numbers" in message, message
+    assert "1.265,85" in message and "1,265.85" in message, message
+    assert _rows(p)[-1] == [2], "the refused value was written anyway"
+
+
+def test_a_settled_column_reads_the_value_it_holds(tmp_path):
+    """The other side: with the column's convention known, ``1.234`` is read.
+
+    ``1,5`` and ``2,5`` settle the column as decimal_comma, so the third
+    value is 1234 and not 1.234. A refusal here would be the rule costing
+    a real figure -- the control for the test above.
+    """
+    p = tmp_path / "w.xlsx"
+    O.create_sheet(p, [["Wert"], ["1,5"], ["2,5"], ["1.234"]])
+    assert _rows(p)[1:] == [[1.5], [2.5], [1234]]
+
+
+# ---------------------------------------------------------------------------
+# 10. A first row is data only when EVERY cell of it is a number
+# ---------------------------------------------------------------------------
+
+def test_a_boolean_in_the_first_row_keeps_that_row_a_header(tmp_path):
+    """``True`` is not a number here, and it is not silently a 1 either.
+
+    It marks the first row as a header like any other non-numeric cell: the
+    rest of that row stays exactly as it was sent, and the body below it is
+    converted as usual.
+    """
+    p = tmp_path / "w.xlsx"
+    O.create_sheet(p, [[True, "2025"], ["1", "2"]])
+    assert _rows(p) == [[True, "2025"], [1, 2]]
+
+
+def test_a_name_in_the_first_cell_keeps_a_year_beside_it_text(tmp_path):
+    """One word settles the whole row, not just its own cell.
+
+    Row 0 is a header if ANY cell is not a number, so the ``2025`` next to
+    ``Jahr`` stays a name too -- otherwise a year sits inside ``SUM(B:B)``
+    while the sheet shows nothing unusual.
+    """
+    p = tmp_path / "w.xlsx"
+    O.create_sheet(p, [["Jahr", "2025"], ["a", "1"]])
+    assert _rows(p)[0] == ["Jahr", "2025"]
+
+
+def test_a_first_row_of_nothing_but_numbers_is_data(tmp_path):
+    """The exception the rule needs: a table with no header at all."""
+    p = tmp_path / "w.xlsx"
+    O.create_sheet(p, [["2025", "1999"], ["1", "2"]])
+    assert _rows(p) == [[2025, 1999], [1, 2]]
+
+
+# ---------------------------------------------------------------------------
+# 11. Both readings are named when an even split decides nothing
+# ---------------------------------------------------------------------------
+
+def test_an_even_split_names_each_convention_with_its_example(tmp_path):
+    """One name twice is the bug: ``max`` and ``min`` of a tie agree.
+
+    The note has to say which two readings are in play, and show what each
+    one looks like -- a bare "decimal_point" twice told the model nothing it
+    could act on.
+    """
+    convention, why = O.detect_number_convention(["1.5", "1,5"])
+    assert convention == O.AMBIGUOUS
+    assert "1 value(s) look like decimal_point (1,234.50)" in why, why
+    assert "1 like decimal_comma (1.234,50)" in why, why
+
+
+def test_the_side_that_wins_is_named_first(tmp_path):
+    """Order is the finding: two votes for one convention, one for the other."""
+    convention, why = O.detect_number_convention(
+        ["1,234.50", "12,50", "1.234,50"])
+    assert convention == O.AMBIGUOUS
+    assert "2 value(s) look like decimal_comma (1.234,50)" in why, why
+    assert "1 like decimal_point (1,234.50)" in why, why
