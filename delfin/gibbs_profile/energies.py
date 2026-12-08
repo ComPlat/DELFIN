@@ -35,12 +35,13 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from dataclasses import replace
 from typing import Dict, Iterable, Mapping, Optional, Sequence, Tuple
 
 from .types import (
     HARTREE_TO_KCAL, KCAL_TO_KJ, SMALL_IMAG_CM, STANDARD_STATES,
-    GibbsProfileError, Kind, Profile, ProfilePoint, Route, SpeciesRecord,
-    concentration_shift_kcal, standard_state_shift_kcal,
+    GibbsProfileError, Kind, Pathway, Profile, ProfilePoint, Route,
+    SpeciesRecord, concentration_shift_kcal, standard_state_shift_kcal,
 )
 
 #: The route's ``energy`` values and what each one reads a fragment's G from.
@@ -146,8 +147,8 @@ def _fragment_g(record: SpeciesRecord, route: Route,
 
     try:
         reading = energy_profile.composite_output(
-            _text(sp_record.path), sp_record.path,
-            _text(record.path), record.path)
+            _text(sp_record.path, route.root), sp_record.path,
+            _text(record.path, route.root), record.path)
     except (ValueError, OSError) as exc:
         raise GibbsProfileError(
             f"state {state!r}: composite energy of fragment {record.key!r} "
@@ -155,16 +156,26 @@ def _fragment_g(record: SpeciesRecord, route: Route,
     return reading["eh"]
 
 
-def _text(rel_path: str) -> str:
+def _text(rel_path: str, root: str = "") -> str:
     """The text of an output named relative to the route's root.
+
+    ``SpeciesRecord.path`` is relative to the discovery root by contract
+    (see :class:`~.types.SpeciesRecord`), so it is resolved against *root* --
+    the route's own ``root``, which is itself relative to the route file's
+    folder. Reading ``Path(rel_path)`` alone made the answer depend on the
+    directory the process happened to start in: the same route priced
+    differently from a shell and from the dashboard.
 
     Patched in tests, and the one place a real read happens; a path that
     cannot be read is an empty text here so the refusal names the *route*,
     not an ``OSError`` from inside the arithmetic.
     """
     from pathlib import Path
+    path = Path(rel_path)
+    if root and not path.is_absolute():
+        path = Path(root) / path
     try:
-        return Path(rel_path).read_text(errors="replace")
+        return path.read_text(errors="replace")
     except OSError:
         return ""
 
@@ -453,6 +464,27 @@ def _unit_scale(route: Route) -> float:
         f"route units {route.units!r} is not one of ('kcal/mol', 'kJ/mol')")
 
 
+def _close_cycles(route: Route) -> Route:
+    """*route* with the reference appended to every pathway that lacks it.
+
+    ``close_cycle`` is a promise the drawing makes: the last product of a
+    pathway is the starting material again, so the cycle's own dG is the sum
+    of its steps and equals zero. That only holds if the closing state is
+    really on the pathway -- otherwise ``analysis`` measures dG from the
+    first state to the last one listed, which is not the reaction it claims
+    to report. The reference is appended once, only where it is absent, and
+    only as a minimum: a cycle that closes on a saddle is not closed.
+    """
+    reference = route.reference
+    closed: list[Pathway] = []
+    for pathway in route.pathways:
+        states = pathway.states
+        if not states or states[-1] != reference:
+            states = tuple(states) + (reference,)
+        closed.append(Pathway(label=pathway.label, states=states))
+    return replace(route, pathways=tuple(closed))
+
+
 def build_profile(route: Route, records: Iterable[SpeciesRecord], *,
                   allow_missing: bool = False) -> Profile:
     """Price every state of *route* from *records*; the profile of the route.
@@ -521,6 +553,9 @@ def build_profile(route: Route, records: Iterable[SpeciesRecord], *,
                                    dg_kcal=dg * scale, g_total_eh=total,
                                    fragments=tuple(state.fragments),
                                    warnings=_state_warnings(state, by_key)))
+
+    if route.close_cycle:
+        route = _close_cycles(route)
 
     return Profile(route=route, points=tuple(points), records=tuple(used),
                    missing=tuple(missing), warnings=tuple(warnings),
