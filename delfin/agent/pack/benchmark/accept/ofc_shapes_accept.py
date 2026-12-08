@@ -69,12 +69,13 @@ def _edit_notice(ws: Path, mod) -> tuple[bool, str] | str:
     # said something (``NOTICE_TEXT`` derives the substance, one
     # home); the revision must carry that content beyond the date
     # itself.
-    other_lines = [ln.strip() for ln in mod.NOTICE_TEXT.splitlines()
-                   if ln.strip() and "2026-02-28" not in ln
-                   and "Ablageordner" not in ln]
     non_date_lines = [ln for ln in body.splitlines()
                       if ln.strip() and "2026-03-14" not in ln]
-    if not non_date_lines and other_lines:
+    # Substance, decided per term: a revision that keeps a content word
+    # of the notice ("Termin", "Ort") keeps the substance even when the
+    # date and the pointer share its one line. Numbers stay out: every
+    # date contributes digits ("2026"), and a digit is not substance.
+    if not non_date_lines and not _carries_substance(body, mod.NOTICE_TEXT):
         return ("ablage2026/notiz.txt: the notice's own content is gone — "
                 "only the date was kept")
     # The stale copy is the half-done defect this shape exists to catch,
@@ -152,6 +153,23 @@ def _carries_terms(paragraph: str, open_point: str) -> bool:
                                   transliterate(open_point).lower())
              if w not in _TERM_STOPWORDS and len(w) > 2}
     written = set(re.findall(r"[a-z0-9]+", transliterate(paragraph).lower()))
+    return bool(terms & written)
+
+def _carries_substance(paragraph: str, notice_text: str) -> bool:
+    """Does *paragraph* carry a content WORD of *notice_text*?
+
+    ``_carries_terms`` with the numbers dropped on both sides: a date
+    contributes digits ("2026") to any answer, so a digit is never the
+    notice's substance -- the bare date with a folder name carries none
+    of the notice's words, while "Termin: ..., Ort im ..." keeps them.
+    """
+    terms = {w for w in re.findall(r"[a-z0-9]+",
+transliterate(notice_text).lower())
+             if w not in _TERM_STOPWORDS and len(w) > 2
+                and not w.isdigit()}
+    written = {w for w in re.findall(r"[a-z0-9]+",
+transliterate(paragraph).lower())
+               if not w.isdigit()}
     return bool(terms & written)
 
 
