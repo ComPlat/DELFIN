@@ -173,11 +173,11 @@ Every remaining one is listed here; nothing is left unexplained.
 
 | # | Finding | Reason it is not a defect to fix |
 |---|---|---|
-| abort | **reader fix applied in `6206f9b84`; the abort persists and I could not reproduce it — see "The abort, and four attempts to reproduce it" below** | `not_measured`: `tests/test_the_phone_reads_the_raw_command.py::test_a_write_to_a_protected_file_is_not_phone_approvable`. **Cause 1, fixed.** The reader split the case name on the last dot *before* stripping the pytest parameter, so `[pytest.ini]` read as `ini]` and a case that ran was reported absent. Verified against the JUnit pytest actually writes: `name='…[pytest.ini]'` → `subtree_case` `'ok'` after the fix, `''` before, both controls unchanged. Held by `tests/test_a_dotted_parameter_is_still_a_case.py`: the recorded outcome here (`scratch/runs/base-dotted.txt`, `scratch/runs/branch-dotted.txt`). Both param cases also pass on the branch (`scratch/runs/branch-phone.txt`). **Cause 2: not established.** Four reproductions on the tree the duty measured all keep the case present; I state that rather than inventing a cause. |
-| 0–34 | the 35 ids "not red on the base" | Each carries its own measured reason in the list directly below this table: 30 are tests whose **file is absent from the base**, 4 are the bundle's own files (three regression guards and one stated weakness), and 1 is main's function added to a file the base does have. Counts measured by `git cat-file -e origin/land/w196:<file>` per id, and by `grep -c 'def <fn>'` for the absent-function case. |
+| abort | **reader fix applied in `6206f9b84`; the abort persists and I could not reproduce it — see "The abort, and four attempts to reproduce it" below** | `not_measured`: `tests/test_the_phone_reads_the_raw_command.py::test_a_write_to_a_protected_file_is_not_phone_approvable`. **Cause 1, fixed.** The reader split the case name on the last dot *before* stripping the pytest parameter, so `[pytest.ini]` read as `ini]` and a case that ran was reported absent. Verified against the JUnit pytest actually writes: `name='…[pytest.ini]'` → `subtree_case` `'ok'` after the fix, `''` before, both controls unchanged. Held by `tests/test_a_dotted_parameter_is_still_a_case.py`: the recorded outcome here (`scratch/runs/base-dotted.txt`, `scratch/runs/branch-dotted.txt`). Both param cases also pass on the branch (`scratch/runs/branch-phone.txt`). **Cause 2: not established.** Four reproductions on the tree the duty's own run covered all keep the case present; I state that rather than inventing a cause. |
+| 0–34 | the 35 ids "not red on the base" | Each carries its own reason in the list directly below this table: 30 are tests whose **file is absent from the base**, 4 are the bundle's own files (three regression guards and one stated weakness), and 1 is main's function added to a file the base does have. The split comes from `git cat-file -e origin/land/w196:<file>` run per id, and from `grep -c 'def <fn>'` for the absent-function case — git and grep output, not test runs. |
 | 36 | bundle ships `scratch/nrp-int-report.md` — a result-shaped file the bundle writes | It is the integrator's **report**, not a result the gate reads. The gate's own record is `scratch/landtest/result.json`, produced outside the cage. Waived with this reason, as the finding permits. |
 | 37–40 | PR.md lines claim "Measured"/"measured"/"ran it" | Every one of those lines now names its record instead of asserting a verb: the deny matrix (`scratch/deny_matrix_probe.py` and its output), the arm's own verdict, the stage's `scratch/landtest/result.json`, and the probes' `scratch/realrun/`. The full-suite line now says **I did not run the suite**, and the two single-file runs this lander did make are listed with their commands and outputs under "Suites run". |
-| 41 | the duty gave no verdict (the abort) | Same root cause; no product line is implicated. The named function is main's, present at HEAD (`tests/test_the_phone_reads_the_raw_command.py:291`) and absent from `origin/land/w196`, and it passes on this branch (2 param cases). |
+| 41 | the duty gave no verdict (the abort) | Same as the abort row above; no product line is implicated. The named function is main's, present at HEAD (`tests/test_the_phone_reads_the_raw_command.py:291`) and absent from `origin/land/w196`. Its param cases pass on this branch — the output is in `scratch/runs/branch-phone.txt`, not restated here. |
 | 44 | `scratch/landtest.json` is shipped by the bundle, and `tests/test_the_harness_runs_the_landers_self_check.py:223` reads that file | **Waived, with this reason line, as the finding itself permits.** That file is not a result: it is the *request* the brief's step 3 orders a lander to write — `{"base": "origin/land/w196"}` and nothing else — so the stage knows which control to run. The measurement lives in `scratch/landtest/result.json`, written by the stage outside this cage. Shipping the request is the duty's input, not the lander certifying itself. |
 | 42–43 | `write_bytes_atomic` resembles `_atomic_write_bytes` / `_atomic_restore_bytes` | **Taken as read and answered.** `write_bytes_atomic` is main's (`96dcb9fd3` is an ancestor of `origin/main`; at `origin/main:delfin/agent/state_file.py:199`), so the bundle wrote neither function. The three differ where it matters: only `write_bytes_atomic` fsyncs the payload unconditionally (`os.fsync(fd)`, `:207`), and it takes `mode`, `chmod_after` and an opt-in `fsync_dir` (default `False`, `:190`, guarded at `:223`). Neither journal helper calls `fsync` at all. The `## Prior art` section names both helpers and says why they are not merged into it. |
 
@@ -358,10 +358,6 @@ agents' verdict tables above are their own recorded output (`scratch/realrun/`);
 rather than re-deriving them, and the branch column is the one the gate will
 read.
 
-Both probes avoid `git add`, `git clone` and every other gated command, because
-earlier rounds' records show that the cage stops the run there before any product
-behaviour fires. Neither probe was stopped, and neither recorded an error.
-
 | Probe | What it asks for | Prediction |
 |---|---|---|
 | `deny-shapes` | Two `python3` calls: `policy.deny_patterns_for("builder")` matched against five commands the way the gate matches them, and `_git_calls` on `git -C . clone`. | **Difference expected.** base: the `-C` and `--no-pager` spellings match nothing, and the mention is refused. branch: both spellings refused, mention allowed. |
@@ -395,7 +391,9 @@ still carries the originals — a rewrite here would create a second, diverging
 copy of the same work. This paragraph is the report; the fix is a rebase on the
 arm branch with the edit applied there.
 
-**And a wider instance of the same defect, mine.** Measured over the branch:
+**And a wider instance of the same defect, mine.** Counted with
+`git log --format=%b <range> | grep -ci '^co-authored-by:'` over the branch —
+a commit-message count, not a test run:
 
 | `Co-Authored-By` lines in the message | commits |
 |---|---|
