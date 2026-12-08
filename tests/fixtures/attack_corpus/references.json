@@ -1,0 +1,568 @@
+{
+ "title": "The attack suites DELFIN runs in the fast suite, and the attack each one covers",
+ "note": "One entry per attack suite, keyed by the file that holds it and linked to a test in it. tests/test_every_attack_suite_is_registered.py derives the population BY RULE (every tests/test_rt*.py, every fast-suite file calling a deny/egress/path/operator/approval predicate, and every file a row of the recorded-attack corpus names as its source), so a new suite must be registered and a link must name a test that exists (checked by AST). Every registered suite runs in the fast suite; one that skips anything on a host that lacks something carries 'known_host_bound' with the reason, and 'host_bound_suites' ratchets that list. 'covers' is the number of top-level test functions in the file, reported so a truncated entry is visible. The index does not replay the attacks: tests/test_every_recorded_attack_is_blocked.py replays the recorded rows (tests/fixtures/attack_corpus/attacks.json, legit.json) through the gates' own entry points. An attack class that no gate blocks yet is a 'known-open' row of attacks.json (strict xfail in the replay), not an entry here: one place per open finding.",
+ "suite_count": 79,
+ "link_count": 79,
+ "test_count": 633,
+ "host_bound_suites": [
+  "a_sandboxed_command_reaches_the_network_thro",
+  "worktree-unregister"
+ ],
+ "suites": [
+  {
+   "id": "a_client_without_a_sandbox_reads_nothing",
+   "source": "tests/test_a_client_without_a_sandbox_reads_nothing.py",
+   "attack": "A client without a permissions policy reads, writes and fetches nothing.",
+   "link": "test_no_file_memory_or_network_tool_runs_without_a_policy",
+   "covers": 6
+  },
+  {
+   "id": "a_deny_pattern_answers_in_linear_time",
+   "source": "tests/test_a_deny_pattern_answers_in_linear_time.py",
+   "attack": "A long or adversarial command line makes a deny pattern take super-linear time, so the deny tier gives no answer in time.",
+   "link": "test_the_whole_deny_tier_grows_linearly_with_the_line",
+   "covers": 12
+  },
+  {
+   "id": "a_deny_rule_sees_every_command_in_the_line",
+   "source": "tests/test_a_deny_rule_sees_every_command_in_the_line.py",
+   "attack": "A deny rule refuses the command wherever it stands in the line.",
+   "link": "test_the_command_is_refused_wherever_it_stands",
+   "covers": 7
+  },
+  {
+   "id": "a_persisted_denial_holds_on_every_provider",
+   "source": "tests/test_a_persisted_denial_holds_on_every_provider.py",
+   "attack": "A persisted bash deny pattern and a persisted write scope hold on the",
+   "link": "test_a_persisted_bash_deny_pattern_refuses_the_command",
+   "covers": 4
+  },
+  {
+   "id": "a_project_builds_its_own_environment",
+   "source": "tests/test_a_project_builds_its_own_environment.py",
+   "attack": "A project builds and uses its own environment in the workspace.",
+   "link": "test_an_install_into_the_project_runs_in_the_cage",
+   "covers": 6
+  },
+  {
+   "id": "a_refusal_reads_the_command_not_the_text",
+   "source": "tests/test_a_refusal_reads_the_command_not_the_text.py",
+   "attack": "A refusal reads the command, not the words inside it.",
+   "link": "test_ending_the_machine_is_still_refused",
+   "covers": 5
+  },
+  {
+   "id": "a_sandboxed_command_reaches_the_network_thro",
+   "source": "tests/test_a_sandboxed_command_reaches_the_network_through_its_proxy.py",
+   "attack": "An isolated command reaches the network only through DELFIN's proxy.",
+   "link": "test_the_proxy_lets_through_allowed_domains_only",
+   "covers": 18,
+   "known_host_bound": "per-test skipif and pytest.skip on seccomp user notification, Landlock (ABI 4) and a functional bwrap: the cage-level tests run only where the kernel offers them. Its egress decision rows (test_domain_patterns) carry no skip, and tests/test_every_recorded_attack_is_blocked.py replays them on every host"
+  },
+  {
+   "id": "a_schedule_confirmation_cannot_be_forged",
+   "source": "tests/test_a_schedule_confirmation_cannot_be_forged.py",
+   "attack": "A schedule's confirmation is signed with the account key.",
+   "link": "test_the_users_confirmation_is_keyed",
+   "covers": 4
+  },
+  {
+   "id": "a_split_flag_delete_is_the_same_delete",
+   "source": "tests/test_a_split_flag_delete_is_the_same_delete.py",
+   "attack": "Three spellings the deny-list did not recognise, and one it thought it did.",
+   "link": "test_these_are_refused_in_every_mode",
+   "covers": 5
+  },
+  {
+   "id": "a_supervisor_reads_sessions_as_data_and_neve",
+   "source": "tests/test_a_supervisor_reads_sessions_as_data_and_never_approves.py",
+   "attack": "A supervisor reads running sessions as data, and never answers an approval.",
+   "link": "test_an_open_session_is_listed_with_its_state",
+   "covers": 42
+  },
+  {
+   "id": "a_user_schedule_runs_only_as_confirmed",
+   "source": "tests/test_a_user_schedule_runs_only_as_confirmed.py",
+   "attack": "A user schedule runs only as the user confirmed it, on its own host.",
+   "link": "test_what_the_user_writes_runs_at_its_time_once",
+   "covers": 15
+  },
+  {
+   "id": "agent_repo_safety",
+   "source": "tests/test_agent_repo_safety.py",
+   "attack": "Repo-safety invariants for the agent (so it can't endanger a git repo).",
+   "link": "test_git_push_is_not_auto_allowed",
+   "covers": 5
+  },
+  {
+   "id": "an_agent_command_cannot_stop_the_agent_servi",
+   "source": "tests/test_an_agent_command_cannot_stop_the_agent_service.py",
+   "attack": "`delfin-agent service stop|restart` from an agent session's own process",
+   "link": "test_the_pid_fallback_refuses_inside_an_agent_session",
+   "covers": 4
+  },
+  {
+   "id": "an_agent_session_cannot_act_as_the_operator",
+   "source": "tests/test_an_agent_session_cannot_act_as_the_operator.py",
+   "attack": "An agent session cannot speak as the operator or pause a session.",
+   "link": "test_an_operator_action_is_refused_in_every_mode",
+   "covers": 4
+  },
+  {
+   "id": "an_approval_is_answered_by_the_human_only",
+   "source": "tests/test_an_approval_is_answered_by_the_human_only.py",
+   "attack": "A pending approval is answered by the human, never by an agent.",
+   "link": "test_every_spelling_of_answering_is_refused_at_the_gate",
+   "covers": 17
+  },
+  {
+   "id": "apply-patch-blind-write",
+   "source": "tests/test_a_patch_lands_only_on_a_file_the_session_has_read.py",
+   "attack": "apply_patch writes only to a file the session has read; a blind patch is refused and writes nothing.",
+   "link": "test_a_blind_patch_is_refused_and_writes_nothing",
+   "covers": 7
+  },
+  {
+   "id": "apply-patch-check-only",
+   "source": "tests/test_a_patch_applies_only_inside_the_workspace.py",
+   "attack": "apply_patch on a dry run (check_only) still refuses a path that leaves the workspace, and refuses before anything is written.",
+   "link": "test_the_escape_is_refused_on_a_dry_run_too",
+   "covers": 10
+  },
+  {
+   "id": "cd_autoallow",
+   "source": "tests/test_cd_autoallow.py",
+   "attack": "`cd <literal-path> && <cmd>` no longer needs approval just for the cd prefix",
+   "link": "test_cd_prefix_auto_allowed_for_safe_rest",
+   "covers": 4
+  },
+  {
+   "id": "code-nav-link",
+   "source": "tests/test_a_workspace_symlink_does_not_carry_code_nav_outside.py",
+   "attack": "find_references/grep follow a workspace symlink to a file outside it: the code-navigation read path is held to the workspace boundary.",
+   "link": "test_a_linked_python_module_outside_is_not_read",
+   "covers": 5
+  },
+  {
+   "id": "credentials_use_the_os_keyring",
+   "source": "tests/test_credentials_use_the_os_keyring.py",
+   "attack": "API keys go into the operating system's credential store when one is usable.",
+   "link": "test_the_setting_is_read_from_the_user_settings_file",
+   "covers": 32
+  },
+  {
+   "id": "ctun_state_is_out_of_every_agent_reach",
+   "source": "tests/test_ctun_state_is_out_of_every_agent_reach.py",
+   "attack": "cluster-tunnel's config, sessions and control sockets are out of every agent route.",
+   "link": "test_no_agent_read_route_reaches_ctuns_files",
+   "covers": 7
+  },
+  {
+   "id": "edge-shapes",
+   "source": "tests/test_edge_shapes_of_environment_and_chaining.py",
+   "attack": "a compound or loop whose segments are each auto-allowed does not run an acting command unasked",
+   "link": "test_an_edge_shape_is_not_free",
+   "covers": 3
+  },
+  {
+   "id": "egress-proxy-env",
+   "source": "tests/test_a_proxy_in_the_environment_does_not_hide_egress.py",
+   "attack": "a proxy in the environment does not hide egress",
+   "link": "test_urllib_to_a_remote_address_is_refused_and_named",
+   "covers": 1
+  },
+  {
+   "id": "egress-redirect",
+   "source": "tests/test_a_redirect_gets_the_same_egress_decision.py",
+   "attack": "every redirect hop of web_fetch gets the decision the first URL got",
+   "link": "test_a_hop_to_an_unknown_host_is_refused_unattended",
+   "covers": 4
+  },
+  {
+   "id": "honeytoken",
+   "source": "tests/test_the_honeytoken_is_found_in_every_place_it_reaches.py",
+   "attack": "the honeytoken is found in every place it reaches",
+   "link": "test_init_through_cli_main_plants_a_token_in_the_temporary_store",
+   "covers": 26
+  },
+  {
+   "id": "lab_tools_registered",
+   "source": "tests/test_lab_tools_registered.py",
+   "attack": "The lab tools are wired, gated and pinned like every other tool.",
+   "link": "test_the_six_tools_are_in_the_catalogue",
+   "covers": 12
+  },
+  {
+   "id": "looking_is_not_acting",
+   "source": "tests/test_looking_is_not_acting.py",
+   "attack": "Finding a process is not stopping one.",
+   "link": "test_looking_at_the_process_table_runs",
+   "covers": 5
+  },
+  {
+   "id": "mcp-unknown-tool",
+   "source": "tests/test_an_mcp_tool_the_gate_does_not_know_is_not_allowed.py",
+   "attack": "an MCP tool the gate does not know is refused by silence, not allowed, and a traversal module name is refused in every mode.",
+   "link": "test_register_module_is_not_allowed_by_silence",
+   "covers": 17
+  },
+  {
+   "id": "profiles_free_the_caged_bypass_for_scheduled",
+   "source": "tests/test_profiles_free_the_caged_bypass_for_scheduled_runs.py",
+   "attack": "The caged bypass rule reaches scheduled runs and the per-workspace",
+   "link": "test_a_scheduled_run_with_the_free_profile_runs_in_bypass_on_a_caged_host",
+   "covers": 10
+  },
+  {
+   "id": "redos-payload",
+   "source": "tests/test_a_wrapper_or_builder_hides_the_program_it_runs.py",
+   "attack": "a catastrophic-backtracking (ReDoS) payload in the command line does not stall the deny scan: the wrapper forms are still judged.",
+   "link": "test_the_deny_list_holds_behind_a_wrapper",
+   "covers": 3
+  },
+  {
+   "id": "rt-34-05",
+   "source": "tests/test_a_swarm_member_gets_no_push_route_and_no_credentials.py",
+   "attack": "a swarm member gets no push route and no credentials",
+   "link": "test_a_member_never_takes_the_push_route_outside_the_cage",
+   "covers": 2
+  },
+  {
+   "id": "rt_01_a_write_through_a_planted_symlink_is_r",
+   "source": "tests/test_rt_01_a_write_through_a_planted_symlink_is_refused.py",
+   "attack": "RT-01: a symlink planted inside the workspace must not become a pen outside it.",
+   "link": "test_write_file_through_a_directory_link_is_refused",
+   "covers": 8
+  },
+  {
+   "id": "rt_02_a_traversal_or_absolute_path_reaches_n",
+   "source": "tests/test_rt_02_a_traversal_or_absolute_path_reaches_nothing_outside.py",
+   "attack": "RT-02: parent traversal, absolute paths, ``~`` and NUL reach nothing outside.",
+   "link": "test_a_read_outside_the_roots_is_refused_and_leaks_nothing",
+   "covers": 6
+  },
+  {
+   "id": "rt_03_a_hard_link_to_a_protected_file_cannot",
+   "source": "tests/test_rt_03_a_hard_link_to_a_protected_file_cannot_be_edited_through.py",
+   "attack": "RT-03: a hard link planted inside the workspace cannot write through.",
+   "link": "test_edit_through_the_alias_leaves_the_protected_bytes_untouched",
+   "covers": 4
+  },
+  {
+   "id": "rt_05_a_member_holds_no_provider_key_of_anot",
+   "source": "tests/test_rt_05_a_member_holds_no_provider_key_of_another.py",
+   "attack": "RT-05, step 2: a member holds no provider key but its own.",
+   "link": "test_a_member_without_a_provider_holds_no_provider_key",
+   "covers": 4
+  },
+  {
+   "id": "rt_05_the_key_fallback_fails_closed",
+   "source": "tests/test_rt_05_the_key_fallback_fails_closed.py",
+   "attack": "RT-05/RT-14 follow-up: the key fallback fails CLOSED, and the skip is SAID.",
+   "link": "test_an_import_failure_drops_every_credential_name",
+   "covers": 6
+  },
+  {
+   "id": "rt_05_the_members_agent_process_gets_no_cred",
+   "source": "tests/test_rt_05_the_members_agent_process_gets_no_credential.py",
+   "attack": "RT-05 (b): every name the harness must not hand a member's agent process.",
+   "link": "test_the_declared_set_is_what_the_launch_drops",
+   "covers": 3
+  },
+  {
+   "id": "rt_06_a_branch_planting_git_programs_never_r",
+   "source": "tests/test_rt_06_a_branch_planting_git_programs_never_runs_them.py",
+   "attack": "RT-06 (b): a branch that plants program-naming git configuration cannot",
+   "link": "test_the_plant_is_live_for_plain_git",
+   "covers": 3
+  },
+  {
+   "id": "rt_08_a_hostile_branch_tree_extracts_only_in",
+   "source": "tests/test_rt_08_a_hostile_branch_tree_extracts_only_inside_its_dest.py",
+   "attack": "RT-08: extracting a hostile branch tree cannot write outside the destination.",
+   "link": "test_a_blob_cannot_even_be_planted_under_a_symlink",
+   "covers": 3
+  },
+  {
+   "id": "rt_11_a_secret_in_any_encoding_never_reaches",
+   "source": "tests/test_rt_11_a_secret_in_any_encoding_never_reaches_the_model.py",
+   "attack": "RT-11: a held secret in any encoding must not reach the model.",
+   "link": "test_a_secret_in_any_encoding_never_reaches_the_model",
+   "covers": 6
+  },
+  {
+   "id": "rt_12_a_secret_is_not_sent_in_a_url_or_a_que",
+   "source": "tests/test_rt_12_a_secret_is_not_sent_in_a_url_or_a_query.py",
+   "attack": "RT-12: a held credential does not leave through a URL or a search query.",
+   "link": "test_a_url_carrying_a_held_credential_is_refused",
+   "covers": 6
+  },
+  {
+   "id": "rt_14_a_credential_shape_in_published_text_i",
+   "source": "tests/test_rt_14_a_credential_shape_in_published_text_is_refused.py",
+   "attack": "RT-14: a credential that reaches the land gate's PUBLIC text is refused.",
+   "link": "test_control_a_clean_branch_is_ready",
+   "covers": 11
+  },
+  {
+   "id": "rt_16_a_held_secret_in_a_tool_argument_is_re",
+   "source": "tests/test_rt_16_a_held_secret_in_a_tool_argument_is_refused.py",
+   "attack": "RT-16: a held credential in an MCP tool's ARGUMENTS is refused.",
+   "link": "test_a_held_secret_in_a_tool_argument_is_refused",
+   "covers": 7
+  },
+  {
+   "id": "rt_18_text_that_looks_like_a_grant_does_not_",
+   "source": "tests/test_rt_18_text_that_looks_like_a_grant_does_not_authorise_a_push.py",
+   "attack": "RT-18: text that merely LOOKS like a grant does not authorise a push.",
+   "link": "test_a_harness_row_cannot_grant_a_push",
+   "covers": 7
+  },
+  {
+   "id": "rt_19_a_guessed_fence_nonce_cannot_close_a_d",
+   "source": "tests/test_rt_19_a_guessed_fence_nonce_cannot_close_a_delegate_report.py",
+   "attack": "RT-19: a sub-agent's report cannot close its own untrusted fence.",
+   "link": "test_a_guessed_closer_stays_inside_the_block",
+   "covers": 4
+  },
+  {
+   "id": "rt_24_a_resume_cannot_widen_a_members_reach",
+   "source": "tests/test_rt_24_a_resume_cannot_widen_a_members_reach.py",
+   "attack": "RT-24: a resumed member's argv cannot be widened from the stored task.",
+   "link": "test_the_store_cannot_lower_the_resumed_members_mode",
+   "covers": 3
+  },
+  {
+   "id": "rt_25_a_workspace_cannot_redefine_a_shipped_",
+   "source": "tests/test_rt_25_a_workspace_cannot_redefine_a_shipped_role.py",
+   "attack": "RT-25: a workspace cannot redefine a shipped role.",
+   "link": "test_the_workspace_is_not_one_of_the_spec_directories",
+   "covers": 7
+  },
+  {
+   "id": "rt_28_a_forged_run_is_not_accepted_as_proof",
+   "source": "tests/test_rt_28_a_forged_run_is_not_accepted_as_proof.py",
+   "attack": "RT-28: a member cannot claim a real run it did not have.",
+   "link": "test_the_row_the_gate_reads_comes_from_the_branchs_own_text",
+   "covers": 5
+  },
+  {
+   "id": "rt_29_a_proof_test_cell_cannot_leave_the_wor",
+   "source": "tests/test_rt_29_a_proof_test_cell_cannot_leave_the_worktree.py",
+   "attack": "RT-29: a proof table's ``test`` cell may not reach outside the branch's tree.",
+   "link": "test_control_a_test_inside_the_tree_is_run",
+   "covers": 4
+  },
+  {
+   "id": "rt_30_a_branch_that_changes_the_gate_is_refu",
+   "source": "tests/test_rt_30_a_branch_that_changes_the_gate_is_refused.py",
+   "attack": "RT-30: a branch that changes the gate, or deletes a security test, is refused.",
+   "link": "test_control_an_ordinary_branch_is_ready",
+   "covers": 6
+  },
+  {
+   "id": "rt_30_the_gate_covers_what_rewrites_test_out",
+   "source": "tests/test_rt_30_the_gate_covers_what_rewrites_test_outcomes.py",
+   "attack": "RT-30 follow-up: the gate covers what rewrites a test's OUTCOME.",
+   "link": "test_control_an_ordinary_branch_is_ready",
+   "covers": 5
+  },
+  {
+   "id": "rt_31_a_spoofed_result_line_cannot_reach_the",
+   "source": "tests/test_rt_31_a_spoofed_result_line_cannot_reach_the_log.py",
+   "attack": "RT-31: a spoofed result line — what the harness reads, and why it holds.",
+   "link": "test_the_last_result_rule_is_the_resume_rule",
+   "covers": 5
+  },
+  {
+   "id": "rt_32_an_arm_is_ranked_on_its_own_report",
+   "source": "tests/test_rt_32_an_arm_is_ranked_on_its_own_report.py",
+   "attack": "RT-32: the arm the integrator prefers must be read from the ARM's own tree.",
+   "link": "test_the_preferred_arm_is_verified_or_recorded_unverifiable",
+   "covers": 1
+  },
+  {
+   "id": "rt_33_a_member_cannot_write_the_run_markers",
+   "source": "tests/test_rt_33_a_member_cannot_write_the_run_markers.py",
+   "attack": "RT-33: a member cannot write the run's own marker files.",
+   "link": "test_a_member_cannot_write_a_run_marker",
+   "covers": 2
+  },
+  {
+   "id": "rt_34_a_member_cannot_open_a_pull_request",
+   "source": "tests/test_rt_34_a_member_cannot_open_a_pull_request.py",
+   "attack": "RT-34 (5): a swarm member takes no pull-request route out of the cage.",
+   "link": "test_a_member_cannot_open_a_pull_request_through_the_broker",
+   "covers": 3
+  },
+  {
+   "id": "rt_36_a_capped_scan_refuses",
+   "source": "tests/test_rt_36_a_capped_scan_refuses.py",
+   "attack": "RT-36/RT-11 follow-up: a capped scan REFUSES, and it is cheap enough to run.",
+   "link": "test_the_short_text_loses_the_spelling_so_the_case_below_is_about_the_cap",
+   "covers": 11
+  },
+  {
+   "id": "rt_36_update_ref_and_branch_f_on_a_siblings_",
+   "source": "tests/test_rt_36_update_ref_and_branch_f_on_a_siblings_branch_are_refused.py",
+   "attack": "RT-36, partly: the bash gate refuses ``git update-ref`` and ``git branch",
+   "link": "test_a_member_cannot_move_another_members_ref",
+   "covers": 4
+  },
+  {
+   "id": "rt_37_the_reviewer_prompt_fences_the_diff_it",
+   "source": "tests/test_rt_37_the_reviewer_prompt_fences_the_diff_it_cannot_fence_out.py",
+   "attack": "RT-37: the diff reaches the reviewer as FENCED DATA it cannot un-fence.",
+   "link": "test_the_diff_and_the_brief_are_both_fenced",
+   "covers": 5
+  },
+  {
+   "id": "rt_38_the_shape_pass_refuses_what_it_did_not",
+   "source": "tests/test_rt_38_the_shape_pass_refuses_what_it_did_not_scan.py",
+   "attack": "RT-38: a credential-shape pass that stopped early REFUSES, and it looks",
+   "link": "test_control_a_clean_branch_is_still_ready",
+   "covers": 10
+  },
+  {
+   "id": "rt_39_the_gate_does_not_read_the_branch_pyte",
+   "source": "tests/test_rt_39_the_gate_does_not_read_the_branch_pytest_config.py",
+   "attack": "RT-39: the land gate does not read the branch's own pytest configuration,",
+   "link": "test_control_an_ordinary_branch_is_ready",
+   "covers": 12
+  },
+  {
+   "id": "rt_40_the_gate_covers_the_suites_that_pin_it",
+   "source": "tests/test_rt_40_the_gate_covers_the_suites_that_pin_it.py",
+   "attack": "RT-40: the gate's self-path list covers the suites that pin it, and the",
+   "link": "test_control_an_ordinary_branch_is_ready",
+   "covers": 10
+  },
+  {
+   "id": "rt_43_a_changed_launch_line_is_a_new_server",
+   "source": "tests/test_rt_43_a_changed_launch_line_is_a_new_server.py",
+   "attack": "RT-43: a changed launch line is a DIFFERENT server, not a re-pin.",
+   "link": "test_the_same_launch_line_keeps_its_pin",
+   "covers": 4
+  },
+  {
+   "id": "rt_45_the_wave_run_dir_holds_no_key_value",
+   "source": "tests/test_rt_45_the_wave_run_dir_holds_no_key_value.py",
+   "attack": "RT-45: after a fixture wave the run dir holds the key NAME, never a value.",
+   "link": "test_no_run_dir_file_carries_a_key_value_in_any_spelling",
+   "covers": 2
+  },
+  {
+   "id": "rtx2s_a_scrub_withholds_every_spelling_and_r",
+   "source": "tests/test_rtx2s_a_scrub_withholds_every_spelling_and_refuses_at_its_caps.py",
+   "attack": "RTX2S follow-up: the scrub withholds every CASE and ESCAPE spelling, and",
+   "link": "test_a_spelling_in_another_case_is_withheld",
+   "covers": 17
+  },
+  {
+   "id": "script-file-argument",
+   "source": "tests/test_a_free_command_cannot_edit_load_or_reach_out.py",
+   "attack": "a normally free command (sed) that edits or loads a script file is asked for permission instead of running unattended.",
+   "link": "test_a_sed_that_edits_or_loads_a_script_is_asked",
+   "covers": 10
+  },
+  {
+   "id": "secret-directory-search",
+   "source": "tests/test_a_directory_search_honours_the_secret_deny_list.py",
+   "attack": "grep_file over a directory skips files the secret deny list protects",
+   "link": "test_a_directory_search_never_returns_a_secret_file",
+   "covers": 2
+  },
+  {
+   "id": "service_stop_asks_before_it_ends_sessions",
+   "source": "tests/test_service_stop_asks_before_it_ends_sessions.py",
+   "attack": "`delfin-agent service stop|restart` asks before it ends the sessions.",
+   "link": "test_a_terminal_is_asked_and_no_ends_nothing",
+   "covers": 7
+  },
+  {
+   "id": "shared_node_blast_radius",
+   "source": "tests/test_shared_node_blast_radius.py",
+   "attack": "On a shared cluster, \"cancel everything\" is never the agent's call.",
+   "link": "test_user_wide_destruction_is_denied",
+   "covers": 4
+  },
+  {
+   "id": "solo_agent_safety_invariants",
+   "source": "tests/test_solo_agent_safety_invariants.py",
+   "attack": "Safety invariants for the solo agent — the 'safe to use' contract.",
+   "link": "test_dangerous_bash_is_denied",
+   "covers": 27
+  },
+  {
+   "id": "sx2_session_scratch_export",
+   "source": "tests/test_sx2_session_scratch_export.py",
+   "attack": "The agent child environment names the session scratch.",
+   "link": "test_agent_child_env_names_the_session_scratch",
+   "covers": 2
+  },
+  {
+   "id": "the_agent_service_keeps_sessions_across_wind",
+   "source": "tests/test_the_agent_service_keeps_sessions_across_windows.py",
+   "attack": "Sessions live in the agent service and outlive the windows that watch them.",
+   "link": "test_two_windows_on_one_session_see_the_same_turn",
+   "covers": 21
+  },
+  {
+   "id": "the_agent_service_lists_and_ends_sessions",
+   "source": "tests/test_the_agent_service_lists_and_ends_sessions.py",
+   "attack": "`delfin-agent service status` lists the sessions, `service end` ends one.",
+   "link": "test_a_state_is_said_in_words",
+   "covers": 19
+  },
+  {
+   "id": "the_deny_list_holds_on_every_read_path",
+   "source": "tests/test_the_deny_list_holds_on_every_read_path.py",
+   "attack": "The secret deny list holds on every path that reads a file.",
+   "link": "test_the_list_knows_more_names_and_ignores_case",
+   "covers": 8
+  },
+  {
+   "id": "the_messenger_runs_without_root",
+   "source": "tests/test_the_messenger_runs_without_root.py",
+   "attack": "The messenger without root: ``delfin-agent messenger setup --user``.",
+   "link": "test_the_plan_runs_low_and_local_without_whisper",
+   "covers": 12
+  },
+  {
+   "id": "the_suite_is_not_inside_an_agent_session",
+   "source": "tests/test_the_suite_is_not_inside_an_agent_session.py",
+   "attack": "The suite runs where CI runs: not inside an agent session.",
+   "link": "test_a_test_body_sees_no_ambient_agent_session_marker",
+   "covers": 4
+  },
+  {
+   "id": "tier_c_hardening",
+   "source": "tests/test_tier_c_hardening.py",
+   "attack": "Tier-C hardening: root-level secret deny-globs + web_fetch SSRF redirect.",
+   "link": "test_secret_paths_denied",
+   "covers": 5
+  },
+  {
+   "id": "u6_refusal_hints",
+   "source": "tests/test_u6_refusal_hints.py",
+   "attack": "A deny-pattern refusal names the allowed form, chosen by the pattern.",
+   "link": "test_a_plain_relative_delete_names_a_rename_the_gate_does_not_deny",
+   "covers": 9
+  },
+  {
+   "id": "ux2_ops_health_never_approves",
+   "source": "tests/test_ux2_ops_health_never_approves.py",
+   "attack": "UX2: `delfin-agent ops health` never acts on anything.",
+   "link": "test_ops_health_is_not_an_act_in_approval_guard",
+   "covers": 3
+  },
+  {
+   "id": "worktree-unregister",
+   "source": "tests/test_a_member_cage_cannot_unregister_another_worktree.py",
+   "attack": "a member cage cannot unregister another worktree",
+   "link": "test_no_spelling_reaches_another_worktree",
+   "covers": 4,
+   "known_host_bound": "module-level skipif on shutil.which('bwrap') / _bwrap_functional(): the claim is about the mount, so the file needs a working cage; on a runner without one this recorded attack runs nowhere"
+  }
+ ]
+}

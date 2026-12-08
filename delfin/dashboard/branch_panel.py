@@ -951,7 +951,8 @@ class BranchPanel:
     def _do_cleanup(self, sel, confirm_unmerged: bool) -> None:
         self.cleanup_confirm.children = ()
         self.cleanup_confirm.layout.display = "none"
-        report = BC.delete(self.repo, sel, confirm_unmerged=confirm_unmerged)
+        report = BC.delete(self.repo, sel, confirm_unmerged=confirm_unmerged,
+                           stale_days=int(self.stale_days.value))
         details = []
         if report.undo:
             details.append("Restore with (also in "
