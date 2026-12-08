@@ -21,10 +21,11 @@ Two layers, and the split is the point:
   registered through the same registry an unrelated domain would use.
 
 That the second layer could be written without changing the first is the
-property that makes the framework one; ``test_core_is_domain_neutral`` in
-``tests/test_ontology_core_and_chemistry_pack.py`` builds a ``Registry`` under
-a different domain name and seals it without a chemistry concept in sight, so
-a core that needed a line for chemistry would fail it.
+property that makes the framework one;
+``tests/test_the_ontology_core_admits_a_second_domain.py`` builds a toy
+materials pack (its own units, identifier scheme, class, kinds and rule)
+through the core's public API alone, so a core that needed a line for a new
+domain would fail it.
 
 Step 1 of 4. Built: the typed model and the read-only adapters from
 DELFIN's existing result types. Not built: the rules engine wired into the

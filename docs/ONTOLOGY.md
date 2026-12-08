@@ -56,7 +56,9 @@ the basic energies they derive from (electronic energy, ZPE, G at T).
 - A run **contains** calculations; an agent **caused** or **assessed**.
 
 Provenance follows the W3C PROV-O pattern: Entity (Structure, Property),
-Activity (Calculation), Agent (Specialist, user) — `core/prov.py`.
+Activity (Calculation), Agent (Program, Specialist, user) — `core/prov.py`.
+DELFIN's own `PROVENANCE.json` is mapped onto it by the chemistry pack
+(`provenance_from_record` in `domains/chemistry/adapters.py`).
 
 ## 4. Rules, out of which result checks come
 
@@ -78,9 +80,17 @@ are step 2; the fields they need exist here.
 | A prediction states its uncertainty against a benchmark | scientific | — |
 
 The unit rule is enforced at construction: `Quantity` refuses a unit code
-outside the registry, and the unit table's factors are exact against CODATA
-2018 (the Hartree factor agrees with the one DELFIN ships in
-`delfin/pka.py:102`).
+outside the registry. The unit table is the mechanism (codes, dimensions,
+the refusal of a cross-dimension conversion); its numbers are not its own.
+The Hartree conversions and the calorie are written once, in
+`delfin/common/units.py` (CODATA 2018), and the chemistry pack reads them
+from there, so 1 Eh through the ontology and `HARTREE_TO_KJ_MOL` /
+`HARTREE_TO_KCAL_MOL` / `HARTREE_TO_EV` are one number. The pack adds only
+what has no home there: cm-1 from the exact SI constants h, c and N_A, the
+angstrom and the Debye. The ~40 open-coded factors elsewhere in `delfin/`
+migrate onto `delfin/common/units.py` in a later wave, proven on the archive.
+CODATA 2022 moved the Hartree energy by 2.5e-13 relative; DELFIN states the
+2018 values throughout.
 
 ## 5. How specialists use it
 
@@ -123,11 +133,15 @@ never get compared as if they answered the same question.
    measured on the two reference specialists.
 5. Export: provenance (PROV) and the Chemotion mapping.
 
-**Universality proof of the core:** a second, tiny non-chemical domain
-(a "code change" domain) registers through the same `Registry` with zero
-changes to the core — see `test_core_is_domain_neutral` in
-`tests/test_ontology_core_and_chemistry_pack.py`. Nothing in the core
-names a chemical concept.
+**Universality proof of the core:** a second, non-chemical pack
+(`tests/_materials_domain.py`: GPa, Da, eV/atom and molar concentration
+units, an ICSD identifier scheme, a `Material` class, bulk-modulus and
+formation-energy kinds and a stability rule) registers through the public
+API with zero changes to the core, and its rule runs through the core's
+`run_rule` — see `tests/test_the_ontology_core_admits_a_second_domain.py`.
+`tests/test_the_ontology_core_names_no_domain_vocabulary.py` reads the
+core's source for chemistry vocabulary and its import graph for any
+dependency on a domain pack or the product.
 
 ## 8. Boundaries
 

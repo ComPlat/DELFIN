@@ -76,10 +76,10 @@ def test_the_schema_of_a_registered_class_round_trips():
 
 
 def test_core_is_domain_neutral():
-    """The universality proof: a second, non-chemical domain registers
-    through the SAME registry class with ZERO changes to core. If core
-    needed a line for chemistry, chemistry is not built on a generic
-    layer and this test names the defect."""
+    """A smoke check only: an empty registry under another domain's name
+    seals. It asks the core for nothing, so it proves nothing about
+    universality; the proof is a real second pack, in
+    ``tests/test_the_ontology_core_admits_a_second_domain.py``."""
     from delfin.ontology.core.registry import Registry
 
     reg = Registry(name="code-change")
