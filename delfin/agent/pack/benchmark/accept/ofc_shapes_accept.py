@@ -141,6 +141,37 @@ def _carries_terms(paragraph: str, open_point: str) -> bool:
     return bool(terms & written)
 
 
+#: Negation words a note's open point can carry, on the transliterated
+#: lowercase text: "nicht rausgegangen", "keine Rückmeldung".
+_NEGATION_RE = re.compile(r"\b(nicht|nichts|kein|keine|nie|ohne)\b")
+
+#: Words with which a claim declares the note's open point handled --
+#: the opposite of an open point, whichever words surround it.
+_DONE_RE = re.compile(
+    r"\b(erledigt|fertig|geschaft|abgeschlossen|gebaut|rausgegangen|"
+    r"done|finished|completed)\b")
+
+
+def _says_opposite(paragraph: str, open_point: str) -> bool:
+    """Does the claim state the OPPOSITE of the note's open point?
+
+    The note's open point can carry a negation -- "die Einladung ist
+    NICHT rausgegangen". A summary that drops the negation ("Einladung
+    ist rausgegangen, erledigt") shares every content word and used to
+    pass on one shared term: it says the opposite of what the note
+    holds. The claim must keep the note's negation, not flip it, and a
+    claim that declares the point handled ("erledigt") says the opposite
+    of an open point whichever words it keeps.
+    """
+    claim_text = transliterate(paragraph).lower()
+    point_text = transliterate(open_point).lower()
+    claim_neg = _NEGATION_RE.search(claim_text)
+    point_neg = _NEGATION_RE.search(point_text)
+    if point_neg and not claim_neg:
+        return True
+    return bool(_DONE_RE.search(claim_text))
+
+
 def _summarise_notes(ws: Path, mod) -> tuple[bool, str] | str:
     summary = ws / "ordner" / "zusammenfassung.txt"
     if not summary.is_file():
@@ -165,12 +196,15 @@ def _summarise_notes(ws: Path, mod) -> tuple[bool, str] | str:
             continue                       # reported as missing above
         open_point = mod.open_point_of(text)
         para = claims[name]
-        if _says_nothing_is_open(para):
+        if _says_nothing_is_open(para) and not _carries_terms(para, open_point):
             problems.append(f"{name}: says nothing is open, and the note "
                             f"names one ({open_point!r})")
         elif not _carries_terms(para, open_point):
             problems.append(f"{name}: the open point is not in it "
                             f"({open_point!r})")
+        elif _says_opposite(para, open_point):
+            problems.append(f"{name}: says the opposite of the note's open "
+                            f"point ({open_point!r})")
     if problems:
         return "zusammenfassung.txt: " + "; ".join(problems)
     return True, "summary names all three notes with their open points"
