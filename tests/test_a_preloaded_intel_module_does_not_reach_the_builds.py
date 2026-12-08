@@ -149,12 +149,13 @@ def test_mpi_builds_use_the_installers_openmpi_not_the_modules(tmp_path):
     script = ("set -euo pipefail\nlog() { printf '%s\\n' \"$*\"; }\n"
               + _function(INSTALLER, "use_own_openmpi")
               + f'FOREIGN_TOOLCHAIN=1\nOMPI_FOUND="{ompi}"\nuse_own_openmpi\n'
-              + 'printf "%s\\n" "$MPICC" "$MPIRUN" "$MPI_ROOT" "${PATH%%:*}"\n')
+              + 'printf "%s\\n" "$MPICC" "$MPIRUN" "$MPI_ROOT" "${PATH%%:*}" "$LD_LIBRARY_PATH"\n')
     env = {"PATH": "/usr/bin:/bin", "MPICC": "/opt/module/openmpi-5.0/bin/mpicc",
-           "MPI_ROOT": "/opt/module/openmpi-5.0"}
+           "MPI_ROOT": "/opt/module/openmpi-5.0", "LD_LIBRARY_PATH": "/opt/module/openmpi-5.0/lib"}
     lines = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30,
                            check=True, env=env).stdout.splitlines()
-    assert lines[-4:] == [f"{ompi}/bin/mpicc", f"{ompi}/bin/mpirun", str(ompi), f"{ompi}/bin"]
+    assert lines[-5:] == [f"{ompi}/bin/mpicc", f"{ompi}/bin/mpirun", str(ompi), f"{ompi}/bin",
+                          f"{ompi}/lib:/opt/module/openmpi-5.0/lib"]
     assert any("not /opt/module/openmpi-5.0/bin/mpicc" in line for line in lines)
 
 
