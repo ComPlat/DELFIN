@@ -399,7 +399,7 @@ arm branch with the edit applied there.
 
 | `Co-Authored-By` lines in the message | commits |
 |---|---|
-| one | 38 |
+| one | 40 |
 | two | 25 |
 | none | 9 |
 
