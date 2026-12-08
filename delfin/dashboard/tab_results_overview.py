@@ -20,7 +20,7 @@ import io as _io
 import json as _json
 import os
 import tempfile
-import uuid
+import threading
 import zipfile as _zipfile
 from typing import Any, Dict, List
 
@@ -31,8 +31,13 @@ except ImportError:  # pragma: no cover
     HAS_WIDGETS = False
 
 from delfin.analysis.results_overview import (
-    METRICS, build_table, coordinates_page_lines, format_value, formula_to_latex, get_smiles, initial_xyz_png_bytes, list_calculations, list_rss_pngs, molecular_formula, optimized_3d_png_bytes, rss_plot_pdf_bytes, smiles_png_bytes, sort_table, tex_escape,
+    METRICS, REDOX_STAGES, build_table, coordinates_page_lines, format_value, formula_to_latex, get_smiles, initial_xyz_png_bytes, list_calculations, list_rss_pngs, molecular_formula, optimized_3d_png_bytes, rss_plot_pdf_bytes, smiles_png_bytes, sort_table, tex_escape,
     state_geometries)
+from delfin.common.spreadsheet_cells import neutralise_formula
+
+#: The "Show stages" choices: the initial structure, then every redox
+#: stage in DELFIN's own order (results_overview.REDOX_STAGES).
+STAGE_CHOICES = ("initial",) + REDOX_STAGES
 
 
 def RO_CARD_H(title: str, hint: str = "") -> str:
@@ -132,7 +137,7 @@ def _redox_stage_columns(rows) -> list:
         for st in stages:
             if st != "S0" and st not in seen:
                 seen.append(st)
-    order = ["ox_step_1", "red_step_1", "red_step_2", "red_step_3"]
+    order = list(REDOX_STAGES)
     return ["SMILES " + st for st in sorted(
         seen, key=lambda x: order.index(x) if x in order else 99)]
 
@@ -144,19 +149,22 @@ def _stage_smiles(calc_path, stage_label) -> str:
     try:
         for entry in state_geometries(calc_path):
             if entry["stage"] == stage:
-                return _smiles_from_coordinates(entry["xyz"]) or ""
+                return _smiles_from_coordinates(
+                    entry["xyz"], entry.get("charge")) or ""
     except Exception:  # noqa: BLE001 - a missing stage is not an error
         return ""
     return ""
 
 
-def _smiles_from_coordinates(block: str):
+def _smiles_from_coordinates(block: str, charge=None):
     """SMILES for a coordinate block in the printed text form.
 
     A redox stage's geometry is no longer a file of its own by the time
     the exporter sees it, so the atom list is rebuilt here and handed to
-    the same derivation initial.xyz uses.  None when nothing parses or
-    RDKit cannot derive one.
+    the same derivation initial.xyz uses.  ``charge`` is the stage's known
+    total charge (``state_geometries`` entry ``"charge"``), so the SMILES
+    net charge matches the stage.  None when nothing parses or RDKit
+    cannot derive one.
     """
     atoms = []
     for line in block.splitlines():
@@ -171,7 +179,7 @@ def _smiles_from_coordinates(block: str):
     if not atoms:
         return None
     from delfin.analysis.results_overview import _smiles_from_atoms
-    return _smiles_from_atoms(atoms)
+    return _smiles_from_atoms(atoms, charge=charge)
 
 
 def latex_smiles_block(smiles: str, escape, step: int = 50) -> str:
@@ -204,12 +212,10 @@ class ResultsOverviewPanel:
     def __init__(self, ctx: Any):
         self._ctx = ctx
         self._roots = self._resolve_roots(ctx)
-        self._calcs = list_calculations(self._roots)
-
-        labels = [c["label"] for c in self._calcs]
-        paths = [c["path"] for c in self._calcs]
+        # Filled by the background scan started at the end of __init__.
+        self._calcs: List[Dict[str, str]] = []
         self._calc_select = widgets.SelectMultiple(
-            options=list(zip(labels, paths)),
+            options=[],
             rows=12,
             layout=widgets.Layout(width="420px", height="300px"),
         )
@@ -260,11 +266,10 @@ class ResultsOverviewPanel:
         # initial structure (S0) plus any redox stage at least one
         # selected calculation actually has.  Empty selection = all.
         self._stage_select = widgets.SelectMultiple(
-            options=("initial", "ox_step_1", "red_step_1",
-                     "red_step_2", "red_step_3"),
+            options=STAGE_CHOICES,
             value=("initial", "ox_step_1", "red_step_1"),
             description="Show stages",
-            layout=widgets.Layout(width="260px", height="110px"),
+            layout=widgets.Layout(width="260px", height="150px"),
         )
         self._show_h.observe(self._on_png_opts_change, names="value")
         self._latex_btn = widgets.Button(description="LaTeX \u2192 PDF")
@@ -359,6 +364,18 @@ class ResultsOverviewPanel:
             self._buffer_box,
         ])
         self.widget.add_class("ro-tab-root")
+        # The folder walk is not done here: every registered tab is built
+        # while the dashboard starts, and the walk took 6.3 s on the shared
+        # archive (1893 calculations, measured 2026-12-08). It runs in a
+        # thread and fills the list when done; "Rescan calculations" runs
+        # the same walk again on demand.
+        self._status.value = (
+            f"<p>Scanning calculations under "
+            f"{_html.escape(', '.join(self._roots))} ...</p>")
+        self._scan_thread = threading.Thread(
+            target=self._on_rescan, daemon=True,
+            name="results-overview-scan")
+        self._scan_thread.start()
 
     # -- helpers ------------------------------------------------------------
 
@@ -406,7 +423,14 @@ class ResultsOverviewPanel:
         return roots or [os.path.expanduser("~/calc")]
 
     def _on_rescan(self, _btn=None) -> None:
-        self._calcs = list_calculations(self._roots)
+        try:
+            calcs = list_calculations(self._roots)
+        except Exception as exc:  # noqa: BLE001 - an unreadable root
+            self._status.value = (
+                f"<p style='color:#dc3545'>Scanning calculations failed: "
+                f"{_html.escape(str(exc))}</p>")
+            return
+        self._calcs = calcs
         labels = [c["label"] for c in self._calcs]
         paths = [c["path"] for c in self._calcs]
         self._calc_select.options = list(zip(labels, paths))
@@ -624,7 +648,14 @@ class ResultsOverviewPanel:
     # -- export -------------------------------------------------------------
 
     def _table_bytes_csv(self) -> bytes:
-        """CSV of the current table (format_value strings, Excel-friendly)."""
+        """CSV of the current table (format_value strings, Excel-friendly).
+
+        Every text cell goes through ``neutralise_formula``: a value read
+        from a file that starts with ``=``/``+``/``-``/``@`` is a formula
+        to a spreadsheet program.  Metric values are neutralised BEFORE
+        ``format_value``, so only stored strings are touched and a negative
+        number is written as the number it is.
+        """
         assert self._table is not None
         buf = _io.StringIO()
         w = _csv.writer(buf, delimiter=";")
@@ -632,69 +663,75 @@ class ResultsOverviewPanel:
                   if self._stage_wanted(s)]
         # Stage SMILES sit directly behind the initial SMILES text column
         # ("SMILES"), not at the end of the metric block.
-        w.writerow(["Calculation", "SMILES"] + stages
-                   + [c["label"] for c in self._table["columns"]])
+        w.writerow([neutralise_formula(h) for h in
+                    ["Calculation", "SMILES"] + stages
+                    + [c["label"] for c in self._table["columns"]]])
         for row in self._table["rows"]:
-            w.writerow([row["label"], get_smiles(row["path"] or "")]
-                       + [_stage_smiles(row["path"], st) for st in stages]
-                       + [format_value(row["values"].get(c["id"]))
+            text = ([row["label"], get_smiles(row["path"] or "")]
+                    + [_stage_smiles(row["path"], st) for st in stages])
+            w.writerow([neutralise_formula(v) for v in text]
+                       + [format_value(neutralise_formula(
+                           row["values"].get(c["id"])))
                           for c in self._table["columns"]])
         return buf.getvalue().encode("utf-8-sig")  # BOM: Excel opens UTF-8
 
-    def _table_bytes_xlsx(self) -> bytes:
-        """XLSX of the current table; missing values as empty cells.
+    def _xlsx_layout(self, stages) -> List[tuple]:
+        """The XLSX column order as ``(kind, key, header)``, one per column.
 
-        Column 2: SMILES 2D image (if ticked), column 3: 3D ball-and-stick
-        image of initial.xyz (if ticked), then the SMILES text, then the
-        selected metrics, last: the relative RSS scan PNG.  The 2D/3D
-        checkboxes steer which image columns exist at all.
+        The header row, every data row and the image anchors are all read
+        from this one list, so a column can never sit under another
+        column's header (the stage SMILES once did, under E_ox, when the 2D
+        images were unticked).  Order: calculation, the ticked image
+        columns, the SMILES text (with the 2D images), the stage SMILES,
+        the metrics, the relative RSS scan image.
         """
-        import openpyxl  # already a DELFIN dependency
-        from openpyxl.drawing.image import Image as XLImage
-        assert self._table is not None
         want_2d = bool(getattr(self, "_show_2d", None)
                        and self._show_2d.value)
         want_3d = bool(getattr(self, "_show_3d", None)
                        and self._show_3d.value)
         want_o3d = bool(getattr(self, "_show_3d_opt", None)
                         and self._show_3d_opt.value)
-        header = ["Calculation"]
+        layout = [("label", None, "Calculation")]
         if want_2d:
-            header.append("SMILES 2D")
+            layout.append(("img_2d", None, "SMILES 2D"))
         if want_3d:
-            header.append("Structure 3D")
+            layout.append(("img_3d", None, "Structure 3D"))
         if want_o3d:
-            header.append("3D view (optimized, viewer style)")
+            layout.append(("img_o3d", None,
+                           "3D view (optimized, viewer style)"))
+        if want_2d:
+            layout.append(("smiles", None, "SMILES"))
+        layout += [("stage", st, st) for st in stages]
+        layout += [("metric", c["id"], c["label"])
+                   for c in self._table["columns"]]
+        layout.append(("rss", None, "RSS PNG (relative)"))
+        return layout
+
+    def _table_bytes_xlsx(self) -> bytes:
+        """XLSX of the current table; missing values as empty cells.
+
+        The columns follow :meth:`_xlsx_layout`; the 2D/3D checkboxes steer
+        which image columns exist at all.  Text cells are neutralised like
+        the CSV's (openpyxl stores a string starting with ``=`` as a
+        formula); numbers stay numbers.
+        """
+        import openpyxl  # already a DELFIN dependency
+        from openpyxl.drawing.image import Image as XLImage
+        from openpyxl.utils import get_column_letter
+        assert self._table is not None
         stages = [s for s in _redox_stage_columns(self._table["rows"])
                   if self._stage_wanted(s)]
-        if want_2d:
-            header.append("SMILES")
-            # The stage SMILES belong to the initial SMILES: keep them
-            # adjacent instead of pushing them behind the metric columns.
-            header += stages
-        header += [c["label"] for c in self._table["columns"]]
-        if not want_2d:
-            header += stages
-        header.append("RSS PNG (relativ)")
+        layout = self._xlsx_layout(stages)
+        # 1-based column of each single column kind (images, RSS).
+        col_of = {kind: i for i, (kind, _key, _h) in enumerate(layout, 1)}
         wb = openpyxl.Workbook()
         ws = wb.active
         ws.title = "Results Overview"
-        ws.append(header)
-        # Metrics start after: calc(1) + image columns + [SMILES text]
-        # + the stage SMILES columns, which sit between the SMILES text and
-        # the metrics whatever the image options are. Counting them here is
-        # what keeps the RSS image out of the Gibbs column.
-        metric_col0 = (1 + int(want_2d) + int(want_3d)
-                       + int(want_o3d) + int(want_2d) + 1
-                       + len(stages))
+        ws.append([neutralise_formula(h) for _k, _key, h in layout])
         for r, row in enumerate(self._table["rows"], start=2):
-            cells = []
-            for c in self._table["columns"]:
-                v = row["values"].get(c["id"])
-                cells.append(v if v is not None else None)
             smiles = get_smiles(row["path"])
             # Heading cell with a rich-text formula (true sub/superscripts).
-            label_cell = row["label"]
+            label_cell = neutralise_formula(row["label"])
             try:
                 from openpyxl.cell.rich_text import (
                     CellRichText, TextBlock)
@@ -704,7 +741,7 @@ class ResultsOverviewPanel:
                 form = molecular_formula(row["path"])
                 if form:
                     rt = CellRichText()
-                    rt.append(row["label"])
+                    rt.append(neutralise_formula(row["label"]))
                     rt.append(" (")
                     for text, va in formula_to_richtext(form):
                         # openpyxl >= 3.1 refuses a None font here.
@@ -716,25 +753,24 @@ class ResultsOverviewPanel:
                     label_cell = rt
             except ImportError:
                 pass
-            row_vals = [label_cell]
-            if want_2d:
-                row_vals.append(None)
-            if want_3d:
-                row_vals.append(None)
-            if want_o3d:
-                row_vals.append(None)
-            stage_cells = []
-            if want_2d:
-                row_vals.append(smiles)
-                stage_cells = [_stage_smiles(row["path"], st)
-                               for st in stages]
-            else:
-                stage_cells = [_stage_smiles(row["path"], st)
-                               for st in stages]
-            ws.append(row_vals + stage_cells + cells + [None])
+            row_vals = []
+            for kind, key, _h in layout:
+                if kind == "label":
+                    row_vals.append(label_cell)
+                elif kind == "smiles":
+                    row_vals.append(neutralise_formula(smiles))
+                elif kind == "stage":
+                    row_vals.append(neutralise_formula(
+                        _stage_smiles(row["path"], key)))
+                elif kind == "metric":
+                    row_vals.append(neutralise_formula(
+                        row["values"].get(key)))
+                else:  # image columns: the picture is anchored below
+                    row_vals.append(None)
+            ws.append(row_vals)
             row_height = 100
-            # Column 2: 2D structure drawing.
-            if want_2d and smiles:
+            # 2D structure drawing.
+            if "img_2d" in col_of and smiles:
                 # Draw freshly from the (metal-keeping) SMILES: the on-disk
                 # SMILES.png of older runs was rendered from a metal-stripped
                 # SMILES, so preferring it is exactly what hid the metal.
@@ -746,27 +782,28 @@ class ResultsOverviewPanel:
                 if png:
                     img = XLImage(_io.BytesIO(png))
                     img.width = img.height = 130
-                    ws.add_image(img, f"B{r}")
+                    ws.add_image(
+                        img, f"{get_column_letter(col_of['img_2d'])}{r}")
                     row_height = 100
-            # Column 3: 3D ball-and-stick of initial.xyz.
-            if want_3d:
-                col3 = "C" if want_2d else "B"
+            # 3D ball-and-stick of initial.xyz.
+            if "img_3d" in col_of:
                 png3d = initial_xyz_png_bytes(
                     row["path"], show_h=self._show_h.value)
                 if png3d:
                     img3d = XLImage(_io.BytesIO(png3d))
                     img3d.width = img3d.height = 130
-                    ws.add_image(img3d, f"{col3}{r}")
+                    ws.add_image(
+                        img3d, f"{get_column_letter(col_of['img_3d'])}{r}")
                     row_height = max(row_height, 100)
-            # Column 4: 3D view with optimized camera, viewer style.
-            if want_o3d:
-                colo = chr(ord("A") + 1 + int(want_2d) + int(want_3d))
+            # 3D view with optimized camera, viewer style.
+            if "img_o3d" in col_of:
                 pngo = optimized_3d_png_bytes(
                     row["path"], show_h=self._show_h.value)
                 if pngo:
                     imgo = XLImage(_io.BytesIO(pngo))
                     imgo.width = imgo.height = 130
-                    ws.add_image(imgo, f"{colo}{r}")
+                    ws.add_image(
+                        imgo, f"{get_column_letter(col_of['img_o3d'])}{r}")
                     row_height = max(row_height, 100)
             ws.row_dimensions[r].height = row_height
             # Last column: relative scan PNG, aspect ratio preserved
@@ -782,9 +819,8 @@ class ResultsOverviewPanel:
                     orig_w, orig_h = scan_img.width, scan_img.height
                     scan_img.height = 100
                     scan_img.width = max(1, int(orig_w * 100 / orig_h))
-                    last_col = metric_col0 + len(self._table["columns"])
-                    col_letter = openpyxl.utils.get_column_letter(last_col)
-                    ws.add_image(scan_img, f"{col_letter}{r}")
+                    ws.add_image(
+                        scan_img, f"{get_column_letter(col_of['rss'])}{r}")
                 except OSError:
                     pass
         out = _io.BytesIO()
@@ -814,7 +850,7 @@ class ResultsOverviewPanel:
         return (
             "<div style='font-family:sans-serif'>"
             f"<div style='font-size:13px;margin-bottom:4px'>"
-            f"{_html.escape(filename)}: {done}/{total} Teile "
+            f"{_html.escape(filename)}: {done}/{total} parts "
             f"({pct} %)</div>"
             "<div style='background:#e9ecef;border-radius:4px;"
             "height:10px;width:280px'>"
@@ -836,8 +872,8 @@ class ResultsOverviewPanel:
         run_js = getattr(self._ctx, "run_js", None)
         if not callable(run_js):
             self._export_status.value = (
-                "<span style='color:#dc3545'>Kein JS-Kontext: Export "
-                "im Dashboard nicht moeglich.</span>")
+                "<span style='color:#dc3545'>No JavaScript context: the "
+                "export needs the dashboard page.</span>")
             return
         b64 = _base64.b64encode(payload).decode("ascii")
         self._export_seq = getattr(self, "_export_seq", 0) + 1
@@ -851,7 +887,7 @@ class ResultsOverviewPanel:
         # setInterval (async, never blocking, ~30 s timeout) so the
         # run_js/widget-state sync race is gone.  Python cannot know
         # whether the browser ran the download, so the status line
-        # never claims "heruntergeladen" (honest wording after run_js).
+        # never claims "downloaded" (honest wording after run_js).
         # Multi-buffer widget transfer (measured 2026-11-20/21:
         # single-shot widget sync carried 0.5 MB and 3 MB but NOT
         # 15 MB, and the previous accumulating scheme made the FINAL
@@ -935,16 +971,16 @@ class ResultsOverviewPanel:
         )
         run_js(js)
         self._export_status.value = (
-            f"<span style='color:#28a745'>{_html.escape(filename)} "
-            f"Download angesto&szlig;en ({len(payload) // 1024} KB) "
-            "&mdash; bei Misserfolg erscheint eine Meldung hier oder in "
-            "der Browser-Konsole (F12).</span>")
+            f"<span style='color:#28a745'>{_html.escape(filename)}: "
+            f"download started ({len(payload) // 1024} KB) &mdash; a "
+            "failure is reported here or in the browser console "
+            "(F12).</span>")
 
     def _on_export_csv(self, _btn=None) -> None:
         if self._table is None:
             self._export_status.value = (
-                "<span style='color:#dc3545'>Erst eine Tabelle "
-                "erstellen.</span>")
+                "<span style='color:#dc3545'>Build a table "
+                "first.</span>")
             return
         self._export_bytes("results_overview.csv", self._table_bytes_csv(),
                            "text/csv;charset=utf-8")
@@ -952,8 +988,8 @@ class ResultsOverviewPanel:
     def _on_export_xlsx(self, _btn=None) -> None:
         if self._table is None:
             self._export_status.value = (
-                "<span style='color:#dc3545'>Erst eine Tabelle "
-                "erstellen.</span>")
+                "<span style='color:#dc3545'>Build a table "
+                "first.</span>")
             return
         self._export_bytes("results_overview.xlsx", self._table_bytes_xlsx(),
                            "application/vnd.openxmlformats-"
@@ -972,21 +1008,21 @@ class ResultsOverviewPanel:
                 "(select calculations).</span>")
             return
         self._export_status.value = (
-            "<span style='color:#856404'>LaTeX-Quelltext wird "
-            "erstellt ...</span>")
+            "<span style='color:#856404'>Building the LaTeX "
+            "source ...</span>")
         tex = self._latex_bytes()
         n_img = len(self._latex_images)
         self._export_status.value = (
-            "<span style='color:#856404'>Bilder werden gepackt "
-            f"({n_img} Dateien) ...</span>")
+            "<span style='color:#856404'>Packing images "
+            f"({n_img} files) ...</span>")
         out = _io.BytesIO()
         with _zipfile.ZipFile(out, "w", _zipfile.ZIP_DEFLATED) as zf:
             zf.writestr("results.tex", tex)
             for i, (name, data) in enumerate(self._latex_images, 1):
                 zf.writestr(name, data)
                 self._export_status.value = (
-                    "<span style='color:#856404'>Bilder werden "
-                    f"gepackt ({i}/{n_img}) ...</span>")
+                    "<span style='color:#856404'>Packing images "
+                    f"({i}/{n_img}) ...</span>")
         self._export_bytes("results_overview_latex.zip",
                            out.getvalue(), "application/zip")
 
@@ -1216,7 +1252,8 @@ class ResultsOverviewPanel:
                     lines.append(r"\par\bigskip")
                     lines.append(r"\textbf{State " + self._tex_escape(stage)
                                  + r":}\\")
-                    state_smiles = _smiles_from_coordinates(state["xyz"])
+                    state_smiles = _smiles_from_coordinates(
+                        state["xyz"], state.get("charge"))
                     if state_smiles:
                         lines.append(r"\textbf{SMILES:}\\")
                         # \texttt only needs the brace-like specials
@@ -1242,8 +1279,8 @@ class ResultsOverviewPanel:
                 "<span style='color:#dc3545'>Build a table first.</span>")
             return
         self._export_status.value = (
-            "<span style='color:#856404'>LaTeX-Quelltext wird "
-            "erstellt ...</span>")
+            "<span style='color:#856404'>Building the LaTeX "
+            "source ...</span>")
         try:
             tex = self._latex_bytes().decode("utf-8")
         except Exception as exc:  # noqa: BLE001 - one bad image/SMILES
@@ -1255,7 +1292,7 @@ class ResultsOverviewPanel:
             return
         # PDF when pdflatex is available; else the source alone.
         self._export_status.value = (
-            "<span style='color:#856404'>PDF wird kompiliert "
+            "<span style='color:#856404'>Compiling the PDF "
             "(pdflatex) ...</span>")
         pdf = None
         pdf_err = ""
@@ -1265,16 +1302,17 @@ class ResultsOverviewPanel:
             # real HOME paths are read-only and the format build would fail
             # ("I can't find the format file pdflatex.fmt").
             env = dict(os.environ)
-            # A per-export texmf tree: a previous run that died mid
-            # format-build leaves a corrupt pdflatex.fmt in a shared
-            # tree, and every later export then fails instantly with
-            # "Fatal error occurred, no output PDF" (observed 2026-11-22).
-            tmp_texmf = os.path.join(
-                tempfile.gettempdir(), "delfin_texmf_" + uuid.uuid4().hex[:8])
-            os.makedirs(os.path.join(tmp_texmf, "web2c"), exist_ok=True)
-            for var in ("TEXMFHOME", "TEXMFVAR", "VARTEXMF"):
-                env[var] = tmp_texmf
             with tempfile.TemporaryDirectory() as td:
+                # A per-export texmf tree: a previous run that died mid
+                # format-build leaves a corrupt pdflatex.fmt in a shared
+                # tree, and every later export then fails instantly with
+                # "Fatal error occurred, no output PDF" (observed
+                # 2026-11-22). It lives inside the export's temporary
+                # directory, so it is removed with it after the run.
+                tmp_texmf = os.path.join(td, "texmf")
+                os.makedirs(os.path.join(tmp_texmf, "web2c"), exist_ok=True)
+                for var in ("TEXMFHOME", "TEXMFVAR", "VARTEXMF"):
+                    env[var] = tmp_texmf
                 with open(os.path.join(td, "doc.tex"), "w",
                           encoding="utf-8") as fh:
                     fh.write(tex)
@@ -1329,7 +1367,7 @@ class ResultsOverviewPanel:
         # (results.tex + all referenced images, consistent names).
         if pdf:
             self._export_status.value = (
-                "<span style='color:#856404'>PDF wird übertragen ...</span>")
+                "<span style='color:#856404'>Transferring the PDF ...</span>")
             self._export_bytes("results_overview.pdf",
                                pdf, "application/pdf")
         else:

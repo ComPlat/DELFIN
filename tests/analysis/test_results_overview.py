@@ -657,7 +657,7 @@ def test_xlsx_columns_follow_image_toggles(tmp_path, monkeypatch):
     hdr = [c.value for c in ws[1]]
     assert hdr == ["Calculation", "SMILES 2D", "Structure 3D",
                    "3D view (optimized, viewer style)",
-                   "SMILES", hdr[5], "RSS PNG (relativ)"]
+                   "SMILES", hdr[5], "RSS PNG (relative)"]
     # Metric cell sits after the SMILES text column, not overwritten.
     assert any(isinstance(c.value, (int, float)) for c in ws[2][5:6])
 

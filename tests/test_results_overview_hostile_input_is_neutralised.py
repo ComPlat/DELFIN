@@ -56,6 +56,18 @@ HOSTILE = [
 ]
 
 
+#: The command words ``tex_escape`` itself writes; any other ``\\word`` in
+#: escaped output is a command the input smuggled through.
+_ESCAPE_WORDS = {"textbackslash", "textasciitilde", "textasciicircum"}
+
+
+def _live_commands(tex):
+    """Backslash-commands in ``tex`` that are not the escaper's own."""
+    import re
+    return [w for w in re.findall(r"\\([A-Za-z]+)", tex)
+            if w not in _ESCAPE_WORDS]
+
+
 def _calc_dir(tmp_path, atoms):
     """A calc dir whose initial.xyz holds ``atoms`` as (symbol, x, y, z)."""
     d = tmp_path / "calc"
@@ -96,6 +108,14 @@ def test_a_hostile_first_column_never_reaches_the_html_table(tmp_path):
     html = ro.formula_to_html(formula)
     assert "<img" not in html.lower()
     assert "onerror" not in html.lower()
+    # The formatter itself escapes, not only the parser in front of it: a
+    # formula handed in directly (a future caller, a stored formula) must
+    # not carry a live tag either.
+    for bad in HOSTILE:
+        rendered = ro.formula_to_html(bad)
+        assert "<img" not in rendered.lower(), rendered
+        assert "<" not in rendered.replace("<sub>", "").replace(
+            "</sub>", "").replace("<sup>", "").replace("</sup>", ""), rendered
     # The benign case still renders: a formatter that emptied itself fails.
     assert ro.formula_to_html("C33H22N4NiO") == "C<sub>33</sub>H<sub>22</sub>N<sub>4</sub>NiO"
 
@@ -112,6 +132,11 @@ def test_a_hostile_first_column_never_reaches_the_latex_export(tmp_path):
         # live `\input` that TeX would execute.
         assert "\\input{" not in out, out
         assert "\\end{" not in out, out
+        # Checking for "\\input{" alone is not enough: with the brace
+        # escaped but the backslash not, `\input\{...\}` is still a live
+        # \input. Every backslash-command left in the output must be one
+        # of the escape sequences the escaper itself writes.
+        assert not _live_commands(out), (bad, out)
         # `$` and the braces are escaped too, so the math mode cannot be
         # broken out of.
         assert out.count("$") == 0 or "\\$" in out, out
@@ -157,3 +182,57 @@ def test_the_hostile_token_is_not_a_path_the_parser_opens(tmp_path):
     formula = ro.molecular_formula(_calc_dir(tmp_path, atoms))
     assert formula == "C"
     assert "hostname" not in ro.formula_to_latex("\n" + formula)
+
+
+def test_the_escaper_turns_every_backslash_into_text():
+    """The exact escaped form: the backslash rule is what disarms a command."""
+    assert ro.tex_escape("\\input{/etc/hostname}") == (
+        r"\textbackslash{}input\{/etc/hostname\}")
+    assert ro.tex_escape("\\end{verbatim}") == (
+        r"\textbackslash{}end\{verbatim\}")
+    for bad in HOSTILE:
+        assert not _live_commands(ro.tex_escape(bad)), bad
+
+
+def test_pdflatex_runs_without_shell_escape_and_reads_only_its_directory(
+        tmp_path, monkeypatch):
+    """The exact pdflatex argv: no \\write18, no \\input outside the build dir.
+
+    Escaping is the first line of defence; the run options are the one
+    that holds if a later interpolation forgets to escape. Both options
+    are pinned here, so dropping either fails this test.
+    """
+    import subprocess
+
+    from delfin.dashboard import tab_results_overview as tab
+
+    calls = []
+
+    def fake_run(argv, cwd=None, **kwargs):
+        calls.append(list(argv))
+        with open(os.path.join(cwd, "doc.pdf"), "wb") as fh:
+            fh.write(b"%PDF-1.4\n%%EOF\n")
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    class _Ctx:
+        calc_dir = str(tmp_path)
+        archive_dir = str(tmp_path / "none")
+
+        @staticmethod
+        def run_js(_js):
+            return None
+
+    calc = _calc_dir(tmp_path, [("C", 0.0, 0.0, 0.0), ("O", 1.2, 0.0, 0.0)])
+    panel = tab.ResultsOverviewPanel(_Ctx())
+    panel._table = {"columns": [], "rows": [
+        {"path": calc, "label": "calc", "values": {}}]}
+    panel._on_export_latex()
+
+    pdflatex = [argv for argv in calls if argv and argv[0] == "pdflatex"]
+    assert len(pdflatex) == 1, calls
+    argv = pdflatex[0]
+    assert "-no-shell-escape" in argv, argv
+    assert "-cnf-line=openin_any=p" in argv, argv
+    assert "-shell-escape" not in argv, argv
