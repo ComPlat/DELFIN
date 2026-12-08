@@ -15,6 +15,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import ipywidgets as widgets
 
+from delfin.agent.energy_profile import Pathway as _LayoutPathway
+from delfin.agent.energy_profile import placed as _placed
 from delfin.dashboard import output_guard
 from delfin.dashboard.molecule_viewer import js_string_literal
 from delfin.gibbs_profile.types import Kind, Pathway, Profile
@@ -32,6 +34,106 @@ SYNC_CSS = 'gibbs-profile-sync'
 BAR_W = 110.0
 BAR_GAP = 16.0
 
+#: Half the width of a drawn bar, in SVG units.
+BAR_HALF = 40.0
+#: Vertical canvas: plot area between these two y values, in SVG units.
+SVG_W, SVG_H = 800.0, 300.0
+PLOT_TOP, PLOT_BOTTOM = 56.0, 232.0
+MARGIN_LEFT, MARGIN_RIGHT = 64.0, 24.0
+#: Padding above the highest and below the lowest dG, as a fraction of the
+#: span. Large enough that a hump (``HUMP_RISE``) still fits inside.
+PAD_FRACTION = 0.15
+#: An uncomputed TS rises this fraction of the plot height above the higher
+#: of its two neighbours.
+HUMP_RISE = 0.10
+#: One colour per pathway, in the order the route lists them.
+PATHWAY_COLOURS = ('#397ca3', '#8a6d3b', '#2e7d32', '#7b1fa2', '#c62828')
+
+
+def _quantity_label(profile: Profile) -> str:
+    """The y-axis label: quantity, unit, standard state and temperature.
+
+    ``ΔG`` is written only for a Gibbs profile; an electronic profile says
+    ``E`` and a composite one ``ΔE``. Two different quantities never share
+    one symbol, because a reader who sees ``ΔG`` takes it for a free energy.
+    """
+    route = profile.route
+    energy = getattr(route, 'energy', 'gibbs') or 'gibbs'
+    symbol = {'gibbs': '\u0394G', 'electronic': 'E',
+              'composite': '\u0394E'}.get(energy, '\u0394G')
+    unit = getattr(route, 'units', 'kcal/mol') or 'kcal/mol'
+    state = getattr(route, 'standard_state', '1M') or '1M'
+    temp = float(getattr(route, 'temperature_k', 298.15) or 298.15)
+    return '%s (%s, %s, %.2f K)' % (symbol, unit, state, temp)
+
+
+def _y_domain(values) -> Tuple[float, float]:
+    """``(low, high)`` in data units: min..max of the drawn values, padded.
+
+    The span runs from the LOWEST value to the highest, so a downhill step
+    below the reference (a negative dG) keeps its place on the canvas
+    instead of being clipped at zero.
+    """
+    vals = [float(v) for v in values if v is not None]
+    if not vals:
+        return -0.5, 1.0
+    low, high = min(vals), max(vals)
+    span = high - low
+    if span <= 0.0:
+        span = max(abs(high), 1.0) * 0.25
+    pad = max(span * PAD_FRACTION, 0.25)
+    return low - pad, high + pad
+
+
+def _columns(profile: Profile, order: Optional[List[str]] = None,
+             pathways: Optional[List[Pathway]] = None) -> Dict[str, int]:
+    """``state -> column`` in the group's layout.
+
+    The route's pathways go through :func:`delfin.agent.energy_profile.placed`,
+    so a state shared by two pathways keeps ONE column and a branch lines up
+    by its names. States no pathway mentions follow on the right, in route
+    order: every state gets a column, so none is left undrawable.
+
+    ``order`` (a state-name list the browser reported) and ``pathways``
+    (the pathways the user built) replace the route's own, because Python
+    owns the route: the browser only proposed the new arrangement.
+    """
+    values = {p.state: p.dg_kcal for p in profile.points}
+    columns: Dict[str, int] = {}
+    routes = tuple(pathways if pathways is not None
+                   else (getattr(profile.route, 'pathways', ()) or ()))
+    if routes:
+        try:
+            placed = _placed([_LayoutPathway(
+                label=pw.label, states=tuple(pw.states),
+                values=tuple(values.get(s) for s in pw.states))
+                for pw in routes])
+        except (TypeError, ValueError, KeyError):
+            placed = []
+        for pathway in placed:
+            for column, state, _value in pathway.points():
+                columns.setdefault(state, column)
+    nxt = (max(columns.values()) + 1) if columns else 0
+    for point in profile.points:
+        if point.state not in columns:
+            columns[point.state] = nxt
+            nxt += 1
+    if order:
+        # A reported order wins: the states it names keep the relative order
+        # the user dropped them in, and any state it omits stays on the right.
+        for column, state in enumerate(str(s) for s in order):
+            if state in columns:
+                columns[state] = column
+    return columns
+
+
+def _y_for(value, low: float, high: float) -> float:
+    """Data value -> SVG y, inside ``[PLOT_TOP, PLOT_BOTTOM]``."""
+    if high <= low:
+        return (PLOT_TOP + PLOT_BOTTOM) / 2.0
+    frac = (float(value) - low) / (high - low)
+    return PLOT_BOTTOM - frac * (PLOT_BOTTOM - PLOT_TOP)
+
 
 def escape_text(value: str) -> str:
     """HTML-escape a state name for the SVG label, quotes included."""
@@ -39,38 +141,178 @@ def escape_text(value: str) -> str:
             .replace('>', '&gt;').replace('"', '&quot;'))
 
 
-def _points_layout(profile: Profile) -> List[Dict[str, Any]]:
-    """One column per profile point, in the route's state order."""
-    return [{'state': p.state, 'kind': p.kind, 'dg': p.dg_kcal,
-             'x': BAR_GAP + i * (BAR_W + BAR_GAP)} for i, p in enumerate(profile.points)]
+def _points_layout(profile: Profile, order: Optional[List[str]] = None,
+                   pathways: Optional[List[Pathway]] = None) -> List[Dict[str, Any]]:
+    """One entry per state: its column, its bar centre and its dG.
+
+    ``x`` is the CENTRE of the state's bar in the group's column layout, so
+    two states of one pathway line up and a connector can run from the
+    right end of one bar to the left end of the next.
+    """
+    columns = _columns(profile, order=order, pathways=pathways)
+    out = []
+    for i, point in enumerate(profile.points):
+        column = columns.get(point.state, i)
+        out.append({'state': point.state, 'kind': point.kind,
+                    'dg': point.dg_kcal, 'column': column,
+                    'x': MARGIN_LEFT + BAR_HALF + column * (BAR_W + BAR_GAP)})
+    return out
 
 
-def _svg_profile(profile: Profile, points: List[Dict[str, Any]]) -> str:
-    """The static SVG of the profile: one bar per state, one hump per
-    uncomputed TS, values and escaped names. A ``dg_kcal`` of ``None``
-    draws the hump — an uncomputed TS is a shape, never a number."""
-    height = 240
-    parts = ['<svg class="gibbs-profile-svg" width="800" height="%d">' % height]
-    for pt in points:
-        x = pt['x'] + BAR_W / 2
+def _connectors(profile: Profile, points: List[Dict[str, Any]],
+                low: float, high: float,
+                pathways: Optional[List[Pathway]] = None) -> List[str]:
+    """Dashed lines, one per consecutive pair of computed states per pathway.
+
+    Drawn from the RIGHT end of one state's bar to the LEFT end of the next,
+    in the pathway's colour -- the placement of
+    :func:`delfin.agent.energy_profile.draw`, so the browser view and the
+    printed figure agree. An uncomputed TS between the two turns the line
+    into a hump: it is a shape, never a value.
+    """
+    by_state = {pt['state']: pt for pt in points}
+    values = {pt['state']: pt['dg'] for pt in points}
+    routes = tuple(pathways if pathways is not None
+                   else (getattr(profile.route, 'pathways', ()) or ()))
+    parts: List[str] = []
+    for index, pathway in enumerate(routes):
+        colour = PATHWAY_COLOURS[index % len(PATHWAY_COLOURS)]
+        names = [str(s) for s in pathway.states]
+        # Walk the pathway in reading order; a pair of COMPUTED states that
+        # are neighbours in the pathway (with only uncomputed states between)
+        # gets one dashed line, because an uncomputed state has no column.
+        known = [s for s in names if s in by_state and values.get(s) is not None]
+        for left, right in zip(known, known[1:]):
+            a, b = by_state[left], by_state[right]
+            x0 = a['x'] + BAR_HALF if a['column'] <= b['column'] else a['x'] - BAR_HALF
+            x1 = b['x'] - BAR_HALF if a['column'] <= b['column'] else b['x'] + BAR_HALF
+            y0 = _y_for(values[left], low, high)
+            y1 = _y_for(values[right], low, high)
+            skipped = names[names.index(left) + 1:names.index(right)]
+            if any(values.get(s) is None for s in skipped) or (
+                    b['column'] - a['column']) > 1:
+                top = min(y0, y1) - HUMP_RISE * (PLOT_BOTTOM - PLOT_TOP)
+                parts.append(
+                    '<path class="gibbs-connector gibbs-hump-connector" '
+                    'data-pathway=%s data-from=%s data-to=%s '
+                    'd="M %.2f %.2f Q %.2f %.2f %.2f %.2f" stroke=%s/>'
+                    % (js_string_literal(pathway.label),
+                       js_string_literal(left), js_string_literal(right),
+                       x0, y0, (x0 + x1) / 2.0, top, x1, y1,
+                       js_string_literal(colour)))
+            else:
+                parts.append(
+                    '<line class="gibbs-connector" data-pathway=%s '
+                    'data-from=%s data-to=%s x1="%.2f" y1="%.2f" '
+                    'x2="%.2f" y2="%.2f" stroke=%s/>'
+                    % (js_string_literal(pathway.label),
+                       js_string_literal(left), js_string_literal(right),
+                       x0, y0, x1, y1, js_string_literal(colour)))
+    return parts
+
+
+def _neighbour_values(profile: Profile, state: str,
+                      by_state: Dict[str, Dict[str, Any]]) -> List[float]:
+    """The dG of the computed states either side of ``state`` in a pathway.
+
+    A hump is only as tall as its surroundings allow, so the caller needs
+    the neighbours' values, not the whole profile.
+    """
+    for pathway in tuple(getattr(profile.route, 'pathways', ()) or ()):
+        names = [str(s) for s in pathway.states]
+        if state not in names:
+            continue
+        i = names.index(state)
+        near: List[float] = []
+        for j in (i - 1, i + 1):
+            while 0 <= j < len(names):
+                value = by_state.get(names[j], {}).get('dg')
+                if value is not None:
+                    near.append(float(value))
+                    break
+                j += 1 if j > i else -1
+        if near:
+            return near
+    return []
+
+
+def _svg_profile(profile: Profile, points: List[Dict[str, Any]],
+                 pathways: Optional[List[Pathway]] = None) -> str:
+    """The profile as SVG: bars, dashed connectors, humps, values.
+
+    The ``viewBox`` spans the whole plot, so nothing is drawn off the canvas
+    and the browser can zoom and pan it. The y axis runs from the lowest to
+    the highest dG -- a negative dG (a step below the reference) is inside
+    the box like any other. An uncomputed TS has no value: it is drawn as a
+    hump rising from the higher of its neighbours, never as a number.
+    """
+    values = [pt['dg'] for pt in points]
+    low, high = _y_domain(values)
+    unit = getattr(profile.route, 'units', 'kcal/mol') or 'kcal/mol'
+    cols = max([pt['column'] for pt in points], default=0) + 1
+    width = max(SVG_W, MARGIN_LEFT + BAR_HALF + cols * (BAR_W + BAR_GAP)
+                + MARGIN_RIGHT)
+    parts = ['<svg class="gibbs-profile-svg" width="%.0f" height="%.0f" '
+             'viewBox="0 0 %.0f %.0f" preserveAspectRatio="xMidYMid meet">'
+             % (width, SVG_H, width, SVG_H),
+             '<rect class="gibbs-plot" x="0" y="0" width="%.0f" height="%.0f" '
+             'fill="none"/>' % (width, SVG_H)]
+    # y axis: the label with quantity, unit, standard state and temperature,
+    # then the ticks inside the plot.
+    parts.append('<text class="gibbs-y-label" x="4" y="%.0f" '
+                 'transform="rotate(-90 4 %.0f)">%s</text>'
+                 % ((PLOT_TOP + PLOT_BOTTOM) / 2.0,
+                    (PLOT_TOP + PLOT_BOTTOM) / 2.0,
+                    escape_text(_quantity_label(profile))))
+    for y_tick in (low, (low + high) / 2.0, high):
+        ty = _y_for(y_tick, low, high)
+        parts.append('<line class="gibbs-tick" x1="%.0f" y1="%.2f" '
+                     'x2="%.0f" y2="%.2f" stroke="#c8c8c8" '
+                     'stroke-dasharray="2 4"/>'
+                     % (MARGIN_LEFT - 6, ty, width - MARGIN_RIGHT, ty))
+        parts.append('<text class="gibbs-tick-label" x="%.0f" y="%.2f">'
+                     '%.1f</text>'
+                     % (MARGIN_LEFT - 10, ty + 4, y_tick))
+    parts.extend(_connectors(profile, points, low, high, pathways=pathways))
+    by_state = {pt['state']: pt for pt in points}
+    for index, pt in enumerate(points):
+        x = pt['x']
         if pt['dg'] is None:
-            parts.append(
-                '<path class="gibbs-hump" d="M %f %f Q %f %f %f %f" '
-                'fill="none" stroke="#8a6d3b"/>' % (x, height - 40, x + 30,
-                                                    60, x + 60, height - 40))
-            parts.append('<text class="gibbs-hump-label" x="%f" y="52">%s</text>'
-                         % (x + 8, escape_text(pt['state'])))
+            # The hump of an uncomputed TS rises above the HIGHER of its two
+            # neighbours ON ITS PATHWAY, so a barrier never sinks below a
+            # neighbouring state. Without neighbours it sits at the top.
+            near = _neighbour_values(profile, pt['state'], by_state)
+            top = min(_y_for(v, low, high) for v in near) \
+                if near else _y_for(high, low, high)
+            top = max(PLOT_TOP, top - HUMP_RISE * (PLOT_BOTTOM - PLOT_TOP))
+            base = _y_for(low, low, high)
+            parts.append('<path class="gibbs-hump" data-state=%s '
+                         'd="M %.2f %.2f Q %.2f %.2f %.2f %.2f" fill="none" '
+                         'stroke="%s"/>'
+                         % (js_string_literal(pt['state']),
+                            x - BAR_HALF, base,
+                            x, top, x + BAR_HALF, base,
+                            js_string_literal(
+                                PATHWAY_COLOURS[index % len(PATHWAY_COLOURS)])))
+            parts.append('<text class="gibbs-hump-label" x="%.2f" y="%.2f">%s'
+                         '</text>' % (x - BAR_HALF, top - 6,
+                                      escape_text(pt['state'])))
         else:
-            y = height - 40 - min(pt['dg'], 100.0) * 1.6
-            parts.append(
-                '<rect class="gibbs-bar" data-state=%s x="%f" y="%f" '
-                'width="%f" height="6" fill="#397ca3"/>'
-                % (js_string_literal(pt['state']), x - 40, y, 80))
-            parts.append('<text class="gibbs-bar-label" x="%f" y="%f">%s</text>'
-                         % (x - 40, y - 6, escape_text(pt['state'])))
-        parts.append('<text class="gibbs-dg" x="%f" y="%f">%s</text>'
-                     % (x - 40, height - 20,
-                        '' if pt['dg'] is None else '%.2f kcal/mol' % pt['dg']))
+            y = _y_for(pt['dg'], low, high)
+            parts.append('<rect class="gibbs-bar" data-state=%s '
+                         'data-dg="%.4f" data-column="%d" x="%.2f" y="%.2f" '
+                         'width="%.0f" height="6" fill="%s"/>'
+                         % (js_string_literal(pt['state']), float(pt['dg']),
+                            pt['column'], x - BAR_HALF, y - 3,
+                            2 * BAR_HALF,
+                            js_string_literal(
+                                PATHWAY_COLOURS[index % len(PATHWAY_COLOURS)])))
+            parts.append('<text class="gibbs-bar-label" x="%.2f" y="%.2f">%s'
+                         '</text>' % (x - BAR_HALF, y - 8,
+                                      escape_text(pt['state'])))
+            parts.append('<text class="gibbs-dg" x="%.2f" y="%.2f">%s</text>'
+                         % (x - BAR_HALF, y + 20,
+                            '%.2f %s' % (pt['dg'], unit)))
     parts.append('</svg>')
     return ''.join(parts)
 
@@ -139,6 +381,10 @@ class ProfileView:
         self._frames = N_FRAMES
         self._vid = None
         self.profile: Optional[Profile] = None
+        self._order: Optional[List[str]] = None
+        self._pathways: List[Pathway] = []
+        self._selected: Optional[str] = None
+        self._svg = None
         self.widget = widgets.VBox()
 
     # --- gesture parsing -------------------------------------------------
@@ -160,25 +406,143 @@ class ProfileView:
             return  # replay: the same message changes nothing
         self._seen[kind] = seq if isinstance(seq, int) else 0
         if kind == 'order' and isinstance(data.get('order'), list):
+            names = [str(n) for n in data['order']]
+            self._apply_order(names)
             if self.on_order:
-                self.on_order([str(n) for n in data['order']])
+                self.on_order(list(self._order or names))
         elif kind == 'select' and data.get('state'):
+            self._selected = str(data['state'])
             if self.on_select:
                 self.on_select(str(data['state']))
         elif kind == 'pathway' and isinstance(data.get('states'), list):
+            states = [str(s) for s in data['states']]
+            label = str(data.get('label') or 'A')
+            pathway = Pathway(label=label, states=tuple(states))
+            self._pathways = [p for p in self._pathways if p.label != label]
+            self._pathways.append(pathway)
+            self._refresh()
             if self.on_pathways:
-                self.on_pathways(str(data.get('label') or ''),
-                [str(s) for s in data['states']])
+                self.on_pathways(list(self._pathways))
+
+    # --- state Python owns ------------------------------------------------
+
+    def _apply_order(self, names: List[str]) -> None:
+        """Keep the reported order, dropping names this profile does not have.
+
+        The browser may report a stale list; a name the profile never had is
+        ignored rather than invented into a column.
+        """
+        known = {p.state for p in (self.profile.points if self.profile else ())}
+        kept = [n for n in names if n in known]
+        if kept:
+            self._order = kept
+
+    def _refresh(self) -> None:
+        """Redraw the SVG after a gesture Python accepted.
+
+        Only the picture is rebuilt; the widget tree and the 3D viewer stay,
+        so a drag does not restart the viewer or lose its camera. The
+        pathway dropdown follows the list, or a deleted pathway could not be
+        chosen -- and a choice of ``None`` would make Delete a no-op.
+        """
+        self._sync_choices()
+        if self.profile is None or self._svg is None:
+            return
+        points = _points_layout(self.profile, order=self._order,
+                                pathways=self._pathways or None)
+        self._svg.value = _svg_profile(self.profile, points,
+                                       pathways=self._pathways or None)
+        self._push_js()
+
+    def _sync_choices(self) -> None:
+        """Keep the pathway dropdown in step with ``self._pathways``."""
+        if not hasattr(self, 'pathway_choice'):
+            return
+        labels = [p.label for p in self._pathways]
+        self.pathway_choice.options = labels
+        if labels and self.pathway_choice.value not in labels:
+            self.pathway_choice.value = labels[0]
+
+    def _chosen_pathway(self) -> Optional[str]:
+        """The label the pathway buttons act on: the dropdown, else the first."""
+        chosen = getattr(getattr(self, 'pathway_choice', None), 'value', None)
+        if chosen in [p.label for p in self._pathways]:
+            return chosen
+        return self._pathways[0].label if self._pathways else None
+
+    def _push_js(self) -> None:
+        """Send the script that binds zoom/pan/drag/click handlers."""
+        from delfin.dashboard.gibbs_profile_js import profile_js
+        self._run_js(profile_js(SYNC_CSS))
+
+    # --- order / pathway buttons ------------------------------------------
+
+    def _on_new_pathway(self, _btn=None) -> None:
+        """'New pathway' enters pathway mode: clicks append instead of select."""
+        from delfin.dashboard.gibbs_profile_js import pathway_mode_js
+        self._pathway_mode = True
+        self._clicked = []
+        label = chr(ord('A') + len(self._pathways))
+        self.new_pathway.description = 'New pathway (%s)' % label
+        self.done.disabled = False
+        self._run_js(pathway_mode_js(True, label))
+
+    def _on_done(self, _btn=None) -> None:
+        """'Done' closes the pathway: the browser sends it, Python keeps it."""
+        from delfin.dashboard.gibbs_profile_js import pathway_mode_js
+        self._run_js(pathway_mode_js(False, ''))
+        self._pathway_mode = False
+        self.done.disabled = True
+        self.new_pathway.description = 'New pathway'
+
+    def _on_remove_pathway(self, _btn=None) -> None:
+        """Delete the pathway chosen in the dropdown, then redraw."""
+        label = self._chosen_pathway()
+        if label is None:
+            return
+        self._pathways = [p for p in self._pathways if p.label != label]
+        self._refresh()
+        if self.on_pathways:
+            self.on_pathways(list(self._pathways))
+
+    def _on_rename_pathway(self, _btn=None) -> None:
+        """Rename the chosen pathway to the text in ``rename``, then redraw."""
+        old = self._chosen_pathway()
+        if old is None:
+            return
+        new = (self.rename.value or '').strip()
+        if not new or new == old:
+            return
+        self._pathways = [Pathway(label=new, states=p.states)
+                          if p.label == old else p for p in self._pathways]
+        self._refresh()
+        if self.on_pathways:
+            self.on_pathways(list(self._pathways))
+
+    # --- zoom buttons ------------------------------------------------------
+
+    def _on_zoom(self, factor: float):
+        from delfin.dashboard.gibbs_profile_js import zoom_js
+        return lambda _btn=None: self._run_js(zoom_js(factor))
+
+    def _on_reset(self, _btn=None) -> None:
+        from delfin.dashboard.gibbs_profile_js import reset_js
+        self._run_js(reset_js())
 
     # --- assembly --------------------------------------------------------
 
     def show(self, profile: Profile) -> None:
         """Build the widget tree for ONE profile: SVG left, the 3D viewer
-        right, Play/Pause + amplitude for a state's imaginary mode."""
+        right, Play/Pause + amplitude for a state's imaginary mode, and the
+        order/pathway/zoom buttons the spec names."""
         self.profile = profile
+        self._order = None
+        self._pathways = [Pathway(label=p.label, states=tuple(p.states))
+                          for p in (getattr(profile.route, 'pathways', ()) or ())]
         points = _points_layout(profile)
         svg = widgets.HTML(_svg_profile(profile, points))
         svg.add_class('gibbs-profile-svg-host')
+        self._svg = svg
         self.play = widgets.Button(description='▶ Play', disabled=False)
         self.pause = widgets.Button(description='⏸ Pause', disabled=True)
         self.amplitude = widgets.FloatSlider(
@@ -188,13 +552,38 @@ class ProfileView:
         self.pause.on_click(self._on_pause)
         self.amplitude.observe(self._on_amplitude, names='value')
         controls = widgets.HBox([self.play, self.pause, self.amplitude])
+        # Zoom / pan buttons: they drive the SAME viewBox the wheel drives.
+        self.zoom_in = widgets.Button(description='+', tooltip='Zoom in')
+        self.zoom_out = widgets.Button(description='−', tooltip='Zoom out')
+        self.zoom_reset = widgets.Button(description='reset', tooltip='Reset view')
+        self.zoom_in.on_click(self._on_zoom(1.25))
+        self.zoom_out.on_click(self._on_zoom(0.8))
+        self.zoom_reset.on_click(self._on_reset)
+        # Pathway editor: New pathway -> clicks append; Done -> on_pathways.
+        self.new_pathway = widgets.Button(description='New pathway')
+        self.done = widgets.Button(description='Done', disabled=True)
+        self.pathway_choice = widgets.Dropdown(
+            options=[p.label for p in self._pathways], description='Pathway')
+        self.rename = widgets.Text(placeholder='new name')
+        self.remove_pathway = widgets.Button(description='Delete')
+        self.rename_pathway = widgets.Button(description='Rename')
+        self.new_pathway.on_click(self._on_new_pathway)
+        self.done.on_click(self._on_done)
+        self.remove_pathway.on_click(self._on_remove_pathway)
+        self.rename_pathway.on_click(self._on_rename_pathway)
+        pathway_bar = widgets.HBox([
+            self.new_pathway, self.done, self.pathway_choice,
+            self.rename, self.rename_pathway, self.remove_pathway])
+        zoom_bar = widgets.HBox([self.zoom_out, self.zoom_in, self.zoom_reset])
         viewer_out = output_guard.guarded_output(layout=widgets.Layout(
             width='100%', height='420px', overflow='hidden'))
         viewer_out.add_class('gibbs-profile-viewer-output')
         self.widget = widgets.VBox([
-            widgets.HBox([svg, widgets.VBox([controls, viewer_out])]),
+            widgets.HBox([svg, widgets.VBox(
+                [zoom_bar, pathway_bar, controls, viewer_out])]),
             self.sync])
         self._viewer_out = viewer_out
+        self._push_js()
         self._render_state(self._state_for_viewer())
 
     # --- viewer + animation ----------------------------------------------

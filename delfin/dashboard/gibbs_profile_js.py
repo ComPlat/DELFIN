@@ -266,3 +266,31 @@ def profile_js(sync_css: str = 'gibbs-profile-sync') -> str:
 def profile_page_css() -> str:
     """The stylesheet text, as one ``<style>`` body."""
     return PROFILE_CSS.strip()
+
+
+def pathway_mode_js(on: bool, label: str = '') -> str:
+    """Enter or leave pathway mode in the bound SVG (Python button -> page).
+
+    A tiny wrapper around ``__delfinProfile.setMode``: the buttons are
+    Python widgets, so they have to reach the same object the script built.
+    """
+    return ('(function(){var p=window.__delfinProfile;'
+            'if(p){p.setMode(%s,%s);}})();'
+            % ('true' if on else 'false', _json_literal(label)))
+
+
+def zoom_js(factor: float) -> str:
+    """Zoom the bound SVG by ``factor`` (2 means twice as wide)."""
+    return ('(function(){var p=window.__delfinProfile;'
+            'if(p){p.zoom(%s);}})();' % repr(float(factor)))
+
+
+def reset_js() -> str:
+    """Return the bound SVG to its original viewBox."""
+    return '(function(){var p=window.__delfinProfile;if(p){p.reset();}})();'
+
+
+def _json_literal(text: str) -> str:
+    """A JS string literal, JSON-quoted so a quote in a label cannot break out."""
+    import json
+    return json.dumps(str(text))
