@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — a compiler module the login shell loads no longer reaches what the installer builds
+
+- **`install.sh` builds with the system's GNU compilers and their own flags.**
+  HAICORE loads Intel oneAPI into every login shell (`CC=icx`, `FC=ifx`,
+  `CFLAGS=-O2 -xCORE-AVX2`). OpenMPI was built with icx, so `libmpi` needed
+  `libimf`/`libsvml`/`libirng` and the module's `libhwloc` and did not start
+  without the module (`mpirun: libsvml.so: cannot open shared object file`);
+  the std2 build, which calls gcc by name, stopped on the inherited flag
+  (`gcc: error: language CORE-AVX2 not recognized`). `use_gnu_toolchain` sets
+  `CC`/`CXX`/`FC`/`F77`/`F90` to gcc/g++/gfortran and drops
+  `CFLAGS`/`CXXFLAGS`/`FFLAGS`/`FCFLAGS` for the run, and says what it set
+  aside; `DELFIN_KEEP_COMPILER_ENV=1` keeps the shell's choice.
+- **OpenMPI is built with its own hwloc and libevent**, so a module's copy on
+  the library path is not linked in.
+- **The tool builds use the installer's OpenMPI, not the module's.** The module
+  also points `MPICC`/`MPIRUN`/`MPI_ROOT` at its OpenMPI 5.0, which Genarris'
+  mpi4py build would have used.
+- **An OpenMPI that loads only with the shell's module is not reused.**
+  `openmpi_works` asks `ompi_info` with only the prefix's own `lib` on
+  `LD_LIBRARY_PATH`, as `~/.delfin_env.sh` and a job give it; an earlier icx
+  build is rebuilt instead of kept.
+
 ### Fixed — a text write can no longer destroy a binary file, and undo returns its bytes
 
 - **`write_file` (and `edit_file`, `multi_edit`) refuse to replace an existing
