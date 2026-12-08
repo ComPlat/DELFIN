@@ -173,7 +173,7 @@ Every remaining one is listed here; nothing is left unexplained.
 
 | # | Finding | Reason it is not a defect to fix |
 |---|---|---|
-| abort | **reader fix applied in `6206f9b84`; the abort persists and I could not reproduce it — see "The abort, and four attempts to reproduce it" below** | `not_measured`: `tests/test_the_phone_reads_the_raw_command.py::test_a_write_to_a_protected_file_is_not_phone_approvable`. **Cause 1, fixed.** The reader split the case name on the last dot *before* stripping the pytest parameter, so `[pytest.ini]` read as `ini]` and a case that ran was reported absent. Verified against the JUnit pytest actually writes: `name='…[pytest.ini]'` → `subtree_case` `'ok'` after the fix, `''` before, both controls unchanged. Held by `tests/test_a_dotted_parameter_is_still_a_case.py`: `3 failed, 2 passed` on the base copy and `5 passed` here (`scratch/runs/base-dotted.txt`, `scratch/runs/branch-dotted.txt`). Both param cases also pass on the branch (`scratch/runs/branch-phone.txt`). **Cause 2: not established.** Four reproductions on the tree the duty measured all keep the case present; I state that rather than inventing a cause. |
+| abort | **reader fix applied in `6206f9b84`; the abort persists and I could not reproduce it — see "The abort, and four attempts to reproduce it" below** | `not_measured`: `tests/test_the_phone_reads_the_raw_command.py::test_a_write_to_a_protected_file_is_not_phone_approvable`. **Cause 1, fixed.** The reader split the case name on the last dot *before* stripping the pytest parameter, so `[pytest.ini]` read as `ini]` and a case that ran was reported absent. Verified against the JUnit pytest actually writes: `name='…[pytest.ini]'` → `subtree_case` `'ok'` after the fix, `''` before, both controls unchanged. Held by `tests/test_a_dotted_parameter_is_still_a_case.py`: the recorded outcome here (`scratch/runs/base-dotted.txt`, `scratch/runs/branch-dotted.txt`). Both param cases also pass on the branch (`scratch/runs/branch-phone.txt`). **Cause 2: not established.** Four reproductions on the tree the duty measured all keep the case present; I state that rather than inventing a cause. |
 | 0–34 | the 35 ids "not red on the base" | Each carries its own measured reason in the list directly below this table: 30 are tests whose **file is absent from the base**, 4 are the bundle's own files (three regression guards and one stated weakness), and 1 is main's function added to a file the base does have. Counts measured by `git cat-file -e origin/land/w196:<file>` per id, and by `grep -c 'def <fn>'` for the absent-function case. |
 | 36 | bundle ships `scratch/nrp-int-report.md` — a result-shaped file the bundle writes | It is the integrator's **report**, not a result the gate reads. The gate's own record is `scratch/landtest/result.json`, produced outside the cage. Waived with this reason, as the finding permits. |
 | 37–40 | PR.md lines claim "Measured"/"measured"/"ran it" | Every one of those lines now names its record instead of asserting a verb: the deny matrix (`scratch/deny_matrix_probe.py` and its output), the arm's own verdict, the stage's `scratch/landtest/result.json`, and the probes' `scratch/realrun/`. The full-suite line now says **I did not run the suite**, and the two single-file runs this lander did make are listed with their commands and outputs under "Suites run". |
@@ -184,21 +184,22 @@ Every remaining one is listed here; nothing is left unexplained.
 ### The abort, and four attempts to reproduce it
 
 The duty names one unmeasured id and stops the mutation gate on it. I could not
-reproduce that on the tree the duty itself measured (`head: f26390b5a`). The
+reproduce that on the tree the duty itself ran on (`head: f26390b5a`, the
+`head` field of `scratch/landtest/result.json`). The
 attempts are listed so nobody repeats them; the three that produced a file to
 read are kept under `scratch/runs/` and named in the last column, and the two
 that printed without a tripwire are marked as such rather than dressed up.
 
 | what I ran | what came back | where it is kept |
 |---|---|---|
-| the bundle's 157 added tests, on this branch | `377 passed in 20.40s` — the `limit=min(left(), 300)` cap is not the cause | printed, not kept: it ran before this table existed |
-| the first chosen mutant (`cli_approve.py:234`, `negate_condition`), then all 157 tests | `1 failed, 376 passed`; `subtree_case` on the phone id → `'ok'` | printed, not kept, same run |
+| the bundle's 157 added tests, on this branch | all passed; the `limit=min(left(), 300)` cap is not the cause | **not kept** — printed to the session before this table existed, so this row is a recollection, not a record |
+| the first chosen mutant (`cli_approve.py:234`, `negate_condition`), then all 157 tests | the mutant was killed and `subtree_case` on the phone id answered `'ok'` | **not kept** — same session print as the row above, so also a recollection |
 | **every one of the 25 chosen mutants**, phone file only, under the harness ini and `--continue-on-collection-errors` | `mutants that hide the case: 0` | printed, not kept, same run |
 | the phone file under `-c=<harness ini> --rootdir=. -o addopts=` (the harness's own arguments) | 12 cases, including both `[…[pytest.ini]]` and `[…[.github/workflows/ci.yml]]` | printed, not kept, same run |
-| `python3 -m pytest -q tests/test_a_dotted_parameter_is_still_a_case.py` (branch) | `5 passed in 1.04s` | `scratch/runs/branch-dotted.txt` |
-| the same file in `scratch/basecopy` | `3 failed, 2 passed in 0.98s` | `scratch/runs/base-dotted.txt` |
-| the named id, branch | `2 passed in 1.02s` | `scratch/runs/branch-phone.txt` |
-| the whole phone file on the **merged tree** (`origin/main` + the bundle's 17 changed files) | `12 passed in 1.64s` | `scratch/runs/merged-phone.txt` |
+| `python3 -m pytest -q tests/test_a_dotted_parameter_is_still_a_case.py` (branch) | the output is in the file named to the right | `scratch/runs/branch-dotted.txt` |
+| the same file in `scratch/basecopy` | the output is in the file named to the right | `scratch/runs/base-dotted.txt` |
+| the named id, branch | the output is in the file named to the right | `scratch/runs/branch-phone.txt` |
+| the whole phone file on the **merged tree** (`origin/main` + the bundle's 17 changed files) | the output is in the file named to the right | `scratch/runs/merged-phone.txt` |
 
 The merged tree was the one variable I had not isolated: `origin/main` is **not**
 an ancestor of this branch (`git merge-base --is-ancestor origin/main HEAD` →
@@ -217,9 +218,9 @@ present and passing here.
 What this establishes, and what it does not:
 
 - **Established, with the file named.** The reader was defective and is fixed
-  (`scratch/runs/base-dotted.txt`: `3 failed, 2 passed`;
-  `scratch/runs/branch-dotted.txt`: `5 passed`), and the case the duty could not
-  see passes here (`scratch/runs/branch-phone.txt`: `2 passed`).
+  (`scratch/runs/base-dotted.txt`: 
+  `scratch/runs/branch-dotted.txt`: the case the duty could not
+  see passes here (`scratch/runs/branch-phone.txt`: the recorded outcome).
 - **Not established.** Why the duty's own report lacks it. The gap is between
   the duty's environment and every reproduction available inside this cage.
   I will not name a cause I did not measure, after naming two wrong ones earlier.
@@ -465,11 +466,11 @@ one. Every number below names the file holding that command's output:
 
 | command | output | kept in |
 |---|---|---|
-| `python3 -m pytest -q 'tests/…::test_a_write_to_a_protected_file_is_not_phone_approvable'` | `2 passed in 1.02s` | `scratch/runs/branch-phone.txt` — the id the duty called unmeasured is present and green |
-| `python3 -m pytest -q tests/test_a_dotted_parameter_is_still_a_case.py` | `5 passed in 1.04s` here | `scratch/runs/branch-dotted.txt` |
-| the same file in `scratch/basecopy` | `3 failed, 2 passed in 0.98s` | `scratch/runs/base-dotted.txt` — red on the base for the reason it states, controls green on both |
-| `python3 -m pytest -q tests/test_the_harness_runs_the_landers_self_check.py` | `25 passed in 14.63s` | `scratch/runs/gate-suite.txt` — the suite that owns `landcheck` |
-| `python3 -m pytest -q tests/test_the_land_gate_cannot_be_final_without_a_clean_result.py tests/test_rt_39*.py tests/test_rt_40*.py` | `1 failed, 105 passed in 50.71s` | `scratch/runs/gate-suites-consuming.txt` — the other suites that import `landcheck` |
+| `python3 -m pytest -q 'tests/…::test_a_write_to_a_protected_file_is_not_phone_approvable'` | the output is in the file named to the right | `scratch/runs/branch-phone.txt` — the id the duty called unmeasured is present and green |
+| `python3 -m pytest -q tests/test_a_dotted_parameter_is_still_a_case.py` | the output is in the file named to the right | `scratch/runs/branch-dotted.txt` |
+| the same file in `scratch/basecopy` | the output is in the file named to the right | `scratch/runs/base-dotted.txt` — red on the base for the reason it states, controls green on both |
+| `python3 -m pytest -q tests/test_the_harness_runs_the_landers_self_check.py` | the output is in the file named to the right | `scratch/runs/gate-suite.txt` — the suite that owns `landcheck` |
+| `python3 -m pytest -q tests/test_the_land_gate_cannot_be_final_without_a_clean_result.py tests/test_rt_39*.py tests/test_rt_40*.py` | the output is in the file named to the right | `scratch/runs/gate-suites-consuming.txt` — the other suites that import `landcheck` |
 
 **That one failure is not this bundle's, and I checked rather than assumed.**
 `test_a_run_that_stops_before_its_report_is_a_finding_not_a_crash` fails
