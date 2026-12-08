@@ -179,7 +179,7 @@ Every remaining one is listed here; nothing is left unexplained.
 | 37–40 | PR.md lines claim "Measured"/"measured"/"ran it" | Every one of those lines now names its record instead of asserting a verb: the deny matrix (`scratch/deny_matrix_probe.py` and its output), the arm's own verdict, the stage's `scratch/landtest/result.json`, and the probes' `scratch/realrun/`. The line about the full suite was reworded to say plainly that **I ran no test** — the stage's run is the only test record on this branch, and it is not mine. |
 | 41 | the duty gave no verdict (the abort) | Same cause as the abort row; no product line is implicated. The named function does exist at HEAD (`tests/test_the_phone_reads_the_raw_command.py:291`) and the file is simply absent from `origin/land/w196`, so the class could not be built on the base. |
 | 44 | `scratch/landtest.json` is shipped by the bundle, and `tests/test_the_harness_runs_the_landers_self_check.py:223` reads that file | **Waived, with this reason line, as the finding itself permits.** That file is not a result: it is the *request* the brief's step 3 orders a lander to write — `{"base": "origin/land/w196"}` and nothing else — so the stage knows which control to run. The measurement lives in `scratch/landtest/result.json`, written by the stage outside this cage. Shipping the request is the duty's input, not the lander certifying itself. |
-| 42–43 | `write_bytes_atomic` resembles `_atomic_write_bytes` / `_atomic_restore_bytes` | **Taken as read and answered.** `write_bytes_atomic` is main's (`96dcb9fd3` is an ancestor of `origin/main`; at `origin/main:delfin/agent/state_file.py:199`), so the bundle wrote neither function. The three differ where it matters — only `write_bytes_atomic` fsyncs the payload and the parent directory — and the `## Prior art` section now names both journal helpers and says why they are not merged into it. |
+| 42–43 | `write_bytes_atomic` resembles `_atomic_write_bytes` / `_atomic_restore_bytes` | **Taken as read and answered.** `write_bytes_atomic` is main's (`96dcb9fd3` is an ancestor of `origin/main`; at `origin/main:delfin/agent/state_file.py:199`), so the bundle wrote neither function. The three differ where it matters: only `write_bytes_atomic` fsyncs the payload unconditionally (`os.fsync(fd)`, `:207`), and it takes `mode`, `chmod_after` and an opt-in `fsync_dir` (default `False`, `:190`, guarded at `:223`). Neither journal helper calls `fsync` at all. The `## Prior art` section names both helpers and says why they are not merged into it. |
 
 The one finding I judge to be a genuine (non-security) weakness is
 `test_the_rules_stay_linear_on_a_long_option_list`, and it is stated as such
@@ -331,15 +331,17 @@ pytest section of `pyproject.toml`.
   not reused, deliberately.** The duty compares `state_file.write_bytes_atomic`
   with them because the names share *atomic* and *bytes*, but they answer a
   different question. All three do temp-file + `os.replace`; only
-  `state_file.write_bytes_atomic` also `os.fsync`s the payload and fsyncs the
-  parent directory (`state_file.py` — the `os.fsync(fd)` call and the
-  `if fsync_dir: _fsync_dir(p.parent)` at the end), which is what "durable
-  against a power loss" needs; it takes `mode`/`chmod_after`/`fsync_dir`
-  arguments the journal's two do not. The journal's pair additionally restore a
+  `state_file.write_bytes_atomic` fsyncs the payload unconditionally
+  (`os.fsync(fd)`, `delfin/agent/state_file.py:207`), while neither journal
+  helper calls `fsync` at all. It also takes `mode`, `chmod_after` and an
+  **opt-in** `fsync_dir` (`bool = False`, `:190`, guarded at `:223`) — so the
+  rename is not durable by default, and this report does not claim it is. The
+  journal's pair additionally restore a
   saved mode and belong to its undo log, so folding them together would make one
   function do two jobs. `write_bytes_atomic` is **main's code** (`96dcb9fd3`,
   `git merge-base --is-ancestor 96dcb9fd3 origin/main` → yes; present at
-  `origin/main:delfin/agent/state_file.py:199`), so this bundle neither wrote it
+  `origin/main:delfin/agent/state_file.py:199`, and at
+  `delfin/agent/state_file.py:189` on this branch), so this bundle neither wrote it
   nor chose between the three — it only *uses* it, from the widget-wait overlay.
 
 ## What I did NOT do
