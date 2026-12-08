@@ -651,7 +651,8 @@ def test_a_control_side_with_nothing_to_run_does_not_run_the_whole_suite(
     counts them as the branch's own, so the control has nothing to add.
 
     INPUT THAT FAILS IT: a branch whose only consuming test is a file it adds;
-    the base run must not be started with no test path.
+    the base run must not be started with no test path, nor handed the new
+    file (absent from the base tree: exit 4, no verdict).
     """
     wt = member_wt["wt"]
     # Back to the base, then a branch that only ADDS a test file.
@@ -665,6 +666,9 @@ def test_a_control_side_with_nothing_to_run_does_not_run_the_whole_suite(
     def fake_run(cmd, tree, *, env=None, timeout=1800, write=()):
         side = "base" if "duty-base" in str(tree) else "branch"
         runs[side] = [c for c in cmd if c.startswith("tests/")]
+        # A path the tree does not hold is pytest's exit 4: no verdict.
+        runs[side + "_absent"] = [c for c in runs[side]
+                                  if not (Path(tree) / c).is_file()]
         xml = Path(next(c for c in cmd if c.startswith("--junitxml="))
                    .split("=", 1)[1])
         _junit(xml, [("tests.test_only_new", "test_the_change")])
@@ -676,6 +680,9 @@ def test_a_control_side_with_nothing_to_run_does_not_run_the_whole_suite(
     assert "base" not in runs or runs["base"], (
         "the base run was started with no test path, which pytest answers by "
         f"collecting the whole suite: {runs}")
+    assert not runs.get("base_absent"), (
+        "the base run was handed a file the base tree does not hold, which "
+        f"pytest answers with exit 4: {runs}")
     assert got["ok"] is True, got
 
 
