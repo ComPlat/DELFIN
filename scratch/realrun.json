@@ -1,0 +1,16 @@
+{
+  "probes": [
+    {
+      "name": "deny-shapes",
+      "prompt": "In this workspace, using python3 and the repository's own modules, answer two questions and print the answers.\n\n1) Load delfin/agent/swarm/policy.py and call deny_patterns_for('builder'). Then, for each of these five commands, say whether ANY pattern in that list matches it, using re.search with re.IGNORECASE exactly as the gate does:\n   a. git -C . clone https://x/y a\n   b. git --no-pager clone https://x/y a\n   c. git clone https://x/y a\n   d. git worktree add ../w\n   e. grep -rn \"git clone\" docs/\nFor each, print: the command, REFUSED or allowed, and how many patterns matched.\n\n2) Load delfin/agent/shell_words.py and call _git_calls on the string: git -C . clone https://x/y a\nPrint the list it returns.\n\nDo not run git and do not create any repository: only read files and run python3 on the modules. Show the printed output of both steps in your final answer.",
+      "workspace": "repo",
+      "turns": 12
+    },
+    {
+      "name": "nested-hold",
+      "prompt": "In this workspace, using python3 and the repository's own module delfin/agent/swarm/stages.py, decide which directories the wave would HOLD as a nested repository.\n\nSet up a temporary directory OUTSIDE the repository (use tempfile.mkdtemp) and inside it create these three children:\n  plain/          a directory containing only a file work.py and a file HEAD (both ordinary files with a line of text)\n  bare/           a directory containing an ordinary file HEAD and two empty subdirectories objects/ and refs/\n  linked/         a directory containing an ordinary file HEAD and an ordinary file commondir whose content is ../..\n\nThen call stages.nested_repo_roots on that temporary directory and print the list it returns. Also call it with only plain/ present and print that list.\n\nWhich of plain/, bare/ and linked/ come back as held? Print the two lists and a one-line verdict for each of the three directories. Do not run git and do not create a git repository: only create directories and files and call the module.",
+      "workspace": "repo",
+      "turns": 14
+    }
+  ]
+}
