@@ -350,3 +350,14 @@ def test_the_approvals_listing_keeps_a_second_line_on_its_row():
     assert "sk-live-1" not in row and "TOKEN=<redacted>" in row, row
     row = aa.preview_line({"command": "echo " + "x" * 300}, width=60)
     assert "chars hidden" in row and len(row) <= 60, row
+
+
+@pytest.mark.parametrize("sep", ["\r", " ", "\x0b", "\x0c", "\x1c",
+                                 "\x85", " ", "　"])
+def test_a_secret_is_masked_whole_across_a_character_the_shell_keeps(sep):
+    """Masked on the raw line, the value class stopped at every character
+    Python calls whitespace; the shell does not split a word there, so the
+    tail of the secret was shown (second review of w253)."""
+    shown = ca.redact_preview(f"export TOKEN=sk-AAAA{sep}BBBBSECRET && ls")
+    assert "SECRET" not in shown, shown
+    assert "ls" in shown

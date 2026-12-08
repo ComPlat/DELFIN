@@ -2395,7 +2395,12 @@ _EXEC_WRAPPER_AT_RE = re.compile(_EXEC_WRAPPER_WORD_RE.pattern.lstrip("^"))
 #: option value never starts with `-`, so each option reads one way.
 _SHELL_C_RE = re.compile(
     r"(?:[^\s'\"]*/)?(?:sh|bash|zsh|dash|ksh)\s+"
-    r"(?:(?:-o\s+[^\s-]\S*|--?\w[\w-]*)\s+)*?-[A-Za-z]*c\s+")
+    r"(?:(?:-o\s+[^\s-]\S*|--?\w[\w-]*|\+\w+)\s+){0,16}?-[A-Za-z]*c\s+"
+    # Options after -c come before the command string (`bash -c -- 'x'`,
+    # `bash -c -x 'x'`): the body is the first word after them. Bounded, as
+    # the run before -c is: an unbounded lazy run was rescanned from every
+    # shell word (`sh -o /sh -o /sh ...` took 35 s at 128 kB).
+    r"(?:(?:--|[-+][A-Za-z]+)\s+){0,8}")
 
 #: A command head that is a shell reading its standard input.
 _SHELL_HEAD_RE = re.compile(r"(?:\S*/)?(?:sh|bash|zsh|dash|ksh)(?=$|\s)")

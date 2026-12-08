@@ -348,3 +348,27 @@ def test_a_shell_body_is_the_word_the_whole_split_found():
         checked += 1
     assert checked > 1000, checked
     assert _shell_c_bodies("bash -c 'rm -rf ~' \"open") == ["rm -rf ~"]
+
+
+# ---------------------------------------------------------------------------
+# Second review of w253 (2026-12-08)
+# ---------------------------------------------------------------------------
+
+def test_a_run_of_option_words_grows_linearly(perms):
+    """``sh -o /sh -o /sh ...``: an ``-o`` value can itself look like a shell
+    word, and the unbounded lazy option run was rescanned from each one
+    (3.4 s at 32 kB, 35 s at 128 kB through the gate)."""
+    _growth(perms.matches_bash_deny, "sh" + " -o /sh" * 1000 + " x",
+            "sh" + " -o /sh" * 4000 + " x", "option run")
+
+
+@pytest.mark.parametrize("cmd", [
+    "bash -c -- 'git stash drop'",
+    "bash -c -x 'git stash drop'",
+    "bash +x -c 'git stash drop'",
+])
+def test_options_around_dash_c_do_not_hide_the_command_string(perms, cmd):
+    """Options after ``-c`` (and a ``+x`` before it) come before the
+    command string; the body read was the option, so the deny tier never
+    saw ``git stash drop`` inside."""
+    assert perms.matches_bash_deny(cmd), cmd

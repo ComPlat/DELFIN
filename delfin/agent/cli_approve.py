@@ -61,7 +61,11 @@ _CRED_KEY = re.compile(
 _CRED_ASSIGNMENT = re.compile(
     r"(?i)((?:api[_-]?key|token|secret|password|passwd|credential)"
     r"[\w.-]*\s*=\s*|--(?:api[_-]?key|token|secret|password)[= ]\s*)"
-    r"(['\"]?)([^\s'\";|&]+)\2")
+    # The value ends where the SHELL ends a word (space, TAB, newline or an
+    # operator), not at every character Python calls whitespace: masked on
+    # the raw line, a CR, NBSP or U+3000 inside the value stopped the mask
+    # and the rest of the secret was shown (second review of w253).
+    r"(['\"]?)([^ \t\n'\";|&]+)\2")
 
 
 def redact(value: str) -> str:
