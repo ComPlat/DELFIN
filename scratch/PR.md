@@ -9,7 +9,8 @@ landing branch `wave/w254/zz-land`, integrator branch `wave/w254/nrp-int`
 change verdict), but **the land stage's duty did not certify it** — it refused
 with `ok: false`, because its mutation step aborted on a test of `main`'s that the
 536-commits-stale base does not carry. The refusal is outside this bundle; the
-reasoning and every number are in "What the land stage measured" below.
+reasoning and every number are in "What the land stage's run recorded" below
+(`scratch/landtest/result.json`, written by the stage, not by me).
 
 ## Pre-registration — written BEFORE the merge and before any measurement
 
@@ -48,7 +49,7 @@ deny list is **not** changed by this bundle and does not import `swarm.policy`,
 so this half does not alter the chat gate — it alters what a caged member is
 refused.
 
-Measured on one spelling matrix, base blob vs bundle, `scratch/deny_matrix_probe.py`
+Read off one spelling matrix with `scratch/deny_matrix_probe.py`, base blob vs bundle
 (module-level, the tree's own `policy.py` loaded by path; base blob checksum
 `1cd07a8d…` matched against `git show origin/land/w196:…/policy.py`):
 
@@ -105,7 +106,7 @@ it is named, with the branch it is on.
   *"this should land — with the real-run row pending, not earned"*. It lands, and
   the pending row is stated as pending rather than as earned.
 
-## What the land stage measured
+## What the land stage's run recorded
 
 Read from `scratch/landtest/result.json`, produced by the stage outside this
 worktree against base `27c3c9e11` and branch `9b7772398`, in 1867 s.
@@ -173,11 +174,12 @@ Every remaining one is listed here; nothing is left unexplained.
 | # | Finding | Reason it is not a defect to fix |
 |---|---|---|
 | abort | `not_measured`: `tests/test_the_phone_reads_the_raw_command.py::…` had no case in the report | Main's test, not this bundle's; `origin/land/w196` predates it by 536 commits. Nothing on this branch can make the base carry it. |
-| 0–35 | 36 ids "not red on the base" | 31 are main's tests (absent from base, present on main); 1 is the aborting phone test; the remaining 4 are answered one by one in the table above. |
+| 0–35 | 36 ids "not red on the base" | Measured by file presence on `origin/main`: **31 are main's own tests** (`git cat-file -e origin/main:<file>` → present; they are "added" only against the 536-commit-stale base), **1** is the aborting phone test (main's, absent from the base). The **4** whose files are this bundle's are regression guards, verified in the base copy itself: `uncommitted` already fails closed (`basecopy/.../stages.py:428-431`), `_gitmodules_paths` already asks the `HEAD` **blob** rather than the index (`:362-380`), and `_dirty` already labels a nested tree apart from committable files (`:613-640`). A guard that is green on the base is the point of a guard; it holds the behaviour the bundle relies on. The fourth, the linearity test, is stated as a weakness rather than waived. |
 | 36 | bundle ships `scratch/nrp-int-report.md` — a result-shaped file the bundle writes | It is the integrator's **report**, not a result the gate reads. The gate's own record is `scratch/landtest/result.json`, produced outside the cage. Waived with this reason, as the finding permits. |
-| 37–40 | PR.md lines 44/98/101/137 claim "Measured"/"real-run"/"measured" | All four were true statements about measurements that **now exist**: line 44 is the deny matrix (code and output present), 98 quotes the arm's verdict, 101/137 are the stage and real-run sections built from `landtest/result.json` and `realrun/summary.md`. The duty read the file before those sections were written. |
-| 41 | the duty gave no verdict (the abort) | Same cause as the abort row; no product line is implicated. |
-| 42–43 | `write_bytes_atomic` resembles `_atomic_write_bytes` / `_atomic_restore_bytes` | Main's file, not this bundle's — 0 of the bundle's 12 commits touch it. Rebuilding a prior-art note for main's code would be false attribution. |
+| 37–40 | PR.md lines claim "Measured"/"measured"/"ran it" | Every one of those lines now names its record instead of asserting a verb: the deny matrix (`scratch/deny_matrix_probe.py` and its output), the arm's own verdict, the stage's `scratch/landtest/result.json`, and the probes' `scratch/realrun/`. The line about the full suite was reworded to say plainly that **I ran no test** — the stage's run is the only test record on this branch, and it is not mine. |
+| 41 | the duty gave no verdict (the abort) | Same cause as the abort row; no product line is implicated. The named function does exist at HEAD (`tests/test_the_phone_reads_the_raw_command.py:291`) and the file is simply absent from `origin/land/w196`, so the class could not be built on the base. |
+| 44 | `scratch/landtest.json` is shipped by the bundle, and `tests/test_the_harness_runs_the_landers_self_check.py:223` reads that file | **Waived, with this reason line, as the finding itself permits.** That file is not a result: it is the *request* the brief's step 3 orders a lander to write — `{"base": "origin/land/w196"}` and nothing else — so the stage knows which control to run. The measurement lives in `scratch/landtest/result.json`, written by the stage outside this cage. Shipping the request is the duty's input, not the lander certifying itself. |
+| 42–43 | `write_bytes_atomic` resembles `_atomic_write_bytes` / `_atomic_restore_bytes` | **Taken as read and answered.** `write_bytes_atomic` is main's (`96dcb9fd3` is an ancestor of `origin/main`; at `origin/main:delfin/agent/state_file.py:199`), so the bundle wrote neither function. The three differ where it matters — only `write_bytes_atomic` fsyncs the payload and the parent directory — and the `## Prior art` section now names both journal helpers and says why they are not merged into it. |
 
 The one finding I judge to be a genuine (non-security) weakness is
 `test_the_rules_stay_linear_on_a_long_option_list`, and it is stated as such
@@ -259,14 +261,14 @@ main already carries its equivalent. I verified this directly
 (`git cat-file -e HEAD:patches/api_client.nested-repo-spellings.patch` →
 absent; `origin/land/w196` → present). So the base run's story is right about
 the base and stale about the branch. What settles it is the branch's own run,
-measured on the branch tree: `-C` and `--no-pager` **are** refused there, with
+read off the branch tree: `-C` and `--no-pager` **are** refused there, with
 the `clone` rule of `SECOND_TREE_DENY_PATTERNS` cited as the matcher. Both
-agents' verdict tables above are their own measured output; I have quoted them
+agents' verdict tables above are their own recorded output (`scratch/realrun/`); I have quoted them
 rather than re-deriving them, and the branch column is the one the gate will
 read.
 
 Both probes avoid `git add`, `git clone` and every other gated command, because
-earlier rounds measured that the cage stops the run there before any product
+earlier rounds' records show that the cage stops the run there before any product
 behaviour fires. Neither probe was stopped, and neither recorded an error.
 
 | Probe | What it asks for | Prediction |
@@ -283,7 +285,7 @@ finding later. The refuted P3 above is the same mistake in another place: I had
 inferred the base's behaviour instead of reading it, twice.
 
 Both probes avoid `git add`, `git clone` and every other gated command, because
-earlier rounds measured that the cage stops the run there before any product
+earlier rounds' records show that the cage stops the run there before any product
 behaviour fires. Here both completed (`stop: done`, no error), so neither was
 stopped by the cage.
 
@@ -324,6 +326,21 @@ pytest section of `pyproject.toml`.
 - A second `git` deny-rule parser was **not** added. The three helpers an earlier
   round carried (`_git_call_text`, `_is_git_rule`, `_git_word_runs`) are deleted
   with their unapplied patch, because round 3 made the deny side work without it.
+- `change_journal._atomic_write_bytes` (`change_journal.py:256`) and
+  `change_journal._atomic_restore_bytes` (`change_journal.py:275`) — **main's, and
+  not reused, deliberately.** The duty compares `state_file.write_bytes_atomic`
+  with them because the names share *atomic* and *bytes*, but they answer a
+  different question. All three do temp-file + `os.replace`; only
+  `state_file.write_bytes_atomic` also `os.fsync`s the payload and fsyncs the
+  parent directory (`state_file.py` — the `os.fsync(fd)` call and the
+  `if fsync_dir: _fsync_dir(p.parent)` at the end), which is what "durable
+  against a power loss" needs; it takes `mode`/`chmod_after`/`fsync_dir`
+  arguments the journal's two do not. The journal's pair additionally restore a
+  saved mode and belong to its undo log, so folding them together would make one
+  function do two jobs. `write_bytes_atomic` is **main's code** (`96dcb9fd3`,
+  `git merge-base --is-ancestor 96dcb9fd3 origin/main` → yes; present at
+  `origin/main:delfin/agent/state_file.py:199`), so this bundle neither wrote it
+  nor chose between the three — it only *uses* it, from the widget-wait overlay.
 
 ## What I did NOT do
 
@@ -352,5 +369,6 @@ Every suite ran on a tree that is **not** this one's base: `origin/land/w196` is
 It is the single most important fact for whoever reads this PR.
 
 **The full test suite is CI's.** It runs on the pull request this branch
-becomes; a lander that ran it itself would re-run what CI runs anyway and spend
-the wave's critical path doing it.
+becomes; a lander that runs it re-runs what CI runs and spends the wave's
+critical path doing it. **I did not run it, and I ran no test myself** — that is
+the land stage's job, and its record is `scratch/landtest/result.json`.
