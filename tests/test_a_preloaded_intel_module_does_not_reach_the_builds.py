@@ -222,3 +222,61 @@ def test_an_openmpi_named_by_the_site_keeps_leaning_on_its_module(tmp_path):
     assert f"FOUND={site}" in out
     assert "BUILD" not in out
     assert site.exists()
+
+
+# --- the Settings buttons and the install a calculation starts (delfin/installer.py) ---
+
+def _compilers(tmp_path: Path, banner: str, *names: str) -> Path:
+    bin_dir = tmp_path / banner.split()[0].lower()
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        tool = bin_dir / name
+        tool.write_text(f"#!/bin/sh\necho '{banner}'\n", encoding="utf-8")
+        tool.chmod(0o755)
+    return bin_dir
+
+
+def test_installer_routes_set_an_intel_module_aside_too(tmp_path):
+    from delfin.installer import gnu_build_env
+
+    gnu = _compilers(tmp_path, "gcc (GCC) 11.5.0", "gcc", "g++", "gfortran")
+    intel = _compilers(tmp_path, "Intel(R) oneAPI DPC++/C++ Compiler 2025.1.0", "icx", "icpx", "ifx")
+    ompi = tmp_path / "openmpi-4.1.8"
+    (ompi / "bin").mkdir(parents=True)
+    (ompi / "bin" / "mpicc").write_text("#!/bin/sh\n", encoding="utf-8")
+    (ompi / "bin" / "mpicc").chmod(0o755)
+    shell = {"PATH": f"{gnu}{os.pathsep}/usr/bin", "CC": str(intel / "icx"), "FC": str(intel / "ifx"),
+             "CFLAGS": "-O2 -xCORE-AVX2", "MPICC": "/opt/module/openmpi-5.0/bin/mpicc",
+             "LD_LIBRARY_PATH": "/opt/module/openmpi-5.0/lib", "OPENMPI_PREFIX": str(ompi)}
+    env, note = gnu_build_env(shell)
+    assert env["CC"] == "gcc" and env["FC"] == "gfortran" and "CFLAGS" not in env
+    assert env["MPICC"] == str(ompi / "bin" / "mpicc")
+    assert env["LD_LIBRARY_PATH"].split(os.pathsep)[0] == str(ompi / "lib")
+    assert "set aside from this shell" in note and "CFLAGS" in note
+    assert shell["CC"] == str(intel / "icx")  # the caller's mapping is not changed
+
+
+def test_installer_routes_leave_a_gnu_or_clean_shell_exactly_as_it_is(tmp_path):
+    from delfin.installer import gnu_build_env
+
+    gnu = _compilers(tmp_path, "gcc (GCC) 13.2.0", "gcc", "g++", "gfortran")
+    for shell in ({"PATH": f"{gnu}{os.pathsep}/usr/bin"},
+                  {"PATH": f"{gnu}{os.pathsep}/usr/bin", "CC": str(gnu / "gcc"),
+                   "CFLAGS": "-O3 -march=native", "MPICC": "/opt/site/mpicc"}):
+        env, note = gnu_build_env(shell)
+        assert env is shell and note == ""
+
+
+def test_installer_routes_honour_keep_compiler_env(tmp_path):
+    from delfin.installer import gnu_build_env
+
+    intel = _compilers(tmp_path, "Intel(R) oneAPI DPC++/C++ Compiler 2025.1.0", "icx")
+    shell = {"PATH": "/usr/bin", "CC": str(intel / "icx"), "DELFIN_KEEP_COMPILER_ENV": "1"}
+    assert gnu_build_env(shell) == (shell, "")
+
+
+def test_every_family_install_goes_through_the_toolchain_rule():
+    source = (REPO / "delfin" / "installer.py").read_text(encoding="utf-8")
+    family = source.split("def _install_family(", 1)[1].split("\ndef ", 1)[0]
+    assert "gnu_build_env(run_env)" in family
+    assert family.index("gnu_build_env(run_env)") < family.index("return _run(")

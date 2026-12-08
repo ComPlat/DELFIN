@@ -22,6 +22,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   installer's OpenMPI instead of the module's `MPICC`. A shell with no
   compiler set or a GNU one is left exactly as before;
   `DELFIN_KEEP_COMPILER_ENV=1` keeps any shell as it is.
+- **The Settings tab's install buttons and the install a calculation starts
+  follow the same rule.** They run the family installers through
+  `delfin/installer.py`, not `install.sh`, so they still inherited the module:
+  std2 stopped on `-xCORE-AVX2` there. `installer.gnu_build_env` applies the
+  same detection and the same changes, and puts the OpenMPI
+  `~/.delfin_env.sh` names first for MPI builds; a run started by `install.sh`
+  arrives already clean and is left alone.
 - **The installer's own OpenMPI is reused only if it starts on its own.** An
   icx build left by an earlier run is moved to `openmpi-<v>.unusable` and
   built again. An OpenMPI of the site or named by `OPENMPI_PREFIX` is checked
