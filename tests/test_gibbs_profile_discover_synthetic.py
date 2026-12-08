@@ -87,8 +87,8 @@ def orca_output(*, input_line="! wB97X-D4 def2-TZVP CPCM(dichloromethane) "
     gave-up line, ``None`` writes no banner at all); ``terminated=False``
     writes an output that stopped mid-run.
     """
-    if blocks is None:
-        blocks = [_block(float(gibbs), e_el=float(spe))]
+    if blocks is None and gibbs is not None:
+        blocks = [_block(float(gibbs), e_el=float(spe) if spe else None)]
     imaginary_index = next((i for i, nu in enumerate(freqs) if nu < 0), None)
     return _orca6(
         name="job.inp", command=input_line,
@@ -97,7 +97,9 @@ def orca_output(*, input_line="! wB97X-D4 def2-TZVP CPCM(dichloromethane) "
         frequencies=() if no_freq_table else tuple(freqs),
         imaginary_index=imaginary_index,
         imag_mode=imag_mode or (),
-        thermochemistry=tuple(blocks),
+        thermochemistry=tuple(blocks or ()),
+        spe=None if spe is None else float(spe),
+        no_freq_table=no_freq_table,
         converged=(None if converged is None else bool(converged)),
         terminated=terminated)
 

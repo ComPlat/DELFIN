@@ -306,8 +306,10 @@ def orca_output(*, name: str = "job.inp",
                 imaginary_index: Optional[int] = None,
                 imag_mode: Sequence[float] = (),
                 thermochemistry: Sequence[dict] = (),
-                converged: bool = True,
+                converged: Optional[bool] = True,
                 terminated: bool = True,
+                spe: Optional[float] = None,
+                no_freq_table: bool = False,
                 program: str = "ORCA") -> str:
     """A synthetic ORCA 6 output, written for a test and nothing else.
 
@@ -387,7 +389,7 @@ def orca_output(*, name: str = "job.inp",
         "",
     ])
 
-    if frequencies:
+    if not no_freq_table:
         lines.extend(["---------------------------",
                       "VIBRATIONAL FREQUENCIES",
                       "---------------------------",
@@ -433,7 +435,7 @@ def orca_output(*, name: str = "job.inp",
     if thermochemistry:
         lines.append("")
 
-    e_el = (thermochemistry[-1]["e_el"] if thermochemistry else None)
+    e_el = (thermochemistry[-1]["e_el"] if thermochemistry else spe)
     if e_el is not None:
         lines.extend([f"FINAL SINGLE POINT ENERGY      {e_el:>16.8f}", ""])
     if terminated:
