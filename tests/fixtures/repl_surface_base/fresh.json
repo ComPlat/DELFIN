@@ -1,0 +1,178 @@
+[
+  {
+    "name": "under_budget",
+    "message": "go on",
+    "again": "and again",
+    "start_fresh": false,
+    "archived": null,
+    "estimate_reads": []
+  },
+  {
+    "name": "over_budget_plain",
+    "message": "[Fresh context \u2014 full history cut at the token budget]\n\ngo on",
+    "again": "[Fresh context \u2014 full history cut at the token budget]\n\nand again",
+    "start_fresh": true,
+    "archived": 40,
+    "estimate_reads": []
+  },
+  {
+    "name": "over_budget_with_tasks",
+    "message": "[Fresh context \u2014 full history cut at the token budget]\n\nOpen tasks when the context was cut:\n- [in_progress] Write the split\n- [pending] Run the suites\n- [blocked] Await review (blocked: queue)\n\ngo on",
+    "again": "[Fresh context \u2014 full history cut at the token budget]\n\nOpen tasks when the context was cut:\n- [in_progress] Write the split\n- [pending] Run the suites\n- [blocked] Await review (blocked: queue)\n\nand again",
+    "start_fresh": true,
+    "archived": 40,
+    "estimate_reads": []
+  },
+  {
+    "name": "tasks_are_bounded",
+    "message": "[Fresh context \u2014 full history cut at the token budget]\n\nOpen tasks when the context was cut:\n- [in_progress] SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS\n- [blocked] blocked one (blocked: RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR)\n\ngo on",
+    "again": "[Fresh context \u2014 full history cut at the token budget]\n\nOpen tasks when the context was cut:\n- [in_progress] SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS\n- [blocked] blocked one (blocked: RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR)\n\nand again",
+    "start_fresh": true,
+    "archived": 40,
+    "estimate_reads": []
+  },
+  {
+    "name": "more_than_six_rows",
+    "message": "[Fresh context \u2014 full history cut at the token budget]\n\nOpen tasks when the context was cut:\n- [in_progress] task 1\n- [in_progress] task 2\n- [in_progress] task 3\n- [in_progress] task 4\n- [in_progress] task 5\n- [in_progress] task 6\n\ngo on",
+    "again": "[Fresh context \u2014 full history cut at the token budget]\n\nOpen tasks when the context was cut:\n- [in_progress] task 1\n- [in_progress] task 2\n- [in_progress] task 3\n- [in_progress] task 4\n- [in_progress] task 5\n- [in_progress] task 6\n\nand again",
+    "start_fresh": true,
+    "archived": 40,
+    "estimate_reads": []
+  },
+  {
+    "name": "tasks_but_no_task_rows",
+    "message": "[Fresh context \u2014 full history cut at the token budget]\n\ngo on",
+    "again": "[Fresh context \u2014 full history cut at the token budget]\n\nand again",
+    "start_fresh": true,
+    "archived": 40,
+    "estimate_reads": []
+  },
+  {
+    "name": "broken_task_store",
+    "message": "[Fresh context \u2014 full history cut at the token budget]\n\ngo on",
+    "again": "[Fresh context \u2014 full history cut at the token budget]\n\nand again",
+    "start_fresh": true,
+    "archived": 40,
+    "estimate_reads": []
+  },
+  {
+    "name": "budget_zero_disables",
+    "message": "go on",
+    "again": "and again",
+    "start_fresh": false,
+    "archived": null,
+    "estimate_reads": []
+  },
+  {
+    "name": "window_below_default",
+    "message": "[Fresh context \u2014 full history cut at the token budget]\n\ngo on",
+    "again": "[Fresh context \u2014 full history cut at the token budget]\n\nand again",
+    "start_fresh": true,
+    "archived": 40,
+    "estimate_reads": []
+  },
+  {
+    "name": "window_above_default",
+    "message": "go on",
+    "again": "and again",
+    "start_fresh": false,
+    "archived": null,
+    "estimate_reads": []
+  },
+  {
+    "name": "public_estimator",
+    "message": "[Fresh context \u2014 full history cut at the token budget]\n\ngo on",
+    "again": "[Fresh context \u2014 full history cut at the token budget]\n\nand again",
+    "start_fresh": true,
+    "archived": 3,
+    "estimate_reads": [
+      5000,
+      5000,
+      5000,
+      5000
+    ]
+  },
+  {
+    "name": "underscored_estimator",
+    "message": "[Fresh context \u2014 full history cut at the token budget]\n\ngo on",
+    "again": "[Fresh context \u2014 full history cut at the token budget]\n\nand again",
+    "start_fresh": true,
+    "archived": 3,
+    "estimate_reads": [
+      5000,
+      5000,
+      5000,
+      5000
+    ]
+  },
+  {
+    "name": "estimator_raises",
+    "message": "go on",
+    "again": "and again",
+    "start_fresh": false,
+    "archived": null,
+    "estimate_reads": []
+  },
+  {
+    "name": "compaction_fits",
+    "message": "go on",
+    "again": "and again",
+    "start_fresh": false,
+    "archived": null,
+    "estimate_reads": [
+      5000,
+      10,
+      10,
+      10
+    ]
+  },
+  {
+    "name": "compaction_does_not_fit",
+    "message": "[Fresh context \u2014 full history cut at the token budget]\n\ngo on",
+    "again": "[Fresh context \u2014 full history cut at the token budget]\n\nand again",
+    "start_fresh": true,
+    "archived": 3,
+    "estimate_reads": [
+      5000,
+      5000,
+      5000,
+      5000,
+      5000,
+      5000
+    ]
+  },
+  {
+    "name": "compaction_trim_only",
+    "message": "go on",
+    "again": "and again",
+    "start_fresh": false,
+    "archived": null,
+    "estimate_reads": [
+      5000,
+      10,
+      10,
+      10
+    ]
+  },
+  {
+    "name": "compaction_raises",
+    "message": "go on",
+    "again": "and again",
+    "start_fresh": false,
+    "archived": null,
+    "estimate_reads": [
+      5000,
+      10,
+      10,
+      10
+    ]
+  },
+  {
+    "name": "caller_supplied_task_state",
+    "message": "[Fresh context \u2014 full history cut at the token budget]\n\n- [in_progress] handed in by the caller\n\ngo on",
+    "again": "[Fresh context \u2014 full history cut at the token budget]\n\nand again",
+    "start_fresh": true,
+    "archived": 40,
+    "estimate_reads": []
+  }
+]
