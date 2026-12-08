@@ -250,7 +250,7 @@ killed the old pair cannot reach these.
 
 tests/test_agent_software_build_e2e.py::test_full_agent_session -- red on the merged bundle, on the base AND on current main: pre-existing and host-bound, not this bundle's. The bundle changes neither bash_jobs.py, api_client.py nor this test (git diff --stat over the three is empty); its only conftest line restores a subagent dict in teardown, after yield, and cannot reach a job's status. Measured: this sandbox's background shell exits 126 in 0.068s, so `running` is False at 0.25s; the same file fails identically on a clean `git archive origin/main`.
 
-tests/conftest.py -- the stage's test-run-configuration finding, waived with the reason it cannot decide how a failure is reported: the seven added lines save `dict(SUBAGENT_PRESETS)` before `yield` and restore it after, adding no hook, no `pytest_collection_modifyitems`, no `--junitxml`, no `-p`, no marker and no addopts. The reported defect it repairs is measured elsewhere in this bundle: a test that reloaded the registry under its own settings left three presets missing for the next test in the same process.
+tests/conftest.py -- NOT a defect of this bundle, and no waiver line can clear it: the finding is a hard block in the gate's P6, and the land stage runs the BASE's gate, which has no waiver reader at all. The seven lines it names are commit a7f70be0f, already an ancestor of origin/main (git merge-base --is-ancestor answers yes); arm a1's own merge of main imported it, and the wave base predates it. It cannot be dropped from this branch without breaking the bundle's assumption that main's test isolation is in place, and dropping it would not clear the finding either: config_paths diffs origin/land/w186..HEAD, so the moment any branch merges current main the same seven lines appear. Every wave branch built on this base therefore carries this block permanently. The fix belongs to the base, not the bundle: cut the wave base from current origin/main, or exempt a config hunk that is already upstream. Measured: git show origin/land/w186:delfin/agent/swarm/landcheck.py has 0 occurrences of "def waived" and only a promise of one at line 1538; and the stage's result.json carries no "waived" key, which this branch's waived() always sets via setdefault -- so the base's gate, not this branch's, produced this finding.
 
 **1. Ten "not red on the base" ids — measured, not assumed.** I removed the one
 that was mine (see below) and measured the other eight on a tree of
@@ -361,6 +361,18 @@ reloads `SUBAGENT_PRESETS` under its own settings leak three missing presets
 into whatever ran next in the same process, and the tool-catalogue pin then
 failed in whichever CI shard came after it (2026-12-07, bundle O1). The restore
 has the same shape as the monkeypatch calls already in that fixture.
+
+**But this reason cannot clear the finding, and I will not pretend it does.**
+The block is hard-coded in the gate's P6 ("it cannot be a measured pass,
+whatever the run then said"), and the land stage executes the BASE's
+`landcheck.py`, which has no waiver reader: `git show
+origin/land/w186:delfin/agent/swarm/landcheck.py` contains 0 occurrences of
+`def waived`, and the stage's own `result.json` carries no `waived` key — a key
+this branch's `waived()` always sets through `setdefault`. So the finding comes
+from a gate that has nothing to read a reason with. The change it names,
+`a7f70be0f`, is already an ancestor of `origin/main`; see the line under
+"Findings this bundle cannot clear" for the full provenance and for the two
+base-level fixes.
 
 tests/conftest.py: a seven-line autouse fixture restores the subagent preset
 registry after the test — it adds no hook, no collection modifier, no report
