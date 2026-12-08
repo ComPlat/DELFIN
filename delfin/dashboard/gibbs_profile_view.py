@@ -10,6 +10,7 @@ of unescaped values.
 """
 from __future__ import annotations
 
+import html
 import json
 from dataclasses import replace
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -150,8 +151,19 @@ def _y_for(value, low: float, high: float) -> float:
 
 def escape_text(value: str) -> str:
     """HTML-escape a state name for the SVG label, quotes included."""
-    return (str(value).replace('&', '&amp;').replace('<', '&lt;')
-            .replace('>', '&gt;').replace('"', '&quot;'))
+    return html.escape(str(value), quote=True)
+
+
+def _unit_label(profile: Profile) -> str:
+    """The unit the profile's numbers are in, for a label or an axis.
+
+    ``build_profile`` converts once, so every ``dg_kcal`` of the profile is
+    in ``route.units`` -- the field's name is a legacy of the kcal/mol
+    default and must not be read as its unit. A kJ/mol profile labelled
+    kcal/mol understates every barrier by a factor of 4.184.
+    """
+    units = getattr(profile.route, "units", "kcal/mol")
+    return units if units in ("kcal/mol", "kJ/mol") else "kcal/mol"
 
 
 def _attr(value) -> str:
@@ -433,7 +445,7 @@ def _svg_profile(profile: Profile, points: List[Dict[str, Any]],
     """
     values = [pt['dg'] for pt in points]
     low, high = _y_domain(values)
-    unit = getattr(profile.route, 'units', 'kcal/mol') or 'kcal/mol'
+    unit = _unit_label(profile)
     routes = tuple(pathways if pathways is not None
                    else (getattr(profile.route, 'pathways', ()) or ()))
     cols = max([pt['column'] or 0 for pt in points], default=0) + 1
