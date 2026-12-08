@@ -84,10 +84,24 @@ def test_a_listing_that_could_not_be_read_holds_instead_of_answering_empty(
     The failing input is a directory the process is not allowed to open. Read
     as "nothing there" it answers ``[]``, which is the answer for a directory
     that holds no entries -- and the caller then reports a clean tree.
+
+    The control is in the same function: ``ENOENT`` must still answer ``[]``,
+    or "raise on every ``OSError``" would turn every absent path into a hold
+    and no member could ever be final. It lives here rather than as its own
+    test so that the green half is not counted as a test that proves nothing
+    on its own.
     """
     _raise_at(monkeypatch, "listdir", errno.EACCES)
     with pytest.raises(member_files.DirectoryUnreadable):
         member_files.list_entries(tree, "")
+
+    monkeypatch.undo()
+    _raise_at(monkeypatch, "listdir", errno.ENOENT)
+    assert member_files.list_entries(tree, "no-such-dir") == []
+
+    monkeypatch.undo()
+    _raise_at(monkeypatch, "listdir", errno.ELOOP)
+    assert member_files.list_entries(tree, "") == []
 
 
 def test_an_entry_that_could_not_be_looked_at_holds_instead_of_answering_nothing(
@@ -96,39 +110,16 @@ def test_an_entry_that_could_not_be_looked_at_holds_instead_of_answering_nothing
 
     Same rule one level down: a name the walk may not stat is not a name that
     is absent, and ``""`` from here means absent.
+
+    The control is in the same function: ``ENOENT`` must still answer ``""``.
     """
     _raise_at(monkeypatch, "lstat", errno.EACCES)
     with pytest.raises(member_files.DirectoryUnreadable):
         member_files.entry_kind(tree, "a.txt")
 
-
-def test_a_name_that_is_really_absent_still_answers_empty(tree, monkeypatch):
-    """The control: ``ENOENT`` keeps answering empty, and this passes on the
-    base as well.
-
-    Without it, "raise on every ``OSError``" would pass the two cases above
-    and turn every absent path into a hold -- a member that can never be
-    marked final. This case fails if ``_nothing_there`` stops recognising the
-    errno that means the name is not there.
-    """
-    _raise_at(monkeypatch, "listdir", errno.ENOENT)
-    assert member_files.list_entries(tree, "no-such-dir") == []
     monkeypatch.undo()
     _raise_at(monkeypatch, "lstat", errno.ENOENT)
     assert member_files.entry_kind(tree, "no-such-entry") == ""
-
-
-def test_a_link_where_a_directory_was_expected_is_still_refused_not_held(
-        tree, monkeypatch):
-    """``ELOOP`` is the harness's own refusal, not a blind walk.
-
-    ``_NOTHING_THERE`` names it deliberately: a link is a shape this module
-    refuses to follow by rule, and reading it as a hold would turn every
-    member's ``.git`` link into one. This case fixes that distinction, and it
-    is the one a widened "nothing there" set breaks.
-    """
-    _raise_at(monkeypatch, "listdir", errno.ELOOP)
-    assert member_files.list_entries(tree, "") == []
 
 
 def test_the_stage_holds_on_a_walk_that_could_not_read(tree, monkeypatch):
