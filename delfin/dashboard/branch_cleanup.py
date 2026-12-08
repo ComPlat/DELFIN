@@ -13,7 +13,11 @@ worktree that is itself a candidate carries ``after=<that path>`` and is
 deleted after it, in the same run.
 
 A **worktree** (never the main one, never the checkout asked about, never
-a protected path) is a candidate when its directory is gone, or when it
+a protected path) is a candidate when its directory is gone -- and only
+then when its commit is on a branch, a remote-tracking ref or a tag, and
+its administrative entry (``.git/worktrees/<name>``) is older than
+``stale_days``, because a tree moved with ``mv`` or sitting on an unmounted
+drive looks exactly like a deleted one (:func:`vanished_refusal`) -- or when it
 is clean and its branch is merged / has a merged or closed pull request /
 lost its upstream, or it is detached at a commit ``origin/main`` contains,
 or nothing changed in it for ``stale_days``. Kept, with the reason:
@@ -25,7 +29,8 @@ directory, open or mapped file, executable; asked again at deletion).
 
 :func:`delete` re-checks every rule at the moment of deletion -- the sha
 must be the one listed, the branch must not be ``main``, current or
-checked out anywhere -- and needs ``confirm_unmerged=True`` for a branch
+checked out anywhere, a detached tree's commit must still be on some ref, a
+vanished tree's entry must still pass :func:`vanished_refusal` -- and needs ``confirm_unmerged=True`` for a branch
 with commits not in ``origin/main``. It runs ``git worktree remove``
 (without ``--force``: git refuses a tree that is not clean) and
 ``git branch -D``; nothing is pushed and no remote-tracking ref is
@@ -243,6 +248,114 @@ def _commits_on_no_branch(path: str) -> int:
         return 0
 
 
+def _commits_on_no_ref(repo, sha: str) -> Optional[int]:
+    """How many commits of *sha* no branch, remote-tracking ref or tag holds.
+
+    ``None`` when git cannot answer (an unknown or collected commit): the
+    callers that decide a removal read that as "not safe", where
+    :func:`_commits_on_no_branch` -- the listing's own question -- reads 0.
+    """
+    if not sha:
+        return None
+    r = BL._git(repo, "rev-list", "--count", sha, "--not", "--branches",
+                "--remotes", "--tags")
+    try:
+        return int(r.stdout.strip()) if r.returncode == 0 else None
+    except ValueError:
+        return None
+
+
+#: The reason :func:`candidates` gives a clean worktree on an unmerged branch
+#: that its idle rule did not offer. Named once, so a caller that re-words
+#: only THIS reason (``sprawl``) can recognise it and leave every more
+#: specific one alone.
+RECENT_UNMERGED = "recent and not merged"
+
+
+def _admin_dir(repo, path: str) -> str:
+    """The ``.git/worktrees/<name>`` directory of worktree *path*, or "".
+
+    ``git worktree list`` names the tree, not its entry; the entry is the one
+    whose ``gitdir`` file points at ``<path>/.git``.
+    """
+    common = BL._out(repo, "rev-parse", "--path-format=absolute",
+                     "--git-common-dir")
+    if not common:
+        return ""
+    root = os.path.join(common, "worktrees")
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return ""
+    for name in names:
+        try:
+            target = Path(root, name, "gitdir").read_text(
+                encoding="utf-8").strip()
+        except OSError:
+            continue
+        if target and _same(os.path.dirname(target), path):
+            return os.path.join(root, name)
+    return ""
+
+
+def _entry_mtime(admin: str) -> float:
+    """The newest change in an administrative entry: the directory, its files
+    and its reflog. Any of them moving says somebody still uses the tree."""
+    stamps = []
+    try:
+        names = os.listdir(admin)
+    except OSError:
+        names = []
+    for p in [admin] + [os.path.join(admin, n) for n in names] + [
+            os.path.join(admin, "logs", "HEAD")]:
+        try:
+            stamps.append(os.stat(p).st_mtime)
+        except OSError:
+            pass
+    return max(stamps) if stamps else 0.0
+
+
+def vanished_refusal(repo, path: str, sha: str, *, stale_days: float,
+                     now: Optional[float] = None) -> str:
+    """Why the entry of a worktree whose directory is gone must stay; "" if not.
+
+    A directory that is not there was not necessarily deleted: ``mv`` moves a
+    tree without telling git, and a path on an unmounted drive or a stale NFS
+    mount is "gone" until it is mounted again. Removing the entry then cuts
+    the moved tree off its repository, and a detached tree's commits -- on no
+    branch, held only by the entry's own reflog -- are garbage for the next
+    ``gc``. So two things are asked, both again at deletion:
+
+    * the commit is reachable from a branch, a remote-tracking ref or a tag
+      (``rev-list --count <sha> --not --branches --remotes --tags`` is 0);
+    * the entry has not changed for *stale_days* (inclusive, the window both
+      screens use). Git itself keeps such entries for three months
+      (``gc.worktreePruneExpire``) before its own prune takes them.
+
+    FAILS CLOSED: a commit git cannot count, or an entry that cannot be
+    found, refuses.
+    """
+    if not sha:
+        return "its directory is gone and no commit is recorded for it"
+    count = _commits_on_no_ref(repo, sha)
+    if count is None:
+        return (f"its directory is gone and git could not say whether commit "
+                f"{sha[:10]} is on a branch")
+    if count:
+        return (f"its directory is gone but it has {count} commit(s) on no "
+                "branch -- a moved or unmounted tree looks the same")
+    admin = _admin_dir(repo, path)
+    if not admin:
+        return "its directory is gone and its entry in .git/worktrees is not found"
+    now = time.time() if now is None else float(now)
+    age = max(0.0, (now - _entry_mtime(admin)) / 86400.0)
+    if age <= float(stale_days):
+        return (f"its directory is gone, but its entry changed {age:.1f} days "
+                f"ago, inside the {float(stale_days):g}-day window -- a moved "
+                "or unmounted tree looks the same")
+    return ""
+
+
 def _last_activity(path: str) -> float:
     times = []
     raw = BL._out(path, "log", "-1", "--format=%ct", "HEAD")
@@ -353,6 +466,11 @@ def candidates(repo, *, gh: Optional[str] = "auto",
             kept.append(Kept("worktree", path, "locked (git worktree lock)"))
             continue
         if row.get("prunable") or not os.path.isdir(path):
+            vanished = vanished_refusal(repo, path, sha,
+                                        stale_days=stale_days, now=now)
+            if vanished:
+                kept.append(Kept("worktree", path, vanished))
+                continue
             c = Candidate("worktree", path, sha, "its directory is gone",
                           path=path, branch=branch, prunable=True)
             cands.append(c)
@@ -393,7 +511,7 @@ def candidates(repo, *, gh: Optional[str] = "auto",
                 reason = f"no change for {int(idle // 86400)} days"
         if not reason:
             why = ("it is detached at a commit " + base + " does not contain"
-                   if not branch else "recent and not merged")
+                   if not branch else RECENT_UNMERGED)
             kept.append(Kept("worktree", path, why))
             continue
         c = Candidate("worktree", path, sha, reason, path=path, branch=branch)
@@ -524,8 +642,17 @@ def _log_writable() -> bool:
 
 
 def delete(repo, selected: Iterable[Candidate], *,
-           confirm_unmerged: bool = False) -> Report:
-    """Delete *selected* (see the module docstring). Worktrees go first."""
+           confirm_unmerged: bool = False,
+           stale_days: float = DEFAULT_STALE_DAYS,
+           require_merged: bool = False) -> Report:
+    """Delete *selected* (see the module docstring). Worktrees go first.
+
+    ``stale_days`` is the window :func:`vanished_refusal` asks of a worktree
+    whose directory is gone. ``require_merged`` also asks, of every worktree
+    whose directory exists, that the base contain its commit at this moment -- the "saved by a merge"
+    rule ``delfin-dev sprawl`` offers by; the dashboard's idle rule does not
+    need it, because a branch tree's commits stay on its branch.
+    """
     report = Report()
     selected = list(selected)
     if selected and not _log_writable():
@@ -546,10 +673,21 @@ def delete(repo, selected: Iterable[Candidate], *,
             if _same(c.path, top) or _same(c.path, next(iter(rows), "")):
                 report.skipped.append((c.name, "the main checkout is never removed"))
                 continue
+            head = str(row.get("HEAD") or "")
+            if head != c.sha:
+                report.skipped.append((c.name, "it moved since the listing"))
+                continue
             if not os.path.isdir(c.path):
                 # Decided from the tree NOW, never from ``c.prunable``: a
                 # stale or edited row calling an existing tree prunable would
                 # otherwise skip the sha, the holds and the ignored files.
+                # The directory may have been moved or be unmounted, so
+                # the listing's two conditions are asked again.
+                why = vanished_refusal(repo, c.path, head,
+                                       stale_days=stale_days)
+                if why:
+                    report.skipped.append((c.name, why))
+                    continue
                 # ONE entry, not `git worktree prune`: prune takes every
                 # prunable entry in the repository, planned or not. See
                 # :func:`_prunable_entry`.
@@ -558,12 +696,24 @@ def delete(repo, selected: Iterable[Candidate], *,
                     report.skipped.append((c.name, why))
                     continue
             else:
-                if str(row.get("HEAD") or "") != c.sha:
-                    report.skipped.append((c.name, "it moved since the listing"))
-                    continue
                 if _changes(c.path):
                     report.skipped.append((c.name, "it has uncommitted changes now"))
                     continue
+                # Asked of the commit as it stands NOW: a detached tree whose
+                # commit a branch held at the listing may have lost it since
+                # (the base reset, the branch deleted), and removing the tree
+                # then drops its reflog -- the last thing naming the commit.
+                if not row.get("branch") and _commits_on_no_ref(repo, head) != 0:
+                    report.skipped.append((c.name, (
+                        "it has commits that are on no branch now")))
+                    continue
+                if require_merged:
+                    base = BL.base_ref(repo)
+                    if not _base_contains(repo, head, base):
+                        report.skipped.append((c.name, (
+                            f"{base} does not contain its commit now, so no "
+                            "merge saves it")))
+                        continue
                 # The holds the listing applies, asked again here: neither is
                 # a process, so `in_use` below cannot see either. Asked before
                 # the ignored-file rule so the more specific reason is the one

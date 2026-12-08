@@ -94,6 +94,26 @@ def _admin_entries(repo) -> set[str]:
     return set(os.listdir(root)) if os.path.isdir(root) else set()
 
 
+def _age_entry(repo, path) -> None:
+    """Date the ``.git/worktrees/<name>`` entry of *path* back to 2020.
+
+    A worktree whose directory is gone is offered only once its entry is
+    older than the window (``branch_cleanup.vanished_refusal``): a tree moved
+    with ``mv`` looks gone too.
+    """
+    common = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    want = os.path.realpath(str(path))
+    old = 1577836800.0                       # 2020-01-01, the fixture's date
+    for entry in Path(common, "worktrees").iterdir():
+        gitdir = entry / "gitdir"
+        if gitdir.is_file() and os.path.realpath(
+                os.path.dirname(gitdir.read_text().strip())) == want:
+            for item in [*entry.rglob("*"), entry]:
+                os.utime(item, (old, old))
+            return
+    raise AssertionError(f"no worktree entry names {path}")
+
+
 def _listed(repo) -> set[str]:
     raw = _git(repo, "worktree", "list", "--porcelain")
     return {line.split(" ", 1)[1] for line in raw.splitlines()
@@ -219,6 +239,7 @@ def test_removing_one_lost_worktree_leaves_the_others_admin_entry(repo,
     for path in (planned, unplanned):
         _git(repo, "worktree", "add", "-q", "--detach", str(path), "main")
         shutil.rmtree(path)
+        _age_entry(repo, path)
 
     cands, _ = BC.candidates(repo, gh=None)
     row = next(c for c in cands if c.path == str(planned))
@@ -466,3 +487,80 @@ def test_the_service_listing_carries_the_reason_a_row_was_kept(repo, tmp_path,
     assert str(wt) not in {c["path"] for c in cands}
     reasons = {k["name"]: k["reason"] for k in kept}
     assert "results/energy.out" in reasons[str(wt)], reasons
+
+
+# ---------------------------------------------------------------------------
+# Review round 2026-12-08: delete asks the commit again; one test worktree
+# removal touches one entry
+# ---------------------------------------------------------------------------
+
+def test_a_detached_tree_whose_commit_left_every_ref_is_refused_by_delete(
+        repo, tmp_path):
+    """The dashboard's own path: listed while ``main`` held the commit.
+
+    ``candidates`` offered the tree ("detached at a commit origin/main
+    contains"); ``main`` and ``origin/main`` then rewound by one commit.
+    Removing the tree now removes its reflog, the last thing naming that
+    commit.
+
+    FALSIFIED on the review head: ``delete`` did not ask "commits on no
+    branch" again and removed the tree.
+    """
+    _commit(repo, "tip.txt")
+    _git(repo, "update-ref", "refs/remotes/origin/main", _git(repo, "rev-parse", "main"))
+    wt = tmp_path / "wt-at-tip"
+    _git(repo, "worktree", "add", "-q", "--detach", str(wt), "main")
+    cands, _ = BC.candidates(repo, gh=None)
+    row = next(c for c in cands if c.path == str(wt))
+
+    _git(repo, "reset", "-q", "--hard", "HEAD~1")
+    _git(repo, "update-ref", "refs/remotes/origin/main", _git(repo, "rev-parse", "main"))
+
+    report = BC.delete(repo, [row])
+    assert not report.deleted, report.deleted
+    assert wt.exists()
+    assert "on no branch" in report.skipped[0][1], report.skipped
+
+
+def test_a_vanished_entry_handed_to_delete_is_asked_again(repo, tmp_path):
+    """A row naming a gone directory, built by hand: delete asks the ref.
+
+    FALSIFIED on the review head: every row whose directory was missing went
+    straight to ``worktree remove``, and the detached tree's own commit was
+    then on no ref.
+    """
+    wt = tmp_path / "wt-moved"
+    _git(repo, "worktree", "add", "-q", "--detach", str(wt), "main")
+    sha = _commit(wt, "lonely.txt")
+    os.rename(wt, tmp_path / "elsewhere")
+    _age_entry(repo, wt)
+
+    row = BC.Candidate("worktree", str(wt), sha, "its directory is gone",
+                       path=str(wt), prunable=True)
+    report = BC.delete(repo, [row])
+    assert not report.deleted, report.deleted
+    assert str(wt) in _listed(repo)
+    assert "on no branch" in report.skipped[0][1], report.skipped
+
+
+def test_removing_a_test_worktree_leaves_every_other_entry(repo, tmp_path):
+    """``branch_ops.remove_test_worktree`` reaches only the tree it names.
+
+    FALSIFIED on the review head: after the removal it ran a repository-wide
+    ``git worktree prune --expire=now``, which dropped the entry of a tree
+    nobody named -- one moved away, whose commit then had no ref.
+    """
+    from delfin.agent import branch_ops
+
+    test_wt = tmp_path / "wt-test"
+    _git(repo, "worktree", "add", "-q", "--detach", str(test_wt), "main")
+    moved = tmp_path / "wt-moved-away"
+    _git(repo, "worktree", "add", "-q", "--detach", str(moved), "main")
+    _commit(moved, "lonely.txt")
+    os.rename(moved, tmp_path / "somewhere-else")
+
+    assert branch_ops.remove_test_worktree(repo, test_wt) is True
+    assert not test_wt.exists()
+    assert str(test_wt) not in _listed(repo)
+    assert str(moved) in _listed(repo), (
+        "removing one test worktree pruned an entry nobody named")

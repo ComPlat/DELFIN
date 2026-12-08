@@ -48,8 +48,21 @@ import pytest
 
 from delfin import dev_cli
 
-_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull,
+#: The variables every child process of this file gets ON TOP of the
+#: environment as it is when the child starts (see :func:`_env`). Not a copy of
+#: ``os.environ``: a copy taken at import carries the developer's real
+#: ``HOME``, and the ``--apply`` children of the first draft of this file
+#: wrote 18 entries into the developer's own undo log that way.
+_ENV = {"GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_SYSTEM": os.devnull, "GIT_TERMINAL_PROMPT": "0"}
+
+#: The home this test run started with, read before any fixture moves it, and
+#: the two files of it that the cleanup path writes. The guard test below
+#: proves that a run of this file leaves them as they were.
+_REAL_HOME = os.environ.get("HOME", "")
+_REAL_FILES = tuple(Path(_REAL_HOME, ".delfin", name) for name in
+                    ("branch_cleanup.jsonl", "branch_list.json")) \
+    if _REAL_HOME else ()
 
 #: Older than this, so the age condition of the report is satisfied by the
 #: commits the fixture writes rather than by the wall clock at test time.
@@ -65,11 +78,34 @@ _OLD_DATE = f"{int(_OLD_STAMP)} +0000"
 _ENV = {**_ENV, "GIT_AUTHOR_DATE": _OLD_DATE, "GIT_COMMITTER_DATE": _OLD_DATE}
 
 
+def _env(**extra) -> dict:
+    """A child's environment, built from ``os.environ`` at THIS call.
+
+    So the ``HOME`` a fixture redirected with ``monkeypatch`` is the one the
+    child sees -- never the one the test process was started with.
+    """
+    return {**os.environ, **_ENV, **extra}
+
+
 def _git(cwd, *args, check=True) -> str:
     out = subprocess.run(
         ["git", "-c", "user.email=t@t", "-c", "user.name=t", *args],
-        cwd=str(cwd), env=_ENV, check=check, capture_output=True, text=True)
+        cwd=str(cwd), env=_env(), check=check, capture_output=True, text=True)
     return out.stdout.strip()
+
+
+@pytest.fixture(autouse=True)
+def _own_home(tmp_path, monkeypatch):
+    """Every test of this file runs with ``HOME`` inside its ``tmp_path``.
+
+    The undo log (``~/.delfin/branch_cleanup.jsonl``) and the branch list
+    (``~/.delfin/branch_list.json``) are written by the apply path; a test
+    that forgets to move the home writes into the developer's own records.
+    """
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    monkeypatch.setenv("HOME", str(home))
+    return home
 
 
 def _commit(cwd, name) -> str:
@@ -98,7 +134,29 @@ def _run_sprawl(*args, cwd):
          "sys.exit(dev_cli.main(['sprawl', *sys.argv[1:]]))",
          *[str(a) for a in args]],
         cwd=str(cwd), capture_output=True, text=True,
-        env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])})
+        env=_env(PYTHONPATH=str(Path(__file__).resolve().parents[1])))
+
+
+def _age_entry(repo, path) -> None:
+    """Date the ``.git/worktrees/<name>`` entry of *path* back to ``_OLD``.
+
+    A worktree whose directory is gone is offered only once its entry has not
+    changed for the window (``branch_cleanup.vanished_refusal``): a tree moved
+    with ``mv`` looks gone too, and the entry is the only clock it leaves.
+    """
+    common = _git(repo, "rev-parse", "--path-format=absolute",
+                  "--git-common-dir")
+    want = os.path.realpath(str(path))
+    for entry in Path(common, "worktrees").iterdir():
+        gitdir = entry / "gitdir"
+        if not gitdir.is_file():
+            continue
+        if os.path.realpath(os.path.dirname(gitdir.read_text().strip())) != want:
+            continue
+        for item in [*entry.rglob("*"), entry]:
+            os.utime(item, (_OLD_STAMP, _OLD_STAMP))
+        return
+    raise AssertionError(f"no worktree entry names {path}")
 
 
 def _advance_origin(repo) -> None:
@@ -125,7 +183,7 @@ def planted(tmp_path, monkeypatch):
     writes into the developer's own record of what was deleted.
     """
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    (tmp_path / "home").mkdir()
+    (tmp_path / "home").mkdir(exist_ok=True)
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main", ".")
@@ -170,6 +228,7 @@ def planted(tmp_path, monkeypatch):
     _git(repo, "merge", "-q", "--no-ff", "-m", "merge feat-gone", "feat-gone")
     _advance_origin(repo)
     shutil.rmtree(made["gone_wt"])
+    _age_entry(repo, made["gone_wt"])     # deleted long ago, not just moved
 
     # 6. a merged branch with no worktree at all: removable on its own.
     #    Its commit is the old one, so the age rule -- which keeps a branch
@@ -256,8 +315,14 @@ def test_a_worktree_on_an_unmerged_branch_is_kept(planted, tmp_path):
     assert "saved by a merge" in row["why"], row["why"]
 
 
-def test_a_vanished_directory_is_offered_whatever_its_age(planted, tmp_path):
-    """The one case where age does not matter: there is nothing left to lose."""
+def test_a_vanished_directory_is_offered_once_its_entry_is_old(planted,
+                                                               tmp_path):
+    """A directory that is gone, its commit on a branch, its entry untouched
+    for longer than the window: nothing is left to lose, so it is offered.
+
+    The commit age does not decide it (the tree is not there to have one);
+    the entry's age and the ref do -- see the moved-tree tests below.
+    """
     data = _report_json(planted, tmp_path)
     row = next(r for r in data["worktrees"]
                if r["path"] == str(planted["gone_wt"]))
@@ -627,7 +692,7 @@ def test_apply_honours_the_stale_days_the_plan_was_written_with(planted, tmp_pat
     fresh_wt = tmp_path / "wt-fresh"
     _git(planted["repo"], "worktree", "add", "-q", str(fresh_wt), "-b", "feat-fresh")
     (fresh_wt / "now.txt").write_text("now\n")
-    now_env = {**_ENV, "GIT_AUTHOR_DATE": "", "GIT_COMMITTER_DATE": ""}
+    now_env = _env(GIT_AUTHOR_DATE="", GIT_COMMITTER_DATE="")
     subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
                     "add", "now.txt"], cwd=str(fresh_wt), check=True,
                    capture_output=True, text=True, env=now_env)
@@ -763,7 +828,7 @@ def test_a_young_worktree_is_kept_and_an_old_one_is_offered(planted, tmp_path):
     young = tmp_path / "wt-young"
     _git(repo, "worktree", "add", "-q", str(young), "-b", "feat-young")
     (young / "now.txt").write_text("now\n")
-    now_env = {**_ENV, "GIT_AUTHOR_DATE": "", "GIT_COMMITTER_DATE": ""}
+    now_env = _env(GIT_AUTHOR_DATE="", GIT_COMMITTER_DATE="")
     for args in (["add", "now.txt"], ["commit", "-q", "-m", "now"]):
         subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *args],
                        cwd=str(young), check=True, capture_output=True, text=True,
@@ -825,8 +890,8 @@ def _apply(plan_path, cwd):
          "import sys; from delfin import dev_cli; "
          "sys.exit(dev_cli.main(['sprawl', '--apply', sys.argv[1]]))",
          str(plan_path)],
-        cwd=str(cwd), capture_output=True, text=True, env={
-            **_ENV, "PYTHONPATH": str(Path(__file__).resolve().parents[1])})
+        cwd=str(cwd), capture_output=True, text=True,
+        env=_env(PYTHONPATH=str(Path(__file__).resolve().parents[1])))
 
 
 def _fixture_merged(repo, path, branch, name):
@@ -908,6 +973,7 @@ def test_apply_never_prunes_a_worktree_the_plan_did_not_name(planted, tmp_path):
     prunable = _fixture_merged(repo, tmp_path / "wt-named-gone", "feat-named",
                               "named.txt")
     shutil.rmtree(prunable)
+    _age_entry(repo, prunable)
     out_now = tmp_path / "plan2.json"
     _sprawl("--repo", str(repo), "--plan", str(out_now), cwd=str(tmp_path))
     plan = json.loads(out_now.read_text())
@@ -1096,7 +1162,7 @@ def fresh_rows(tmp_path, monkeypatch):
     is what keeps it).
     """
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    (tmp_path / "home").mkdir()
+    (tmp_path / "home").mkdir(exist_ok=True)
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main", ".")
@@ -1106,8 +1172,9 @@ def fresh_rows(tmp_path, monkeypatch):
 
     # From here on the commits are made at the wall clock, not at the
     # fixture's fixed old date: the age rule is what these tests are about.
-    # ``_git`` passes ``_ENV`` explicitly, so the variable must be removed
-    # from THAT dict -- ``os.environ`` is not what git sees here.
+    # ``_git`` lays ``_ENV`` over ``os.environ``, so the variable must be
+    # removed from THAT dict -- removing it from ``os.environ`` alone would
+    # leave the old date on top.
     # ``monkeypatch.delitem`` puts both keys back at teardown.
     monkeypatch.delitem(_ENV, "GIT_AUTHOR_DATE", raising=False)
     monkeypatch.delitem(_ENV, "GIT_COMMITTER_DATE", raising=False)
@@ -1296,6 +1363,252 @@ def test_a_row_the_report_never_offered_is_refused_by_the_apply(planted,
     assert planted["unmerged_wt"].exists(), (
         "a worktree the report kept was removed because a row named it")
     assert "the report did not offer it" in out.stdout, out.stdout
+
+
+# ---------------------------------------------------------------------------
+# Review round 2026-12-08: a vanished tree may only have moved; delete
+# re-asks the commit; the specific reason is kept; the real home is untouched
+# ---------------------------------------------------------------------------
+
+def _plan_of(planted, tmp_path, name="plan.json") -> tuple[Path, dict]:
+    plan_path = tmp_path / name
+    _sprawl("--repo", str(planted["repo"]), "--plan", str(plan_path),
+            cwd=str(tmp_path))
+    return plan_path, json.loads(plan_path.read_text())
+
+
+def _forge(plan_path, plan, row) -> None:
+    """Hand-edit *row* into BOTH ``removable`` and ``listed``.
+
+    The plan file is the person's own text; the "the report did not offer it"
+    check is a consistency check, so the safety of the removal must hold
+    with it out of the way.
+    """
+    plan["removable"] = [dict(row, removable=True)]
+    plan["listed"] = [row.get("path") or row["name"]]
+    plan_path.write_text(json.dumps(plan))
+
+
+def _row(plan, path) -> dict:
+    return next(r for r in plan["worktrees"] if r["path"] == str(path))
+
+
+def _detached_with_own_commit(repo, path) -> str:
+    _git(repo, "worktree", "add", "-q", "--detach", str(path), "main")
+    return _commit(path, "lonely.txt")
+
+
+def test_a_moved_detached_worktree_keeps_its_entry_and_its_commit(planted,
+                                                                  tmp_path):
+    """``mv`` moves a tree without telling git; its directory reads as gone.
+
+    The detached tree's own commit is on no branch: the entry's reflog is the
+    last thing naming it, and removing the entry hands the commit to ``gc``.
+    Its entry is dated old here, so only the ref question can keep it.
+
+    FALSIFIED on the review head: the row was offered ("its directory is
+    gone") and ``--apply`` removed the entry; the commit was on no ref and
+    ``git worktree repair`` could no longer re-attach the moved tree.
+    """
+    repo = planted["repo"]
+    wt = tmp_path / "wt-to-move"
+    lonely = _detached_with_own_commit(repo, wt)
+    moved = tmp_path / "moved-elsewhere"
+    os.rename(wt, moved)
+    _age_entry(repo, wt)
+
+    plan_path, plan = _plan_of(planted, tmp_path)
+    row = _row(plan, wt)
+    assert row["removable"] is False, "a moved tree with its own commit was offered"
+    assert "on no branch" in row["why"], row["why"]
+
+    _forge(plan_path, plan, row)
+    out = _apply(plan_path, tmp_path)
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert str(wt) in _git(repo, "worktree", "list", "--porcelain"), (
+        "the entry of a moved tree was removed")
+    repair = subprocess.run(["git", "worktree", "repair", str(moved)],
+                            cwd=str(repo), env=_env(), capture_output=True,
+                            text=True)
+    assert repair.returncode == 0, repair.stderr
+    assert _git(moved, "rev-parse", "HEAD") == lonely
+
+
+def test_a_moved_branch_worktree_with_a_fresh_entry_is_kept(planted, tmp_path):
+    """Its commit is on its branch, but its entry changed today.
+
+    A tree on an unmounted drive or a stale NFS path is "gone" until it is
+    mounted again; the window is what tells a tree deleted weeks ago from one
+    that went away this morning (git itself waits three months).
+
+    FALSIFIED on the review head: offered and removed at once.
+    """
+    repo = planted["repo"]
+    wt = _fixture_merged(repo, tmp_path / "wt-unmounted", "feat-unmounted",
+                         "unmounted.txt")
+    os.rename(wt, tmp_path / "on-a-drive-now-unmounted")
+
+    plan_path, plan = _plan_of(planted, tmp_path)
+    row = _row(plan, wt)
+    assert row["removable"] is False, "a vanished tree with a fresh entry was offered"
+    assert "window" in row["why"], row["why"]
+
+    _forge(plan_path, plan, row)
+    out = _apply(plan_path, tmp_path)
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert "window" in out.stdout, out.stdout
+    assert str(wt) in _git(repo, "worktree", "list", "--porcelain")
+
+
+def test_apply_asks_a_vanished_trees_ref_again(planted, tmp_path):
+    """Offered while a branch held its commit; the branch went before the apply.
+
+    FALSIFIED on the review head: ``delete`` removed every row whose directory
+    was missing without asking anything, so the entry went and the commit
+    was on no ref.
+    """
+    repo = planted["repo"]
+    _commit(repo, "tip.txt")
+    _advance_origin(repo)
+    wt = tmp_path / "wt-gone-detached"
+    _git(repo, "worktree", "add", "-q", "--detach", str(wt), "main")
+    tip = _git(wt, "rev-parse", "HEAD")
+    shutil.rmtree(wt)
+    _age_entry(repo, wt)
+
+    plan_path, plan = _plan_of(planted, tmp_path)
+    assert _row(plan, wt)["removable"] is True, _row(plan, wt)["why"]
+    _git(repo, "reset", "-q", "--hard", "HEAD~1")    # the base rewinds
+    _advance_origin(repo)
+
+    out = _apply(plan_path, tmp_path)
+    assert str(wt) in _git(repo, "worktree", "list", "--porcelain"), (
+        "a vanished tree whose commit left every ref was removed")
+    assert "on no branch" in out.stdout, out.stdout
+    assert _git(repo, "cat-file", "-t", tip) == "commit"
+
+
+def test_a_detached_tree_is_refused_when_the_base_rewinds(planted, tmp_path):
+    """Detached at a commit the base contained; the base then lost it.
+
+    FALSIFIED on the review head: ``delete`` asked neither "commits on no
+    branch" nor "base contains" of a worktree, so the tree went and the
+    commit was on no ref.
+    """
+    repo = planted["repo"]
+    _commit(repo, "tip.txt")
+    _advance_origin(repo)
+    wt = tmp_path / "wt-at-tip"
+    _git(repo, "worktree", "add", "-q", "--detach", str(wt), "main")
+
+    plan_path, plan = _plan_of(planted, tmp_path)
+    assert _row(plan, wt)["removable"] is True, _row(plan, wt)["why"]
+    _git(repo, "reset", "-q", "--hard", "HEAD~1")
+    _advance_origin(repo)
+
+    out = _apply(plan_path, tmp_path)
+    assert wt.exists(), "a detached tree whose commit is on no ref was removed"
+    assert "on no branch" in out.stdout, out.stdout
+
+
+def test_a_forged_row_for_a_tree_with_its_own_commit_is_refused(planted,
+                                                               tmp_path):
+    """Added to ``removable`` AND ``listed`` by hand: delete must still say no.
+
+    FALSIFIED on the review head: both lists edited, the row reached
+    ``delete``, which asked nothing about the commit, and the tree went.
+    """
+    repo = planted["repo"]
+    wt = tmp_path / "wt-own-commit"
+    lonely = _detached_with_own_commit(repo, wt)
+
+    plan_path, plan = _plan_of(planted, tmp_path)
+    row = _row(plan, wt)
+    assert row["removable"] is False
+    _forge(plan_path, plan, row)
+    out = _apply(plan_path, tmp_path)
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert wt.exists() and _git(wt, "rev-parse", "HEAD") == lonely
+    assert "on no branch" in out.stdout, out.stdout
+
+
+def test_the_report_keeps_branch_cleanups_specific_reason(planted, tmp_path):
+    """"has commits that are on no branch" is the reason, not "not merged".
+
+    FALSIFIED on the review head: a detached tree with its own commit read
+    "it is not saved by a merge, so only idle time would offer it" -- true,
+    and the less useful of the two facts.
+    """
+    wt = tmp_path / "wt-own-commit"
+    _detached_with_own_commit(planted["repo"], wt)
+    _plan_path, plan = _plan_of(planted, tmp_path)
+    assert _row(plan, wt)["why"] == "has commits that are on no branch"
+
+
+def test_an_idle_unmerged_worktree_is_kept_and_refused_by_delete(planted,
+                                                                tmp_path):
+    """The "saved by a merge" rule, with the idle rule offering the row.
+
+    ``branch_cleanup`` offers a clean tree on an unmerged branch once nothing
+    changed in it for the window; this command does not. The planted
+    ``wt-unmerged`` never reached that rule (its entry is fresh), so turning
+    the rule off survived every test. Here the entry is old, ``candidates``
+    offers the row, and only the rule keeps it -- in the report, and in
+    ``delete`` for a plan edited to name it.
+
+    FALSIFIED on the review head: the forged row was removed (``delete`` did
+    not ask the merge); with the report's rule disabled, the row is offered.
+    """
+    from delfin.dashboard import branch_cleanup as BC
+
+    repo = planted["repo"]
+    wt = tmp_path / "wt-idle-unmerged"
+    _git(repo, "worktree", "add", "-q", str(wt), "-b", "feat-idle")
+    _commit(wt, "idle.txt")
+    _age_entry(repo, wt)
+    cands, _ = BC.candidates(repo, gh=None)
+    assert str(wt) in {c.path for c in cands}, (
+        "the fixture did not reach branch_cleanup's idle rule")
+
+    plan_path, plan = _plan_of(planted, tmp_path)
+    row = _row(plan, wt)
+    assert row["removable"] is False, "an unmerged idle tree was offered"
+    assert "saved by a merge" in row["why"], row["why"]
+
+    _forge(plan_path, plan, row)
+    out = _apply(plan_path, tmp_path)
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert wt.exists(), "a tree no merge saves was removed"
+    assert "does not contain" in out.stdout, out.stdout
+
+
+def _stat(path: Path):
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+def test_a_run_of_this_file_leaves_the_real_home_alone(planted, tmp_path):
+    """The apply path, run as the tests run it, writes only the fixture's home.
+
+    ``_apply`` used to pass an environment copied at import, so its child ran
+    with the developer's real ``HOME``: one run of this file added 18 entries
+    to ``~/.delfin/branch_cleanup.jsonl`` and rewrote ``branch_list.json``.
+    The real files are only STATTED here, never opened.
+    """
+    before = {p: _stat(p) for p in _REAL_FILES}
+    plan_path, plan = _plan_of(planted, tmp_path)
+    assert plan["removable"], "the fixture offered nothing to apply"
+    out = _apply(plan_path, tmp_path)
+    assert out.returncode == 0, out.stdout + out.stderr
+    fixture_log = Path(os.environ["HOME"], ".delfin", "branch_cleanup.jsonl")
+    assert fixture_log.is_file() and fixture_log.read_text().strip(), (
+        "the apply wrote no undo entry in the fixture's home")
+    after = {p: _stat(p) for p in _REAL_FILES}
+    assert after == before, (
+        "a test run wrote the developer's own ~/.delfin files")
 
 
 if __name__ == "__main__":  # pragma: no cover

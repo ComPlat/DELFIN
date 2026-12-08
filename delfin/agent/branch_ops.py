@@ -261,14 +261,14 @@ def remove_test_worktree(repo, worktree) -> bool:
     if BP.changes(path):
         return False
     from delfin.dashboard import branch_list as BL
+    # This one entry only. No ``--force`` (git refuses a tree that is not
+    # clean, which is the answer wanted here) and no ``worktree prune``:
+    # prune clears EVERY prunable entry in the repository, including trees
+    # that were moved or sit on an unmounted drive and that nobody named
+    # (``branch_cleanup.vanished_refusal``). ``worktree remove`` already
+    # drops this tree's own entry.
     r = BL._git(_repo_of(repo), "worktree", "remove", str(path))
-    if r.returncode != 0:
-        r = BL._git(_repo_of(repo), "worktree", "remove", "--force",
-                    str(path))
-    if r.returncode == 0:
-        BL._git(_repo_of(repo), "worktree", "prune", "--expire=now")
-        return True
-    return False
+    return r.returncode == 0
 
 
 # -- cleanup (branch_cleanup.delete itself; the rules live there) -------------

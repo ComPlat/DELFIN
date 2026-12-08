@@ -242,6 +242,11 @@ def _offerable(repo, base: str, branch: str, sha: str, exists: bool, cand,
     * it must be saved by a merge (or, being detached, sit on a commit the
       base contains), unless its directory is already gone. "Nothing touched
       it in a fortnight" makes an abandoned tree and an idle one look alike.
+
+    A row whose directory is gone reaches this function as a candidate only
+    when ``branch_cleanup.vanished_refusal`` let it through: its commit is on
+    a ref and its entry is older than the window, because a tree moved with
+    ``mv`` or on an unmounted drive is "gone" too.
     """
     if not exists:
         return (cand is not None, "its directory is gone" if cand else "")
@@ -311,10 +316,13 @@ def _worktree_rows(repo, base: str, merged: set[str], now: float,
             # stays. Its idle rule reads the file mtimes, so a row that is
             # 40 days old by its commit date can still be "recent" to it --
             # and "recent and not merged" then says nothing about the merge.
+            # Only the generic "recent and not merged" is re-worded; every
+            # more specific reason (commits on no branch, an ignored file, a
+            # vanished tree that may have been moved) is the one printed.
             why = why_kept.get(path, "")
             if not exists:
-                why = "its directory is gone"
-            elif not in_base:
+                why = why or "its directory is gone"
+            elif not in_base and (not why or why == BC.RECENT_UNMERGED):
                 why = ("it is not saved by a merge, so only idle time would "
                        "offer it")
             if not why:
@@ -516,11 +524,10 @@ def apply_plan(plan: dict[str, Any]) -> dict[str, list]:
     # the item-2 apply picks one prunable row out of the report and the
     # unplanned entry survives it). A row ADDED to ``removable`` is
     # refused: "is it saved by a merge, and old enough?" is this report's
-    # rule, and ``BC.delete`` does not ask it of a worktree -- a clean
-    # worktree on an unmerged branch passes every check delete makes.
-    # This is a consistency check on a file the person owns, not a
+    # rule. This is a consistency check on a file the person owns, not a
     # security boundary (both lists are editable); the safety of each
-    # removal stays with ``BC.delete``'s re-check below.
+    # removal stays with ``BC.delete``'s re-check below, which is asked the
+    # merge half too (``require_merged``).
     listed = plan.get("listed")
     listed = ({str(x) for x in listed} if isinstance(listed, list)
               else None)
@@ -565,12 +572,20 @@ def apply_plan(plan: dict[str, Any]) -> dict[str, list]:
 
     # ONE REMOVAL PATH. `branch_cleanup.delete` re-asks every rule at the
     # moment of removal -- the sha for EVERY worktree row, cleanliness, the
-    # ignored files, the lock, `in_use`, the session and job holds, the base,
-    # and `after` -- and writes the undo line for each removal. A second
-    # re-check here is how the two screens drifted apart: the copy asked the
-    # sha only for detached rows. What is left in this function is the plan's
-    # own framing.
-    report = BC.delete(repo, selected)
+    # ignored files, the lock, `in_use`, the session and job holds, commits
+    # on no ref, the base (``require_merged``: this report's "saved by a
+    # merge"), a vanished tree's ref and window, and `after` -- and writes
+    # the undo line for each removal. A second re-check here is how the two
+    # screens drifted apart: the copy asked the sha only for detached rows.
+    # What is left in this function is the plan's own framing.
+    stale = plan.get("stale_days")
+    try:
+        stale_days = (float(DEFAULT_STALE_DAYS) if stale is None
+                      else float(stale))
+    except (TypeError, ValueError):
+        stale_days = float(DEFAULT_STALE_DAYS)
+    report = BC.delete(repo, selected, stale_days=stale_days,
+                       require_merged=True)
     for entry in report.deleted:
         result["removed"].append((entry["kind"], entry["name"]))
     for name, why in report.skipped:
