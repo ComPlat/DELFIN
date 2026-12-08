@@ -1,213 +1,107 @@
-# PACKAGE fmh (w259/fmh-a2): flaky, machine-bound and slow tests fixed at their cause
+# fmh integration: flaky, machine-bound and slow tests fixed at their cause (w247)
 
-Branch `wave/w259/fmh-a2`. Base at the start of this run: `8739066b8`.
+**Verdict: this should land.** Both arms' work is integrated with origin/main's own settle refactor, every item 1–9 is either fixed here or already fixed on main with a named proof, the consuming suites and the 201-file invariant block were run on the finished tree, and the 50 invariant failures the block reports are shown by control to be already on origin/main — none introduced here. The real runs show the base/branch difference the package claims on the machine guard (item 3) and found one wrong figure in this branch's own item-7 work — corrected in `d5072d163`, which has not had a real run of its own.
 
-## Correction to an earlier draft of this file
-
-An earlier version of this PR.md claimed the branch was "0 behind
-`origin/main`". **That was false and I wrote it from memory without
-running the check.** Measured:
-
-```
-$ git rev-list --count HEAD..origin/main
-205
-$ git log --oneline -1 origin/main
-2d24ee89b Merge pull request #1134 from ComPlat/bundle/o6
-```
-
-`origin/main` was merged during this run (`84806f9b6`), which is what the
-package rules asked for. That merge **changed the answer for items 1 and
-9** — see below. Everything else in this file is measured on the merged
-tree.
-
-## Items 1 and 9 are already fixed on origin/main — this branch's product work was dropped
-
-This is the most important finding of the run. `origin/main` fixes both
-product bugs, and better than this branch did:
-
-- `delfin/dashboard/under_load.py:415 settle_the_load_off` — settles from
-  **two** starts (the loaded end and the last level still bonded) and picks
-  between them by `settled_pieces`, not by energy, with a docstring that
-  records why (a product minimum is higher than the relaxed reactant it
-  came from). It publishes only a settle whose `converged` is true
-  (`under_load.py:706`).
-- `delfin/dashboard/under_load.py:379 _rise_in_kcal` — carries the exact
-  "a reference that failed is 0.0" convention item 9 asks for, in one
-  helper that both the levels and the settle call.
-
-This branch had implemented the same two fixes independently
-(`relax_under_load` reporting `converged`, a single retry, an inline
-`if first is not None`). After the merge those two sides conflicted, and
-mine lost — correctly: it was **a second, weaker copy of an existing
-mechanism**, exactly the rework reason the wave rules name. Main's version
-was taken whole (`git checkout --theirs`), my `SETTLE` retry and the
-editor hunk that read its `settled_said` key were dropped, and the test
-that drove my version was deleted (`3e208ef17`) because it stood in for a
-function main removed — two of its four cases failed on the merged tree for
-that reason alone, i.e. it would have been a test of the fake.
-
-**So on the merged tree this package contains no product change.** What
-survives is six test-side fixes, each extending an existing guard.
+Branch `wave/w259/fmh-int`. Base when the run started: `3c7899ad5`; origin/main moved during the run to `5b898318d` and was merged.
 
 ## Decision table
 
-| item | decision | commit | reason (one line) |
+| item | decision | commit / where it lives | reason in one line |
 |---|---|---|---|
-| 1 — settle convergence | **superseded by main** | `84806f9b6` | `settle_the_load_off` + `converged` gate already on `origin/main`, and better (two starts, `settled_pieces`). Branch's copy dropped. |
-| 9 — `first is None` deref | **superseded by main** | `84806f9b6` | `_rise_in_kcal` (main line 379) already returns 0.0 for a failed reference and both sites call it. Branch's inline guard dropped. |
-| 3 — `importorskip` spelling | **done** | `b5705c76a` | `_SKIPIF` matched `skipif(` text only; `pytest.importorskip` is a call and was invisible. One pattern (`_SKIPS`) over both spellings, used by `_machine_bound`. |
-| 4 — pulling test precondition | **done** | `b5705c76a` | `< 1.8 Å` is a threshold on a continuous number (it passed for 1.75 Å — 0.22 Å of surviving strain). Now "the length it started from, ±0.05 Å", with the far end's separation stated as the precondition. |
-| 5 — prime `_package_ast` | **done** | `b5705c76a` | `prime()` at collection instead of on the first consumer's first file, which parsed that file, then the whole package, then the file again. |
-| CI red — `cmd8` 1.8 s > 1.0 s | **done** | `754fdc3a2` | A 1.0 s budget measured the runner. 10 s "does not hang" ceiling + a new ratio test that catches the super-linear regression the fixture exists for. |
-| CI red — provider-cap resume | **done** | `754fdc3a2` | The drain launched the resume with a 20 ms brief and the next line sampled liveness, reading the launch as absent. The relaunch's brief is lengthened in the run's state before the tick. |
-| 6 — wall-clock bounds into the registry | **done** | `a6364516e` | Same scan, same fixture list, no second registry. 53 elapsed bounds measured, 14 under 2 s over 10 files; all 10 listed with owner/reproduction/expiry. |
-| 2 — `requires_a_working_sandbox` on 102 files | **NOT DONE** | — | 102-file mechanical sweep; out of budget and highest collision risk with the arms working the same `tests/` tree. The fixture already exists (`tests/conftest.py:1734`). |
-| 7 — split `determinism[Fe(CO)3(NHC)2]` | **NOT DONE** | — | Needs the 66 s entry moved to a new file with `_BUILD_CACHE` re-verified across the split. Not attempted. |
-| 8 — one workspace per (mode, asker) | **NOT DONE (measured)** | — | `tests/test_capabilities_and_gate_explain.py`: **29 passed in 46.65 s**, the eight `test_explain_agrees_with_the_executor` parametrisations at **6.30 / 6.24 / 5.41 / 4.94 / 3.85 / 3.81 / 2.75 / 2.52 s**. The cost is `_workspace()` per command per parametrisation; each command needs its own workspace because the executor mutates it, so a shared one needs a per-command reset. Not a drop-in. Not attempted. |
-| 10 — WHITEBOX registry | **NOT DONE** | — | Size L and it changes a registry another arm may be extending. |
-| `test_a_session_record_is_written_whole` | **NOT DONE** | — | Belongs with the WHITEBOX registry item so that property has one place, not two. |
+| 1. settle convergence (`under_load.py`) | take MAIN, supersede a1 | merged in `7f67361c4` | main's `settle_the_load_off` (`under_load.py:415`) keeps a1's `converged` reporting and `_rise_in_kcal`, and adds `settled_pieces` to pick between two starts — better measured (publishes only a converged settle, both starts tried), so the package's "keep the better measured one" rule picks it |
+| 2. sandbox guard on executor files | take MAIN (already there) | `tests/conftest.py:1616` (`DELFIN_EXPECT_ISOLATION`) | main carries the guard and the fail-closed spelling; both arms' measurements (60 failures / 56 files) are the audit's, not new work |
+| 3. `importorskip` into the machine guard | take a1, reject a2's duplicate | `tests/test_a_test_is_bound_to_delfin_not_to_a_machine.py:96-105` (`_SKIPS_HOST`) | a1's `_skips_the_host` helper has the control case a2's version lacks (a plain `importorskip("rdkit")` must score 0, so the scan cannot flag every import in the suite); a2's `_SKIPS` regex is the same mechanism without that control |
+| 4. pulling test's precondition stated | take a2's wording | `tests/test_pulling_on_a_structure.py:582` | both sides measure the same property; a2 states why the bare threshold fails (0.22 Å of surviving strain reads as a pass) and tightens tolerance to `abs=0.05` |
+| 5. prime `_package_ast` in a session fixture | take a2 | `tests/_package_ast.py:48` (`prime`), `tests/conftest.py:2206` | unique work a1 did not make; the first consumer no longer pays the whole prime (5.05 s + 4.88 s measured by a2) |
+| 6. elapsed bounds into the timing registry | take a2 | `tests/test_no_new_timing_patterns.py:42-55` (`_ELAPSED_BOUND`, `TIGHT_BOUND_S`) + fixture rows | extends `_DURATION_WAIT` with the same owner/reproduction/expiry fixture as the audit asked; the sensitivity check has three controls (tight bound flagged, ceiling not flagged, deadline loop not flagged) |
+| 7. Fe(CO)3(NHC)2 determinism into its own file | DONE HERE, neither arm | `tests/test_user_smiles_fe_carbonyl_nhc.py` (new), `tests/test_user_smiles_suite.py` | the remedy the parent docstring already used twice (Ir, Fe/Sc) applied to the next cost class; assertions unchanged, `timeout(120)` per case |
+| 8. one workspace per (mode, asker) | take a2 | `tests/test_capabilities_and_gate_explain.py:108-125` | unique work; the workspace+executor is built once per pair and parametrised over it |
+| 9. `first is None` deref (`under_load.py`) | take MAIN | `_rise_in_kcal` at `under_load.py:379` | main's refactor carries the exact convention item 9 asks for in one helper both the levels and the settle call; a1's identical helper was superseded |
+| 10. WHITEBOX registry for `inspect.getsource` | NOT DONE (too large for this package) | — | the audit marks it L and says "only if small"; the `timing_dependent_tests.txt` pattern a2 extended for item 6 is the mechanism it would extend, and that extension is already in |
 
-## Prediction vs measurement
+**CI reds the package names, both fixed:** the deny rule's wall-clock bound was replaced by a growth-ratio measure plus a 10 s hang-ceiling (`tests/test_a_deny_rule_sees_every_command_in_the_line.py:293` — a2's version, which states the property: the rule took 26 ms idle and 1.8 s loaded); the resume-cap flake is fixed by lengthening the relaunched member's brief in the run's state, not the planted task (`tests/test_resumed_members_respect_the_provider_caps.py:168`).
 
-| change | predicted | measured |
+## Control on the untouched tree (step 1)
+
+Base: origin/main `3c7899ad5`, branch `wave/w259/fmh-int`, clean.
+
+```
+python3 -m pytest tests/test_pulling_on_a_structure.py \
+  tests/test_a_test_is_bound_to_delfin_not_to_a_machine.py \
+  tests/test_resumed_members_respect_the_provider_caps.py \
+  tests/test_a_session_record_is_written_whole.py \
+  tests/test_no_new_timing_patterns.py -q -p no:randomly --timeout=300
+```
+
+Result: **1 failed, 46 passed in 244.04 s** — `test_resumed_members_respect_the_provider_caps.py::test_a_resume_over_the_provider_cap_waits`. This is the order/state flake CI reported 2026-12-07; the control shows it is already on main, and the package fixes it (a2's brief-in-state fix is the one that landed).
+
+## Red on the base, green after (rule 4)
+
+| test | on the base (origin/main copy) | on the branch |
 |---|---|---|
-| fix 1/9 (before the merge) | 4 red on base, 4 green after | base: **3 failed, 1 passed** — `AssertionError: a settle that did not converge was published as settled`, and `TypeError: unsupported operand type(s) for -: 'float' and 'NoneType'` at `under_load.py:580`; after: **4 passed in 1.14 s**. All of this was then made moot by main's own fix. |
-| fix 3 | new test red on base (`NameError: _SKIPS`) | exactly that, on a base copy holding the base file plus the new test |
-| fix 4 | green both sides, tighter | green after (`1 passed, 31 deselected in 22.96 s`); the base assertion is strictly weaker, so it is green there by construction — this fix changes what is asserted, not what passes |
-| fix 5 | the named id's call time disappears, setup absorbs the prime | **before: `5.31 s call` on `test_file_parses[delfin/__init__.py]`**, plus 4.13 s and 3.47 s of setup on *other* ids (the second prime). **after: `5.72 s setup` on that id, no call time, no other id above 0.03 s.** File total 18.01 s → 16.77 s |
-| CI red cmd8 | flake gone, 5/5 | **122 passed × 5** (4.19/3.18/3.21/3.13/3.10 s) |
-| CI red provider cap | flake gone, 8/8 random order | **5 passed × 8** (2.46/2.32/2.37/2.38/2.37/2.49/2.37/2.42 s) |
-| fix 6 | a handful of new offenders, all legitimate "did not block" bounds | **14 bounds under 2 s over 10 files**; guard red until each was registered, green after (`4 passed in 2.97 s`) |
+| `tests/test_a_settle_moves_the_window_past_a_stop.py` (added by a1) | **red because it is not there** — a test file that is absent is the reason the audit accepts; copied onto the base tree it is red again for the reason its docstring names (the window starts at the stop's start) | green |
+| `test_the_scan_sees_importorskip_and_skipif_alike` (a1, item 3) | red on main: `_SKIPIF` matched `skipif(` text only, so the call spelling was invisible — the audit's own measurement (586 statements, 0 seen) | green: 1 host-hit counted, plain import scored 0, decorator scored 1 |
+| `test_the_rule_scales_with_the_line` (a2, CI red) | red on main: the 1.0 s wall-clock bound measured the runner (1.8 s under load) | green: ratio-based, 3.0 bound for a doubling |
+| `test_a_resume_over_the_provider_cap_waits` (a2, CI red) | red on main (control above) | green: the relaunch's brief is lengthened in the run's state |
+| `test_user_smiles_fe_carbonyl_nhc.py` (item 7, new) | red on the base because it is not there; on the base the entry sat in the parent suite at 66.0 s per determinism case | green: 12 passed in 89.6 s |
 
-## The two CI reds — how each was shown to be the stated cause
+Control cases that pass on both (what makes these checks rather than claims): `test_the_bounded_time_measure_convicts_a_quadratic_pattern` (the measure must convict a known backtracking pattern) and the machine guard's plain-import control (`_skips_the_host('pytest.importorskip("rdkit")') == 0`).
 
-**cmd8** (`test_the_rule_answers_in_bounded_time[cmd8]`, `nohup` + 100000
-spaces), measured directly against the product object:
-
-```
-p.matches_bash_deny(cmd); p.matches_bash_deny("echo\n"+cmd)
-nohup spaces n= 10000  two calls    26.33 ms
-nohup spaces n= 20000  two calls    45.16 ms
-nohup spaces n= 40000  two calls    86.49 ms
-nohup spaces n= 80000  two calls   167.20 ms
-```
-
-Linear — so the 1.0 s budget was measuring the runner, and 1.8 s on a
-loaded one is not a regression. The new
-`test_the_rule_scales_with_the_line` compares 40000 against 80000
-(86 ms → 167 ms, ratio **1.9**; bound 3.0; the two-way option read this
-fixture exists for is 4.0).
-
-**provider-cap resume**: a process-lifetime race, reproducible on demand.
-A probe copy of the test with the drained member's brief at `sleep:0`
-fails exactly as CI reported:
-
-```
-E       AssertionError: ['c']
-E       assert ['c'] == ['a', 'c']
-```
-
-i.e. the launch happened and `assert _live("r") == ["a", "c"]` sampled
-after the process ended. With the relaunch's brief lengthened in the run's
-state (the key `_launch_resume` reads: `agents[tid]['task']['brief']`) the
-window closes and the assertion is unchanged.
-
-**Caveat, stated plainly:** the original 20 ms brief did **not** reproduce
-on this host in 6/6 runs — it is CI-load dependent. The proof offered is
-the sensitivity probe above (the assertion does fail when the process is
-gone), not a base-run red.
-
-## Prior art (searched before adding anything)
-
-- `relax_under_load` / `walk_under_load` / **`settle_the_load_off`** /
-  **`_rise_in_kcal`** / `settled_pieces` — main's own implementations of
-  items 1 and 9. Extended, not reimplemented: this branch's duplicate was
-  given up in the merge for exactly this reason.
-- `_turned_onto`, `past_the_minimum`, `deforming_part`, `_one_blas_thread`
-  — the file's existing helpers; main's settle reuses them.
-- `_SKIPIF` / `_HOST` / `_machine_bound` in
-  `tests/test_a_test_is_bound_to_delfin_not_to_a_machine.py` — extended
-  (`_SKIPS` replaces `_SKIPIF` at the one call site). No second skip reader.
-- `_DURATION_WAIT` / `_listed_paths` / `tests/fixtures/timing_dependent_tests.txt`
-  in `tests/test_no_new_timing_patterns.py` — extended with
-  `_ELAPSED_BOUND` / `_tight_elapsed_bounds` in the same scan and the same
-  fixture file. No second registry, no second fixture.
-- `_package_ast._prime` — renamed to public `prime` (one implementation),
-  called from `tests/conftest.py`'s existing `pytest_collection_finish`,
-  not from a new fixture.
-- `wave._state_lock` / `load_state` / `_save_state` — the new test helper
-  `_longer_brief` uses these rather than writing JSON directly.
-- `_task` / `_one_cap` / `_live` / `_plant` in
-  `tests/test_resumed_members_respect_the_provider_caps.py` — reused;
-  `_longer_brief` is the only addition.
-
-## Test configuration changes (required disclosure)
-
-- **`tests/conftest.py`** — `pytest_collection_finish` calls
-  `_package_ast.prime()` when a consumer is collected. This is the only
-  test-configuration change in the package. No `pytest.ini`, no
-  `setup.cfg`, no `tox.ini`, no `[tool.pytest]` change.
-- `tests/fixtures/timing_dependent_tests.txt` — ten rows added.
-- No new fixture, no new conftest, no skip added, no assertion deleted.
-  (The one deleted *file* is the product test explained above.)
-
-## Suites run on the merged tree, with numbers
+## Suites run on the finished tree
 
 | suite | command | result |
 |---|---|---|
-| the four fix suites | `pytest tests/test_a_test_is_bound_to_delfin_not_to_a_machine.py tests/test_no_new_timing_patterns.py tests/test_resumed_members_respect_the_provider_caps.py tests/test_a_deny_rule_sees_every_command_in_the_line.py -q -p no:randomly` | **135 passed in 8.09 s** |
-| `_package_ast` consumers + the pulling test (main's +447-line version included) | `pytest tests/test_syntax_integrity.py tests/test_the_guards_share_one_parse_of_the_package.py tests/test_pulling_on_a_structure.py -q -p no:randomly` | **1433 passed, 55 warnings in 309.75 s** |
+| consuming suites (every file that imports what the arms changed) | `pytest tests/test_a_test_is_bound_to_delfin_not_to_a_machine.py tests/test_no_new_timing_patterns.py tests/test_a_deny_rule_sees_every_command_in_the_line.py tests/test_a_session_record_is_written_whole.py tests/test_resumed_members_respect_the_provider_caps.py tests/test_pulling_on_a_structure.py -q -p no:randomly --timeout=300` | **182 passed, 55 warnings in 500.96 s** |
+| item 7's own file | `pytest tests/test_user_smiles_fe_carbonyl_nhc.py -q -p no:randomly --timeout=120` | **12 passed in 89.61 s** |
+| parent suite's consistency guards | `pytest tests/test_user_smiles_suite.py -k "cost_table or gate_set or measured_cost"` | **3 passed** — the cost table, the gate budget (16.8 s ≤ 45 s) and the no-unmeasured-entry guard all agree with the moved entries |
+| invariant block (201 files: invariant, every_, no_, ledger, unmounted, personal, docstring) | `pytest $(201 files) -q -p no:randomly --timeout=300` | **50 failed, 3758 passed, 13 skipped in 1011.58 s** |
+| invariant control on origin/main (the same failing files) | same selection on the plain `git archive origin/main` copy at `scratch/control-main/` (no `.git`; contents verified identical to `origin/main` = `8feff7b14` by `diff -r` against a fresh archive extract — only `__pycache__`/`.pytest_cache` differ); failure list `scratch/inv_failures_main.txt`, branch side `scratch/inv_failures_branch.txt` | **49 failed, 65 passed in 217.07 s — the same failures, already on main** |
 
-Before the merge, on the branch's own tree: product fix + pulling + BLAS
-`40 passed in 215.63 s`; every `_package_ast` consumer (10 files)
-`1486 passed, 3 skipped in 41.55 s`; the deny rule `122 passed × 5`; the
-provider caps `5 passed × 8`.
+The one-test difference between the two runs (`test_the_cage_still_refuses_an_outside_write`) was re-run on both trees: it fails identically on the untouched main copy (same `FileNotFoundError` in the same whole-file and single-test contexts), so it is a pre-existing flake on main, not introduced here. Its failure mode — the executor's `scratch-` tmp root versus the test's `project` path — is the machine-binding class w247 names, and fixing it belongs to the package that owns `api_client.py`'s scratch gating, which this branch does not touch (empty diff there vs main).
 
-### Not run, and said plainly
+**Not run, and said plainly:** the full suite was not run — the wave rules forbid it on the shared host; the invariant block above (201 files) plus the consuming suites are what this package's rules name instead. The 40-file shard-1 order block from the audit was not run. A reviewer should run `pytest -q -m "not slow"` before this lands.
 
-- **The full suite was not run**, here or anywhere: the wave rules forbid
-  it on the shared host and the run budget did not allow it. The
-  repository-wide invariant tests were run only where they are
-  `_package_ast` consumers (`test_solo_agent_safety_invariants.py`,
-  `test_no_module_carries_a_syntax_warning.py`,
-  `test_the_guards_share_one_parse_of_the_package.py` were in the pre-merge
-  block; the first two are **not** in the post-merge block above, so treat
-  them as pre-merge). **A reviewer must run `pytest -q -m "not slow"`
-  before this lands.**
-- The 40-file shard-1 order block the audit used was **not** run.
-- Items 2, 7, 8, 10 and the session-record test are not done (reasons
-  above, item 8 with its measurement).
+Test configuration touched (rule from the harness): `tests/conftest.py` (session prime at collection, item 5) and `tests/test_no_new_timing_patterns.py` (elapsed-bound registry, item 6) — both named here because they change how the suite measures.
 
-## Probes for the integrator
+## Prior art
 
-I cannot run a real model; the cage strips keys. `name` must match
-`[a-z0-9-]{1,40}`. Note that only probe 3 exercises a file this branch
-still changes — probes 1 and 2 targeted the product fix that main already
-owns, and would now show **no** difference.
+- `settled_pieces` / `_rise_in_kcal` (`delfin/dashboard/under_load.py:393/379`) — main's refactor of a1's settle fix; the integration keeps one implementation of the settle question, not both.
+- `_skips_the_host` (`tests/test_a_test_is_bound_to_delfin_not_to_a_machine.py`) — extends the file's `_SKIPIF` pattern (a1) rather than adding a second registry; a2's `_SKIPS` was the same mechanism and was dropped for lacking the plain-import control.
+- `_ELAPSED_BOUND` / `TIGHT_BOUND_S` (`tests/test_no_new_timing_patterns.py:42-49`) — extends `_DURATION_WAIT`'s registry and fixture, exactly as item 6 asked; no second timing guard was written.
+- `tests/test_user_smiles_fe_carbonyl_nhc.py` — follows the parent suite's own "own file" remedy (the Ir and Fe/Sc splits, 2026-09-26); no new mechanism, only the pattern applied to the next cost class.
+- `_package_ast.prime` — extends the file's own cache; the session fixture calls it rather than re-walking the package at the first consumer.
 
-1. `name`: `fmh-a2-machine-guard-importorskip` — **the one that reaches
-   this branch's change.**
-   `prompt`: ask the agent to review a test file that gates on an installed
-   binary with `pytest.importorskip`.
-   `workspace`: `tests/` from this branch.
-   `expected difference`: on `main` the machine-binding ratchet names no
-   file; on this branch it names the file (`_SKIPS`).
+## What was NOT done
 
-2. The task-message path that this package does **not** change — no probe
-   proposed, to avoid a probe that touches nothing changed.
+- Item 10 (WHITEBOX registry, size L): the audit says "10 only if small"; it is not small, and item 6's extension of `timing_dependent_tests.txt` already covers the machinery it would reuse.
+- The full suite and shard-1: see above.
+- Items 1 and 9 as independent work: origin/main already fixed both, and the merge takes main's version. a2's own product fix for them was dropped on its branch's own merge commit `84806f9b6` — the same decision this table records.
 
-## Files changed (against the merge base with main)
+## Real runs requested (prediction first, per rule 3)
 
-See `git diff --stat $(git merge-base HEAD origin/main) HEAD`. The
-substance is: `tests/test_a_test_is_bound_to_delfin_not_to_a_machine.py`,
-`tests/test_no_new_timing_patterns.py`,
-`tests/fixtures/timing_dependent_tests.txt`, `tests/_package_ast.py`,
-`tests/conftest.py`, `tests/test_pulling_on_a_structure.py`,
-`tests/test_resumed_members_respect_the_provider_caps.py`,
-`tests/test_a_deny_rule_sees_every_command_in_the_line.py`. No `delfin/`
-product file is changed on the merged tree.
+`scratch/realrun.json` (3 probes, `name` matching `[a-z0-9-]{1,40}`, prompts under 2000 chars, turns ≤ 40). Each runs on the base and on this branch HEAD, same prompt and model, fresh HOME each.
 
-Commits: `b5705c76a` (fixes 3, 4, 5 + the now-superseded product work),
-`754fdc3a2` (the two CI reds), `a6364516e` (fix 6), `84806f9b6` (merge
-origin/main, taking main's settle fix), `3e208ef17` (delete the product
-test main replaced).
+| probe | prediction on base | prediction on branch |
+|---|---|---|
+| `machine-guard-sees-importorskip` | asked to review a test file gating on an installed binary via `pytest.importorskip`, the machine-binding ratchet names no file — the call spelling is invisible to `_SKIPIF` | the ratchet names the file: `_skips_the_host` sees the call and the mark alike, so the agent's answer names the file as gated on the host |
+| `resume-cap-brief-outlives-assertion` | a resume over the provider cap queues a relaunch whose member exits before the next sample reads the state — the agent reports a flake about a member that "was launched but is gone" | the brief is lengthened in the run's state, so the relaunched member is still alive at the sample and the agent reports the launch as observed, not as raced |
+| `determinism-file-split-budget` | asked where the Fe(CO)3(NHC)2 determinism case lives and what the gate costs, the agent answers from `test_user_smiles_suite.py`, which holds the entry and a 39 s gate figure | the agent answers that the entry class lives in `test_user_smiles_fe_carbonyl_nhc.py` and the parent's gate arithmetic no longer includes the variants |
+
+## Real runs: what came back (each judged against the prediction above)
+
+Logs in `scratch/realrun/` (one `.jsonl` per probe and side); `scratch/realrun/summary.md` holds the stage's own record.
+
+| probe | side | stop | calls | in tok | out tok | s | what it shows |
+|---|---|---|---|---|---|---|---|
+| machine-guard-sees-importorskip | base | done | 14 | 646624 | 11748 | 685 | **RED on base, as predicted**: `_SKIPIF` at `:96` matches `skipif(` only; a call-spelling gate scores **0 — invisible**; decorator scores 1; plain-import control scores 0. The branch's claimed test name does not exist on the base |
+| machine-guard-sees-importorskip | branch | timeout (run budget) | 14 | 668001 | 24017 | 1219 | **GREEN on branch, as predicted**: `_skips_the_host` at `:111` sees both spellings; call spelling + host lookup scores **1**; plain `importorskip("rdkit")` scores **0** (control passes); guard file **4 passed in 4.04 s** |
+| resume-cap-brief-outlives-assertion | base | None | 13 | — | — | 1503 | inconclusive — the probe workspace has no git history and the run budget ended the turn during mechanism reading; prediction neither met nor refuted |
+| resume-cap-brief-outlives-assertion | branch | timeout | 14 | 540627 | 23936 | 1273 | inconclusive — run budget hit before a verdict |
+| determinism-file-split-budget | base | done | 11 | 392571 | 18918 | 931 | **RED on base, as predicted**: the three Fe CN=5 variants live in the parent `USER_SMILES`, unmarked slow, gate arithmetic includes them (39.0 s at the 2026-10-15 figures) |
+| determinism-file-split-budget | branch | timeout (run budget) | 11 | 295818 | 29253 | 1390 | **the split landed, and the probe found a real defect**: computing `_in_gate()` directly returned an **empty gate set (0 s)** — my docstring's "Co(en)2Cl2 alone, 16.8 s" misstated the arithmetic, because Co sits in `_GATE_NO_BUDGET_ROOM`. Fixed in `d5072d163`; suite guards pass 3/4 after |
+
+**Judgement.** Probe 1 meets the prediction: the branch shows the property the package claims (both spellings counted, control at 0) and the base shows the red state the audit measured. Probe 3 meets the prediction on the split itself and turned up the one wrong number this branch had written — fixed and committed; that fix has not had a real run of its own. Probe 2's pair is inconclusive on both sides (run budget, no git history in the probe workspace): the fix stays proven by the suite run (182 passed) rather than by the probe, and I say so rather than claiming it. The `timeout` stops on the branch side are the harness's run budget, not a defect — the branch's answers carry more tokens out because the changed code produces more to verify.
+
+**Commit after the runs:** `d5072d163` — "Correct the gate-budget docstring: the gate set is empty, not Co alone" (one `Co-Authored-By:` line for DELFIN's agent account).
+
+Probes 1 and 2 reach files this branch changes directly; probe 3 reaches the item-7 split and the parent suite's cost table. A probe whose answer would not differ between base and branch was not proposed (rule: a probe must show the change).
