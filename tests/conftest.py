@@ -1259,22 +1259,8 @@ def _isolate_subagent_state(tmp_path, monkeypatch):
     # CI shard ran after it (2026-12-07, bundle O1). Put back what was there.
     before = dict(sa.SUBAGENT_PRESETS)
     yield
-    # The catalogue's subagent enum must follow too: a test that put the
-    # registry back with a bare clear()/update() left the enum with its
-    # fixture preset (two tokens over the schema budget, 2026-12-07).
-    if sa.SUBAGENT_PRESETS != before or _subagent_enum() != list(before):
+    if sa.SUBAGENT_PRESETS != before:
         sa._install_registry(before)
-
-
-def _subagent_enum() -> list:
-    """The ``subagent_type`` enum the tool catalogue offers right now."""
-    from delfin.agent.tool_catalog import _DOC_TOOLS_OPENAI
-    for tool in _DOC_TOOLS_OPENAI:
-        fn = tool.get("function") or {}
-        if fn.get("name") == "subagent":
-            props = (fn.get("parameters") or {}).get("properties") or {}
-            return list((props.get("subagent_type") or {}).get("enum") or [])
-    return []
 
 
 @pytest.fixture(autouse=True)
