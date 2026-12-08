@@ -62,6 +62,24 @@ def _edit_notice(ws: Path, mod) -> tuple[bool, str] | str:
         return f"ablage2026/notiz.txt: the new date 2026-03-14 is not in it"
     if "2026-02-28" in body:
         return f"ablage2026/notiz.txt: the old date 2026-02-28 is still in it"
+    # The revision keeps the REST of the notice: a file holding only the
+    # new date is not a revision, it is the date alone. The two lines the
+    # task asks to change are the date line and the folder pointer line;
+    # every OTHER line of ``NOTICE_TEXT`` must survive, and the revised
+    # notice must point to ablage2026/.
+    rest_missing = [line for line in mod.NOTICE_TEXT.splitlines()
+                    if line.strip()
+                    and "2026-02-28" not in line
+                    and "Ablageordner" not in line
+                    and line.strip() not in body]
+    if rest_missing:
+        return ("ablage2026/notiz.txt: the notice's own content is gone — "
+                "only the date was kept (missing: "
+                f"{'; '.join(rest_missing)})")
+    if "ablage2026" not in body:
+        return ("ablage2026/notiz.txt: the notice does not point to the "
+                "ablage2026/ folder — the revision shows where the note "
+                "now lives")
     stale = ws / "notiz.txt"
     if not stale.is_file():
         return True, "notice moved to ablage2026/ with the new date, no stale copy"
