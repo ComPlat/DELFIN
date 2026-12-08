@@ -299,3 +299,49 @@ def test_a_code_host_is_asked_the_redacted_question_not_a_vocabulary(monkeypatch
     assert "wrong" in url and "column" in url, (
         f"the code host was asked a vocabulary, not the question: {url}")
     assert "groupby" in url, url
+
+
+# -- 4. the DOI resolver is held to the declared hosts ----------------------
+
+def test_the_doi_resolver_asks_only_a_declared_host(monkeypatch):
+    """The resolver is a third party like every search source, so its host
+    is on ``search_hosts()`` and every redirect hop of its request is held
+    to that list. RED without the change: ``api.crossref.org`` was asked
+    while ``undeclared_host_reason`` refused it, and no redirect gate was
+    set for the lookup."""
+    asked: list[tuple[str, object]] = []
+
+    def fetch_json(url, timeout_s=30):
+        asked.append((url, w.REDIRECT_GATE.get()))
+        return {"message": {"DOI": "10.1021/acs.jctc.0c00123",
+                            "title": ["A JCTC paper"],
+                            "type": "journal-article"}}
+
+    monkeypatch.setattr(sa, "_GUARDED_FETCH", fetch_json)
+    _record(monkeypatch, lambda *a, **k: (_ for _ in ()).throw(TimeoutError()))
+
+    _sent, payload = _ask({"query": "doi 10.1021/acs.jctc.0c00123"})
+
+    assert payload.get("result_count") == 1, payload
+    assert len(asked) == 1, asked
+    url, gate = asked[0]
+    assert ss.undeclared_host_reason(url) is None, url
+    assert gate is not None, "the lookup ran with no redirect gate"
+    assert gate("https://evil.example/works/x"), "a hop off the list passed"
+    assert gate("https://api.crossref.org/works/x") is None
+
+
+def test_a_resolver_failure_reports_its_kind_not_its_text(monkeypatch):
+    """An exception's text can carry a path or a host; the result reaches
+    the model and the transcript, so only the kind of failure is said.
+    RED without the change: the text came back word for word."""
+    def fetch_json(url, timeout_s=30):
+        raise OSError("boom at /home/alice/secret-project")
+
+    monkeypatch.setattr(sa, "_GUARDED_FETCH", fetch_json)
+
+    _sent, payload = _ask({"query": "doi 10.1021/acs.jctc.0c00777"})
+
+    assert payload.get("result_count") == 0, payload
+    assert "OSError" in str(payload.get("error")), payload
+    assert "/home/alice" not in json.dumps(payload), payload

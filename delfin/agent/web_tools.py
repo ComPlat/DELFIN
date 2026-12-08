@@ -1304,13 +1304,35 @@ def _doi_answer(query: str, doi: str) -> dict:
     DOI-shaped question gets that one document -- not a general index's guess
     at what the words mean. Nothing is sent anywhere except the DOI itself,
     which the person typed.
+
+    The resolver is held to the same declared-host list as every search
+    source (``search_sources.search_hosts``): its host is checked before the
+    request and every redirect hop is checked against the list, so a DOI
+    lookup is not a second way out. A failure is reported by its kind only:
+    an exception's text can carry a path or a host, and it would reach the
+    model and the transcript unredacted.
     """
+    from . import search_sources as _ss
+    from .source_apis import _CROSSREF_HOST, verify_doi
+    why = _ss.undeclared_host_reason(f"https://{_CROSSREF_HOST}/works/")
+    if why:
+        return {"query": query, "doi": doi, "results": [], "result_count": 0,
+                "error": f"the DOI resolver was not asked: {why}"}
+    outer = REDIRECT_GATE.get()
+
+    def _hop(target):
+        return _ss.undeclared_host_reason(target) or (
+            outer(target) if outer is not None else None)
+
+    token = REDIRECT_GATE.set(_hop)
     try:
-        from .source_apis import verify_doi
         rec = verify_doi(doi)
     except Exception as exc:  # the resolver failing is reported, never papered over
         return {"query": query, "doi": doi, "results": [], "result_count": 0,
-                "error": f"the DOI resolver could not be reached: {exc}"}
+                "error": ("the DOI resolver could not be reached "
+                          f"({type(exc).__name__})")}
+    finally:
+        REDIRECT_GATE.reset(token)
     status = str(rec.get("status") or "")
     if status != "ok":
         return {"query": query, "doi": doi, "source": "crossref",

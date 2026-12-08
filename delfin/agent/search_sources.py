@@ -357,7 +357,8 @@ def is_doi_announcement(text: str) -> bool:
 # Laborbuch" carry no tool and no error word, and an allow-list would send an
 # empty query to every general index -- two tests pin that those questions
 # still get answers. What is removed is the SHAPE of private text instead: a
-# compound/batch/sample identifier, an ID-like number, a path, an e-mail, a URL,
+# compound/batch/sample identifier (a token after a label such as "sample" or
+# "batch", or a token shaped like a code), a path, an e-mail, a URL,
 # and any quotation that is not an error message (a quoted compound or project
 # name is the person's own text and is never forwarded on its own).
 
@@ -1111,7 +1112,10 @@ def search_hosts() -> tuple[str, ...]:
     """
     hosts = {"duckduckgo.com", "api.duckduckgo.com", "api.stackexchange.com",
              "api.github.com", "api.openalex.org", "en.wikipedia.org",
-             "de.wikipedia.org"}
+             "de.wikipedia.org",
+             # the DOI resolver ``web_tools._doi_answer`` asks for a DOI
+             # question (``source_apis.verify_doi``, Crossref)
+             "api.crossref.org"}
     for _, base, _keys in DOCS:
         host = urllib.parse.urlparse(base).hostname
         if host:

@@ -735,6 +735,13 @@ under either of them alone can listen on the host's interfaces.
   The bound, stated plainly: this is a redaction of *shapes*, and a name
   spelled as an ordinary word that is not introduced as a supplier still
   travels (`Novartis` alone in a sentence, `Stuttgart` in a long question).
+  Shapes measured to pass as well (review 2026-12-08): a bare number with
+  no label before it (`Invoice 99812345`; after `sample` or `batch` it is
+  removed), a name with a single digit (`Falcon-7`), an address whose host
+  has no dot (`alice@lab`), a host under a top-level domain outside the
+  module's list (`mycorp.ai`), and the port of a removed IP address
+  (`10.0.0.5:8080` sends `:8080`). A DOI is sent as typed, to the DOI
+  resolver only (`api.crossref.org`, on the declared list).
   The metasearch is off unless the person switches it on by name
   (`agent.web_metasearch`, `DELFIN_WEB_METASEARCH=on`), because it asks
   third-party engines under a browser identity of its own.
