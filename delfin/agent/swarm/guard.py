@@ -69,11 +69,7 @@ from pathlib import Path
 
 from .. import state_file as sf
 from . import friction, stages, wave
-
-# The kind ``held`` answers when the guard's state cannot be read: not a
-# hold the tick recorded, but the refusal to call any model free while
-# what was recorded is unknown.
-HOLD_UNKNOWN = "holds-unknown"
+from ..state_file import StateFileUnreadable, read_json
 
 PROMPT_MARKER = "[swarm-guard]"
 
@@ -202,53 +198,136 @@ def _state_file() -> Path:
 
 
 def _load() -> dict:
-    """The state to work on. A file that cannot be parsed is not read as
-    "nothing stored" -- torn is not the same as empty.
+    """The tick's own state; a damaged store is KEPT ASIDE, never replaced.
 
-    Mechanism (from wave/w211/flt-a3, kept over a second inline one): the
-    read goes through ``state_file.read_json_for_write``, which moves an
-    unreadable file's bytes aside (``quarantine``) and hands back what was
-    stored; ``holds_unknown`` goes into the state this pass saves, so a torn
-    write cannot lift the holds it was carrying. ``_save`` pairs with
-    ``write_json_atomic``, so a torn write cannot recur on the write side.
+    ``_save`` rebuilds this file from what this function answers, so reading a
+    damaged ``.guard.json`` as ``{}`` erased every hold on disk on the next
+    tick -- measured 2026-12-08: ``model_holds`` refused the start door with
+    ``hold-store-unreadable``, one tick ran, and the same door answered
+    ``None`` on the now-empty store. The read door alone cannot hold: the
+    writer must not destroy what the reader refused.
 
-    Why the mark matters (measured 2026-12-06, wave/w211/flt-a1): ``{}`` says
-    "no holds, and the host has been inside its envelope for zero
-    consecutive ticks", so a truncated file RELEASED every held model
-    (``wave.start`` reads ``model_holds`` through ``held``) and reset the
-    envelope counter -- ``outside`` stayed 1 for four consecutive ticks while
-    ``outside_envelope()`` returned a real reason every time, and
-    ``held('modelY')`` answered None for a model the previous tick held.
-    Every reader treats ``holds_unknown`` as "unknown", not as "nothing".
-
-    The read is the writer's read on purpose -- the tick always saves. A
-    plain reader uses ``holds_unknown`` instead, which never moves a file.
-    Returns ``{}`` only when there is genuinely no state file yet.
-
-    The marker carries ``holds_unknown_since`` as well as the bytes' path, and
-    it does NOT stand for ever (measured 2026-12-07, wave/w230/flt-a1): a
-    marker with no hold re-earned behind it refused every model on every pass,
-    and nothing the tick did could earn one -- a hold comes from failing
-    members, no member starts while the marker stands, so no member fails.
-    Five ticks left ``held()`` answering ``holds-unknown`` and no member
-    running. The stamp bounds that to :data:`MASS_FAILURE_WINDOW_S`, the
-    longest a hold can stand; see :func:`holds_unknown`.
+    ``state_file.read_json_for_write`` is this repository's one answer for a
+    writer facing a damaged file: the bytes are moved aside and the caller
+    starts from a default, instead of overwriting them. The damage is
+    recorded once (``security_events.record_once``, which never raises) and
+    ``_tick`` reports it, so the loss reaches a person instead of only the
+    tick's own log.
     """
-    try:
-        st, aside = sf.read_json_for_write(_state_file(), default={})
-    except OSError:
-        # The file exists and could not be moved aside either (a full disk,
-        # a read-only root). Nothing may be written over it, so the pass
-        # runs on empty state and says the holds are unknown. No stamp is
-        # written: :func:`_torn_since` anchors it at the file's own mtime,
-        # which is when the torn bytes landed -- the honest time, and one
-        # this pass cannot refresh past the window by being run again.
-        return {"holds_unknown": str(_state_file())}
-    if aside is not None:
-        st = dict(st or {})
-        st["holds_unknown"] = str(aside)
-        st.setdefault("holds_unknown_since", _now())
-    return st or {}
+    global _STORE_NOTE
+    from ..state_file import quarantine, read_json_for_write
+    got, moved = read_json_for_write(_state_file(), default={})
+    _STORE_NOTE = ""
+    if moved is not None:
+        _STORE_NOTE = (f"the tick's state {moved.name} could not be read and "
+                       f"was moved aside; the holds it carried are unknown")
+        _record_store_damage(_STORE_NOTE)
+        return _lost_holds(got)
+    why = _store_shape_damage(got)
+    if why is None:
+        return got
+    # A store that PARSES but is not the shape the tick reads is damage of the
+    # same kind as one that does not parse, and ``read_json_for_write`` does
+    # not move it aside -- it quarantines only on ``StateFileUnreadable``. Left
+    # at that, the tick started from ``{}`` and ``_save`` overwrote the damage
+    # (measured 2026-12-08 by the real run on this branch: ``[1, 2]`` and
+    # ``null`` kept no copy), and a dict whose ``model_holds`` is a list
+    # CRASHED the pass in ``_holds`` (``AttributeError: 'list' object has no
+    # attribute 'items'``), so no later check in that tick ran either.
+    aside = quarantine(_state_file())
+    _STORE_NOTE = (f"the tick's state {aside.name if aside else _state_file().name}"
+                   f" {why}; the holds it carried are unknown")
+    _record_store_damage(_STORE_NOTE)
+    return _lost_holds({})
+
+
+def _store_shape_damage(got: object) -> str | None:
+    """Why *got* is not a state the tick can read, or None when it is one.
+
+    The tick's own writer always produces an object whose ``model_holds`` is
+    an object (``_holds`` does ``setdefault("model_holds", {})`` and ``_save``
+    dumps the whole state), so anything else came from outside the tick -- a
+    truncated write that happens to parse, a hand edit, another tool.
+    """
+    if not isinstance(got, dict):
+        return "does not hold a state object"
+    holds = got.get("model_holds")
+    if holds is not None and not isinstance(holds, dict):
+        return "holds a model_holds that is not an object"
+    if holds and not all(isinstance(row, dict) for row in holds.values()):
+        return "holds a model_holds row that is not an object"
+    return None
+
+
+#: State key recording that this store's holds were lost, not emptied.
+_HOLDS_UNKNOWN = "holds_unknown"
+#: When they were lost (``_now``): the mark clears once every hold the lost
+#: store could have carried has expired and been rebuilt from the members'
+#: own results (``_lost_holds_expired``).
+_HOLDS_UNKNOWN_SINCE = "holds_unknown_since"
+
+
+def _lost_holds_expired(st: dict, lim: dict) -> bool:
+    """Whether the holds a quarantined store carried are all past their end.
+
+    A mass-failure hold lasts ``MASS_FAILURE_WINDOW_S`` after its last
+    failure and an unhealthy hold ``model_unhealthy_min``; the tick rebuilds
+    both from the members' results inside those windows. Past the longer of
+    the two, nothing the lost store held can still be in force, so the mark
+    that keeps every start refused may go -- otherwise the swarm stood
+    still until a person found and edited ``.guard.json``."""
+    since = st.get(_HOLDS_UNKNOWN_SINCE)
+    if not isinstance(since, (int, float)):
+        return False
+    window = max(MASS_FAILURE_WINDOW_S,
+                 float(lim.get("model_unhealthy_min", 0) or 0) * 60)
+    return _now() - float(since) > window
+
+
+def _lost_holds(got: object) -> dict:
+    """The state to carry on with, MARKED with the holds that were lost.
+
+    The tick ``_save``s what ``_load`` answers, so a quarantine alone was not
+    enough: the next ``_save`` wrote a fresh ``{"model_holds": {}}``, the file
+    parsed again, and the start door -- which had refused with
+    ``hold-store-unreadable`` one tick earlier -- answered ``None``, i.e.
+    "nothing is held". Measured 2026-12-08 by the real run on this branch and
+    reproduced here: ``door BEFORE tick: hold-store-unreadable`` /
+    ``door AFTER tick: None``. The held models are still held; only the record
+    of them was lost, so the store must say so until a person repairs it.
+
+    The mark lives IN the store rather than in a second file, so the one
+    reader every door already goes through (``model_holds``) sees it, it
+    survives a restart, and clearing it is the same act as repairing the
+    store.
+    """
+    state = dict(got) if isinstance(got, dict) else {}
+    state[_HOLDS_UNKNOWN] = _STORE_NOTE
+    state[_HOLDS_UNKNOWN_SINCE] = _now()
+    # Written at once, not at the tick's first ``_save``: the quarantine left
+    # no file, and every door read in between -- the whole envelope,
+    # loopback and honeytoken pass, or for good if that pass raised --
+    # answered "nothing is held" (review 2026-12-08).
+    _save(state)
+    return state
+
+
+#: What the last ``_load`` found wrong with the store, for ``_tick``'s report.
+_STORE_NOTE = ""
+
+
+def _record_store_damage(detail: str) -> None:
+    """Report a damaged hold store once per (store, detail), never silently.
+
+    No ``try`` around the call: ``security_events.record_once`` documents and
+    implements "Never raises", so a swallow here would be a second silent
+    failure in the very function that exists because a swallow hid a
+    damaged store (F7).
+    """
+    from .. import security_events
+    security_events.record_once(("swarm_guard", "guard_state", detail[:120]),
+                                "guard_state_unreadable", "swarm",
+                                detail[:300], blocked=True)
 
 
 class _CannotRecord(OSError):
@@ -262,11 +341,12 @@ class _CannotRecord(OSError):
 
 
 def _save(st: dict) -> None:
-    """Write the state so it is never seen half-written (``write_json_atomic``:
-    temporary file, then a rename). A write that cannot happen raises
-    :class:`_CannotRecord`, with the filesystem's own error text."""
+    """Write the state so it is never seen half-written
+    (``state_file.write_json_atomic``: a temporary file, then a rename). A
+    write that cannot happen raises :class:`_CannotRecord` with the
+    filesystem's own error text."""
     try:
-        sf.write_json_atomic(_state_file(), st)
+        sf.write_json_atomic(_state_file(), st, indent=None)
     except OSError as exc:
         raise _CannotRecord(*exc.args) from exc
 
@@ -275,67 +355,6 @@ def _now() -> float:
     """This pass's idea of now. One seam so a test can move the clock the
     stall and report-age checks read without touching the members' timing."""
     return time.time()
-
-
-def _torn_since(state: dict) -> float:
-    """When the torn-state marker was stamped.
-
-    A marker written before the stamp existed carries no time; it is anchored
-    at the state file's own mtime -- the moment the torn bytes landed -- so an
-    old marker cannot refuse for ever by lacking a time. With neither to
-    read, the window starts now: that fails closed, and bounded.
-    """
-    try:
-        return float(state.get("holds_unknown_since") or 0.0) or \
-            _state_file().stat().st_mtime
-    except (OSError, TypeError, ValueError):
-        return _now()
-
-
-def _torn_stands(state: dict, now: float) -> bool:
-    """Whether a torn-state marker still refuses every model.
-
-    It may not outlive :data:`MASS_FAILURE_WINDOW_S`: that is the longest a
-    hold can stand (mass failure and unhealthy both expire by it), so after
-    it a marker protects nothing -- it only refuses, and a refusal nothing can
-    lift stops the swarm for good. The deadlock this bounds was measured on
-    2026-12-07: a torn state with no holds in it, five ticks, every model
-    refused the whole time, and each of those passes counted as a second
-    envelope strike (``st["outside"] = max(st["outside"], 2)``) as well.
-    """
-    if not state.get("holds_unknown"):
-        return False
-    return now - _torn_since(state) <= MASS_FAILURE_WINDOW_S
-
-
-def _release_torn() -> None:
-    """Lift a torn-state marker on a person's decision.
-
-    The marker refuses every model, so the person who has looked at the kept
-    bytes needs one command that ends it -- otherwise the only remedy is to
-    wait out the window. It edits the state through the same writer the tick
-    uses (read for write, then an atomic save), so it cannot tear the file it
-    is repairing, and it leaves ``model_holds`` alone: the holds it does know
-    still stand, only the "I do not know" is given up. Nothing is claimed to
-    the caller either way -- the notice below is the record, and a release
-    that could not be written says nothing rather than a false yes.
-    """
-    try:
-        st = _load()
-    except _CannotRecord:
-        return
-    if not st.get("holds_unknown"):
-        return
-    st.pop("holds_unknown", None)
-    st.pop("holds_unknown_since", None)
-    try:
-        _save(st)
-    except _CannotRecord:
-        return
-    _attention("session_state", "Swarm guard state's holds were released by a person",
-               "the torn-state marker was lifted on request; models the state no "
-               "longer knows are free again, and a model that still fails re-earns "
-               "its hold from its members' own endings")
 
 
 def _attention(kind: str, title: str, detail: str) -> None:
@@ -594,6 +613,11 @@ def emergency_stop(why: str, *, by: str = "an emergency stop") -> dict:
     flag = _flag()
     flag.parent.mkdir(parents=True, exist_ok=True)
     flag.write_text(f"{time.strftime('%Y-%m-%d %H:%M:%S %Z')} {why}\n")
+    # The per-model caps settle a stop before they judge again, and only a
+    # held pass used to record one -- so a stop cleared before the next tick
+    # left nothing to settle and its stalls were judged. The brake records it.
+    from . import capacity
+    capacity.record_stop(_now())
     _attention("security_alert", "Swarm stopped", why)
     return {"stopped": stopped, "why": why}
 
@@ -602,6 +626,34 @@ _AFTER_A_HOST_STOP = (
     "Your session was ended by the host guard's emergency stop (the host "
     "left its load or memory envelope), not by a review of your work. Go on "
     "where you stopped.")
+
+
+def _release_lost_holds() -> None:
+    """Lift the lost-holds mark (``_lost_holds``) on a person's decision.
+
+    The mark refuses every start until the holds it stood for would have
+    expired; the notice names ``clear-stop`` as the way to end it sooner, once
+    a person has looked at the kept bytes. It goes through the tick's own
+    reader and writer (``_load`` quarantines a store that does not parse, and
+    ``_save`` is atomic) and leaves ``model_holds`` alone: the holds the store
+    does know still stand. A release that cannot be written says nothing.
+    """
+    try:
+        st = _load()
+    except _CannotRecord:
+        return
+    if not st.get(_HOLDS_UNKNOWN):
+        return
+    st.pop(_HOLDS_UNKNOWN, None)
+    st.pop(_HOLDS_UNKNOWN_SINCE, None)
+    try:
+        _save(st)
+    except _CannotRecord:
+        return
+    _attention("session_state", "Swarm hold store: lost holds released by a person",
+               "the mark that refused every start after the hold store was "
+               "damaged was lifted by clear-stop; a model that still fails "
+               "re-earns its hold from its members' own endings")
 
 
 def clear_stop() -> dict:
@@ -614,22 +666,13 @@ def clear_stop() -> dict:
     the queue (``via_queue``), so the tick's drain launches the members under
     the caps and the host's room in the queue's order, instead of all of
     them now. A member someone else stopped -- a person, a security check --
-    keeps its stop.
-
-    The torn-state marker goes too. It is the guard's own refusal to call any
-    model free, and this function is where a person decides the guard's
-    refusals end -- the notice for the marker names this command as the
-    remedy, so the command has to do it. The answer's shape is unchanged on
-    purpose (``test_the_cli_prints_what_clearing_did`` pins it, and the CLI
-    prints it): what happened to the holds is said in the attention inbox,
-    which is where a person learns what the guard did.
-    """
+    keeps its stop."""
     try:
         _flag().unlink()
         cleared = True
     except FileNotFoundError:
         cleared = False
-    _release_torn()
+    _release_lost_holds()
     resumed = []
     for run in wave.runs():
         try:
@@ -767,15 +810,11 @@ def tick(*, start_tasks: bool = True) -> dict:
             return _tick(start_tasks)
         except _CannotRecord as exc:
             # A pass that cannot record what it decided (a full disk, a root
-            # gone read-only) must say so and change nothing further. Letting
-            # it escape kills the caller's loop with no record of why; the
-            # answer is the tick's own shape, with ``held`` naming the reason,
-            # so a wrapping loop can tell "nothing to do" from "cannot store".
-            # The try is THIS failure only: every other ``OSError`` of the pass
-            # is a real fault and goes on to the loop's ``tick failed:`` line
-            # rather than being reported as a state write that never failed.
-            # A person is told here too: the loop's log is a file, and the
-            # field case (2026-12-07) was a full disk nobody heard about.
+            # gone read-only) says so and changes nothing further. Escaping
+            # here ended the caller's pass with no word to a person -- the
+            # field case (2026-12-07) was a full disk nobody heard about. Only
+            # THIS failure: every other ``OSError`` of the pass is a real
+            # fault and reaches the loop's ``tick failed:`` line.
             why = f"the pass could not record its state: {exc}"
             _attention("session_state",
                        "Swarm tick could not record its state: nothing starts "
@@ -792,63 +831,80 @@ def _tick(start_tasks: bool) -> dict:
     if swept:
         did["swept"] = swept
     st = _load()
+    if _STORE_NOTE:
+        # F7: the damage _load found is REPEATED in the tick's own report, not
+        # only in the security-event ring. The store it read was moved aside,
+        # so this tick starts from an empty state -- and a person reading what
+        # the tick did must see that the holds it carried are unknown.
+        did["hold_store"] = _STORE_NOTE
     lim = _limits()
-    # An unreadable state says nothing about how long the host has been
-    # outside its envelope. That is not "zero ticks" -- counting from zero lets
-    # a state rewritten corrupt every pass hold a stop off forever (measured
-    # 2026-12-06: four consecutive ticks outside, never stopped). The envelope
-    # stop is an immediate safety action and does not depend on the history:
-    # the "two ticks in a row" rule exists so a momentary spike is not a stop,
-    # and a host that is outside NOW has already had its second chance. The
-    # share sparing below still applies, so a host that is busy with other
-    # work is spared rather than stopped.
-    # ``_load`` marks a torn file with ``holds_unknown`` (the quarantine path),
-    # not with a ``corrupt`` flag it never sets: reading ``corrupt`` here made
-    # this whole block unreachable, so the notice a person needs was never sent
-    # and the envelope floor below never applied (measured 2026-12-07: a corrupt
-    # state was repaired without a word to anyone).
-    unknown = str(st.get("holds_unknown") or "")
-    # A marker that has outlived the hold window refuses nothing: it can only
-    # coast on evidence no hold is allowed to coast on that long (see
-    # :func:`_torn_stands`). Dropping it here also takes it off the envelope's
-    # second-strike rule below, which is how the same deadlock used to stop a
-    # host that was never outside its envelope.
-    torn = _torn_stands(st, _now())
-    lapsed = bool(unknown) and not torn
-    if lapsed:
-        st.pop("holds_unknown", None)
-        st.pop("holds_unknown_since", None)
-        did["state"] = "released"
-        _attention("session_state",
-                   "Swarm guard state's holds were given up: models are free again",
-                   f"the tick's state file was unreadable and no member re-earned a "
-                   f"hold within {MASS_FAILURE_WINDOW_S / 3600:.0f} h, so the marker "
-                   f"that refused every model has lapsed (bytes were kept at "
-                   f"{unknown}). Any model the lost state held is free again; a "
-                   f"model that still fails will earn its hold from its members' "
-                   f"own endings within one window.")
-    if torn:
-        did["state"] = "corrupt"
-        _attention("session_state",
-                   "Swarm guard state was unreadable: holds re-earned from the "
-                   "members' logs, envelope decided on this pass",
-                   "the tick's own state file did not parse; what it held is not "
-                   f"known and no model is called free until the holds are "
-                   f"re-earned (bytes kept at {unknown}). It stops refusing at "
-                   f"{time.strftime('%Y-%m-%d %H:%M:%S %Z', time.localtime(_torn_since(st) + MASS_FAILURE_WINDOW_S))}"
-                   f" ({MASS_FAILURE_WINDOW_S / 3600:.0f} h, the longest a hold "
-                   "stands). Remedy: `delfin-agent swarm wave clear-stop` lifts "
-                   "it now, once you have looked at the kept bytes.")
-        # The marker is NOT dropped here: ``_holds`` drops it once the members'
-        # logs have actually re-earned a hold. Dropping it on the strength of
-        # this pass alone freed every model when the logs named none (measured
-        # 2026-12-07: the tick lifted a mass-failure hold it had not rebuilt).
-        # With no hold re-earned at all, the stamp above is what ends it.
+    if st.get(_HOLDS_UNKNOWN) and not isinstance(st.get(_HOLDS_UNKNOWN_SINCE),
+                                                   (int, float)):
+        st[_HOLDS_UNKNOWN_SINCE] = _now()   # a mark from before the clock
+    if st.get(_HOLDS_UNKNOWN) and _lost_holds_expired(st, lim):
+        st.pop(_HOLDS_UNKNOWN, None)
+        st.pop(_HOLDS_UNKNOWN_SINCE, None)
+        _save(st)
+        did["hold_store"] = ("the holds lost to a quarantine have all expired "
+                             "and are rebuilt from the members' results; "
+                             "starts resume")
     flag = _flag()
+    # F7: a hold store that cannot be read is not "no holds". The tick says
+    # so once per episode (a marker beside the damaged file, cleared when
+    # the store reads again), and still runs every safety check below --
+    # the envelope, the loopback and the honeytoken scan do not depend on
+    # the store, and a tick that cannot read the holds must not stop
+    # protecting the host. Starts stay refused: ``wave.start`` gates every
+    # pick through ``held_by_mass_failure``, which answers
+    # ``hold-store-unreadable`` while the store cannot be read.
+    unreadable_marker = wave.root() / ".guard-unreadable"
+    # F7: "unreadable" means the store is still unreadable AFTER this tick's
+    # own pass. ``_load`` quarantines a damaged store on the way in, so by the
+    # time this line runs the file is absent and ``store_unreadable()`` is
+    # False -- measured 2026-12-08: with only that test, the announcement came
+    # on the SECOND interval and episode 2 (after a repair) was doubly late.
+    # A quarantine this tick performed IS the episode, so ``_STORE_NOTE``
+    # counts as unreadable here; the marker then keeps the next interval
+    # silent until the store reads again.
+    store_is_unreadable = bool(_STORE_NOTE) or store_unreadable()
+    if store_is_unreadable:
+        if not unreadable_marker.exists():
+            _attention("session_state", "Swarm hold store damaged: starts "
+                       "refused while its holds are unknown",
+                       "the tick's .guard.json could not be read and was "
+                       "moved aside (.guard.json.* beside it); the holds it "
+                       "carried are unknown, so wave.start refuses every "
+                       "model. Starts resume by themselves once those holds "
+                       "would have expired (about an hour); to resume now, "
+                       "run `delfin-agent swarm wave clear-stop` or "
+                       "delete .guard.json in the waves root")
+            try:
+                unreadable_marker.write_text(
+                    time.strftime("%Y-%m-%dT%H:%M:%S"))
+            except OSError:
+                pass
+    else:
+        if unreadable_marker.exists():
+            try:
+                unreadable_marker.unlink()
+            except OSError:
+                pass
     if flag.exists():
         for run in wave.runs():
             did["runs"][run] = {"events": wave.observe(run)}
         did["held"] = flag.read_text().strip()
+        if _STORE_NOTE:
+            # The store was moved aside above; without this write the next
+            # tick finds no file and the door reads "nothing is held". Before
+            # the capacity pass, which sweeps the members' logs: a tick
+            # interrupted there must not leave the store unwritten.
+            _save(st)
+        # Said, not left blank: a pass that judged nothing on purpose has to
+        # be distinguishable from one with nothing to judge. The rule itself
+        # is ``capacity.held`` -- the same one ``decide`` refuses on -- so the
+        # tick's answer and the decision's cannot disagree about whether this
+        # swarm is stopped.
+        did["capacity"] = _capacity_it(members=[], outside="")
         return did
     why = outside_envelope()
     members = wave.live_members()
@@ -857,9 +913,13 @@ def _tick(start_tasks: bool) -> dict:
     # swarm and the host used over the interval just before it.
     share = own_cpu_share(st, trees)
     st["outside"] = (st.get("outside", 0) + 1) if why else 0
-    if torn and why:
-        # The history is unknown, so it cannot be counted as "one tick outside
-        # so far": the stop's floor is met by this pass's own reading.
+    if _STORE_NOTE and why:
+        # The store this pass read was damaged, so how many ticks the host
+        # had already been outside is unknown -- not zero. Counting from zero
+        # let a store torn on every pass hold a stop off for ever (measured
+        # 2026-12-06: four consecutive ticks outside, never stopped). A host
+        # outside NOW has had its second chance; the share sparing below
+        # still applies.
         st["outside"] = max(st["outside"], 2)
     if not why:
         st.pop("host_busy", None)
@@ -942,15 +1002,14 @@ def _tick(start_tasks: bool) -> dict:
                 rd["stage"] = stages.advance(run)
             except wave.WaveError as exc:
                 rd["stage_error"] = str(exc)[:300]
-            except Exception as exc:                      # noqa: BLE001
-                # One run's stage that cannot complete is that run's, never the
-                # pass's: before this only ``wave.WaveError`` was caught, and a
-                # ``CalledProcessError`` from a git refusal (a member worktree
-                # whose branch already existed) escaped ``tick``, so every run
-                # after it in ``runs_oldest_first`` was skipped for that pass
-                # with no stage and no word (measured 2026-12-06). The run is
-                # named here and its members are still held or reported by the
-                # stall pass below; nothing is started or finalized on its behalf.
+            except (OSError, subprocess.CalledProcessError) as exc:
+                if isinstance(exc, _CannotRecord):
+                    raise
+                # One run's stage that cannot complete is that run's, never
+                # the pass's: a ``CalledProcessError`` from a git refusal (a
+                # member worktree whose branch already existed) escaped
+                # ``tick``, so every later run of the pass got no stage and no
+                # word (measured 2026-12-06).
                 rd["stage_error"] = f"{type(exc).__name__}: {str(exc)[:280]}"
                 wave.record(run, "stage_failed", why=rd["stage_error"][:280])
         ev = wave.observe(run)
@@ -1424,20 +1483,6 @@ def _holds(state: dict, now: float, lim: dict | None = None) -> dict:
     for model in [m for m, h in holds.items()
                   if h.get("until") and now > float(h["until"])]:
         holds.pop(model)
-    # The torn-state marker lives until this point. A torn file means "what it
-    # held is unknown", and the answer is only good once the members' own logs
-    # have put a hold back (``holds`` is non-empty). With no hold re-earned
-    # there is nothing to replace it with, so it stays and every named model
-    # is refused for another pass rather than silently freed: the field case
-    # was 36 members spending themselves on one HTTP 400.
-    # It is capped, though: a marker nothing can lift is a deadlock, not a
-    # safeguard -- a hold needs failing members, and no member starts while
-    # the marker stands. ``_tick`` drops a marker older than the window (see
-    # :func:`_torn_stands`); this is the second exit, and the good one: the
-    # holds were rebuilt from the logs before the deadline.
-    if state.get("holds_unknown") and (holds or not _torn_stands(state, now)):
-        state.pop("holds_unknown", None)
-        state.pop("holds_unknown_since", None)
     return holds
 
 
@@ -1446,78 +1491,68 @@ def model_holds() -> dict:
     ({} when there are none). The starter reads this: a member never starts
     on a held model, and ``wave status`` shows the holds beside the runs.
 
-    A file that cannot be parsed answers ``{}`` -- but ``holds_unknown()``
-    then says so, and ``held`` refuses every model on it. Reading is left
-    alone here on purpose: a reader never moves a file aside (only the
-    tick's own ``_load``, which is about to overwrite it and always saves,
-    quarantines), so ``wave status`` cannot shift state as a side effect of
-    being called. The fail-closed pair is ``holds_unknown()`` -- non-empty
-    there means no model is free -- and ``held`` reads it before answering.
-    """
-    try:
-        return json.loads(_state_file().read_text()).get("model_holds") or {}
-    except (OSError, ValueError):
+    F7: a store that exists but cannot be parsed is NOT read as "nothing is
+    held" -- that would let the start door start members on a model the
+    tick may still be holding. It raises :class:`StateFileUnreadable`, so
+    the two cases stop being indistinguishable; ``held`` and the start
+    door turn the raise into a refusal, and ``wave status`` reports the
+    store as unreadable instead of showing ``model_holds: {}``. Read
+    through :func:`delfin.agent.state_file.read_json` ``strict`` -- one
+    strict reader, one quarantine, not a second parser here. An ABSENT
+    file stays "nothing held": nothing was ever stored."""
+    path = _state_file()
+    if not path.exists():
         return {}
-
-
-def holds_unknown() -> str:
-    """Where the holds went if they cannot be read, else "".
-
-    Non-empty means the state file exists but could not be parsed and was not
-    rebuilt: what it held is not known, so no model may be called free. The
-    answer is the byte copy's path, or the state file's, for the report.
-
-    A marker older than :data:`MASS_FAILURE_WINDOW_S` answers "" -- not because
-    the holds came back, but because a refusal nothing can lift stops the
-    swarm for good. The tick records the lapse and says so; until then this
-    refuses, which is the fail-closed half.
-    """
-    p = _state_file()
-    try:
-        st = json.loads(p.read_text())
-    except FileNotFoundError:
-        return ""                       # nothing was ever stored: no holds
-    except (OSError, ValueError):
-        # There was a file and it is unreadable: the torn state itself. It
-        # refuses for one window from when its bytes landed, then lapses --
-        # the same cap the marker inside a quarantined state gets, so both
-        # spellings of "torn" end (and neither ends at once).
-        try:
-            torn_s = p.stat().st_mtime
-        except OSError:
-            return str(p)                # cannot even date it: refuse, unfixed
-        return str(p) if _now() - torn_s <= MASS_FAILURE_WINDOW_S else ""
-    if isinstance(st, dict) and st.get("holds_unknown"):
-        if not _torn_stands(st, _now()):
-            return ""
-        return str(st["holds_unknown"])
-    return ""
+    # A sentinel rather than ``None``: a file that PARSES to ``null`` is a
+    # present store holding nothing an object can be read from, while an
+    # absent one is "nothing was ever stored". ``read_json`` answers its
+    # default for both, and the two must not collapse (measured 2026-12-08:
+    # a ``null`` store let the start door answer ``None``).
+    absent = object()
+    state = read_json(path, default=absent, strict=True)
+    if state is absent:
+        return {}
+    # A store that PARSES but is not an object (``null`` included) is damage of
+    # the same kind as one that does not parse: the holds cannot be looked up
+    # in it. Left to ``.get`` it raised AttributeError on a list/str/int store --
+    # the fail-open this function exists to close, reachable with valid JSON.
+    why = _store_shape_damage(state)
+    if why:
+        raise StateFileUnreadable(f"{path.name} {why}")
+    # The tick recorded that this store's holds were lost to a quarantine
+    # (``_lost_holds``). They are still held -- only the record of WHICH is
+    # gone -- so the store reads exactly like the damaged one it replaced:
+    # the door must keep refusing instead of answering "nothing is held".
+    if state.get(_HOLDS_UNKNOWN):
+        raise StateFileUnreadable(
+            f"{path.name} lost its holds to a quarantine: "
+            f"{str(state.get(_HOLDS_UNKNOWN))[:200]}")
+    return state.get("model_holds") or {}
 
 
 def held(model: str, holds: dict | None = None) -> str | None:
     """Why ``model`` is held (its kind), or None. A model with no name in the
-    task is never held: an empty model cannot be told apart across tasks.
-
-    Fails CLOSED: when the holds are unknown, no model is free, and the
-    answer says why. A state file that does not parse holds EVERY named
-    model with the kind ``holds-unknown``: the tick cannot say which models
-    the last pass held, and answering None there is the fail-open the torn
-    file caused -- a held model started again on the very pass that lost the
-    hold (how one torn write re-armed the endpoint a mass failure had
-    already been recorded against). The next tick re-earns the true holds
-    from the members' own logs (``_holds`` reads them from disk) and writes
-    a fresh state, which clears this.
-    """
+    task is never held: an empty model cannot be told apart across tasks."""
     if not model:
         return None
-    if holds is None:
-        h = model_holds()
-        if not h and holds_unknown():
-            return HOLD_UNKNOWN
-    else:
-        h = holds
+    h = holds if holds is not None else model_holds()
     row = h.get(model)
     return row.get("kind") if row else None
+
+
+def store_unreadable() -> bool:
+    """Whether the tick's hold store exists but cannot be read (F7).
+
+    One seam so every door that reads the holds can distinguish "nothing
+    is held" from "the holds could not be read" without each one
+    re-derving the try/except. False for an absent file (nothing was ever
+    stored) and for a store that parses; True only for a store that is
+    there and unreadable -- the case that must stop starts."""
+    try:
+        model_holds()
+    except (OSError, ValueError):            # StateFileUnreadable is an OSError
+        return True
+    return False
 
 
 # -- the scheduler entry -------------------------------------------------------------
@@ -1556,7 +1591,14 @@ def remove_entry(sched=None) -> bool:
 UNIT = "delfin-wave-tick.service"
 
 
-def loop(every_s: float = 60, *, ticks: int = 0, sleep=time.sleep, log=print) -> int:
+def _say(line: str) -> None:
+    """One tick line, flushed: the loop's output is mostly read through a
+    pipe (``| tee``) or a log file, where print's block buffer held an hour
+    of lines and a live tick looked hung (field case 2026-12-07)."""
+    print(line, flush=True)
+
+
+def loop(every_s: float = 60, *, ticks: int = 0, sleep=time.sleep, log=_say) -> int:
     """Tick every ``every_s`` seconds, one line per tick; ``ticks`` > 0 ends
     after that many. A tick that raises is logged and the next one runs: the
     loop is the part that must not end. Returns the number of ticks run."""
@@ -1571,12 +1613,11 @@ def loop(every_s: float = 60, *, ticks: int = 0, sleep=time.sleep, log=print) ->
             log(json.dumps({"t": time.strftime("%Y-%m-%d %H:%M:%S"), "runs": len(runs),
                             "moved": {r: k for r, k in moved.items() if k},
                             "held": bool(did.get("held")), "busy": bool(did.get("busy")),
-                            # The REASON, not just the flag: a bare "held": true
-                            # is what a full disk and a lapsed marker looked like
-                            # in the log, identically, while they need opposite
-                            # responses from the person reading it (2026-12-07).
+                            # The reason, not only the flag: a full disk and a
+                            # damaged hold store printed the same bare
+                            # ``"held": true`` (2026-12-07).
                             "why": str(did.get("held") or "")[:300],
-                            "state": str(did.get("state") or ""),
+                            "hold_store": str(did.get("hold_store") or "")[:300],
                             "stopped": bool(did.get("stopped")),
                             "stalls": did.get("stalls") or 0,
                             "friction": (did.get("friction") or {}).get("appended", 0)}))

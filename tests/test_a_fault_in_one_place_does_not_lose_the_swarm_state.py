@@ -11,11 +11,11 @@ What it pins, each through the product's own entry point -- ``guard.tick()``
 ``wave.held_by_mass_failure`` / ``M.h_start`` (what actually refuses or starts
 a model):
 
-* a torn guard state does not read as "no holds" (the 36-members-one-HTTP-400
-  field case), and the bytes it held are kept;
-* a torn state that no member ever re-earns a hold from does NOT refuse for
-  ever: the marker is stamped and lapses after the hold window, and a person
-  can lift it with one command;
+* a damaged guard state does not reset the host envelope's tick counter, and
+  the mark that refuses every start after the damage can be lifted by the one
+  command its notice names (``clear-stop``). That the damaged store refuses,
+  keeps its bytes, is said once and expires is main's mechanism and is pinned
+  in ``test_a_foundation_fail_open_refuses_and_the_healthy_path_still_holds``;
 * a pass that cannot write its state says so to a person (an attention item,
   not only a log line), the loop logs WHY, and an ``OSError`` from anywhere
   else in the pass is still an error rather than a write failure;
@@ -129,12 +129,6 @@ def _plant(waves, run, tids, brief="error", model="", spent=False):
             (wave.run_dir(run) / f"{tid}.error_resumes").write_text("3")
 
 
-def _age(run, tid, seconds):
-    log = Path(wave.load_state(run)["agents"][tid]["log"])
-    old = time.time() - seconds
-    os.utime(log, (old, old))
-
-
 def _guard_state(waves) -> Path:
     return waves["root"] / ".guard.json"
 
@@ -145,76 +139,7 @@ def _torn(waves, body='{"model_holds": {}'):
     _guard_state(waves).write_text(body)
 
 
-def _clock_forward(monkeypatch, seconds: float) -> None:
-    """Move the tick's clock without touching the members' timing
-    (``guard._now`` is the seam the product declares for exactly this)."""
-    later = guard._now() + seconds
-    monkeypatch.setattr(guard, "_now", lambda: later)
-
-
-# -- MF-1: a state file that does not parse must not read as "no holds" ------
-
-
-def test_a_corrupt_guard_state_still_holds_the_model_it_held(waves):
-    """The holds live in the tick's state so a restarted tick inherits them
-    (``_holds``). A truncated file made ``_load`` answer ``{}``, which is
-    "no holds": the mass-failing model was released on the very tick that was
-    supposed to inherit the hold, and ``wave.start`` launched members on it
-    again.
-
-    The hold must survive, and ``wave.held_by_mass_failure`` -- the check
-    ``start`` actually runs -- must still refuse the model."""
-    _plant(waves, "c1", ["m1", "m2"], model="modelY", spent=True)
-    for tid in ("m1", "m2"):
-        _age("c1", tid, 30 * 60)
-    first = guard.tick()
-    assert "modelY" in (first.get("model_holds") or {}), first.get("model_holds")
-
-    assert _guard_state(waves).exists()
-    _torn(waves, '{"model_holds": {"modelY": {"kind": "mass-')     # truncated
-
-    assert wave.held_by_mass_failure("modelY") is not None, (
-        "a corrupt guard state released a held model: wave.start would launch "
-        "a member on the model the last tick held")
-
-    again = guard.tick()
-    assert "modelY" in (again.get("model_holds") or {}), (
-        f"the restarted tick lost the hold: {again.get('model_holds')}")
-    assert wave.held_by_mass_failure("modelY") is not None
-
-
-def test_a_corrupt_guard_state_holds_and_says_why(waves):
-    """Fail closed does not mean fail quietly: the tick that finds its state
-    unreadable must say so once, in the attention path, so a person knows the
-    holds it is enforcing are rebuilt rather than remembered.
-
-    The clean tick before it must say NOTHING about an unreadable state: a
-    notice that fires whichever way the state came out tells a person the same
-    thing whether or not anything is wrong, and is not a signal. (Measured
-    2026-12-07: the assertion used to accept any note mentioning "state", so a
-    guard whose ``torn`` test was inverted still passed it.)
-    """
-    _plant(waves, "c2", ["m1", "m2"], model="modelZ", spent=True)
-    for tid in ("m1", "m2"):
-        _age("c2", tid, 30 * 60)
-    guard.tick()
-    clean = [n for n in waves["told"] if "unreadable" in str(n["title"]).lower()
-             or "unreadable" in str(n["detail"]).lower()]
-    assert clean == [], (
-        f"a readable guard state was reported as unreadable: {clean}")
-
-    del waves["told"][:]
-    _torn(waves, "{not json at all")
-    guard.tick()
-    torn = [n for n in waves["told"]
-            if "unreadable" in str(n["title"]).lower()
-            or "unreadable" in str(n["detail"]).lower()]
-    assert len(torn) == 1, (
-        f"a corrupt guard state was repaired without exactly one word to a "
-        f"person: {waves['told']}")
-    detail = str(torn[0]["detail"])
-    assert "{not json at all" not in detail, (
-        "the notice should name where the bytes were kept, not them: " + detail)
+# -- MF-1: a damaged state must not reset what it counted ---------------
 
 
 def test_a_corrupt_guard_state_does_not_reset_the_host_envelope(waves, monkeypatch):
@@ -235,123 +160,38 @@ def test_a_corrupt_guard_state_does_not_reset_the_host_envelope(waves, monkeypat
         f"guard never stopped: corrupt state reset the counter each pass {stops}")
 
 
-def test_the_torn_guard_state_keeps_its_bytes_aside(waves):
-    """The torn bytes are kept, so whoever reads the report can see what the
-    holds were -- the convention ``agent/state_file.py`` already sets for
-    every other state file, and the reason it has ``quarantine``.
-
-    RED on the base: nothing moves the file aside.
-    """
-    _torn(waves, json.dumps({"model_holds": {"modelX": {
-        "kind": "mass-failure", "reason": "HTTP 400 bad request",
-        "members": ["r1/m1", "r1/m2"], "since": 1000.0,
-        "until": 4102444800.0}}})[:-3])
-    before = _guard_state(waves).read_text()
-    guard.tick()
-    kept = [p for p in waves["root"].iterdir() if "unreadable" in p.name]
-    assert kept, ("the torn guard state was replaced without keeping its "
-                  f"bytes; root holds {[p.name for p in waves['root'].iterdir()]}")
-    assert any(p.read_text() == before for p in kept), \
-        "the kept copy is not the bytes that were there (a rewrite, not a rescue)"
-
-
-# -- MF-1b: a torn state nothing can repair must not refuse for ever ---------
-
-
-def test_a_torn_state_with_no_holds_gives_the_swarm_back(waves, monkeypatch):
-    """A torn state whose members never re-earn a hold must not stop the swarm
-    for good.
-
-    The marker ``holds_unknown`` was dropped only once ``_holds`` had put a
-    hold back, and holds come from FAILING members -- so while the marker stood
-    no member started, no member failed, and no hold was ever re-earned. The
-    probe (2026-12-07): torn ``{"model_holds": {}}``, five ticks, ``held()``
-    still ``holds-unknown`` every time and not one member running. Nothing in
-    the product could leave that state except by hand-deleting a file.
-
-    After the hold window has passed the marker lapses, the models are free
-    again, and a queued member actually starts (``M.h_start``, the entry the
-    CLI and an orchestrator drive).
-
-    RED on the base: ``held('modelX')`` still answers ``holds-unknown`` after
-    the window, and ``h_start`` starts nothing.
-    """
-    _torn(waves)
-    for _ in range(3):                      # the window: still refusing
-        guard.tick()
-        assert guard.held("modelX") == guard.HOLD_UNKNOWN, (
-            "a fresh torn state must refuse every model -- that is the "
-            "fail-closed half this test does not remove")
-
-    _clock_forward(monkeypatch, guard.MASS_FAILURE_WINDOW_S + 60)
-    did = guard.tick()
-    assert guard.held("modelX") is None, (
-        "the torn-state marker refused every model for ever: no member can "
-        f"start, so no member can re-earn a hold ({did})")
-    assert wave.held_by_mass_failure("modelX") is None
-
-    out = json.loads(M.h_start("lv", [_task("m1", "done", "modelX")],
-                              str(waves["repo"]), stages_on=False))
-    assert out["started"] == ["m1"], (
-        "the model is free again but the member still did not start: " + out)
-
-
-def test_a_lapsed_torn_state_does_not_stop_a_host_inside_its_envelope(waves,
-                                                                     monkeypatch):
-    """The marker also counted every later ``why`` tick as a SECOND envelope
-    strike (``outside = max(outside, 2)``) -- which is right while the history
-    is unknown, and was a stop on every tick while the marker never cleared.
-
-    The state written here is the one the deadlock leaves on disk: a marker
-    that has stood for longer than the hold window, as the previous pass saved
-    it. Control first: the same state with a FRESH stamp must still stop (that
-    is the documented fail-closed answer and must not be given up).
-
-    RED on the base: both cases stop the swarm, because the base reads the
-    marker as standing whatever its age.
-    """
-    monkeypatch.setattr(guard, "outside_envelope",
-                        lambda: "load 40.0 > 1.5 per core")
-
-    def marker(age_s: float):
-        waves["root"].mkdir(parents=True, exist_ok=True)
-        _guard_state(waves).write_text(json.dumps({
-            "holds_unknown": str(waves["root"] / ".guard.json.unreadable-x"),
-            "holds_unknown_since": time.time() - age_s,
-            "outside": 0, "model_holds": {}}))
-
-    marker(60)                                   # control: fresh, so refuse
-    fresh = guard.tick()
-    assert fresh.get("stopped"), (
-        "a torn history plus a host that is outside NOW must stop: the "
-        f"second-chance rule cannot be weighed ({fresh})")
-
-    marker(guard.MASS_FAILURE_WINDOW_S + 60)     # the deadlocked state
-    lapsed = guard.tick()
-    assert lapsed.get("state") == "released", lapsed
-    assert not lapsed.get("stopped"), (
-        "a torn marker that has lapsed still stopped the swarm on its first "
-        f"outside reading, as if the last hour were known ({lapsed})")
-    assert guard.held("modelX") is None, (
-        "the lapsed marker still refuses every model: " + str(lapsed))
-
-
 def test_clear_stop_lifts_the_torn_state_marker(waves):
-    """The notice names one command as the remedy for the marker. That command
-    must be the one that ends it: ``swarm wave clear-stop`` (``clear_stop``),
-    which is where a person decides the guard's refusals stop.
+    """The notice names ``swarm wave clear-stop`` as the way to end the
+    lost-holds mark sooner than its expiry. That command must end it -- it is
+    where a person decides the guard's refusals stop -- and must leave the
+    holds the store does know alone.
 
     RED on the base: ``clear_stop`` unlinks the stop flag and nothing else, so
-    the marker survives the command the notice points at.
+    the door keeps answering ``hold-store-unreadable`` after the command.
     """
     _torn(waves)
     guard.tick()
-    assert guard.held("modelX") == guard.HOLD_UNKNOWN
+    assert wave.held_by_mass_failure("modelX") == "hold-store-unreadable", (
+        "the damaged store must refuse first -- that half is not removed here")
 
     out = guard.clear_stop()
-    assert guard.held("modelX") is None, (
-        f"clear-stop left the torn-state marker standing: {out}")
+    assert wave.held_by_mass_failure("modelX") is None, (
+        f"clear-stop left the lost-holds mark standing: {out}")
+    said = [n for n in waves["told"] if "released by a person" in n["title"]]
+    assert len(said) == 1, waves["told"]
+
+
+def test_clear_stop_keeps_the_holds_the_store_does_know(waves):
+    """Lifting the mark gives up only "which holds were lost"; a hold the
+    store still carries is not a lost one and stays."""
+    waves["root"].mkdir(parents=True, exist_ok=True)
+    _guard_state(waves).write_text(json.dumps({
+        "holds_unknown": "x", "holds_unknown_since": time.time(),
+        "model_holds": {"modelY": {"kind": "mass-failure",
+                                   "until": time.time() + 600}}}))
+    guard.clear_stop()
     assert wave.held_by_mass_failure("modelX") is None
+    assert wave.held_by_mass_failure("modelY") == "mass-failure"
 
 
 # -- MF-2: the disk under the state write ------------------------------------
@@ -365,9 +205,10 @@ def test_a_full_disk_on_the_state_write_is_told_to_a_person(waves, monkeypatch):
     stubs the guard's own helper proves the helper was bypassed, not that a
     full disk is handled.
 
-    RED on the base: ``tick`` turned the ``OSError`` into a ``held`` string
-    with no attention item, so the only trace was a log line in a file nobody
-    reads.
+    RED on the base, two ways: its ``_save`` was a second copy of the atomic
+    writer (so this fault never reached the guard's state write at all), and
+    an ``OSError`` from that copy escaped ``tick`` with no answer and no
+    attention item -- the only trace was the loop's ``tick failed:`` line.
     """
     def full(*a, **k):
         raise OSError(errno.ENOSPC, "No space left on device")
@@ -388,6 +229,7 @@ def test_the_loop_logs_why_a_tick_was_held(waves, monkeypatch):
     faults that need opposite responses, printed identically.
 
     RED on the base: the line carries the boolean and no reason.
+
     """
     def full(*a, **k):
         raise OSError(errno.ENOSPC, "No space left on device")
@@ -409,7 +251,9 @@ def test_an_oserror_that_is_not_the_state_write_reaches_the_loop(waves, monkeypa
     failing disk) must reach the loop's ``tick failed:`` line, which keeps its
     own class and message.
 
-    RED on the base: the tick answers ``held`` naming a state write.
+    GREEN on the base -- a CONTROL: the base catches no ``OSError`` in
+    ``tick`` at all. It pins that the narrow ``_CannotRecord`` catch added for
+    the full-disk row did not widen into every ``OSError`` of the pass.
     """
     calls = {"n": 0}
 

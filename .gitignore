@@ -176,6 +176,3 @@ delfin_voila_runtime/
 # checkout published the traces. Tracked files under scratch/ stay tracked
 # (an ignore rule never hides a file git already follows).
 scratch/
-
-# A copy of the base commit used to prove a test red before it is green.
-.base-flt/

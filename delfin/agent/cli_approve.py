@@ -106,8 +106,16 @@ def redact_args(args: dict) -> str:
 
 
 def redact_preview(preview: str) -> str:
-    """Strip control characters, then mask credential-looking lines."""
-    text = rr.strip_control(str(preview or ""))
+    """The approval body as the person must see it, then credential lines masked.
+
+    The characters are ESCAPED, not stripped (``repl_render.render_run_command``):
+    a preview shows what a command does, and deleting a carriage return or an
+    ANSI sequence from it is what made ``true`` + CR + a second command read
+    as the single word ``truegit stash pop``. Escaping keeps every line and
+    every invisible character that runs visible to the person deciding.
+    Masking runs afterwards, per line, so a credential is still masked.
+    """
+    text = rr.render_run_command(str(preview or ""))
     out = []
     for line in text.splitlines():
         out.append(redact(line))
@@ -115,15 +123,26 @@ def redact_preview(preview: str) -> str:
 
 
 def _inline_args(args: dict) -> str:
-    """One-line argument rendering with the same redaction as the JSON form."""
+    """One-line argument rendering with the same redaction as the JSON form.
+
+    The value is ESCAPED before it is joined (``repl_render.visible_escapes``)
+    and not only redacted: the frame prints this line above the body, and a
+    live carriage return in an argument jumped the cursor back to column 0 and
+    overwrote the line being read. The body already escapes its text, so this
+    is the same contract for the line above it.
+    """
     parts = []
     for key, val in (args or {}).items():
         if _CRED_KEY.search(str(key)):
             continue
         if isinstance(val, str):
-            parts.append(f"{key}={redact(val)}")
+            parts.append(f"{key}={rr.visible_escapes(redact(val))}")
         else:
-            parts.append(f"{key}={val!r}")
+            # repr already spells a newline or a TAB as an escape; only
+            # what repr leaves raw (a printable zero-width character) is
+            # escaped, so its own backslashes are not doubled.
+            parts.append(
+                f"{key}={rr.visible_escapes(repr(val)).replace(chr(92) * 2, chr(92))}")
     return " ".join(parts) or "{}"
 
 
@@ -208,8 +227,12 @@ class Confirm:
         else:
             lines.append("│  command: " + rr.truncate_middle(
                 _inline_args(args), 96))
-            for ln in body.splitlines()[:24]:
+            body_lines = body.splitlines()
+            for ln in body_lines[:24]:
                 lines.append("│  " + rr.truncate_middle(ln, 96))
+            # A cut is said, never silent: what is not shown is counted.
+            if len(body_lines) > 24:
+                lines.append(f"│  … {len(body_lines) - 24} more lines")
         keys = ("[y] allow   [n] deny   [s] allow for this session"
                 + (f"   ({int(self.timeout_s)}s)" if self.timeout_s else ""))
         lines.append("└─ " + keys)
