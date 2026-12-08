@@ -1060,6 +1060,12 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
     deleted: set[str] = set()
     try:
         gone = git(["diff", "--name-only", "--diff-filter=D", f"{base}...HEAD"], wt)
+        if gone.returncode != 0:
+            # ``git`` returns the completed process and never raises on an
+            # error exit; an empty stdout from a failed listing is not
+            # "nothing deleted".
+            raise RuntimeError(f"git exited {gone.returncode}: "
+                               f"{str(gone.stderr or '')[-200:]}")
         deleted = set((gone.stdout or "").split())
     except Exception as exc:  # noqa: BLE001 -- a listing that cannot run refuses
         return {"ok": False, "why": ("the deleted paths cannot be listed, so "
@@ -1112,16 +1118,23 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
             # removal changed an outcome. So each side is filtered by its own
             # tree, not by the branch's.
             on_base_side = [t for t in tests if (Path(base_tree) / t).is_file()]
-            run_branch_code([PYCI, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-                             *harness_pytest_args(report_dir, base_tree),
-                             f"--junitxml={base_report}", *on_base_side],
-                            base_tree, timeout=timeout, write=[report_dir])
-            if not _junit_counts(base_report)[0]:
-                return {"ok": False,
-                        "why": f"the control run left no verdict: {_junit_counts(base_report)[1]}",
-                        "tests": tests, "seconds": round(time.monotonic() - started, 1),
-                        "pre_existing": [], "own": [], "recorded": False}
-            on_branch, on_base = cases(branch_report), cases(base_report)
+            # Every selected file new on the branch leaves the base side
+            # nothing to run, and pytest given no path collects the WHOLE
+            # suite of the base tree. Not run then: a branch failure with no
+            # base result already counts as the branch's own.
+            on_base: dict[str, str] = {}
+            if on_base_side:
+                run_branch_code([PYCI, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                                 *harness_pytest_args(report_dir, base_tree),
+                                 f"--junitxml={base_report}", *on_base_side],
+                                base_tree, timeout=timeout, write=[report_dir])
+                if not _junit_counts(base_report)[0]:
+                    return {"ok": False,
+                            "why": f"the control run left no verdict: {_junit_counts(base_report)[1]}",
+                            "tests": tests, "seconds": round(time.monotonic() - started, 1),
+                            "pre_existing": [], "own": [], "recorded": False}
+                on_base = cases(base_report)
+            on_branch = cases(branch_report)
             own = sorted(n for n, s in on_branch.items()
                          if s == "fail" and on_base.get(n) != "fail")
             pre_existing = sorted(n for n, s in on_branch.items()

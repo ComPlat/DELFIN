@@ -600,3 +600,79 @@ def test_a_listing_that_cannot_run_refuses_instead_of_running_unguarded(
     assert got["ok"] is False, got
     assert "cannot be listed" in (got.get("why") or ""), got
     assert not reached, reached
+
+
+def test_a_listing_that_answers_with_an_error_refuses_too(member_wt, monkeypatch):
+    """A git that RETURNS an error is a listing that could not run, as one that raises.
+
+    ``land.git`` goes through ``safe_git.run`` and hands back the completed
+    process; it does not raise on a non-zero exit. The guard read only
+    ``stdout`` and treated an empty one as "nothing deleted", so an error exit
+    -- an unknown base, a broken worktree -- passed as a clean listing.
+
+    INPUT THAT FAILS IT: the deleted-path listing exits 128 with no output; the
+    duty must refuse with the same reason as for a listing that raises, and
+    must not reach the cage.
+    """
+    reached: list[str] = []
+
+    def fake_run(cmd, tree, *, env=None, timeout=1800, write=()):
+        reached.append(str(tree))
+        raise AssertionError("the cage must not be reached when the listing "
+                             "answered with an error")
+
+    real_git = pr_bot.git
+
+    def failing(args, wt, **kwargs):
+        if "--diff-filter=D" in list(args):
+            return subprocess.CompletedProcess(list(args), 128, "",
+                                               "fatal: bad revision")
+        return real_git(args, wt, **kwargs)
+
+    monkeypatch.setattr(pr_bot, "run_branch_code", fake_run)
+    monkeypatch.setattr(pr_bot, "git", failing)
+    got = pr_bot.test_duty(member_wt["wt"], "origin/main")
+    assert got["ok"] is False, got
+    assert "cannot be listed" in (got.get("why") or ""), got
+    assert not reached, reached
+
+
+def test_a_control_side_with_nothing_to_run_does_not_run_the_whole_suite(
+        member_wt, monkeypatch):
+    """The base run is handed test paths, or it is not run at all.
+
+    Each side is filtered by its own tree, and a test file the branch ADDS is
+    not in the base's archive. When every selected file is new, the base side's
+    list is empty -- and ``pytest`` with no path collects its default: the
+    whole suite of the base tree, inside the cage, for up to the duty's
+    timeout. The branch's failures then have no base result, which already
+    counts them as the branch's own, so the control has nothing to add.
+
+    INPUT THAT FAILS IT: a branch whose only consuming test is a file it adds;
+    the base run must not be started with no test path.
+    """
+    wt = member_wt["wt"]
+    # Back to the base, then a branch that only ADDS a test file.
+    _git("reset", "-q", "--hard", "refs/remotes/origin/main", cwd=wt)
+    (wt / "tests" / "test_only_new.py").write_text(_NEW_TEST)
+    _git("add", "-A", cwd=wt)
+    _git("commit", "-qm", "add one suite", cwd=wt)
+
+    runs: dict[str, list[str]] = {}
+
+    def fake_run(cmd, tree, *, env=None, timeout=1800, write=()):
+        side = "base" if "duty-base" in str(tree) else "branch"
+        runs[side] = [c for c in cmd if c.startswith("tests/")]
+        xml = Path(next(c for c in cmd if c.startswith("--junitxml="))
+                   .split("=", 1)[1])
+        _junit(xml, [("tests.test_only_new", "test_the_change")])
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(pr_bot, "run_branch_code", fake_run)
+    got = pr_bot.test_duty(wt, "origin/main")
+    assert runs.get("branch") == ["tests/test_only_new.py"], runs
+    assert "base" not in runs or runs["base"], (
+        "the base run was started with no test path, which pytest answers by "
+        f"collecting the whole suite: {runs}")
+    assert got["ok"] is True, got
+
