@@ -708,8 +708,9 @@ under either of them alone can listen on the host's interfaces.
   `file://`, `C:\`), more than one directory, or a part that carries a dot,
   an underscore or an identifier shape (`work/DX4471`, `data/run1`); a
   single slash between ordinary words is notation and travels (`B3LYP/6-31G(d)`,
-  `MeOH/H2O`, `def2/J`), and so does a bare `scratch/opt`, which no shape
-  tells apart from it; a
+  `MeOH/H2O`, `def2/J`) unless its first part names a place in a file tree
+  (`projects/novartis`, `data/aspirin` are removed); a bare `opt/freq` or
+  `acme/run` travels, because no shape tells it apart from notation; a
   token ending in a file extension (a run's `.inp`, a compound's
   `.out`) other than a file every project has (setup.py,
   pyproject.toml, requirements.txt); a host name, an IP address or a compute-node name

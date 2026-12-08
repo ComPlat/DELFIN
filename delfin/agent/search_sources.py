@@ -766,6 +766,15 @@ def _identity_hits(text: str) -> list[str]:
     return out
 
 
+#: First parts of a two-part relative path that name a place in a file tree,
+#: not a chemical or a method: ``X/Y`` with one of these in front is a path.
+_DIRECTORY_WORDS = frozenset("""
+archive backup backups cluster data documents downloads home jobs mnt project
+projects results run runs scratch share shared src storage tmp user users work
+workspace
+""".split())
+
+
 def _reads_as_path(hit: str) -> bool:
     """Whether a ``_PLAIN_PATH_RE`` candidate is a path, not science notation.
 
@@ -788,6 +797,10 @@ def _reads_as_path(hit: str) -> bool:
                    for part in h.split("//"))
     segments = h.split("/")
     if len(segments) > 2:
+        return True
+    # A first part that names a place in a file tree makes the second part a
+    # folder of someone's: ``projects/novartis``, ``data/aspirin``.
+    if segments[0].lower() in _DIRECTORY_WORDS:
         return True
     return any("." in seg or "_" in seg
                or _names_private_thing(seg, at=0, after_label=False)

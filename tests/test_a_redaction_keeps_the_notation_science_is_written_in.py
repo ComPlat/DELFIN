@@ -250,3 +250,16 @@ def test_an_answer_to_the_whole_sent_text_is_not_called_a_narrowing(
     assert out.get("results"), out
     assert "searched_for" not in out, out
     assert "Nothing matched" not in out.get("note", ""), out
+
+
+@pytest.mark.parametrize("question,private", [
+    ("files in projects/novartis xtb", "novartis"),
+    ("SCF fails for data/aspirin", "aspirin"),
+    ("the jobs in results/acme crashed", "acme"),
+])
+def test_a_folder_under_a_directory_word_is_a_path(question, private):
+    """``X/Y`` with a place in a file tree in front is somebody's folder,
+    however ordinary its words: the slash notation rule must not let a
+    project or company name through as ``projects/novartis``."""
+    assert private not in ss.public_query(question), ss.public_query(question)
+
