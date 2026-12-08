@@ -283,16 +283,9 @@ def relax_under_load(loaded: _Loaded, bohr: Any, forces: Any, *,
     """Let the structure settle under a load it cannot move away from.
 
     *forces* are already the deforming part, in Hartree per Bohr, one row an
-    atom.  Returns ``{'ok', 'bohr', 'energy', 'gradients', 'converged',
-    'status'}`` where *energy* is the plain energy of the geometry it settled
-    at -- not the biased one it was found by.
-
-    *converged* is the minimiser's own verdict, and it is reported rather than
-    folded into *ok*: an L-BFGS-B run that stopped at its iteration cap still
-    answers an energy at the geometry it returned, so *ok* says the method had
-    an answer and *converged* says whether that geometry is a minimum.  They
-    differ exactly where it matters -- a structure still travelling when the
-    budget ran out is a geometry, not a settled one.
+    atom.  Returns ``{'ok', 'bohr', 'energy', 'gradients', 'status'}`` where
+    *energy* is the plain energy of the geometry it settled at -- not the
+    biased one it was found by.
 
     L-BFGS with the analytic gradient, which is what makes this affordable: the
     engine answers energy and gradient together in one call, and a load level
@@ -369,11 +362,151 @@ def relax_under_load(loaded: _Loaded, bohr: Any, forces: Any, *,
                 'gradients': spent['calls'], 'stopped': spent['stopped'],
                 'refused': spent['refused'], 'converged': False,
                 'status': 'the method had no answer for this geometry'}
+    # Whether it ARRIVED is a separate answer from whether the method had an
+    # energy for where it stopped.  L-BFGS-B stops at its iteration limit and
+    # still has an energy there ("STOP: TOTAL NO. of ITERATIONS REACHED
+    # LIMIT"), and a released ethane measured that way was published at
+    # 4.87-4.90 A and +130 kcal/mol, on its way back rather than back.  A stop
+    # is not an arrival either: ``biased`` hands the minimiser a zero gradient
+    # when ``should_stop`` fires, so it reports success.
+    converged = bool(getattr(answer, 'success', False)) and not spent['stopped']
     return {'ok': True, 'bohr': settled, 'energy': float(energy),
             'gradients': spent['calls'], 'stopped': spent['stopped'],
-            'refused': spent['refused'],
-            'converged': bool(getattr(answer, 'success', False)),
+            'refused': spent['refused'], 'converged': converged,
             'status': str(getattr(answer, 'message', '') or '')}
+
+
+def _rise_in_kcal(energy: Any, first: Any) -> float:
+    """*energy* against the unloaded structure, in kcal/mol.
+
+    The zero is the structure as it was handed over (:func:`walk_under_load`
+    says why).  When the method had no answer for that structure there is
+    nothing to be relative to, and every number of the walk reports 0.0
+    alike -- the levels always did, and the settle raised ``TypeError`` on
+    the subtraction instead.
+    """
+    if first is None:
+        return 0.0
+    return (float(energy) - float(first)) * _climb.HARTREE_IN_KCAL
+
+
+def settled_pieces(loaded: _Loaded, bohr: Any) -> int:
+    """How many separate structures *bohr* is, or 0 when it cannot be said.
+
+    The shelf test, and it is :func:`climb.pieces_in` doing the work: the same
+    covalent-radius bonding (:data:`gfn_optimize.BOND_STARTS_AT`) every other
+    bonding question in this module is asked with.  More than one piece means
+    there is no bond across the gap the load opened -- two radicals sitting
+    apart, which is the shelf and not a product.
+
+    Zero, never one, when the atom list is not at hand: a caller that cannot
+    answer the question must not be told the answer.
+    """
+    symbols = getattr(loaded, 'symbols', None)
+    if not symbols:
+        return 0
+    try:
+        return int(_climb.pieces_in(_climb.xyz_document(
+            list(symbols), np.asarray(bohr, dtype=float) * _climb.BOHR)))
+    except Exception:
+        return 0
+
+
+def settle_the_load_off(loaded: _Loaded, settled_from: Any,
+                        also_from: Optional[Dict[str, Any]] = None, *,
+                        should_stop: Optional[Callable[[], bool]] = None,
+                        ) -> Dict[str, Any]:
+    """Let the structure settle with the load off, and keep the real product.
+
+    A minimiser from one start finds the minimum of the basin that start
+    belongs to, and a pulled-and-broken structure can have two of them: the
+    recombined one and the shelf where two radicals sit apart.  Measured on an
+    ethane pulled along its C-C under GFN2 with a ramp to 240 kcal/mol/A,
+    released from the level it stopped at: 6.689 A apart and +130.2 kcal/mol,
+    where a ramp to 200 or to 300 settles at 1.521 A and -0.2.  Same molecule,
+    same arrows, opposite answer -- so the reported structure depended on where
+    the ramp's ceiling was set rather than on the molecule.
+
+    So a start on the near side of the break is offered as well -- *also_from*,
+    the last level at which the structure was still bonded.  Measured, it finds
+    the recombined minimum every time: 1.521 A from every start from 4.95 to
+    5.60 A, where the loaded end alone settled anywhere from 4.5 to 6.2 A.
+
+    WHO WINS.  Not the lower energy.  Choosing between the two starts on the
+    plain energy keeps whichever landed lower, and a real product minimum --
+    a ring opened to a diradical that stays bonded, an electrocyclic product
+    sitting above the reactant it was pushed from -- is HIGHER than the relaxed
+    reactant the pre-break start falls back into.  Measured on the walk this
+    was reported against, that discarded the product and reported the reactant
+    under the product's name.  So the pre-break start is used in one case only:
+    when the loaded end settled on the shelf, i.e. as more than one piece by
+    :func:`settled_pieces` -- no bond between the pulled fragments inside the
+    covalent criterion the rest of the module uses.  Anything the loaded end
+    settles that still holds together is the product, higher or lower.
+
+    And when nothing broke there is nothing to ask twice: the second start is
+    skipped entirely, which is both the honest answer (the loaded end *is* the
+    structure, a ring flip or a torsion turned over has no pre-break level)
+    and one relaxation instead of two.
+
+    Only a settle that ARRIVED (``converged``) is an answer from its start:
+    one that ran out of iterations is a geometry on its way down, so its
+    pieces are not counted and it never wins over a start that arrived.
+    When neither arrived the result says ``converged: False`` and the walk
+    publishes nothing.
+
+    Returns what :func:`relax_under_load` returns, plus ``settled_from``, which
+    names the start the answer came from.
+    """
+    def _release(start: Any) -> Dict[str, Any]:
+        start = np.asarray(start, dtype=float)
+        return relax_under_load(loaded, start, np.zeros_like(start),
+                                reach=SETTLE_REACH, should_stop=should_stop)
+
+    def _arrived(answer: Dict[str, Any]) -> bool:
+        return bool(answer.get('ok') and answer.get('energy') is not None
+                    and answer.get('converged'))
+
+    load_end = _release(settled_from)
+    holds = _arrived(load_end)
+    if also_from is None:
+        # Nothing broke: the loaded end *is* the structure, and a second start
+        # would be a relaxation of the same walk it already made.
+        return _said(load_end, 'the load')
+    pieces = settled_pieces(loaded, load_end['bohr']) if holds else 0
+    if pieces == 1:
+        # It broke, and what came back holds together: that is the product,
+        # higher in energy than the reactant or not.  Not asked twice.
+        return _said(load_end, 'the load')
+    if should_stop is not None and should_stop():
+        return _said(load_end, 'the load')
+
+    near = _release(_turned_onto(
+        np.asarray(_gfn.coordinates_of(also_from['xyz']),
+                   float).reshape(-1, 3) / _climb.BOHR, loaded.bohr))
+    near_holds = _arrived(near)
+    if near_holds and settled_pieces(loaded, near['bohr']) == 1:
+        # The near side found one piece where the shelf had more: recombined.
+        return _said(near, 'before the bond gave')
+    if holds and pieces != 0:
+        # It settled as more than one piece and the near start did not put it
+        # back together: the shelf stands.
+        return _said(load_end, 'the load')
+    # The shelf could not be read at all, which is not a reason to prefer
+    # either start: the loaded end, which arrived.  Otherwise the loaded end
+    # did not arrive, and the near side's answer is the one left -- arrived,
+    # or carrying its own ``converged: False`` / ``ok: False`` so the walk
+    # publishes nothing.
+    if holds:
+        return _said(load_end, 'the load')
+    return _said(near, 'before the bond gave')
+
+
+def _said(answer: Dict[str, Any], where: str) -> Dict[str, Any]:
+    """*answer* with the start it came from named beside it."""
+    out = dict(answer)
+    out['settled_from'] = where
+    return out
 
 
 def walk_under_load(xyz_text: str, loads: Sequence[Dict[str, Any]],
@@ -442,8 +575,9 @@ def walk_under_load(xyz_text: str, loads: Sequence[Dict[str, Any]],
     was_bonded: Any = None
     gave: Optional[Dict[str, Any]] = None
     settled: Optional[Dict[str, Any]] = None
-    settle_said = ''
     reached: Optional[Dict[str, Any]] = None
+    #: The last level at which the starting bond graph was still intact.
+    intact: Optional[Dict[str, Any]] = None
     try:
         here = loaded.bohr.copy()
         # The zero is the structure as it was handed over, unloaded.
@@ -481,8 +615,7 @@ def walk_under_load(xyz_text: str, loads: Sequence[Dict[str, Any]],
             here = _turned_onto(got['bohr'], loaded.bohr)
             point = {
                 'force': strength,
-                'energy': ((float(got['energy']) - first)
-                           * _climb.HARTREE_IN_KCAL) if first is not None else 0.0,
+                'energy': _rise_in_kcal(got['energy'], first),
                 'xyz': _climb.xyz_document(
                     symbols, here * _climb.BOHR,
                     f'pulled at {strength:.0f} kcal/mol/A'),
@@ -507,7 +640,10 @@ def walk_under_load(xyz_text: str, loads: Sequence[Dict[str, Any]],
             graph = _gfn.bond_graph(point['xyz'])
             if was_bonded is None:
                 was_bonded = graph
-            elif graph != was_bonded and gave is None:
+                intact = point
+            elif graph == was_bonded:
+                intact = point
+            elif gave is None:
                 gave = {
                     'said': _gfn.graph_changed(was_bonded, graph, symbols),
                     'held': points[-2]['force'] if len(points) > 1 else None,
@@ -563,38 +699,15 @@ def walk_under_load(xyz_text: str, loads: Sequence[Dict[str, Any]],
                 settle_from = _turned_onto(
                     np.asarray(_gfn.coordinates_of(reached['xyz']), float)
                     .reshape(-1, 3) / _climb.BOHR, loaded.bohr)
-            free = relax_under_load(loaded, settle_from,
-                                    np.zeros_like(settle_from),
-                                    reach=SETTLE_REACH,
-                                    should_stop=should_stop)
-            # A settle the minimiser gave up on is not a settled structure.
-            #
-            # L-BFGS-B answers an energy at the geometry it stopped at whether
-            # or not that geometry is a minimum, so *ok* alone accepts a
-            # structure still travelling when its iteration budget ran out.
-            # Measured: released from a hard pull with the budget cut, the
-            # ethane came back at 4.89 A and +130 kcal/mol and the walk
-            # published that as "settled with the load off" -- the wreck, under
-            # the one label that says it is not the wreck.
-            #
-            # Once more from where it got to, which is a fresh budget on a
-            # structure already most of the way there; if that does not
-            # converge either, the reason is carried and nothing is published
-            # under the word settled.
-            if free.get('ok') and not free.get('converged'):
-                again = relax_under_load(loaded, free['bohr'],
-                                         np.zeros_like(settle_from),
-                                         reach=SETTLE_REACH,
-                                         should_stop=should_stop)
-                if again.get('ok'):
-                    free = again
-            if free.get('ok') and free.get('energy') is not None \
-                    and not free.get('converged'):
-                settle_said = ('The load came off, but the structure had not '
-                               'stopped moving: %s' % (free.get('status')
-                                                       or 'no minimum'))
-            if free.get('ok') and free.get('energy') is not None \
-                    and free.get('converged'):
+            free = settle_the_load_off(loaded, settle_from,
+                                        intact if gave is not None else None,
+                                        should_stop=should_stop)
+            # Only a settle that arrived is published.  One still on its way
+            # back is the load coming off but not yet gone; handed back as
+            # None the caller keeps the loaded points and says so, a smaller
+            # claim than a broken bond that was only mid-journey.
+            if (free.get('ok') and free.get('energy') is not None
+                    and free.get('converged')):
                 rested = _turned_onto(free['bohr'], loaded.bohr)
                 text = _climb.xyz_document(
                     symbols, rested * _climb.BOHR,
@@ -613,14 +726,7 @@ def walk_under_load(xyz_text: str, loads: Sequence[Dict[str, Any]],
                 # load and not about the molecule.
                 settled = {
                     'xyz': text,
-                    # Against the unloaded start, or 0.0 when the start had no
-                    # energy -- the same convention, in the same place, as the
-                    # levels of the walk itself (see the point above): a
-                    # reference that failed is not one, and the profile it
-                    # would be quoted against is the zero one.
-                    'energy': (((float(free['energy']) - first)
-                                * _climb.HARTREE_IN_KCAL)
-                               if first is not None else 0.0),
+                    'energy': _rise_in_kcal(free['energy'], first),
                     'gradients': int(free.get('gradients') or 0),
                     'said': _gfn.graph_changed(
                         _gfn.bond_graph(points[0]['xyz']),
@@ -631,8 +737,7 @@ def walk_under_load(xyz_text: str, loads: Sequence[Dict[str, Any]],
 
     if not points:
         return {'ok': False, 'points': [], 'rigid': rigid_share, 'gave': None,
-                'settled': None, 'settled_said': '',
+                'settled': None,
                 'status': 'The load could not be applied.'}
     return {'ok': True, 'points': points, 'rigid': rigid_share, 'gave': gave,
-            'reached': reached, 'settled': settled,
-            'settled_said': settle_said, 'status': ''}
+            'reached': reached, 'settled': settled, 'status': ''}
