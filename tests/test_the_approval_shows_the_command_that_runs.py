@@ -199,6 +199,35 @@ def test_the_renderer_is_one_function_not_a_copy_per_surface():
     assert rr.render_run_command("a\tb") == r"a\tb"
 
 
+def test_the_same_control_has_one_spelling_whichever_renderer_draws_it():
+    """Two renderers that escape the same character must agree on how.
+
+    The bundle and main each grew one, and the merge left both: a carriage
+    return came out ``\r`` from one and ``\x0d`` from the other, so the same
+    command read as two different commands depending on the surface. The
+    failure this catches is a second escaping table, not a wrong string --
+    with one table the two calls cannot disagree.
+    """
+    for raw in ("a\rb", "a\tb", "a\u200bb", "a\u202eb", "a\x1b[31mb"):
+        assert rr.visible_escapes(raw) == "".join(
+            rr.visible_command(raw)), (raw, rr.visible_escapes(raw),
+                                       rr.visible_command(raw))
+
+
+def test_one_argument_row_cannot_start_a_row_of_its_own():
+    """A newline in an argument stays on the row that carries it.
+
+    ``_render`` prints the arguments as a single ``│  command: …`` row. The
+    renderer keeps a line break as a line break -- right for a body, wrong
+    here: ``command=true`` plus a newline put the next word at column 0,
+    outside the frame, so a second command showed as if it were not part of
+    what was being approved.
+    """
+    row = ca._inline_args({"command": "true\nrm -r build"})
+    assert "\n" not in row, row
+    assert "true" in row and "rm -r build" in row
+
+
 
 def test_a_failed_masking_still_escapes_never_strips(monkeypatch):
     """When the masking raises, both fallbacks -- the approvals service's
