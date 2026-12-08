@@ -83,6 +83,21 @@ MOST_A_LEVEL_MOVES = 0.8
 #: the result a minimum.
 SETTLE_REACH = 3.0
 
+#: And how many minimiser iterations the release gets, and the one continuation
+#: it gets if that runs out, in iterations.
+#:
+#: The budget is not a detail of the method, it is what decides whether the
+#: answer is the answer: L-BFGS-B stops at the limit and still has an energy
+#: for where it stopped, so a settle that ran out is a structure on its way
+#: down rather than one that arrived.  Measured on an ethane pulled along its
+#: C-C and released: 47 gradients and 1.53 A across, inside the budget -- and
+#: 4.87 to 4.90 A still published, with its C-C broken, where the release ran
+#: out.  The continuation is one more budget from where it stopped, because
+#: the fall back to meeting distance is a long way for a minimiser that is
+#: only allowed to move each atom ``SETTLE_REACH`` per step.
+SETTLE_STEPS = 200
+SETTLE_RETRY_STEPS = 200
+
 #: How far the energy must have fallen from a peak it climbed first, into the
 #: basin, before the ramp is allowed to say it has left a product behind, in
 #: kcal/mol.  It separates a basin the walk crossed into from a dip in a
@@ -360,12 +375,78 @@ def relax_under_load(loaded: _Loaded, bohr: Any, forces: Any, *,
     if not answered:
         return {'ok': False, 'bohr': settled, 'energy': None,
                 'gradients': spent['calls'], 'stopped': spent['stopped'],
-                'refused': spent['refused'],
+                'refused': spent['refused'], 'converged': False,
                 'status': 'the method had no answer for this geometry'}
+    # Whether it *arrived* is a separate answer from whether the method had an
+    # energy for where it stopped, and only the caller can decide what to do
+    # with a structure that is still on its way down.  ``success`` is dropped
+    # deliberately out of the wording of ``status``: L-BFGS-B says
+    # "STOP: TOTAL NO. OF ITERATIONS REACHED LIMIT", which carries the same
+    # word a user-initiated stop does, and a reader cannot tell them apart.
+    #
+    # A stop is not convergence either: :func:`biased` tells the minimiser it
+    # has arrived (a zero gradient) when ``should_stop`` fires, so the run
+    # ends reporting success.  Measured: published as settled, a released
+    # ethane came back at 4.89 A and +130 kcal/mol with its C-C still broken,
+    # because the 200-iteration budget had run out before the pieces met.
+    converged = bool(getattr(answer, 'success', False)) and not spent['stopped']
     return {'ok': True, 'bohr': settled, 'energy': float(energy),
             'gradients': spent['calls'], 'stopped': spent['stopped'],
-            'refused': spent['refused'],
+            'refused': spent['refused'], 'converged': converged,
             'status': str(getattr(answer, 'message', '') or '')}
+
+
+def _rise_in_kcal(energy: Any, first: Any) -> float:
+    """*energy* against the unloaded structure, in kcal/mol.
+
+    The zero is the structure the user handed over, not the first load level
+    (:func:`walk_under_load` says why).  When the method had no answer for
+    that structure there is nothing to be relative to, and every point of the
+    walk reports 0.0 alike rather than raising on the subtraction -- measured
+    as a ``TypeError`` at the release settle, which is the one number the
+    walk is really for.
+    """
+    if first is None:
+        return 0.0
+    return (float(energy) - float(first)) * _climb.HARTREE_IN_KCAL
+
+
+def settle_with_the_load_off(loaded: _Loaded, start: Any, *,
+                             should_stop: Optional[Callable[[], bool]] = None,
+                             ) -> Dict[str, Any]:
+    """Release the load and let the structure settle, to an answer that arrived.
+
+    The one step of a walk that is allowed to be large: a bond that has just
+    given lets two pieces fall away from each other, and they have to travel
+    the whole way back to meet (``SETTLE_REACH``).  That is far enough that
+    the iteration budget can run out mid-way, and what comes back then is a
+    geometry still on its way down -- measured on a released ethane, still
+    4.89 A across its C-C and 130 kcal/mol up, published as the answer.
+
+    So a settle that ran out is continued from where it stopped, once, with
+    ``SETTLE_RETRY_STEPS``; and a settle that still did not arrive is handed
+    back as ``converged: False`` for the caller to publish as nothing.  A
+    *stop* (the user pressed the button again) is not resumed: the geometry
+    reached so far is the answer there, and it is the last thing the user
+    asked for.
+    """
+    def _release(steps: int):
+        return relax_under_load(loaded, start, np.zeros_like(start),
+                                steps=steps, reach=SETTLE_REACH,
+                                should_stop=should_stop)
+
+    free = _release(SETTLE_STEPS)
+    if not (free.get('ok') and free.get('energy') is not None):
+        return free
+    if free.get('converged') or free.get('stopped'):
+        return free
+    again = relax_under_load(loaded, free['bohr'],
+                             np.zeros_like(np.asarray(free['bohr'], float)),
+                             steps=SETTLE_RETRY_STEPS, reach=SETTLE_REACH,
+                             should_stop=should_stop)
+    if again.get('ok') and again.get('energy') is not None:
+        return again
+    return free
 
 
 def walk_under_load(xyz_text: str, loads: Sequence[Dict[str, Any]],
@@ -472,8 +553,7 @@ def walk_under_load(xyz_text: str, loads: Sequence[Dict[str, Any]],
             here = _turned_onto(got['bohr'], loaded.bohr)
             point = {
                 'force': strength,
-                'energy': ((float(got['energy']) - first)
-                           * _climb.HARTREE_IN_KCAL) if first is not None else 0.0,
+                'energy': _rise_in_kcal(got['energy'], first),
                 'xyz': _climb.xyz_document(
                     symbols, here * _climb.BOHR,
                     f'pulled at {strength:.0f} kcal/mol/A'),
@@ -554,11 +634,17 @@ def walk_under_load(xyz_text: str, loads: Sequence[Dict[str, Any]],
                 settle_from = _turned_onto(
                     np.asarray(_gfn.coordinates_of(reached['xyz']), float)
                     .reshape(-1, 3) / _climb.BOHR, loaded.bohr)
-            free = relax_under_load(loaded, settle_from,
-                                    np.zeros_like(settle_from),
-                                    reach=SETTLE_REACH,
-                                    should_stop=should_stop)
-            if free.get('ok') and free.get('energy') is not None:
+            free = settle_with_the_load_off(loaded, settle_from,
+                                            should_stop=should_stop)
+            # Only a settle that arrived is published.  A geometry still on its
+            # way back is not "the load came off": it is the load coming off
+            # but not yet gone, and reporting it as where the structure landed
+            # is the claim this whole step exists to make honestly.  Handed
+            # back as None the caller keeps the loaded last point and says so,
+            # which is a smaller claim than a broken bond that was only
+            # mid-journey.
+            if (free.get('ok') and free.get('energy') is not None
+                    and free.get('converged')):
                 rested = _turned_onto(free['bohr'], loaded.bohr)
                 text = _climb.xyz_document(
                     symbols, rested * _climb.BOHR,
@@ -577,8 +663,7 @@ def walk_under_load(xyz_text: str, loads: Sequence[Dict[str, Any]],
                 # load and not about the molecule.
                 settled = {
                     'xyz': text,
-                    'energy': ((float(free['energy']) - first)
-                               * _climb.HARTREE_IN_KCAL),
+                    'energy': _rise_in_kcal(free['energy'], first),
                     'gradients': int(free.get('gradients') or 0),
                     'said': _gfn.graph_changed(
                         _gfn.bond_graph(points[0]['xyz']),
