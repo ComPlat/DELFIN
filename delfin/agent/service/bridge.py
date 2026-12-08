@@ -253,6 +253,17 @@ def socket_path() -> Path:
     return Path(os.environ.get("DELFIN_MESSENGER_SOCKET") or (rundir.runtime_dir() / SOCKET_NAME))
 
 
+def _rendered(preview) -> str:
+    """A raw approval preview as the service renders it for every window
+    (``cli_approve.redact_preview``: masked, escaped, every line kept)."""
+    from delfin.agent.cli_approve import redact_preview
+    try:
+        return redact_preview(str(preview or ""))
+    except Exception:
+        from delfin.agent.repl_render import render_run_command
+        return render_run_command(str(preview or ""))
+
+
 def _said_and_action(preview: str) -> tuple[str, str]:
     """``(statement, action)`` of an approval's preview: the gate's block
     of what cannot be undone (agent/irreversible.py), "" when there is
@@ -1110,8 +1121,13 @@ class Bridge:
                     "question": _truncate(red.text(str(payload.get("question") or "")), 1000) if ask else "",
                     "choices": AA.option_labels(payload.get("options")) if ask else [],
                     "multiSelect": bool(payload.get("multiSelect")),
+                    # A room record holds the RAW preview (file_confirm),
+                    # not the service's rendering: it is rendered here,
+                    # once, as every other action reaches the phone -- a
+                    # CR or a bidi override drawn raw on a handset reads
+                    # as it does on a terminal.
                     "text": _with_said(*_said_and_action(
-                        red.text(str(record.get("preview") or ""))), 1400),
+                        red.text(_rendered(record.get("preview")))), 1400),
                     "options": [] if ask else [{"key": "y", "label": "yes"}, {"key": "n", "label": "no"}],
                     "phoneApproval": not ask and not record.get("protected"),
                 })

@@ -599,6 +599,11 @@ def emergency_stop(why: str, *, by: str = "an emergency stop") -> dict:
     flag = _flag()
     flag.parent.mkdir(parents=True, exist_ok=True)
     flag.write_text(f"{time.strftime('%Y-%m-%d %H:%M:%S %Z')} {why}\n")
+    # The per-model caps settle a stop before they judge again, and only a
+    # held pass used to record one -- so a stop cleared before the next tick
+    # left nothing to settle and its stalls were judged. The brake records it.
+    from . import capacity
+    capacity.record_stop(_now())
     _attention("security_alert", "Swarm stopped", why)
     return {"stopped": stopped, "why": why}
 
@@ -831,8 +836,16 @@ def _tick(start_tasks: bool) -> dict:
         did["held"] = flag.read_text().strip()
         if _STORE_NOTE:
             # The store was moved aside above; without this write the next
-            # tick finds no file and the door reads "nothing is held".
+            # tick finds no file and the door reads "nothing is held". Before
+            # the capacity pass, which sweeps the members' logs: a tick
+            # interrupted there must not leave the store unwritten.
             _save(st)
+        # Said, not left blank: a pass that judged nothing on purpose has to
+        # be distinguishable from one with nothing to judge. The rule itself
+        # is ``capacity.held`` -- the same one ``decide`` refuses on -- so the
+        # tick's answer and the decision's cannot disagree about whether this
+        # swarm is stopped.
+        did["capacity"] = _capacity_it(members=[], outside="")
         return did
     why = outside_envelope()
     members = wave.live_members()

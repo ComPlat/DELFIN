@@ -555,7 +555,16 @@ def build_live_tab(client: LS.LiveClient, sid: str, *, attached: Optional[dict] 
                 head_bits.append(html.escape(str(asked["purpose"])))
             preview = str(asked.get("preview") or "")
             if preview:
-                head_bits.append(f"<pre>{html.escape(preview[:6000])}</pre>")
+                # The service rendered it (masked, escaped:
+                # service.approvals._preview); rendering it again would
+                # show a CR's escape as a backslash and an r -- another
+                # command. Only the cut is this surface's, and it is
+                # counted: a 6000-character cut said nothing of what it hid.
+                from delfin.agent import repl_render as rr
+                rows = rr.cut_lines(preview.split("\n"), max_lines=24,
+                                    width=100)
+                head_bits.append(
+                    f"<pre>{html.escape(chr(10).join(rows))}</pre>")
         text = widgets.HTML("<br>".join(head_bits))
         if kind == "ask":
             labels = [str(c) for c in asked.get("choices") or []]
