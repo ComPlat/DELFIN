@@ -2887,6 +2887,7 @@ def sum_column(
     outside = 0
     undated: list[str] = []
     skipped: list[str] = []
+    labels: list[str] = []
     groups: dict[str, list] = {}
     for offset, raw in enumerate(values):
         if date_index >= 0:
@@ -2912,6 +2913,21 @@ def sum_column(
             ).strip()
             bucket = groups.setdefault(key, [0.0, 0, 0])
         parsed = parse_number(raw, chosen)
+        if parsed is not None and isinstance(raw, str):
+            # The same rule the write path holds: a label ("007", "+49721")
+            # is not a number that happens to parse — it is a postcode or
+            # an article number whose characters a numeric read discards.
+            # The write path kept it text and said so; this total honours
+            # that note by naming the row unreadable instead of silently
+            # summing the number the label hides (measured 2026-12-08: the
+            # probe's total read two "007" rows as 14.0 and the note had
+            # promised them unreadable).
+            if _label_reason(raw):
+                skipped.append(_fmt(raw))
+                labels.append(_fmt(raw))
+                if bucket is not None:
+                    bucket[2] += 1
+                continue
         if parsed is None:
             skipped.append(_fmt(raw))
             if bucket is not None:
@@ -2947,6 +2963,14 @@ def sum_column(
             f"{len(skipped)} of {counted + len(skipped)} value(s) could not be "
             f"read as numbers and are NOT in the total (e.g. "
             f"{', '.join(skipped[:3])}). Resolve them before reporting it.")
+    if labels:
+        shown = ", ".join(labels[:3])
+        notes.append(
+            f"{len(labels)} value(s) in {column!r} are labels, not numbers "
+            f"({shown}) — they parse as digits, but the characters a number "
+            "discards (a leading zero, a plus sign) are the point. They are "
+            "NOT in the total. Same rule the write path holds when it keeps "
+            "them as text.")
     if blank:
         notes.append(f"{blank} row(s) have no value in this column.")
     if chosen == DECIMAL_COMMA:

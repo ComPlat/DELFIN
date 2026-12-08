@@ -260,7 +260,44 @@ def test_the_edit_tool_says_why_a_label_stayed_text(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# 6. The automatic test run uses DELFIN's own Python, not a PATH `python`
+# 6. A total reads the label the write path kept, not the number it hides
+# ---------------------------------------------------------------------------
+
+def test_a_total_reports_a_label_row_unreadable_not_its_hidden_number(
+        tmp_path):
+    """``007`` stored as text is 7 to any parser — and the write path's
+    note promises a total will NOT quietly use it.
+
+    Measured 2026-12-08 in the real run of this PR (probe
+    ``label-stays-text``, branch side): the write kept ``"007"`` as text
+    with the note, and the next ``sum_column`` read it as 7 each —
+    14.0 from two label rows, counted 2 of 6. The note said those rows
+    would be reported unreadable. This pins the same rule the write path
+    holds: ``_label_reason`` decides, and a label is skipped with its
+    reason, never summed. Driven through ``sum_column``, the entry point
+    ``_execute_sum_column`` calls.
+    """
+    book = tmp_path / "labels.xlsx"
+    O.create_sheet(
+        book, [["Beleg", "Betrag"],
+               ["A-001", "3"],
+               ["A-002", "5"],
+               ["A-003", "007"],
+               ["A-004", "+49721"]])
+    result = O.sum_column(book, "Betrag")
+    # The labels are named as unreadable, not summed:
+    assert "007" in result["skipped"], result["skipped"]
+    assert "+49721" in result["skipped"], result["skipped"]
+    # Only the two real amounts are in the total:
+    assert result["total"] == pytest.approx(8.0)
+    assert result["counted"] == 2
+    # And the note says why, in the words the write path used:
+    note = " ".join(result["notes"])
+    assert "label" in note, note
+
+
+# ---------------------------------------------------------------------------
+# 7. The automatic test run uses DELFIN's own Python, not a PATH `python`
 # ---------------------------------------------------------------------------
 
 def test_the_scoped_test_command_names_delfin_own_interpreter(tmp_path):
