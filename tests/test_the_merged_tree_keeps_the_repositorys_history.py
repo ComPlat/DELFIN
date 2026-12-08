@@ -23,8 +23,14 @@ from delfin.agent import safe_git
 from delfin.agent.swarm import landcheck
 
 
+#: A commit needs an identity, and CI has no global git user: every commit
+#: this file makes names one (the merged-tree helper names its own).
+_IDENT = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@invalid",
+          "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@invalid"}
+
+
 def _git(repo, *args) -> str:
-    out = safe_git.run(list(args), str(repo), text=True, timeout=120)
+    out = safe_git.run(list(args), str(repo), text=True, timeout=120, env=_IDENT)
     assert out.returncode == 0, out.stderr
     return (out.stdout or "").strip()
 
