@@ -197,10 +197,53 @@ def _state_file() -> Path:
 
 
 def _load() -> dict:
-    try:
-        return json.loads(_state_file().read_text())
-    except (OSError, ValueError):
-        return {}
+    """The tick's own state; a damaged store is KEPT ASIDE, never replaced.
+
+    ``_save`` rebuilds this file from what this function answers, so reading a
+    damaged ``.guard.json`` as ``{}`` erased every hold on disk on the next
+    tick -- measured 2026-12-08: ``model_holds`` refused the start door with
+    ``hold-store-unreadable``, one tick ran, and the same door answered
+    ``None`` on the now-empty store. The read door alone cannot hold: the
+    writer must not destroy what the reader refused.
+
+    ``state_file.read_json_for_write`` is this repository's one answer for a
+    writer facing a damaged file: the bytes are moved aside and the caller
+    starts from a default, instead of overwriting them. The damage is
+    recorded once (``security_events.record_once``, which never raises) and
+    ``_tick`` reports it, so the loss reaches a person instead of only the
+    tick's own log.
+    """
+    global _STORE_NOTE
+    from ..state_file import read_json_for_write
+    got, moved = read_json_for_write(_state_file(), default={})
+    _STORE_NOTE = ""
+    if moved is not None:
+        _STORE_NOTE = (f"the tick's state {moved.name} could not be read and "
+                       f"was moved aside; the holds it carried are unknown")
+        _record_store_damage(_STORE_NOTE)
+    if isinstance(got, dict):
+        return got
+    _STORE_NOTE = f"{_state_file().name} does not hold a state object"
+    _record_store_damage(_STORE_NOTE)
+    return {}
+
+
+#: What the last ``_load`` found wrong with the store, for ``_tick``'s report.
+_STORE_NOTE = ""
+
+
+def _record_store_damage(detail: str) -> None:
+    """Report a damaged hold store once per (store, detail), never silently.
+
+    No ``try`` around the call: ``security_events.record_once`` documents and
+    implements "Never raises", so a swallow here would be a second silent
+    failure in the very function that exists because a swallow hid a
+    damaged store (F7).
+    """
+    from .. import security_events
+    security_events.record_once(("swarm_guard", "guard_state", detail[:120]),
+                                "guard_state_unreadable", "swarm",
+                                detail[:300], blocked=True)
 
 
 def _save(st: dict) -> None:
@@ -642,6 +685,12 @@ def _tick(start_tasks: bool) -> dict:
     if swept:
         did["swept"] = swept
     st = _load()
+    if _STORE_NOTE:
+        # F7: the damage _load found is REPEATED in the tick's own report, not
+        # only in the security-event ring. The store it read was moved aside,
+        # so this tick starts from an empty state -- and a person reading what
+        # the tick did must see that the holds it carried are unknown.
+        did["hold_store"] = _STORE_NOTE
     lim = _limits()
     flag = _flag()
     # F7: a hold store that cannot be read is not "no holds". The tick says
@@ -1254,8 +1303,24 @@ def model_holds() -> dict:
     path = _state_file()
     if not path.exists():
         return {}
-    state = read_json(path, default=None, strict=True)
-    holds = (state or {}).get("model_holds")
+    # A sentinel rather than ``None``: a file that PARSES to ``null`` is a
+    # present store holding nothing an object can be read from, while an
+    # absent one is "nothing was ever stored". ``read_json`` answers its
+    # default for both, and the two must not collapse (measured 2026-12-08:
+    # a ``null`` store let the start door answer ``None``).
+    absent = object()
+    state = read_json(path, default=absent, strict=True)
+    if state is absent:
+        return {}
+    # A store that PARSES but is not an object (``null`` included) is damage of
+    # the same kind as one that does not parse: the holds cannot be looked up
+    # in it. Left to ``.get`` it raised AttributeError on a list/str/int store --
+    # the fail-open this function exists to close, reachable with valid JSON.
+    if not isinstance(state, dict):
+        raise StateFileUnreadable(f"{path.name} does not hold a state object")
+    holds = state.get("model_holds")
+    if holds is not None and not isinstance(holds, dict):
+        raise StateFileUnreadable(f"{path.name} model_holds is not an object")
     return holds or {}
 
 
