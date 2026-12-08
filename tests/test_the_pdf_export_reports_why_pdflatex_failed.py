@@ -69,17 +69,15 @@ def _panel_with_one_row(tmp_path):
 
 
 def test_a_missing_binary_is_reported_as_not_on_path(tmp_path, monkeypatch):
-    """FileNotFoundError means the binary is absent -- say that, and only that.
+    """No pdflatex on PATH means exactly that -- say it, and only that.
 
     The old code turned every missing-log failure into "binary missing or not
     executable?", which is the wrong advice when the binary is there and its
     format file is not.
     """
+    import shutil
 
-    def fake_run(argv, cwd=None, **kwargs):
-        raise FileNotFoundError(2, "No such file or directory", argv[0])
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
     panel = _panel_with_one_row(tmp_path)
     panel._on_export_latex()
     status = panel._export_status.value
@@ -89,6 +87,10 @@ def test_a_missing_binary_is_reported_as_not_on_path(tmp_path, monkeypatch):
 
 def test_no_log_reports_the_exit_code_and_stderr(tmp_path, monkeypatch):
     """pdflatex' own words beat a guess when it never wrote doc.log."""
+    # The format seed is stubbed to success: this test is about the failure
+    # text, and on a machine without TeX Live the seed would (correctly)
+    # report its own problem instead.
+    monkeypatch.setattr(tab, "_seed_pdflatex_format", lambda _tree: "")
 
     def fake_run(argv, cwd=None, **kwargs):
         return subprocess.CompletedProcess(
@@ -102,23 +104,32 @@ def test_no_log_reports_the_exit_code_and_stderr(tmp_path, monkeypatch):
     panel = _panel_with_one_row(tmp_path)
     panel._on_export_latex()
     status = panel._export_status.value
-    assert "exit 1" in status, status
+    assert "exited 1" in status, status
     assert "Read-only file system" in status, status
     assert "produced no log" not in status, status
 
 
-def test_the_temp_texmf_tree_carries_the_installations_format_file(
-        tmp_path, monkeypatch):
+def test_the_export_hands_pdflatex_a_tree_with_the_format(tmp_path,
+                                                        monkeypatch):
     """TEXMFVAR is the only place kpathsea looks for pdflatex.fmt.
 
     Pointing it at an empty directory therefore removes the format the
-    installation shipped. Whatever else the export sets, the format file must
-    be reachable from the tree it hands to pdflatex.
+    installation shipped, and pdflatex exits before it writes a log. The
+    candidates are injected so this proves the wiring without this machine's
+    TeX Live.
     """
+    fake_fmt = tmp_path / "sysvar" / "web2c" / "pdftex" / "pdflatex.fmt"
+    fake_fmt.parent.mkdir(parents=True)
+    fake_fmt.write_bytes(b"FAKEFMT\n")
+    monkeypatch.setattr(tab, "_pdflatex_format_candidates",
+                        lambda: [str(fake_fmt)])
     seen = {}
 
     def fake_run(argv, cwd=None, env=None, **kwargs):
         seen["env"] = dict(env or {})
+        fmt = os.path.join(seen["env"]["TEXMFVAR"], "web2c", "pdftex",
+                           "pdflatex.fmt")
+        seen["fmt_present"] = os.path.isfile(fmt)
         with open(os.path.join(cwd, "doc.pdf"), "wb") as fh:
             fh.write(b"%PDF-1.4\n%%EOF\n")
         return subprocess.CompletedProcess(argv, 0, b"", b"")
@@ -126,14 +137,40 @@ def test_the_temp_texmf_tree_carries_the_installations_format_file(
     monkeypatch.setattr(subprocess, "run", fake_run)
     panel = _panel_with_one_row(tmp_path)
     panel._on_export_latex()
-    texmf = seen["env"]["TEXMFVAR"]
-    found = []
-    for root, _dirs, files in os.walk(texmf):
-        found.extend(os.path.join(root, f) for f in files
-                     if f.endswith(".fmt"))
-    assert found, (
-        "TEXMFVAR holds no .fmt file: kpathsea cannot find pdflatex.fmt "
-        f"in {texmf}")
+    assert seen.get("fmt_present"), (
+        "the temp TEXMFVAR holds no pdflatex.fmt: kpathsea cannot find the "
+        f"format in {seen.get('env', {}).get('TEXMFVAR')}")
+
+
+def test_the_format_seed_copies_a_found_file_into_the_temp_tree(tmp_path):
+    """The seed decision, proven without this machine's TeX Live.
+
+    A missing candidate is skipped, the first existing one is carried in as a
+    symlink or a copy, and the destination is exactly where kpathsea looks
+    for it (TEXMFVAR/web2c/pdftex/pdflatex.fmt).
+    """
+    src = tmp_path / "sysvar" / "web2c" / "pdftex" / "pdflatex.fmt"
+    src.parent.mkdir(parents=True)
+    src.write_bytes(b"FAKEFMT\n")
+    texmf = tmp_path / "export-texmf"
+
+    problem = tab._seed_pdflatex_format(
+        str(texmf),
+        candidates=[str(tmp_path / "absent" / "pdflatex.fmt"), str(src)])
+
+    assert problem == "", problem
+    dest = texmf / "web2c" / "pdftex" / "pdflatex.fmt"
+    assert dest.is_file(), dest
+    assert dest.read_bytes() == b"FAKEFMT\n"
+
+
+def test_the_format_seed_reports_when_no_candidate_exists(tmp_path):
+    """No format anywhere is a named problem, not a silent empty tree."""
+    problem = tab._seed_pdflatex_format(
+        str(tmp_path / "texmf"),
+        candidates=[str(tmp_path / "absent" / "pdflatex.fmt")])
+    assert "pdflatex.fmt" in problem, problem
+    assert "TEXMFSYSVAR" in problem, problem
 
 
 def test_the_security_pins_survive_in_the_argv(tmp_path, monkeypatch):

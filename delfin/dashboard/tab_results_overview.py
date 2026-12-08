@@ -206,6 +206,82 @@ def latex_smiles_block(smiles: str, escape, step: int = 50) -> str:
             + r"}\end{quote}")
 
 
+#: Where TeX Live keeps a prebuilt pdflatex format, relative to the var tree
+#: kpathsea reports as TEXMFSYSVAR. kpathsea looks for a format file ONLY
+#: under TEXMFVAR/TEXMFSYSVAR -- `pdflatex.fmt` is not found through
+#: TEXMFDIST or TEXINPUTS.
+_FMT_RELPATH = ("web2c", "pdftex", "pdflatex.fmt")
+
+
+def _pdflatex_format_candidates() -> List[str]:
+    """Every path where this installation could keep a prebuilt format.
+
+    The first entry is the authoritative one: TEXMFSYSVAR as kpathsea itself
+    reports it, which is where a distribution installs ``pdflatex.fmt``. The
+    literal paths after it cover a TeX Live whose ``kpsewhich`` is missing or
+    prints nothing, so the export still works on a minimal image.
+    """
+    import subprocess as _sp
+
+    candidates: List[str] = []
+    try:
+        sys_var = _sp.run(["kpsewhich", "-var-value", "TEXMFSYSVAR"],
+                          capture_output=True, timeout=10, text=True)
+        if sys_var.returncode == 0 and sys_var.stdout.strip():
+            candidates.append(os.path.join(sys_var.stdout.strip(),
+                                           *_FMT_RELPATH))
+    except (OSError, _sp.TimeoutExpired):
+        pass
+    candidates.extend([
+        os.path.join("/usr/share/texlive/texmf-var", *_FMT_RELPATH),
+        os.path.join("/var/lib/texmf", *_FMT_RELPATH),
+        os.path.join("/usr/share/texmf", *_FMT_RELPATH),
+    ])
+    return candidates
+
+
+def _seed_pdflatex_format(texmf_var: str,
+                          candidates: "List[str] | None" = None) -> str:
+    """Put an existing ``pdflatex.fmt`` into the export's TEXMFVAR tree.
+
+    Returns ``""`` when the file was found and linked or copied, else a short
+    reason the format could not be provided (for the status line).
+
+    Why this exists: with TEXMFVAR pointed at an empty temporary directory --
+    which is what the export did to escape a read-only HOME -- kpathsea has
+    no format to load, so pdflatex exits 1 with "I can't find the format file
+    `pdflatex.fmt'!" and tries a format rebuild that mktexfmt cannot write
+    (measured 2026-12-08: "mkdir(~/.texlive2020) failed ... Read-only file
+    system"). No doc.log is written, which is why the user saw the
+    no-log branch. The format the installation already built is still on
+    disk; carrying it into the temporary tree keeps the run independent of
+    HOME without throwing the format away.
+
+    ``candidates`` is injectable so a test can prove the copy/link decision
+    without this machine's TeX Live.
+    """
+    import shutil
+
+    src_list = _pdflatex_format_candidates() if candidates is None \
+        else list(candidates)
+    dest_dir = os.path.join(texmf_var, *_FMT_RELPATH[:-1])
+    dest = os.path.join(dest_dir, _FMT_RELPATH[-1])
+    for src in src_list:
+        if not src or not os.path.isfile(src):
+            continue
+        try:
+            os.makedirs(dest_dir, exist_ok=True)
+            try:
+                os.symlink(src, dest)  # cheap, and the source is read-only
+            except OSError:
+                shutil.copyfile(src, dest)
+        except OSError:
+            continue  # try the next candidate before giving up
+        return ""
+    return ("no pdflatex format file (pdflatex.fmt) found in the TeX "
+            "installation's TEXMFSYSVAR tree")
+
+
 class ResultsOverviewPanel:
     """Multi-select calculations x multi-select quantities -> table + PNGs."""
 
@@ -1302,7 +1378,19 @@ class ResultsOverviewPanel:
         pdf = None
         pdf_err = ""
         try:
+            import shutil
             import subprocess
+            if shutil.which("pdflatex") is None:
+                # Say what is true. The old code fell through to the generic
+                # no-log message, which guesses "binary missing or not
+                # executable?" -- and guessed wrong on a machine where
+                # pdflatex was installed and only its format was unreachable.
+                self._export_status.value = (
+                    "<span style='color:#dc3545'>pdflatex is not on PATH "
+                    "in this environment - use the LaTeX-ZIP "
+                    "(tex + images) button instead.</span>")
+                self._latex_source = tex
+                return
             # pdflatex needs writable TeX-MF variables; on this cluster the
             # real HOME paths are read-only and the format build would fail
             # ("I can't find the format file pdflatex.fmt").
@@ -1318,6 +1406,11 @@ class ResultsOverviewPanel:
                 os.makedirs(os.path.join(tmp_texmf, "web2c"), exist_ok=True)
                 for var in ("TEXMFHOME", "TEXMFVAR", "VARTEXMF"):
                     env[var] = tmp_texmf
+                # ... and carry the installation's prebuilt format into that
+                # tree: an empty TEXMFVAR is not enough, because kpathsea
+                # looks for pdflatex.fmt ONLY under TEXMFVAR-class paths, so
+                # emptying it makes pdflatex exit before it writes a log.
+                fmt_problem = _seed_pdflatex_format(tmp_texmf)
                 with open(os.path.join(td, "doc.tex"), "w",
                           encoding="utf-8") as fh:
                     fh.write(tex)
@@ -1351,8 +1444,7 @@ class ResultsOverviewPanel:
                     pdf_err = repr(exc)
                 # Diagnose the silent failure path: without the last
                 # log lines the status shows only "unavailable" and the
-                # real cause (format build, missing binary, LaTeX error)
-                # stays invisible.
+                # real cause (format build, LaTeX error) stays invisible.
                 if pdf is None:
                     log = os.path.join(td, "doc.log")
                     if os.path.exists(log):
@@ -1360,17 +1452,34 @@ class ResultsOverviewPanel:
                                   errors="replace") as fh:
                             tail = fh.read().splitlines()[-6:]
                             pdf_err = " | ".join(tail)
+                    elif fmt_problem:
+                        # The format never got into the tree, so pdflatex
+                        # could not start: name that, not a missing binary.
+                        pdf_err = fmt_problem
                     elif pdf_err:
                         pdf_err = f"pdflatex failed: {pdf_err}"
                     else:
-                        pdf_err = ("pdflatex produced no log (binary "
-                                   "missing or not executable?)")
+                        # No log and no exception: report pdflatex' own
+                        # words. `capture_output` keeps them; dropping them
+                        # is what forced the old message to guess.
+                        detail = ""
+                        for stream in (proc.stderr, proc.stdout):
+                            text = (stream or b"").decode(
+                                "utf-8", "replace").strip()
+                            if text:
+                                detail = text.splitlines()[-2:]
+                                detail = " | ".join(
+                                    line.strip() for line in detail)
+                                break
+                        pdf_err = (f"pdflatex exited "
+                                   f"{proc.returncode} and wrote no log: "
+                                   f"{detail or 'no output'}")
         except Exception as exc:  # noqa: BLE001 - pdflatex optional
             pdf = None
             pdf_err = repr(exc)
         # PDF only: the editable source ships in the LaTeX-ZIP button
         # (results.tex + all referenced images, consistent names).
-        if pdf:
+        if pdf:  # noqa: SIM108 - the branches set different status text
             self._export_status.value = (
                 "<span style='color:#856404'>Transferring the PDF ...</span>")
             self._export_bytes("results_overview.pdf",
