@@ -46,8 +46,10 @@ from typing import Any, Callable
 
 from . import repl_render as rr
 from .harness_rows import HarnessText
-# The three groups extracted from this module. Imported for the re-export and
-# for the live bindings below; nothing in them imports this module back.
+# The three groups extracted from this module, imported for the re-export:
+# every name below is the same object the new module defines, so an importer
+# of `repl` and an importer of the new module share one class or function.
+# Nothing in them imports this module back.
 from .repl_fresh import (
     _DEFAULT_FRESH_BUDGET,
     _FRESH_CONTEXT_MARKER,
@@ -3207,6 +3209,8 @@ class TerminalAgent:
         except Exception:
             pass
 
+
+
     # -- the framed idle prompt ------------------------------------------
     #: How often the idle prompt looks for work that finished. The read
     #: loop ticks ten times a second; asking the job registry that often
@@ -3895,6 +3899,7 @@ class TerminalAgent:
             """A decoder-shaped blank, so _clear_box can size a box."""
             buffer = ""
             cursor = 0
+
 
         def _view(decoder, selected: int | None = None) -> rb.BoxView:
             if search.active:
