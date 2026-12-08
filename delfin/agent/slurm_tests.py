@@ -150,6 +150,11 @@ def build_job(
     # does not neutralise a newline -- the payload landed on its own line
     # of the job script.  Resolving is also what makes the ``cd`` below
     # anchor the tree git archive is asked for, not a link to it.
+    # The raw value is held to the option rule first: resolving "-watch"
+    # makes it "<cwd>/-watch", and the leading dash the allow-list refuses
+    # would be gone before it is looked at.
+    if str(repo).startswith("-"):
+        raise ValueError(f"repo must not start with '-': {repo!r}")
     repo = _require(_SAFE_PATHLD, str(Path(repo).resolve()), "repo")
     ref = _require(_SAFE_REF, ref, "ref")
     if ".." in ref:
@@ -171,8 +176,7 @@ def build_job(
     # A directory named "evil\ntouch PWNED #" is allowed as a link NAME and
     # would be validated clean, and only ``resolve()`` turns it into the
     # name that lands on the script's command line. So the order is
-    # resolve -> validate the RESOLVED value -> quote it.
-    repo = _require(_SAFE_PATHLD, str(Path(repo).resolve()), "repo")
+    # resolve -> validate the RESOLVED value -> quote it (done above).
     # shell-quote everything that crosses into bash. Values are already
     # allow-listed above (no whitespace or metacharacter), so this is strict
     # defense-in-depth; it can no longer be the security boundary on its own.
