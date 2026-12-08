@@ -756,7 +756,16 @@ def _tick(start_tasks: bool) -> dict:
     # pick through ``held_by_mass_failure``, which answers
     # ``hold-store-unreadable`` while the store cannot be read.
     unreadable_marker = wave.root() / ".guard-unreadable"
-    if store_unreadable():
+    # F7: "unreadable" means the store is still unreadable AFTER this tick's
+    # own pass. ``_load`` quarantines a damaged store on the way in, so by the
+    # time this line runs the file is absent and ``store_unreadable()`` is
+    # False -- measured 2026-12-08: with only that test, the announcement came
+    # on the SECOND interval and episode 2 (after a repair) was doubly late.
+    # A quarantine this tick performed IS the episode, so ``_STORE_NOTE``
+    # counts as unreadable here; the marker then keeps the next interval
+    # silent until the store reads again.
+    store_is_unreadable = bool(_STORE_NOTE) or store_unreadable()
+    if store_is_unreadable:
         if not unreadable_marker.exists():
             _attention("session_state", "Swarm hold store unreadable: not "
                        "starting until .guard.json is repaired",

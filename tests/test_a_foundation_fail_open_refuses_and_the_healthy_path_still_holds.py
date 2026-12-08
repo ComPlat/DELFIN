@@ -28,6 +28,15 @@ from delfin.agent.swarm import guard, land, landcheck, wave
 
 _MODEL = "alias-a-model-the-tick-holds"
 
+#: The episode door: the title ``guard._attention`` gives the hold-store
+#: event, measured from a real ``guard.tick()``. The ``security_events``
+#: record (``guard_state_unreadable (swarm)``) is a SEPARATE door: its dedup
+#: key is ``detail[:120]`` and the detail naming the quarantine stamp is 151
+#: characters, so the stamp falls past the cut and a second episode is
+#: deduped there. That is why this test counts the attention event.
+_STORE_EVENT = ("Swarm hold store unreadable: not starting until "
+                ".guard.json is repaired")
+
 
 # -- F1: a duty that measured nothing is not a clean one ----------------------
 
@@ -85,7 +94,31 @@ def test_a_docs_only_branch_is_still_measured_by_the_invariant_suites(tmp_path):
     assert tests, ("a docs-only branch selected no test, so the duty that "
                    "measures it would measure nothing")
     assert land.INVARIANT_SUITES[0] in tests, tests
+    # The enumerator reaches the selection through the base's listing, not
+    # through INVARIANT_SUITES, so the two assertions above are two rules and
+    # not a restatement of one. Measured 2026-12-08: patching
+    # ``land.INVARIANT_SUITES`` to () left the enumerator selected, which is
+    # what this second name is here for.
     assert "tests/test_every_capability_has_a_caller.py" in tests, tests
+
+    # An assertion that cannot fail is not a test, so name the input that
+    # would make each one fail and check that it does. Measured 2026-12-08 on
+    # this repo: emptying ``INVARIANT_SUITES`` drops the first name from the
+    # selection while the enumerator still arrives -- so the two assertions
+    # above are two rules, and the first one is falsifiable.
+    saved = land.INVARIANT_SUITES
+    try:
+        land.INVARIANT_SUITES = ()
+        without, _ = land.consuming_tests(repo, "HEAD~1")
+    finally:
+        land.INVARIANT_SUITES = saved
+    assert land.INVARIANT_SUITES[0] not in without, (
+        "the first assertion cannot fail: the invariant name is selected even "
+        f"with INVARIANT_SUITES emptied, so it is not measuring that rule "
+        f"({sorted(without)})")
+    assert "tests/test_every_capability_has_a_caller.py" in without, (
+        "the enumerator is not independent of INVARIANT_SUITES, so the two "
+        f"assertions restate one rule ({sorted(without)})")
 
 
 # -- F7: an unreadable hold store is not "nothing is held" --------------------
@@ -329,3 +362,85 @@ def test_a_chain_over_the_scan_cap_is_not_active_either(tmp_path, monkeypatch):
     assert refused == ["audit_log"], (
         "a chain the cap skipped reading did not refuse an unattended start: "
         f"{[(getattr(x, 'key'), x.state) for x in layers]}")
+
+
+def test_the_tick_warns_once_per_episode_and_again_on_the_next(waves_root,
+                                                              monkeypatch):
+    """F7, the report-once half the reader alone does not cover.
+
+    ``tick`` announces a store it could not read ONCE per episode, keyed by a
+    marker beside the store, and clears the marker when the store reads
+    again. Four inputs would each fail it, and this measures all four:
+
+    * announcing on EVERY interval -- a person woken every minute by the same
+      unread door;
+    * announcing LATE -- the announcement must come from the tick that found
+      the damage, not the one after it (measured 2026-12-08: gating on
+      ``store_unreadable()`` alone announced on the SECOND interval, because
+      ``_load`` has already quarantined the file by then);
+    * never clearing the marker -- the NEXT episode, after a repair, then
+      stays silent;
+    * announcing on a healthy store -- an alarm nobody can act on.
+
+    The count asserted is the ``_attention`` event (``_STORE_EVENT``), which
+    is the once-per-episode door. ``_load``'s own
+    ``security_events.record_once`` is a SEPARATE door and is not counted
+    here: its dedup key is ``detail[:120]`` and the detail naming the
+    quarantine stamp is 151 characters, so a second episode is deduped there
+    (measured; see the constant's comment). The episode door is the one that
+    must fire on time, and it is what this test pins.
+    """
+    from delfin.agent import attention
+
+    inbox = waves_root / "attention.json"
+    monkeypatch.setattr(attention, "_inbox_path", lambda: inbox)
+
+    def store_titles() -> list[str]:
+        """Hold-store ``_attention`` events this run recorded, oldest first.
+
+        Read through the module's own reader (``attention._load_events``),
+        not a second parse, and on the exact title ``guard._attention``
+        emits -- so an event from any other guard path cannot satisfy it.
+        """
+        return [str(e.get("title", "")) for e in attention._load_events()
+                if str(e.get("title", "")) == _STORE_EVENT]
+
+    path = guard._state_file()
+    marker = waves_root / ".guard-unreadable"
+    damaged = '{"model_holds": {"' + _MODEL + '": '      # truncated
+
+    # -- episode 1: the tick that FINDS the damage is the one that says it ---
+    path.write_text(damaged)
+    guard.tick()
+    assert len(store_titles()) == 1, (
+        "the tick that found the damaged store did not announce it: "
+        f"{store_titles()}")
+    assert marker.exists(), (
+        "no episode marker was left, so the next interval announces again "
+        f"(files: {sorted(p.name for p in waves_root.iterdir())})")
+
+    # -- the same episode, further intervals: silent ------------------------
+    guard.tick()
+    guard.tick()
+    assert len(store_titles()) == 1, (
+        f"the same episode announced more than once: {store_titles()}")
+
+    # -- repair, then tick: the marker is cleared ---------------------------
+    path.write_text(json.dumps({"model_holds": {_MODEL: {"kind": "mass"}}}))
+    guard.tick()
+    assert not marker.exists(), (
+        "a repaired store left the episode marker behind, so the NEXT "
+        "episode would stay silent")
+
+    # -- episode 2: damaged again -- announced again ------------------------
+    path.write_text(damaged)
+    guard.tick()
+    assert len(store_titles()) == 2, (
+        "a second episode of damage stayed silent, so the first episode's "
+        f"marker was never cleared: {store_titles()}")
+
+    # -- a healthy store announces nothing about itself ---------------------
+    path.write_text(json.dumps({"model_holds": {}}))
+    guard.tick()
+    assert len(store_titles()) == 2, (
+        f"a healthy tick announced the hold store: {store_titles()[2:]}")
