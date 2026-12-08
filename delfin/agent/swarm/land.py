@@ -487,6 +487,13 @@ INVARIANT_SUITES = (
     "tests/test_the_tool_surface_is_exercised.py",             # tool inventory
     "tests/test_every_file_has_a_licence_by_reuse.py",         # licence guard
     "tests/test_license_guard.py",
+    # The two repo-wide ratchets the land stage USED TO re-implement as its own
+    # selections (a weaker second copy: a whole-file AST read of every changed
+    # module, no `# best-effort:` marker, no shrinking pin). They read the whole
+    # tree, so no diff selects them; naming them here is what puts them on the
+    # MERGED tree and on the base as its control, which the copies never did.
+    "tests/test_no_silent_fail_open_in_a_security_module.py",  # fail-open census
+    "tests/test_a_test_is_bound_to_delfin_not_to_a_machine.py",  # host binding
 )
 
 
@@ -519,10 +526,13 @@ INVARIANT_SUITES = (
 ENUMERATOR_GLOB = "tests/test_every_*.py"
 
 
-def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str]:
+def consuming_tests(wt: Path, base: str = "origin/main",
+                    rev: str = "HEAD") -> tuple[list[str], str]:
     """The test files that CONSUME what the branch changed, mechanically.
 
-    Input: the member's worktree and its base. Output: ``(tests, why)``
+    Input: the member's worktree, its base, and the tip to measure (``rev``:
+    ``HEAD`` for the member's own worktree, another ref for a replay of a
+    landed branch). Output: ``(tests, why)``
     where ``tests`` are paths of ``tests/*.py`` relative to the worktree,
     sorted, and ``why`` is "" or one sentence saying what could not be read
     (then ``tests`` is empty, because a partial duty run would report green
@@ -549,7 +559,7 @@ def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str
     """
     import re
     from . import member_files
-    files = git(["diff", "--name-only", f"{base}...HEAD"], wt).stdout.split()
+    files = git(["diff", "--name-only", f"{base}...{rev}"], wt).stdout.split()
     if not files:
         return [], "the branch changes nothing beyond its base"
     changed_tests = sorted(f for f in files
@@ -557,7 +567,8 @@ def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str
     product = [f for f in files
                if not f.startswith("tests/") and f.endswith(".py")]
     try:
-        listing = git(["ls-files", "tests/"], wt).stdout.split()
+        listing = git(["ls-tree", "-r", "--name-only", rev, "tests/"],
+                      wt).stdout.split()
     except Exception as exc:
         return [], f"the branch's test files cannot be listed ({exc})"
     # Item 11: the invariant lists are taken from the BASE's listing, not the
@@ -625,8 +636,19 @@ def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str
             tests.add(t)
             continue
         try:
-            text = member_files.read_text(wt, t, limit=1 << 22)
-        except OSError as exc:
+            if rev == "HEAD":
+                text = member_files.read_text(wt, t, limit=1 << 22)
+            else:
+                # A replay measures another tip, so the TEXT has to come from
+                # that tip too -- reading the worktree's copy would mix two
+                # trees into one selection. Read through the one reader of a
+                # revision's files (`quality.rev_blobs`).
+                from delfin.agent.quality import rev_blobs
+                got = rev_blobs(wt, rev, lambda p: p == t)
+                if not got:
+                    continue
+                text = got[0][1].decode("utf-8", "replace")
+        except (OSError, ValueError) as exc:
             return [], f"{t} cannot be read to see what it consumes ({exc})"
         if want.search(text):
             tests.add(t)
@@ -996,8 +1018,27 @@ def proof_refusal(wt: Path, base: str, *, run: str = "", tid: str = "") -> str:
     return ""
 
 
+def _resolved_base(wt: Path, base: str = "origin/main", *, run: str = "",
+                   repo=None) -> dict:
+    """The base this duty measures against, resolved ONCE (its one home).
+
+    Every duty of the land stage -- :func:`test_duty` and
+    :func:`land_check` -- starts here, so the wave's two phases cannot fetch
+    the same ref separately and disagree about what "main" was: they share one
+    resolution, one ``refreshed`` record and one SHA.
+
+    Output: :func:`landcheck.resolve_base`'s dict -- ``sha`` the commit, or
+    ``ok`` False with ``why`` for a ref that never resolved (the caller
+    REFUSES; a fall-back to the ref NAME would measure in the member's own
+    worktree after all, which is the defect this exists for). A value that is
+    not a git ref raises ``ValueError`` from :func:`landcheck.check_base`.
+    """
+    from . import landcheck
+    return landcheck.resolve_base(wt, base, run=run, repo=repo)
+
+
 def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "",
-              timeout: int = 7200) -> dict:
+              timeout: int = 7200, resolved: dict | None = None) -> dict:
     """The lander's test phase: the CONSUMING tests, both trees, once each.
 
     The land stage's test duty, as code the land stage provides and the
@@ -1030,6 +1071,27 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
     import tempfile
     import xml.etree.ElementTree as ET
     started = time.monotonic()
+    # Backlog 26: ``base`` reached git BY NAME from the member's worktree, so a
+    # member's own ``config.worktree`` chose what "origin/main" meant (measured
+    # 2026-12-06: a bundle fetched ITS main and measured clean against itself).
+    # Resolved ONCE, in the OPERATOR's repository, through the helper this duty
+    # shares with :func:`land_check` -- so the two phases of one landing measure
+    # against the same commit and neither re-fetches the ref.
+    try:
+        resolved = resolved or _resolved_base(wt, base, run=run)
+    except ValueError as exc:
+        return {"ok": False, "why": f"the base is not usable: {exc}", "tests": [],
+                "seconds": round(time.monotonic() - started, 1),
+                "pre_existing": [], "own": [], "recorded": False}
+    # A ref that never resolved names no commit at all. Falling back to the NAME
+    # would hand the unresolved name to every call below, i.e. measure against
+    # the member's own main after all. Refuse instead.
+    if not resolved.get("sha"):
+        return {"ok": False,
+                "why": f"the base is not usable: {resolved.get('why')}",
+                "tests": [], "seconds": round(time.monotonic() - started, 1),
+                "pre_existing": [], "own": [], "recorded": False}
+    base = str(resolved["sha"])
     tests, why = consuming_tests(wt, base)
     if why:
         return {"ok": False, "why": why, "tests": [], "seconds": 0.0,
@@ -1162,7 +1224,7 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
 
 
 def land_check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "",
-               timeout: int = 7200) -> dict:
+               timeout: int = 7200, resolved: dict | None = None) -> dict:
     """The lander's SELF-CHECK: the four measurements a brief cannot make.
 
     The one entry the CLI (``delfin-agent swarm wave land-test``), the MCP tool
@@ -1186,10 +1248,16 @@ def land_check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str =
     Kept separate from :func:`test_duty` rather than folded into it, because the
     two answer different questions: ``test_duty`` is "do the tests that consume
     this change pass", this one is "would this bundle have survived the review
-    that refused the last two". A caller that needs both (the stage) runs both.
+    that refused the last two". A caller that needs both (the stage) runs both,
+    and both start from :func:`_resolved_base`.
+
+    ``resolved`` is :func:`_resolved_base`'s answer when the caller already has
+    it: the two duties then measure against the SAME commit and the ref is
+    fetched once per landing, not once per phase.
     """
     from . import landcheck
-    return landcheck.run(wt, base, run=run, tid=tid, timeout=timeout)
+    return landcheck.run(wt, base, run=run, tid=tid, timeout=timeout,
+                         resolved=resolved)
 
 
 
