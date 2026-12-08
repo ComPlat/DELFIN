@@ -1,0 +1,33 @@
+#!/bin/bash
+# CHAMPION SUBTRACTION GUARD -- install into ComPlat/DELFIN/.git/hooks/commit-msg
+#
+#   cp $HOME/agent_workspace/MANTA2/harness/hooks/commit-msg \
+#      $HOME/ComPlat/DELFIN/.git/hooks/commit-msg && chmod +x <target>
+#
+# The canonical copy lives HERE, in the versioned private repo, because .git/hooks is not
+# tracked by git and a guard that can silently vanish is not a guard.
+#
+# Refuses a commit that REMOVES entries from _CHAMPION_FLAGS unless the message carries
+#   AB:<label>                       (results/verdict_<label>.json must exist), or
+#   CHAMPION-SUBTRACT-ACK: <reason>  (deliberate, and written down)
+# Pure additions and commits that do not touch cli_manta.py pass silently.
+#
+# Why this exists: 2026-07-04, f8141ce3 removed twenty mechanisms in one commit with no A/B.
+# Every gate term in loop.py judges a RUN; a commit that shrinks the champion never runs one.
+# Addition was measured, subtraction was free.  Five weeks, and half the FF-free coverage.
+#
+# Deliberate override of everything: git commit --no-verify -- aber DENK NACH.
+set -u
+
+GUARD="$HOME/agent_workspace/MANTA2/harness/champion_guard.py"
+
+# FAIL OPEN if the guard is unavailable: this must never be the reason an unrelated commit
+# cannot be made.  It blocks only when it actually runs AND actually finds a bare subtraction.
+if [ ! -f "$GUARD" ]; then
+  echo "champion_guard: $GUARD not found -- subtraction guard SKIPPED for this commit." >&2
+  exit 0
+fi
+command -v python3 >/dev/null 2>&1 || exit 0
+
+python3 "$GUARD" --commit-msg "$1" || exit 1
+exit 0

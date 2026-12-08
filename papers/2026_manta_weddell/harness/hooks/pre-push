@@ -1,0 +1,95 @@
+#!/bin/bash
+# ÖFFENTLICHKEITS-SPERRE -- install into ComPlat/DELFIN/.git/hooks/pre-push
+#
+#   cp $HOME/agent_workspace/MANTA2/harness/hooks/pre-push \
+#      $HOME/ComPlat/DELFIN/.git/hooks/pre-push && chmod +x <target>
+#
+# Die kanonische Kopie liegt HIER, im versionierten privaten Repo, weil .git/hooks nicht
+# mitversioniert wird -- "a guard that can silently vanish is not a guard".
+#
+# WARUM ES DAS GIBT.  Die oberste Projektregel lautet: `agent_workspace` ist privat und wird
+# immer gepusht; `ComPlat/DELFIN` ist ÖFFENTLICH und nichts geht ohne ausdrückliche Freigabe
+# des Users hinaus.  Am 2026-08-06 wurde gemessen, dass diese Regel NULL mechanische Deckung
+# hatte: `"Bash(git push *)"` steht vorab erlaubt in .claude/settings.local.json, und es gab
+# in keinem der beiden Repos einen pre-push-Hook.  Der einzige Grund, warum in dieser Sitzung
+# nichts hinausging, war ein Sitzungs-Klassifikator -- also Zufall, nicht Schutz.
+#
+# Zusätzlich: dieses Repo trägt auf ~30 Zweigen von VOR dem Lizenzwächter (2026-06-09) noch
+# CCDC-abgeleitete Dateien (mogul_bounds.py, grip_*, CCDC_REFERENCE_DATASET_*.md).  Der
+# pre-commit-Guard sieht die nicht -- er prüft nur, was NEU committet wird.  Ein `git push`
+# ohne Refspec schiebt sie mit hinaus.
+#
+# ⚠ Diese Sperre fällt bewusst GESCHLOSSEN aus, entgegen dem sonstigen Projektprinzip
+# "bei fehlendem Werkzeug offen ausfallen".  Begründung: ein Push ist UNUMKEHRBAR und
+# öffentlich.  Der Hook ist self-contained -- es gibt kein externes Skript, das fehlen könnte,
+# also kann er nicht aus Versehen blockieren.  Die Freigabe ist eine Zeile.
+set -u
+
+REMOTE="${1:-}"
+URL="${2:-}"
+
+# ===== CSD-WACHE (09.10.2026) -- gilt fuer JEDEN Fernzugriff, auch private-backup, ohne Freigabe-Schalter =====
+# Der Umzugszweig der WEDDELL-Kopie (lokal: lokal-csd/weddell-move-nicht-pushen, und backup/weddell-move-pre-resync-*)
+# traegt in der Historie die CSD-Pyramidentabelle.  Die privaten Backup-Zweige damit wurden am 09.10. geloescht;
+# Sync-Ziel fuer Freeze und Ship ist der saubere Squash-Zweig work/2026-10-09-weddell-ship.  Gesperrt wird ein Push,
+# wenn (1) der Zweig unter lokal-csd/ liegt, (2) einer der Commits unten Vorfahr ist, oder (3) ein nicht schon
+# auf dem Ziel liegender Commit die alte Tabelle (weddell/detectors/_pyramid_env_ceilings.py, auch unter delfin/)
+# beruehrt.  Dieselbe Liste: harness/freeze/freeze.py CSD_COMMITS.
+CSD_COMMITS="a5df0349 b95ca0c7 4faf8590 cd02eb25 0c9779f8"
+CSD_PFADE="weddell/detectors/_pyramid_env_ceilings.py delfin/weddell/detectors/_pyramid_env_ceilings.py"
+NULL=0000000000000000000000000000000000000000
+CSD_SPERRE=0
+while read -r LREF LSHA RREF RSHA; do
+  [ -z "${LSHA:-}" ] && continue
+  [ "$LSHA" = "$NULL" ] && continue                      # Loeschen eines Fernzweigs
+  case "$LREF" in refs/heads/lokal-csd/*|lokal-csd/*)
+    echo "CSD-WACHE: $LREF liegt unter lokal-csd/ (Umzugshistorie mit CSD-Tabelle) -- nie pushen." >&2; CSD_SPERRE=1 ;;
+  esac
+  for C in $CSD_COMMITS; do
+    V=$(git rev-parse --verify --quiet "$C^{commit}" 2>/dev/null) || continue
+    if git merge-base --is-ancestor "$V" "$LSHA" 2>/dev/null; then
+      echo "CSD-WACHE: $LREF enthaelt den CSD-Commit $C -- Push gesperrt." >&2; CSD_SPERRE=1
+    fi
+  done
+  if [ "${RSHA:-$NULL}" != "$NULL" ] && git cat-file -e "$RSHA^{commit}" 2>/dev/null; then BEREICH="$LSHA ^$RSHA"
+  else BEREICH="$LSHA --not --remotes=$REMOTE"; fi
+  # shellcheck disable=SC2086
+  T=$(git log --format=%h $BEREICH -- $CSD_PFADE 2>/dev/null | head -n 5 | tr '\n' ' ')
+  if [ -n "$T" ]; then
+    echo "CSD-WACHE: $LREF bringt Commit(s), die die alte CSD-Tabelle beruehren: $T-- Push gesperrt." >&2; CSD_SPERRE=1
+  fi
+done
+if [ "$CSD_SPERRE" = 1 ]; then
+  echo "  Sauberer Weg: nur den Squash-Zweig work/2026-10-09-weddell-ship pushen (freeze.py Schritt 9)." >&2
+  exit 1
+fi
+
+# Nur der öffentliche Fernzugriff ist gesperrt.  Private Spiegel/Backups laufen durch.
+case "$URL" in
+  *ComPlat/DELFIN*|*complat/delfin*) ;;
+  *) exit 0 ;;
+esac
+
+if [ "${DELFIN_PUBLIC_PUSH_ACK:-0}" = "1" ]; then
+  echo "pre-push: DELFIN_PUBLIC_PUSH_ACK=1 -- oeffentlicher Push nach $REMOTE freigegeben." >&2
+  exit 0
+fi
+
+echo "" >&2
+echo "BLOCKIERT: Push nach $REMOTE ($URL) -- das ist das OEFFENTLICHE Repo." >&2
+echo "" >&2
+echo "  Die oberste Projektregel: agent_workspace ist privat und wird immer gepusht;" >&2
+echo "  ComPlat/DELFIN ist oeffentlich und nichts geht ohne deine Freigabe hinaus." >&2
+echo "  Bis 2026-08-06 hatte diese Regel KEINE mechanische Deckung -- git push war in" >&2
+echo "  settings.local.json vorab erlaubt und es gab keinen pre-push-Hook." >&2
+echo "" >&2
+echo "  Zusaetzlich zu pruefen, bevor du freigibst:" >&2
+echo "    * ~30 Zweige auf origin stammen von VOR dem Lizenzwaechter (09.06.) und tragen" >&2
+echo "      mogul_bounds.py / grip_* / CCDC_REFERENCE_DATASET_*.md.  Der pre-commit-Guard" >&2
+echo "      sieht sie nicht -- er prueft nur NEU committete Dateien." >&2
+echo "    * Ein Ship setzt laut SHIP_PATH.md eine abgeschlossene 50k-Validierung voraus." >&2
+echo "" >&2
+echo "  Freigeben (bewusst, einmalig):" >&2
+echo "    DELFIN_PUBLIC_PUSH_ACK=1 git push $REMOTE <refspec>" >&2
+echo "" >&2
+exit 1
