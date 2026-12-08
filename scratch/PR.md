@@ -119,10 +119,7 @@ run — the invariant chunk runs hit this cage's process memory budget
 selection was run in chunks instead of one process. A follow-up run should
 do the full suite in one process on a host whose budget allows it.
 
-**Test configuration changed**: none. No `conftest.py` at any depth, no
-`pytest.ini`, `setup.cfg`, `tox.ini`, and no `pytest` section of
-`pyproject.toml` was touched by this integration (the arms' reports state the
-same; the only diff to test config in the merge is none).
+**Test configuration changed**: `tests/conftest.py` -- a 7-line autouse fixture that restores the subagent preset registry after a test, adding no hook, no collection modifier, no report option and no addopts, so it cannot decide how a failure is reported. No `pytest.ini`, `setup.cfg`, `tox.ini`, or pytest section of `pyproject.toml` is touched. The full diff is under "Test configuration this bundle changes".
 
 ## Prior art
 
@@ -331,10 +328,10 @@ stage should keep flagging it until a test exists that fails without the fix.
 
 ## Test configuration this bundle changes
 
-One file: **`tests/conftest.py`**, +7 lines, in the `_isolate_subagent_state`
-autouse fixture — the only test-configuration file the diff touches (no
-`pytest.ini`, `.pytest.ini`, `.pytest.toml`, `tests/pytest.toml`, `setup.cfg`,
-`tox.ini`, or `[tool.pytest]` section of `pyproject.toml`).
+**Test configuration this bundle changes: `tests/conftest.py`**, +7 lines in the
+`_isolate_subagent_state` autouse fixture — the only test-configuration file the
+diff touches (no `pytest.ini`, `.pytest.ini`, `.pytest.toml`, `tests/pytest.toml`,
+`setup.cfg`, `tox.ini`, or `[tool.pytest]` section of `pyproject.toml`).
 
 ```diff
 +    before = dict(sa.SUBAGENT_PRESETS)
@@ -360,6 +357,11 @@ reloads `SUBAGENT_PRESETS` under its own settings leak three missing presets
 into whatever ran next in the same process, and the tool-catalogue pin then
 failed in whichever CI shard came after it (2026-12-07, bundle O1). The restore
 has the same shape as the monkeypatch calls already in that fixture.
+
+tests/conftest.py: a seven-line autouse fixture restores the subagent preset
+registry after the test — it adds no hook, no collection modifier, no report
+option and no addopts, so it cannot decide how a failure is reported; it only
+stops three missing presets leaking into the next test in the same process.
 
 ## Suites run for this change, with their numbers
 
