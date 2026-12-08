@@ -16,11 +16,14 @@ both tables: every pair of same-dimension symbols each table accepts must
 give the same float it gave before, and a cross-dimension pair must still be
 refused by each table, in its own vocabulary.
 
-RED on the base for every test here: ``delfin.common.units.affine`` does not
-exist there, so the import fails and no number is compared. See
-``scratch/PR.md`` for the counts on both trees.
+RED on the base for four of the six tests here: ``delfin.common.units.affine``
+does not exist there, so the import of it fails and no number is compared. The
+two that stay GREEN on the base are the never-worse side of the pair -- each
+table still refuses a cross-dimension conversion and the two tables still
+disagree about ``K`` -- and they are here to prove the merge changed no
+meaning. See ``scratch/PR.md`` for the per-test counts on both trees.
 
-Neutron: the comparison is between the two tables' OWN results and the
+Note: the comparison is between the two tables' OWN results and the
 shared function, never between the two tables -- those differ, and that
 difference is the point.
 """

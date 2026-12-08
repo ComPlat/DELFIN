@@ -1,22 +1,33 @@
-"""The two path lists are one diff read, and it keeps the guarantees.
+"""The two path lists are one diff read, and the diff read fails closed.
 
 ``landcheck.changed_paths`` ("every path the bundle changes") and
 ``landcheck._new_paths`` ("the paths the bundle creates") were two bodies
-around one ``git diff --name-only`` call, and the copy had already drifted
-from the original: ``_new_paths`` split the output on whitespace instead of
-on ``-z`` (so a path with a space read as two paths, neither of which
-exists) and skipped the failed-diff check (so a ``git diff`` that refused
-read as "the bundle creates no file"). Both are silent wrong answers in the
-land gate: they empty a selection instead of reporting that it could not be
-made.
+around one ``git diff --name-only`` call. The copy at ``f1ba57c26`` had
+drifted from the original: ``_new_paths`` split the output on whitespace
+instead of on ``-z`` and skipped the failed-diff check. That drift was
+already repaired on the base this branch lands on -- ``9b561004f`` gave
+``_new_paths`` its own ``-z`` and exit check -- so on today's base the two
+bodies AGREE, and ``_new_paths`` no longer answers a space-containing path
+wrongly. What the base still lacks is a single body: the same question, with
+the same two guarantees, is written out twice, and a second copy is a second
+place for them to drift again.
 
-What is measured here is the DUTY, not the helper: ``landcheck.run`` is the
+So the tests below are of two kinds, and their docstrings say which they are:
+
+* **RED on the base** -- the class ``config_files`` / ``removed_invariants``
+  raises out of ``landcheck.run`` when a diff is refused, so the duty answers
+  nothing instead of recording NOT MEASURED.
+* **Green on the base, and kept as a regression guard** -- the space case and
+  the two-lists-agree case already hold on the base. They are here because
+  they FAIL on the drifted body (measured by planting it back), so they pin
+  the guarantee the single body must keep, not a defect this branch repairs.
+
+What is measured is the DUTY, not the helper: ``landcheck.run`` is the
 function the land stage calls, and its ``untouched_tests`` and ``text_only``
 classes are the two callers. Each test plants a bundle in a real git
 repository and reads the class the land gate produces.
 
-RED on the base for the reason each test states; ``scratch/PR.md`` carries
-the counts for both trees.
+The per-test base/branch counts are in ``scratch/PR.md``.
 """
 
 from __future__ import annotations
@@ -82,11 +93,14 @@ def test_the_two_path_lists_come_from_one_diff(repo):
 def test_a_created_path_with_a_space_survives_into_the_classes(repo):
     """A created file whose name has a space is ONE path, not two.
 
-    ``text_only_decisions`` and ``product_untouched_tests`` both select on
-    ``_new_paths``. The copy that split on whitespace turned
-    ``delfin/with space.py`` into ``delfin/with`` and ``space.py`` -- neither
-    of which is a path in the repository -- so a module that exists was
-    silently outside every selection built on it.
+    GREEN on the base: ``9b561004f`` already gave ``_new_paths`` its ``-z``,
+    so this passes before the branch too. It is kept because it FAILS on the
+    drifted body -- the copy that split on whitespace turns
+    ``delfin/with space.py`` into ``delfin/with`` and ``space.py``, neither of
+    which is a path in the repository, so a module that exists was silently
+    outside every selection built on it. ``text_only_decisions`` and
+    ``product_untouched_tests`` both select on ``_new_paths``, so this pins
+    the guarantee the single body must keep.
     """
     repo.change("delfin/with space.py",
                 "def decide(text):\n"
@@ -104,16 +118,20 @@ def test_a_created_path_with_a_space_survives_into_the_classes(repo):
 def test_a_created_path_diff_that_fails_is_refused_not_empty(repo,
                                                               monkeypatch,
                                                               filter_letters):
-    """RED on the base: ``_new_paths`` ignored git's exit code.
+    """RED on the base: a refused diff raised out of ``run``.
 
     A ``git diff`` that failed or timed out (``safe_git`` turns a timeout
-    into a non-zero exit with empty stdout) read as "the bundle creates no
-    file", and with it ``text_only_decisions`` answered a clean ``[]`` for a
-    bundle nobody had looked at. After: the class cannot be measured, which
+    into a non-zero exit with empty stdout) raised straight out of
+    ``landcheck.run`` from the unguarded ``config_paths`` /
+    ``removed_invariants`` calls, so the duty answered nothing at all instead
+    of recording NOT MEASURED. After: the class cannot be measured, which
     ``blocking_findings`` reports as NOT MEASURED and never as clean.
 
     Both filters are driven: ``""`` is ``changed_paths`` and ``"A"`` is the
-    ``_new_paths`` selection, which now shares the one read.
+    ``_new_paths`` selection, which now shares the one read. The ``[]`` case
+    is the one that is RED on the base; ``[A]`` is GREEN there, because
+    ``9b561004f`` already gave ``_new_paths`` its own exit check, and it is
+    kept to pin that guarantee on the shared read.
     """
     import subprocess
     repo.change("delfin/fresh.py", "def fresh():\n    return 1\n")
