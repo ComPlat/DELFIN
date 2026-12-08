@@ -395,6 +395,23 @@ still carries the originals — a rewrite here would create a second, diverging
 copy of the same work. This paragraph is the report; the fix is a rebase on the
 arm branch with the edit applied there.
 
+**And a wider instance of the same defect, mine.** Measured over the branch:
+
+| `Co-Authored-By` lines in the message | commits |
+|---|---|
+| one | 38 |
+| two | 25 |
+| none | 9 |
+
+The 25 with two are all mine, from the moment I began typing the trailer into
+the message while the harness was already appending it: the same line, twice.
+I could not repair them here — the rewrite filter is refused on this branch,
+and correctly so, since it rewrites history. Every one of those commits is
+still local (no remote ref carries `w254`), so a person may reword them before
+or during the squash merge without touching anything published. The squash the
+gate composes takes the message once, which is why this is disclosed here
+rather than left to a reader to discover in `git log`.
+
 ## Test configuration changes
 
 **None.** `git diff --name-only origin/land/w196..HEAD` names no `conftest.py`
