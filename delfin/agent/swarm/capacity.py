@@ -56,9 +56,11 @@ The four measured rules, each from a defect on 2026-12-04:
    :func:`decide` answers ``held`` and writes no cap: a stop ends the members,
    so an interval measured across one reads as stalls and give-ups that no
    deployment caused. The FIRST pass after the flag is lifted does not judge
-   either -- it sweeps the evidence at its own clock, moves the window start to
-   it and answers ``held``, so the window the next pass opens cannot contain
-   anything the stop produced (2026-12-07 review of #1101).
+   either -- it sweeps the evidence at its own clock, records that clock in
+   the stop's mark as the earliest start of any later window and answers
+   ``held``, so the window the next pass opens cannot contain anything the
+   stop produced (2026-12-07 review of #1101). The settle is one pass whatever
+   fails, and a gap is told to a person (2026-12-08).
 
 The person's ``agent.swarm.model_caps`` is the hard bound; a decided cap is
 kept in the root's state file, keyed by the (provider, model) PAIR, and can
@@ -206,14 +208,18 @@ def audit_path() -> Path:
 
 
 def _stop_mark() -> Path:
-    """When the stop was last OBSERVED, as one line of decimal seconds.
+    """The stop's own record: one JSON object, ``{"seen": t}`` or ``{"seen": t, "settled": t}``.
 
-    The mark's presence is the signal -- a stop was seen and no pass has
-    settled it yet -- and its value is the clock of the most recent held pass,
-    which is what a person reading the root needs to see how long the stop has
-    been going on. It is NOT a window boundary: the boundary is the settling
-    pass's own clock (:func:`_settle_stop`), because evidence keeps arriving
-    after the last held pass (2026-12-07 review of #1101, probes a-c).
+    ``seen`` is the clock a stop was last OBSERVED at -- by the brake itself
+    (:func:`record_stop` from ``guard.emergency_stop``) or by a held pass --
+    and a mark without ``settled`` is the signal that a stop has to be settled
+    before anything is judged. ``settled`` is the clock of the pass that
+    settled it, and it is the LOWER BOUND of every later window's start
+    (:func:`decide`): the window cannot open before the settle, whatever the
+    state's ``at`` says. Kept here rather than in the state because a torn
+    state cannot take a clock, and a settle that depended on that write froze
+    the cap for good (review of #1101, 2026-12-08). The mark stays after the
+    settle as the record of the last stop; the next stop rewrites it.
 
     A file of its own rather than a field in the state, because the state and
     the audit row are what a stop leaves ABSOLUTELY untouched -- an existing
@@ -223,72 +229,55 @@ def _stop_mark() -> Path:
     return wave.root() / ".capacity.stopped"
 
 
-def _record_stop(now: float) -> None:
-    """Sweep what this held pass can see, and date the stop by its own clock.
+def record_stop(now: float) -> None:
+    """Record that a stop was seen at ``now``, so the next pass settles first.
 
-    Two things happen under the flag, and both matter:
-
-    * ``friction.sweep`` reads every member log from its cursor and stamps the
-      rows it finds with ``now``. Only a pass that sweeps can, so a line a
-      member wrote during the stop is otherwise first read by a LATER pass and
-      stamped with that pass's clock -- a clock the window being opened cannot
-      exclude it from (review of #1101, F2).
-    * the mark moves to ``now``, so the root says when the stop was last seen.
+    Called by every held pass and by ``guard.emergency_stop``: the brake is
+    the one place that knows of a stop no tick saw, and a stop set and cleared
+    between two ticks otherwise left nothing to settle, so the next tick judged
+    the stop's own stalled turns (review of #1101, 2026-12-08). It writes
+    ``seen`` and drops any earlier ``settled``: this is a new stop.
 
     The mark is MOVED, not written once: a stop that runs for hours has held
-    passes at several clocks, and the useful statement is the latest one. What
-    the boundary of the next window is stays the settling pass's decision, so
-    moving the mark forward can never hide evidence: whatever this pass did not
-    read, :func:`_settle_stop` reads at ITS clock and thereby places before the
-    window it opens.
-
-    Under the flag nothing is judged: this writes the ledger, the cursor and
-    the mark, never the state or the audit row, which an existing test pins.
-    Neither failure is raised over -- the pass holds either way, and a sweep
-    that failed now is repeated by the settling pass, which excludes what it
-    finds.
+    passes at several clocks, and the useful statement is the latest one. It
+    never writes the state or the audit row, which an existing test pins, and
+    a failure is not raised over -- the brake and the held pass go on either
+    way.
     """
     try:
-        from . import friction
-        friction.sweep(now=now)
-    except Exception:
-        pass
-    try:
-        write_text_atomic(_stop_mark(), f"{float(now)!r}\n")
+        _write_mark({"seen": float(now)})
     except OSError:
         pass
 
 
-def _stop_pending() -> bool:
-    """Whether a held pass saw a stop that no pass has settled yet.
+def _write_mark(mark: dict) -> None:
+    write_text_atomic(_stop_mark(), json.dumps(mark) + "\n")
 
-    FAIL CLOSED: a mark that cannot be LOOKED FOR is not an absent mark. The
-    question is asked with ``stat`` rather than ``exists`` for that reason --
-    ``Path.exists`` answers False for a permission error, and a stop nobody
-    could see must hold the decision, not release it.
+
+def _read_mark() -> dict | None:
+    """The stop mark, or ``None`` when there is none.
+
+    FAIL CLOSED: only "no such file" means no stop. A mark that exists and
+    cannot be read or parsed is a stop whose clocks are unknown --
+    ``{"unreadable": why}`` -- and is settled like any other, with a person
+    told (:func:`_settle_stop`).
     """
     try:
-        _stop_mark().stat()
+        text = _stop_mark().read_text()
     except FileNotFoundError:
-        return False
-    except OSError:
-        return True
-    return True
-
-
-def _clear_stop_since() -> None:
-    """Drop the mark: called by the settling pass once it opened the window.
-
-    Removed rather than consumed on read, so a window that was opened once
-    cannot be opened again by a second reader of the same stop.
-    """
+        return None
+    except OSError as exc:
+        return {"unreadable": f"{type(exc).__name__}: {str(exc)[:120]}"}
     try:
-        _stop_mark().unlink()
-    except OSError:
-        pass
+        got = json.loads(text)
+    except ValueError:
+        got = None
+    if not isinstance(got, dict):
+        return {"unreadable": "not a JSON object"}
+    return got
 
 
-def _settle_stop(now: float) -> str:
+def _settle_stop(now: float, mark: dict) -> str:
     """The first pass after a stop: date its evidence, open the window, judge nothing.
 
     A stop hides evidence in two shapes, and neither can be excluded by a
@@ -300,41 +289,54 @@ def _settle_stop(now: float) -> str:
     * turn records carry the member's own ``ts``, which is inside the stop.
 
     So this pass sweeps at ``now`` (which writes every byte the stop produced
-    into the ledger with this clock), writes ``at = now`` and judges nothing.
-    The window the NEXT pass opens starts at ``now``, and a row stamped ``now``
-    is excluded by ``since < t``: the stop's evidence is behind the cursor and
-    behind the boundary at once.
+    into the ledger with this clock), records ``settled = now`` in the mark and
+    judges nothing. The window the NEXT pass opens starts at ``now`` at the
+    earliest, and a row stamped ``now`` is excluded by ``since < t``: the
+    stop's evidence is behind the cursor and behind the boundary at once.
 
-    It writes the clock into the state -- a stop leaves the state untouched
-    while it is in force, but this pass runs after the flag is gone, and the
-    stale ``at`` of the last real decision is exactly what must not be kept.
-    No cap and no audit row: nothing is judged.
-
-    FAIL CLOSED. A sweep that raises leaves the ledger unfilled, a torn state
-    has no caps to keep and cannot take the clock, and either attempt that
-    fails keeps the mark: the pass answers ``held`` and the next one tries
-    again, rather than opening a window over evidence it never read.
+    ONE PASS, whatever fails. The settle used to hold and keep the mark when its
+    sweep raised or a torn state refused the clock, so every later pass
+    settled again and the cap froze with nobody told (review of #1101,
+    2026-12-08). Now a failed sweep is passed over as :func:`decide` passes
+    over it, and a mark that cannot take the clock is removed, so the next pass
+    judges. Either gap may let the stop's evidence into that window, so each is
+    said in the answer AND raised as an attention item. The only pass that
+    settles again is one whose mark can be neither written nor removed -- and
+    each such pass tells a person.
     """
     said = "the stop is over; this pass sweeps its evidence and starts the window here"
+    gaps = []
+    if mark.get("unreadable"):
+        gaps.append(f"the stop mark could not be read ({mark['unreadable']})")
     try:
         from . import friction
         friction.sweep(now=now)
-    except Exception as exc:      # noqa: BLE001 -- an unread stop's bytes are not judged
-        return (f"{said}, but the sweep failed ({type(exc).__name__}: "
-                f"{str(exc)[:120]}), so no window is opened yet")
-    st = _load()
-    if st.get("corrupt") and not (st.get("models") or {}):
-        # ``_save`` would refuse this write, and rightly: the caps are unknown.
-        return (f"{said}, but the caps are unknown (a torn state) until they "
-                "are rebuilt, so no window is opened yet")
-    st["at"] = now
+    except Exception as exc:      # noqa: BLE001 -- passed over, as decide does
+        gaps.append(f"the sweep failed ({type(exc).__name__}: {str(exc)[:120]}), "
+                    "so bytes written during the stop may be read into the next window")
     try:
-        _save(st)
+        seen = {"seen": float(mark["seen"])} if "seen" in mark else {}
+    except (TypeError, ValueError):
+        seen = {}
+    try:
+        _write_mark({**seen, "settled": float(now)})
     except OSError as exc:
-        return (f"{said}, but the clock could not be written "
-                f"({type(exc).__name__}: {str(exc)[:120]}), so no window is opened yet")
-    _clear_stop_since()
-    return said
+        gaps.append(f"the window start could not be recorded ({type(exc).__name__}: "
+                    f"{str(exc)[:120]}), so the next window may reach into the stop")
+        try:
+            _stop_mark().unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            gaps.append("the stop mark could not be removed either, so the next "
+                        "pass settles again")
+    if not gaps:
+        return said
+    detail = "; ".join(gaps)
+    from . import guard
+    guard._attention("session_state", "Swarm capacity: a stop was settled with gaps",
+                     detail)
+    return f"{said}, but {detail}"
 
 
 def _load() -> dict:
@@ -809,10 +811,13 @@ def _ledger_rows(since: float, until: float, kind: str,
     The pair is kept on each entry (repeats included) so a caller can count
     either the rows or the distinct members; :func:`_ledger_members` and
     :func:`_ledger_count` are the two readings of this one walk, so they
-    cannot drift apart. ``realrun:*`` rows are left out: a real-run probe
-    provokes the failure it measures, and ``friction`` stamps its lines with
-    the member's TASK model rather than the model the probe ran, so counting
-    them would lower a real model's cap for a test's evidence.
+    cannot drift apart.
+
+    A real-run probe's rows (``realrun:*``) count only as the provider's
+    statements (:data:`_PROBE_COUNTS`), and only when they are about the
+    model they are filed under (:func:`_probe_model`). Its other rows -- a
+    stall above all -- are the probe's own: it runs the member's change, not a
+    member, so they say nothing about how many members the model can carry.
     """
     from . import friction
     try:
@@ -821,12 +826,11 @@ def _ledger_rows(since: float, until: float, kind: str,
         return {}
 
     out: dict = {}
+    probes: dict = {}
     for r in rows:
         if str(r.get("kind") or "") != kind:
             continue
         if code is not None and str(r.get("code") or "") != code:
-            continue
-        if str(r.get("src") or "").startswith(friction._SRC_REALRUN):
             continue
         try:
             t = float(r.get("t"))
@@ -835,9 +839,47 @@ def _ledger_rows(since: float, until: float, kind: str,
         model = str(r.get("model") or "")
         if not model or not (since < t <= until):
             continue
-        out.setdefault(model, []).append(
-            (str(r.get("run") or ""), str(r.get("id") or "")))
+        pair = (str(r.get("run") or ""), str(r.get("id") or ""))
+        if str(r.get("src") or "").startswith(friction._SRC_REALRUN):
+            if kind not in _PROBE_COUNTS:
+                continue
+            if pair not in probes:
+                probes[pair] = _probe_model(*pair)
+            if probes[pair] not in ("", model):
+                continue
+        out.setdefault(model, []).append(pair)
     return out
+
+
+#: The ledger kinds a probe's row counts for: a refusal it retried through
+#: and a retry ladder it ran to the end. A probe reaches the provider's own
+#: endpoint (``realrun``: the cage forwards to it), so these are the provider
+#: saying it is saturated -- on the deployment the members share -- whoever
+#: sent the request. Dropping them read a saturated provider as clean and
+#: leaned toward MORE load on a shared host (review of #1101, 2026-12-08).
+_PROBE_COUNTS = frozenset({"api_retry", "giveup"})
+
+
+def _probe_model(run: str, tid: str) -> str:
+    """The model member ``tid``'s real-run probes ran, or "" when unknown.
+
+    ``realrun.run``'s own choice: the model ``scratch/realrun.json`` names,
+    else the member's task model. ``friction`` files a probe's lines under the
+    TASK model, so a probe that named another model wrote rows about that
+    model, which the caller leaves out. Unknown is not "another model": the
+    row is then kept, as a provider statement.
+    """
+    from . import realrun
+    try:
+        a = wave.load_state(run)["agents"][tid]
+    except Exception:
+        return ""
+    task = a.get("task") if isinstance(a.get("task"), dict) else {}
+    try:
+        req = realrun.read_request(Path(a["worktree"]))
+    except Exception:
+        req = {}
+    return str(req.get("model") or task.get("model") or "")
 
 
 def _ledger_members(since: float, until: float, kind: str,
@@ -930,13 +972,15 @@ def measure(since: float, until: float, live: list[dict] | None = None,
         if str(name):
             row(str(name))
     slow_ms = float(auto["slow_s"]) * 1000.0
-    #: model -> the ``(run, member)`` pairs a turn record already called a
-    #: stall. The ledger's zero-byte rows are unioned with this below, so a
-    #: member that stalled AND whose request was cut is one stalled member.
+    #: model -> the ``(run, member)`` pairs that stalled, from both sources:
+    #: the turn records here and the ledger's zero-byte rows below. ``stalls``
+    #: is the size of the union, so a member is one stall however many of its
+    #: turns -- or its delegates' turns -- stalled and however many of its
+    #: requests were cut.
     stalled: dict = {}
     for e in autoscale.member_records(since, until):
-        who = index.get((str(e.get("workflow_id") or ""),
-                         str(e.get("subagent_name") or "")), {})
+        member = autoscale.member_key(e)
+        who = index.get(member, {})
         model = str(e.get("model") or who.get("model") or "")
         if not model:
             continue
@@ -954,10 +998,7 @@ def measure(since: float, until: float, live: list[dict] | None = None,
             pass
         kind = autoscale.kind_of(e, slow_ms)
         if kind == "stall":
-            r["stalls"] += 1
-            stalled.setdefault(model, set()).add(
-                (str(e.get("workflow_id") or ""),
-                 str(e.get("subagent_name") or "")))
+            stalled.setdefault(model, set()).add(member)
         elif kind == "slow":
             r["slow"] += 1
         elif kind == "rate_limit":
@@ -984,9 +1025,10 @@ def measure(since: float, until: float, live: list[dict] | None = None,
     # #1101, F1). ``zero_byte`` keeps the ledger's own count, so a reader can
     # still see which signal moved the cap.
     for model, who in _ledger_members(since, until, "no_first_byte").items():
-        fresh = who - stalled.get(model, set())
         row(model)["zero_byte"] += len(who)
-        row(model)["stalls"] += len(fresh)
+        stalled.setdefault(model, set()).update(who)
+    for model, who in stalled.items():
+        row(model)["stalls"] = len(who)
     for model, n in _finals(since, until, index).items():
         row(model)["finals"] += n
     for model, r in rows.items():
@@ -1175,22 +1217,30 @@ def decide(*, live: list[dict] | None = None, now: float | None = None,
         # the decision's cannot disagree about whether this swarm is stopped.
         # The clock is remembered (in its own marker, never in the state) so a
         # later pass knows a stop has to be settled before a window is opened.
-        _record_stop(_now() if now is None else float(now))
+        record_stop(_now() if now is None else float(now))
         return {"decision": "held", "why": stopped}
     now = _now() if now is None else float(now)
     # The windows a stop covers are not measured, in any order evidence can
-    # arrive in. A held pass sweeps what it can see, but a member writes while
-    # the pass runs, and a turn record carries the member's own timestamp -- so
-    # the first pass after the clear would measure rows written during the stop
-    # whatever start it took. It therefore settles instead: sweep once more at
-    # its own clock, move the window start to it, judge nothing. Everything the
-    # stop produced is then before both the cursor and the boundary.
-    if _stop_pending():
-        why = _settle_stop(now)
-        return {"decision": "held", "why": why}
+    # arrive in. A member writes while a held pass runs, and a turn record
+    # carries the member's own timestamp -- so the first pass after the clear
+    # would measure rows written during the stop whatever start it took. It
+    # therefore settles instead: sweep at its own clock, record that clock as
+    # the earliest window start, judge nothing. Everything the stop produced is
+    # then before both the cursor and the boundary.
+    mark = _read_mark()
+    if mark is not None and "settled" not in mark:
+        return {"decision": "held", "why": _settle_stop(now, mark)}
     every = float(auto["interval_s"])
     st = _load()
     last = float(st.get("at") or 0)
+    try:
+        settled = float((mark or {}).get("settled") or 0)
+    except (TypeError, ValueError):
+        settled = 0.0
+    # The settle's clock bounds the start from below, independently of the
+    # state's ``at``: a torn state that cannot take a clock must not reopen the
+    # stop's interval.
+    last = max(last, settled)
     if last and now - last < every:
         return {"decision": "waiting", "next_in_s": round(every - (now - last), 1)}
     since = last if last else now - every

@@ -213,6 +213,109 @@ def test_a_member_that_stalled_and_was_cut_is_one_member(swarm):  # noqa: F811
     assert row["cap"] == 16, row
 
 
+def test_one_member_with_two_stalled_turns_is_one_stall(swarm):  # noqa: F811
+    """The same unit for the turn records: a member whose first token never
+    came on two turns is ONE stalled member.
+
+    RED ON THE PACKAGE'S BASE: the turn records were counted per record, so
+    ``stalls`` was 2 -- ``max(2, 6 // 3)`` on its own -- while the ledger's
+    rows for the same shape were counted per member. GREEN: 1, and the cap
+    holds. The control is ``test_a_turn_record_stall_is_still_counted``: six
+    different members stalled are still six.
+    """
+    swarm["settings"](capacity=dict(ON), model_caps={})
+    tids = _live(swarm, 6, cap=16)
+    for tid in tids:
+        swarm["turn"](member_=tid, model=M_A, tool_calls=3, ttft_ms=800,
+                      total_ms=1500)
+    for _ in range(2):
+        swarm["turn"](member_="h0", model=M_A, tool_calls=0, ttft_ms=None,
+                      total_ms=600_000)
+
+    row = _models(guard.tick()["capacity"])[M_A]
+    assert row["stalls"] == 1, row
+    assert row["action"] == "hold", row
+    assert row["cap"] == 16, row
+
+
+def test_the_swarm_wide_size_counts_a_stall_per_member_too(swarm):  # noqa: F811
+    """``autoscale`` reads the same turn records for the swarm-wide size, and
+    its ``stalls`` is the same count: members, not records. Its decision is
+    unchanged by the unit (any stall lowers the size), so this pins the number
+    a person reads beside the two decisions -- one member with two stalled
+    turns is 1 in both rows, not 1 in one and 2 in the other.
+
+    RED ON THE PACKAGE'S BASE: the size's row said 2.
+    """
+    from delfin.agent.swarm import autoscale
+    swarm["settings"](capacity=dict(ON), model_caps={},
+                      autoscale={"interval_s": 60})
+    tids = _live(swarm, 6, cap=16)
+    autoscale._save({"at": swarm["clock"]["now"] - 61, "target": 6, "clean": 0})
+    for tid in tids:
+        swarm["turn"](member_=tid, model=M_A, tool_calls=3, ttft_ms=800,
+                      total_ms=1500)
+    for _ in range(2):
+        swarm["turn"](member_="h0", model=M_A, tool_calls=0, ttft_ms=None,
+                      total_ms=600_000)
+
+    out = guard.tick()
+    assert out["autoscale"]["stalls"] == 1, out["autoscale"]
+    assert _models(out["capacity"])[M_A]["stalls"] == 1, out["capacity"]
+
+
+def test_a_delegates_stalled_turn_is_its_parent_members(swarm):  # noqa: F811
+    """A delegate's record carries the CHILD's name (``attribution.child_of``:
+    ``subagent_name`` is the child type, ``parent_session`` the member's
+    session), so its key ``(r1, "explore")`` never matched the ledger's
+    ``(r1, "h0")``. One member -- its ``explore`` child stalled, and its own
+    request was cut -- is one stalled member.
+
+    The records are written where the recorders write them: each member's own
+    turns in its session's file (``turn_metrics.metrics_path``), the child's
+    naming that session as its parent.
+
+    RED ON THE PACKAGE'S BASE: ``stalls`` 2 for one member, the cap 16 -> 2.
+    GREEN: 1, the cap holds. The control below keeps the child counted.
+    """
+    swarm["settings"](capacity=dict(ON), model_caps={})
+    tids = _live(swarm, 6, cap=16)
+    for tid in tids:
+        swarm["turn"](member_=tid, model=M_A, tool_calls=3, ttft_ms=800,
+                      total_ms=1500, session=f"sess-{tid}")
+    swarm["turn"](member_="explore", model=M_A, tool_calls=0, ttft_ms=None,
+                  total_ms=600_000, session="sess-h0-explore",
+                  agent_role="subagent:explore", parent_session="sess-h0")
+    _zero_byte(swarm, "h0", attempt=1)
+
+    row = _models(guard.tick()["capacity"])[M_A]
+    assert row["stalls"] == 1, row
+    assert row["action"] == "hold", row
+    assert row["cap"] == 16, row
+
+
+def test_a_delegate_of_another_member_is_another_stall(swarm):  # noqa: F811
+    """The control, GREEN ON BOTH TREES: the child is mapped to ITS parent,
+    not dropped and not merged into whoever else stalled. h1's ``explore``
+    child stalled and h0's request was cut: two members, the rule's floor, and
+    the cap falls. An implementation that ignored delegates' records would
+    pass the case above and fail here."""
+    swarm["settings"](capacity=dict(ON), model_caps={})
+    tids = _live(swarm, 6, cap=16)
+    for tid in tids:
+        swarm["turn"](member_=tid, model=M_A, tool_calls=3, ttft_ms=800,
+                      total_ms=1500, session=f"sess-{tid}")
+    swarm["turn"](member_="explore", model=M_A, tool_calls=0, ttft_ms=None,
+                  total_ms=600_000, session="sess-h1-explore",
+                  agent_role="subagent:explore", parent_session="sess-h1")
+    _zero_byte(swarm, "h0", attempt=1)
+
+    row = _models(guard.tick()["capacity"])[M_A]
+    assert row["stalls"] == 2, row
+    assert row["action"] == "down", row
+    assert row["cap"] == 2, row             # live 6 - small step 4
+
+
 def test_a_probe_rows_do_not_lower_a_models_cap(swarm):  # noqa: F811
     """A ``realrun:*`` row is a probe's evidence, not the model's: the probe
     runs a member against a failure on purpose, and ``friction`` files its
@@ -231,22 +334,102 @@ def test_a_probe_rows_do_not_lower_a_models_cap(swarm):  # noqa: F811
     _zero_byte(swarm, "h1", attempt=1)
     # The sweep writes the rows (that is the product's path into the ledger);
     # the same rows are then re-filed with a probe's source, which is what the
-    # sweep does for a log below scratch/realrun.
+    # sweep does for a log below scratch/realrun -- under OTHER members' ids,
+    # so a per-member dedupe cannot hide them: counted, they would make four
+    # stalled members.
     from delfin.agent.swarm import friction
     friction.sweep(now=swarm["clock"]["now"])
     led = friction._ledger_path()
     rows = [json.loads(x) for x in led.read_text().splitlines() if x.strip()]
     assert rows, "the sweep wrote nothing: the test would prove nothing"
+    probe_of = {"h0": "h2", "h1": "h3"}
     with led.open("a") as fh:
         for r in rows:
-            fh.write(json.dumps(dict(r, src="realrun:probe-1")) + "\n")
+            fh.write(json.dumps(dict(r, id=probe_of[r["id"]],
+                                     src="realrun:probe-1")) + "\n")
 
     row = _models(guard.tick()["capacity"])[M_A]
-    # The member log lines are still the member's own: two, deduplicated by
-    # member. The probe's two copies are not added on top.
+    # The member log lines are still the member's own: two. The probe's two
+    # are not added on top.
     assert row["zero_byte"] == 2, row
     assert row["stalls"] == 2, row
     assert row["cap"] == 2, row
+
+
+def _probe_rows(world, kind_rows, *, probe_model=None):
+    """``kind_rows`` written by the sweep, then re-filed as a probe's rows.
+
+    The member log carries the lines (the product's path into the ledger); the
+    sweep files them, and the copies are re-filed with a ``realrun:`` source
+    under h2/h3 -- members with no line of their own -- which is the source the
+    sweep gives a log below ``scratch/realrun``. ``probe_model`` is what the
+    member's ``scratch/realrun.json`` names; absent, the probe ran the member's
+    own model, as ``realrun.run`` defaults.
+    """
+    from delfin.agent.swarm import friction
+    for tid, write in kind_rows:
+        write(tid)
+    friction.sweep(now=world["clock"]["now"])
+    led = friction._ledger_path()
+    rows = [json.loads(x) for x in led.read_text().splitlines() if x.strip()]
+    assert rows, "the sweep wrote nothing: the test would prove nothing"
+    led.write_text("")                       # only the probe's copies remain
+    probe_of = {"h0": "h2", "h1": "h3"}
+    with led.open("a") as fh:
+        for r in rows:
+            fh.write(json.dumps(dict(r, id=probe_of[r["id"]],
+                                     src="realrun:probe-1-branch")) + "\n")
+    for tid in probe_of.values():
+        req = {"probes": [{"name": "probe-1", "prompt": "run it"}]}
+        if probe_model:
+            req["model"] = probe_model
+        wt = wave.run_dir("r1") / tid
+        (wt / "scratch").mkdir(parents=True, exist_ok=True)
+        (wt / "scratch" / "realrun.json").write_text(json.dumps(req))
+
+
+def test_a_probes_refusals_are_the_providers_and_count(swarm):  # noqa: F811
+    """A probe runs against the provider's own endpoint (``realrun``: the
+    cage forwards to it), so a 429 it retried through or a give-up it reached
+    is the provider saying it is saturated -- on the deployment the members
+    share. Dropping those rows reads a saturated provider as clean and leans
+    toward MORE load on it.
+
+    RED ON THE PACKAGE'S BASE: every ``realrun:`` row was dropped, so the
+    probe's refusals and give-ups read 0. GREEN: counted, under the model the
+    probe ran (the member's own).
+    """
+    swarm["settings"](capacity=dict(ON), model_caps={})
+    tids = _live(swarm, 6, cap=16)
+    for tid in tids:
+        swarm["turn"](member_=tid, model=M_A, tool_calls=3, ttft_ms=800,
+                      total_ms=1500)
+    _probe_rows(swarm, [("h0", lambda t: swarm["retry"](t, attempt=1)),
+                        ("h1", lambda t: swarm["give_up"](t))])
+
+    row = _models(guard.tick()["capacity"])[M_A]
+    assert row["retries"] == 2, row         # the 1/7 and the 7/7 line
+    assert row["giveups"] == 1, row
+
+
+def test_a_probes_rows_for_another_model_are_the_probes_own(swarm):  # noqa: F811
+    """The control: a probe that named ANOTHER model in its
+    ``scratch/realrun.json`` ran that model, and ``friction`` files its lines
+    under the member's task model regardless. Those rows are the probe's own
+    -- evidence about a model this decision is not judging -- and are left
+    out. GREEN ON BOTH TREES."""
+    swarm["settings"](capacity=dict(ON), model_caps={})
+    tids = _live(swarm, 6, cap=16)
+    for tid in tids:
+        swarm["turn"](member_=tid, model=M_A, tool_calls=3, ttft_ms=800,
+                      total_ms=1500)
+    _probe_rows(swarm, [("h0", lambda t: swarm["retry"](t, attempt=1)),
+                        ("h1", lambda t: swarm["give_up"](t))],
+                probe_model="model-z-9")
+
+    row = _models(guard.tick()["capacity"])[M_A]
+    assert row["retries"] == 0, row
+    assert row["giveups"] == 0, row
 
 
 def test_one_stall_on_a_small_model_does_not_lower_the_cap(swarm):  # noqa: F811
@@ -338,8 +521,8 @@ def test_the_decision_resumes_once_the_stop_is_cleared(swarm):  # noqa: F811
     model unmeasured for the rest of the run.
 
     A stop costs exactly one window: the first pass after the clear settles it
-    (sweeps at its own clock, writes ``at``, judges nothing), and the pass after
-    that decides on real evidence. This case drives the second one and asserts
+    (sweeps at its own clock, records the window start, judges nothing), and
+    the pass after that decides on real evidence. This case drives the second one and asserts
     it acts on six stalls of a 12-live model, so "hold the stop" cannot be met
     by never measuring again.
 

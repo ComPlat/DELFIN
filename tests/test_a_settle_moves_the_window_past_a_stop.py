@@ -18,8 +18,9 @@ case here:
   sweep did.
 
 So the first pass after a clear settles instead of judging: it sweeps at its own
-clock, writes ``at = now`` and answers ``held``. The window the next pass opens
-starts there, and a row stamped exactly at the boundary is excluded
+clock, records that clock in the stop's mark and answers ``held``. The window
+the next pass opens starts there at the earliest, and a row stamped exactly at
+the boundary is excluded
 (``since < t``), so the stop's evidence is behind the cursor and behind the
 boundary at once.
 
@@ -30,7 +31,7 @@ implementation that is wrong.
 
 This file is ADDED by the change, so the base does not hold it: it is red there
 because it is not there, and red again -- for the reason named above -- when
-copied onto the package's base. There are four cases here; the land duty runs
+copied onto the package's base. There are seven cases here; the land duty runs
 each of them on both trees and says which came back red. Each case states which
 of the two it is measured to be.
 
@@ -91,7 +92,8 @@ def test_bytes_written_after_the_only_held_pass_are_not_judged(rich_swarm):
     the stop's start measures them: cap 16 -> 4 on an outage.
 
     RED on such an implementation; GREEN when the pass sweeps at its own clock,
-    writes ``at=now`` and judges nothing, because the next window opens there.
+    records it as the window start and judges nothing, because the next window
+    opens there.
     """
     swarm = rich_swarm
     swarm["settings"](capacity=dict(ON), model_caps={})
@@ -163,18 +165,31 @@ def test_turn_records_written_during_a_stop_are_not_judged(rich_swarm):
     assert row["cap"] == 16, row
 
 
-def test_a_settlement_that_cannot_sweep_opens_no_window(swarm):
-    """FAIL CLOSED: a settling pass that cannot read the stop's bytes holds.
+def _told(monkeypatch) -> list:
+    """The attention items the decision raised, captured at the guard's seam."""
+    from delfin.agent.swarm import guard
+    got: list = []
+    monkeypatch.setattr(guard, "_attention",
+                        lambda kind, title, detail: got.append((kind, title, detail)))
+    return got
 
-    The sweep is what puts the stop's evidence behind the cursor, so a pass
-    that opened the window anyway would judge exactly what it never read. It
-    answers ``held``, says why, keeps the mark, and the next pass tries again.
 
-    A scoped ``pytest.MonkeyPatch`` rather than the fixture's: ``undo()`` on the
-    fixture's object would also drop the clock and the settings this test needs
-    to reach the decision at all.
+def test_a_settlement_whose_sweep_fails_still_ends(swarm, monkeypatch):
+    """A sweep that ALWAYS raises does not freeze the cap: the settle is one
+    pass, the next one judges, and a person is told.
+
+    The settle used to hold and keep the mark whenever its sweep raised, so
+    with a ledger on a full disk every later pass settled again and none ever
+    judged -- the cap frozen, nobody told (review of #1101, 2026-12-08). The
+    ordinary decision ignores a failed sweep; the settle now does the same,
+    and says so as an attention item, because the stop's unread bytes may then
+    be read into the next window.
+
+    RED ON THE PACKAGE'S BASE: the second pass is ``held`` again, and no
+    attention item is raised. GREEN: ``decide``, and one item names the sweep.
     """
     from delfin.agent.swarm import friction
+    told = _told(monkeypatch)
     _seed_cap(swarm, "m-a", 40)
     _flag(swarm)
     assert capacity.decide()["decision"] == "held"
@@ -183,33 +198,82 @@ def test_a_settlement_that_cannot_sweep_opens_no_window(swarm):
     def _boom(*a, **k):
         raise OSError("the ledger is on a full disk")
 
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(friction, "sweep", _boom)
-        got = capacity.decide()
+    monkeypatch.setattr(friction, "sweep", _boom)
+    got = capacity.decide()
     assert got["decision"] == "held", got
-    assert "no window is opened" in got["why"], got
+    assert "sweep failed" in got["why"], got
 
-    # The mark survives, so the pass after the sweep works again settles it.
-    settled = capacity.decide()
-    assert settled["decision"] == "held", settled
-    assert "stop is over" in settled["why"], settled
+    swarm["clock"]["now"] += 61
+    again = capacity.decide()
+    assert again["decision"] == "decide", again
+    assert any("sweep failed" in detail for _k, _t, detail in told), told
 
 
-def test_a_mark_that_cannot_be_looked_for_holds_the_decision(swarm):
-    """FAIL CLOSED: a stop mark nobody can ``stat`` is not an absent mark.
+def test_a_torn_state_does_not_freeze_the_cap_after_a_stop(rich_swarm):
+    """A torn state with no audit row to rebuild from has no caps and cannot
+    take a clock -- and the settle no longer needs it to: the window start is
+    kept in the stop's own mark. So the pass after the settle judges, exactly
+    as an ordinary pass on a torn state does.
 
-    The detection asks by ``stat`` rather than ``exists`` because
-    ``Path.exists`` answers False for a permission error -- and a stop nobody
-    could see must hold the decision, not release it into a window that would
-    then measure the interval the stop covered. This is the arm that decides
-    that, and it cannot be reached through a real filesystem without root: a
-    mode-``000`` file is still stat-able by its owner, so the unreadable case is
-    raised at the seam instead.
-
-    A plain ``Path`` cannot raise here -- ``stat`` walks to the real one -- so
-    the mark is answered by a path whose ``stat`` reports what the filesystem
-    says when it will not answer at all.
+    RED ON THE PACKAGE'S BASE: the settle refused while the caps were unknown
+    and kept the mark, so every later pass settled again -- five passes, all
+    ``held``. GREEN: held once, then decided.
     """
+    swarm = rich_swarm
+    swarm["settings"](capacity=dict(ON), model_caps={})
+    swarm["members"](specs=[(f"h{i}", M_A) for i in range(6)])
+    capacity._state_file().write_text("{torn")
+    _flag(swarm)
+    assert capacity.decide()["decision"] == "held"
+    (swarm["root"] / "EMERGENCY_STOPPED").unlink()
+
+    assert capacity.decide()["decision"] == "held"      # the settle
+    answers = []
+    for _ in range(3):
+        swarm["advance"](61)
+        answers.append(capacity.decide()["decision"])
+    assert answers[0] == "decide", answers
+
+
+def test_a_settlement_that_cannot_record_its_start_is_said_and_ends(swarm, monkeypatch):
+    """The mark carries the window start; when it cannot be written the settle
+    still ends after its one pass -- the mark is removed so the next pass
+    judges instead of settling again -- and a person is told, because that
+    window may then reach into the stop.
+
+    RED ON THE PACKAGE'S BASE: no attention item (the base kept the start in
+    the state, and a failure there held every later pass silently).
+    """
+    told = _told(monkeypatch)
+    _seed_cap(swarm, "m-a", 40)
+    _flag(swarm)
+    assert capacity.decide()["decision"] == "held"
+    (swarm["root"] / "EMERGENCY_STOPPED").unlink()
+
+    def _readonly(*a, **k):
+        raise OSError("read-only file system")
+
+    monkeypatch.setattr(capacity, "write_text_atomic", _readonly)
+    got = capacity.decide()
+    assert got["decision"] == "held", got
+    assert any("could not be recorded" in detail for _k, _t, detail in told), told
+
+    swarm["clock"]["now"] += 61
+    again = capacity.decide()
+    assert again["decision"] == "decide", again
+
+
+def test_a_mark_that_cannot_be_read_holds_the_decision(swarm, monkeypatch):
+    """FAIL CLOSED: a stop mark nobody can READ is not an absent mark.
+
+    Only "no such file" means no stop; any other failure to read the mark
+    settles -- and says so, since a mark that stays unreadable settles every
+    pass. It cannot be reached through a real filesystem without root (a
+    mode-``000`` file is still readable through the owner's write-and-rename),
+    so the failure is raised at the seam: a path whose ``read_text`` reports
+    what the filesystem says when it will not answer.
+    """
+    told = _told(monkeypatch)
     _seed_cap(swarm, "m-a", 40)
     _flag(swarm)
     assert capacity.decide()["decision"] == "held"
@@ -219,18 +283,56 @@ def test_a_mark_that_cannot_be_looked_for_holds_the_decision(swarm):
 
     real = type(mark)
 
-    class _Unanswerable(real):        # a path that cannot be looked for
-        def stat(self, *, follow_symlinks=True):
-            raise PermissionError("the mark cannot be looked for")
+    class _Unreadable(real):          # a mark that cannot be read
+        def read_text(self, *a, **k):
+            raise PermissionError("the mark cannot be read")
 
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(capacity, "_stop_mark", lambda: _Unanswerable(str(mark)))
+        mp.setattr(capacity, "_stop_mark", lambda: _Unreadable(str(mark)))
         got = capacity.decide()
 
-    # Held, and by the settle's own reason rather than by a missing mark: a
-    # decision that read this as "no stop" would open a window over the interval
-    # the stop covered.
+    # Held, by the settle's own reason: a decision that read this as "no stop"
+    # would open a window over the interval the stop covered.
     assert got["decision"] == "held", got
     assert "stop is over" in got["why"], got
+    assert any("could not be read" in detail for _k, _t, detail in told), told
 
 
+def test_a_stop_cleared_before_any_tick_is_still_settled(rich_swarm, monkeypatch):
+    """The brake itself records the stop: a stop set and cleared between two
+    ticks is settled like any other.
+
+    Only a held pass wrote the mark, so a stop that no tick saw -- the flag
+    written by ``emergency_stop``, members stalling under it, the flag cleared
+    by ``clear_stop`` before the next tick -- left nothing to settle, and the
+    next tick judged the stop's stalled turns.
+
+    RED ON THE PACKAGE'S BASE: the first tick after the clear decides and the
+    cap falls 16 -> 2. GREEN: that tick settles, the one after decides on the
+    window after the stop, and the cap holds.
+    """
+    from delfin.agent.swarm import guard, wave
+    swarm = rich_swarm
+    swarm["settings"](capacity=dict(ON), model_caps={})
+    tids = swarm["members"](specs=[(f"h{i}", M_A) for i in range(6)])
+    capacity._save({"at": swarm["clock"]["now"] - 61,
+                    "models": {M_A: {"cap": 16, "clean": 0}}})
+    monkeypatch.setattr(guard, "_attention", lambda *a: None)
+    # The brake's side effects on processes and units are not what is measured.
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(wave, "stop", lambda run, **k: {"stopped": []})
+        mp.setattr(guard, "_systemctl", lambda *a: None)
+        guard.emergency_stop("a person's decision")
+    for tid in tids[:2]:
+        swarm["turn"](member_=tid, model=M_A, tool_calls=0, ttft_ms=None,
+                      total_ms=600_000)
+    guard.clear_stop()
+
+    first = guard.tick()["capacity"]
+    assert first["decision"] == "held", first
+    swarm["advance"](61)
+    got = guard.tick()["capacity"]
+    assert got["decision"] == "decide", got
+    row = _models(got)[M_A]
+    assert row["stalls"] == 0, row
+    assert row["cap"] == 16, row

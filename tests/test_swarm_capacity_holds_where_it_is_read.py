@@ -157,12 +157,14 @@ def swarm(tmp_path, monkeypatch):
     monkeypatch.setattr(tm, "_DIR", metrics)
 
     def turn(*, member_="a", provider="p1", model="model-a-1", run="r1",
-             ts=None, **fields):
+             ts=None, session=None, **fields):
         """One TURN record, in the shape ``turn_metrics.record`` writes.
 
         Every field the recorder writes is present, ``error`` and
         ``first_event_ms`` included: the recorder writes nulls, not omissions,
         and a fixture that omits them is not the shape a consumer reads.
+        ``session`` names the file the way ``turn_metrics.metrics_path`` does
+        (one file per session); the run's name when it is not given.
         """
         row = {"ts": clock["now"] if ts is None else ts,
                "provider": provider, "model": model, "role": "",
@@ -174,7 +176,7 @@ def swarm(tmp_path, monkeypatch):
                "agent_role": None, "subagent_name": member_,
                "parent_session": None}
         row.update(fields)
-        with (metrics / f"{run}.jsonl").open("a") as fh:
+        with (metrics / f"{session or run}.jsonl").open("a") as fh:
             fh.write(json.dumps(row) + "\n")
         return row
 

@@ -11,15 +11,14 @@ already on disk. A stop ends the members, so an interval measured across one
 reads as stalls and give-ups that no deployment caused, and that is a cap
 lowered on an outage.
 
-Second change: ``delfin-agent swarm wave capacity`` now carries ``stalls``
-beside the other numbers the decision judged. It is the FIRST of the three bad
-conditions, so a report that left it out showed a cap lowered "on 3 stalls"
-beside a blank stalls column.
+The report's ``stalls`` column is pinned once, in
+``test_the_cap_counts_the_stalls_a_member_retried_through.py``
+(``test_the_capacity_verb_shows_the_stalls_behind_the_decision``), which drives
+it from a real decision rather than from a written audit row.
 
 Red on the base, for the reason each case names: the base has no stop rule (the
-flag is ignored and the decision is taken) and no ``stalls`` key in a report
-row. The control case (no flag) passes on both trees and pins that an ordinary
-interval is decided exactly as before.
+flag is ignored and the decision is taken). The control case (no flag) passes
+on both trees and pins that an ordinary interval is decided exactly as before.
 
 Three of the cases are written so that they would still fail on an
 implementation whose first window after a clear starts at the stop's START.
@@ -161,7 +160,8 @@ def test_the_interval_a_stop_hid_is_not_judged_afterwards(rich_swarm):
     Acutely, the cap here is 16 with 8 live at the floor. Three cut requests
     after the first held pass meet ``max(2, 8 // 3)``. RED on an implementation
     that starts the window at the mark; GREEN when the first pass after the
-    clear sweeps at its own clock, writes ``at=now`` and judges nothing.
+    clear sweeps at its own clock, records it as the window start and judges
+    nothing.
     """
     swarm = rich_swarm
     swarm["settings"](capacity=dict(ON), model_caps={})
@@ -211,13 +211,13 @@ def test_a_second_stop_does_not_inherit_the_first_boundary(rich_swarm):
     """Two stops in one run: the second one's evidence must not be judged
     either.
 
-    The mark is REMOVED by the settling pass, not carried forward, and the
-    second stop writes its own. An implementation that left the first stop's
-    settlement in place -- or that reused the first stop's boundary for the
-    second -- puts the second stop's evidence inside the measured interval and
-    charges the model for it. This is what the ``_clear_stop_since()`` at the
-    end of :func:`capacity._settle_stop` is for; nothing else reaches it twice,
-    so without this case that call could be deleted with every test still green.
+    The second stop's held pass rewrites the mark WITHOUT the first stop's
+    ``settled`` (:func:`capacity.record_stop`), so the second stop is settled
+    in turn. An implementation that left the first stop's settlement in place
+    -- or that reused the first stop's boundary for the second -- puts the
+    second stop's evidence inside the measured interval and charges the model
+    for it. Nothing else reaches a settled mark twice, so without this case a
+    ``record_stop`` that kept ``settled`` would pass every other test.
     """
     swarm = rich_swarm
     swarm["settings"](capacity=dict(ON), model_caps={})
@@ -358,34 +358,30 @@ def test_the_flag_is_read_where_the_brake_writes_it(swarm):
     assert capacity.held() == ""
 
 
-# -- 2. the report a person reads ----------------------------------------------------
+# -- 2. the tick's own store ------------------------------------------------------
 
-def _audit(swarm, model: str, **nums) -> None:
-    row = {"t": swarm["clock"]["now"] - 60, "decision": "decide", "interval_s": 60.0,
-           "live": 6,
-           "models": [dict({"model": model, "action": "down", "cap": 5,
-                            "cap_before": 24, "live": 6, "rl_share": 0.02,
-                            "calls": 90, "requests": 88, "retries": 2,
-                            "stalls": 3, "giveups": 0, "finals": 4,
-                            "what": "3 stall(s) over 6 live; cap 24 -> 5 (live 6)"},
-                           **nums)]}
-    (swarm["root"] / "capacity.jsonl").write_text(json.dumps(row) + "\n")
+def test_a_quarantined_hold_store_is_saved_before_the_capacity_pass(rich_swarm, monkeypatch):
+    """Under the flag the tick writes back a hold store it just moved aside,
+    and it does so BEFORE the capacity pass: that pass sweeps the members'
+    logs, and a tick interrupted inside it (a SIGINT, a service stop) must not
+    leave the store absent -- the next tick would read "nothing is held".
 
+    PIN, GREEN ON BOTH TREES: since main's ``_lost_holds`` writes the store at
+    once after a quarantine, the base passes too; the order in the flag branch
+    is kept so the guarantee does not rest on that one write alone.
+    """
+    from delfin.agent.swarm import guard
+    swarm = rich_swarm
+    swarm["settings"](capacity=dict(ON), model_caps={})
+    swarm["members"](specs=[("h0", M_A)])
+    _flag(swarm)
+    guard._state_file().write_text("{torn")
+    monkeypatch.setattr(guard, "_attention", lambda *a: None)
 
-def test_the_capacity_verb_shows_the_stalls_the_decision_judged(swarm, capsys):
-    """``delfin-agent swarm wave capacity`` -- through ``cli.main``, the console
-    script's own entry point -- reports the stalls the last decision acted on
-    beside the calls, refused share and give-ups. On the base the key is absent,
-    so the reason reads "3 stalls" next to a row that does not carry the count."""
-    from delfin.agent import cli
-    _seed_cap(swarm, "m-a", 5)
-    _audit(swarm, "m-a")
+    def _interrupted(**k):
+        raise KeyboardInterrupt
 
-    assert cli.main(["swarm", "wave", "capacity"]) == 0
-
-    out = json.loads(capsys.readouterr().out)
-    row = [r for r in out["shown"] if r["model"] == "m-a"][0]
-    assert row["stalls"] == 3, row
-    # ...and the numbers it sits beside are the same decision's.
-    assert row["calls"] == 90 and row["giveups"] == 0, row
-    assert "3 stall(s)" in row["last"], row
+    monkeypatch.setattr(capacity, "decide", _interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        guard.tick()
+    assert guard._state_file().exists()
