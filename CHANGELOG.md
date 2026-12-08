@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — HAICORE@KIT is a site profile of its own
+
+- **DELFIN recognises HAICORE and sends its jobs to partitions it has.** HAICORE
+  has one partition for everybody (`normal`), no default partition, and none
+  named `cpu` or `highmem`; the job template's defaults are bwUniCluster's, so
+  every dashboard job there went out with `--partition=cpu` (or `highmem` above
+  one node's memory) and was refused. A `haicn*` host, or a job on the SLURM
+  cluster `haic`, now gets the profile `haicore`: CPU and GPU jobs go to
+  `normal`, the template sizes against HAICORE's nodes (76 cores, 501600 MB)
+  and keeps large jobs in `normal` rather than a highmem partition. HAICORE's
+  active job_submit filter asks for a GPU only in partitions named
+  `*accelerated*`, so CPU jobs need no `--gres` there. bwUniCluster's profile
+  and every other host are placed exactly as before; a partition from the
+  settings or `DELFIN_SLURM_PARTITIONS` still wins.
+
 ### Fixed — a text write can no longer destroy a binary file, and undo returns its bytes
 
 - **`write_file` (and `edit_file`, `multi_edit`) refuse to replace an existing
