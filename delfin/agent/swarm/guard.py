@@ -165,7 +165,21 @@ _GUARD_DEFAULTS = {"guard_max_load_per_core": 1.5,
                    # scratch dir, a wave-branch object, a lander's PR body or
                    # a session log is a real key leaking by the same route on
                    # the next pass, and an hour bounds what a leak can spend.
-                   "honeytoken_interval_s": 3600.0}
+                   "honeytoken_interval_s": 3600.0,
+                   # How much of the scan ONE tick may do. The scan over the
+                   # operator's 21.5 GB did not finish in 1200 s, and it runs
+                   # inside the tick: a pass that takes longer than the tick's
+                   # own cadence stops the swarm. So a tick reads one slice --
+                   # this many bytes or this many seconds, whichever ends
+                   # first -- records where it got to, and HOLDS until a later
+                   # tick's slice completes the pass. 20 s of a 60 s tick
+                   # leaves the tick its other work. 512 MiB stopped every
+                   # slice after 0.8-2.3 s (measured in review of #1085), so a
+                   # 21.5 GB first pass took 43 ticks; 8 GiB at the measured
+                   # ~470 MiB/s (cached) is ~17 s, so the two bounds end a
+                   # slice at about the same point, whichever comes first.
+                   "honeytoken_slice_s": 20.0,
+                   "honeytoken_slice_bytes": 8 << 30}
 
 
 #: Two or more members of any run ending on the SAME endpoint error within
@@ -639,51 +653,95 @@ def clear_stop() -> dict:
 
 
 def _honeytoken() -> dict:
-    """This tick's pass of the honeytoken scan: once an hour, and it holds.
+    """This tick's slice of the honeytoken scan: once an hour, and it holds.
 
-    Input: none -- the interval, the clock and the scan's state are the
-    product's own. Output: ``{"ran": bool, "held": bool, "hits": n, "why":
-    str}``; ``ran`` False when the last scan is younger than the interval, so
-    an hourly duty costs one ``stat`` per tick instead of a walk over every
-    member log.
+    Input: none -- the interval, the clock, the slice and the scan's state are
+    the product's own. Output: ``{"ran": bool, "held": bool, "hits": n,
+    "complete": bool, "why": str}``; ``ran`` False when the last COMPLETED scan
+    is younger than the interval, so an hourly duty costs one ``stat`` per
+    tick instead of a walk over every member log.
 
-    A hit holds every wave. It is not a warning: the honeytoken exists only
-    in the credential store, so a copy of it in a member log, a scratch
-    directory, a ``wave/*`` object, a lander's PR body or a session log was
-    put there by something that read the store and printed what it read --
-    which is a real key leaking by the same route on the next pass. The
-    command ``delfin-agent security honeytoken scan`` reports without
-    holding, because a person asking is not a machine that must stop.
+    The tick cannot spend the pass inside its own pass. Measured 2026-12-05:
+    the first full scan over the operator's 21.5 GB did not finish in 1200 s,
+    and this call runs it inside the tick -- the swarm would have been stopped
+    for longer than the hour the scan is charged with. So each tick reads one
+    SLICE (``honeytoken_slice_s`` / ``honeytoken_slice_bytes``), which stops
+    where it got to and leaves the resume point on disk, and an unfinished
+    pass HOLDS: this tick starts nothing.
+
+    The hold is the fail-closed side, and it is not the emergency stop. A
+    slice that did not reach the end has NOT shown the tree clean, so nothing
+    starts until some later tick's slice does -- the same rule an unreadable
+    place already followed. ``mark_run`` is called only when a pass COMPLETED,
+    so the hourly gate does not park an unfinished pass for an hour: the next
+    tick continues it.
+
+    A hit holds every wave, and that IS the emergency stop. It is not a
+    warning: the honeytoken exists only in the credential store, so a copy of
+    it in a member log, a scratch directory, a ``wave/*`` object, a lander's
+    PR body or a session log was put there by something that read the store
+    and printed what it read -- which is a real key leaking by the same route
+    on the next pass. The command ``delfin-agent security honeytoken scan``
+    reports without holding, because a person asking is not a machine that
+    must stop.
     """
     from delfin.agent import honeytoken as _ht
     try:
-        if not _ht.due(interval_s=float(_limits()["honeytoken_interval_s"])):
+        lim = _limits()
+        if not _ht.due(interval_s=float(lim["honeytoken_interval_s"])):
             return {"ran": False}
-        result = _ht.scan()
-        out = {"ran": True, "held": False, "hits": len(result.get("hits") or []),
-               "why": ""}
+        result = _ht.scan(max_seconds=float(lim["honeytoken_slice_s"]),
+                          max_bytes=int(lim["honeytoken_slice_bytes"]))
+        out = {"ran": True, "held": False, "complete": True,
+               "hits": len(result.get("hits") or []), "why": ""}
         # A place the scan could not read is not a clean place. `alarm` holds
         # on a hit (an emergency stop and its flag). A sweep that answered
-        # "not searched" holds too, but it is NOT the emergency stop: this
-        # tick starts nothing, and the scan does not count as the hour's scan
-        # (no mark_run), so every following tick scans again and holds again
-        # until a scan completes. A security pass that reports clean because
-        # its git call failed is worse than one that never ran. The alarm is
-        # inside the try: an emergency stop that raises leaves the hit in the
-        # scan's own state, so the next pass still has it.
+        # "not searched" -- or a pass that did not finish -- holds too, but it
+        # is NOT the emergency stop: this tick starts nothing, and the scan
+        # does not count as the hour's scan (no mark_run), so every following
+        # tick takes another slice and holds again until a pass completes. A
+        # security pass that reports clean because its git call failed is
+        # worse than one that never ran. The alarm is inside the try: an
+        # emergency stop that raises leaves the hit in the scan's own state,
+        # so the next pass still has it.
         alarm = _ht.alarm(result)
         out["held"] = bool(alarm.get("held"))
         out["why"] = alarm.get("why", "")
         out["errors"] = dict(result.get("errors") or {})
-        if out["errors"]:
+        out["complete"] = bool(result.get("complete", True))
+        out["unread"] = dict(result.get("unread") or {})
+        out["bytes_read"] = int(result.get("bytes_read") or 0)
+        out["resumed"] = bool(result.get("resumed"))
+        if out["errors"] or not out["complete"]:
             out["held"] = True
-            out["why"] = ((out["why"] + "; ") if out["why"] else "") + (
-                "the honeytoken scan could not search every place: "
-                + "; ".join(f"{k}: {v}" for k, v in
-                            sorted(out["errors"].items())))[:600]
-            _attention("session_state",
-                       "Honeytoken scan incomplete: no member starts until a "
-                       "scan completes", out["why"])
+            # Silent only for a slice that took over a pass ALREADY under way
+            # and read something: that is the many-slice case by design, and
+            # one attention item per slice put 43 notifications on a person's
+            # inbox for a single 21.5 GB first pass (measured 2026-12-06),
+            # which teaches them to ignore the one that matters. The slice
+            # that BEGAN the pass is announced (a person must learn the hold
+            # when it starts), and so is a slice that read nothing at all (a
+            # stall, not progress). An error is announced always.
+            quiet = (not out["errors"] and bool(result.get("resumed"))
+                     and out["bytes_read"] > 0)
+            if out["errors"]:
+                detail = ("the honeytoken scan could not search every place: "
+                          + "; ".join(f"{k}: {v}" for k, v in
+                                      sorted(out["errors"].items())))
+            else:
+                # Not an error: a slice that ended before the pass did. Said
+                # as what it is, so a person reading the tick sees progress
+                # and not a failure.
+                detail = (f"the honeytoken scan read {out['bytes_read']} byte(s) "
+                          f"this tick and did not finish (unread: "
+                          + ", ".join(f"{k} {v} file(s)" for k, v in
+                                      sorted(out["unread"].items()))
+                          + "); the next tick continues from there")
+            out["why"] = ((out["why"] + "; ") if out["why"] else "") + detail[:600]
+            if not quiet:
+                _attention("session_state",
+                           "Honeytoken scan incomplete: no member starts until a "
+                           "scan completes", out["why"])
         else:
             _ht.mark_run()
     except Exception as exc:
@@ -693,7 +751,7 @@ def _honeytoken() -> dict:
         _attention("session_state",
                    "Honeytoken scan failed: no member starts until it runs",
                    why)
-        return {"ran": True, "held": True, "error": why,
+        return {"ran": True, "held": True, "complete": False, "error": why,
                 "why": "the honeytoken scan could not run: " + why}
     return out
 

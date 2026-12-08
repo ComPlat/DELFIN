@@ -4499,15 +4499,24 @@ def cmd_security(args: argparse.Namespace) -> int:
                   "honeytoken scan` finds it.")
         return 0
     if (action, verb) == ("honeytoken", "scan"):
-        result = honeytoken.scan(incremental=not getattr(args, "full", False))
+        # --max-seconds / --max-bytes bound the pass. Unset means no bound (a
+        # person asking by hand wants the whole answer); the tick always sets
+        # one, because it cannot spend an hour inside its own hour.
+        max_s = getattr(args, "max_seconds", None)
+        max_b = getattr(args, "max_bytes", None)
+        result = honeytoken.scan(incremental=not getattr(args, "full", False),
+                                 max_seconds=max_s, max_bytes=max_b)
         print(honeytoken.report(result))
         if not result.get("token"):
             return 0
-        if result.get("hits") or result.get("errors"):
+        if (result.get("hits") or result.get("errors")
+                or not result.get("complete", True)):
             # The tick is what HOLDS on a hit; this command reports. A person
             # asking the question by hand gets the answer about where, and
             # the tick's next pass holds the wave. A place the scan could not
-            # read is not a clean answer either, so it exits 1 too.
+            # read -- or a pass that did not reach every place -- is not a
+            # clean answer either, so it exits 1 too. "Not found" over a tree
+            # the pass never finished is the answer this must never give.
             return 1
         return 0
     if (action, verb) == ("credflow", ""):
@@ -7989,6 +7998,14 @@ def build_parser() -> argparse.ArgumentParser:
               "lander PR bodies and session logs; exit 1 on a hit"))
     ht_scan.add_argument("--full", action="store_true",
                          help="Re-read every file instead of only what changed")
+    ht_scan.add_argument("--max-seconds", dest="max_seconds", type=float,
+                         default=None,
+                         help=("Stop the pass after this long and report what "
+                               "was not reached (default: no time bound)"))
+    ht_scan.add_argument("--max-bytes", dest="max_bytes", type=int,
+                         default=None,
+                         help=("Stop the pass after reading this many bytes "
+                               "and report what was not reached"))
     ht.set_defaults(func=cmd_security, sec_action="honeytoken")
     cf = sec_sub.add_parser(
         "credflow",
