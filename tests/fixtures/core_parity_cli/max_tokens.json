@@ -48,7 +48,7 @@
           "role": "system"
         },
         {
-          "content": "do the task\n\n# Context status (auto-injected each turn)\n- Compaction trigger: 95% of window (gentle trim from 70%)\n- Current usage: 1 msgs, ~2 tokens (0.0% of 200,000)\n- Last compaction: (none this session)\n\nThis session may use 384 CPU(s). Size -j / -n / PAL to that, not to the machine's total.",
+          "content": "do the task\n\n# Context status (auto-injected each turn)\n- Compaction trigger: 95% of window (gentle trim from 70%)\n- Current usage: 1 msgs, ~2 tokens (0.0% of 200,000)\n- Last compaction: (none this session)\n\nThis session may use <CPUS> CPU(s). Size -j / -n / PAL to that, not to the machine's total.",
           "role": "user"
         }
       ],

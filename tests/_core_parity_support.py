@@ -374,6 +374,9 @@ def _clean_request(req: dict, run: Run) -> dict:
 _FENCE_NONCE = re.compile(r"(fence:\s*)([0-9a-f]{16})")
 
 
+_CPU_GRANT = re.compile(r"(This session may use )\d+( CPU\(s\))")
+
+
 def _scrub(value: Any, run: Run) -> Any:
     """Replace this run's identity -- paths and nonces -- with stable tokens."""
     if isinstance(value, str):
@@ -383,6 +386,9 @@ def _scrub(value: Any, run: Run) -> Any:
                             (str(run.workspace), "<WS>"),
                             (str(run.root), "<ROOT>")):
             text = text.replace(path, token)
+        # The CPU grant is a fact of the machine the suite runs on (384 here,
+        # 4 on a CI runner): a snapshot pins the line, not the number.
+        text = _CPU_GRANT.sub(r"\1<CPUS>\2", text)
         return _FENCE_NONCE.sub(r"\1<FENCE>", text)
     if isinstance(value, list):
         return [_scrub(v, run) for v in value]
