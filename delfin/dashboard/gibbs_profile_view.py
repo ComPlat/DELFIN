@@ -216,9 +216,14 @@ def _points_layout(profile: Profile, order: Optional[List[str]] = None,
     out = []
     for i, point in enumerate(profile.points):
         if point.dg_kcal is None:
+            # A hump always has to be drawn: dropping one left the picture
+            # empty at the state (and a pathway-less profile has no gap to
+            # offer). Between two neighbours it sits in their gap; failing
+            # that it keeps its own column, as before.
+            x = _hump_x(profile, point.state, x_by_state, routes)
             out.append({'state': point.state, 'kind': point.kind,
-                        'dg': None, 'column': None,
-                        'x': _hump_x(profile, point.state, x_by_state, routes)})
+                        'dg': None, 'column': None if x is not None else i,
+                        'x': _column_x(i) if x is None else x})
             continue
         column = columns.get(point.state, i)
         out.append({'state': point.state, 'kind': point.kind,
@@ -460,9 +465,6 @@ def _svg_profile(profile: Profile, points: List[Dict[str, Any]],
     for index, pt in enumerate(points):
         x = pt['x']
         if pt['dg'] is None:
-            if pt['x'] is None:
-                continue  # no gap between two computed states: nothing to draw
-            x = pt['x']
             # The hump of an uncomputed TS rises above the HIGHER of its two
             # neighbours ON ITS PATHWAY, and its FEET sit at those neighbours'
             # levels -- like energy_profile._hump(x0, y0, x1, y1, top). It
