@@ -133,20 +133,63 @@ _TABLE = [
                          ids=[c[0].replace(" ", "_") for c in _TABLE])
 def test_the_record_classifier_is_the_same_for_both(swarm, case, turn_fields,
                                                     rows, expect):  # noqa: F811
-    """Property: a TURN record is classified identically by both consumers.
+    """Property: a TURN record is classified identically by BOTH consumers.
 
-    This one is GREEN on the base too -- ``kind_of`` was already shared, and
-    the case says so rather than pretending the whole divergence was here.
-    It is the control that the unification did not make the record rule
-    forget a shape while it was being moved.
+    ``kind_of`` was already shared before this branch, so a turn-record case
+    is a CONTROL: it passes on the base as well, and it is the control case
+    rule 4 asks for beside the red-on-base divergence tests in this file.
+    What it pins is that the unification did not change the record rule while
+    it moved the ledger rule into one function: the SAME record, put through
+    ``guard.tick``, must reach the size's row and the report's row with the
+    same verdict -- one classifier, two readers, one answer. The reason this
+    id is green on the base is recorded in scratch/PR.md.
     """
     slow_ms = 120_000.0
     rec = dict({"ttft_ms": 500, "total_ms": 1_000, "error": "",
                 "output_chars": 10, "tool_calls": 0}, **turn_fields)
-    if rec.pop("_legacy", False):
+    legacy = rec.pop("_legacy", False)
+    if legacy:
         rec.pop("ttft_ms", None)
     # The single classifier both modules call: one function, one answer.
     assert autoscale.kind_of(rec, slow_ms) == expect
+
+    # The same record through the product's own reader: the report and the
+    # size must file it under the same verdict. The fixture writes the
+    # recorder's shape -- nulls, not omissions -- so the legacy case (an old
+    # producer that omitted ``ttft_ms``) is written with the recorder's
+    # ``null`` and the classifier reads it as a ``stall``: no first token in
+    # 200 s. That is the verdict BOTH consumers must count.
+    swarm["settings"](autoscale=dict(ON), capacity=dict(ON), model_caps={})
+    _live(swarm, 4)
+    fields = {k: v for k, v in rec.items() if k in
+              ("ttft_ms", "total_ms", "error", "output_chars", "tool_calls")}
+    if legacy:
+        fields["ttft_ms"] = None
+    swarm["turn"](member_="h0", model=M_A, **fields)
+    did = guard.tick()
+    size, cap = did["autoscale"], _models(did["capacity"])[M_A]
+    # Each consumer files the record under its OWN verdict -- the same
+    # classifier decides it, so the two answers must agree on the CLASS and
+    # on the count, not on a column name:
+    #   a ``stall`` is the unified ``stalls`` in BOTH rows -- the one number
+    #   the unification shares;
+    #   a ``slow`` / ``rate_limit`` verdict is filed in the size's ``slow`` /
+    #   ``rate_limits`` and ``capacity.measure``'s per-model ``slow`` /
+    #   ``rate_limits`` (this row's own walk); ``decide``'s published line
+    #   does not carry those columns, so the case asserts the size's column
+    #   and the row's own count there.
+    written = "stall" if legacy else expect
+    if written == "stall":
+        assert cap["stalls"] == 1, (case, cap)
+        assert size["stalls"] == 1, (case, size)
+    elif written == "slow":
+        assert size["slow"] == 1, (case, size)
+        assert cap["stalls"] == 0, (case, cap)
+    elif written == "rate_limit":
+        assert size["rate_limits"] == 1, (case, size)
+        assert cap["stalls"] == 0, (case, cap)
+    else:
+        assert cap["stalls"] == 0 and size["stalls"] == 0, (case, cap, size)
 
 
 # -- B. the divergence itself: a cut request is a stall in BOTH ----------------------
@@ -206,13 +249,17 @@ def test_a_member_cut_twice_is_still_one_stall_for_both(swarm):  # noqa: F811
 
 
 def test_a_member_that_stalled_a_turn_and_was_cut_is_one_member(swarm):  # noqa: F811
-    """The union, in the size as well as in the report.
+    """The union, per MEMBER, in the size as well as in the report.
 
-    RED ON BASE: the size counts only the turn-record stall (1) while the
-    report counts the union -- one member, and the base's size and report
-    agree here by luck of the arithmetic; what the base cannot do is count the
-    member that ONLY has the cut request (the case above). This case pins that
-    the union does not DOUBLE it.
+    Two members, so the arithmetic cannot agree by luck: ``h0`` stalls a turn
+    AND has its request cut, ``h1`` only has its request cut. The union is two
+    members, and neither signal may be counted twice for ``h0``.
+
+    RED ON BASE, measured: the size counts the turn-record stall only --
+    ``stalls`` 1 for ``h0``, blind to ``h1`` -- while the report counts the
+    union, so the two rows a person reads side by side say 1 and 2 for the same
+    six members. GREEN: both read 2. A union applied per ROW instead of per
+    member reads 3 here, which is the other half of the defect this pins.
     """
     swarm["settings"](autoscale=dict(ON), capacity=dict(ON), model_caps={})
     tids = _live(swarm, 6)
@@ -222,12 +269,14 @@ def test_a_member_that_stalled_a_turn_and_was_cut_is_one_member(swarm):  # noqa:
     swarm["turn"](member_="h0", model=M_A, tool_calls=0, ttft_ms=None,
                   total_ms=200_000, output_chars=0)
     _cut(swarm, "h0")
+    _cut(swarm, "h1")
     _sweep(swarm)
 
     did = guard.tick()
     size, cap = did["autoscale"], _models(did["capacity"])[M_A]
-    assert size["stalls"] == 1, size
-    assert cap["stalls"] == 1, cap
+    assert cap["stalls"] == 2, cap      # h0 and h1: the report's union
+    assert size["stalls"] == 2, size    # ...and the one size reads it too
+    assert size["stalls"] == cap["stalls"], (size, cap)
 
 
 def test_a_probe_row_is_not_a_members_stall_in_either_row(swarm):  # noqa: F811
@@ -266,33 +315,46 @@ def test_a_probe_row_is_not_a_members_stall_in_either_row(swarm):  # noqa: F811
 
 
 def test_the_window_boundary_is_the_same_for_both(swarm):  # noqa: F811
-    """A ledger row outside the window is not evidence for either row.
+    """A ledger row inside the window is evidence for BOTH rows, and one at or
+    before the window's start is evidence for NEITHER.
 
-    The window is ``(since, until]`` in the one definition, the same strictly-
-    after rule the turn records use, so a row stamped at the previous
-    interval's boundary cannot be counted by one consumer and dropped by the
-    other.
+    Two members, two rows: ``h1`` cut inside the window, ``h2`` cut long before
+    it. The window is ``(since, until]`` -- the strictly-after rule the turn
+    records already use -- so the boundary cannot be counted by the report and
+    dropped by the size.
+
+    RED ON BASE: the size never asked the ledger for its window at all, so
+    ``h1``'s row, inside the window, reaches the report as a stall and the size
+    as nothing -- 1 against 0 for the same members. GREEN: the inside row is 1
+    in both, and the row before the window is 0 in both, which is the half that
+    would break if the one definition were wide enough to take any row.
     """
     swarm["settings"](autoscale=dict(ON), capacity=dict(ON), model_caps={})
     tids = _live(swarm, 6)
     for tid in tids:
         swarm["turn"](member_=tid, model=M_A, tool_calls=3, ttft_ms=800,
                       total_ms=1_500)
-    # A row stamped well before the window start (the state's last decision).
+    # One row INSIDE the window and one row long before it, both in the
+    # ledger's own shape: the sweep is not involved, so each timestamp is the
+    # one the window is judged on.
     from delfin.agent.swarm import friction
     led = friction._ledger_path()
     led.parent.mkdir(parents=True, exist_ok=True)
+    now = swarm["clock"]["now"]
     with led.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps({"run": "r1", "id": "h0", "model": M_A,
-                             "src": "member:r1/h0",
-                             "t": swarm["clock"]["now"] - 10_000,
-                             "kind": "no_first_byte", "code": "APITimeoutError",
-                             "detail": "old"}) + "\n")
+        for tid, t in (("h1", now - 5), ("h2", now - 10_000)):
+            fh.write(json.dumps({"run": "r1", "id": tid, "model": M_A,
+                                 "src": f"member:r1/{tid}",
+                                 "t": t,
+                                 "kind": "no_first_byte",
+                                 "code": "APITimeoutError",
+                                 "detail": "cut"}) + "\n")
 
     did = guard.tick()
     size, cap = did["autoscale"], _models(did["capacity"])[M_A]
-    assert size["stalls"] == 0, size
-    assert cap["stalls"] == 0, cap
+    assert cap["stalls"] == 1, cap      # h1 inside the window, h2 before it
+    assert size["stalls"] == 1, size    # ...and the one size reads the same
+    assert size["stalls"] == cap["stalls"], (size, cap)
 
 
 def test_the_cut_stall_is_attributed_to_the_endpoint_that_cut_it(swarm):  # noqa: F811
