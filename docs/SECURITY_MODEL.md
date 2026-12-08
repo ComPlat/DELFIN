@@ -739,7 +739,7 @@ under either of them alone can listen on the host's interfaces.
   no label before it (`Invoice 99812345`; after `sample` or `batch` it is
   removed), a name with a single digit (`Falcon-7`), an address whose host
   has no dot (`alice@lab`), a host under a top-level domain outside the
-  module's list (`mycorp.ai`), and the port of a removed IP address
+  module's list (mycorp.ai), and the port of a removed IP address
   (`10.0.0.5:8080` sends `:8080`). A DOI is sent as typed, to the DOI
   resolver only (`api.crossref.org`, on the declared list).
   The metasearch is off unless the person switches it on by name
