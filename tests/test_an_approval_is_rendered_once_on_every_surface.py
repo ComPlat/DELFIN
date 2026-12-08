@@ -335,3 +335,18 @@ def test_the_kit_dialog_subtitle_is_one_row():
 
     html = "".join(c.value for c in walk(row) if isinstance(c, widgets.HTML))
     assert "<code>true\\ngit stash pop</code>" in html, html
+
+
+def test_the_approvals_listing_keeps_a_second_line_on_its_row():
+    """``delfin-agent approvals ls`` shows one row per request. RED on main
+    and before: ``" ".join(split())`` folded ``true`` + LF + ``git stash
+    pop`` into the one command ``true git stash pop``, turned a CR into a
+    space, and printed a credential raw."""
+    from delfin.agent import approval_answers as aa
+    assert aa.preview_line({"command": "true\ngit stash pop"}, width=200) \
+        == "true\\ngit stash pop"
+    assert aa.preview_line({"command": CR}, width=200) == ONCE
+    row = aa.preview_line({"command": "export TOKEN=sk-live-1 && true"}, width=200)
+    assert "sk-live-1" not in row and "TOKEN=<redacted>" in row, row
+    row = aa.preview_line({"command": "echo " + "x" * 300}, width=60)
+    assert "chars hidden" in row and len(row) <= 60, row

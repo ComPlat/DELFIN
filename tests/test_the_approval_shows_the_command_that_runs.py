@@ -154,12 +154,8 @@ def test_the_command_line_above_the_body_escapes_a_carriage_return():
 
 # -- the approvals listing (`delfin-agent approvals ls`) ---------------------
 #
-# NOT HERE. ``approval_answers.preview_line`` folds every line with
-# ``" ".join(split())``, so a second line becomes part of the first phrase.
-# Its fix is ``scratch/approval_answers.py.patch``: that file is on the
-# self-modification guard, so this stage cannot apply it. The two tests that
-# would prove it live beside the patch instead of here, because a test that
-# passes on both trees measures nothing and must not land as proof.
+# Covered in test_an_approval_is_rendered_once_on_every_surface.py:
+# ``approval_answers.preview_line`` is one row of the approval renderer now.
 
 
 # -- controls: nothing that was readable is made worse -----------------------

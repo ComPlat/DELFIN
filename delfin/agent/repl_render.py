@@ -107,15 +107,20 @@ def cut_line(line: str, width: int) -> str:
 
     The middle goes (``truncate_middle``: a command's meaning is at both
     ends) and the count is part of the width, so a framed row stays
-    inside its frame. ``width`` 0 means no cut.
+    inside its frame. Where the full count does not fit beside five kept
+    characters it is said short (``(+N)``), and where not even that fits
+    the ellipsis alone marks the cut. ``width`` 0 means no cut.
     """
     line = str(line)
     if not width or len(line) <= width:
         return line
-    note_room = len(f"  ({len(line)} chars hidden)")
-    keep = max(5, width - note_room)
-    return (truncate_middle(line, keep)
-            + f"  ({len(line) - keep + 1} chars hidden)")
+    digits = len(str(len(line)))
+    for note in ("  ({} chars hidden)", " (+{})"):
+        keep = width - len(note.format("9" * digits))
+        if keep >= 5:
+            return (truncate_middle(line, keep)
+                    + note.format(len(line) - keep + 1))
+    return truncate_middle(line, width)
 
 
 def one_row(text: str, *, width: int = 0, mask=None) -> str:
