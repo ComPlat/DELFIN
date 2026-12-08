@@ -335,7 +335,7 @@ test-only	validate_relspin	delfin/tools/adapters/orca_relspin_opi.py:220
 # nothing to reset, because the memory only outlives a single search when the
 # process is long-lived. The suite needs it so a pause recorded by one test
 # does not silence the next one.
-test-only	forget_stackexchange_pause	delfin/agent/search_sources.py:1779
+test-only	forget_stackexchange_pause	delfin/agent/search_sources.py:1781
 
 # names_private_material was a TEST ORACLE and is now gone from the product
 # (measured 2026-12-07, wave w227). The rework of #1099 required it to stop

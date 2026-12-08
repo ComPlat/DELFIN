@@ -1548,7 +1548,9 @@ def _markdown_sections(text: str) -> list[tuple[str, str]]:
     headings = _markdown_headings(text)
     out: list[tuple[str, str]] = []
     if not headings:
-        return [("opening", text)]
+        # An empty file has no section at all, not an empty ``opening``: a
+        # page whose only word is ``opening`` would answer that word.
+        return [("opening", text)] if text else []
     if headings[0][1] > 0:
         out.append(("opening", text[:headings[0][1]]))
     for i, (_level, _start, title, body_start) in enumerate(headings):

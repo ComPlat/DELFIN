@@ -171,3 +171,60 @@ def test_the_text_before_the_first_heading_is_still_a_section(tmp_path):
     assert "opening" not in hits, (
         "a document with no preamble offers no 'opening' section to cite, "
         f"not even for a query naming it; the search named {hits!r}")
+
+
+def _line_walk_sections(text: str) -> list[tuple[str, str]]:
+    """The doc search's former rule, verbatim, as the reference for its caller."""
+    out: list[tuple[str, str]] = []
+    heading, body = "", []
+    for line in (text or "").splitlines():
+        if line.startswith("#"):
+            if heading or body:
+                out.append((heading or "opening", "\n".join(body)))
+            heading = line.lstrip("#").strip()
+            body = []
+        else:
+            body.append(line)
+    if heading or body:
+        out.append((heading or "opening", "\n".join(body)))
+    return out
+
+
+def test_an_empty_manual_offers_no_opening_section(tmp_path):
+    """RED before the fix: an empty file became one ``opening`` section.
+
+    The former line walk returned no section for an empty text, so an empty
+    manual offered no hit. The shared rule's caller returned
+    ``[("opening", "")]``, and ``local_docs_search`` then held a page whose
+    whole text is the word ``opening`` -- a citation for a question that
+    happens to use that word, from a file with nothing in it.
+    """
+    assert ss._markdown_sections("") == _line_walk_sections("") == []
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "USER_MANUAL.md").write_text("", encoding="utf-8")
+    assert ss.local_docs_search("opening", max_results=10,
+                                root=str(tmp_path)) == []
+
+
+def test_every_shipped_manual_splits_as_the_line_walk_did():
+    """CONTROL for the doc search's caller group: green before and after.
+
+    On every file ``local_docs_search`` actually reads (``DELFIN_DOC_FILES``)
+    the shared rule names the same headings in the same order and files the
+    same words under each as the former line walk; only line-ending whitespace
+    differs, which the scorer's tokeniser does not see. The rule change is
+    visible only on a heading shape no shipped manual has (``#NoSpace``, a
+    fifth level), which the cases above measure.
+    """
+    root = Path(__file__).resolve().parent.parent
+    checked = 0
+    for rel in ss.DELFIN_DOC_FILES:
+        path = root / rel
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        want = [(h, b.split()) for h, b in _line_walk_sections(text)]
+        got = [(h, b.split()) for h, b in ss._markdown_sections(text)]
+        assert got == want, rel
+        checked += 1
+    assert checked >= 5, checked
