@@ -125,12 +125,23 @@ them.
 The gate reads a reason from a line that contains the full node id. These are
 those lines; the prose above is the same reasoning.
 
-These lines were written after the duty record at
-`scratch/landtest/result.json` (written 01:49). Re-running
-`landcheck.not_red_reasons` on the record's own 11 ids against this file reads
-all 11, and `landcheck.blocking_findings` on that result returns 0 — so the
-next duty run should find every reason. The stale record is why the resume
-showed the same 11 ids.
+**The real cause, measured.** These reason lines were first written into an
+untracked working file, and the base tracks `scratch/PR.md`, so the duty reads
+them out of the BRANCH TREE. The bundle's own `56c64de00` had untracked
+`scratch/PR.md` (and two other base-tracked scratch files), so a checkout of
+the branch carried no report at all. Reproduced by extracting the committed
+tree and calling the gate's own reader on it:
+
+```
+git archive HEAD -> reasons readable from the branch tree: 0 / 11
+                 -> reasons readable from the worktree  : 11 / 11
+```
+
+`2a526b53b` puts the report back in the tree (and restores the two scratch
+files the same commit had untracked; no test pins either). Re-measured from
+the branch tree after that commit: **11 / 11 reasons, 0 blocking findings**.
+The earlier reading of this as "a stale record" was wrong — the file the gate
+reads did not exist.
 
 - tests/test_a_second_repository_is_found_in_every_shape.py::test_a_gitlink_the_commit_declares_in_gitmodules_is_exempt — the control for test_a_gitlink_without_a_gitmodules_entry_is_held_even_when_committed, which IS red on the base; folding it into its partner needs two trees in one function.
 - tests/test_a_second_repository_is_found_in_every_shape.py::test_uncommitted_md_labels_a_nested_tree_apart_from_the_files — regression cover: _dirty_note writes the nested: label on the base too, so the behaviour predates the bundle.
