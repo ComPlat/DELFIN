@@ -274,7 +274,7 @@ test-only	workflow_is	delfin/agent/pack/benchmark/accept/w20_common.py:15
 # list held the two ratchets ONCE instead of twice -- the union of both arms'
 # placements, which put two entries in twice and grew the file above this def);
 # the row's tier is unchanged.
-test-only	calibration_record	delfin/agent/swarm/land.py:3159
+test-only	calibration_record	delfin/agent/swarm/land.py:3174
 # ---------------------------------------------------------------------------
 # Rows added 2026-11-25 by the widening of the census to delfin/tools/.
 # Measured on the tree BEFORE that widening: delfin/tools/ held 591
