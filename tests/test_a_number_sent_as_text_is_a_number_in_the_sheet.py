@@ -9,7 +9,7 @@ import pytest
 
 openpyxl = pytest.importorskip("openpyxl")
 
-from delfin.agent import office as O
+from delfin.agent import office as O  # noqa: E402
 
 
 def _rows(path, sheet=None):
