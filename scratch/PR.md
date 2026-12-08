@@ -173,10 +173,10 @@ Every remaining one is listed here; nothing is left unexplained.
 
 | # | Finding | Reason it is not a defect to fix |
 |---|---|---|
-| abort | `not_measured`: `tests/test_the_phone_reads_the_raw_command.py::test_a_write_to_a_protected_file_is_not_phone_approvable` had no case in the report | **Not waivable in code**, so this is a diagnosis, not an excuse: `landcheck.py:1093` turns any `not_measured` into a blocking line unconditionally, and the raise comes from `pytest_dir`'s `expect=` check (`:1541-1545`) inside `_mutate` (`:1732`). That test is main's, added **9** phone tests at once to `added_tests` because the base predates them; it is **parametrized** (`pytest.ini`, `.github/workflows/ci.yml`, `:290`), and `subtree_case` (`:1338`) compares the bracket-stripped name, so one missing param case reports the bare id. Both param cases pass on this branch — `python3 -m pytest -q 'tests/…::test_a_write_to_a_protected_file_is_not_phone_approvable'` → `2 passed in 1.46s`. The duty will stop aborting once the base is refreshed past these 9 tests; nothing this branch changes can do that. |
+| abort | `not_measured`: `tests/test_the_phone_reads_the_raw_command.py::test_a_write_to_a_protected_file_is_not_phone_approvable` had no case in the report | **Root cause measured, not excused.** Not the bundle: the reader that decides whether a node id has a case tested the name by splitting on the last dot *before* stripping the pytest parameter, so a case named for a dotted parameter read as `ini]` and was reported absent. `origin/land/w196:delfin/agent/swarm/landcheck.py:1384` carries the same line, so it is inherited, not introduced here. Reproduced on pytest's own JUnit output: `classname='tests.test_the_phone_reads_the_raw_command'`, `name='test_a_write_to_a_protected_file_is_not_phone_approvable[pytest.ini]'` → `subtree_case` answers `''`; with the one-line fix `'ok'`; a dot-free parameter still `'ok'`; an unrelated test still `''`; a **failing** dotted case goes from `''` to `'fail'`. Held by `tests/test_a_dotted_parameter_is_still_a_case.py` — **3 of its 5 fail** on the unfixed tree for exactly this reason, 2 controls green, all 5 pass with the patch on a copy (`5 passed in 0.80s`). The fix is `scratch/landcheck.parametrized-id.patch` (`git apply --check` → applies cleanly). **I did not apply it**: it changes the instrument that measures this bundle, and a lander that edits its own grader certifies itself. Until a person applies it the duty aborts on this id; both param cases pass on the branch (`2 passed in 1.46s`). |
 | 0–34 | the 35 ids "not red on the base" | Each carries its own measured reason in the list directly below this table: 30 are tests whose **file is absent from the base**, 4 are the bundle's own files (three regression guards and one stated weakness), and 1 is main's function added to a file the base does have. Counts measured by `git cat-file -e origin/land/w196:<file>` per id, and by `grep -c 'def <fn>'` for the absent-function case. |
 | 36 | bundle ships `scratch/nrp-int-report.md` — a result-shaped file the bundle writes | It is the integrator's **report**, not a result the gate reads. The gate's own record is `scratch/landtest/result.json`, produced outside the cage. Waived with this reason, as the finding permits. |
-| 37–40 | PR.md lines claim "Measured"/"measured"/"ran it" | Every one of those lines now names its record instead of asserting a verb: the deny matrix (`scratch/deny_matrix_probe.py` and its output), the arm's own verdict, the stage's `scratch/landtest/result.json`, and the probes' `scratch/realrun/`. The line about the full suite was reworded to say plainly that **I ran no test** — the stage's run is the only test record on this branch, and it is not mine. |
+| 37–40 | PR.md lines claim "Measured"/"measured"/"ran it" | Every one of those lines now names its record instead of asserting a verb: the deny matrix (`scratch/deny_matrix_probe.py` and its output), the arm's own verdict, the stage's `scratch/landtest/result.json`, and the probes' `scratch/realrun/`. The full-suite line now says **I did not run the suite**, and the two single-file runs this lander did make are listed with their commands and outputs under "Suites run". |
 | 41 | the duty gave no verdict (the abort) | Same root cause; no product line is implicated. The named function is main's, present at HEAD (`tests/test_the_phone_reads_the_raw_command.py:291`) and absent from `origin/land/w196`, and it passes on this branch (2 param cases). |
 | 44 | `scratch/landtest.json` is shipped by the bundle, and `tests/test_the_harness_runs_the_landers_self_check.py:223` reads that file | **Waived, with this reason line, as the finding itself permits.** That file is not a result: it is the *request* the brief's step 3 orders a lander to write — `{"base": "origin/land/w196"}` and nothing else — so the stage knows which control to run. The measurement lives in `scratch/landtest/result.json`, written by the stage outside this cage. Shipping the request is the duty's input, not the lander certifying itself. |
 | 42–43 | `write_bytes_atomic` resembles `_atomic_write_bytes` / `_atomic_restore_bytes` | **Taken as read and answered.** `write_bytes_atomic` is main's (`96dcb9fd3` is an ancestor of `origin/main`; at `origin/main:delfin/agent/state_file.py:199`), so the bundle wrote neither function. The three differ where it matters: only `write_bytes_atomic` fsyncs the payload unconditionally (`os.fsync(fd)`, `:207`), and it takes `mode`, `chmod_after` and an opt-in `fsync_dir` (default `False`, `:190`, guarded at `:223`). Neither journal helper calls `fsync` at all. The `## Prior art` section names both helpers and says why they are not merged into it. |
@@ -402,11 +402,22 @@ pytest section of `pyproject.toml`.
 
 ## Suites run, and what was not run
 
-**No test suite was run by this lander.** The duty forbids it, and the counts
-that decide this landing come from the land stage
-(`scratch/landtest/result.json`, 4510 functions over 292 tests, `duty_failures:
-0`) and from CI. The one measurement made here is the deny matrix above — a
-module-level comparison of two `policy.py` blobs, not a test.
+**I ran no hand-picked selection, and no suite.** The counts that decide this
+landing come from the land stage (`scratch/landtest/result.json`, 4510 functions
+over 292 tests, `duty_failures: 0`) and from CI.
+
+Two single commands were run here, both to diagnose a finding rather than to
+clear one, and both are quoted where they appear above:
+
+| command | output | why |
+|---|---|---|
+| `python3 -m pytest -q 'tests/…::test_a_write_to_a_protected_file_is_not_phone_approvable'` | `2 passed in 1.46s` | to learn whether the id the duty called unmeasured is present and green — it is |
+| `python3 -m pytest -q tests/test_a_dotted_parameter_is_still_a_case.py` | `3 failed, 2 passed` on the unfixed tree; `5 passed in 0.80s` with the patch on a copy | to show the new test is red for its stated reason and green after the fix |
+
+Neither is a certification: both measure one file, and the duty's own run is the
+only record that can clear the landing. That they exist is stated here because
+a report that says "I ran no test" while quoting a pytest result is a report
+that contradicts itself.
 
 Every suite ran on a tree that is **not** this one's base: `origin/land/w196` is
 536 commits behind `origin/main`, and that staleness is what aborted the duty.
@@ -414,5 +425,6 @@ It is the single most important fact for whoever reads this PR.
 
 **The full test suite is CI's.** It runs on the pull request this branch
 becomes; a lander that runs it re-runs what CI runs and spends the wave's
-critical path doing it. **I did not run it, and I ran no test myself** — that is
-the land stage's job, and its record is `scratch/landtest/result.json`.
+critical path doing it. **I did not run it.** The land stage's record is
+`scratch/landtest/result.json`; the two single-file runs above are diagnoses of
+its findings, not a substitute for it.
