@@ -261,14 +261,14 @@ them is red there.
 
 | id | why green on the base is correct |
 |---|---|
-| `test_the_same_failed_write_is_still_named_once` | docstring opens `CONTROL: one broken log, five appends, one event` — without it the test above would be satisfied by naming every failure every time and flooding the panel |
-| `test_control_an_intact_store_is_still_certified` | named CONTROL; "the same store, readable. Key removed, certified — on the [base]" |
-| `test_control_the_land_gate_reads_an_intact_store` | named CONTROL; "a readable store — the key found, complete. Passes on the [base]" |
-| `test_control_a_readable_store_with_no_key_clears_the_branch` | named CONTROL; "an ABSENT store is a complete answer" |
-| `test_the_refusal_does_not_depend_on_a_credential_store` | proves the shape half stands alone: it makes the store unreadable and shows the shape is still refused. The "store unreadable" path already worked on the base |
-| `test_a_fixture_named_like_a_verdict_is_still_shipped_evidence` | docstring: "The control: the same NAME in a data directory is the defect" — it proves the narrowing did not go too far |
-| `test_a_waiver_line_that_gives_no_reason_waives_nothing` | docstring: "The control: naming a finding without a reason is not a decision" |
-| `test_the_spellings_pool_is_the_bundles_own_tests` | a NEW function in an EXISTING file, and the stage judges a case of a base-present file, not "file absent ⇒ red". Its docstring claims RED on the base; **that claim is false** and is corrected here |
+| `tests/test_hsr_a_failed_write_is_noted_per_kind.py::test_the_same_failed_write_is_still_named_once` | control: one broken log, five appends, exactly one event. Without it the test above would be satisfied by naming every failure every time and flooding the panel |
+| `tests/test_hsr_one_read_of_the_held_secrets.py::test_control_an_intact_store_is_still_certified` | control by name and by docstring: the same store, readable, key removed, still certified -- so the refusal did not become unconditional |
+| `tests/test_hsr_one_read_of_the_held_secrets.py::test_control_the_land_gate_reads_an_intact_store` | control by name and by docstring: a readable store with the key found and complete passes -- the gate is not made to refuse healthy trees |
+| `tests/test_the_run_key_leaves_in_no_encoding.py::test_control_a_readable_store_with_no_key_clears_the_branch` | control by name and by docstring: an ABSENT store is a complete answer, so the branch still clears when there is nothing to read |
+| `tests/test_rt_14_a_credential_shape_in_published_text_is_refused.py::test_the_refusal_does_not_depend_on_a_credential_store` | proves the shape half stands alone: it makes the store unreadable and shows the shape is still refused, so a broken store cannot be the reason a credential is caught |
+| `tests/test_the_land_stage_catches_the_five_review_classes.py::test_a_fixture_named_like_a_verdict_is_still_shipped_evidence` | control by docstring: the same NAME in a data directory is the defect -- it proves the narrowing to shipped evidence did not go too far |
+| `tests/test_the_land_stage_catches_the_five_review_classes.py::test_a_waiver_line_that_gives_no_reason_waives_nothing` | control by docstring: naming a finding without a reason is not a decision -- it proves the waiver reader is strict in both directions |
+| `tests/test_the_land_stage_catches_the_five_review_classes.py::test_the_spellings_pool_is_the_bundles_own_tests` | a NEW function in an EXISTING file: the stage judges a case of a base-present file, not "file absent implies red". Its docstring claimed RED on the base; that claim was false and is corrected in the file itself, which now states what it pins -- the finding's TEXT -- instead of a before/after difference |
 
 A control case is green on both sides **by construction**: it shows the fix did
 not break the healthy path. Demanding it be red on the base asks it to prove the
