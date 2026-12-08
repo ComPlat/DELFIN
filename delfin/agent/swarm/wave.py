@@ -1690,12 +1690,12 @@ def held_by_mass_failure(model: str) -> str | None:
     if not model:
         return None
     from . import guard
-    from ..state_file import StateFileUnreadable
     # One read: a tick writing between a separate "is it readable?" and the
-    # lookup made the lookup raise instead of refuse.
+    # lookup made the lookup raise instead of refuse. Any OSError refuses
+    # (StateFileUnreadable is one), so a permission error fails closed too.
     try:
         holds = guard.model_holds()
-    except (StateFileUnreadable, OSError, ValueError):
+    except (OSError, ValueError):
         return "hold-store-unreadable"
     return guard.held(model, holds)
 
@@ -1711,9 +1711,11 @@ def _model_holds_for_status() -> dict:
     from . import guard
     if guard.store_unreadable():
         return {"<unreadable>": {"kind": "hold-store-unreadable",
-                                 "reason": ".guard.json exists but cannot "
-                                 "be read; starts are refused until it is "
-                                 "repaired",
+                                 "reason": "the holds in .guard.json are "
+                                 "unknown (damaged or lost to a quarantine); "
+                                 "starts are refused until they would have "
+                                 "expired (about an hour), or delete "
+                                 ".guard.json to resume now",
                                  "members": []}}
     holds = guard.model_holds()
     return {m: {"kind": h.get("kind"), "reason": h.get("reason"),

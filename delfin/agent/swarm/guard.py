@@ -260,6 +260,27 @@ def _store_shape_damage(got: object) -> str | None:
 
 #: State key recording that this store's holds were lost, not emptied.
 _HOLDS_UNKNOWN = "holds_unknown"
+#: When they were lost (``_now``): the mark clears once every hold the lost
+#: store could have carried has expired and been rebuilt from the members'
+#: own results (``_lost_holds_expired``).
+_HOLDS_UNKNOWN_SINCE = "holds_unknown_since"
+
+
+def _lost_holds_expired(st: dict, lim: dict) -> bool:
+    """Whether the holds a quarantined store carried are all past their end.
+
+    A mass-failure hold lasts ``MASS_FAILURE_WINDOW_S`` after its last
+    failure and an unhealthy hold ``model_unhealthy_min``; the tick rebuilds
+    both from the members' results inside those windows. Past the longer of
+    the two, nothing the lost store held can still be in force, so the mark
+    that keeps every start refused may go -- otherwise the swarm stood
+    still until a person found and edited ``.guard.json``."""
+    since = st.get(_HOLDS_UNKNOWN_SINCE)
+    if not isinstance(since, (int, float)):
+        return False
+    window = max(MASS_FAILURE_WINDOW_S,
+                 float(lim.get("model_unhealthy_min", 0) or 0) * 60)
+    return _now() - float(since) > window
 
 
 def _lost_holds(got: object) -> dict:
@@ -281,6 +302,12 @@ def _lost_holds(got: object) -> dict:
     """
     state = dict(got) if isinstance(got, dict) else {}
     state[_HOLDS_UNKNOWN] = _STORE_NOTE
+    state[_HOLDS_UNKNOWN_SINCE] = _now()
+    # Written at once, not at the tick's first ``_save``: the quarantine left
+    # no file, and every door read in between -- the whole envelope,
+    # loopback and honeytoken pass, or for good if that pass raised --
+    # answered "nothing is held" (review 2026-12-08).
+    _save(state)
     return state
 
 
@@ -748,6 +775,16 @@ def _tick(start_tasks: bool) -> dict:
         # the tick did must see that the holds it carried are unknown.
         did["hold_store"] = _STORE_NOTE
     lim = _limits()
+    if st.get(_HOLDS_UNKNOWN) and not isinstance(st.get(_HOLDS_UNKNOWN_SINCE),
+                                                   (int, float)):
+        st[_HOLDS_UNKNOWN_SINCE] = _now()   # a mark from before the clock
+    if st.get(_HOLDS_UNKNOWN) and _lost_holds_expired(st, lim):
+        st.pop(_HOLDS_UNKNOWN, None)
+        st.pop(_HOLDS_UNKNOWN_SINCE, None)
+        _save(st)
+        did["hold_store"] = ("the holds lost to a quarantine have all expired "
+                             "and are rebuilt from the members' results; "
+                             "starts resume")
     flag = _flag()
     # F7: a hold store that cannot be read is not "no holds". The tick says
     # so once per episode (a marker beside the damaged file, cleared when
@@ -769,10 +806,14 @@ def _tick(start_tasks: bool) -> dict:
     store_is_unreadable = bool(_STORE_NOTE) or store_unreadable()
     if store_is_unreadable:
         if not unreadable_marker.exists():
-            _attention("session_state", "Swarm hold store unreadable: not "
-                       "starting until .guard.json is repaired",
-                       "guard.model_holds could not parse .guard.json; "
-                       "wave.start refuses every model until it is readable")
+            _attention("session_state", "Swarm hold store damaged: starts "
+                       "refused while its holds are unknown",
+                       "the tick's .guard.json could not be read and was "
+                       "moved aside (.guard.json.* beside it); the holds it "
+                       "carried are unknown, so wave.start refuses every "
+                       "model. Starts resume by themselves once those holds "
+                       "would have expired (about an hour); to resume now, "
+                       "delete .guard.json in the waves root")
             try:
                 unreadable_marker.write_text(
                     time.strftime("%Y-%m-%dT%H:%M:%S"))
@@ -1385,8 +1426,9 @@ def model_holds() -> dict:
     # the same kind as one that does not parse: the holds cannot be looked up
     # in it. Left to ``.get`` it raised AttributeError on a list/str/int store --
     # the fail-open this function exists to close, reachable with valid JSON.
-    if not isinstance(state, dict):
-        raise StateFileUnreadable(f"{path.name} does not hold a state object")
+    why = _store_shape_damage(state)
+    if why:
+        raise StateFileUnreadable(f"{path.name} {why}")
     # The tick recorded that this store's holds were lost to a quarantine
     # (``_lost_holds``). They are still held -- only the record of WHICH is
     # gone -- so the store reads exactly like the damaged one it replaced:
@@ -1395,12 +1437,7 @@ def model_holds() -> dict:
         raise StateFileUnreadable(
             f"{path.name} lost its holds to a quarantine: "
             f"{str(state.get(_HOLDS_UNKNOWN))[:200]}")
-    holds = state.get("model_holds")
-    if holds is not None and not isinstance(holds, dict):
-        raise StateFileUnreadable(f"{path.name} model_holds is not an object")
-    if holds and not all(isinstance(row, dict) for row in holds.values()):
-        raise StateFileUnreadable(f"{path.name} has a hold row that is not an object")
-    return holds or {}
+    return state.get("model_holds") or {}
 
 
 def held(model: str, holds: dict | None = None) -> str | None:
@@ -1423,7 +1460,7 @@ def store_unreadable() -> bool:
     there and unreadable -- the case that must stop starts."""
     try:
         model_holds()
-    except (StateFileUnreadable, OSError, ValueError):
+    except (OSError, ValueError):            # StateFileUnreadable is an OSError
         return True
     return False
 

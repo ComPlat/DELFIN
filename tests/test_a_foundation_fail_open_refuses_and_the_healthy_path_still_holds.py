@@ -34,8 +34,8 @@ _MODEL = "alias-a-model-the-tick-holds"
 #: key is ``detail[:120]`` and the detail naming the quarantine stamp is 151
 #: characters, so the stamp falls past the cut and a second episode is
 #: deduped there. That is why this test counts the attention event.
-_STORE_EVENT = ("Swarm hold store unreadable: not starting until "
-                ".guard.json is repaired")
+_STORE_EVENT = ("Swarm hold store damaged: starts refused while its "
+                "holds are unknown")
 
 
 # -- F1: a duty that measured nothing is not a clean one ----------------------
@@ -533,3 +533,56 @@ def test_the_door_reads_the_store_once(waves_root, monkeypatch):
     assert wave.held_by_mass_failure(_MODEL) is None
     assert len(calls) == 1, calls
 
+
+
+def test_the_door_stays_shut_inside_the_tick_that_quarantines(waves_root,
+                                                              monkeypatch):
+    """The quarantine moved the store aside and the marked state was written
+    only at the tick's first ``_save``: a door asked during the envelope,
+    loopback and honeytoken checks answered "nothing is held", and a tick
+    that raised there never wrote the mark at all (second review,
+    2026-12-08)."""
+    path = guard._state_file()
+    path.write_text('{"model_holds": {"' + _MODEL + '": ')   # truncated
+    seen = []
+
+    def spy():
+        seen.append(wave.held_by_mass_failure(_MODEL))
+        raise RuntimeError("the envelope check failed")
+
+    monkeypatch.setattr(guard, "outside_envelope", spy)
+    with pytest.raises(RuntimeError):
+        guard.tick()
+    assert seen == ["hold-store-unreadable"], seen
+    assert wave.held_by_mass_failure(_MODEL) == "hold-store-unreadable"
+
+
+def test_the_lost_holds_mark_expires_with_the_holds_it_stood_for(
+        waves_root, monkeypatch):
+    """Nothing cleared the mark, so one damaged store stopped every start
+    for good. Past the longest hold window nothing the lost store held can
+    still be in force: the tick drops the mark and starts resume. Before
+    that, the door stays shut (control)."""
+    clock = [1_000_000.0]
+    monkeypatch.setattr(guard, "_now", lambda: clock[0])
+    guard._state_file().write_text("{broken")
+    guard.tick()
+    assert wave.held_by_mass_failure(_MODEL) == "hold-store-unreadable"
+    clock[0] += 600
+    guard.tick()
+    assert wave.held_by_mass_failure(_MODEL) == "hold-store-unreadable", (
+        "the mark went before the holds it stands for could have expired")
+    clock[0] += guard.MASS_FAILURE_WINDOW_S + 7200
+    guard.tick()
+    assert wave.held_by_mass_failure(_MODEL) is None, (
+        "the mark never expired: a damaged store stops the swarm for good")
+
+
+def test_wave_status_names_a_store_whose_holds_are_unknown(waves_root):
+    """``wave status`` read ``model_holds: {}`` next to a damaged store
+    before F7; it must name the store as the reason starts are refused
+    (the mutant that made it read the store as healthy survived)."""
+    guard._state_file().write_text("{broken")
+    shown = wave._model_holds_for_status()
+    assert list(shown) == ["<unreadable>"], shown
+    assert "delete .guard.json" in shown["<unreadable>"]["reason"]

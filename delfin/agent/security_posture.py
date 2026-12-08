@@ -271,7 +271,8 @@ def _audit_log() -> Layer:
         # UNAVAILABLE either: the log is there and writable, and a week of
         # records passes the cap on a busy host (38 MB measured 2026-12-08),
         # so UNAVAILABLE refused every scheduled start. Degraded says what
-        # is true -- written, not verified -- and every start shows it.
+        # is true -- written, not verified -- in the doctor, the settings
+        # tab and `delfin-agent security posture`; a start is not refused.
         return Layer("audit_log", "audit log", DEGRADED,
                      f"{where} is writable; the chain is UNVERIFIED -- not "
                      f"read ({size} bytes, over the {_CHAIN_SCAN_LIMIT}-byte "
