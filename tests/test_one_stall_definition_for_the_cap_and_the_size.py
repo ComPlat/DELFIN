@@ -326,23 +326,31 @@ def test_the_window_boundary_is_the_same_for_both(swarm):  # noqa: F811
     RED ON BASE: the size never asked the ledger for its window at all, so
     ``h1``'s row, inside the window, reaches the report as a stall and the size
     as nothing -- 1 against 0 for the same members. GREEN: the inside row is 1
-    in both, and the row before the window is 0 in both, which is the half that
-    would break if the one definition were wide enough to take any row.
+    in both, and the rows before the window are 0 in both, which is the half
+    that would break if the one definition were wide enough to take any row.
+
+    The boundary itself is pinned, not just "far outside": ``h3`` is stamped at
+    exactly the window's start, the one value ``since < t <= until`` excludes
+    and ``since <= t`` includes. Without that row a mutant swapping the
+    comparison survives, because every other row here is unambiguously in or
+    unambiguously out.
     """
     swarm["settings"](autoscale=dict(ON), capacity=dict(ON), model_caps={})
     tids = _live(swarm, 6)
     for tid in tids:
         swarm["turn"](member_=tid, model=M_A, tool_calls=3, ttft_ms=800,
                       total_ms=1_500)
-    # One row INSIDE the window and one row long before it, both in the
-    # ledger's own shape: the sweep is not involved, so each timestamp is the
-    # one the window is judged on.
+    # One row INSIDE the window, one long before it, and one ON its start.
+    # Written in the ledger's own shape: the sweep is not involved, so each
+    # timestamp is the one the window is judged on. ``_live`` stores the last
+    # decision at ``now - 61``, so that is the window's ``since``.
     from delfin.agent.swarm import friction
     led = friction._ledger_path()
     led.parent.mkdir(parents=True, exist_ok=True)
     now = swarm["clock"]["now"]
     with led.open("a", encoding="utf-8") as fh:
-        for tid, t in (("h1", now - 5), ("h2", now - 10_000)):
+        for tid, t in (("h1", now - 5), ("h2", now - 10_000),
+                       ("h3", now - 61)):
             fh.write(json.dumps({"run": "r1", "id": tid, "model": M_A,
                                  "src": f"member:r1/{tid}",
                                  "t": t,
