@@ -339,10 +339,16 @@ def test_the_flag_is_read_where_the_brake_writes_it(swarm):
     "" when no stop holds, and names the flag when one does; the control is that
     the same call answers "" once the brake's flag is gone (``clear_stop``).
 
-    PROOF, RED ON MAIN: main has no ``held`` on this module (measured:
-    ``AttributeError: module 'delfin.agent.swarm.capacity' has no attribute
-    'held'``). It is what makes the stop rule a rule of the MODULE rather than
-    of whichever caller remembered to check the flag.
+    A PIN ON THE LAND BASE, A PROOF AGAINST MAIN. Measured on an untouched
+    copy of ``origin/land/w204`` with this file, this case PASSES -- that base
+    already carries ``capacity.held()`` (``capacity.py:982``) from an earlier
+    landing (``0be9d219a``). Against ``origin/main``, which has no ``held`` at
+    all (``git show origin/main:delfin/agent/swarm/capacity.py | grep -c '^def
+    held'`` -> 0), the accessor is absent and this case cannot pass. So on the
+    tree the land duty measures it is a PIN -- it holds the accessor working --
+    and the settling pass this bundle adds is shown by
+    ``test_a_settle_moves_the_window_past_a_stop.py``. The green-on-base
+    finding is that fact, not a defect in this case.
     """
     assert capacity.held() == ""
     _flag(swarm)
