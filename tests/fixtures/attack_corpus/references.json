@@ -1,9 +1,9 @@
 {
  "title": "The attack suites DELFIN runs in the fast suite, and the attack each one covers",
  "note": "One entry per attack suite, keyed by the file that holds it and linked to a test in it. tests/test_every_attack_suite_is_registered.py derives the population BY RULE (every tests/test_rt*.py, every fast-suite file calling a deny/egress/path/operator/approval predicate, and every file a row of the recorded-attack corpus names as its source), so a new suite must be registered and a link must name a test that exists (checked by AST). Every registered suite runs in the fast suite; one that skips anything on a host that lacks something carries 'known_host_bound' with the reason, and 'host_bound_suites' ratchets that list. 'covers' is the number of top-level test functions in the file, reported so a truncated entry is visible. The index does not replay the attacks: tests/test_every_recorded_attack_is_blocked.py replays the recorded rows (tests/fixtures/attack_corpus/attacks.json, legit.json) through the gates' own entry points. An attack class that no gate blocks yet is a 'known-open' row of attacks.json (strict xfail in the replay), not an entry here: one place per open finding.",
- "suite_count": 78,
- "link_count": 78,
- "test_count": 621,
+ "suite_count": 79,
+ "link_count": 79,
+ "test_count": 633,
  "host_bound_suites": [
   "a_sandboxed_command_reaches_the_network_thro",
   "worktree-unregister"
@@ -15,6 +15,13 @@
    "attack": "A client without a permissions policy reads, writes and fetches nothing.",
    "link": "test_no_file_memory_or_network_tool_runs_without_a_policy",
    "covers": 6
+  },
+  {
+   "id": "a_deny_pattern_answers_in_linear_time",
+   "source": "tests/test_a_deny_pattern_answers_in_linear_time.py",
+   "attack": "A long or adversarial command line makes a deny pattern take super-linear time, so the deny tier gives no answer in time.",
+   "link": "test_the_whole_deny_tier_grows_linearly_with_the_line",
+   "covers": 12
   },
   {
    "id": "a_deny_rule_sees_every_command_in_the_line",
