@@ -290,19 +290,30 @@ def _svg_profile(profile: Profile, points: List[Dict[str, Any]],
         x = pt['x']
         if pt['dg'] is None:
             # The hump of an uncomputed TS rises above the HIGHER of its two
-            # neighbours ON ITS PATHWAY, so a barrier never sinks below a
-            # neighbouring state. Without neighbours it sits at the top.
+            # neighbours ON ITS PATHWAY, and its FEET sit at those neighbours'
+            # levels -- like energy_profile._hump(x0, y0, x1, y1, top), whose
+            # two half-parabolas start at y0 and end at y1. Drawing the feet at
+            # the plot floor made the barrier look unrelated to the states it
+            # joins. Without neighbours it sits at the top and rests on the
+            # baseline.
             near = _neighbour_values(profile, pt['state'], by_state)
-            top = min(_y_for(v, low, high) for v in near) \
-                if near else _y_for(high, low, high)
+            if near:
+                top = min(_y_for(v, low, high) for v in near)
+                foot_l = _y_for(near[0], low, high)
+                foot_r = _y_for(near[-1], low, high)
+            else:
+                top = _y_for(high, low, high)
+                foot_l = foot_r = _y_for(low, low, high)
             top = max(PLOT_TOP, top - HUMP_RISE * (PLOT_BOTTOM - PLOT_TOP))
-            base = _y_for(low, low, high)
+            x0, x1 = x - BAR_HALF, x + BAR_HALF
             parts.append('<path class="gibbs-hump" data-state=%s '
-                         'd="M %.2f %.2f Q %.2f %.2f %.2f %.2f" fill="none" '
+                         'd="M %.2f %.2f Q %.2f %.2f %.2f %.2f '
+                         'Q %.2f %.2f %.2f %.2f" fill="none" '
                          'stroke=%s/>'
                          % (_attr(pt['state']),
-                            x - BAR_HALF, base,
-                            x, top, x + BAR_HALF, base,
+                            x0, foot_l,
+                            (x0 + x) / 2.0, top, x, top,
+                            (x + x1) / 2.0, top, x1, foot_r,
                             _attr(PATHWAY_COLOURS[
                                 index % len(PATHWAY_COLOURS)])))
             parts.append('<text class="gibbs-hump-label" x="%.2f" y="%.2f">%s'
@@ -412,6 +423,8 @@ class ProfileView:
             data = json.loads(payload)
         except (ValueError, TypeError):
             return
+        if not isinstance(data, dict):
+            return  # JSON that is not an object carries no gesture
         seq = data.get('seq')
         if isinstance(seq, int) and seq <= self._seen.get(kind, 0):
             return  # replay: the same message changes nothing

@@ -12,7 +12,8 @@ from delfin.gibbs_profile.types import (
     Kind, Pathway, Profile, ProfilePoint, Route, SpeciesRecord, State)
 
 from delfin.dashboard.gibbs_profile_view import (
-    _points_layout, _svg_profile, _y_domain, _quantity_label)
+    _points_layout, _svg_profile, _y_domain, _quantity_label,
+    PLOT_BOTTOM, PLOT_TOP)
 
 
 def make_profile(dgs, pathways=(), units='kcal/mol', energy='gibbs',
@@ -130,3 +131,30 @@ def test_the_svg_never_reaches_outside_the_dashboard_origin():
     svg = svg_of(make_profile([0.0, 3.0]))
     assert 'http://' not in svg and 'https://' not in svg
     assert '<script' not in svg
+
+
+def test_a_hump_rises_from_its_neighbours_not_from_the_plot_floor():
+    """The reference _hump(x0, y0, x1, y1, top) starts at y0 and ends at y1.
+
+    Drawing the feet on the baseline instead made a barrier look like it rose
+    out of nothing, unrelated to the two states it joins.
+    """
+    profile = make_profile(
+        [0.0, 4.5, None, -3.0],
+        pathways=[Pathway(label='A', states=('ref', 's1', 's2', 's3'))])
+    svg = svg_of(profile)
+    path = re.search(r'<path class="gibbs-hump"[^>]* d="([^"]+)"', svg)
+    assert path, svg[:400]
+    numbers = [float(v) for v in re.findall(r'[-\d.]+', path.group(1))]
+    # M x0 y0 Q cx1 cy1 x y Q cx2 cy2 x1 y1
+    y0, y1 = numbers[1], numbers[-1]
+    apex = numbers[5]
+    ys = sorted(bar_ys(svg))
+    bar_centres = {round(y + 3, 2) for y in ys}
+    for foot in (y0, y1):
+        assert any(abs(foot - c) <= 3.5 for c in bar_centres), (
+            'hump foot %.2f is not at a neighbour bar (%s)' % (foot, ys))
+    # Apex above the higher (smaller y) of the two feet, by a visible rise.
+    assert apex < min(y0, y1) - 1.0, (apex, y0, y1)
+    # and inside the plot, never off the canvas.
+    assert PLOT_TOP <= apex <= PLOT_BOTTOM, apex
