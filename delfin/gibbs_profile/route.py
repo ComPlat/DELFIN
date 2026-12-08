@@ -86,7 +86,30 @@ def _hint_rank(key: str) -> Optional[float]:
             return 10.0 + 20.0 * (_index_of(low) - 1)
         if re.fullmatch(r"(?:int|intermediate)[-_ ]?(\d+).*", low):
             return 20.0 + 20.0 * (_index_of(low) - 1)
+    # A branch's own folder: ``PROD-ba``, ``PROD-bb``, ``SM-cat``, ``educt-A``.
+    # The branch suffix says which line of the route a state is on, never where
+    # in the reaction it sits, so it is stripped before the hint table is read
+    # a second time. Without this, ``PROD-ba`` matched no whole segment and got
+    # the unhinted minimum's rank (45), which collides with every other product
+    # and makes ``_sanity_check_order`` refuse a folder whose names are fine.
+    for part in _key_parts(key)[:-1] or _key_parts(key):
+        head = _branch_head(part.lower())
+        if head is not None and head in HINTS:
+            return float(HINTS[head])
     return None
+
+
+#: A state folder's branch suffix: ``PROD-ba`` -> ``PROD``, ``TS-1-aa`` ->
+#: ``TS-1``, ``PROD_bb`` -> ``PROD``. Two or more letters after the separator,
+#: because ``TS-1`` and ``Int-1`` are the *step* number, not a branch: a
+#: single-digit suffix is left alone so ``TS-1-aa`` still reads as step 1.
+_BRANCH_SUFFIX = re.compile(r"^([a-z]+(?:[-_ ]\d+)?)[-_ ]([a-z]{2,})$")
+
+
+def _branch_head(low: str) -> Optional[str]:
+    """``PROD-ba`` -> ``PROD``; ``None`` when the segment carries no branch."""
+    found = _BRANCH_SUFFIX.match(low)
+    return found.group(1) if found else None
 
 
 def _index_of(text: str) -> int:
@@ -477,6 +500,30 @@ def _ordered(states: Sequence[State], records: Mapping[str, SpeciesRecord]
     return _separated(states, records)
 
 
+def _siblings(before: State, after: State, saddles: Sequence[State],
+              records: Dict[str, SpeciesRecord]) -> bool:
+    """Whether two minima are branches of ONE branch point, not two steps.
+
+    ``PROD-ba`` and ``PROD-bb`` sit at the same rank: they are where two lines
+    of the route end, both reached through the same saddle. Nothing is missing
+    between them, so no hump belongs there. Two minima of *different* ranks are
+    two steps in a row, and a hump between them is the uncomputed barrier this
+    function must not suppress.
+
+    The branch point is the last saddle ranked before them; a minimum with no
+    saddle before it at all is not downstream of a branch.
+    """
+    if _record_rank(before, records) != _record_rank(after, records):
+        return False
+    rank = _record_rank(before, records)
+    upstream = [s for s in saddles if _record_rank(s, records) < rank]
+    if not upstream:
+        return False
+    # Both minima hang off the same saddle's step: that is a branch, and both
+    # products of it are terminal states.
+    return len({_step(s, records) for s in upstream}) == 1
+
+
 def _insert_missing_saddles(states: Sequence[State], records: Dict[str, SpeciesRecord]
                             ) -> Tuple[List[State], List[str]]:
     """Two minima in a row with no saddle between them: a step nobody computed.
@@ -508,6 +555,13 @@ def _insert_missing_saddles(states: Sequence[State], records: Dict[str, SpeciesR
         low = _record_rank(before, records)
         high = _record_rank(after, records)
         if any(low < _record_rank(saddle, records) < high for saddle in saddles):
+            continue
+        if _siblings(before, after, saddles, records):
+            # Two products of one branch point, not two steps in a row: one
+            # line of the route ends at ``PROD-ba``, another at ``PROD-bb``,
+            # and there is no step between them that anybody failed to
+            # compute. A hump here is a barrier that does not exist, drawn on
+            # the figure of a reaction that has none.
             continue
         name = f"TS-{step}-uncomputed"
         label = (f"no saddle was computed between {before.name} and "

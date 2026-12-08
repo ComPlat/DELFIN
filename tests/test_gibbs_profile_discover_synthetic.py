@@ -334,3 +334,111 @@ def test_xtb_bimolecular_discovery(tmp_path):
 
 def read_record_xtb(path, root):
     return read_record(path, root)
+
+
+# ------------------------------------- duplicates: same structure, not same atoms
+#
+# The element column alone does not make two records one structure. A real
+# reaction folder holds an intermediate and the saddle after it, two conformers
+# and several isomers -- all with the same atoms in the same order. Marking the
+# later one ``duplicate_of`` makes ``propose_route`` skip it (``candidates``),
+# and the state vanishes from the profile with no message. A duplicate is
+# narrower: a job output and its copy.
+
+#: The element column every one of these runs shares: an intermediate and a
+#: saddle of one step are C, C, O, Rh in the same order.
+SAME_ORDER = (("C", -2.30, 0.00, 0.20), ("C", 1.00, 0.00, 0.25),
+              ("O", 2.10, 0.00, 0.30), ("Rh", -1.20, 0.00, 0.35))
+
+#: The same atoms moved: a saddle's geometry is not its intermediate's.
+MOVED = (("C", -2.05, 0.00, 0.20), ("C", 1.00, 0.00, 0.25),
+         ("O", 2.10, 0.00, 0.30), ("Rh", -1.05, 0.00, 0.35))
+
+
+def _step_output(*, coords, gibbs, freqs=(-320.5,), spe=None) -> str:
+    """A frequency run at one geometry, with the elements in a fixed order."""
+    return orca_output(
+        input_line="! wB97X-D4 def2-TZVP OptTS Freq",
+        coords=coords,
+        freqs=freqs,
+        gibbs=gibbs,
+        spe=spe or gibbs)
+
+
+def test_an_intermediate_and_its_saddle_are_two_records_not_a_duplicate(
+        tmp_path):
+    """Same atom order, different geometry and energy: two states, none a copy.
+
+    This is the ordinary shape of a reaction folder -- ``Int-1`` and ``TS-2``
+    are the same atoms rearranged -- and it is the case the element-column rule
+    got wrong: the saddle was marked a duplicate of the intermediate, so
+    ``propose_route`` skipped it and the profile lost a state silently.
+    """
+    (tmp_path / "Int-1").mkdir()
+    (tmp_path / "TS-2").mkdir()
+    (tmp_path / "Int-1" / "int.out").write_text(_step_output(
+        coords=SAME_ORDER, gibbs="-100.700000", freqs=()))
+    (tmp_path / "TS-2" / "ts.out").write_text(_step_output(
+        coords=MOVED, gibbs="-100.630000"))
+    records = discover(tmp_path)
+    assert len(records) == 2
+    by_key = {record.key: record for record in records}
+    assert set(by_key) == {"Int-1/int", "TS-2/ts"}
+    for key, record in by_key.items():
+        assert record.duplicate_of == "", (
+            f"{key} was called a copy of {record.duplicate_of!r}, but it is a "
+            f"different geometry at a different energy")
+
+    # ... and propose_route keeps both states: the bug is only visible in what
+    # the proposal does with them.
+    from delfin.gibbs_profile import route as gp_route
+    route = gp_route.propose_route(records)
+    names = [state.name for state in route.states]
+    assert "Int-1" in names and "TS-2" in names, names
+
+
+def test_an_output_and_its_byte_copy_in_final_are_still_a_duplicate(tmp_path):
+    """The case the rule exists for: one output, copied under ``final/``.
+
+    The two files are byte-identical, so nothing distinguishes them but their
+    paths -- and one of them is not a second calculation.
+    """
+    job = tmp_path / "Int-1"
+    final = job / "final"
+    final.mkdir(parents=True)
+    text = _step_output(coords=SAME_ORDER, gibbs="-100.700000", freqs=())
+    (job / "int.out").write_text(text)
+    (final / "final_int.out").write_text(text)
+    records = discover(tmp_path)
+    assert len(records) == 2, "both files stay records; nothing is merged"
+    duplicates = [record for record in records if record.duplicate_of]
+    assert len(duplicates) == 1
+    assert duplicates[0].key == "Int-1/int"
+    assert duplicates[0].duplicate_of == "Int-1/int"
+    assert any("duplicate" in w for w in duplicates[0].warnings)
+
+
+def test_the_same_geometry_at_another_level_of_theory_is_not_a_duplicate(
+        tmp_path):
+    """A single point on a copy's geometry is a new record, not a copy.
+
+    Same atoms, same coordinates, another method: this is what a composite
+    route is built from (a high-level SP paired with the frequency run), and
+    marking it a duplicate threw the high-level number away.
+    """
+    (tmp_path / "Int-1").mkdir()
+    (tmp_path / "Int-1-sp").mkdir()
+    (tmp_path / "Int-1" / "int.out").write_text(_step_output(
+        coords=SAME_ORDER, gibbs="-100.700000", freqs=()))
+    (tmp_path / "Int-1-sp" / "int_sp.out").write_text(orca_output(
+        input_line="! DLPNO-CCSD(T) def2-TZVPP SP",
+        coords=SAME_ORDER, freqs=(), gibbs=None, spe="-100.750000"))
+    records = discover(tmp_path)
+    assert len(records) == 2
+    for record in records:
+        assert record.duplicate_of == "", (
+            f"{record.key} was called a copy of {record.duplicate_of!r}, but "
+            f"its energy is a different level's")
+    by_key = {record.key: record for record in records}
+    assert by_key["Int-1/int"].g_eh == pytest.approx(-100.700000)
+    assert by_key["Int-1-sp/int_sp"].e_eh == pytest.approx(-100.750000)

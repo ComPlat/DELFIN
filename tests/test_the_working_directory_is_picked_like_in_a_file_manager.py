@@ -180,9 +180,21 @@ def _form(tmp_path, monkeypatch, homes):
     _widget, refs = AS.create_tab(ctx, build=build)
     for rec in list(refs["sessions"]()):
         refs["close"](rec["key"])
+    refs = dict(refs, widget=_widget)
     form = refs["form"]
     form["new"].click()
     return refs, form
+
+
+def _by_class(root, cls):
+    """The widget under *root* carrying the CSS class *cls*."""
+    todo = [root]
+    while todo:
+        w = todo.pop()
+        if cls in getattr(w, "_dom_classes", ()):
+            return w
+        todo.extend(getattr(w, "children", ()) or ())
+    raise LookupError(cls)
 
 
 def _rows(form):
@@ -194,22 +206,43 @@ def _double_click(form, path):
     form["folder_open"].value = json.dumps({"path": str(path), "at": 1})
 
 
-def test_the_form_opens_in_home_and_keeps_the_default_folder(
+def test_the_form_opens_at_home_with_the_home_in_the_address_bar(
         tmp_path, monkeypatch, homes):
-    _refs, form = _form(tmp_path, monkeypatch, homes)
+    refs, form = _form(tmp_path, monkeypatch, homes)
     me = homes["me"].resolve()
     assert form["folder_at"]() == str(me)
     assert sorted(Path(p).name for p in _rows(form)) == [
         "Zeta", "agent_workspace", "projects"]
     assert form["folder_up"].disabled
-    # Start still uses the default folder, highlighted in the list.
-    assert form["workdir"].value == str(homes["me"] / "agent_workspace")
-    ws = _rows(form)[str(me / "agent_workspace")]
-    assert "delfin-folder-selected" in ws._dom_classes
-    # Quick access: the known folders, the shared checkout among them.
+    # The box (what Start uses) shows the home, not the default folder,
+    # and the line above Start says so.
+    assert os.path.realpath(form["workdir"].value) == str(me)
+    assert "Start in" in form["folder_target"].value
+    assert form["folder_use"].disabled          # the shown folder is in use
+    # Quick access: the known folders, the shared checkout among them --
+    # shortcuts only.
     quick = [b.tooltip for b in form["folder_quick"].children
              if isinstance(b, widgets.Button)]
     assert "~/agent_workspace" in quick and str(homes["shared"].resolve()) in quick
+
+
+def test_the_form_opens_at_home_again_after_browsing_elsewhere(
+        tmp_path, monkeypatch, homes):
+    refs, form = _form(tmp_path, monkeypatch, homes)
+    me = homes["me"].resolve()
+    _double_click(form, me / "projects" / "nmr")
+    shared = next(b for b in form["folder_quick"].children
+                  if isinstance(b, widgets.Button)
+                  and b.tooltip == str(homes["shared"].resolve()))
+    shared.click()                                  # quick access: the repo
+    assert form["folder_at"]() == str(homes["shared"].resolve())
+    # Closed and opened again: at home, not where it was.
+    form["cancel"].click()
+    form["new"].click()
+    assert form["folder_at"]() == str(me)
+    assert os.path.realpath(form["workdir"].value) == str(me)
+    assert not any("delfin-folder-reveal" in r._dom_classes
+                   for r in _rows(form).values())
 
 
 def test_click_selects_double_click_goes_in_up_comes_back(
@@ -523,6 +556,297 @@ def test_open_goes_into_the_selected_folder(tmp_path, monkeypatch, homes):
 
 def test_enter_on_a_folder_row_goes_into_it():
     js = AS._PATH_KEYS_JS
-    keydown = js[js.index("'keydown'"):]
-    keydown = keydown[:keydown.index("}, true);")]
-    assert "'Enter'" in keydown and ".delfin-folder-row" in keydown
+    keys = js[js.index("function browserKeys"):]
+    keys = keys[:keys.index("document.addEventListener('keydown'")]
+    assert "'Enter'" in keys and ".delfin-folder-row" in keys
+    assert "openRow(e, row)" in keys
+    keydown = js[js.index("document.addEventListener('keydown'"):]
+    assert "browserKeys(e, t)" in keydown[:keydown.index("}, true);")]
+
+
+# -- a double-click goes in, wherever the first click left the page -------------
+#
+# Measured in a real page (Voila, Chromium, two presses 300 ms apart as a
+# person makes them): with the box's suggestion list open above the
+# browser (after typing or Tab), the first click of a double-click selected
+# the row and the kernel emptied that list; the rows moved up by the list's
+# height before the second click, which landed on another element, so no
+# row got the dblclick and the folder was not gone into (or another was).
+
+
+def test_a_click_on_a_row_moves_nothing_above_the_rows(tmp_path, monkeypatch, homes):
+    refs, form = _form(tmp_path, monkeypatch, homes)
+    me = homes["me"].resolve()
+    suggest = _by_class(refs["widget"], "delfin-path-suggest")
+    form["workdir"].value = str(me) + "/"          # typed: suggestions open
+    shown = suggest.children
+    assert shown, "the typed path lists its folders under the box"
+    _rows(form)[str(me / "projects")].click()      # first click of a double
+    assert form["workdir"].value == str(me / "projects")
+    assert suggest.children == shown              # nothing above moved
+    _double_click(form, me / "projects")           # the second goes in
+    assert form["folder_at"]() == str(me / "projects")
+    assert suggest.children == ()                 # done with once gone in
+
+
+def test_a_click_on_a_row_of_a_listing_no_longer_shown_selects_nothing(
+        tmp_path, monkeypatch, homes):
+    _refs, form = _form(tmp_path, monkeypatch, homes)
+    me = homes["me"].resolve()
+    old_zeta = _rows(form)[str(me / "Zeta")]
+    _double_click(form, me / "projects")
+    # A click that reaches the kernel after the navigation, on a row of
+    # the listing before it: the box must not name a folder the list does
+    # not show.
+    old_zeta.click()
+    assert form["folder_at"]() == str(me / "projects")
+    assert form["workdir"].value == str(me / "projects")
+
+
+def test_the_double_click_is_read_from_its_two_presses():
+    js = AS._PATH_KEYS_JS
+    down = js[js.index("var press = {"):]
+    down = down[:down.index("document.addEventListener('click'")]
+    # The second press of the double-click (the browser's press count, or
+    # a press close in time and place) goes into the row the FIRST press
+    # was on, and the click it ends in is swallowed.
+    assert "'mousedown'" in down and "e.detail >= 2" in down
+    assert "send(form, path)" in down and "press.path" in down
+    assert "e.stopPropagation()" in down
+    click = js[js.index("if (!press.swallow) return;"):]
+    assert "e.stopPropagation()" in click[:300]
+    # The browser's own dblclick only when the presses did not go in.
+    dbl = js[js.index("document.addEventListener('dblclick'"):]
+    assert "press.opened" in dbl[:300]
+    # Delegated on the document: rows replaced by a listing need nothing.
+    assert "document.addEventListener('mousedown'" in js
+
+
+# -- typing, Tab and crumbs ---------------------------------------------------------
+
+def test_a_typed_path_shows_its_folders_with_or_without_a_slash(
+        tmp_path, monkeypatch, homes):
+    refs, form = _form(tmp_path, monkeypatch, homes)
+    me = homes["me"].resolve()
+    form["workdir"].value = str(me / "projects")
+    assert form["folder_at"]() == str(me / "projects")
+    assert list(_rows(form)) == [str(me / "projects" / "nmr")]
+    form["workdir"].value = "~/Zeta/"
+    assert form["folder_at"]() == str(me / "Zeta")
+    # Tab takes the first suggestion: the box goes there, and so does
+    # the list.
+    form["workdir"].value = str(me) + "/pro"
+    _by_class(refs["widget"], "delfin-path-suggest").children[0].click()
+    assert form["workdir"].value == str(me / "projects") + "/"
+    assert form["folder_at"]() == str(me / "projects")
+
+
+def test_a_crumb_jumps_to_its_folder(tmp_path, monkeypatch, homes):
+    _refs, form = _form(tmp_path, monkeypatch, homes)
+    me = homes["me"].resolve()
+    _double_click(form, me / "projects" / "nmr")
+    crumbs = {c.description: c for c in form["folder_bar"].children
+              if "delfin-folder-crumb" in c._dom_classes}
+    assert list(crumbs) == ["~", "projects", "nmr"]
+    crumbs["~"].click()
+    assert form["folder_at"]() == str(me)
+    assert os.path.realpath(form["workdir"].value) == str(me)
+
+
+# -- what Start uses ------------------------------------------------------------------
+
+def test_start_uses_what_the_line_above_it_says(tmp_path, monkeypatch, homes):
+    refs, form = _form(tmp_path, monkeypatch, homes)
+    me = homes["me"].resolve()
+    monkeypatch.setattr(AS, "_live_session_in", lambda target: "", raising=False)
+    _double_click(form, me / "projects")
+    _rows(form)[str(me / "projects" / "nmr")].click()     # a row selected
+    assert "~/projects/nmr" in form["folder_target"].value
+    assert not form["folder_use"].disabled
+    form["folder_use"].click()                            # the shown folder
+    assert form["workdir"].value == str(me / "projects")
+    assert "~/projects<" in form["folder_target"].value
+    assert form["folder_use"].disabled
+    assert not any("delfin-folder-selected" in r._dom_classes
+                   for r in _rows(form).values())
+    assert _started(refs, form) == [str(me / "projects")]
+
+
+def test_the_line_above_start_escapes_the_folder_name(tmp_path, monkeypatch, homes):
+    odd = homes["me"] / "<b>x'y"
+    odd.mkdir()
+    _refs, form = _form(tmp_path, monkeypatch, homes)
+    _rows(form)[str(odd.resolve())].click()
+    text = form["folder_target"].value
+    assert "<b>" not in text and "&lt;b&gt;" in text
+
+
+# -- a folder that cannot be shown says why ---------------------------------------
+
+def test_a_folder_that_cannot_be_read_says_so_in_the_browser(
+        tmp_path, monkeypatch, homes):
+    _refs, form = _form(tmp_path, monkeypatch, homes)
+    me = homes["me"].resolve()
+    status = form["folder_status"]
+    assert status.layout.display == "none"
+    locked = (me / "projects").resolve()
+    real = FB._readable
+    monkeypatch.setattr(FB, "_readable", lambda p: p != locked and real(p))
+    _double_click(form, locked)                     # gone since it was listed
+    assert form["folder_at"]() == str(me)           # stays where it was
+    assert status.layout.display != "none"
+    assert "cannot be opened" in status.value
+    # Typed: the same reason, under the list.
+    form["workdir"].value = str(locked)
+    assert "cannot be opened" in status.value and status.layout.display != "none"
+    # A path still being typed says nothing; a good folder clears it.
+    form["workdir"].value = str(me / "Ze")
+    assert status.layout.display == "none"
+    _double_click(form, me / "Zeta")
+    assert form["folder_at"]() == str(me / "Zeta")
+    assert status.layout.display == "none" and status.value == ""
+
+
+def test_another_accounts_home_typed_says_why(tmp_path, monkeypatch, homes):
+    _fence_other(monkeypatch, homes)
+    _refs, form = _form(tmp_path, monkeypatch, homes)
+    form["workdir"].value = str(homes["other"])
+    assert "another account" in form["folder_status"].value
+    assert form["folder_at"]() == str(homes["me"].resolve())
+
+
+# -- scroll and focus after a listing ---------------------------------------------
+
+def test_coming_up_marks_the_folder_one_came_from(tmp_path, monkeypatch, homes):
+    _refs, form = _form(tmp_path, monkeypatch, homes)
+    me = homes["me"].resolve()
+    _double_click(form, me / "projects" / "nmr")
+    assert not any("delfin-folder-reveal" in r._dom_classes
+                   for r in _rows(form).values())   # going in: nothing
+    form["folder_up"].click()
+    marked = [p for p, r in _rows(form).items()
+              if "delfin-folder-reveal" in r._dom_classes]
+    assert marked == [str(me / "projects" / "nmr")]
+    _double_click(form, me / "projects" / "nmr")
+    crumb = next(c for c in form["folder_bar"].children
+                 if "delfin-folder-crumb" in c._dom_classes and c.description == "~")
+    crumb.click()                                    # two levels up
+    marked = [p for p, r in _rows(form).items()
+              if "delfin-folder-reveal" in r._dom_classes]
+    assert marked == [str(me / "projects")]
+
+
+def test_a_listing_scrolls_the_list_and_never_the_page():
+    js = AS._PATH_KEYS_JS
+    settle = js[js.index("function settle("):js.index("function settleSoon(")]
+    assert "list.scrollTop = 0" in settle              # a new folder: its top
+    assert ".delfin-folder-reveal" in settle           # up: where one came from
+    assert "preventScroll: true" in settle
+    folder = js[js.index("// -- the folder browser of the form"):]
+    assert "scrollIntoView" not in folder              # would move the page
+    # A selection (a class change) only updates the roles; a new listing
+    # (rows replaced) settles.
+    assert "c.type === 'childList' && c.target === list" in js
+    assert "attributeFilter: ['class']" in js
+
+
+# -- keys and roles, as in a file manager ------------------------------------------
+
+def test_the_browser_keys_are_a_file_managers():
+    js = AS._PATH_KEYS_JS
+    keys = js[js.index("function browserKeys"):]
+    keys = keys[:keys.index("document.addEventListener('keydown'")]
+    for key in ("'Backspace'", "e.altKey", "'ArrowDown'", "'ArrowUp'",
+                "'Home'", "'End'", "'Enter'"):
+        assert key in keys, key
+    assert ".delfin-folder-up" in keys and "up.click()" in keys
+    # Arrow keys select the row they move to (the kernel learns of it as
+    # of a click) and keep it in view inside the list.
+    assert "rows[j].click()" in keys and "inView(" in keys
+    # Backspace in the address bar still edits text.
+    keydown = js[js.index("document.addEventListener('keydown'"):]
+    assert "t.tagName !== 'INPUT' && browserKeys(e, t)" in keydown
+
+
+def test_the_browser_carries_list_box_roles_and_a_focus_ring():
+    js = AS._PATH_KEYS_JS
+    assert "'listbox'" in js and "'option'" in js and "'aria-selected'" in js
+    assert "aria-label', 'Folders'" in js
+    css = AS._SIDEBAR_CSS
+    assert ".delfin-folder-row:focus-visible" in css
+    assert ".delfin-folder-use" in css and ".delfin-folder-status" in css
+
+
+# -- Enter in the box opens the typed folder; Start only by its button ----------
+
+def _enter(form, typed):
+    """Enter in the box: what the page sends the kernel."""
+    form["workdir"].value = str(typed)
+    form["folder_open"].value = json.dumps(
+        {"path": str(typed), "typed": True, "at": len(str(typed))})
+
+
+def test_enter_in_the_box_opens_the_typed_folder_and_starts_nothing(
+        tmp_path, monkeypatch, homes):
+    refs, form = _form(tmp_path, monkeypatch, homes)
+    me = homes["me"].resolve()
+    before = {r["key"] for r in refs["sessions"]()}
+    _enter(form, "~/projects/nmr")
+    assert form["folder_at"]() == str(me / "projects" / "nmr")
+    assert form["workdir"].value == str(me / "projects" / "nmr")
+    crumbs = [c.description for c in form["folder_bar"].children
+              if "delfin-folder-crumb" in c._dom_classes]
+    assert crumbs == ["~", "projects", "nmr"]
+    assert {r["key"] for r in refs["sessions"]()} == before   # nothing started
+    assert form["folder_status"].layout.display == "none"
+
+
+def test_enter_on_a_path_that_is_no_folder_says_so_and_stays(
+        tmp_path, monkeypatch, homes):
+    refs, form = _form(tmp_path, monkeypatch, homes)
+    me = homes["me"].resolve()
+    before = {r["key"] for r in refs["sessions"]()}
+    _enter(form, str(me / "nope"))
+    assert form["folder_at"]() == str(me)
+    assert "No such folder" in form["folder_status"].value
+    assert form["folder_status"].layout.display != "none"
+    _enter(form, str(me / "notes.txt"))                        # a file
+    assert "No such folder" in form["folder_status"].value
+    locked = (me / "projects").resolve()
+    real = FB._readable
+    monkeypatch.setattr(FB, "_readable", lambda p: p != locked and real(p))
+    _enter(form, str(locked))
+    assert "cannot be opened" in form["folder_status"].value
+    assert form["folder_at"]() == str(me)
+    assert {r["key"] for r in refs["sessions"]()} == before
+
+
+def test_enter_in_the_box_sends_the_typed_folder_and_ctrl_enter_starts():
+    js = AS._PATH_KEYS_JS
+    box = js[js.index("var host = t.closest('.delfin-path-input');"):]
+    box = box[:box.index("}, true);")]
+    plain = box[box.index("} else if (e.key === 'Enter') {"):]
+    plain = plain[:plain.index("} else if (e.key === 'Escape')")]
+    assert "typed: true" in plain and ".delfin-folder-open input" in plain
+    assert "delfin-session-start" not in plain           # Enter starts nothing
+    ctrl = box[box.index("e.key === 'Enter' && (e.ctrlKey || e.metaKey)"):]
+    ctrl = ctrl[:ctrl.index("} else if (e.key === 'Enter') {")]
+    assert ".delfin-session-start" in ctrl and "start.click()" in ctrl
+
+
+def test_the_typed_text_arriving_after_enter_keeps_the_opened_folder(
+        tmp_path, monkeypatch, homes):
+    # The page holds back a field's next update while one is on its way:
+    # measured in Chromium under load, the last keys typed reached the
+    # kernel after the Enter that opened their folder.
+    _refs, form = _form(tmp_path, monkeypatch, homes)
+    me = homes["me"].resolve()
+    form["folder_open"].value = json.dumps(
+        {"path": "~/projects/nmr", "typed": True, "at": 7})
+    assert form["workdir"].value == str(me / "projects" / "nmr")
+    form["workdir"].value = "~/projects/nmr"            # the late update
+    assert form["workdir"].value == str(me / "projects" / "nmr")
+    assert form["folder_at"]() == str(me / "projects" / "nmr")
+    form["workdir"].value = "~/Zeta"                    # typing goes on
+    assert form["workdir"].value == "~/Zeta"
+    assert form["folder_at"]() == str(me / "Zeta")
