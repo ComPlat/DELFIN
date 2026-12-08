@@ -30,8 +30,9 @@ implementation that is wrong.
 
 This file is ADDED by the change, so the base does not hold it: it is red there
 because it is not there, and red again -- for the reason named above -- when
-copied onto the package's base (measured: all four cases fail there and pass
-here). Each case states which of the two it is measured to be.
+copied onto the package's base. There are three cases here; the land duty runs
+each of them on both trees and says which came back red. Each case states which
+of the two it is measured to be.
 
 Nothing here reads this machine: the waves root, the capacity state and the
 turn-metrics directory are all under ``tmp_path``, the host is faked at the
