@@ -187,7 +187,11 @@ class Settings:
 
 
 def validate_dataset(data):
-    fields(data, ("schema_version", "name", "source", "species", "reactions"))
+    fields(
+        data,
+        ("schema_version", "name", "source", "species", "reactions"),
+        ("benchmark",),
+    )
     version(data)
     label(data["name"], "name")
     label(data["source"], "source")
@@ -248,6 +252,10 @@ def validate_dataset(data):
             group = data["species"][key].get("group")
             if group is not None and group_splits.setdefault(group, split) != split:
                 raise ValueError(f"Chemical group {group} leaks across splits")
+    if "benchmark" in data:
+        from .benchmark import validate_benchmark
+
+        validate_benchmark(data["benchmark"], data["reactions"])
     return data
 
 

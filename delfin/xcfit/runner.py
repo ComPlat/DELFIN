@@ -90,6 +90,10 @@ def run(
         progress=progress,
     )
     rows, metrics = score(reactions, results)
+    if metrics is not None and "benchmark" in dataset:
+        from .benchmark import weighted_metrics
+
+        metrics["benchmark"] = weighted_metrics(rows, dataset["benchmark"])
     from .trials import implementation_digest
 
     implementation = implementation_digest()
@@ -133,7 +137,7 @@ def run(
         },
         "limitations": [
             "No dispersion correction",
-            "No WTMAD-2 claim",
+            "No full GMTKN55 coverage claim; weighted scores cover selected reactions only",
             "GPU supports Libxc DIIS only; custom JAX families require CPU",
             "Frozen-density results do not establish self-consistent accuracy",
         ],

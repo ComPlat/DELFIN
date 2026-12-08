@@ -176,3 +176,71 @@ basis. These choices change the measurement protocol and must match between
 candidate and baseline. `warmup_runs=1,repeats=3` is a useful measurement setup,
 not a claim of statistical significance. Reports retain raw measurements and all
 SCF attempts. Throughput and per-species latency are reported separately.
+
+## Versionierte Benchmark-Auswertung und physikalische Vorprüfung
+
+Ein Datensatz darf jetzt ein optionales `benchmark`-Objekt enthalten:
+
+```json
+{
+  "schema_version": 1,
+  "source": "DOI / unveränderliche Datenquelle",
+  "revision": "konkrete Datenrevision",
+  "scale_kcal_mol": 56.84,
+  "subsets": {"subset_name": 10.0}
+}
+```
+
+Die Zahlen sind ein Schema-Beispiel, keine gelieferten GMTKN55-Referenzdaten.
+`subsets` enthält die mittleren absoluten Referenzenergien der kuratierten
+Referenz-Teilmengen in kcal/mol. Diese Normalisatoren werden vor der Optimierung
+festgelegt, nicht aus erfolgreichen Rechnungen oder dem aktuellen Split neu
+berechnet. Der native Runner ergänzt bei vollständig erfolgreichen Rechnungen
+`metrics.benchmark.selected_wtmad2_kcal_mol`:
+
+`scale / N * sum(abs(error_r) / mean_abs_reference_subset(r))`.
+
+Revision, Quelle, Normierung, Referenz-Digest und ausgewertete Teilmengengrößen
+werden mit ausgegeben. Ein fehlgeschlagenes Molekül verhindert weiterhin die
+Gesamtbewertung. Der Wert bezeichnet nur die ausgewählten Reaktionen und ist
+**kein Nachweis einer vollständigen GMTKN55-Auswertung**. Der bestehende
+Pareto-Vergleich verwendet weiterhin MAE und Laufzeit, nicht automatisch diese
+neue gewichtete Metrik.
+
+Die Originalpublikation verwendet 56.84; die aktuelle Grimme-Lab-v1-Referenz
+beschreibt eine korrigierte Normierung von 57.82 und v2 geänderte Referenzdaten.
+Deshalb wird keine Normierung implizit gewählt:
+https://github.com/grimme-lab/GMTKN55/tree/v1
+Originalpublikation: https://doi.org/10.1039/C7CP04913G.
+
+Kuratierte Reaktionstabellen lassen sich importieren:
+
+```sh
+python -m delfin.xcfit.import_benchmark --reactions reactions.csv \
+  --species species.json --benchmark normalizers.json \
+  --name curated-set --source 'DOI and source revision' --output dataset.json
+```
+
+Die CSV besitzt genau `id,subset,split,stoichiometry,reference_kcal_mol`.
+`stoichiometry` ist ein korrekt CSV-quotiertes JSON-Objekt. `species.json`
+verwendet die vorhandenen Atom-/Ladungs-/Spin-/Gruppenverträge. Quelldatei-Hashes
+werden festgehalten; Split-Leakage wird wie bei nativen Datensätzen abgewiesen.
+Dies ist ein Import kuratierter Tabellen, kein automatischer Download oder
+Parser aller historischen GMTKN55-Rohformate. Referenzdaten, chemische Zustände
+und eine vollständige Abdeckungsprüfung bleiben separat zu kuratieren.
+
+```sh
+python -m delfin.xcfit.physical --candidate examples/xcfit/pbe_x.json
+```
+
+Diese explizite JAX-Prüfung untersucht PBE-Austausch auf einem begrenzten
+Dichte-/Gradientengitter: homogenen Grenzfall, Enhancement-Grenzen,
+Koordinatenskalierung, erste Ableitungen gegen finite Differenzen, endliche
+zweite Ableitungen und die inaktive Dichteschwelle. Exitcode 1 bedeutet einen
+fehlgeschlagenen Check. Sie ersetzt weder SCF-/Gitterkonvergenztests noch
+Korrelations-, Spin- oder Molekülbenchmarks und beweist keine Bedingungen für
+alle möglichen Dichten. Die numerische CI führt sie mit installiertem JAX aus.
+Methodischer Bezug zur Kombination von Bedingungen und numerischer Stabilität:
+https://arxiv.org/abs/2008.03374 (r²SCAN). Symbolische Optimierung nach
+https://arxiv.org/abs/2203.02540 bleibt ein nächster Schritt; dieser Ausbau
+implementiert noch keinen autonomen Suchlauf oder persistenten Dichtecache.
