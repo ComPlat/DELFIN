@@ -167,3 +167,63 @@ def test_a_row_the_container_built_itself_is_still_closed():
     replace_children(box, (widgets.HTML("new"),))
     assert row.comm is None and label.comm is None
     assert row.layout.comm is None and label.style.comm is None
+
+
+# -- a woken record's row is closed once the session stands in its place ----------
+
+def test_waking_a_not_running_row_closes_the_row_it_replaces(tmp_path, monkeypatch):
+    """A not-running record (``open_dormant``) is replaced, on a click, by the
+    session loaded from its record (``_wake``). The old record is then gone
+    for good, so its sidebar row is closed with it -- as every other path that
+    drops a record does (``_forget_row``). Before, the woken row stayed open
+    in the kernel, one per wake, and was sent again on every page reload."""
+    import json
+
+    from delfin.agent import scheduler as S
+    from delfin.dashboard.context import DashboardContext
+
+    for name in ("launch", "calc", "agent_workspace", "archive", "office"):
+        (tmp_path / name).mkdir()
+    # Two remembered sessions: the one in front is loaded at start, the
+    # other comes back as a not-running row.
+    sid, front = "d" * 16, "e" * 16
+    opened = tmp_path / "open.json"
+    opened.write_text(json.dumps({"sessions": [
+        {"session_id": sid, "workspace": str(tmp_path / "launch")},
+        {"session_id": front, "workspace": str(tmp_path / "launch"),
+         "front": True}]}), encoding="utf-8")
+    monkeypatch.setattr(AS, "_OPEN_SESSIONS_PATH", opened)
+    monkeypatch.setattr(AS, "_saved_session",
+                        lambda s: {"title": "saved run",
+                                   "workspace": str(tmp_path / "launch")}
+                        if s in (sid, front) else None)
+    monkeypatch.setattr(S, "_GLOBAL", S.Scheduler(path=tmp_path / "cron.json"))
+    monkeypatch.setenv("DELFIN_LAUNCH_CWD", str(tmp_path / "launch"))
+    monkeypatch.delenv(AS.SESSIONS_ENV, raising=False)
+
+    ctx = DashboardContext(calc_dir=tmp_path / "calc",
+                           agent_dir=tmp_path / "agent_workspace",
+                           archive_dir=tmp_path / "archive",
+                           office_dir=tmp_path / "office")
+    ctx.run_js = lambda script: None
+    _widget, refs = AS.create_tab(ctx, build=_Build(), service=False)
+    try:
+        dormant = next((r for r in refs["sessions"]()
+                        if r.get("dormant") and r["session_id"] == sid), None)
+        assert dormant is not None, "the remembered session came back without its row"
+        old_row = dormant["row"]
+        assert old_row.comm is not None
+
+        refs["activate"](dormant["key"])               # the click on its row
+        woken = refs["active"]()
+        assert woken is not None and woken is not dormant and not woken.get("dormant"), \
+            "the click did not load the session in the row's place"
+        assert old_row not in refs["list_box"].children
+        assert woken["row"].comm is not None, "the woken session's own row is alive"
+        assert old_row.comm is None, ("the replaced record's row stayed open: "
+                                      "each wake leaked one row")
+    finally:
+        try:
+            refs["stop_refresh"]()
+        except Exception:
+            pass

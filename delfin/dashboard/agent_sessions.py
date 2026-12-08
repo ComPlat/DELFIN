@@ -4268,6 +4268,9 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             stage.children = tuple(r["tab"] for r in sessions)
             _render_list()
             return None
+        # The session stands in the row's place now: the not-running record
+        # is gone for good, so its row is closed with it.
+        _forget_row(rec)
         if new in sessions:
             sessions.remove(new)
             sessions.insert(min(at, len(sessions)), new)
