@@ -702,3 +702,35 @@ def test_pytest_fixture_under_an_alias_is_still_a_fixture(member_wt):
     assert "tests/test_added.py::tests_by_alias" not in got, got
     assert "tests/test_added.py::tests_by_renamed_import" not in got, got
     assert "tests/test_added.py::test_the_change" in got, got
+
+
+def test_a_fixture_name_bound_again_does_not_hide_a_test(member_wt):
+    """An imported ``fixture`` (or ``pytest``) rebound in the module is not
+    pytest's any more, so a ``test_*`` it decorates is still counted.
+
+    INPUT THAT FAILS IT: ``from pytest import fixture`` followed by
+    ``fixture = lambda f: f`` and ``@fixture def test_hidden()``. pytest
+    collects and runs ``test_hidden``; a walker that trusts the import alone
+    takes it out of ``added_tests``, so the step that asks whether a new test
+    is red on the base never sees it. The same for ``import pytest`` followed
+    by ``pytest.fixture = lambda f: f``.
+    """
+    from delfin.agent.swarm import landcheck as lc
+
+    wt = member_wt["wt"]
+    (wt / "tests" / "test_added.py").write_text(
+        "from pytest import fixture\n"
+        "fixture = lambda f: f\n\n\n"
+        "@fixture\ndef test_hidden_by_a_rebound_import():\n    assert True\n")
+    (wt / "tests" / "test_added_two.py").write_text(
+        "import pytest\n"
+        "pytest.fixture = lambda f: f\n\n\n"
+        "@pytest.fixture\ndef test_hidden_by_a_patched_module():\n"
+        "    assert True\n")
+    _git("add", "-A", cwd=wt)
+    _git("commit", "-qm", "rebind the fixture decorator", cwd=wt)
+
+    got = lc.added_tests(wt, "refs/remotes/origin/main")
+    assert "tests/test_added.py::test_hidden_by_a_rebound_import" in got, got
+    assert ("tests/test_added_two.py::test_hidden_by_a_patched_module"
+            in got), got
