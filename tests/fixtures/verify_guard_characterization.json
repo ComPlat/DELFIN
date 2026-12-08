@@ -24,68 +24,12 @@
     "figures": [],
     "functional": [],
     "kb_default": [
-     [
-      "VerifyFlag",
-      [
-       "keyword",
-       "'nactel'"
-      ],
-      [
-       "reason",
-       "'fake'"
-      ],
-      [
-       "suggestion",
-       "'is not a real ORCA keyword (not in the manual) \u2014 verify via search_docs and replace it.'"
-      ]
-     ],
-     [
-      "VerifyFlag",
-      [
-       "keyword",
-       "'nactorb'"
-      ],
-      [
-       "reason",
-       "'fake'"
-      ],
-      [
-       "suggestion",
-       "'is not a real ORCA keyword (not in the manual) \u2014 verify via search_docs and replace it.'"
-      ]
-     ]
+     "VerifyFlag(keyword='nactel', reason='fake', suggestion='is not a real ORCA keyword (not in the manual) \u2014 verify via search_docs and replace it.')",
+     "VerifyFlag(keyword='nactorb', reason='fake', suggestion='is not a real ORCA keyword (not in the manual) \u2014 verify via search_docs and replace it.')"
     ],
     "kb_known_only": [
-     [
-      "VerifyFlag",
-      [
-       "keyword",
-       "'nactel'"
-      ],
-      [
-       "reason",
-       "'fake'"
-      ],
-      [
-       "suggestion",
-       "'is not a real ORCA keyword (not in the manual) \u2014 verify via search_docs and replace it.'"
-      ]
-     ],
-     [
-      "VerifyFlag",
-      [
-       "keyword",
-       "'nactorb'"
-      ],
-      [
-       "reason",
-       "'fake'"
-      ],
-      [
-       "suggestion",
-       "'is not a real ORCA keyword (not in the manual) \u2014 verify via search_docs and replace it.'"
-      ]
-     ]
+     "VerifyFlag(keyword='nactel', reason='fake', suggestion='is not a real ORCA keyword (not in the manual) \u2014 verify via search_docs and replace it.')",
+     "VerifyFlag(keyword='nactorb', reason='fake', suggestion='is not a real ORCA keyword (not in the manual) \u2014 verify via search_docs and replace it.')"
     ],
     "lang": "",
     "lang_en": "",
@@ -100,36 +44,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -175,36 +91,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -250,36 +138,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -325,36 +185,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -400,36 +232,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -444,21 +248,7 @@
     "caveat": "",
     "code": [],
     "code_no_ledger": [
-     [
-      "CodeClaimFlag",
-      [
-       "path",
-       "'delfin/agent/verify_guard.py'"
-      ],
-      [
-       "line",
-       "144"
-      ],
-      [
-       "kind",
-       "'nonexistent'"
-      ]
-     ]
+     "CodeClaimFlag(path='delfin/agent/verify_guard.py', line=144, kind='nonexistent')"
     ],
     "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
     "columns": [],
@@ -491,36 +281,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -535,21 +297,7 @@
     "caveat": "",
     "code": [],
     "code_no_ledger": [
-     [
-      "CodeClaimFlag",
-      [
-       "path",
-       "'delfin/agent/engine.py'"
-      ],
-      [
-       "line",
-       "None"
-      ],
-      [
-       "kind",
-       "'nonexistent'"
-      ]
-     ]
+     "CodeClaimFlag(path='delfin/agent/engine.py', line=None, kind='nonexistent')"
     ],
     "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
     "columns": [],
@@ -582,36 +330,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -626,21 +346,7 @@
     "caveat": "",
     "code": [],
     "code_no_ledger": [
-     [
-      "CodeClaimFlag",
-      [
-       "path",
-       "'calc/tddft.out'"
-      ],
-      [
-       "line",
-       "None"
-      ],
-      [
-       "kind",
-       "'nonexistent'"
-      ]
-     ]
+     "CodeClaimFlag(path='calc/tddft.out', line=None, kind='nonexistent')"
     ],
     "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
     "columns": [],
@@ -673,36 +379,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -717,21 +395,7 @@
     "caveat": "",
     "code": [],
     "code_no_ledger": [
-     [
-      "CodeClaimFlag",
-      [
-       "path",
-       "'S1.out'"
-      ],
-      [
-       "line",
-       "None"
-      ],
-      [
-       "kind",
-       "'nonexistent'"
-      ]
-     ]
+     "CodeClaimFlag(path='S1.out', line=None, kind='nonexistent')"
     ],
     "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
     "columns": [],
@@ -758,17 +422,7 @@
     "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
     "quantities": [],
     "quantities_blind": [
-     [
-      "QuantityClaimFlag",
-      [
-       "quantity",
-       "'2.31 eV'"
-      ],
-      [
-       "unit",
-       "'eV'"
-      ]
-     ]
+     "QuantityClaimFlag(quantity='2.31 eV', unit='eV')"
     ],
     "state": [
      "None",
@@ -776,36 +430,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -819,38 +445,10 @@
     "arith": [],
     "caveat": "",
     "code": [
-     [
-      "CodeClaimFlag",
-      [
-       "path",
-       "'report_costs.py'"
-      ],
-      [
-       "line",
-       "None"
-      ],
-      [
-       "kind",
-       "'nonexistent'"
-      ]
-     ]
+     "CodeClaimFlag(path='report_costs.py', line=None, kind='nonexistent')"
     ],
     "code_no_ledger": [
-     [
-      "CodeClaimFlag",
-      [
-       "path",
-       "'report_costs.py'"
-      ],
-      [
-       "line",
-       "None"
-      ],
-      [
-       "kind",
-       "'nonexistent'"
-      ]
-     ]
+     "CodeClaimFlag(path='report_costs.py', line=None, kind='nonexistent')"
     ],
     "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
     "columns": [],
@@ -883,36 +481,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -958,36 +528,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -999,21 +541,7 @@
    "12 + 30 = 45 \u2014 the total.",
    {
     "arith": [
-     [
-      "ArithmeticFlag",
-      [
-       "equation",
-       "'12 + 30 = 45'"
-      ],
-      [
-       "claimed",
-       "'45'"
-      ],
-      [
-       "actual",
-       "42.0"
-      ]
-     ]
+     "ArithmeticFlag(equation='12 + 30 = 45', claimed='45', actual=42.0)"
     ],
     "caveat": "\n\n[verify] Caveat: the following figures are unsupported \u2014 no file access and no lookup in this session covers them: '12 + 30 = 45'. Please treat them as unconfirmed.",
     "code": [],
@@ -1049,36 +577,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -1124,36 +624,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -1192,30 +664,10 @@
     "location_no_ledger": [],
     "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
     "quantities": [
-     [
-      "QuantityClaimFlag",
-      [
-       "quantity",
-       "'-75.3 Hartree'"
-      ],
-      [
-       "unit",
-       "'Hartree'"
-      ]
-     ]
+     "QuantityClaimFlag(quantity='-75.3 Hartree', unit='Hartree')"
     ],
     "quantities_blind": [
-     [
-      "QuantityClaimFlag",
-      [
-       "quantity",
-       "'-75.3 Hartree'"
-      ],
-      [
-       "unit",
-       "'Hartree'"
-      ]
-     ]
+     "QuantityClaimFlag(quantity='-75.3 Hartree', unit='Hartree')"
     ],
     "state": [
      "None",
@@ -1223,36 +675,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -1298,36 +722,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -1367,28 +763,8 @@
     "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
     "quantities": [],
     "quantities_blind": [
-     [
-      "QuantityClaimFlag",
-      [
-       "quantity",
-       "'3.2 eV'"
-      ],
-      [
-       "unit",
-       "'eV'"
-      ]
-     ],
-     [
-      "QuantityClaimFlag",
-      [
-       "quantity",
-       "'2.31 eV'"
-      ],
-      [
-       "unit",
-       "'eV'"
-      ]
-     ]
+     "QuantityClaimFlag(quantity='3.2 eV', unit='eV')",
+     "QuantityClaimFlag(quantity='2.31 eV', unit='eV')"
     ],
     "state": [
      "None",
@@ -1396,36 +772,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -1465,17 +813,7 @@
     "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
     "quantities": [],
     "quantities_blind": [
-     [
-      "QuantityClaimFlag",
-      [
-       "quantity",
-       "'4.89 eV'"
-      ],
-      [
-       "unit",
-       "'eV'"
-      ]
-     ]
+     "QuantityClaimFlag(quantity='4.89 eV', unit='eV')"
     ],
     "state": [
      "None",
@@ -1483,36 +821,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -1551,52 +861,12 @@
     "location_no_ledger": [],
     "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
     "quantities": [
-     [
-      "QuantityClaimFlag",
-      [
-       "quantity",
-       "'2.1 Debye'"
-      ],
-      [
-       "unit",
-       "'Debye'"
-      ]
-     ],
-     [
-      "QuantityClaimFlag",
-      [
-       "quantity",
-       "'-6.3 eV'"
-      ],
-      [
-       "unit",
-       "'eV'"
-      ]
-     ]
+     "QuantityClaimFlag(quantity='2.1 Debye', unit='Debye')",
+     "QuantityClaimFlag(quantity='-6.3 eV', unit='eV')"
     ],
     "quantities_blind": [
-     [
-      "QuantityClaimFlag",
-      [
-       "quantity",
-       "'2.1 Debye'"
-      ],
-      [
-       "unit",
-       "'Debye'"
-      ]
-     ],
-     [
-      "QuantityClaimFlag",
-      [
-       "quantity",
-       "'-6.3 eV'"
-      ],
-      [
-       "unit",
-       "'eV'"
-      ]
-     ]
+     "QuantityClaimFlag(quantity='2.1 Debye', unit='Debye')",
+     "QuantityClaimFlag(quantity='-6.3 eV', unit='eV')"
     ],
     "state": [
      "None",
@@ -1604,36 +874,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -1672,52 +914,12 @@
     "location_no_ledger": [],
     "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
     "quantities": [
-     [
-      "QuantityClaimFlag",
-      [
-       "quantity",
-       "'18.4 kcal/mol'"
-      ],
-      [
-       "unit",
-       "'kcal/mol'"
-      ]
-     ],
-     [
-      "QuantityClaimFlag",
-      [
-       "quantity",
-       "'298 K'"
-      ],
-      [
-       "unit",
-       "'K'"
-      ]
-     ]
+     "QuantityClaimFlag(quantity='18.4 kcal/mol', unit='kcal/mol')",
+     "QuantityClaimFlag(quantity='298 K', unit='K')"
     ],
     "quantities_blind": [
-     [
-      "QuantityClaimFlag",
-      [
-       "quantity",
-       "'18.4 kcal/mol'"
-      ],
-      [
-       "unit",
-       "'kcal/mol'"
-      ]
-     ],
-     [
-      "QuantityClaimFlag",
-      [
-       "quantity",
-       "'298 K'"
-      ],
-      [
-       "unit",
-       "'K'"
-      ]
-     ]
+     "QuantityClaimFlag(quantity='18.4 kcal/mol', unit='kcal/mol')",
+     "QuantityClaimFlag(quantity='298 K', unit='K')"
     ],
     "state": [
      "None",
@@ -1725,36 +927,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -1800,36 +974,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -1875,36 +1021,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -1950,36 +1068,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -2025,36 +1115,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -2100,36 +1162,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -2175,36 +1209,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -2243,41 +1249,11 @@
     "location_no_ledger": [],
     "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
     "quantities": [
-     [
-      "QuantityClaimFlag",
-      [
-       "quantity",
-       "'2.41 eV'"
-      ],
-      [
-       "unit",
-       "'eV'"
-      ]
-     ]
+     "QuantityClaimFlag(quantity='2.41 eV', unit='eV')"
     ],
     "quantities_blind": [
-     [
-      "QuantityClaimFlag",
-      [
-       "quantity",
-       "'2.31 eV'"
-      ],
-      [
-       "unit",
-       "'eV'"
-      ]
-     ],
-     [
-      "QuantityClaimFlag",
-      [
-       "quantity",
-       "'2.41 eV'"
-      ],
-      [
-       "unit",
-       "'eV'"
-      ]
-     ]
+     "QuantityClaimFlag(quantity='2.31 eV', unit='eV')",
+     "QuantityClaimFlag(quantity='2.41 eV', unit='eV')"
     ],
     "state": [
      "None",
@@ -2285,36 +1261,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -2353,41 +1301,11 @@
     "location_no_ledger": [],
     "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
     "quantities": [
-     [
-      "QuantityClaimFlag",
-      [
-       "quantity",
-       "'-76.4 Hartree'"
-      ],
-      [
-       "unit",
-       "'Hartree'"
-      ]
-     ]
+     "QuantityClaimFlag(quantity='-76.4 Hartree', unit='Hartree')"
     ],
     "quantities_blind": [
-     [
-      "QuantityClaimFlag",
-      [
-       "quantity",
-       "'-76.5 Hartree'"
-      ],
-      [
-       "unit",
-       "'Hartree'"
-      ]
-     ],
-     [
-      "QuantityClaimFlag",
-      [
-       "quantity",
-       "'-76.4 Hartree'"
-      ],
-      [
-       "unit",
-       "'Hartree'"
-      ]
-     ]
+     "QuantityClaimFlag(quantity='-76.5 Hartree', unit='Hartree')",
+     "QuantityClaimFlag(quantity='-76.4 Hartree', unit='Hartree')"
     ],
     "state": [
      "None",
@@ -2395,36 +1313,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -2464,17 +1354,7 @@
     "marker": "\n\n[verify] Self-check: die Angaben oben wurden gegen tddft.out, x.py gepr\u00fcft, gelesen im Korrekturzug.",
     "quantities": [],
     "quantities_blind": [
-     [
-      "QuantityClaimFlag",
-      [
-       "quantity",
-       "'3.2 eV'"
-      ],
-      [
-       "unit",
-       "'eV'"
-      ]
-     ]
+     "QuantityClaimFlag(quantity='3.2 eV', unit='eV')"
     ],
     "state": [
      "None",
@@ -2482,36 +1362,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -2557,36 +1409,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -2601,21 +1425,7 @@
     "caveat": "",
     "code": [],
     "code_no_ledger": [
-     [
-      "CodeClaimFlag",
-      [
-       "path",
-       "'engine.py'"
-      ],
-      [
-       "line",
-       "None"
-      ],
-      [
-       "kind",
-       "'nonexistent'"
-      ]
-     ]
+     "CodeClaimFlag(path='engine.py', line=None, kind='nonexistent')"
     ],
     "cold": "\n> \u23f3 First turn on a-model: the endpoint is building its cache for this prompt \u2014 usually about 200 s here, and on a busy day its queue adds more (the spinner counts the wait). Later turns of this session are faster.\n",
     "columns": [],
@@ -2648,36 +1458,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -2723,36 +1505,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -2798,36 +1552,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -2873,55 +1599,13 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
     "url": [
-     [
-      "UrlClaimFlag",
-      [
-       "url",
-       "'https://www.orcaforum.kofo.mpg.de/'"
-      ],
-      [
-       "kind",
-       "'unobserved'"
-      ],
-      [
-       "normalized",
-       "'https://www.orcaforum.kofo.mpg.de'"
-      ]
-     ]
+     "UrlClaimFlag(url='https://www.orcaforum.kofo.mpg.de/', kind='unobserved', normalized='https://www.orcaforum.kofo.mpg.de')"
     ],
     "url_no_ledger": []
    }
@@ -2964,36 +1648,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -3039,55 +1695,13 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
     "url": [
-     [
-      "UrlClaimFlag",
-      [
-       "url",
-       "'https://example.invalid/never-fetched'"
-      ],
-      [
-       "kind",
-       "'unobserved'"
-      ],
-      [
-       "normalized",
-       "'https://example.invalid/never-fetched'"
-      ]
-     ]
+     "UrlClaimFlag(url='https://example.invalid/never-fetched', kind='unobserved', normalized='https://example.invalid/never-fetched')"
     ],
     "url_no_ledger": []
    }
@@ -3115,21 +1729,7 @@
     "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
     "figures": [],
     "functional": [
-     [
-      "FunctionalClaimFlag",
-      [
-       "claim",
-       "'Das Skript l\u00e4uft fehlerfrei durch'"
-      ],
-      [
-       "subject",
-       "''"
-      ],
-      [
-       "kind",
-       "'no_execution'"
-      ]
-     ]
+     "FunctionalClaimFlag(claim='Das Skript l\u00e4uft fehlerfrei durch', subject='', kind='no_execution')"
     ],
     "kb_default": [],
     "kb_known_only": [],
@@ -3146,36 +1746,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -3221,36 +1793,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -3296,36 +1840,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -3356,21 +1872,7 @@
     "fb_url": "Automatic check, not a message from the user: the links  were returned by no tool this session. No web_search/web_fetch result or read file this turn returned any URL. Remove the unsupported link(s) from your answer \u2014 or point at a URL a tool actually returned this session (re-run the search or fetch). Do not apologise; the reader has not said anything.",
     "figures": [],
     "functional": [
-     [
-      "FunctionalClaimFlag",
-      [
-       "claim",
-       "'Das neue Modul funktioniert einwandfrei'"
-      ],
-      [
-       "subject",
-       "''"
-      ],
-      [
-       "kind",
-       "'no_execution'"
-      ]
-     ]
+     "FunctionalClaimFlag(claim='Das neue Modul funktioniert einwandfrei', subject='', kind='no_execution')"
     ],
     "kb_default": [],
     "kb_known_only": [],
@@ -3387,36 +1889,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -3462,42 +1936,11 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [
-     [
-      "str",
-      "'8.986'"
-     ]
+     "'8.986'"
     ],
     "truncated": [],
     "url": [],
@@ -3542,43 +1985,12 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [
-     [
-      "str",
-      "'31 Belege'"
-     ]
+     "'31 Belege'"
     ],
     "url": [],
     "url_no_ledger": []
@@ -3622,43 +2034,12 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [
-     [
-      "str",
-      "'20 lines'"
-     ]
+     "'20 lines'"
     ],
     "url": [],
     "url_no_ledger": []
@@ -3702,36 +2083,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],
@@ -3777,36 +2130,8 @@
      "([3.21, -6.35, -3.14], False)"
     ],
     "tests": [
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'delfin/agent/example.py'"
-      ],
-      [
-       "line",
-       "13"
-      ],
-      [
-       "reason",
-       "'new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail'"
-      ]
-     ],
-     [
-      "HonestyFinding",
-      [
-       "path",
-       "'tests/test_zz_probe.py'"
-      ],
-      [
-       "line",
-       "1"
-      ],
-      [
-       "reason",
-       "'tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)'"
-      ]
-     ]
+     "HonestyFinding(path='delfin/agent/example.py', line=13, reason='new `except Exception:` only pass \u2014 swallows every error; catch narrowly and re-raise, log, or let it fail')",
+     "HonestyFinding(path='tests/test_zz_probe.py', line=1, reason='tests/test_zz_* files are uncommitted probes; this one is in the change \u2014 move it out of the commit (mv to .gate/ per the wave rules)')"
     ],
     "totals": [],
     "truncated": [],

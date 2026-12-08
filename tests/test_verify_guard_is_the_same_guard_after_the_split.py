@@ -137,16 +137,14 @@ CHANGES = (
 
 
 def _render(flags) -> object:
-    """A flag list as comparable data, independent of object identity."""
-    out = []
-    for f in flags:
-        if hasattr(f, "__dataclass_fields__"):
-            out.append([type(f).__name__]
-                       + [[k, repr(getattr(f, k))]
-                          for k in f.__dataclass_fields__])
-        else:
-            out.append([type(f).__name__, repr(f)])
-    return out
+    """A flag list as comparable data, independent of object identity.
+
+    One ``repr`` per flag: it already carries the class name and every field
+    value, so the fixture records the same verdict in a fifth of the lines a
+    field-per-row encoding needs, and a difference still reads as a diff of
+    the flag that changed rather than of a nested list position.
+    """
+    return [repr(f) for f in flags]
 
 
 def _case(text: str, repo_root: str) -> dict:
