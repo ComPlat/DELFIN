@@ -1,3 +1,107 @@
+# uni integration: one source for the energy conversion factors — SHOULD LAND
+
+Branch `wave/w274/uni-int` = uni-a1's HEAD 5b8e3cb73 (fast-forward from
+origin/main 26d1a2f54; uni-a1 was a linear descendant so the merge is the
+branch itself). Arm uni-a2 reviewed and NOT merged: fully subsumed, see the
+decision table.
+
+Verdict: **land uni-a1, reject uni-a2's merge.** Every number below was run
+on this tree.
+
+## Control (origin/main, untouched)
+
+`python3 -m pytest tests/test_ontology_units_are_codata_exact.py tests/test_the_energy_conversion_is_the_codata_one.py tests/test_the_ontology_takes_its_energy_factors_from_one_source.py tests/test_d1_adversarial_units.py tests/test_lab_manifest_and_units.py -q --timeout=300`
+→ **47 passed, 0 failed, 2.51 s**.
+
+The ratchet `tests/test_one_source_for_energy_factors.py` and the ledger do
+not exist on main; red-on-base for them is "file absent", not a failure.
+
+## Decision table (item, decision, commit, reason)
+
+| item | decision | commit | reason (one line) |
+|---|---|---|---|
+| migrate 15 exact literals in the 12 named modules to `delfin.common.units`, aliases kept | **take (uni-a1)** | 46c7070ef | verified: same constants, same bindings, comment-only diffs from uni-a2's version |
+| ratchet `tests/test_one_source_for_energy_factors.py`, CEILING=27, both directions | **take (uni-a1)** | 46c7070ef | RELATIVE 1e-6 tolerance catches `627.509`, `627.5095`, `2625.5` — the coarse forms the brief names; uni-a2's ABSOLUTE tolerance cannot see them |
+| ledger `tests/fixtures/coarse_energy_factors.txt` | **take (uni-a1)** | 46c7070ef | 27 sites, tier column; strict superset of uni-a2's 20 (checked with `comm`, empty uni-a2-only set) |
+| reuse `tests/_package_ast.py` shared parser | **take (uni-a1)** | 46c7070ef | one parse mechanism, no second copy (uni-a2 re-implements `ast.parse`) |
+| differential test, migrated constant vs pre-change literal ≤ 1e-12 | **take (uni-a1)** | 46c7070ef | 10 differential cases; passes on base by design (constants were the literals), stated in the test |
+| uni-a2 module migrations (12 modules) | **reject as merge** | — | same sites, same bindings; no behaviour uni-a1 lacks |
+| uni-a2 ledger | **reject as merge** | — | strict subset (20 vs 27); misses short-digit coarse forms |
+| uni-a2 ratchet tolerance (absolute) | **reject** | — | brief names `627.5095` and `627.509` as ledger entries; absolute 1e-6 never matches them |
+| uni-a2 commit trailers | **reject** | — | two Co-Authored-By lines with mismatched account numbers (330453 vs 330454853); gate composes exactly one |
+| uni-a1 commit trailer `Agent: w274/uni-a1` | **reject (must not recur)** | 5b8e3cb73 | exactly one Co-Authored-By line, no second trailer; integration commit carries only the DELFIN agent line |
+| uni-a2 scratch/PR.md on branch | **rejected** | — | arm ended without one; its red/green evidence lives in `scratch/arms/uni-a2/red_green.txt` and was re-verified here |
+| dirty-arm check (UNCOMMITTED.md) | **n/a — both arms clean** | — | no `scratch/arms/<arm>/UNCOMMITTED.md` exists; both arms' work is fully committed on their branches |
+
+## RED on base / GREEN on branch — re-run here, not trusted from the reports
+
+uni-a1's ratchet, run against a `git archive 26d1a2f54` extract of main with
+only the new test file and ledger added:
+
+```
+$ cd scratch/base-a1 && PYTHONPATH=. python3 -m pytest tests/test_one_source_for_energy_factors.py -q
+4 failed, 17 passed in 18.62s
+FAILED test_no_new_second_copy_of_a_hartree_factor
+FAILED test_the_ledger_only_shrinks
+FAILED test_the_migrated_constants_are_the_shared_objects_and_not_copies
+FAILED test_the_energy_profile_table_holds_the_shared_objects
+```
+
+Each failure names the reason: hand-written copies unlisted, count above the
+ceiling, a migrated constant still a copy. Same file on uni-a1's branch:
+**21 passed in 17.07s**.
+
+uni-a2's ratchet, same procedure:
+
+```
+$ cd scratch/base-a2 && PYTHONPATH=. python3 -m pytest tests/test_one_source_for_energy_factors.py -q
+1 failed, 29 passed in 15.74s
+FAILED test_no_new_open_coded_energy_factor  (14 sites, one line each)
+```
+
+On uni-a2's branch: **30 passed in 15.99s**.
+
+Control that passes on BOTH sides (the assertions pinning values and the
+planted-tree controls): the 17/29 passing tests, green on base and branch.
+
+## Suites run on the integrated tree
+
+- ratchet: `tests/test_one_source_for_energy_factors.py` → **21 passed in 13.70 s**
+- units/ontology control suites: **47 passed** (numbers above)
+
+## Real-run probes — predictions, written before the runs
+
+Probe `units-source` (workspace `repo`, 30 turns):
+a person asks DELFIN to report the Hartree→kcal/mol factor a profile uses.
+Prediction: on the branch the answer cites `delfin.common.units` as the
+source of the number; on base the answer quotes the literal from
+`delfin/agent/energy_profile.py`. The probe reaches the change because the
+module the question drives (`delfin/agent/energy_profile.py`) is exactly what
+the migration edits, and `HARTREE["kcal/mol"]` is now the shared object.
+
+Probe `collector-ev-factor` (workspace `repo`, 30 turns):
+a person asks DELFIN to show the eV conversion used in a collector report.
+Prediction: branch answers with the shared `HARTREE_TO_EV` object identity
+(`is` the unit in `delfin.common.units`); base answers with the module's own
+literal. Reaches the change because `delfin/reporting/delfin_collector.py`
+line 25/43 is migrated and the question drives the collector's own report
+path.
+
+What was NOT done: no real run was launched from this session (the cage
+removes every key); the probes above are the request, not the result.
+
+## Prior art
+
+uni-a1's `## Prior art` section (below, retained verbatim) covers the
+existing definitions this package builds on: `delfin/common/units.py`, the
+`results_overview.py` alias idiom, the ontology ratchet, and the repository's
+ledger shape (`import_time_cycles.txt`, `unmounted_capabilities.txt`).
+Nothing new was written that an existing definition already covers.
+
+---
+
+# Retained from arm uni-a1 (its own record, verified by this integration)
+
 # PACKAGE uni: Energy conversion factors — the exact CODATA value comes from delfin.common.units, and a ratchet freezes the rest
 
 Branch: `wave/w274/uni-a1`, base `26d1a2f54` (= `origin/main`; `git merge-base
