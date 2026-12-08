@@ -1674,21 +1674,49 @@ def never_started(log) -> str:
 
 
 def held_by_mass_failure(model: str) -> str | None:
-    """Why this model may take no new member (``mass-failure`` /
-    through any door -- the tick, the CLI, an orchestrator -- refuses the
-    same model the tick saw failing (2026-12-01: a model answered the same
-    HTTP 400 to 36 members and the queue kept starting them). A model with
-    no name is never held."""
+    """Why this model may take no new member (``mass-failure``,
+    ``hold-store-unreadable``) or None. Through any door -- the tick, the
+    CLI, an orchestrator -- the same answer the tick saw failing refuses
+    the same model (2026-12-01: a model answered the same HTTP 400 to 36
+    members and the queue kept starting them). A model with no name is
+    never held.
+
+    F7: a hold store that exists but cannot be read is not "nothing is
+    held". It answers ``hold-store-unreadable`` -- fail closed, so the
+    start door stops starting until the store is readable again -- rather
+    than the empty answer the old ``except: return {}`` gave, which read
+    a truncated ``.guard.json`` exactly like "no hold" and let members
+    start on a model the tick may still hold."""
     if not model:
         return None
     from . import guard
-    return guard.held(model)
+    # One read: a tick writing between a separate "is it readable?" and the
+    # lookup made the lookup raise instead of refuse. Any OSError refuses
+    # (StateFileUnreadable is one), so a permission error fails closed too.
+    try:
+        holds = guard.model_holds()
+    except (OSError, ValueError):
+        return "hold-store-unreadable"
+    return guard.held(model, holds)
 
 
 def _model_holds_for_status() -> dict:
     """The tick's model holds, as ``wave status`` shows them: one line per
-    model -- kind, reason, members -- never one per member."""
+    model -- kind, reason, members -- never one per member.
+
+    F7: a store that cannot be read is REPORTED, not read as an empty
+    hold set -- ``model_holds: {}`` next to a damaged ``.guard.json``
+    would tell the person reading the status that nothing is held when
+    the truth is that the holds could not be looked at."""
     from . import guard
+    if guard.store_unreadable():
+        return {"<unreadable>": {"kind": "hold-store-unreadable",
+                                 "reason": "the holds in .guard.json are "
+                                 "unknown (damaged or lost to a quarantine); "
+                                 "starts are refused until they would have "
+                                 "expired (about an hour), or delete "
+                                 ".guard.json to resume now",
+                                 "members": []}}
     holds = guard.model_holds()
     return {m: {"kind": h.get("kind"), "reason": h.get("reason"),
                 "members": h.get("members", [])}

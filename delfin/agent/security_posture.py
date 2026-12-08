@@ -267,16 +267,28 @@ def _audit_log() -> Layer:
     except OSError:
         size = 0
     if size > _CHAIN_SCAN_LIMIT:
-        return Layer("audit_log", "audit log", ACTIVE,
-                     f"{where} is writable; the chain was not read "
-                     f"({size} bytes, over the {_CHAIN_SCAN_LIMIT}-byte "
+        # F9: a chain that was NOT read cannot report "active". It is not
+        # UNAVAILABLE either: the log is there and writable, and a week of
+        # records passes the cap on a busy host (38 MB measured 2026-12-08),
+        # so UNAVAILABLE refused every scheduled start. Degraded says what
+        # is true -- written, not verified -- in the doctor, the settings
+        # tab and `delfin-agent security posture`; a start is not refused.
+        return Layer("audit_log", "audit log", DEGRADED,
+                     f"{where} is writable; the chain is UNVERIFIED -- not "
+                     f"read ({size} bytes, over the {_CHAIN_SCAN_LIMIT}-byte "
                      "posture limit -- `delfin-agent audit verify`)")
     try:
         report = audit_log.verify(path)
     except Exception as exc:                     # noqa: BLE001
-        return Layer("audit_log", "audit log", ACTIVE,
+        # F9: an exception from verify() left the chain unread, and
+        # reporting "active" here let an unattended start run with its
+        # only required evidence unread. Unavailable: missing_required
+        # sees it, the unattended start is refused, an attended one
+        # warns with the reason.
+        return Layer("audit_log", "audit log", UNAVAILABLE,
                      f"{where} is writable; the chain could not be read "
-                     f"({type(exc).__name__}: {exc})")
+                     f"({type(exc).__name__}: {exc}) -- UNVERIFIED, "
+                     "`delfin-agent audit verify`")
     problems = list(report.get("problems") or [])
     records = int(report.get("records") or 0)
     if problems:

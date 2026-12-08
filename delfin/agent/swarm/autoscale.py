@@ -39,12 +39,12 @@ one a person set, and nothing in this module is consulted except
 from __future__ import annotations
 
 import json
-import os
 import re
 import time
 from pathlib import Path
 
 from . import wave
+from ..state_file import write_json_atomic
 
 #: What a bare ``agent.swarm.autoscale: {}`` means. ``min`` is at least 1
 #: because ``max_live`` uses 0 for "no limit": a decided allowance of 0 would
@@ -121,11 +121,7 @@ def _load() -> dict:
 
 
 def _save(st: dict) -> None:
-    p = _state_file()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(st))
-    os.replace(tmp, p)
+    write_json_atomic(_state_file(), st, ensure_ascii=True, indent=None)
 
 
 def _append(row: dict) -> None:
