@@ -76,6 +76,12 @@ def home(tmp_path, monkeypatch):
     from delfin.agent import credentials
     credentials.set_credential("CHEMOTION_API_TOKEN", "chemtoken_secret_XYZ",
                                store="file")
+    # A create is SENT only once a capture of its shape exists
+    # (delfin.lab.eln_probe), so the precondition is established the way an
+    # operator establishes it: by probing the instance once.
+    from _eln_fake import seed_captures
+    monkeypatch.setenv("DELFIN_ELN_CAPTURE",
+                       seed_captures(tmp_path / "captures"))
     return tmp_path
 
 
@@ -176,7 +182,12 @@ def test_a_checked_scheme_files_the_approval_with_its_provenance(home):
     out = _draft_call(fake, scheme=VALID_SCHEME)
     assert out.get("code") == "needs_approval", out
     body = out["draft"]["body"]
-    check = body["scheme_check"]
+    # The verdict does NOT ride in the body the create endpoint receives
+    # (f991 item 4): the endpoints understand name/collection_id/
+    # materials/body only, and a verdict travelling in caller-supplied
+    # fields is a forgeable one. It travels with the ANSWER instead...
+    assert "scheme_check" not in body
+    check = out["scheme_check"]
     assert check["ok"] is True
     assert check["source"] == "page 3, scheme 2"
     # the verdict names every structure with a canonical SMILES and a
@@ -184,7 +195,8 @@ def test_a_checked_scheme_files_the_approval_with_its_provenance(home):
     prod = check["species"]["products"][0]
     assert prod["canonical_smiles"] and prod["formula"] == "C8H10"
     assert prod["charge"] == 0
-    # the ledger record the person runs `eln show` on carries the source
+    # ...and into the LEDGER record the person runs `eln show` on, which
+    # carries the source and the checked flag through the non-body channel.
     rows = eln_write.pending()
     assert len(rows) == 1
     assert rows[0].get("scheme_source") == "page 3, scheme 2"
@@ -196,7 +208,7 @@ def test_the_note_says_atom_counts_are_not_expected_to_balance(home):
     of the verdict, so nobody 'fixes' a pass by adding phantom products."""
     fake = FakeELN()
     out = _draft_call(fake, scheme=VALID_SCHEME)
-    assert "atom counts" in out["draft"]["body"]["scheme_check"]["note"]
+    assert "atom counts" in out["scheme_check"]["note"]
     out2 = _draft_call(fake, scheme={"reactants": ["CCO"],
                                      "products": ["C1CC"]})
     assert "atom counts" in json.dumps(out2["scheme_check"])
@@ -342,6 +354,14 @@ def test_control_a_draft_without_a_scheme_still_files_normally(home):
 
 
 def test_control_the_five_eln_tools_are_unchanged(home):
+    """The five reading/writing ELN tools, and the run upload beside them.
+
+    ``eln_tools.TOOL_NAMES`` is still its own six (the upload does not hand to
+    ``eln_tools.execute``, it hands to ``delfin.lab.tools.upload_run``), so the
+    registered set is compared to that set PLUS ``eln_upload_run`` rather than
+    folding a name into ``TOOL_NAMES`` that ``eln_tools.execute`` has no branch
+    for -- a name there with no branch is the "Unknown tool" defect.
+    """
     from delfin.lab import eln_tools
     assert eln_tools.TOOL_NAMES == {"eln_find", "eln_read", "eln_pending",
                                     "eln_draft", "eln_approve",
@@ -349,7 +369,7 @@ def test_control_the_five_eln_tools_are_unchanged(home):
     block = _SERVER_SRC[_SERVER_SRC.index("# Chemotion ELN."):]
     block = block[:block.index("mcp.run(")]
     assert set(re.findall(r'mcp\.tool\(name="([a-z_]+)"\)', block)) == \
-        eln_tools.TOOL_NAMES
+        eln_tools.TOOL_NAMES | {"eln_upload_run"}
 
 
 def test_control_the_writes_are_still_refused_in_default_mode(tmp_path):

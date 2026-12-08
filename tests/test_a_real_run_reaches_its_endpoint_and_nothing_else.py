@@ -116,19 +116,21 @@ def web():
 @pytest.fixture
 def realrun_env(web, tmp_path, monkeypatch):
     """The stage as ``realrun._one`` sees it: no systemd scope, the provider
-    'kit' configured to ``http://endpoint.test:<port>``, every host name the
-    proxy connects resolving to the local web server."""
+    'kit' configured to ``http://endpoint.test:<port>/v1``, every host name
+    the proxy connects resolving to the local web server. The endpoint is
+    plain http here, so the forwarder's leg to it is too; the key it adds
+    is checked in test_a_real_run_holds_no_credential_the_forwarder_adds_it."""
     port = web.server_address[1]
     monkeypatch.setattr(wave, "_scoped", lambda cmd, cfg: list(cmd))
     monkeypatch.setattr(wave, "settings", lambda: {})
     monkeypatch.setattr(realrun, "provider_endpoint",
-                        lambda p: f"http://endpoint.test:{port}" if p == "kit" else "")
+                        lambda p: f"http://endpoint.test:{port}/v1" if p == "kit" else "")
     real = branch_cage._endpoint_proxy
     dirs: list = []
 
-    def local(url, connector=None):
+    def local(url, connector=None, **kw):
         p = real(url, connector=lambda h, pt, t: socket.create_connection(
-            ("127.0.0.1", port), timeout=t))
+            ("127.0.0.1", port), timeout=t), **kw)
         dirs.append(os.path.dirname(p.socket_path))
         return p
 
@@ -481,6 +483,13 @@ def branch(tmp_path, monkeypatch):
     monkeypatch.setattr(pr_bot, "PYCI", sys.executable)
     # The proof table is another gate's business; here only the tests decide.
     monkeypatch.setattr(pr_bot, "proof_refusal", lambda *a, **k: "")
+    # This file drives the VERDICT path -- the JUnit report, its links, its
+    # cleanup -- and a conftest.py is how it plants a hook there. The
+    # outcome-file refusal is a different layer, checked before any of that
+    # runs (land.py, ``_is_outcome_path``), so it would answer instead of
+    # the verdict. Disabled here as ``proof_refusal`` above is: this file
+    # measures the verdict, and that refusal has its own tests.
+    monkeypatch.setattr(pr_bot, "_is_outcome_path", lambda _path: False)
 
     def add(path: str, text: str) -> None:
         (wt / path).parent.mkdir(parents=True, exist_ok=True)

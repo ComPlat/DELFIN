@@ -34,14 +34,38 @@ def test_discover_picks_up_user_global(fake_home):
     assert "review" in names
 
 
-def test_workspace_override_wins(fake_home, tmp_path):
-    """When the same command exists in user + workspace, workspace wins."""
+def test_a_trusted_workspace_override_wins(fake_home, tmp_path):
+    """CHANGED ON PURPOSE (package rc item 6) -- the test asserted the
+    defect's precondition, not a contract.
+
+    It read ``test_workspace_override_wins`` and asserted that a project
+    file beat the user's with no trust involved: a repository the user had
+    merely cloned redefined a command of theirs. What was worth keeping is
+    the half that is a decision -- a user who trusts a directory and edits
+    that directory's ``/ci`` means the repository's ``/ci`` -- so that is
+    what is pinned now, through the same grant ``/trust grant commands``
+    makes. The untrusted case is pinned the other way round below.
+    """
+    from delfin.agent import workspace_trust as WT
     ws = tmp_path / "repo"
     _write(fake_home / ".delfin" / "commands", "x", "USER body")
     _write(ws / ".delfin" / "commands", "x", "PROJECT body")
+    WT.trust_workspace(ws, [WT.KIND_COMMANDS], actor=WT.ACTOR_USER)
     cmds = sc.discover_commands(ws)
     x = next(c for c in cmds if c.name == "x")
     assert "PROJECT" in x.body
+
+
+def test_an_untrusted_workspace_command_is_not_read(fake_home, tmp_path):
+    """The other half: no trust, no project file -- the user's keeps its
+    meaning and the project's name is not even listed."""
+    ws = tmp_path / "repo"
+    _write(fake_home / ".delfin" / "commands", "x", "USER body")
+    _write(ws / ".delfin" / "commands", "x", "PROJECT body")
+    _write(ws / ".delfin" / "commands", "only-project", "PROJECT only")
+    cmds = sc.discover_commands(ws)
+    assert next(c for c in cmds if c.name == "x").body == "USER body"
+    assert all(c.name != "only-project" for c in cmds)
 
 
 def test_foreign_commands_dir_not_discovered(fake_home):

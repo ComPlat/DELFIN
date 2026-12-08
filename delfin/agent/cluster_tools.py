@@ -913,7 +913,7 @@ def _run_refusal(executor, perms, conn, cmd: str) -> Optional[tuple[str, str]]:
     if _runs_any(words, list(_CANCEL)):
         return "use_cluster_cancel", ("cluster_run does not cancel jobs: cluster_cancel "
                                       "cancels the user's own")
-    hit = perms.matches_bash_deny(A._prose_blanked(cmd))
+    hit = perms.matches_bash_deny(A._prose_blanked(cmd), raw=cmd)
     if hit:
         return "denied", (f"the command matches a deny pattern ({hit}); it is refused on a "
                           "cluster as it is here")

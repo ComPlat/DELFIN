@@ -347,13 +347,30 @@ def test_the_prompt_holds_the_diff_and_the_brief_and_nothing_else(swarm, replies
 
 def test_the_prompt_builder_adds_no_third_source(swarm):
     """The builder itself: everything in the prompt comes from the diff, the
-    brief, or the fixed instruction."""
-    msgs = pr_bot.build_review_prompt("DIFF-" + DIFF_MARK, "BRIEF-" + BRIEF_MARK)
+    brief, or the fixed instruction.
+
+    Measured per LINE rather than by length: with the diff and the brief
+    removed and the fixed instruction stripped, every remaining line must be
+    one of the builder's own framing lines (two sentences and two
+    untrusted-fence markers). A third SOURCE, however short, puts a line here
+    that is not in the set -- which the length proxy this replaced would have
+    missed for anything under a few dozen characters.
+    """
+    from delfin.agent import untrusted
+    diff, brief = "DIFF-" + DIFF_MARK, "BRIEF-" + BRIEF_MARK
+    msgs = pr_bot.build_review_prompt(diff, brief)
     body = "\n".join(m["content"] for m in msgs)
-    rest = body.replace(pr_bot.REVIEW_SYSTEM, "").replace("DIFF-" + DIFF_MARK, "")
-    rest = rest.replace("BRIEF-" + BRIEF_MARK, "")
+    rest = body.replace(pr_bot.REVIEW_SYSTEM, "").replace(diff, "").replace(brief, "")
     assert DIFF_MARK not in rest and BRIEF_MARK not in rest
-    assert len(rest) < 400, "the prompt carries more than the brief, the diff and the ask"
+    framing = {
+        "The task brief the author was given:",
+        "The branch's diff against main (git diff origin/main...HEAD):",
+    }
+    extra = [ln for ln in rest.splitlines()
+             if ln.strip() and not untrusted.is_fenced(ln)
+             and not ln.startswith(untrusted._FOOTER_PREFIX)
+             and ln.strip() not in framing]
+    assert not extra, f"the prompt carries more than the brief, the diff and the ask: {extra}"
 
 
 # --- 5. a refusal must be falsifiable -------------------------------------

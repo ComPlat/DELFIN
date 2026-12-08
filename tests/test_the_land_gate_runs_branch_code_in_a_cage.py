@@ -403,9 +403,9 @@ def _plant_cli(code, targets_json):
 def test_a_real_run_of_branch_code_reads_no_credential_and_writes_nothing_outside(
         planted, tmp_path, monkeypatch):
     """``realrun._one`` starts the side's ``delfin.agent.cli``: branch code.
-    It runs caged too -- with the network shared, because a real run must
-    reach the model endpoint, and with the provider key as the one secret
-    handed in on purpose."""
+    It runs caged too, and holds no secret at all: the provider key is the
+    forwarder's, which adds it upstream; the run's client gets a placeholder
+    under the key's name (test_a_real_run_holds_no_credential_the_forwarder_adds_it)."""
     from delfin.agent.swarm import realrun, wave
     code = tmp_path / "code"
     _plant_cli(code, json.dumps(planted["targets"]))
@@ -426,10 +426,10 @@ def test_a_real_run_of_branch_code_reads_no_credential_and_writes_nothing_outsid
     assert got["credentials"].startswith("refused:"), "the real run read the credentials"
     assert not os.path.exists(planted["targets"]["marker_home"]), "the real run wrote in HOME"
     assert got["env"] == {k: None for k in ENV_SECRETS}, got["env"]
-    # The grant arrived (None would mean it did not) and left in no
-    # spelling: the redactor removes every form of the granted key before
-    # the log reaches the member's tree (realrun.credential_forms).
-    assert got["granted"] == "[redacted:credential]"
+    # The variable arrived (None would mean the client's code path would
+    # not run) and holds the placeholder, never the key.
+    assert got["granted"] == realrun.PLACEHOLDER
+    assert "granted-key" not in (out / "p-branch.jsonl").read_text()
 
 
 def test_a_networked_cage_binds_the_resolver_files_and_none_of_its_sockets(tmp_path):

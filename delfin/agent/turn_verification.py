@@ -331,14 +331,14 @@ def external_measure_paths(session: str) -> Optional[set]:
     file it names makes a later pass gamed here too. Never raises."""
     try:
         from . import edit_signals as _es  # type: ignore[attr-defined]
-    except Exception:
+    except Exception:  # fail-closed: None is 'module not installed', the documented fallback to the account's own rule
         return None
     try:
         return {basename(str(getattr(sig, "path", "") or ""))
                 for sig in _es.measure_edits(str(session or ""),
                                              after_red_only=True)
                 if getattr(sig, "path", "")}
-    except Exception:
+    except Exception:  # best-effort: degrades to the documented fallback rule, which reports nothing as verified
         return None
 
 
@@ -482,7 +482,7 @@ class TurnVerification:
             self.events.extend(events_for_call(
                 name, args, result, float(self._n), self._to_rel,
                 jobs=self._jobs))
-        except Exception:
+        except Exception:  # best-effort: event bookkeeping for a nudge; a missing event removes a nudge, never adds a claim
             pass
         self._n += 1
 
@@ -517,7 +517,7 @@ class TurnVerification:
                     p.stat().st_size > 262_144:
                 return ""
             return p.read_text(encoding="utf-8", errors="replace")
-        except Exception:
+        except Exception:  # best-effort: '' is 'not imported', which makes a run count as touching nothing: the stricter direction
             return ""
 
     def unverified_edit(self) -> Optional[str]:

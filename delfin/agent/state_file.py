@@ -42,6 +42,7 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import os
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -131,7 +132,10 @@ def read_json_for_write(path: str | Path, *,
 
 def write_json_atomic(path: str | Path, data: Any, *,
                       mode: int = 0o600, indent: int = 2,
-                      default: Any = None) -> None:
+                      default: Any = None, sort_keys: bool = False,
+                      newline: bool = False, fsync_dir: bool = False,
+                      chmod_after: int | None = None,
+                      ensure_ascii: bool = False) -> None:
     """Write *data* as JSON so the file is never seen half-written.
 
     A temporary file in the same directory, then a rename: a reader
@@ -144,20 +148,105 @@ def write_json_atomic(path: str | Path, data: Any, *,
     written, so a store holding secrets is never briefly world-readable.
     *default* is passed through to ``json.dumps`` for values JSON cannot
     represent (e.g. ``datetime`` objects); ``str`` is the usual choice.
+
+    The rest exists so that the writers copied around this package can
+    move here without changing what they write:
+
+    * *sort_keys*, *indent* and *newline* reproduce a caller's exact
+      serialisation (a store that always ended its file with a newline
+      keeps ending it with one). ``newline`` is off by default because
+      that is what the three writers already on this helper wrote; a
+      caller migrating in from ``json.dump`` plus ``write("\\n")`` asks
+      for it explicitly rather than silently changing its file;
+    * *chmod_after* is the mode a caller tightens the DESTINATION to once
+      the rename has happened, for a caller that worried about an
+      ``os.replace`` landing on a file some other process created with a
+      wider mode; ``None`` (the default) means the temporary file's mode
+      is the only mode the write sets, which is what ``os.replace``
+      inherits;
+    * *ensure_ascii* is ``json.dumps``' own flag: a writer that used
+      ``json.dump`` with its default (True) keeps writing ``\\u00e4`` for
+      ``ä``, so a reader that decodes with the locale still reads the file
+      (13 of the migrated writers, review of #1114);
+    * *fsync_dir* makes the rename itself durable, for a caller whose
+      readers are on another host sharing the home directory.
+
+    The temporary name is unique per call (``mkstemp``) and it is removed
+    if the write fails. The fixed ``<name>.tmp`` this used before is not:
+    two writers of the same store in one process -- a dashboard thread
+    and a watchdog, say -- took the same name, so one of them raised
+    ``FileExistsError`` or renamed the other's half-written file into
+    place. The ``write_json_atomic`` this was measured against left that
+    window open; every copy it replaces already used ``mkstemp``.
     """
+    payload = (json.dumps(data, indent=indent, ensure_ascii=ensure_ascii,
+                          default=default, sort_keys=sort_keys)
+               + ("\n" if newline else "")).encode("utf-8")
+    write_bytes_atomic(path, payload, mode=mode, fsync_dir=fsync_dir,
+                       chmod_after=chmod_after)
+
+
+def write_bytes_atomic(path: str | Path, payload: bytes, *,
+                       mode: int = 0o600, fsync_dir: bool = False,
+                       chmod_after: int | None = None) -> None:
+    """Write *payload* so a reader sees the old file or the new one, never
+    a part. The one temp-file-then-rename in the code base:
+    ``write_json_atomic`` encodes and calls this, and a writer of other
+    bytes (a served script, a text file) calls it directly."""
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(p.name + ".tmp")
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", suffix=".tmp",
+                                    dir=str(p.parent))
+    tmp = Path(tmp_name)
     try:
-        tmp.unlink()
-    except FileNotFoundError:
-        pass
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
-    try:
-        payload = json.dumps(data, indent=indent, ensure_ascii=False,
-                             default=default)
-        os.write(fd, payload.encode("utf-8"))
+        os.chmod(tmp, mode)
+        view = memoryview(payload)
+        while view:
+            written = os.write(fd, view)
+            view = view[written:]
         os.fsync(fd)
+    except BaseException:
+        os.close(fd)
+        _unlink_quietly(tmp)
+        raise
+    os.close(fd)
+    try:
+        os.replace(tmp, p)
+    except BaseException:
+        _unlink_quietly(tmp)
+        raise
+    if chmod_after is not None:
+        try:
+            os.chmod(p, chmod_after)
+        except OSError:
+            pass
+    if fsync_dir:
+        _fsync_dir(p.parent)
+
+
+def _unlink_quietly(path: Path) -> None:
+    """Remove *path*, never raising: it is a temp file on a failure path."""
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
+def _fsync_dir(directory: Path) -> None:
+    """Make a rename inside *directory* durable where the OS allows it.
+
+    Opening a directory read-only and fsyncing it is POSIX but not
+    universal (Windows raises ``PermissionError``); a directory that
+    cannot be synced still holds the rename, it is only not yet guaranteed
+    to survive a power loss, so this never raises.
+    """
+    try:
+        fd = os.open(str(directory), os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
     finally:
         os.close(fd)
-    os.replace(tmp, p)

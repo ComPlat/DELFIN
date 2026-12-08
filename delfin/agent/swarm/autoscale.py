@@ -17,7 +17,9 @@ cheap question and the members ask expensive ones.
 So the tick asks the members, once per ``interval_s``:
 
   * stalls -- a turn whose first token never arrived within ``slow_s``;
-  * slow answers -- a turn that took ``slow_s`` or more in total;
+  * slow answers -- a turn whose FIRST TOKEN took ``slow_s`` or more. The
+    whole turn's wall time is not the signal: it counts the member's own
+    tool rounds, so a busy member on a healthy endpoint always exceeds it.
   * rate limits -- a turn or request whose error is a 429 / rate limit.
 
 Clean evidence raises the allowance by one step (+4 below 24 live, +8 at or
@@ -37,12 +39,12 @@ one a person set, and nothing in this module is consulted except
 from __future__ import annotations
 
 import json
-import os
 import re
 import time
 from pathlib import Path
 
 from . import wave
+from ..state_file import write_json_atomic
 
 #: What a bare ``agent.swarm.autoscale: {}`` means. ``min`` is at least 1
 #: because ``max_live`` uses 0 for "no limit": a decided allowance of 0 would
@@ -119,11 +121,7 @@ def _load() -> dict:
 
 
 def _save(st: dict) -> None:
-    p = _state_file()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(st))
-    os.replace(tmp, p)
+    write_json_atomic(_state_file(), st, ensure_ascii=True, indent=None)
 
 
 def _append(row: dict) -> None:
@@ -134,18 +132,27 @@ def _append(row: dict) -> None:
 
 
 def target(cfg: dict | None = None) -> int | None:
-    """The allowance the last decision set, or ``None`` when autoscale is off.
+    """The allowance the last decision set, clamped to what the settings
+    allow NOW, or ``None`` when autoscale is off.
 
-    Read by :func:`live_cap` on every ``wave.start``, which is what makes a
-    decision a size and not a number in a file.
+    Read by :func:`live_cap` on every ``wave.start`` and on every resume
+    (``wave.policy_cap``), which is what makes a decision a size and not a
+    number in a file. The stored value is clamped to ``[min, ceiling]``:
+    a person who lowers ``max`` to 4 while the stored allowance is 40 gets
+    4, and a corrupt or out-of-range stored 0 never reads as the sentinel
+    "no limit" (review 2026-12-03).
     """
-    if config(cfg) is None:
+    auto = config(cfg)
+    if auto is None:
         return None
     got = _load().get("target")
     try:
-        return int(got) if got is not None else None
+        got = int(got) if got is not None else None
     except (TypeError, ValueError):
         return None
+    if got is None:
+        return None
+    return max(int(auto["min"]), min(got, ceiling(cfg)))
 
 
 def live_cap(cfg: dict | None = None) -> int:
@@ -181,13 +188,18 @@ def _member_index() -> dict:
     return out
 
 
-def _records(since: float, until: float) -> list[dict]:
+def member_records(since: float, until: float) -> list[dict]:
     """Every turn/request record a swarm member wrote in ``(since, until]``.
 
-    Both writers put the same six attribution columns on every row, so a row
-    with no ``subagent_name`` is not a swarm member's and is left out: the
-    tick may share this home with ordinary sessions, and their turns say
-    nothing about the swarm's capacity.
+    A member's row names the run and the member it served, and only rows
+    whose ``workflow_id`` is a run in some state join the evidence -- a
+    member's own rows and its delegations' (``attribution.with_subagent``
+    keeps the run and names the child type, and a 429 from a member's
+    ``explore`` child is the swarm's load on the same key). ``subagent_name``
+    alone is not the test: ordinary sessions' sub-agents set it too
+    (``subagents.py``) with no run, and a side session's 429 must not
+    shrink the swarm (review 2026-12-03). The tick shares this home with
+    those sessions; their turns say nothing about the swarm's capacity.
 
     A file not written since ``since`` cannot hold a row from the window, so
     the scan is over recently touched files only -- this runs once per
@@ -195,6 +207,7 @@ def _records(since: float, until: float) -> list[dict]:
     """
     from delfin.agent import turn_metrics as tm
     root = Path(getattr(tm, "_DIR"))
+    _runs = {run for run, _tid in _member_index()}
     out: list[dict] = []
     try:
         files = list(root.glob("*.jsonl"))
@@ -218,7 +231,9 @@ def _records(since: float, until: float) -> list[dict]:
                 e = json.loads(line)
             except ValueError:
                 continue
-            if not isinstance(e, dict) or not e.get("subagent_name"):
+            if not isinstance(e, dict):
+                continue
+            if str(e.get("workflow_id") or "") not in _runs:
                 continue
             try:
                 ts = float(e.get("ts") or 0)
@@ -228,17 +243,32 @@ def _records(since: float, until: float) -> list[dict]:
             # interval's boundary was that interval's and must not be
             # counted again in this one.
             if since < ts <= until:
+                # WHICH FILE the row came from is the only reliable statement
+                # of what kind it is: a request row and a turn row both carry
+                # ``tool_calls``, and a request recorder that omits
+                # ``finish_reason`` was indistinguishable from a turn row --
+                # so a consumer that needs to tell them apart counted every
+                # tool call twice (2026-12-05 review, P3). Named here, where
+                # the file is known, instead of guessed from the fields.
+                if p.name.endswith(".requests.jsonl"):
+                    e = dict(e, _record="request")
                 out.append(e)
     return out
 
 
-def _kind(entry: dict, slow_ms: float) -> str:
+def kind_of(entry: dict, slow_ms: float) -> str:
     """``"stall"``, ``"slow"``, ``"rate_limit"`` or "" for one member record.
 
     A crash is neither: a turn that raised says nothing about how much of the
     endpoint there is, and counting it as a stall would shrink the swarm for
     a bug in the member's own code. A rate-limit error is the exception --
     it is the endpoint saying how much of itself it will give.
+
+    ``slow`` is the FIRST TOKEN's time, not the turn's wall time: the engine
+    records ``total_ms`` as the whole turn including every tool round
+    (engine.py), so judging the total calls every working member slow and
+    the swarm can only shrink (measured 2026-12-03: first token after 2 s,
+    15 min of tool work, answer "down" 12->8).
     """
     text = str(entry.get("error") or "")
     if text.strip():
@@ -250,12 +280,19 @@ def _kind(entry: dict, slow_ms: float) -> str:
         total = 0
     if ttft is None:
         # Present-and-None is an instrumented turn whose first token never
-        # came; a MISSING key is a record written before the field existed
-        # and is not judged (the rule ``turn_metrics`` states).
+        # came; the turn's wall time is the only bound on that wait.
         return "stall" if total >= slow_ms else ""
-    if total >= slow_ms:
-        return "slow"
-    return ""
+    if ttft == "missing":
+        # A record written before the field existed: judged on its total,
+        # the documented rule for old rows (the rule ``turn_metrics``
+        # states). It cannot separate work from waiting, so it keeps the
+        # conservative reading.
+        return "slow" if total >= slow_ms else ""
+    try:
+        ttft_ms = int(ttft)
+    except (TypeError, ValueError):
+        return ""
+    return "slow" if ttft_ms >= slow_ms else ""
 
 
 def _tally(entries: list[dict], index: dict, slow_ms: float) -> tuple[dict, dict, dict]:
@@ -264,7 +301,7 @@ def _tally(entries: list[dict], index: dict, slow_ms: float) -> tuple[dict, dict
     by_provider: dict = {}
     by_key: dict = {}
     for e in entries:
-        kind = _kind(e, slow_ms)
+        kind = kind_of(e, slow_ms)
         if not kind:
             continue
         counts[kind] += 1
@@ -354,12 +391,17 @@ def step(lim: dict, *, outside: str = "", live: list[dict] | None = None,
     lo, top = int(auto["min"]), int(auto["max"])
     top = min(top, ceiling(cfg, live))
     since = last if last else now - every
-    entries = _records(since, now)
+    entries = member_records(since, now)
     slow_ms = float(auto["slow_s"]) * 1000.0
     counts, by_provider, by_key = _tally(entries, _member_index(), slow_ms)
     bad = counts["stall"] + counts["slow"] + counts["rate_limit"]
     before = st.get("target")
-    decided = int(before) if before is not None else max(lo, min(top, len(live)))
+    # The stored number is clamped here too: a person who lowered ``max``
+    # between intervals sees THIS decision act on the clamped size, and the
+    # ``_save`` below stores the clamped value, so the state repairs itself
+    # (review 2026-12-03).
+    decided = (min(top, max(lo, int(before))) if before is not None
+               else max(lo, min(top, len(live))))
     clean = int(st.get("clean") or 0)
 
     if outside:
@@ -442,4 +484,5 @@ def view(cfg: dict | None = None) -> dict:
             "last": st.get("last") or (rows[-1] if rows else {})}
 
 
-__all__ = ["audit_path", "ceiling", "config", "live_cap", "step", "target", "view"]
+__all__ = ["audit_path", "ceiling", "config", "kind_of", "live_cap",
+           "member_records", "step", "target", "view"]
