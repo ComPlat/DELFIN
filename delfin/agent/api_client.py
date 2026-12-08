@@ -2395,7 +2395,12 @@ _EXEC_WRAPPER_AT_RE = re.compile(_EXEC_WRAPPER_WORD_RE.pattern.lstrip("^"))
 #: option value never starts with `-`, so each option reads one way.
 _SHELL_C_RE = re.compile(
     r"(?:[^\s'\"]*/)?(?:sh|bash|zsh|dash|ksh)\s+"
-    r"(?:(?:-o\s+[^\s-]\S*|--?\w[\w-]*)\s+)*?-[A-Za-z]*c\s+")
+    r"(?:(?:-o\s+[^\s-]\S*|--?\w[\w-]*|\+\w+)\s+){0,16}?-[A-Za-z]*c\s+"
+    # Options after -c come before the command string (`bash -c -- 'x'`,
+    # `bash -c -x 'x'`): the body is the first word after them. Bounded, as
+    # the run before -c is: an unbounded lazy run was rescanned from every
+    # shell word (`sh -o /sh -o /sh ...` took 35 s at 128 kB).
+    r"(?:(?:--|[-+][A-Za-z]+)\s+){0,8}")
 
 #: A command head that is a shell reading its standard input.
 _SHELL_HEAD_RE = re.compile(r"(?:\S*/)?(?:sh|bash|zsh|dash|ksh)(?=$|\s)")
@@ -2632,8 +2637,20 @@ def _shell_c_bodies(head: str) -> list[str]:
         m = _SHELL_C_RE.match(head, w.start())
         if not m:
             continue
+        # Only the FIRST word is the body, so only the first word is read:
+        # splitting the whole rest of the line once per shell word made
+        # `bash -c bash -c ...` cost the square of its length -- 8 kB took
+        # 1.1 s and 32 kB did not answer inside 5 s, in the deny tier.
+        # The lexer is the one ``shlex.split`` builds (posix, whitespace
+        # split, no comments), so the word it returns is the word split
+        # returned; a quote left open later on the line no longer throws
+        # the first word away to the naive split below.
         try:
-            words = shlex.split(head[m.end():])
+            lex = shlex.shlex(head[m.end():], posix=True)
+            lex.whitespace_split = True
+            lex.commenters = ""
+            first = lex.get_token()
+            words = [first] if first is not None else []
         except ValueError:
             words = head[m.end():].split(None, 1)
         if words:
@@ -2711,12 +2728,25 @@ def _line_feeds_a_shell(line: str, starts: list) -> bool:
         piped_shell_after[k] = seen
         if k > 0 and segs[k - 1][3] in ("|", "|&") and shell[k]:
             seen = True
-    for a in starts:
-        for k, (lo, hi, _seg, _sep) in enumerate(segs):
-            if lo <= a < hi:
-                if shell[k] or piped_shell_after[k]:
-                    return True
-                break
+    # One walk, not one walk per start: the offsets ascend and the segments
+    # ascend, so a single merge finds every start's segment. Nested loops
+    # here were quadratic in the number of here-documents on the line, and a
+    # line of `cat <<a;<<a;...` is a shape a model can compose: 32 openings
+    # cost 0.28 s at n=4000 and 1.12 s at n=8000, four times per doubling,
+    # in `_deny_views` rather than in any pattern.
+    # A start no segment holds (it cannot happen for a `<<` found in the
+    # line, but the function does not get to assume its caller) is passed
+    # over, as the nested loops did: the walk stops at the first segment
+    # that ends after it, and asks only when that segment also begins at
+    # or before it -- so no later start is skipped by one that missed.
+    k = 0
+    for a in sorted(starts):
+        while k < len(segs) and segs[k][1] <= a:
+            k += 1
+        if k == len(segs):
+            break
+        if segs[k][0] <= a and (shell[k] or piped_shell_after[k]):
+            return True
     return False
 
 
@@ -4036,7 +4066,7 @@ _DEFAULT_BASH_DENY_PATTERNS: tuple[str, ...] = (
     # shell. It is the install idiom, the payload is remote code the rest
     # of the stack never sees, and an arbitrary project folder is exactly
     # where a model reaches for it.
-    r"\b(?:curl|wget)\b[^;&]*\|(?:[^;&]*\|)*"
+    r"\b(?:curl|wget)\b[^;&|]*\|(?:[^;&|]*\|)*"
     r"\s*(?:sh|bash|zsh|python3?|perl|ruby|node)\b",
     r"--break-system-packages\b",
     r"\bnpm\s+publish\b",
@@ -15043,6 +15073,18 @@ def _artifact_checkable(path: str) -> bool:
         return str(path).endswith(".py")
 
 
+def _test_python() -> str:
+    """The interpreter of an automatic test run, quoted for a shell.
+
+    DELFIN's own, as ``run_tests`` uses. A bare ``python`` is whatever the
+    cage's PATH names first: on the Pi the system's, without pytest, so a
+    green edit was reported as failed and the model looked for a venv until
+    its time was up (2026-12-03).
+    """
+    import shlex
+    return shlex.quote(sys.executable or "python")
+
+
 def _detect_test_command(workspace) -> str:
     """A fast pytest command if the workspace clearly has a Python test setup,
     else "". Looks for a tests/ dir with test_*.py, or top-level test_*.py /
@@ -15056,7 +15098,7 @@ def _detect_test_command(workspace) -> str:
         tdir = ws / "tests"
         has = (tdir.is_dir() and any(tdir.glob("test_*.py"))) \
             or any(ws.glob("test_*.py")) or (ws / "conftest.py").is_file()
-        return "python -m pytest -x -q" if has else ""
+        return f"{_test_python()} -m pytest -x -q" if has else ""
     except Exception:
         return ""
 
@@ -15209,7 +15251,8 @@ def _scoped_test_cmd_for_edits(edited_paths: list, scope) -> str:
     files = _related_test_files(edited_paths, scope)
     if not files:
         return ""
-    return "python -m pytest -x -q " + " ".join(shlex.quote(f) for f in files)
+    return (f"{_test_python()} -m pytest -x -q "
+            + " ".join(shlex.quote(f) for f in files))
 
 
 def _auto_verify_confinement(perms) -> str:
@@ -20942,7 +20985,7 @@ class _DocToolExecutor:
                 summary = (
                     f"created {self._display_path(full, perms)} — "
                     f"{result['rows']} rows x {result['columns']} columns")
-                notes: list[str] = []
+                notes: list[str] = list(result.get("notes", []))
             else:
                 result = _office.edit_sheet(
                     full, edits=edits, append_rows=append_rows,
