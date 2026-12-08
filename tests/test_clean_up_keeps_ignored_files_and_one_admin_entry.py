@@ -441,3 +441,28 @@ def test_a_row_called_prunable_whose_directory_exists_is_fully_rechecked(
     assert not report.deleted, report.deleted
     assert report.skipped and "ignored" in report.skipped[0][1], report.skipped
     assert (wt / "results" / "energy.out").read_text() == "-76.0\n"
+
+
+def test_the_service_listing_carries_the_reason_a_row_was_kept(repo, tmp_path,
+                                                              monkeypatch):
+    """``branch_ops.cleanup_candidates`` is the listing the service (and so the
+    phone) and ``/branch cleanup`` read, and it must survive a kept row.
+
+    It read ``Kept.reason``, a field ``Kept`` never had (it is ``why``), so
+    the first kept row raised ``AttributeError`` and the whole listing failed.
+    Pre-existing on main, but this bundle keeps more rows (ignored files, a
+    branch whose worktree stays), so the crash would meet more repositories.
+    FALSIFIED on main and on the lander's head: AttributeError.
+    """
+    from delfin.agent import branch_ops
+    from delfin.dashboard import branch_list as BL
+
+    monkeypatch.setenv(BL.GH_ENV, "off")      # offline: no pull-request query
+    wt = _merged_worktree(repo, tmp_path / "wt-listed", "feat-listed")
+    (wt / "results").mkdir()
+    (wt / "results" / "energy.out").write_text("-76.0\n")
+
+    cands, kept = branch_ops.cleanup_candidates(repo)
+    assert str(wt) not in {c["path"] for c in cands}
+    reasons = {k["name"]: k["reason"] for k in kept}
+    assert "results/energy.out" in reasons[str(wt)], reasons

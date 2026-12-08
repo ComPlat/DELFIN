@@ -286,7 +286,7 @@ def cleanup_candidates(repo, *, include_unmerged: bool = False,
     cands, kept = BC.candidates(_repo_of(repo), refresh=refresh,
                                 include_unmerged=include_unmerged)
     return ([_candidate_dict(c) for c in cands],
-            [{"name": k.name, "reason": k.reason} for k in kept])
+            [{"name": k.name, "reason": k.why} for k in kept])
 
 
 def _candidate_dict(c) -> dict:
