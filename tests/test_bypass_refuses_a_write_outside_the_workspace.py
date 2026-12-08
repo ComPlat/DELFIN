@@ -99,6 +99,15 @@ OUTSIDE = [
     "rm {o}/main.py",
     "chmod 000 {o}/main.py",
     "touch {o}/new.py",
+    # Bash expands ``~+`` to the cwd and ``~-`` to the previous one; Python's
+    # expanduser cannot, and a target that could not be resolved must not
+    # fall through as allowed (nor hide the targets after it).
+    "chmod 000 ~+/../../../../../../etc/hosts",
+    "rm ~+/../../../../../etc/hosts",
+    "cp notes.txt ~+/../../../../../etc/hosts",
+    "echo x > ~+/../../../../../../etc/hosts",
+    "chmod 000 ~-/hosts",
+    "chmod 000 ~+/x /etc/hosts",
 ]
 
 

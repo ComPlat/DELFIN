@@ -27516,7 +27516,23 @@ class _DocToolExecutor:
             if not targets:
                 return None
             for target in targets:
-                path = Path(target).expanduser()
+                try:
+                    path = Path(target).expanduser()
+                except RuntimeError:
+                    # ``~+`` / ``~-`` / ``~user``: bash resolves them (the
+                    # cwd, the previous cwd, another home), Python cannot. A
+                    # target this gate cannot place is refused in every mode;
+                    # the outer handler would let it (and the targets after
+                    # it) through.
+                    _record_security_event(
+                        "shell_write_unresolved", "bash", cmd[:80],
+                        blocked=True)
+                    return json.dumps({"error": (
+                        f"blocked: this command would write to '{target}', "
+                        "a path that cannot be checked against the "
+                        "workspace boundary. Spell it as a relative path "
+                        "inside your workspace."
+                    )})
                 if not path.is_absolute():
                     path = Path(base) / path
                 if _is_ephemeral_sink(path, getattr(perms, "workspace", None)):
