@@ -31,19 +31,21 @@ id that resolves to no Entity, so the mistake is caught rather than carried.
 
 One provenance notion, not two
 ==============================
-DELFIN already writes provenance: :mod:`delfin.provenance_record` puts a
-``PROVENANCE.json`` beside a run. That is the RECORD OF A DIRECTORY; this is
-the RECORD OF A VALUE inside one, and the two must agree about what a
-provenance statement is. :func:`from_record` maps such a dict onto these types
-rather than inventing a second vocabulary, field by field as its docstring
-states. The reverse (writing a record from these types) is step 5, the export,
-and is not built here.
+A domain that already writes provenance records maps them onto these types
+rather than inventing a second vocabulary. DELFIN's own ``PROVENANCE.json``
+(:mod:`delfin.provenance_record`, the record of a calculation folder) is
+mapped by the chemistry pack,
+:func:`delfin.ontology.domains.chemistry.adapters.provenance_from_record`:
+its fields -- a program read from an output banner, a calculation result --
+are that domain's words, so the mapping is not the core's. The reverse
+(writing a record from these types) is step 5, the export, and is not built
+here.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Mapping, Optional, Tuple
+from typing import Optional, Tuple
 
 
 @dataclass(frozen=True)
@@ -174,75 +176,3 @@ class Provenance:
                 if target not in agents:
                     out.append(f"{a.id} -wasAssociatedWith-> {target} (no such agent)")
         return tuple(out)
-
-
-def program_agent(record: Mapping[str, Any]) -> Optional[Agent]:
-    """The program a ``PROVENANCE.json`` names, as an Agent of kind software.
-
-    Returns None when the record names neither a program nor a version, rather
-    than an Agent with an empty id -- an agent nothing can be associated with
-    is not a node, and returning one would make the graph look complete.
-    """
-    name = str(record.get("program") or "").strip()
-    version = str(record.get("program_version") or "").strip()
-    if not name and not version:
-        return None
-    label = " ".join(part for part in (name, version) if part)
-    return Agent(id=f"program:{label or 'unknown'}", kind="software",
-                 label=label, version=version, role="ran the calculation")
-
-
-def from_record(record: Mapping[str, Any]) -> Provenance:
-    """Map a ``delfin.provenance_record`` dict onto these PROV types.
-
-    The mapping is stated field by field in this module's docstring, so a
-    reader can check that nothing was invented. Two things a PROVENANCE.json
-    does not separate -- an activity's start from its end, and the order its
-    input files were used in -- are carried as the record states them rather
-    than filled in.
-    """
-    step_id = str(record.get("step_id") or "").strip()
-    result = record.get("result") or {}
-    activity_id = step_id or "run"
-    created = str(result.get("created") or "").strip()
-
-    entities: list[Entity] = []
-    for index, entry in enumerate(record.get("input_files") or []):
-        if not isinstance(entry, Mapping):
-            continue
-        name = str(entry.get("path") or entry.get("name") or f"input-{index}")
-        entities.append(Entity(
-            id=f"input:{name}", kind="InputFile", label=name,
-        ))
-    entity_ids = tuple(e.id for e in entities)
-
-    activity = Activity(
-        id=activity_id,
-        kind=str(result.get("type") or "calculation"),
-        label=activity_id,
-        started_at=created,
-        ended_at="",
-        used=entity_ids,
-        associated_with=(),
-    )
-
-    agents: list[Agent] = []
-    program = program_agent(record)
-    if program is not None:
-        agents.append(program)
-        activity = Activity(
-            id=activity.id, kind=activity.kind, label=activity.label,
-            started_at=activity.started_at, ended_at=activity.ended_at,
-            used=activity.used, associated_with=(program.id,))
-
-    # The record's chain: every earlier step_id this one stands on. Stated as
-    # entities this activity's result was derived from, which is what the
-    # chain means once it is put in PROV's words.
-    for parent in record.get("chain") or []:
-        parent = str(parent).strip()
-        if parent and parent != step_id:
-            entities.append(Entity(id=f"step:{parent}", kind="CalculationResult",
-                                   label=parent))
-
-    return Provenance(entities=tuple(entities),
-                      activities=(activity,), agents=tuple(agents))

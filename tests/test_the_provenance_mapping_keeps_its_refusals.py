@@ -35,7 +35,8 @@ def test_a_record_naming_no_program_yields_no_agent():
     blank-string case is the one a strip is for -- ``{"program": "  "}`` is
     as empty as ``{}`` and must not become ``program:unknown``.
     """
-    from delfin.ontology.core.prov import program_agent
+    from delfin.ontology.domains.chemistry.adapters import (
+        program_from_record as program_agent)
 
     assert program_agent({}) is None
     assert program_agent({"program": "", "program_version": ""}) is None
@@ -49,7 +50,8 @@ def test_a_record_naming_a_version_without_a_program_still_yields_an_agent():
     label says which build. This is what stops the fix for the test above from
     being "return None whenever either field is missing".
     """
-    from delfin.ontology.core.prov import program_agent
+    from delfin.ontology.domains.chemistry.adapters import (
+        program_from_record as program_agent)
 
     agent = program_agent({"program_version": "6.1.0"})
     assert agent is not None
@@ -66,16 +68,16 @@ def test_an_activity_is_associated_only_with_an_agent_the_graph_holds():
     associated with a program that is not in the agent tuple is a dangling
     reference, and a PROV consumer resolves it to nothing without complaining.
     """
-    from delfin.ontology.core import prov
+    from delfin.ontology.domains.chemistry import adapters as prov
 
-    with_program = prov.from_record(
+    with_program = prov.provenance_from_record(
         {"step_id": "s1", "program": "ORCA", "program_version": "6.1.0"})
     assert len(with_program.agents) == 1
     associated = with_program.activities[0].associated_with
     assert associated == (with_program.agents[0].id,)
     assert {a.id for a in with_program.agents} >= set(associated)
 
-    without = prov.from_record({"step_id": "s1"})
+    without = prov.provenance_from_record({"step_id": "s1"})
     assert without.agents == ()
     assert without.activities[0].associated_with == ()
 
@@ -88,9 +90,9 @@ def test_an_input_entry_that_is_not_a_mapping_is_left_out():
     A malformed entry must not become an Entity named after its own repr: a
     consumer would treat that string as a file the calculation used.
     """
-    from delfin.ontology.core import prov
+    from delfin.ontology.domains.chemistry import adapters as prov
 
-    result = prov.from_record({"step_id": "s1",
+    result = prov.provenance_from_record({"step_id": "s1",
                                "input_files": ["not-a-mapping", {"path": "real.xyz"}]})
     labels = [e.label for e in result.entities if e.kind == "InputFile"]
     assert labels == ["real.xyz"], labels
@@ -102,9 +104,9 @@ def test_walking_the_chain_includes_every_other_step_and_excludes_this_one():
     Own id: an activity is not its own input. Blank: a node whose name is the
     empty string cannot be told from a missing one.
     """
-    from delfin.ontology.core import prov
+    from delfin.ontology.domains.chemistry import adapters as prov
 
-    result = prov.from_record({"step_id": "s2", "chain": ["s1", "s2", "  ", "s0"]})
+    result = prov.provenance_from_record({"step_id": "s2", "chain": ["s1", "s2", "  ", "s0"]})
     steps = [e.label for e in result.entities if e.kind == "CalculationResult"]
     assert steps == ["s1", "s0"], steps
 

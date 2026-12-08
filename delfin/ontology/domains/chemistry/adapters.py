@@ -15,9 +15,11 @@ from, so the provenance rules can check them without a directory walk.
 
 from __future__ import annotations
 
-from typing import Optional
+import re
+from typing import Any, Mapping, Optional
 
 from delfin.ontology.core.identifier import Identifier
+from delfin.ontology.core.prov import Activity, Entity, Provenance
 from delfin.ontology.core.quantity import Quantity
 from delfin.ontology.domains.chemistry.model import (
     Calculation,
@@ -27,13 +29,6 @@ from delfin.ontology.domains.chemistry.model import (
     Species,
     Structure,
 )
-
-#: UCUM code for Hartree as the chemistry pack registers it
-#: (``domains/chemistry/units.py``; the core itself knows only SI bases).
-#: DELFIN's energies (``esd_results`` fspe/zpe/gibbs, ``energies``' Gibbs
-#: collection) are in Hartree, so a Property built from them states Eh.
-#: The factor agrees with the one DELFIN ships (``delfin/pka.py:102``) to
-#: CODATA 2018, checked in tests.
 
 
 def compound_from_species_label(label: str, smiles: Optional[str] = None,
@@ -184,27 +179,44 @@ def calculation_property_from_esd_isc(isc_result, calc_id: str,
                     property_kind="k_isc", **common)
 
 
-def _isc_property_kind(transition: str) -> str:
-    """``k_isc`` for a singlet-to-triplet transition, ``k_risc`` the other way.
+#: One electronic state of an ESD transition label: its multiplicity letter
+#: and its index, ``S0``, ``S1``, ``T1``, ``T2`` ...
+_STATE = re.compile(r"^([ST])(\d+)$")
 
-    Refuses anything that is not one state's letter on each side of ``>``: a
-    transition this function cannot read is one whose direction -- and so whose
-    kind -- would have to be guessed.
+
+def _isc_property_kind(transition: str) -> str:
+    """The rate kind of an intersystem crossing, from its two states.
+
+    ``k_risc`` is the REVERSE intersystem crossing: a triplet to an EXCITED
+    singlet (``T1>S1``, ``T2>S1``), the up-conversion a TADF emitter relies
+    on. Every other singlet/triplet pair is ``k_isc`` -- ``S1>T1`` and also
+    ``T1>S0``, the non-radiative crossing to the ground state, which is an
+    intersystem crossing but not a reverse one.
+
+    Refused: a label this function cannot read as two states, and a pair of
+    one multiplicity (``S1>S0`` is internal conversion, ``T2>T1`` likewise):
+    no spin flips, so it is no intersystem crossing of either kind, and
+    naming its rate one would be a guess.
     """
     initial, sep, final = str(transition).partition(">")
-    initial, final = initial.strip().upper(), final.strip().upper()
-    if not sep or not initial[:1] in {"S", "T"} or not final[:1] in {"S", "T"}:
+    first = _STATE.match(initial.strip().upper())
+    second = _STATE.match(final.strip().upper())
+    if not sep or first is None or second is None:
         raise ValueError(
             f"{transition!r} is not a state transition of the form 'S1>T1'; "
-            "the property kind follows from its direction and cannot be "
+            "the property kind follows from its two states and cannot be "
             "guessed")
-    if initial[:1] == "T" and final[:1] == "S":
+    if first.group(1) == second.group(1):
+        raise ValueError(
+            f"{transition!r} keeps the spin multiplicity, so it is no "
+            "intersystem crossing; neither k_isc nor k_risc describes it")
+    if first.group(1) == "T" and int(second.group(2)) >= 1:
         return "k_risc"
     return "k_isc"
 
 
-def calculation_from_hyperpol(hyperpol_result, program_version: str = "",
-                             engine_agent_id: str = "") -> Calculation:
+def calculation_from_hyperpol(hyperpol_result,
+                              engine_agent_id: str = "") -> Calculation:
     """Build a Calculation record from ``delfin.hyperpol.HyperpolResult``.
 
     ``HyperpolResult`` records ``engine`` (e.g. ``"xtb4stda"``), ``preopt``
@@ -237,4 +249,79 @@ def program_from_hyperpol(hyperpol_result, version: str = "") -> Program:
         kind="Program",
         name=engine,
         version=version,
+        role="ran the hyperpolarisability calculation",
     )
+
+
+def _recorded(value: Any) -> str:
+    """A record field as text, empty when it is absent or the placeholder
+    :mod:`delfin.provenance_record` writes for a value it could not read."""
+    from delfin.provenance_record import MISSING
+
+    text = str(value or "").strip()
+    return "" if text == MISSING else text
+
+
+def program_from_record(record: Mapping[str, Any]) -> Optional[Program]:
+    """The program a ``PROVENANCE.json`` names, as a :class:`Program` agent.
+
+    None when the record names neither a program nor a version -- including
+    the ``provenance_missing`` placeholder of an unreadable banner -- rather
+    than an agent with an empty or placeholder id: an agent nothing can be
+    associated with is not a node, and returning one would make the graph
+    look complete.
+    """
+    name = _recorded(record.get("program"))
+    version = _recorded(record.get("program_version"))
+    if not name and not version:
+        return None
+    label = " ".join(part for part in (name, version) if part)
+    return Program(id=f"program:{label}", kind="Program", label=label,
+                   name=name, version=version, role="ran the calculation")
+
+
+def provenance_from_record(record: Mapping[str, Any]) -> Provenance:
+    """Map a :mod:`delfin.provenance_record` dict onto the core's PROV types.
+
+    Field by field, nothing invented:
+
+    * ``step_id`` -> the id of the one Activity (``"run"`` when absent);
+      ``result.type`` its kind, ``result.created`` its start. The record does
+      not state an end, so ``ended_at`` stays empty.
+    * ``input_files[].path`` -> one ``InputFile`` Entity each, USED by the
+      activity. An entry that is not a mapping is left out, not named after
+      its own repr.
+    * ``chain`` -> one ``CalculationResult`` Entity per earlier step, also
+      USED by the activity (``prov:used``): the chain is what this step stood
+      on. The step's own id and a blank are skipped.
+    * ``program`` / ``program_version`` -> a :class:`Program` agent the
+      activity is associated with, via :func:`program_from_record`.
+    """
+    step_id = str(record.get("step_id") or "").strip()
+    result = record.get("result") or {}
+    activity_id = step_id or "run"
+
+    entities: list[Entity] = []
+    for index, entry in enumerate(record.get("input_files") or []):
+        if not isinstance(entry, Mapping):
+            continue
+        name = str(entry.get("path") or entry.get("name") or f"input-{index}")
+        entities.append(Entity(id=f"input:{name}", kind="InputFile", label=name))
+    for parent in record.get("chain") or []:
+        parent = str(parent).strip()
+        if parent and parent != step_id:
+            entities.append(Entity(id=f"step:{parent}", kind="CalculationResult",
+                                   label=parent))
+
+    program = program_from_record(record)
+    activity = Activity(
+        id=activity_id,
+        kind=str(result.get("type") or "calculation"),
+        label=activity_id,
+        started_at=str(result.get("created") or "").strip(),
+        ended_at="",
+        used=tuple(e.id for e in entities),
+        associated_with=(program.id,) if program is not None else (),
+    )
+    return Provenance(entities=tuple(entities), activities=(activity,),
+                      agents=(program,) if program is not None else ())

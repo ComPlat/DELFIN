@@ -129,8 +129,14 @@ class ConformerEnsemble(Entity):
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
-class Program(Entity):
+class Program(Agent):
     """The software that did the work: name, version, build.
+
+    A PROV **Agent**, not an Entity: a program is what an activity is
+    associated with (``prov:wasAssociatedWith``), and
+    :meth:`~delfin.ontology.core.prov.Provenance.dangling_references` requires
+    every ``associated_with`` id to reach an agent. ``version`` is the core
+    Agent's own field.
 
     A version is required in spirit but not in type: an empty ``version`` is
     a warning a rule reports, so that a run recorded before the version was
@@ -142,7 +148,6 @@ class Program(Entity):
 
     kind: str = "Program"
     name: str = ""
-    version: str = ""
     build: str = ""
 
 

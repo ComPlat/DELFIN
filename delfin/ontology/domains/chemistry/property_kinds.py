@@ -64,15 +64,20 @@ PROPERTY_KINDS = (
         "enforces it."),
     PropertyKind(
         "soc", "cm-1",
-        "A spin-orbit coupling matrix element. cm-1 is ORCA's own unit for "
-        "it, which is why it is not a kind of molar energy here."),
+        "A spin-orbit coupling matrix element, in cm-1 because that is the "
+        "unit ORCA prints it in. Its dimension is therefore molar_energy, "
+        "like every cm-1 quantity in this pack (see units.py); a rule that "
+        "must not compare an SOC with an energy compares KINDS."),
     # ---- rates -----------------------------------------------------------
     PropertyKind(
         "k_risc", "s-1",
-        "The reverse intersystem crossing rate constant, T1 -> S1."),
+        "The reverse intersystem crossing rate constant: a triplet to an "
+        "EXCITED singlet (T1 -> S1, T2 -> S1)."),
     PropertyKind(
         "k_isc", "s-1",
-        "The intersystem crossing rate constant, S1 -> T1."),
+        "An intersystem crossing rate constant other than the reverse one: "
+        "a singlet to a triplet (S1 -> T1), or a triplet to the ground state "
+        "(T1 -> S0)."),
     PropertyKind(
         "k_r", "s-1",
         "A radiative rate constant (fluorescence k_F or phosphorescence "
@@ -105,8 +110,10 @@ PROPERTY_KINDS = (
         "product C^3 m^3 J^-2. DELFIN usually prints it in its atomic unit "
         "(e^3 a0^3 Eh^-2 = 3.206e-53 C^3 m^3 J^-2) and also quotes esu; all "
         "three are CONDITIONS of the property, never its unit, because a bare "
-        "'a.u.' does not say which atomic unit and the two esu conventions in "
-        "use differ by 30 orders of magnitude."),
+        "'a.u.' does not say which atomic unit and an esu figure depends on "
+        "which series convention defined beta (the B, T, A and X conventions "
+        "differ by numerical factors, Willetts et al., J. Chem. Phys. 97, "
+        "7590 (1992))."),
     PropertyKind(
         "dipole_moment", "D",
         "The magnitude of the molecular dipole moment."),

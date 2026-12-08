@@ -5,7 +5,7 @@ this bundle's first pass fourteen mutations survived, and every one of them sat
 on a refusal guard this bundle ADDED: ``register_unit``'s duplicate code, bad
 factor and second base; ``register_scheme``'s empty and duplicate name;
 ``scheme()``'s unknown name; ``Identifier``'s empty scheme and value;
-``program_agent``'s empty program; and the ``anyOf`` entry point of a sealed
+``program_from_record``'s empty program; and the ``anyOf`` entry point of a sealed
 schema. A guard no test drives is a claim nobody checked, which is the one
 thing this package is not allowed to be.
 
