@@ -124,6 +124,14 @@
     {
       "name": "ctxtok_fallback_empty",
       "value": 1
+    },
+    {
+      "name": "tasks_no_client",
+      "value": false
+    },
+    {
+      "name": "tasks_not_open",
+      "value": false
     }
   ],
   "blocks": [

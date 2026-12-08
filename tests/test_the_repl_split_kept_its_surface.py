@@ -1,0 +1,273 @@
+"""The repl split kept the surface, the behaviour and the patch points.
+
+``delfin/agent/repl.py`` was 5269 lines with one 3734-line class in it. The
+fresh-turn helpers, the shell escape and the block reader were moved into
+``repl_fresh``/``repl_shell``/``repl_transcript``. A move is only a move if
+nothing observable changed, and "nothing observable" is three different things
+that fail in three different ways:
+
+1. **the surface** -- a name that stops being reachable from ``repl`` breaks an
+   importer at import time. Loud, and caught here by comparing
+   ``sorted(dir(repl))`` with a list recorded on the commit BEFORE the move
+   (``tests/fixtures/repl_surface_base``).
+2. **the behaviour** -- a name that is still reachable but now runs a copy with
+   one condition reversed is silent. So the fresh-turn hook, the two shell
+   escapes and the block reader are characterized over every branch, against
+   the tables recorded on the base. The tables themselves live in
+   ``tests/_repl_split_characterization.py``, shared with the recorder, so the
+   two cannot drift into agreeing with each other instead of with the code.
+3. **the patch points** -- seven existing tests patch a moved name on the
+   ``repl`` module object. After a plain move those patches would still be
+   APPLIED and never CONSULTED, because the moved body reads its own module's
+   globals. Seven green tests, measuring nothing, with no symptom at all.
+   ``test_a_patch_on_repl_still_bites_the_fresh_turn`` is the case that fails
+   with no error message when it breaks.
+
+Nothing here reads the host: no terminal, no gate, no network, no installed
+tool. Every engine is a fake and every fixture was recorded on this repository.
+"""
+from __future__ import annotations
+
+import ast
+import importlib
+import inspect
+import json
+from pathlib import Path
+
+import pytest
+
+from tests._repl_split_characterization import (
+    block_table,
+    fresh_edges,
+    fresh_table,
+    shell_table,
+)
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "repl_surface_base"
+
+#: The three modules the split created, and what each one owns. One place, so
+#: a moved name cannot quietly stop being covered by the identity test.
+GROUPS = {
+    "delfin.agent.repl_transcript": ("Transcript", "RenderItem", "TurnResult"),
+    "delfin.agent.repl_fresh": (
+        "open_tasks_for_fresh_start", "fresh_context_for_turn",
+        "_archive_cut_history", "_resolve_fresh_budget", "_compact_to_fit",
+        "prepare_fresh_turn", "_OpenTasksBlock", "_context_tokens", "_usage"),
+    "delfin.agent.repl_shell": (
+        "shell_escape", "shell_escape_result", "read_block",
+        "read_block_wakeable", "_read_block_tail", "_fit_to_width",
+        "_is_a_note"),
+}
+
+
+def _fixture(name: str):
+    return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
+
+
+def _repl():
+    return importlib.import_module("delfin.agent.repl")
+
+
+# --------------------------------------------------------------------------
+# 1. the surface
+# --------------------------------------------------------------------------
+
+def test_every_name_repl_had_before_the_move_is_still_there():
+    """A move must not lose a name from ``dir(repl)``.
+
+    The fixture was written on the parent commit, so this compares the branch
+    with the base -- not the branch with itself.
+    """
+    before = _fixture("surface.json")
+    after = sorted(n for n in dir(_repl()) if not n.startswith("__"))
+    missing = sorted(set(before) - set(after))
+    added = sorted(set(after) - set(before))
+    assert not missing, (
+        f"the move removed these names from delfin.agent.repl: {missing}; an "
+        f"importer of any of them now fails at import time")
+    assert not added, (
+        f"the move added these names to delfin.agent.repl: {added}; a new "
+        f"public name has to be a decision, not a side effect of an import")
+
+
+@pytest.mark.parametrize("module,name", [
+    (module, name) for module, names in GROUPS.items() for name in names])
+def test_a_moved_name_is_the_same_object_in_both_modules(module, name):
+    """Re-export, not a wrapper.
+
+    ``is`` rather than ``==``: a copy of the class would answer ``isinstance``
+    differently for objects created before and after the move, and a copy of
+    the function would let the two drift apart one edit at a time.
+    """
+    new = importlib.import_module(module)
+    assert hasattr(new, name), f"{module} does not define {name}"
+    assert getattr(_repl(), name) is getattr(new, name), (
+        f"repl.{name} is not {module}.{name}; the split has two copies")
+
+
+@pytest.mark.parametrize("module", sorted(GROUPS))
+def test_no_new_module_imports_repl(module):
+    """The split's one hard rule: no import-time cycle back into repl.
+
+    Measured on the SOURCE, because a deferred import inside a function is the
+    normal way to break a cycle and would not be an import-time edge at all.
+    """
+    path = Path(importlib.import_module(module).__file__)
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            if node.module == "repl" or node.module == "delfin.agent.repl":
+                names = ", ".join(a.name for a in node.names)
+                found.append(f"from {node.module} import {names}")
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name in ("repl", "delfin.agent.repl"):
+                    found.append(f"import {alias.name}")
+    assert not found, (
+        f"{module} imports repl at import time ({found}); that is the cycle "
+        f"the split exists to avoid")
+
+
+# --------------------------------------------------------------------------
+# 2. the behaviour
+# --------------------------------------------------------------------------
+
+def test_prepare_fresh_turn_still_answers_every_recorded_history_the_same():
+    """Eighteen histories, every branch of the hook, base vs branch.
+
+    Each row carries the message, whether ``start_fresh`` was armed and how
+    many messages were archived -- so a reversed budget comparison, a lost
+    task block or a skipped archive all change the answer.
+    """
+    repl_fresh = importlib.import_module("delfin.agent.repl_fresh")
+    golden = _fixture("fresh.json")
+    live = fresh_table(repl_fresh)
+    assert [r["name"] for r in live] == [r["name"] for r in golden], (
+        "the history list itself changed, so nothing below is a comparison")
+    for want, got in zip(golden, live):
+        assert got == want, f"history {want['name']!r} changed: {got} != {want}"
+
+
+def test_the_fresh_helpers_still_answer_the_recorded_edges_the_same():
+    """The branches a budget decision cannot reach, one case each."""
+    repl_fresh = importlib.import_module("delfin.agent.repl_fresh")
+    golden = _fixture("edges.json")["fresh"]
+    live = fresh_edges(repl_fresh)
+    assert [r["name"] for r in live] == [r["name"] for r in golden]
+    for want, got in zip(golden, live):
+        assert got == want, f"edge {want['name']!r} changed: {got} != {want}"
+
+
+def test_the_shell_escape_still_answers_every_envelope_the_same():
+    """Twelve executor answers, a raising one and a backend with no gate."""
+    repl_shell = importlib.import_module("delfin.agent.repl_shell")
+    golden = _fixture("shell.json")
+    live = shell_table(repl_shell)
+    assert [r["engine"] for r in live] == [r["engine"] for r in golden]
+    for want, got in zip(golden, live):
+        assert got == want, f"engine {want['engine']!r} changed: {got} != {want}"
+
+
+def test_the_block_reader_still_answers_the_recorded_cases_the_same():
+    repl_shell = importlib.import_module("delfin.agent.repl_shell")
+    golden = _fixture("edges.json")["blocks"]
+    live = block_table(repl_shell)
+    assert [r["name"] for r in live] == [r["name"] for r in golden]
+    for want, got in zip(golden, live):
+        assert got == want, f"case {want['name']!r} changed: {got} != {want}"
+
+
+# --------------------------------------------------------------------------
+# 3. the patch points -- the silent failure
+# --------------------------------------------------------------------------
+
+def _engine_over_budget():
+    """An engine whose context is over budget, so the hook has work to do."""
+    class _Engine:
+        messages = [{"role": "user", "content": "x" * 200} for _ in range(40)]
+        session_id = ""
+        token_usage = {"input": 0, "output": 0}
+        context_budget = 1_000
+        start_fresh = False
+        _archived = None
+    return _Engine()
+
+
+def test_a_patch_on_repl_still_bites_the_fresh_turn(monkeypatch):
+    """``monkeypatch.setattr(repl, "_archive_cut_history", ...)`` must be called.
+
+    Five existing tests patch this exact name on ``repl``. If the moved body
+    reads its own module's global, the patch is applied to a name nothing
+    reads: the tests still pass and stop testing what they claim.
+    """
+    repl = _repl()
+    called = []
+    monkeypatch.setattr(repl, "_archive_cut_history",
+                        lambda engine, history: called.append(len(history)))
+    repl.prepare_fresh_turn(_engine_over_budget(), "go on")
+    assert called == [40], (
+        "a patch on repl._archive_cut_history was not consulted; the moved "
+        "code reads its own module's global, so the existing tests that patch "
+        "it now measure nothing")
+
+
+def test_a_patch_on_repl_still_bites_the_fresh_block(monkeypatch):
+    """``run_turn`` patches ``fresh_context_for_turn`` on ``repl`` itself."""
+    repl = _repl()
+    seen = []
+
+    class _Engine:
+        messages = [{"role": "user", "content": "x" * 200}]
+        session_id = ""
+        token_usage = {"input": 0, "output": 0}
+        context_budget = 10
+        start_fresh = False
+        _archived = None
+
+        def stream_response(self, user_message, **kw):
+            seen.append(user_message)
+            return "ok"
+
+    monkeypatch.setattr(repl, "fresh_context_for_turn",
+                        lambda *a, **k: "FRESH BLOCK")
+    monkeypatch.setattr(repl, "_archive_cut_history", lambda *a, **k: None)
+    repl.run_turn(_Engine(), "typed", sink=lambda item: None, context_budget=10)
+    assert seen and "FRESH BLOCK" in seen[0], (
+        "run_turn did not read repl.fresh_context_for_turn; the patch that "
+        "tests/test_a_harness_row_is_marked_where_it_is_written.py installs no "
+        "longer reaches the call")
+
+
+def test_a_patch_on_repl_still_bites_the_block_reader():
+    """``TerminalAgent.run`` must read the name off ``repl``, not ``repl_shell``.
+
+    Checked on the source rather than by running a session: a session needs a
+    terminal, and the property is which NAME the call resolves through. A bare
+    name inside ``repl`` is the correct answer; a ``repl_shell.`` qualifier is
+    the defect, because a patch on ``repl.read_block_wakeable`` would then be
+    applied and never consulted.
+    """
+    repl = _repl()
+    source = inspect.getsource(repl.TerminalAgent.run)
+    assert "read_block_wakeable(" in source, (
+        "TerminalAgent.run no longer reads a block; the patch point moved")
+    assert "repl_shell.read_block_wakeable" not in source, (
+        "TerminalAgent.run reads repl_shell's global directly, so a patch on "
+        "repl.read_block_wakeable is applied but never consulted")
+
+
+def test_every_patched_moved_name_is_still_a_module_global_of_repl():
+    """The ratchet over the patches: they are all still patchable.
+
+    ``monkeypatch.setattr(repl, name, ...)`` raises when the attribute does not
+    exist, so a name that stopped being a ``repl`` global turns those tests
+    into errors rather than silent non-tests. This asserts the property
+    directly, so the reason is in the failure.
+    """
+    repl = _repl()
+    for name in ("_archive_cut_history", "fresh_context_for_turn",
+                 "read_block_wakeable", "prepare_fresh_turn", "run_turn"):
+        assert hasattr(repl, name), (
+            f"repl.{name} is gone, so monkeypatch.setattr(repl, {name!r}, ...) "
+            f"now raises and the tests that use it are not testing the hook")
