@@ -11,6 +11,7 @@ from __future__ import annotations
 import inspect
 
 from delfin.agent import repl
+from delfin.agent import repl_fresh
 from delfin.dashboard import tab_agent
 
 # hook -> what it is; each must appear in BOTH surfaces' source.
@@ -53,7 +54,13 @@ def test_under_budget_the_prompt_is_sent_unchanged():
 
 def test_over_budget_the_turn_starts_fresh_with_the_prompt_kept(monkeypatch):
     archived = []
-    monkeypatch.setattr(repl, "_archive_cut_history",
+    # `prepare_fresh_turn` is the dashboard's entry and it moved to
+    # `repl_fresh`, so the archive it calls is resolved THERE. A patch on
+    # `repl._archive_cut_history` would still be applied and never consulted:
+    # the name the moved code reads is its own module's. The other four
+    # patches in this file drive `run_turn`, which stayed in `repl.py`, and
+    # keep patching `repl`.
+    monkeypatch.setattr(repl_fresh, "_archive_cut_history",
                         lambda engine, history: archived.append(len(history)))
     eng = _Engine(40, 4_000)                      # far over 1_000 tokens
     out = repl.prepare_fresh_turn(eng, "next step")

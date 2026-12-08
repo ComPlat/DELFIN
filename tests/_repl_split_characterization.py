@@ -427,7 +427,10 @@ def dump(path, ns) -> None:
     }
     from pathlib import Path
     Path(path).mkdir(parents=True, exist_ok=True)
+    # One line per file: these are machine-read tables, and a pretty-printed
+    # copy spends 1200 lines of diff on whitespace. `sort_keys` keeps the
+    # output byte-stable so a re-record that changes nothing writes nothing.
     for name, value in payload.items():
         (Path(path) / f"{name}.json").write_text(
-            json.dumps(value, indent=2 if name != "surface" else 0) + "\n",
+            json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n",
             encoding="utf-8")

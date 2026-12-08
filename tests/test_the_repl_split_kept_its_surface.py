@@ -3,8 +3,8 @@
 ``delfin/agent/repl.py`` was 5269 lines with one 3734-line class in it. The
 fresh-turn helpers, the shell escape and the block reader were moved into
 ``repl_fresh``/``repl_shell``/``repl_transcript``. A move is only a move if
-nothing observable changed, and "nothing observable" is three different things
-that fail in three different ways:
+nothing observable changed, and "nothing observable" is four different things
+that fail in four different ways:
 
 1. **the surface** -- a name that stops being reachable from ``repl`` breaks an
    importer at import time. Loud, and caught here by comparing
@@ -16,12 +16,16 @@ that fail in three different ways:
    the tables recorded on the base. The tables themselves live in
    ``tests/_repl_split_characterization.py``, shared with the recorder, so the
    two cannot drift into agreeing with each other instead of with the code.
-3. **the patch points** -- seven existing tests patch a moved name on the
-   ``repl`` module object. After a plain move those patches would still be
-   APPLIED and never CONSULTED, because the moved body reads its own module's
-   globals. Seven green tests, measuring nothing, with no symptom at all.
-   ``test_a_patch_on_repl_still_bites_the_fresh_turn`` is the case that fails
-   with no error message when it breaks.
+3. **the names a moved definition reads** -- a global left behind in ``repl.py``
+   raises ``NameError`` only on the branch that reaches it. Measured with an
+   AST walk over the moved definitions, not by eye.
+4. **the patch points** -- a patch reaches the code that RESOLVES the name, not
+   the object the name points at. Six existing tests patch a moved name, and
+   which module their patch must land on depends on which module calls it:
+   ``run_turn`` stayed in ``repl.py``, so the five that drive it keep patching
+   ``repl``; ``prepare_fresh_turn`` moved, so the one that drives it patches
+   ``repl_fresh``. Getting this backwards produces a green test measuring
+   nothing, with no symptom at all.
 
 Nothing here reads the host: no terminal, no gate, no network, no installed
 tool. Every engine is a fake and every fixture was recorded on this repository.
@@ -29,6 +33,7 @@ tool. Every engine is a fake and every fixture was recorded on this repository.
 from __future__ import annotations
 
 import ast
+import builtins
 import importlib
 import inspect
 import json
@@ -117,7 +122,7 @@ def test_no_new_module_imports_repl(module):
     found = []
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
-            if node.module == "repl" or node.module == "delfin.agent.repl":
+            if node.module in ("repl", "delfin.agent.repl"):
                 names = ", ".join(a.name for a in node.names)
                 found.append(f"from {node.module} import {names}")
         elif isinstance(node, ast.Import):
@@ -179,7 +184,76 @@ def test_the_block_reader_still_answers_the_recorded_cases_the_same():
 
 
 # --------------------------------------------------------------------------
-# 3. the patch points -- the silent failure
+# 3. every free name a moved definition reads is available in its new module
+# --------------------------------------------------------------------------
+
+def _bound_names(node) -> set[str]:
+    """Every name ``node`` binds, including inside nested scopes."""
+    bound: set[str] = set()
+    for inner in ast.walk(node):
+        if isinstance(inner, (ast.FunctionDef, ast.AsyncFunctionDef,
+                             ast.ClassDef)):
+            bound.add(inner.name)
+        if isinstance(inner, ast.arg):
+            bound.add(inner.arg)
+        if isinstance(inner, ast.Name) and isinstance(
+                inner.ctx, (ast.Store, ast.Del)):
+            bound.add(inner.id)
+        if isinstance(inner, ast.Import):
+            for alias in inner.names:
+                bound.add(alias.asname or alias.name.split(".")[0])
+        if isinstance(inner, ast.ImportFrom):
+            for alias in inner.names:
+                bound.add(alias.asname or alias.name)
+        if isinstance(inner, ast.ExceptHandler) and inner.name:
+            bound.add(inner.name)
+        if isinstance(inner, (ast.Global, ast.Nonlocal)):
+            bound.update(inner.names)
+    return bound
+
+
+def _loaded_names(node) -> set[str]:
+    """Every name ``node`` reads."""
+    return {inner.id for inner in ast.walk(node)
+            if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Load)}
+
+
+def test_every_name_a_moved_definition_reads_resolves_in_its_new_module():
+    """The check the split is bound by: no name was left behind.
+
+    A global a moved function reads but its new module does not have raises
+    ``NameError`` only on the branch that reaches it, so a test that never
+    takes that branch sees nothing -- and neither does a reviewer reading the
+    diff. This walks the AST of every moved definition and resolves its free
+    names against the NEW module's real namespace.
+
+    ``bound`` is deliberately generous: parameters, assignments, comprehension
+    targets, imports and nested definition names all count as bound, so the
+    walk reports a genuine leftover rather than every local variable.
+    """
+    failures = []
+    for module_name, names in GROUPS.items():
+        module = importlib.import_module(module_name)
+        tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+        available = set(vars(module)) | set(dir(builtins))
+        for node in tree.body:
+            if not isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+                continue
+            if node.name not in names:
+                failures.append(f"{module_name}: {node.name} is missing")
+                continue
+            missing = _loaded_names(node) - _bound_names(node) - available
+            if missing:
+                failures.append(
+                    f"{module_name}.{node.name} reads {sorted(missing)}")
+    assert not failures, (
+        "a moved definition reads a name its new module does not have; it "
+        "would raise NameError only on the branch that reaches it: "
+        + "; ".join(failures))
+
+
+# --------------------------------------------------------------------------
+# 4. the patch points -- the silent failure
 # --------------------------------------------------------------------------
 
 def _engine_over_budget():
@@ -194,27 +268,42 @@ def _engine_over_budget():
     return _Engine()
 
 
-def test_a_patch_on_repl_still_bites_the_fresh_turn(monkeypatch):
-    """``monkeypatch.setattr(repl, "_archive_cut_history", ...)`` must be called.
+def test_a_patch_on_repl_fresh_bites_the_fresh_turn(monkeypatch):
+    """The patch must land where the code that CALLS the name lives.
 
-    Five existing tests patch this exact name on ``repl``. If the moved body
-    reads its own module's global, the patch is applied to a name nothing
-    reads: the tests still pass and stop testing what they claim.
+    ``prepare_fresh_turn`` moved to ``repl_fresh``, so the
+    ``_archive_cut_history`` it calls is resolved in ``repl_fresh``'s globals.
+    A test still patching ``repl._archive_cut_history`` would be applied and
+    never consulted -- green, measuring nothing -- which is why
+    ``tests/test_the_dashboard_gets_what_the_terminal_gets.py`` was retargeted
+    and this test asserts the retarget is what makes it bite.
     """
+    repl_fresh = importlib.import_module("delfin.agent.repl_fresh")
     repl = _repl()
     called = []
-    monkeypatch.setattr(repl, "_archive_cut_history",
+    monkeypatch.setattr(repl_fresh, "_archive_cut_history",
                         lambda engine, history: called.append(len(history)))
     repl.prepare_fresh_turn(_engine_over_budget(), "go on")
     assert called == [40], (
-        "a patch on repl._archive_cut_history was not consulted; the moved "
-        "code reads its own module's global, so the existing tests that patch "
-        "it now measure nothing")
+        "a patch on repl_fresh._archive_cut_history was not consulted; "
+        "prepare_fresh_turn resolves the name somewhere else, so a test that "
+        "patches this module measures nothing")
 
 
-def test_a_patch_on_repl_still_bites_the_fresh_block(monkeypatch):
-    """``run_turn`` patches ``fresh_context_for_turn`` on ``repl`` itself."""
+def test_a_patch_on_repl_still_bites_the_terminal_turn(monkeypatch):
+    """``run_turn`` stayed in ``repl``, so ITS patches keep landing there.
+
+    The other half of the pairing: retargeting every patch to the new modules
+    would break the five that drive ``run_turn``, because that caller reads
+    ``repl``'s globals and always did.
+    """
     repl = _repl()
+    archived = []
+    monkeypatch.setattr(repl, "fresh_context_for_turn",
+                        lambda *a, **k: "FRESH BLOCK")
+    monkeypatch.setattr(repl, "_archive_cut_history",
+                        lambda engine, history: archived.append(len(history)))
+
     seen = []
 
     class _Engine:
@@ -229,14 +318,15 @@ def test_a_patch_on_repl_still_bites_the_fresh_block(monkeypatch):
             seen.append(user_message)
             return "ok"
 
-    monkeypatch.setattr(repl, "fresh_context_for_turn",
-                        lambda *a, **k: "FRESH BLOCK")
-    monkeypatch.setattr(repl, "_archive_cut_history", lambda *a, **k: None)
     repl.run_turn(_Engine(), "typed", sink=lambda item: None, context_budget=10)
     assert seen and "FRESH BLOCK" in seen[0], (
         "run_turn did not read repl.fresh_context_for_turn; the patch that "
         "tests/test_a_harness_row_is_marked_where_it_is_written.py installs no "
         "longer reaches the call")
+    assert archived == [1], (
+        "run_turn did not read repl._archive_cut_history; the patches in "
+        "tests/test_the_dashboard_gets_what_the_terminal_gets.py no longer "
+        "reach the call")
 
 
 def test_a_patch_on_repl_still_bites_the_block_reader():
