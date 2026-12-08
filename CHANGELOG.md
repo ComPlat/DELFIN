@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — `check_qm_tools.sh` checks the tools where `install.sh` put them
+
+- **The checker reads the root `~/.delfin_env.sh` names.** `install.sh` puts
+  the QM tools in `~/.delfin/qm_tools`; the checker looked only beside itself
+  in the checkout, so right after an install every program read MISSING.
+  `DELFIN_QM_TOOLS_ROOT`, then `DELFIN_QM_ROOT`, then the checker's own
+  directory (the by-hand route) as before.
+
 ### Fixed — a text write can no longer destroy a binary file, and undo returns its bytes
 
 - **`write_file` (and `edit_file`, `multi_edit`) refuse to replace an existing
