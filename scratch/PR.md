@@ -184,6 +184,16 @@ The one finding I judge to be a genuine (non-security) weakness is
 above rather than waived: on the base it is fast because nothing matches, so it
 does not prove linearity there.
 
+**One check the `deny-shapes` run prompted, done here.** That run reported that
+`_git_calls` drops `-C`'s value but keeps `--no-pager` in `args`. The bundle
+deletes `_git_subcommands`, `_GIT_REACH_OPTS`, `_GIT_VERBS`,
+`_GIT_DELETE_FLAGS` and `_DATA_READERS` from `shell_words.py`, so a surviving
+reference to any of them would be an ImportError or AttributeError at runtime.
+`git grep -n <name> -- delfin/ tests/` returns **0 refs for all five**. The one
+caller that consumes `args` (`readonly_pipeline.py:278`) filters `--no-pager` and
+`--bare` and documents that `-C`'s value is already dropped, so the asymmetry the
+run noticed is handled where it is consumed, not silently inherited.
+
 The stage runs, caged and outside this worktree: the suites that consume the
 changed modules (on the bundle merged with current `origin/land/w196`, and on
 `origin/land/w196` as the control), every test function the bundle adds (on the
