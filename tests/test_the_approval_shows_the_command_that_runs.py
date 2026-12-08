@@ -234,3 +234,39 @@ def test_the_cli_frame_counts_the_lines_it_does_not_show():
     frame = said[0]
     assert "echo line23" in frame and "echo line24" not in frame
     assert "6 more lines" in frame, frame
+
+
+def test_a_value_repr_already_escaped_is_not_escaped_twice():
+    """``repr`` spells a newline in a list as backslash-n; escaping that
+    again showed a literal backslash plus ``n`` -- by the renderer's own
+    rule a different value. What repr leaves raw (a printable zero-width
+    filler) is still escaped."""
+    line = ca._inline_args({"edits": [{"old": "a\nb"}], "n": ["\u3164x"]})
+    assert "'a\\nb'" in line, line
+    assert "\\\\n" not in line, line
+    assert "\u3164" not in line and "\\u3164" in line, line
+
+
+def test_the_dashboard_dialog_shows_the_escaped_preview():
+    """The KIT dialog is an approval surface too: it printed the raw preview
+    into HTML, where a right-to-left override reorders the line as it does
+    on a terminal. It uses the one renderer now."""
+    import ipywidgets as widgets
+
+    from delfin.agent.kit_confirm import KitConfirmBroker, _ConfirmRequest
+
+    broker = KitConfirmBroker(default_timeout_s=1.0,
+                              persist_callback=lambda kind, pat: (True, pat))
+    command = "cat notes\u202etxt.sh"
+    row = broker._build_request_row(
+        _ConfirmRequest(seq=1, tool_name="bash", args={"command": command},
+                        preview="$ " + command), widgets)
+
+    def walk(box):
+        for child in getattr(box, "children", ()):
+            yield child
+            yield from walk(child)
+
+    html = "".join(c.value for c in walk(row) if isinstance(c, widgets.HTML))
+    assert chr(0x202E) not in html, html
+    assert "\\u202E" in html[html.index("<pre"):], html

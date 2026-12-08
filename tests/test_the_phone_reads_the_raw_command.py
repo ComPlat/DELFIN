@@ -245,3 +245,57 @@ def test_an_action_the_listing_shows_cut_is_not_approvable(scheduled_bridge):
          "check": reply["check"]}))
     assert "too long" in str(answer.get("error", "")), answer
     assert requests, "the cut request must not have been answered"
+
+
+def test_a_cut_action_can_still_be_denied_from_the_phone(scheduled_bridge):
+    """A denial needs no reading: refusing the APPROVAL of a cut action must
+    not take away ``no <n>``, which the listing accepted up to 1400
+    characters before the cut rule."""
+    bridge, requests = scheduled_bridge
+    yes_no = [{"key": "y", "label": "yes", "detail": ""},
+              {"key": "n", "label": "no", "detail": ""}]
+    requests.append({"requestId": "long", "kind": "confirm", "tool": "bash",
+                     "preview": "$ echo " + "a" * 400,
+                     "flags": {"shell": True, "outward": False},
+                     "options": yes_no})
+    reply = asyncio.run(bridge._run_command({"cmd": "approvals"}))
+    item = reply["items"][0]
+    answer = asyncio.run(bridge._run_command(
+        {"cmd": "answer", "n": item["n"], "ok": False, "check": reply["check"]}))
+    assert not answer.get("error"), answer
+    assert not requests, "the denial did not reach the request"
+
+
+def test_a_held_secret_with_a_backslash_is_masked_in_the_escaped_preview(
+        scheduled_bridge):
+    """The preview reaches the phone ESCAPED (a backslash doubled), and the
+    held-value pass matched the raw value only, so a held password with a
+    backslash went to the phone readable. Both spellings are masked."""
+    bridge, requests = scheduled_bridge
+    held = "Pa\\ssw0rd-long-held-value"
+    bridge._redactor()._known = [held]
+    yes_no = [{"key": "y", "label": "yes", "detail": ""},
+              {"key": "n", "label": "no", "detail": ""}]
+    shown = "$ sshpass -p 'Pa\\\\ssw0rd-long-held-value' ssh cluster hostname"
+    requests.append({"requestId": "pw", "kind": "confirm", "tool": "bash",
+                     "preview": shown,
+                     "flags": {"shell": True, "outward": False},
+                     "options": yes_no})
+    reply = asyncio.run(bridge._run_command({"cmd": "approvals"}))
+    text = reply["items"][0]["text"]
+    assert "ssw0rd-long-held" not in text, text
+    assert "[redacted:credential]" in text, text
+
+
+@pytest.mark.parametrize("path", [".github/workflows/ci.yml", "pytest.ini"])
+def test_a_write_to_a_protected_file_is_not_phone_approvable(path):
+    """A write the guard classifies as protected (CI configuration, a test
+    runner's configuration) stays explicit, as an outward call does: the
+    verdict ``protected`` counts as outward for the phone."""
+    from delfin.agent import terminal_confirm as tc
+    from delfin.agent.service import approvals
+
+    broker = approvals.ProtocolBroker(emit=lambda **_: None)
+    req = tc.ConfirmRequest(kind=tc.CONFIRM, tool="write_file",
+                            args={"path": path}, preview=f"write {path}")
+    assert broker.describe(req)["flags"]["outward"] is True, path

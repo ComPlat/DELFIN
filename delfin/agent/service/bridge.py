@@ -1260,15 +1260,18 @@ class Bridge:
                 outward = self._outward(req)
                 said, action = _said_and_action(preview)
                 # Never approve a cut action: the listing shows
-                # _LISTING_SHOWN characters, so a longer action is answered
-                # in its session, which shows it whole up to 1400.
+                # _LISTING_SHOWN characters, so a longer action is approved
+                # in its session, which shows it whole up to 1400. A denial
+                # needs no reading, so a cut action can still be denied here.
                 cut = len(action) > _LISTING_SHOWN
-                approvable = ("y" in options and not cut
-                              and not flags.get("protected") and not outward)
+                explicit = ("y" not in options or len(action) > 1400
+                            or bool(flags.get("protected")) or outward)
+                approvable = not explicit and not cut
                 items.append({
                     "tool": str(req.get("tool") or ""),
                     "text": _with_said(said, action, _LISTING_SHOWN),
                     "cut": cut,
+                    "explicit": explicit,
                     "risk": what,
                     "session": title,
                     "sessionId": sid,
@@ -1362,10 +1365,10 @@ class Bridge:
                 return {"error": f"No open request number {n}. approvals lists the open ones."}
             if not self._approvals_check_ok(items, check):
                 return {"error": 'The check does not match or the request has changed. First approvals, then answer.'}
-            if item.get("cut"):
-                return {"error": 'This request is too long to show here whole: answer it in its session or at the dashboard.'}
-            if not item["approvable"]:
+            if item["explicit"]:
                 return {"error": 'This request is always explicit: please approve it at the dashboard.'}
+            if item["cut"] and ok:
+                return {"error": 'This request is too long to show here whole: approve it in its session or at the dashboard.'}
             key = (item["sessionId"], item["requestId"])
             shown = self._approvals_raw.get(key)
             live = await self._request("session.pending", {"sessionId": item["sessionId"]})

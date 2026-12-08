@@ -138,7 +138,11 @@ def _inline_args(args: dict) -> str:
         if isinstance(val, str):
             parts.append(f"{key}={rr.visible_escapes(redact(val))}")
         else:
-            parts.append(f"{key}={rr.visible_escapes(repr(val))}")
+            # repr already spells a newline or a TAB as an escape; only
+            # what repr leaves raw (a printable zero-width character) is
+            # escaped, so its own backslashes are not doubled.
+            parts.append(
+                f"{key}={rr.visible_escapes(repr(val)).replace(chr(92) * 2, chr(92))}")
     return " ".join(parts) or "{}"
 
 

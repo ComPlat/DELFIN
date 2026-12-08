@@ -31,7 +31,7 @@ HEREDOC = "cat > Makefile <<'EOF'\nline\tone\nEOF"
 AWK_TAB = "awk -F'\t' '{ print $2 }' file"
 PRINTF_BACKSLASH = 'printf "a\\nb"'
 GREP_ALTERNATION = "grep 'a\\|b' file"
-ZWJ = "echo \"family\U0001F9D1‍\U0001F9D2\""
+ZWJ = "echo \"family\U0001F9D1\u200d\U0001F9D2\""
 
 
 @pytest.mark.parametrize("command", [HEREDOC, AWK_TAB, PRINTF_BACKSLASH,
