@@ -160,3 +160,61 @@ def test_a_factor_of_zero_is_the_only_thing_the_shared_function_rejects():
         assert unit.factor != 0.0, unit
     for value in VALUES:
         assert math.isfinite(common.affine(value, 1.0, 0.0, 1.0, 0.0))
+
+
+def test_a_difference_goes_through_the_shared_ratio_not_a_second_body():
+    """Both tables DELEGATE a difference to ``delfin.common.units.ratio``.
+
+    ``convert_delta`` was the surviving copy of the arithmetic ``affine``
+    replaced for points -- ``float(delta) * a.factor / b.factor`` written out
+    in both tables. Comparing the results would not prove that: the two
+    expressions are equal by construction, so a body that kept its own copy
+    passes a comparison and the duplication survives (measured: reverting
+    ``lab.convert_delta`` to its inline expression left this test GREEN). What
+    distinguishes one body from two is that the tables reach the one function,
+    so the function is replaced with a spy and each table must call it.
+
+    Input that would fail it: either ``convert_delta`` keeping its own
+    expression instead of delegating (the mutation above), or ``ratio``
+    vanishing from ``delfin.common.units``.
+    """
+    calls = []
+
+    def spy(delta, from_factor, to_factor):
+        calls.append((delta, from_factor, to_factor))
+        return float(delta) * from_factor / to_factor
+
+    a, b = next((a, b) for a, b in _lab_pairs() if a.factor != b.factor)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(lab, "ratio", spy)
+        lab.convert_delta(3.0, a.symbol, b.symbol)
+    assert calls == [(3.0, a.factor, b.factor)], calls
+
+    calls.clear()
+    oa, ob = next((x, y) for x, y in _ont_pairs() if x.factor != y.factor)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(ont, "ratio", spy)
+        ont.convert_delta(3.0, oa.code, ob.code)
+    assert calls == [(3.0, oa.factor, ob.factor)], calls
+
+    # And the shared function still answers an INTERVAL correctly: no offset.
+    assert common.ratio(25.0, 1.0, 1.0) == 25.0
+
+
+
+def test_a_difference_still_refuses_a_cross_dimension_pair():
+    """One arithmetic, two refusals: the dimension check stayed in the tables.
+
+    ``ratio`` sees three numbers and never a dimension, so each table must
+    still refuse a cross-dimension DIFFERENCE itself -- the offset-less
+    sibling of the refusal the point conversion already has to give.
+
+    Input that would fail it: moving the dimension check into ``ratio``
+    (which cannot see one) or dropping it from either ``convert_delta``, so a
+    25 degC interval silently becomes a number of mL.
+    """
+    with pytest.raises(lab.UnitError):
+        lab.convert_delta(1.0, "degC", "mL")
+    with pytest.raises(ont.UnitError):
+        ont.convert_delta(1.0, "K", "J")
+    assert lab.UnitError is ont.UnitError

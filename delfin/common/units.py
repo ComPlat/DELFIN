@@ -73,6 +73,28 @@ def affine(value: float, from_factor: float, from_offset: float,
     return (float(value) * from_factor + from_offset - to_offset) / to_factor
 
 
+def ratio(delta: float, from_factor: float, to_factor: float) -> float:
+    """A DIFFERENCE on one linear scale, expressed on another (no offset).
+
+    The pair to :func:`affine`: a temperature INTERVAL or an energy difference
+    is not a point on a scale, so the offset does not apply and only the
+    factors do. It was written out twice, in the same two modules that shared
+    :func:`affine`:
+
+        delfin/lab/units.py::convert_delta      -> float(delta) * a.factor / b.factor
+        delfin/ontology/core/units.py::convert_delta -> float(delta) * a.factor / b.factor
+
+    It lives beside :func:`affine` for the same reason: the ontology core may
+    import only itself and ``delfin.lab.units``, and this module is a leaf, so
+    both tables reach it without either package depending on the other.
+
+    As with :func:`affine`, the DIMENSION check is deliberately not here --
+    this function sees three numbers and never a dimension, so each table
+    refuses a cross-dimension difference itself, in its own vocabulary.
+    """
+    return float(delta) * from_factor / to_factor
+
+
 def hartree_to_kcal_mol(value: float) -> float:
     """Energy in kcal/mol, from Hartree."""
     return value * HARTREE_TO_KCAL_MOL

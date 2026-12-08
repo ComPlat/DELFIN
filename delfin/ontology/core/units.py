@@ -65,7 +65,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from delfin.lab.units import UnitError, affine
+from delfin.lab.units import UnitError, affine, ratio
 
 #: Defining constants of the SI (2019 redefinition): exact by definition, so
 #: no CODATA adjustment can change them and every science shares them. A
@@ -350,7 +350,7 @@ def convert_delta(delta: float, from_unit: object, to_unit: object) -> float:
     a, b = definition(from_unit), definition(to_unit)
     if a.dimension != b.dimension:
         raise UnitError(f"{a.code} and {b.code} do not convert")
-    return float(delta) * a.factor / b.factor
+    return ratio(delta, a.factor, b.factor)
 
 
 def known() -> frozenset[str]:
