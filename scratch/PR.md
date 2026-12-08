@@ -452,15 +452,16 @@ pytest section of `pyproject.toml`.
 landing come from the land stage (`scratch/landtest/result.json`, 4510 functions
 over 292 tests, `duty_failures: 0`) and from CI.
 
-Two single commands were run here, both to diagnose a finding rather than to
-clear one, and both are quoted where they appear above:
+Five commands were run here, each to diagnose a finding rather than to clear
+one. Every number below names the file holding that command's output:
 
-| command | output | why |
+| command | output | kept in |
 |---|---|---|
-| `python3 -m pytest -q 'tests/…::test_a_write_to_a_protected_file_is_not_phone_approvable'` | `2 passed in 1.08s` | to learn whether the id the duty called unmeasured is present and green — it is |
-| `python3 -m pytest -q tests/test_a_dotted_parameter_is_still_a_case.py` | `5 passed in 1.14s` here; `3 failed, 2 passed` in `scratch/basecopy` | red on the base for the reason it states, green on the branch, controls green on both |
-| `python3 -m pytest -q tests/test_the_harness_runs_the_landers_self_check.py` | `25 passed in 15.23s` | the suite that owns `landcheck`, after the reader fix |
-| `python3 -m pytest -q tests/test_the_land_gate_cannot_be_final_without_a_clean_result.py tests/test_rt_39_… tests/test_rt_40_…` | `1 failed, 105 passed in 52.57s` | the other suites that import `landcheck` |
+| `python3 -m pytest -q 'tests/…::test_a_write_to_a_protected_file_is_not_phone_approvable'` | `2 passed in 1.02s` | `scratch/runs/branch-phone.txt` — the id the duty called unmeasured is present and green |
+| `python3 -m pytest -q tests/test_a_dotted_parameter_is_still_a_case.py` | `5 passed in 1.04s` here | `scratch/runs/branch-dotted.txt` |
+| the same file in `scratch/basecopy` | `3 failed, 2 passed in 0.98s` | `scratch/runs/base-dotted.txt` — red on the base for the reason it states, controls green on both |
+| `python3 -m pytest -q tests/test_the_harness_runs_the_landers_self_check.py` | `25 passed in 14.63s` | `scratch/runs/gate-suite.txt` — the suite that owns `landcheck` |
+| `python3 -m pytest -q tests/test_the_land_gate_cannot_be_final_without_a_clean_result.py tests/test_rt_39*.py tests/test_rt_40*.py` | `1 failed, 105 passed in 50.71s` | `scratch/runs/gate-suites-consuming.txt` — the other suites that import `landcheck` |
 
 **That one failure is not this bundle's, and I checked rather than assumed.**
 `test_a_run_that_stops_before_its_report_is_a_finding_not_a_crash` fails
