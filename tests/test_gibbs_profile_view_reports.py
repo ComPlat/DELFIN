@@ -140,3 +140,24 @@ def test_show_sends_the_gesture_script_once():
     scripts = []
     view(run_js=scripts.append)
     assert any('addEventListener("wheel"' in s for s in scripts), scripts
+
+
+def test_json_that_is_not_an_object_is_dropped_not_raised():
+    """The docstring promises a malformed message changes nothing.
+
+    A real-run probe found the opposite: ``order:[1,2]``, ``select:"mid"`` and
+    ``pathway:null`` all reached ``data.get`` and killed the handler with
+    AttributeError -- reachable from the browser, so one bad write would stop
+    every later gesture from being read.
+    """
+    order, paths, selected = [], [], []
+    v = view(on_order=order.append, on_pathways=paths.append,
+             on_select=selected.append)
+    for raw in ('order:[1,2]', 'select:"mid"', 'pathway:null',
+                'order:123', 'select:true'):
+        v._on_sync({'new': raw})
+    assert order == [] and paths == [] and selected == [], (
+        order, paths, selected)
+    # The handler still works afterwards: a valid message is not swallowed.
+    send(v, 'select', {'seq': 41, 'state': 'mid'})
+    assert selected == ['mid'], selected
