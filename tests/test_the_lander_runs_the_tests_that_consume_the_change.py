@@ -61,6 +61,14 @@ _WITH_CLASS_FIXTURE = (
     "\n"
     "    def test_inside_the_class(self):\n"
     "        assert 1 + 1 == 2\n")
+#: A fixture spelled with the DIRECT import, ``from pytest import fixture``,
+#: so the decorator is a bare ``ast.Name`` and not a ``pytest.fixture``
+#: attribute. ``_is_fixture`` names both spellings, and a suite that only ever
+#: writes ``@pytest.fixture`` leaves the bare-name branch untested -- measured:
+#: that branch alone was the mutant the stage reported as surviving.
+_WITH_BARE_FIXTURE = (
+    "\n\nfrom pytest import fixture\n"
+    "\n\n@fixture\ndef tests_only_tree():\n    return {}\n")
 
 
 def _git(*args, cwd):
@@ -525,6 +533,31 @@ def test_a_fixture_inside_a_test_class_is_not_counted_either(member_wt):
     got = lc.added_tests(wt, "refs/remotes/origin/main")
     assert "tests/test_added.py::TestGroup::tests_only_tree" not in got, got
     assert "tests/test_added.py::TestGroup::test_inside_the_class" in got, got
+
+def test_a_fixture_imported_by_name_is_not_counted_either(member_wt):
+    """The bare ``@fixture`` spelling reaches a different branch of the guard.
+
+    INPUT THAT FAILS IT: a new suite carrying ``from pytest import fixture`` and
+    a ``tests_only_tree`` decorated with the bare name. The decorator is then an
+    ``ast.Name``, not a ``pytest.fixture`` attribute, and ``_is_fixture`` names
+    both spellings for that reason. Every case in this file wrote the attribute
+    spelling, so negating the bare-name branch changed nothing and the stage
+    reported that line as the surviving mutant.
+
+    Measured: negating the bare-name branch leaves the walker emitting
+    ``tests/test_added.py::tests_only_tree``, an id pytest cannot resolve, which
+    aborts the selection with exit 4.
+    """
+    from delfin.agent.swarm import landcheck as lc
+
+    wt = member_wt["wt"]
+    (wt / "tests" / "test_added.py").write_text(_NEW_TEST + _WITH_BARE_FIXTURE)
+    _git("add", "-A", cwd=wt)
+    _git("commit", "-qm", "add a bare-decorated fixture", cwd=wt)
+
+    got = lc.added_tests(wt, "refs/remotes/origin/main")
+    assert "tests/test_added.py::tests_only_tree" not in got, got
+    assert "tests/test_added.py::test_the_change" in got, got
 
 
 def test_a_listing_that_cannot_run_refuses_instead_of_running_unguarded(
