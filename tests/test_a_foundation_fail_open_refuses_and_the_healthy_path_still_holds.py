@@ -68,8 +68,16 @@ def test_a_docs_only_branch_is_still_measured_by_the_invariant_suites(tmp_path):
     consuming test, so a naive "empty selection blocks" rule would refuse it
     forever. It must not: ``land.consuming_tests`` rides the repo-wide
     invariant suites on any real diff, so the selection is non-empty and the
-    duty is measured. The input that would fail this: a consumer that drops
-    the invariant suites for a diff with no ``.py`` file.
+    duty is measured.
+
+    This drives the decision F1 changed -- ``blocking_findings`` -- on the
+    result dict that selection produces, and not the selection alone. The
+    failing input is the SECOND dict: a duty with an empty selection whose
+    cage was available. On the base that dict answered ``[]``, so a duty that
+    ran no test at all was certified clean; here it must block. The control
+    is the first dict, built from the docs-only selection itself: a real
+    selection with nothing found is still ``[]``, or the fix would refuse
+    every landing.
     """
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -119,6 +127,31 @@ def test_a_docs_only_branch_is_still_measured_by_the_invariant_suites(tmp_path):
     assert "tests/test_every_capability_has_a_caller.py" in without, (
         "the enumerator is not independent of INVARIANT_SUITES, so the two "
         f"assertions restate one rule ({sorted(without)})")
+
+    # The caller question, decided by the function F1 changed. The shared
+    # scaffold is the shape the duty's own result dict has; only ``tests``
+    # and ``cage`` differ between the two cases.
+    def duty(selection, cage_available):
+        return {"merged": {"ok": True, "conflicts": [],
+                           "refreshed": {"ok": True}},
+                "tests": selection,
+                "cage": {"available": cage_available},
+                "mutants_chosen": 0, "config_files": [],
+                "truncated": False, "skipped_steps": []}
+
+    # Control: the docs-only selection really is non-empty, and an empty
+    # finding list is correct for it. This is what must NOT be refused.
+    assert landcheck.blocking_findings(duty(tests, True)) == [], (
+        "a docs-only branch with a real selection was refused, so the fix "
+        "blocks a legitimate landing")
+
+    # The rule F1 changed: an empty selection with the cage AVAILABLE used to
+    # be certified clean, because the old guard only blocked when the cage
+    # was unavailable. Measured on the base: ``[]``.
+    empty = landcheck.blocking_findings(duty([], True))
+    assert empty, ("an empty selection with an available cage was certified "
+                   "clean, so a duty that ran no test is a pass")
+    assert any("measured nothing" in f for f in empty), empty
 
 
 # -- F7: an unreadable hold store is not "nothing is held" --------------------
