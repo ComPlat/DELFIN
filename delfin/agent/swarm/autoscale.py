@@ -226,7 +226,9 @@ def member_index(fields: tuple[str, ...] = ("provider", "key", "model")) -> dict
     return out
 
 
-def member_records(since: float, until: float) -> list[dict]:
+
+def member_records(since: float, until: float,
+                   index: dict | None = None) -> list[dict]:
     """Every turn/request record a swarm member wrote in ``(since, until]``.
 
     A member's row names the run and the member it served, and only rows
@@ -242,16 +244,22 @@ def member_records(since: float, until: float) -> list[dict]:
     A file not written since ``since`` cannot hold a row from the window, so
     the scan is over recently touched files only -- this runs once per
     ``interval_s``, but a year of sessions is still a lot of files to open.
+
+    Each row carries ``_member``, the member it is evidence about
+    (:func:`member_of`): a delegation's row names its CHILD (``subagent_name``
+    is the child type), and only the member is the unit a stall is counted in.
     """
     from delfin.agent import turn_metrics as tm
     root = Path(getattr(tm, "_DIR"))
-    # The run NAMES, not the members: ``wave.runs()`` reads a directory listing,
-    # while ``member_index()`` reads every run's state.json for fields this
-    # filter does not use. Asking for the index here cost one state read per run
-    # on a tick that then asked for the index again (measured, 2026-12-06: 14
-    # reads per run where 9 are the tick's own).
-    _runs = set(wave.runs())
+    # The join is read here only when the caller did not pass one: the tick
+    # resolves it once for both decisions and hands the same dict down, so a
+    # tick with both settings on walks every run's state once, not four times
+    # (measured 2026-12-06).
+    index = member_index() if index is None else index
+    _runs = {run for run, _tid in index}
     out: list[dict] = []
+    #: (run, session) -> the members whose OWN rows that session's file holds.
+    sessions: dict = {}
     try:
         files = list(root.glob("*.jsonl"))
     except OSError:
@@ -276,8 +284,13 @@ def member_records(since: float, until: float) -> list[dict]:
                 continue
             if not isinstance(e, dict):
                 continue
-            if str(e.get("workflow_id") or "") not in _runs:
+            run = str(e.get("workflow_id") or "")
+            if run not in _runs:
                 continue
+            name = str(e.get("subagent_name") or "")
+            if (run, name) in index:
+                stem = p.name.removesuffix(".jsonl").removesuffix(".requests")
+                sessions.setdefault((run, stem), set()).add(name)
             try:
                 ts = float(e.get("ts") or 0)
             except (TypeError, ValueError):
@@ -296,7 +309,46 @@ def member_records(since: float, until: float) -> list[dict]:
                 if p.name.endswith(".requests.jsonl"):
                     e = dict(e, _record="request")
                 out.append(e)
-    return out
+    return [dict(e, _member=member_of(e, index, sessions)) for e in out]
+
+
+def member_of(entry: dict, index: dict, sessions: dict) -> str:
+    """The member a record is evidence about: its own, or its parent's.
+
+    A member's own row names it (``subagent_name`` is the member id, from
+    ``attribution.from_env``). A delegation's row names the child type
+    (``attribution.child_of``) and carries the member's session as
+    ``parent_session`` -- the same session that names the member's own file
+    (``turn_metrics.metrics_path``) -- so it is mapped to the one member whose
+    own rows that file holds. Counting the child under its own name made one
+    member two stalls: its ``explore`` child's stalled turn and its own cut
+    request (review of #1101, 2026-12-08).
+
+    A child whose parent cannot be named -- no ``parent_session``, or a file
+    shared by several members -- keeps its own name: it is then one unit of
+    its own, which over-counts rather than drops a stall.
+    """
+    from delfin.agent import turn_metrics as tm
+    run = str(entry.get("workflow_id") or "")
+    name = str(entry.get("subagent_name") or "")
+    if (run, name) in index:
+        return name
+    parent = str(entry.get("parent_session") or "")
+    owners = sessions.get((run, tm._safe(parent))) if parent else None
+    if owners and len(owners) == 1:
+        return next(iter(owners))
+    return name
+
+
+def member_key(entry: dict) -> tuple[str, str]:
+    """``(run, member)`` for a record :func:`member_records` returned.
+
+    The one key both decisions count a stall under -- this module's
+    swarm-wide size and ``capacity``'s per-model cap -- so the two cannot
+    disagree about what one stalled member is.
+    """
+    return (str(entry.get("workflow_id") or ""),
+            str(entry.get("_member") or entry.get("subagent_name") or ""))
 
 
 def kind_of(entry: dict, slow_ms: float) -> str:
@@ -338,28 +390,30 @@ def kind_of(entry: dict, slow_ms: float) -> str:
     return "slow" if ttft_ms >= slow_ms else ""
 
 
-def member_of(entry: dict, index: dict) -> dict:
-    """``index`` entry for the member one record was written by, or ``{}``.
-
-    The join key ``(workflow_id, subagent_name)`` was spelled out in both
-    ``_tally`` and ``capacity.measure``; the record's own fields win over the
-    state's, so a member that ended during the interval still resolves.
-    """
-    return index.get((str(entry.get("workflow_id") or ""),
-                      str(entry.get("subagent_name") or "")), {})
-
-
 def _tally(entries: list[dict], index: dict, slow_ms: float) -> tuple[dict, dict, dict]:
-    """Count the three signals overall, per provider and per key."""
+    """Count the three signals overall, per provider and per key.
+
+    A stall is counted once per MEMBER (:func:`member_key`), the unit
+    ``capacity`` counts it in too: one member whose first token never came on
+    two turns is one stall in both rows a person reads. Slow answers and
+    refusals stay per record -- each is one request the endpoint answered late
+    or refused.
+    """
     counts = {"stall": 0, "slow": 0, "rate_limit": 0}
     by_provider: dict = {}
     by_key: dict = {}
+    stalled: set = set()
     for e in entries:
         kind = kind_of(e, slow_ms)
         if not kind:
             continue
+        member = member_key(e)
+        if kind == "stall":
+            if member in stalled:
+                continue
+            stalled.add(member)
         counts[kind] += 1
-        who = member_of(e, index)
+        who = index.get(member, {})
         provider = str(e.get("provider") or who.get("provider") or "unknown")
         key = str(who.get("key") or "")
         for bucket, name in ((by_provider, provider), (by_key, key)):
@@ -448,10 +502,10 @@ def step(lim: dict, *, outside: str = "", live: list[dict] | None = None,
     lo, top = int(auto["min"]), int(auto["max"])
     top = min(top, ceiling(cfg, live))
     since = last if last else now - every
-    entries = member_records(since, now)
+    index = member_index() if index is None else index
+    entries = member_records(since, now, index)
     slow_ms = float(auto["slow_s"]) * 1000.0
-    counts, by_provider, by_key = _tally(
-        entries, member_index() if index is None else index, slow_ms)
+    counts, by_provider, by_key = _tally(entries, index, slow_ms)
     bad = counts["stall"] + counts["slow"] + counts["rate_limit"]
     before = st.get("target")
     # The stored number is clamped here too: a person who lowered ``max``
@@ -543,5 +597,6 @@ def view(cfg: dict | None = None) -> dict:
 
 
 __all__ = ["audit_path", "ceiling", "config", "kind_of", "live_cap",
-           "member_index", "member_of", "member_records", "settings_block",
+           "member_index", "member_key", "member_of", "member_records",
+           "settings_block",
            "step", "target", "view"]
