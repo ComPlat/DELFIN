@@ -37,6 +37,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -76,6 +77,13 @@ if "COPY" in words and not os.path.exists("scratch/copy-made"):
                 shutil.copytree(n, os.path.join(d, n))
             elif os.path.isfile(n):
                 open(os.path.join(d, n), "w").write(open(n).read())
+if "OCCUPY" in words:
+    # Something is ALREADY at where one copy would be moved to: the move must
+    # refuse rather than let rename(2) replace it. An EMPTY directory is the
+    # case that matters -- rename(2) silently replaces one, so a move that
+    # dropped its own "already exists" refusal would look successful and the
+    # copy it overwrote would be gone.
+    os.makedirs("scratch/moved-out-of-the-tree/" + words["OCCUPY"], exist_ok=True)
 if "LOOKALIKE" in words:
     # A directory that is NOT a copy: one file, a name the tree does not have.
     os.makedirs("notes-dir", exist_ok=True)
@@ -362,3 +370,83 @@ def test_a_copy_beside_real_work_is_moved_and_the_work_still_holds(waves):
     wt = Path(wave.load_state("r6")["agents"]["p6-a1"]["worktree"])
     assert (wt / "loose00.txt").exists(), "the member's real work is gone"
     assert (wt / "scratch" / "moved-out-of-the-tree" / ".green-0" / "README").exists()
+
+
+
+def test_a_copy_whose_destination_is_taken_stays_where_it_is(waves):
+    """Item 1b: a move that cannot happen must leave the copy, not lose it.
+
+    The member carried two copies and something already sits at the
+    destination of the second. ``member_files.rename_dir`` refuses a taken
+    destination rather than let ``rename(2)`` replace it, the stage treats the
+    refusal as "left where it is", and the path is STILL COUNTED as work, so
+    the hold says what it always said. The empty directory already there is
+    the case that matters: ``rename(2)`` replaces an empty directory
+    silently, so a move that dropped its own refusal would report success and
+    the copy it displaced would be gone.
+
+    Red on the base for the reason item 1 states: there is no move there at
+    all, so the first copy is never moved and the two assertions about where
+    the copies are point at paths that do not exist.
+    """
+    _start("r7", [_task("p7-a1", "PRMD=1 COPY=2 OCCUPY=.green-1")], waves["repo"])
+    first = _wait_ended("r7", "p7-a1")
+    d = wave.run_dir("r7")
+    guard.tick()
+    # The move that could happen happened: one event, naming only that copy.
+    ev = [e for e in _events("r7") if e["kind"] == "tree_copy_moved"]
+    assert len(ev) == 1, _kinds("r7")
+    assert ev[0]["moved"] == [".green-0"], ev[0]
+    wt = Path(wave.load_state("r7")["agents"]["p7-a1"]["worktree"]) 
+    moved = wt / "scratch" / "moved-out-of-the-tree"
+    assert (moved / ".green-0" / "README").read_text() == "r\n", \
+        "the copy that could be moved was not moved there"
+    # The one whose destination was taken is still in the tree, whole.
+    assert (wt / ".green-1" / "README").read_text() == "r\n", \
+        "a copy whose destination was taken was lost"
+    assert (wt / ".green-1" / "delfin" / "core.py").exists(), \
+        "the displaced copy lost its files"
+    # ... and is still work: the member is resumed for it, not called final.
+    assert not (d / "p7-a1.final").exists(), \
+        "a copy whose move was refused was called final, so the hold is gone"
+    a = _wait_ended("r7", "p7-a1", pid=first["pid"])
+    note = (Path(a["worktree"]) / "scratch" / "saw_note").read_text()
+    assert ".green-1" in note, note
+    assert ".green-0" not in note, note
+    guard.tick()
+    assert (d / "p7-a1.dirty").exists(), "the refused copy stopped being held"
+    assert (d / "p7-a1.dirty").read_text().split() == [".green-1/"]
+
+
+def test_a_directory_move_refuses_a_source_that_is_not_a_directory():
+    """Item 2: ``rename_dir`` says no to a source that is not a directory.
+
+    The stage only ever hands it a directory (``_is_a_copy_of_the_tree``
+    looks for two of the tree's own top-level names), so this refusal is the
+    function's own contract rather than a path the product reaches today. It
+    is asserted because the function is the thing that must never lose a
+    file: with the refusal gone, ``os.rename`` moves whatever is at the name,
+    and a caller that believed the name was a tree would be told nothing.
+
+    Red on the base because ``member_files.rename_dir`` does not exist there.
+    """
+    from delfin.agent.swarm import member_files
+
+    wt = Path(tempfile.mkdtemp())
+    try:
+        (wt / "a-file").write_text("work\n")
+        # A TOP-LEVEL destination: the walk opens every INTERMEDIATE component,
+        # so a destination under a directory that does not exist yet fails the
+        # destination walk before the source is ever judged (measured: a plain
+        # FileNotFoundError on 'scratch'). That is a different refusal, and not
+        # the one this test is about.
+        with pytest.raises(member_files.MemberPathRefused) as err:
+            member_files.rename_dir(wt, "a-file", "moved")
+        assert "is not a directory" in str(err.value), str(err.value)
+        # Nothing moved: the file is where it was and the destination is not
+        # there. This is the half a refusal alone would not prove.
+        assert (wt / "a-file").read_text() == "work\n"
+        assert not (wt / "moved").exists()
+    finally:
+        import shutil
+        shutil.rmtree(wt, ignore_errors=True)
