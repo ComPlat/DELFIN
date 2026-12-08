@@ -112,7 +112,7 @@ def editable_command(req: "ConfirmRequest") -> str:
         from . import repl_render as rr
         from .cli_approve import redact_preview
         masked = redact_preview(req.command)
-        shown = "\n".join(rr.render_run_command(req.command).splitlines())
+        shown = rr.render_run_command(req.command)
     except Exception:
         return ""
     return req.command if masked == shown else ""
@@ -746,7 +746,9 @@ def render_request(req: ConfirmRequest, *, theme: rr.Theme | None = None,
     body = _shown(rest).splitlines()
     shown, hidden = body[:body_lines], max(0, len(body) - body_lines)
     for line in shown:
-        lines.append("│  " + rr.truncate_middle(line, max(20, width - 4)))
+        # Counted, not a bare middle cut: a cut that says nothing reads as
+        # the whole command (repl_render.cut_line keeps both ends).
+        lines.append("│  " + rr.cut_line(line, max(20, width - 4)))
     if hidden:
         lines.append(theme.dim(f"│  … {hidden} more lines"))
 
