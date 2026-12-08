@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — a login shell's `OMP_NUM_THREADS=1` no longer serialises the installer's builds
+
+- **`install.sh` builds with up to eight jobs again where `OMP_NUM_THREADS` is
+  set.** The default `MAKE_JOBS` came from a bare `nproc`, and GNU `nproc`
+  answers `OMP_NUM_THREADS` when it is set; clusters set it to 1 in every login
+  shell, so OpenMPI was built with `make -j 1` (seen on HAICORE: 152 cores,
+  8 per user, one compile job). `default_make_jobs` now asks `nproc` without
+  `OMP_NUM_THREADS`/`OMP_THREAD_LIMIT`, keeps the cap of eight and the fallback
+  of four, and an explicit `MAKE_JOBS` is still taken as given.
+
 ### Fixed — a text write can no longer destroy a binary file, and undo returns its bytes
 
 - **`write_file` (and `edit_file`, `multi_edit`) refuse to replace an existing
