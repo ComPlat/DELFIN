@@ -2,17 +2,22 @@
 
 Synthetic CI fixtures carry the marker the licence guard requires (first
 line exactly ``# SYNTHETIC test fixture written for DELFIN`` -- no real
-ORCA output is committed, LICENSE_GUARD.md rule family 2). The real xtb
-fixtures ``tests/fixtures/energy_profile/*.out.gz`` are LGPL output and
-live in the tree. The private indolizine store is read through
-``delfin.fixtures_store.private_fixtures_path`` and skips when the store
-is absent.
+ORCA output is committed, LICENSE_GUARD.md rule family 2). They are written
+by :func:`delfin.gibbs_profile.orca_text.orca_output`, which lays the
+sections out in ORCA 6's own form (``|  1> ! ...`` echo, ``Total Charge ....
+0``, ``THE OPTIMIZATION HAS CONVERGED``, thermochemistry blocks, NORMAL
+MODES columns) -- the layouts the readers are for. Nothing here skips: every
+fixture is in the repository or built in ``tmp_path``.
+
+The real xtb fixtures ``tests/fixtures/energy_profile/*.out.gz`` are LGPL
+output and live in the tree.
 """
 from __future__ import annotations
 
 import gzip
 import json
 from pathlib import Path
+from typing import Optional
 
 import pytest
 
@@ -24,58 +29,78 @@ from delfin.gibbs_profile.discover import (
     imaginary_frequencies,
     read_record,
 )
+from delfin.gibbs_profile.orca_text import orca_output as _orca6
 from delfin.gibbs_profile.types import Kind, SMALL_IMAG_CM
 
 #: First line of every synthetic ORCA-format fixture (licence guard).
-SYNTHETIC = "# SYNTHETIC test fixture written for DELFIN -- not ORCA output"
+SYNTHETIC = ("# SYNTHETIC test fixture written for DELFIN "
+             "-- not ORCA output")
 
 #: The real xtb fixtures, committed (LGPL output).
 XTB_FIXTURES = Path(__file__).parent / "fixtures" / "energy_profile"
 
 
-def orca_output(*, input_line="! wB97X-D4 def2-TZVP CPCM(dichloromethane) Opt Freq",
+def _block(gibbs: float, *, temperature_k: float = 298.15,
+           e_el: Optional[float] = None) -> dict:
+    """One thermochemistry block, as the shared writer takes it.
+
+    The enthalpy/entropy pair is invented to be consistent with G
+    (H = G + T*S); nothing here is a measured value.
+    """
+    entropy_term = 0.0030
+    return dict(temperature_k=temperature_k,
+                e_el=gibbs if e_el is None else e_el,
+                zpe=0.0047,
+                enthalpy=gibbs + entropy_term,
+                entropy_term=entropy_term,
+                gibbs=gibbs,
+                entropy_line=(
+                    "Vibrational entropy computed according to the QRRHO of "
+                    "S. Grimme (The Journal of Chemical Physics, 2012, 136, "
+                    "9955)"))
+
+
+def orca_output(*, input_line="! wB97X-D4 def2-TZVP CPCM(dichloromethane) "
+                              "Opt Freq",
                 charge=0,
+                multiplicity=1,
                 coords=(("N", 0.0, 0.0, 0.0),
                         ("H", 0.9, 0.0, 0.0),
                         ("H", -0.5, 0.8, 0.0),
                         ("H", -0.5, -0.8, 0.0)),
                 freqs=(1651.43, 897.90, 512.19),
                 modes_block=None,
+                imag_mode=None,
                 gibbs="-155.961890",
                 spe="-155.961890",
-                converged="OPTIMIZATION CONVERGED",
+                blocks=None,
+                converged="THE OPTIMIZATION HAS CONVERGED",
                 terminated=True,
                 no_freq_table=False) -> str:
-    """A minimal ORCA-format output, hand-written, synthetic.
+    """A minimal ORCA 6 output, hand-written, synthetic.
 
-    ``freqs`` are the last VIBRATIONAL FREQUENCIES table; ``modes_block``
-    replaces the NORMAL MODES block (a TS's displacement); ``gibbs`` the
-    Final Gibbs free energy line; ``terminated=False`` writes an output
-    that stopped mid-run.
+    ``freqs`` is the last VIBRATIONAL FREQUENCIES table: a negative entry is
+    an imaginary mode and gets its NORMAL MODES column when ``imag_mode`` is
+    given. ``gibbs``/``spe`` are the one thermochemistry block's Gibbs and
+    electronic energies unless ``blocks`` replaces that block with its own
+    list. ``converged`` is the optimiser's banner (``False`` writes ORCA's
+    gave-up line, ``None`` writes no banner at all); ``terminated=False``
+    writes an output that stopped mid-run.
     """
-    lines = [SYNTHETIC,
-             "O   R   C   A",
-             input_line,
-             f"CHARGE             {charge}",
-             "MULTIPLICITY        1",
-             "CARTESIAN COORDINATES (ANGSTROEM)",
-             "  atom              x             y             z"]
-    for element, x, y, z in coords:
-        lines.append(f"  {element}  {x:.6f}  {y:.6f}  {z:.6f}")
-    lines.append(converged)
-    if not no_freq_table:
-        lines.append("VIBRATIONAL FREQUENCIES")
-        for i, nu in enumerate(freqs, 1):
-            lines.append(f"  {i}:  {nu:.2f} cm**-1")
-    if modes_block:
-        lines.append("NORMAL MODES")
-        lines.extend(modes_block)
-    if gibbs is not None:
-        lines.append(f"Final Gibbs free energy        {gibbs} Eh")
-    lines.append(f"FINAL SINGLE POINT ENERGY      {spe} Eh")
-    if terminated:
-        lines.append("ORCA TERMINATED NORMALLY")
-    return "\n".join(lines) + "\n"
+    if blocks is None:
+        blocks = [_block(float(gibbs), e_el=float(spe))]
+    imaginary_index = next((i for i, nu in enumerate(freqs) if nu < 0), None)
+    return _orca6(
+        name="job.inp", command=input_line,
+        charge=charge, multiplicity=multiplicity,
+        atoms=tuple(coords),
+        frequencies=() if no_freq_table else tuple(freqs),
+        imaginary_index=imaginary_index,
+        imag_mode=imag_mode or (),
+        thermochemistry=tuple(blocks),
+        converged=(None if converged is None else bool(converged)),
+        terminated=terminated)
+
 
 # ---------------------------------------------------------------- classify
 
@@ -149,7 +174,7 @@ MIN_TWO_SIGNIFICANT = orca_output(
     freqs=(-320.5, -180.2, 512.19),
     gibbs="-155.961890")
 
-UNCONVERGED = orca_output(converged="OPTIMIZATION NOT CONVERGED")
+UNCONVERGED = orca_output(converged=False)
 
 NO_FREQ_BLOCK = orca_output(
     input_line="! wB97X-D4 def2-TZVP Opt",
@@ -157,7 +182,7 @@ NO_FREQ_BLOCK = orca_output(
 
 SP_ONLY = orca_output(
     input_line="! wB97X-D4 def2-TZVP SP",
-    freqs=(), gibbs=None)
+    freqs=(), gibbs=None, blocks=[], converged=None)
 
 
 def test_discover_missing_root_refused(tmp_path):
@@ -184,14 +209,34 @@ def test_discover_minimum_with_two_significant_modes(tmp_path):
     assert any("2 significant" in w for w in record.warnings)
 
 
-def test_discover_unconverged_kept_with_gibbs_and_warning(tmp_path):
-    out = UNCONVERGED.replace("OPTIMIZATION NOT CONVERGED",
-                              "OPTIMIZATION NOT CONVERGED")
-    (tmp_path / "unconv.out").write_text(out)
+def test_discover_unconverged_is_kept_without_a_gibbs_energy(tmp_path):
+    """Not converged: the record exists, its G does not.
+
+    The thermochemistry block prices the geometry the optimiser gave up on,
+    so a dG built from it would be a barrier between two structures nobody
+    finished -- ``read_record``'s contract: kept, ``g_eh=None``, warned.
+    """
+    (tmp_path / "unconv.out").write_text(UNCONVERGED)
     (record,) = discover(tmp_path)
     assert record.converged is False
-    assert record.g_eh is not None       # the Gibbs line still there
+    assert record.g_eh is None
     assert any("not converge" in w for w in record.warnings)
+    assert any("g_eh=None" in w for w in record.warnings)
+
+
+def test_discover_an_output_cut_off_before_the_banner_keeps_no_gibbs(
+        tmp_path):
+    """No 'ORCA TERMINATED NORMALLY': the run did not finish, so G is dropped.
+
+    A killed job still leaves a thermochemistry block behind; the number in
+    it belongs to a pass the optimiser never accepted.
+    """
+    out = orca_output(terminated=False)
+    assert "ORCA TERMINATED NORMALLY" not in out
+    (tmp_path / "cut.out").write_text(out)
+    (record,) = discover(tmp_path)
+    assert record.g_eh is None
+    assert any("did not terminate normally" in w for w in record.warnings)
 
 
 def test_discover_no_frequency_block_warns_and_unknown(tmp_path):
@@ -260,9 +305,13 @@ def test_discover_record_fields_read(tmp_path):
     # Hill order without carbon: alphabetical, H3 N1 (energy_profile.formula)
     assert record.formula == "H3 N1"
     assert record.charge == 0
+    assert record.multiplicity == 1
     assert record.xyz.startswith("4")
     assert len(record.sha256) == 64
     assert record.calc == "opt"
+    assert record.converged is True
+    assert record.temperature_k == pytest.approx(298.15)
+    assert record.entropy_model == "qRRHO"
 
 
 def test_discover_xyz_and_sha256_non_empty(tmp_path):

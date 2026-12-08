@@ -40,6 +40,12 @@ KCAL_TO_KJ = 4.184
 #: Hartree -> eV.  CODATA 2018.
 HARTREE_TO_EV = 27.211386245988
 
+#: Bohr -> Angstrom.  CODATA 2018 (a_0 = 0.529 177 210 903 A).
+#: ORCA prints Cartesian displacements in bohr and geometries in Angstrom;
+#: this was open-coded in delfin/imag.py as well, and a viewer that displaces
+#: a geometry needs the two ends to agree.
+BOHR_TO_ANGSTROM = 0.529177210903
+
 
 def hartree_to_kj_mol(value: float) -> float:
     """Energy in kJ/mol, from Hartree."""
