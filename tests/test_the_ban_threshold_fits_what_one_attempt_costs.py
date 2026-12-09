@@ -51,7 +51,8 @@ def _seconds(value: str) -> int:
 
 def test_one_click_really_does_cost_three_prompts():
     """The number above, read from the launcher rather than asserted."""
-    assert "Invoke-OpenSSH $scp" in APP and "Invoke-OpenSSH $ssh" not in APP, (
+    copy = re.search(r"^function Copy-ServerScripts\b.*?^\}", APP, re.M | re.S).group(0)
+    assert copy.count("Invoke-OpenSSH") == 1 and APP.count("Invoke-OpenSSH $ssh") == 1, (
         "the copy is the one connection besides the dashboard; if that "
         "changed, so must CONNECTIONS_PER_CLICK")
     assert "Copy-ServerScripts ([string]$p.Target)" in APP
