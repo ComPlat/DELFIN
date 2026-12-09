@@ -631,6 +631,8 @@ class ProfileView:
                 self.on_order(list(self._order or names))
         elif kind == 'select' and data.get('state'):
             self._selected = str(data['state'])
+            if getattr(self, '_viewer_out', None) is not None:
+                self._render_state(self._selected)
             if self.on_select:
                 self.on_select(str(data['state']))
         elif kind == 'pathway' and isinstance(data.get('states'), list):
@@ -938,6 +940,8 @@ class ProfileView:
         points = self.profile.points
         if not points:
             return None
+        if self._selected and any(p.state == self._selected for p in points):
+            return self._selected
         for p in points:
             rec = self._record_for(p.state)
             if rec is not None and rec.imag_mode:
@@ -945,10 +949,26 @@ class ProfileView:
         return points[0].state
 
     def _record_for(self, state: str):
-        for rec in self.profile.records:
-            if rec.key == state:
-                return rec
-        return None
+        """The record the viewer shows for *state*.
+
+        A state is named by the route (``SM``, ``TS-1``) and priced from its
+        fragments, whose records are keyed by their output path
+        (``SM/cat/cat``): the lookup goes through the state's fragments, not
+        through its name. Of several fragments the one with an imaginary mode
+        is shown (the saddle's own motion), else the one with the most atoms.
+        A state without fragments (an uncomputed TS) has no structure.
+        """
+        by_key = {rec.key: rec for rec in self.profile.records}
+        point = next((p for p in self.profile.points if p.state == state),
+                     None)
+        keys = tuple(point.fragments) if point is not None else ()
+        found = [by_key[k] for k in keys if k in by_key and by_key[k].xyz]
+        if not found:
+            return by_key.get(state)
+        with_mode = [rec for rec in found if rec.imag_mode]
+        if with_mode:
+            return with_mode[0]
+        return max(found, key=lambda rec: len(rec.xyz.strip().splitlines()))
 
     def _render_state(self, state: Optional[str]) -> None:
         """Render ONE state into the single 3D viewer, with animation
