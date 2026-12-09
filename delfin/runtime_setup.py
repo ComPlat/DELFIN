@@ -16,6 +16,7 @@ from delfin.qm_runtime import (
     binary_env_var_name,
     canonical_tool_name,
     check_tools,
+    find_orca_dir,
     get_csp_tools_root,
     get_mlp_tools_root,
     resolve_tool,
@@ -357,6 +358,40 @@ def resolve_orca_base(
         return str(path)
 
     return ""
+
+
+def chosen_orca_base(
+    runtime_settings: dict | None,
+    backend: str,
+    *,
+    explicit_orca_base: str | None = None,
+    extra_roots: list[str | Path] | None = None,
+) -> str:
+    """The ORCA directory a job of ``backend`` runs, one answer for every submitter.
+
+    The dashboard and ``delfin.api`` (the agent's submissions) both ask
+    here. In order:
+
+    1. ``explicit_orca_base``, then the settings' ``runtime.<backend>.orca_base``
+       and ``runtime.orca_base``: the version the person chose in the
+       settings tab;
+    2. ``DELFIN_ORCA_BASE``, ``ORCA_BINARY``, ``ORCA_PATH``;
+    3. :func:`delfin.qm_runtime.find_orca_dir`, the answer ``delfin doctor``
+       and the installer give: the newest unpacked ``orca_*`` first.
+
+    Before, the dashboard preferred a directory named ``6_1_1`` and the API
+    passed no ORCA at all, so the job script took the first ``orca_*`` in
+    alphabetical order: the agent's jobs ran another ORCA than the
+    dashboard's, and the version chosen in the settings tab never reached
+    them.
+    """
+    found = find_orca_dir(extra_roots or ())
+    return resolve_orca_base(
+        explicit_orca_base,
+        runtime_settings,
+        backend,
+        auto_candidates=[found] if found else [],
+    )
 
 
 def describe_installation_source(path_value: str | Path | None) -> str:
