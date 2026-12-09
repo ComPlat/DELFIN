@@ -842,7 +842,7 @@ def test_artifact_smi_renders_with_image(tmp_path):
     p.write_text("c1ccccc1 benzene")
     html = _render_artifact_inline(p)
     assert html is not None
-    assert "data:image/png;base64," in html
+    assert "data:image/svg+xml;base64," in html
     assert "c1ccccc1" in html
     assert "benzene.smi" in html
 
@@ -855,7 +855,8 @@ def test_artifact_smi_invalid_falls_back_to_text(tmp_path):
     html = _render_artifact_inline(p)
     assert html is not None
     assert "bad.smi" in html
-    # No PNG, since rendering failed
+    # No image, since rendering failed
+    assert "data:image/svg+xml;base64," not in html
     assert "data:image/png;base64," not in html
 
 
@@ -874,7 +875,7 @@ def test_artifact_mol_renders_image(tmp_path):
     Chem.MolToMolFile(mol, str(p))
     html = _render_artifact_inline(p)
     assert html is not None
-    assert "data:image/png;base64," in html
+    assert "data:image/svg+xml;base64," in html
     assert "atoms" in html  # atom-count label
 
 
@@ -887,7 +888,7 @@ def test_artifact_sdf_renders_first_molecule(tmp_path):
     writer.close()
     html = _render_artifact_inline(tmp_path / "set.sdf")
     assert html is not None
-    assert "data:image/png;base64," in html
+    assert "data:image/svg+xml;base64," in html
 
 
 def test_artifact_mol_invalid_returns_none(tmp_path):

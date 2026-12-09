@@ -15,8 +15,27 @@ from __future__ import annotations
 
 import pytest
 
-from delfin.agent.swarm import landcheck, member_files, prior_art
-from test_the_harness_runs_the_landers_self_check import Repo, _real_pytest
+from delfin.agent.swarm import landcheck, member_files
+
+
+def _prior_art():
+    """The module this bundle ADDS, imported when a test runs, not when the
+    file is collected.
+
+    The duty runs a bundle's added tests against the BASE's product code
+    (item 3: a test that passes there measured nothing). ``prior_art`` does
+    not exist on the base, so a module-level import makes this whole file
+    uncollectable there -- pytest exits 4 and writes no report, which the
+    duty records as NOT MEASURED rather than as this file's tests being red.
+    Importing inside the test keeps the file collectable on the base: the
+    concise tests below then fail on their own terms, one per case.
+    """
+    from delfin.agent.swarm import prior_art
+
+    return prior_art
+
+
+from test_the_harness_runs_the_landers_self_check import Repo, _real_pytest  # noqa: E402
 
 #: A deleter on main: the literals are the git verbs and messages two
 #: implementations of one mechanism share.
@@ -112,7 +131,7 @@ _FOUND = [{"new": "delfin/sprawl.py::apply_plan", "existing": "delfin/cleanup.py
     "```\n## Prior art\n- delete\n```\n",
 ], ids=["no-name", "no-section", "later-section", "substring", "fenced"])
 def test_a_section_that_does_not_name_it_does_not_answer_it(text):
-    assert prior_art.unexplained(_FOUND, text) == _FOUND
+    assert _prior_art().unexplained(_FOUND, text) == _FOUND
 
 
 @pytest.mark.parametrize("text", [
@@ -120,7 +139,7 @@ def test_a_section_that_does_not_name_it_does_not_answer_it(text):
     "# PR\n\n### Prior art\n- `delete` (cleanup.py): reused\n\n### Tests\nok\n",
 ], ids=["plain", "nested-level"])
 def test_naming_it_in_the_section_answers_it(text):
-    assert prior_art.unexplained(_FOUND, text) == []
+    assert _prior_art().unexplained(_FOUND, text) == []
 
 
 def test_a_rename_in_place_is_not_a_copy(repo):
@@ -177,16 +196,16 @@ def test_only_rare_literals_count():
     before this, measured on main 2026-12-07)."""
     def d(name, lits, path):
         return {"path": path, "line": 1, "name": name, "qualname": name,
-                "parts": prior_art.name_parts(name), "literals": frozenset(lits),
+                "parts": _prior_art().name_parts(name), "literals": frozenset(lits),
                 "lines": 10}
     common = ["utf-8", "replace", "strict"]
     existing = {f"delfin/m{i}.py::f{i}": d(f"f{i}", common, f"delfin/m{i}.py")
-                for i in range(prior_art.RARE_LITERALS + 1)}
+                for i in range(_prior_art().RARE_LITERALS + 1)}
     added = {"delfin/n.py::g": d("g", common, "delfin/n.py")}
-    assert prior_art.candidates(added, existing) == []
+    assert _prior_art().candidates(added, existing) == []
     existing["delfin/x.py::h"] = d("h", ["--expire=now", "-D", "prune"], "delfin/x.py")
     added["delfin/n.py::k"] = d("k", ["--expire=now", "-D", "prune", "x1", "x2"], "delfin/n.py")
-    got = prior_art.candidates(added, existing)
+    got = _prior_art().candidates(added, existing)
     assert [c["existing_name"] for c in got] == ["h"], got
 
 
