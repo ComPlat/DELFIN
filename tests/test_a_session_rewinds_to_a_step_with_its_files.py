@@ -214,6 +214,28 @@ def _three_turns(s, monkeypatch):
     assert rc == 0, f"turn 3: rc={rc} err={s.stderr!r}"
 
 
+def _two_turns(s, monkeypatch):
+    """Turn 1 writes a.txt; turn 2 writes b.txt.
+
+    Short on purpose: ``T1.end`` is an INTERIOR turn-end here, which is the
+    input that distinguishes a correct turn-end index from one scanning
+    ``t >= turn``. Returns what the two files hold when the turns end.
+    """
+    rc = s.turn([
+        H.tool_round([_call("write_file", {"path": "a.txt", "content": "a1\n"})]),
+        H.answer("wrote a"),
+    ], "write a")
+    assert rc == 0, f"turn 1: rc={rc} err={s.stderr!r}"
+
+    rc = s.turn([
+        H.tool_round([_call("write_file", {"path": "b.txt", "content": "b1\n"})]),
+        H.answer("wrote b"),
+    ], "write b")
+    assert rc == 0, f"turn 2: rc={rc} err={s.stderr!r}"
+
+    return [(s.workspace / "a.txt").read_text(), (s.workspace / "b.txt").read_text()]
+
+
 def test_the_index_numbers_every_step_and_turn(session, monkeypatch):
     """Every real step the journal recorded appears, as T<turn>.S<step>."""
     _three_turns(session, monkeypatch)
@@ -406,3 +428,39 @@ def test_a_target_that_names_no_checkpoint_is_refused_by_name(
     assert message in text, f"{target!r}: {text!r}"
     assert (session.workspace / "a.txt").read_bytes() == a_now, (
         f"{target!r} was refused but the session moved anyway")
+
+
+def test_a_turn_end_keeps_that_turn_and_cuts_the_ones_after_it(session, monkeypatch):
+    """``T1.end`` in a two-turn session keeps turn 1's rows and cuts turn 2.
+
+    The existing turn-end test asks for ``T3.end`` -- the LAST turn, where a
+    turn-end index that scans ``t >= turn`` instead of ``t <= turn`` agrees with
+    the right one and the mistake reads as a pass. Asking for an EARLIER turn's
+    end is the input that tells them apart: the right index stops after turn 1's
+    closing answer, the wrong one walks to the end of the session and keeps
+    turn 2 as well, so the rewind silently refuses to rewind.
+
+    Measured on the real function with the mutation applied to its own source:
+    of twelve (session, asked-turn) pairs, the eight that ask for a turn other
+    than the last distinguish, and this is the plainest of them.
+    """
+    two = _two_turns(session, monkeypatch)
+    sid = session.saved()["session_id"]
+    assert two == ["a1\n", "b1\n"], "the fixture did not leave both files written"
+
+    rc, out, err = session.cli(["sessions", "rewind", sid, "--to", "T1.end"])
+    assert rc == 0, f"stdout={out!r} stderr={err!r}"
+
+    # A rewind *to* a point leaves that point in place: turn 1's own write
+    # stands, and nothing of turn 2 survives.
+    assert (session.workspace / "a.txt").read_bytes() == b"a1\n", (
+        "T1.end did not keep turn 1's own write")
+    assert (session.workspace / "b.txt").exists() is False, (
+        "T1.end kept a file turn 2 wrote")
+
+    kept = session.engine()
+    assert sum(1 for m in kept if m.get("role") == "user") == 1, (
+        f"turn 2's prompt survived a rewind to turn 1's end: {kept!r}")
+    assert kept[-1].get("role") == "assistant", f"last kept row: {kept[-1]!r}"
+    assert "wrote a" in str(kept[-1].get("content")), (
+        f"the last kept row is not turn 1's closing answer: {kept[-1]!r}")
