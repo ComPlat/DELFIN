@@ -275,6 +275,13 @@ def file_request(*, digest_: str, person: str, session: str,
             "created": now, "expires": now + TTL_S, "status": "pending",
             "approver": "", "mac": "",
         }
+        # Who filed it, so a reader can tell a request still waiting to be
+        # answered from one whose filer has ended (ops_interface marks the
+        # latter stale). Not in the signed payload: the grant signs id,
+        # digest, expires and approver only, so a filer's identity cannot
+        # make a request ungrantable, and an older record without it simply
+        # keeps waiting.
+        rec.update(store.filer_identity())
         # An attachment: the person approving it sees which file it is
         # (the model chooses the filename separately; the record used to
         # name only that, so 'ir_spectrum.csv' could carry any file).
