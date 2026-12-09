@@ -1448,10 +1448,9 @@ _DOC_TOOLS_OPENAI: list[dict[str, Any]] = [
         "function": {
             "name": "verify_source",
             "description": (
-                "Check a DOI (Crossref), a compound (PubChem: CID, formula, "
-                "molar mass, SMILES, IUPAC name, CAS) or find works (OpenAlex) "
-                "via official APIs before citing; use it before web_search. "
-                "not_found: it does not exist, do not cite it."
+                "Check a DOI (Crossref), a compound (PubChem) or find works "
+                "(OpenAlex) via official APIs before citing. not_found: it "
+                "does not exist, do not cite it."
             ),
             "parameters": {
                 "type": "object",
