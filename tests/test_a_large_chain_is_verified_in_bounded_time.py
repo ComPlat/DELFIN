@@ -56,6 +56,15 @@ MARKER = "DELFIN_AGENT_SESSION"
 #: same rounded up, so the check is made at the size it was reported at.
 BIG = 40_000_000
 
+#: A log just over one checkpoint window (``AL.CHECKPOINT_BYTES`` = 4 MB): it
+#: carries a signed checkpoint and a tail after it, which is the STRUCTURE the
+#: other tests in this file assert. They do not assert the size -- only the
+#: headline test does -- and building 40 MB for each of them took ~44 s each
+#: (measured 2026-12-09: nine tests, 361 s), which put this file over the
+#: land duty's 300 s mutant limit. The claim is about what the reader reads,
+#: and it reads the tail, not the file's length.
+STRUCTURE = 5_500_000
+
 #: What a bounded verify of a log this size may take. The full read of the
 #: same log is measured in the test and printed; this bound is ~200x under
 #: it on the machine the change was measured on, and it is a WALL bound on
@@ -215,7 +224,7 @@ def test_the_posture_probe_verifies_a_big_chain_instead_of_refusing_to_read_it(
     """
     from delfin.agent import security_posture
 
-    log = _big_log(tmp_path)
+    log = _big_log(tmp_path, size=STRUCTURE)
     assert log.stat().st_size > security_posture._CHAIN_SCAN_LIMIT
     monkeypatch.setattr(AL, "_default_log_path", lambda: log)
     monkeypatch.setattr(AL.os, "access", lambda p, mode: True)
@@ -258,7 +267,7 @@ def test_a_record_altered_after_the_checkpoint_is_found_by_the_bounded_verify(
     second detector only fires on the boundary case, which no other test
     here reaches.
     """
-    log = _big_log(tmp_path)
+    log = _big_log(tmp_path, size=STRUCTURE)
     lines = _bytes(log)
     _tamper(log, len(lines) - 1)        # the last line: after the checkpoint
 
@@ -283,7 +292,7 @@ def test_a_record_altered_before_the_checkpoint_is_reported_honestly(
     * the full verify does find it, which is what "a full verify stays
       available" has to mean.
     """
-    log = _big_log(tmp_path)
+    log = _big_log(tmp_path, size=STRUCTURE)
     cut = _checkpoint_index(log)
     assert cut > 2, "the log is too short to have bytes before the checkpoint"
     _tamper(log, 0)                     # the first record: before it
@@ -303,7 +312,7 @@ def test_a_record_altered_before_the_checkpoint_is_reported_honestly(
 
 def test_a_truncated_tail_is_found_by_both_verifies(tmp_path):
     """A cut tail is the fault the head/anchor pair exists for."""
-    log = _big_log(tmp_path)
+    log = _big_log(tmp_path, size=STRUCTURE)
     lines = _bytes(log)
     kept = lines[:-3]
     log.write_bytes(b"\n".join(kept) + b"\n")   # the head file is left behind
@@ -375,7 +384,7 @@ def test_a_missing_checkpoint_is_unverified_never_ok(tmp_path):
     The failing input: a reader that falls back to "ok" (or to nothing) when
     it finds no checkpoint reads a 40 MB log as intact without reading it.
     """
-    log = _big_log(tmp_path)
+    log = _big_log(tmp_path, size=STRUCTURE)
     name = AL._checkpoint_name(log)
     path = name and (tmp_path / "trust_store" / name)
     assert path.exists(), f"the writer recorded no checkpoint at {path}"
@@ -390,7 +399,7 @@ def test_a_checkpoint_whose_signature_does_not_match_is_unverified(tmp_path):
     """The store's own record is signed; a forgeable one verifies nothing."""
     from delfin.agent import trust_store
 
-    log = _big_log(tmp_path)
+    log = _big_log(tmp_path, size=STRUCTURE)
     name = AL._checkpoint_name(log)
     record, why = AL._read_checkpoint(log)
     assert why == "" and record is not None
@@ -413,7 +422,7 @@ def test_a_checkpoint_that_a_process_without_the_key_cannot_write(tmp_path,
     "simplified" into a fallback that says ok.
     """
     from delfin.agent import trust_store
-    log = _big_log(tmp_path)
+    log = _big_log(tmp_path, size=STRUCTURE)
     name = AL._checkpoint_name(log)
     assert (tmp_path / "trust_store" / name).exists()
     (tmp_path / "trust_store" / name).unlink()

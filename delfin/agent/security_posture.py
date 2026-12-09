@@ -316,7 +316,8 @@ def _bounded_report(path: Path) -> Optional[dict]:
     except Exception:                            # noqa: BLE001
         # None (not {}) so the caller falls through to the full verify and
         # whatever it says, rather than reading this as "verified, no
-        # problems".
+        # problems" -- the full verify's own failure is UNAVAILABLE.
+        # best-effort: a start is refused there, so this cannot let one through.
         return None
 
 
