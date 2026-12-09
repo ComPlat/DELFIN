@@ -59,6 +59,7 @@ from .helpers import (
     disable_spellcheck, image_data_uri, neutralise_link_targets,
 )
 from . import calc_listing as _calc_listing
+from .widget_lifecycle import replace_children
 from . import text_view as _text_view
 from .select_state import replace_options as _replace_options
 from .input_processing import is_smiles, smiles_to_xyz_quick
@@ -4405,7 +4406,9 @@ def create_tab(ctx):
                 "name": name_w, "type_dd": type_dd, "occ_dd": occ_dd,
                 "pattern": pat_w, "preset_dd": preset_dd,
             })
-        table_cols_box.children = tuple(rows)
+        # The same rebuild as the local browser's table: every row is built
+        # anew, so the rows it replaces are closed here.
+        replace_children(table_cols_box, tuple(rows))
 
     def _on_table_toggle(_button=None):
         if table_panel.layout.display == "none":
