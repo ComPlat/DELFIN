@@ -63,7 +63,10 @@ class Tool:
     when it is not the environment's own (an extra stack added to an
     environment that already exists, like orca-mlips' MACE). ``notice`` is
     said before the tool is installed: the licence a licensed tool comes
-    under and what its user has to do.
+    under and what its user has to do. ``unpackaged`` says why a tool cannot
+    be installed at all (no package exists, only a repository of scripts or a
+    web service): it is in no profile, and naming it says so instead of
+    running an installer that can only fail.
     """
 
     name: str
@@ -77,6 +80,7 @@ class Tool:
     own_env: str = ""
     dist: str = ""
     notice: str = ""
+    unpackaged: str = ""
 
 
 _TORCH = "it brings PyTorch with it, which is a large download"
@@ -118,19 +122,36 @@ TOOLS: Tuple[Tool, ...] = (
     Tool("molformer", "ai", "MoLFormer", switch="INSTALL_MOLFORMER", modules=("transformers",)),
     Tool("chemberta", "ai", "ChemBERTa", switch="INSTALL_CHEMBERTA", modules=("transformers",)),
     Tool("unimol", "ai", "Uni-Mol", switch="INSTALL_UNIMOL", modules=("unimol_tools",)),
-    Tool("reinvent", "ai", "REINVENT4", switch="INSTALL_REINVENT", modules=("reinvent",)),
+    # REINVENT4, MatterGen, CDVAE and AiZynthFinder each in an environment of
+    # their own (micromamba): pip cannot put any of them beside DELFIN (REINVENT4
+    # and CDVAE are not on PyPI; MatterGen pins a CUDA 11.8 torch and numpy<2,
+    # AiZynthFinder Python < 3.13 and numpy<2, CDVAE Python 3.8 and torch 1.8).
+    Tool("reinvent", "ai", "REINVENT4", switch="INSTALL_REINVENT", modules=("reinvent",),
+         own_env="reinvent", size=_TORCH),
     Tool("synthemol", "ai", "SyntheMol", switch="INSTALL_SYNTHEMOL", modules=("synthemol",)),
-    Tool("geomol", "ai", "GeoMol", switch="INSTALL_GEOMOL", modules=("geomol",)),
+    # No package exists for these four: they are in no profile, and naming one
+    # says where it is instead of a pip that can only fail.
+    Tool("geomol", "ai", "GeoMol", switch="INSTALL_GEOMOL", modules=("geomol",),
+         unpackaged="it is a repository of training and sampling scripts with no package "
+                    "(github.com/PattanaikL/GeoMol); nothing installs it"),
     Tool("torsional_diffusion", "ai", "torsional-diffusion", switch="INSTALL_TORSIONAL_DIFFUSION",
-         modules=("torsional_diffusion",), aliases=("torsional-diffusion",)),
-    Tool("mattergen", "ai", "MatterGen", switch="INSTALL_MATTERGEN", modules=("mattergen",)),
-    Tool("cdvae", "ai", "CDVAE", switch="INSTALL_CDVAE", modules=("cdvae",)),
+         modules=("torsional_diffusion",), aliases=("torsional-diffusion",),
+         unpackaged="it is a repository of training and sampling scripts with no package "
+                    "(github.com/gcorso/torsional-diffusion); nothing installs it"),
+    Tool("mattergen", "ai", "MatterGen", switch="INSTALL_MATTERGEN", modules=("mattergen",),
+         own_env="mattergen", size=_TORCH),
+    Tool("cdvae", "ai", "CDVAE", switch="INSTALL_CDVAE", modules=("cdvae",),
+         own_env="cdvae", size=_TORCH),
     Tool("aizynthfinder", "ai", "AiZynthFinder", switch="INSTALL_AIZYNTHFINDER",
-         modules=("aizynthfinder",)),
-    Tool("localretro", "ai", "LocalRetro", switch="INSTALL_LOCALRETRO", modules=("localretro",)),
+         modules=("aizynthfinder",), own_env="aizynthfinder"),
+    Tool("localretro", "ai", "LocalRetro", switch="INSTALL_LOCALRETRO", modules=("localretro",),
+         unpackaged="it is a repository of training and prediction scripts with no package "
+                    "(github.com/kaist-amsg/LocalRetro); nothing installs it"),
     Tool("rxnmapper", "ai", "RXNMapper", switch="INSTALL_RXNMAPPER", modules=("rxnmapper",)),
     Tool("deepchem", "ai", "DeepChem", switch="INSTALL_DEEPCHEM", modules=("deepchem",)),
-    Tool("admetlab", "ai", "ADMETlab", switch="INSTALL_ADMETLAB", modules=("admetlab3",)),
+    Tool("admetlab", "ai", "ADMETlab", switch="INSTALL_ADMETLAB", modules=("admetlab3",),
+         unpackaged="ADMETlab 3.0 is a web service (admetlab3.scbdd.com) with no package to "
+                    "install"),
     Tool("molsimplify", "ai", "molSimplify", switch="INSTALL_MOLSIMPLIFY", modules=("molSimplify",)),
     Tool("architector", "ai", "architector", switch="INSTALL_ARCHITECTOR", modules=("architector",)),
     # Python 3.7 + RDKit 2020.09 in an environment of its own (micromamba).
@@ -215,14 +236,14 @@ def names(group: Optional[str] = None) -> List[str]:
 
 
 def profile(which: str) -> List[str]:
-    """What a profile installs. Licensed tools are in none of them."""
+    """What a profile installs. Licensed and unpackaged tools are in none of them."""
     if which == "core":
         return []
     if which == "standard":
         return [tool.name for tool in TOOLS
                 if not tool.licensed and tool.group in ("qm", "analysis", "py", "ketcher")]
     if which == "all":
-        return [tool.name for tool in TOOLS if not tool.licensed]
+        return [tool.name for tool in TOOLS if not tool.licensed and not tool.unpackaged]
     raise KeyError(f"unknown profile: {which} (one of {', '.join(PROFILES)})")
 
 
@@ -278,7 +299,8 @@ def packages() -> Dict[str, Dict[str, str]]:
     """Python modules that can be installed on demand, and what installs each."""
     out: Dict[str, Dict[str, str]] = {}
     for tool in TOOLS:
-        if tool.group not in ("analysis", "mlp", "ai") or tool.licensed or tool.own_env:
+        if (tool.group not in ("analysis", "mlp", "ai") or tool.licensed or tool.own_env
+                or tool.unpackaged):
             continue
         for module in tool.modules:
             if module in out:
@@ -477,6 +499,14 @@ def install(requested: Iterable[str], *, on_line: Optional[Callable[[str], None]
     """
     results: List[Dict[str, object]] = []
     for group, tools in plan(requested).items():
+        for tool in [tool for tool in tools if tool.unpackaged and not present(tool)]:
+            line = f"{tool.label} cannot be installed: {tool.unpackaged}"
+            _say(on_line, line)
+            results.append({"group": group, "tools": [tool.name], "ok": False,
+                            "missing": [tool.name], "lines": [line]})
+        tools = [tool for tool in tools if not tool.unpackaged]
+        if not tools:
+            continue
         for tool in tools:
             if tool.notice:
                 _say(on_line, f"{tool.label}: {tool.notice}")
@@ -821,6 +851,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         licensed = [tool.name for tool in TOOLS if tool.licensed]
         if licensed:
             print(f"licensed, installed only when named: {' '.join(licensed)}")
+        unpackaged = [tool.name for tool in TOOLS if tool.unpackaged]
+        if unpackaged:
+            print(f"no package to install, only looked for: {' '.join(unpackaged)}")
         return 0
     if args.status:
         for tool in TOOLS:
