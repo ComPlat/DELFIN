@@ -22,7 +22,20 @@ from pathlib import Path
 
 import pytest
 
-from delfin.agent.swarm import proposal, wave
+from delfin.agent.swarm import wave
+
+
+def _proposal():
+    """The module this bundle adds, imported HERE and not at module level.
+
+    On the base tree ``delfin.agent.swarm.proposal`` does not exist. Imported at
+    module level it makes the whole FILE uncollectable: pytest exits 4, no case
+    is written, and the land duty can only record "not measured" -- an absence
+    of cases, which is not the red result this file exists to give. Imported
+    inside the test, each case FAILS on the base for the reason it names.
+    """
+    from delfin.agent.swarm import proposal
+    return proposal
 
 
 @pytest.fixture
@@ -65,7 +78,7 @@ def _write_request(wt: Path, **over) -> Path:
            "options": ["model-a", "model-b"], "recommendation": "model-a",
            "evidence": ["pkg/core.py:1"]}
     rec.update(over)
-    p = wt / proposal.REQUEST_REL
+    p = wt / _proposal().REQUEST_REL
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(rec))
     return p
@@ -86,6 +99,7 @@ def _tick(capsys) -> dict:
 
 def test_the_tick_takes_a_members_request_through_the_command_line(world, capsys):
     """`swarm wave tick` stores the request it finds, and reports which."""
+    proposal = _proposal()
     _write_request(world["wt1"])
     got = _tick(capsys)
 
@@ -99,6 +113,7 @@ def test_the_tick_takes_a_members_request_through_the_command_line(world, capsys
 def test_a_member_without_a_request_file_is_passed_over(world, capsys):
     """No ``scratch/decision.json`` in its worktree: it is not taken, and the
     tick does not fail on its absence."""
+    proposal = _proposal()
     _, _ = world["wt1"], world["wt2"]          # neither member wrote one
     got = _tick(capsys)
 
@@ -109,6 +124,7 @@ def test_a_member_without_a_request_file_is_passed_over(world, capsys):
 def test_a_member_already_held_is_not_read_again(world, capsys):
     """The second tick takes nothing: the question is open and only a person
     moves it. The request file is still there; re-reading it must add no row."""
+    proposal = _proposal()
     _write_request(world["wt1"])
     first = _tick(capsys)["proposals"]
     assert len(first) == 1
@@ -121,6 +137,7 @@ def test_a_member_already_held_is_not_read_again(world, capsys):
 def test_a_request_the_tick_cannot_use_is_reported_not_silently_dropped(world, capsys):
     """A file that is not a usable request names its error in the tick's
     report instead of leaving the member looking unanswered."""
+    proposal = _proposal()
     _write_request(world["wt1"], question="", kind="capability")
     got = _tick(capsys)
 
