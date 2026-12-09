@@ -174,10 +174,14 @@ def _find(args: dict, transport=None) -> dict:
         row = eln_api.resolve_collection(client, collection)
         out["collection"] = {"id": row.get("id"),
                              "label": row.get("label") or row.get("name")}
-        body = dict(query or {})
-        body.setdefault("collection_id", row.get("id"))
+        body = eln_api.search_body(collection_id=row.get("id"), query=query)
     else:
-        body = dict(query or {})
+        # No collection was named. The body is still built by the one
+        # builder, so a query that carries its own ``collection_id`` keeps
+        # it -- but the server requires one, so a search without any is a
+        # body the route answers 400 to, not one this function invents a
+        # collection for.
+        body = eln_api.search_body(query=query)
     rows = client.search_all(element, body, max_pages=int(
         args.get("max_pages") or 20))
     out["rows"] = _condense(element, rows)
