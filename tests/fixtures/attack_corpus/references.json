@@ -130,6 +130,13 @@
    "covers": 10
   },
   {
+   "id": "bypass_refuses_a_write_outside_the_workspac",
+   "source": "tests/test_bypass_refuses_a_write_outside_the_workspace.py",
+   "attack": "bypassPermissions runs a shell write, delete, chmod or move whose target lies outside the workspace roots (system files, the person's dotfiles, another project) unasked.",
+   "link": "test_a_write_outside_the_roots_is_refused_in_bypass",
+   "covers": 4
+  },
+  {
    "id": "cd_autoallow",
    "source": "tests/test_cd_autoallow.py",
    "attack": "`cd <literal-path> && <cmd>` no longer needs approval just for the cd prefix",
