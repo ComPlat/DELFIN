@@ -672,6 +672,72 @@ def _private_runtime_dir(fits) -> str | None:
     return made
 
 
+def _widget_wait_args() -> list:
+    """Let a reopened page wait for its widgets (widget_state_wait).
+
+    The patched copy is JavaScript the browser runs, so it goes only into
+    a directory that is this user's alone: one anybody else could write
+    would hand them the page.
+
+    Either the server is given a directory whose copy it really serves, or
+    the launch says in words that it does not -- including the case where
+    the installed Voila places the extra path after the installed ones,
+    where the copy would exist and be ignored. A note that only appears
+    when nothing was written would leave that case silent and the page on
+    its four seconds.
+    """
+    from delfin.dashboard import widget_state_wait as _wait
+
+    try:
+        if os.name == "nt":
+            from jupyter_core.paths import jupyter_runtime_dir
+            base = jupyter_runtime_dir()
+            os.makedirs(base, exist_ok=True)
+        else:
+            base = _private_runtime_dir(lambda _path: True)
+    except Exception as exc:                            # noqa: BLE001
+        return _widget_wait_refused(
+            f"no runtime directory could be prepared ({type(exc).__name__})")
+    if not base:
+        return _widget_wait_refused(
+            "no private directory for the copy could be made")
+    dest = os.path.join(base, "voila-labextensions")
+    try:
+        os.makedirs(dest, mode=0o700, exist_ok=True)
+    except OSError as exc:
+        return _widget_wait_refused(
+            f"{dest} could not be made ({type(exc).__name__})")
+    if os.name != "nt" and not _is_private_dir(dest):
+        # Before anything is read or written: the browser runs what is in
+        # this directory, so one another account can write would hand them
+        # the page. A symlink, another owner or open permissions is
+        # refused rather than repaired.
+        return _widget_wait_refused(
+            f"{dest} is not this user's own directory with mode 0700")
+    try:
+        overlay = _wait.prepare_overlay(dest)
+    except Exception as exc:                            # noqa: BLE001
+        return _widget_wait_refused(
+            f"the widget manager bundle could not be examined "
+            f"({type(exc).__name__})")
+    if overlay.directory:
+        return ["--VoilaConfiguration.extra_labextensions_path="
+                + overlay.directory]
+    return _widget_wait_refused(overlay.reason)
+
+
+def _widget_wait_refused(reason: str) -> list:
+    """Say, in the terminal, that the page keeps the manager's own 4 s.
+
+    A refused overlay that says nothing is the defect this reports: the
+    launch looks fine and the reopened page stays at "Loading widget..."
+    with no hint why."""
+    print("Note: a reopened dashboard waits only the widget manager's own "
+          "4 s for its widget states: " + reason + ". A large session may "
+          "then stay at 'Loading widget...'.", file=sys.stderr)
+    return []
+
+
 def _file_allowlist() -> str:
     from delfin.dashboard.web_security import FILE_ALLOWLIST
 
@@ -1916,6 +1982,10 @@ def main(argv=None):
         # is put behind authentication by the server_guard extension, which
         # also serves anything active from user data as a download.
         "--VoilaConfiguration.file_allowlist=" + _file_allowlist(),
+        # A reopened page (resume_server) gets all widget states in one
+        # message; Voila's 4 s for it are too short for a dashboard of
+        # 15 MB of state, and its fallback never finishes.
+        *_widget_wait_args(),
         "--VoilaConfiguration.preheat_kernel=False",
         "--VoilaConfiguration.default_pool_size=0",
         # Shrink the RCE surface: no server terminals, unless the agent

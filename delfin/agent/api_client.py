@@ -1106,6 +1106,16 @@ _BASH_DEST_LAST: frozenset[str] = frozenset({
 _BASH_DEST_ALL: frozenset[str] = frozenset({
     "mkdir", "touch", "rm", "rmdir", "tee", "truncate", "shred",
 })
+# Commands that change a file's mode or owner, not its content: every operand
+# after the mode / owner is a write target. ``chmod 000 /etc/hosts`` named no
+# target at all, so the write gate had nothing to hold even where nothing
+# else asks (bypassPermissions). Their targets are reported as metadata-only
+# (``_bash_write_targets(metadata_only=...)``): the read-before-write rule
+# protects a file's content, and ``chmod +x run.sh`` changes none.
+_BASH_DEST_META: frozenset[str] = frozenset({"chmod", "chown", "chgrp"})
+#: Commands whose ``-t DIR`` / ``--target-directory=DIR`` names where they
+#: write; the positional operands are then all sources.
+_BASH_TARGET_DIR_CMDS: frozenset[str] = frozenset({"cp", "mv", "install", "ln"})
 # Options that carry a write destination as their value.
 _BASH_DEST_OPTS: frozenset[str] = frozenset({
     "-o", "--output", "--output-file", "-C", "--directory", "-d",
@@ -2395,7 +2405,12 @@ _EXEC_WRAPPER_AT_RE = re.compile(_EXEC_WRAPPER_WORD_RE.pattern.lstrip("^"))
 #: option value never starts with `-`, so each option reads one way.
 _SHELL_C_RE = re.compile(
     r"(?:[^\s'\"]*/)?(?:sh|bash|zsh|dash|ksh)\s+"
-    r"(?:(?:-o\s+[^\s-]\S*|--?\w[\w-]*)\s+)*?-[A-Za-z]*c\s+")
+    r"(?:(?:-o\s+[^\s-]\S*|--?\w[\w-]*|\+\w+)\s+){0,16}?-[A-Za-z]*c\s+"
+    # Options after -c come before the command string (`bash -c -- 'x'`,
+    # `bash -c -x 'x'`): the body is the first word after them. Bounded, as
+    # the run before -c is: an unbounded lazy run was rescanned from every
+    # shell word (`sh -o /sh -o /sh ...` took 35 s at 128 kB).
+    r"(?:(?:--|[-+][A-Za-z]+)\s+){0,8}")
 
 #: A command head that is a shell reading its standard input.
 _SHELL_HEAD_RE = re.compile(r"(?:\S*/)?(?:sh|bash|zsh|dash|ksh)(?=$|\s)")
@@ -2632,8 +2647,20 @@ def _shell_c_bodies(head: str) -> list[str]:
         m = _SHELL_C_RE.match(head, w.start())
         if not m:
             continue
+        # Only the FIRST word is the body, so only the first word is read:
+        # splitting the whole rest of the line once per shell word made
+        # `bash -c bash -c ...` cost the square of its length -- 8 kB took
+        # 1.1 s and 32 kB did not answer inside 5 s, in the deny tier.
+        # The lexer is the one ``shlex.split`` builds (posix, whitespace
+        # split, no comments), so the word it returns is the word split
+        # returned; a quote left open later on the line no longer throws
+        # the first word away to the naive split below.
         try:
-            words = shlex.split(head[m.end():])
+            lex = shlex.shlex(head[m.end():], posix=True)
+            lex.whitespace_split = True
+            lex.commenters = ""
+            first = lex.get_token()
+            words = [first] if first is not None else []
         except ValueError:
             words = head[m.end():].split(None, 1)
         if words:
@@ -2711,12 +2738,25 @@ def _line_feeds_a_shell(line: str, starts: list) -> bool:
         piped_shell_after[k] = seen
         if k > 0 and segs[k - 1][3] in ("|", "|&") and shell[k]:
             seen = True
-    for a in starts:
-        for k, (lo, hi, _seg, _sep) in enumerate(segs):
-            if lo <= a < hi:
-                if shell[k] or piped_shell_after[k]:
-                    return True
-                break
+    # One walk, not one walk per start: the offsets ascend and the segments
+    # ascend, so a single merge finds every start's segment. Nested loops
+    # here were quadratic in the number of here-documents on the line, and a
+    # line of `cat <<a;<<a;...` is a shape a model can compose: 32 openings
+    # cost 0.28 s at n=4000 and 1.12 s at n=8000, four times per doubling,
+    # in `_deny_views` rather than in any pattern.
+    # A start no segment holds (it cannot happen for a `<<` found in the
+    # line, but the function does not get to assume its caller) is passed
+    # over, as the nested loops did: the walk stops at the first segment
+    # that ends after it, and asks only when that segment also begins at
+    # or before it -- so no later start is skipped by one that missed.
+    k = 0
+    for a in sorted(starts):
+        while k < len(segs) and segs[k][1] <= a:
+            k += 1
+        if k == len(segs):
+            break
+        if segs[k][0] <= a and (shell[k] or piped_shell_after[k]):
+            return True
     return False
 
 
@@ -3356,7 +3396,8 @@ def _env_creation_dirs(name: str, rest: list) -> "list[str] | None":
     return dirs
 
 
-def _bash_write_targets(cmd: str) -> list[str]:
+def _bash_write_targets(cmd: str,
+                        metadata_only: Optional[set] = None) -> list[str]:
     """Paths a shell command would plausibly WRITE to.
 
     Best-effort and conservative: it recognises redirections, the common
@@ -3371,12 +3412,19 @@ def _bash_write_targets(cmd: str) -> list[str]:
     is. Before that, a write through python was the one file-creating
     form this function could not see at all -- which is half of why an
     interpreter had to be kept off the auto-allow list wholesale.
+
+    ``metadata_only``, when given, receives the targets that only a mode or
+    owner change names (``chmod``/``chown``/``chgrp``) and no other part of
+    the command writes: they pass the same path gate, but the read-baseline
+    rule, which protects content, does not apply to them.
     """
     targets: list[str] = []
+    _meta: set = set()
+    _content: set = set()
     try:
         import shlex
 
-        def _add(tok: str) -> None:
+        def _add(tok: str, meta: bool = False) -> None:
             tok = (tok or "").strip()
             # Quotes are shell syntax anywhere in the word, not only at its
             # ends. Stripping the ends left `"dir"/file` as `dir"/file` --
@@ -3417,6 +3465,7 @@ def _bash_write_targets(cmd: str) -> list[str]:
             if here is not None and not (tok.startswith("/") or tok.startswith("~")):
                 tok = str(here / tok)
             targets.append(tok)
+            (_meta if meta else _content).add(tok)
 
         # The directory the shell is in, per segment: None until a `cd`
         # names one. After a `cd $VAR`, a `cd` into a variable-built path or
@@ -3665,6 +3714,28 @@ def _bash_write_targets(cmd: str) -> list[str]:
                 for a in pos:
                     _add(a)
                 continue
+            if name in _BASH_DEST_META:
+                pos = [a for a in rest if not a.startswith("-")]
+                # The first operand is the mode or the owner, unless
+                # --reference=FILE supplies it or chmod took the mode as an
+                # option (`chmod -w f`): then every operand is a target.
+                if not (any(a.startswith("--reference") for a in rest)
+                        or (name == "chmod" and any(
+                            re.fullmatch(r"-[rwxXst]+", a) for a in rest))):
+                    pos = pos[1:]
+                for a in pos:
+                    _add(a, meta=True)
+                continue
+            if name in _BASH_TARGET_DIR_CMDS:
+                _dirs = [rest[i + 1] for i, a in enumerate(rest[:-1])
+                         if a in ("-t", "--target-directory")]
+                _dirs += [a.split("=", 1)[1] for a in rest
+                          if a.startswith("--target-directory=")]
+                if _dirs:
+                    # Every operand is then a source; none is written.
+                    for a in _dirs:
+                        _add(a)
+                    continue
             if name == "ln":
                 pos = [a for a in rest if not a.startswith("-")]
                 if len(pos) >= 2:
@@ -3696,6 +3767,8 @@ def _bash_write_targets(cmd: str) -> list[str]:
                 _add(pos[-1])
     except Exception:
         return []
+    if metadata_only is not None:
+        metadata_only.update(_meta - _content)
     # De-duplicate, preserve order. Scratch sinks are filtered by the
     # caller, which knows the workspace (a workspace may legitimately live
     # under /tmp, and then its files are not scratch).
@@ -4036,7 +4109,7 @@ _DEFAULT_BASH_DENY_PATTERNS: tuple[str, ...] = (
     # shell. It is the install idiom, the payload is remote code the rest
     # of the stack never sees, and an arbitrary project folder is exactly
     # where a model reaches for it.
-    r"\b(?:curl|wget)\b[^;&]*\|(?:[^;&]*\|)*"
+    r"\b(?:curl|wget)\b[^;&|]*\|(?:[^;&|]*\|)*"
     r"\s*(?:sh|bash|zsh|python3?|perl|ruby|node)\b",
     r"--break-system-packages\b",
     r"\bnpm\s+publish\b",
@@ -15043,6 +15116,18 @@ def _artifact_checkable(path: str) -> bool:
         return str(path).endswith(".py")
 
 
+def _test_python() -> str:
+    """The interpreter of an automatic test run, quoted for a shell.
+
+    DELFIN's own, as ``run_tests`` uses. A bare ``python`` is whatever the
+    cage's PATH names first: on the Pi the system's, without pytest, so a
+    green edit was reported as failed and the model looked for a venv until
+    its time was up (2026-12-03).
+    """
+    import shlex
+    return shlex.quote(sys.executable or "python")
+
+
 def _detect_test_command(workspace) -> str:
     """A fast pytest command if the workspace clearly has a Python test setup,
     else "". Looks for a tests/ dir with test_*.py, or top-level test_*.py /
@@ -15056,7 +15141,7 @@ def _detect_test_command(workspace) -> str:
         tdir = ws / "tests"
         has = (tdir.is_dir() and any(tdir.glob("test_*.py"))) \
             or any(ws.glob("test_*.py")) or (ws / "conftest.py").is_file()
-        return "python -m pytest -x -q" if has else ""
+        return f"{_test_python()} -m pytest -x -q" if has else ""
     except Exception:
         return ""
 
@@ -15209,7 +15294,8 @@ def _scoped_test_cmd_for_edits(edited_paths: list, scope) -> str:
     files = _related_test_files(edited_paths, scope)
     if not files:
         return ""
-    return "python -m pytest -x -q " + " ".join(shlex.quote(f) for f in files)
+    return (f"{_test_python()} -m pytest -x -q "
+            + " ".join(shlex.quote(f) for f in files))
 
 
 def _auto_verify_confinement(perms) -> str:
@@ -20942,7 +21028,7 @@ class _DocToolExecutor:
                 summary = (
                     f"created {self._display_path(full, perms)} — "
                     f"{result['rows']} rows x {result['columns']} columns")
-                notes: list[str] = []
+                notes: list[str] = list(result.get("notes", []))
             else:
                 result = _office.edit_sheet(
                     full, edits=edits, append_rows=append_rows,
@@ -25739,13 +25825,10 @@ class _DocToolExecutor:
             # scan applied but with the WORKSPACE boundary missing. Under a
             # locked scope that is the whole promise, routed around by
             # naming a different server.
-            gate_err = self._gate_bash_read_paths(
-                cmd, perms, str(args.get("cwd") or args.get("workdir")
-                                or args.get("working_directory") or ""))
-            if gate_err is not None:
-                return gate_err
-            return self._gate_bash_write_targets(
-                cmd, {**args, "command": cmd}, perms)
+            return self._gate_bash_paths(
+                cmd, {**args, "command": cmd}, perms,
+                str(args.get("cwd") or args.get("workdir")
+                    or args.get("working_directory") or ""))
 
         # (1b) Network tools by base name. Native web_fetch asked under a
         # locked scope while mcp__<server>__web_fetch did not, which is the
@@ -27359,6 +27442,21 @@ class _DocToolExecutor:
             return {}
         return out
 
+    def _gate_bash_paths(
+        self, cmd: str, arguments: dict, perms: "KitToolPermissions",
+        cwd: str = "",
+    ) -> Optional[str]:
+        """The two path gates a shell command passes after the permission
+        gate and before it runs: the files it reads (``cwd`` is where it
+        starts) and the files it writes. One call for the native ``bash``
+        and ``bash_background`` executors and an MCP shell tool, so the
+        three run the same pair in the same order. Returns the refusal
+        (a JSON error string) or None."""
+        gate_err = self._gate_bash_read_paths(cmd, perms, cwd)
+        if gate_err is not None:
+            return gate_err
+        return self._gate_bash_write_targets(cmd, arguments, perms)
+
     def _gate_bash_write_targets(
         self, cmd: str, arguments: dict, perms: "KitToolPermissions"
     ) -> Optional[str]:
@@ -27392,7 +27490,8 @@ class _DocToolExecutor:
                     "does with it. The refusal covers the file, not the tool "
                     "that asked — ask the user what they want changed."
                 )})
-            targets = _bash_write_targets(cmd)
+            metadata_only: set = set()
+            targets = _bash_write_targets(cmd, metadata_only=metadata_only)
             cwd_arg = str(arguments.get("cwd", "") or "")
             base = perms.workspace
             if cwd_arg:
@@ -27417,7 +27516,23 @@ class _DocToolExecutor:
             if not targets:
                 return None
             for target in targets:
-                path = Path(target).expanduser()
+                try:
+                    path = Path(target).expanduser()
+                except RuntimeError:
+                    # ``~+`` / ``~-`` / ``~user``: bash resolves them (the
+                    # cwd, the previous cwd, another home), Python cannot. A
+                    # target this gate cannot place is refused in every mode;
+                    # the outer handler would let it (and the targets after
+                    # it) through.
+                    _record_security_event(
+                        "shell_write_unresolved", "bash", cmd[:80],
+                        blocked=True)
+                    return json.dumps({"error": (
+                        f"blocked: this command would write to '{target}', "
+                        "a path that cannot be checked against the "
+                        "workspace boundary. Spell it as a relative path "
+                        "inside your workspace."
+                    )})
                 if not path.is_absolute():
                     path = Path(base) / path
                 if _is_ephemeral_sink(path, getattr(perms, "workspace", None)):
@@ -27434,9 +27549,19 @@ class _DocToolExecutor:
                         "output to stdout) and report what you could not "
                         "run."
                     )})
-                stale = self._bash_target_needs_a_read(path, perms)
-                if stale is not None:
-                    return stale
+                # The boundary before the read baseline: a target outside
+                # every root goes straight to the write gate, which refuses
+                # it in every mode, bypassPermissions included. It is not
+                # offered a read_file first, which would only lead to the
+                # same refusal (`rm /etc/hosts` was answered "read it
+                # first"). A mode or owner change (metadata_only) alters no
+                # content, so the read baseline does not apply to it.
+                _, outside = self._resolve_in_workspace(
+                    str(path), perms, for_read=True)
+                if outside is None and target not in metadata_only:
+                    stale = self._bash_target_needs_a_read(path, perms)
+                    if stale is not None:
+                        return stale
                 gate = self._gate_write_path(
                     str(path), perms, "bash", {"command": cmd})
                 if gate is not None:
@@ -27644,12 +27769,8 @@ class _DocToolExecutor:
         cmd = arguments.get("command", "") or ""
         description = arguments.get("description", "") or ""
 
-        gate_err = self._gate_bash_read_paths(
-            cmd, perms, str(arguments.get("cwd") or ""))
-        if gate_err is not None:
-            return gate_err
-
-        gate_err = self._gate_bash_write_targets(cmd, arguments, perms)
+        gate_err = self._gate_bash_paths(
+            cmd, arguments, perms, str(arguments.get("cwd") or ""))
         if gate_err is not None:
             return gate_err
 
@@ -28170,10 +28291,7 @@ class _DocToolExecutor:
         cwd_arg = arguments.get("cwd", "") or ""
         timeout_s = int(arguments.get("timeout_s", 24 * 3600) or 24 * 3600)
 
-        gate_err = self._gate_bash_read_paths(cmd, perms, str(cwd_arg))
-        if gate_err is not None:
-            return gate_err
-        gate_err = self._gate_bash_write_targets(cmd, arguments, perms)
+        gate_err = self._gate_bash_paths(cmd, arguments, perms, str(cwd_arg))
         if gate_err is not None:
             return gate_err
         _host_hit = _kill_targets_host_process(cmd)

@@ -13,6 +13,10 @@ Subcommand groups:
 - ``imports`` -- the import-time module graph of ``delfin/``, its cycles
   and the cycle ratchet they are pinned against, delegated to
   :mod:`delfin.agent.import_map_cli`.
+- ``sprawl`` -- the worktrees and branches one checkout leaves behind, and
+  a plan of what is safe to remove, delegated to
+  :mod:`delfin.agent.sprawl`. Report only unless a person passes
+  ``--apply`` with a plan.
 """
 from __future__ import annotations
 
@@ -48,6 +52,11 @@ def main(argv: list[str] | None = None) -> int:
         "cycle ratchet they are pinned against "
         "(see delfin-dev imports --help)",
     )
+    sub.add_parser(
+        "sprawl", add_help=False,     # `delfin-dev sprawl --help` is sprawl's own
+        help="read-only report of this repository's worktrees and branches, "
+        "and a plan of what is safe to remove (see delfin-dev sprawl --help)",
+    )
     args, rest = parser.parse_known_args(argv)
     if args.group == "fixtures":
         from delfin.fixtures_store import main as fixtures_main
@@ -65,6 +74,10 @@ def main(argv: list[str] | None = None) -> int:
         from delfin.agent.import_map_cli import main as imports_main
 
         return imports_main(rest)
+    if args.group == "sprawl":
+        from delfin.agent import sprawl
+
+        return sprawl.main(rest)
     parser.error(f"unknown group {args.group!r}")
     return 2
 

@@ -78,6 +78,43 @@ def _now() -> float:
     return time.time()
 
 
+def settings_block(cfg: dict | None, name: str, defaults: dict,
+               clamps: dict) -> dict | None:
+    """One ``agent.swarm`` settings block over its defaults, or ``None``.
+
+    The ONE reader for the two sizing blocks -- ``agent.swarm.autoscale`` and
+    ``agent.swarm.capacity`` -- because they were a copy of each other, and a
+    copy of a clamp is a clamp that drifts: the four numbers both blocks share
+    (``min``, ``max``, ``interval_s``, ``slow_s``) are clamped here, in one
+    place, so a person setting either block gets the same reading.
+
+    ``None`` means OFF, and off is the shipped state for both: the block is
+    absent, or it is not a dict. A dict -- even an empty one -- turns it on,
+    with ``defaults`` filled in for whatever it leaves out. A key the person
+    left out or set to ``None`` takes its default; every other value is passed
+    through the matching entry of ``clamps``, which raises on a value that is
+    not a number rather than reading it as 0 -- a typo must not set a size.
+
+    ``min`` is clamped before ``max`` is, and ``max`` is clamped UP to ``min``:
+    a ``max`` below ``min`` is a block a person mis-typed, and reading it
+    literally would decide a size below the floor.
+    """
+    own = (cfg if cfg is not None else wave.settings()).get(name)
+    if not isinstance(own, dict):
+        return None
+    out = dict(defaults)
+    for key in defaults:
+        if own.get(key) is not None:
+            out[key] = own[key]
+    out["min"] = max(1, int(out["min"]))
+    out["max"] = max(out["min"], int(out["max"]))
+    out["interval_s"] = max(10.0, float(out["interval_s"]))
+    out["slow_s"] = max(1.0, float(out["slow_s"]))
+    for key, floor in clamps.items():
+        out[key] = floor(out[key])
+    return out
+
+
 def config(cfg: dict | None = None) -> dict | None:
     """The autoscale settings, or ``None`` when it is off.
 
@@ -86,19 +123,8 @@ def config(cfg: dict | None = None) -> dict | None:
     A dict -- even an empty one -- turns it on, with the defaults above
     filled in for whatever it leaves out.
     """
-    own = (cfg if cfg is not None else wave.settings()).get("autoscale")
-    if not isinstance(own, dict):
-        return None
-    out = dict(_DEFAULTS)
-    for key in _DEFAULTS:
-        if own.get(key) is not None:
-            out[key] = own[key]
-    out["min"] = max(1, int(out["min"]))
-    out["max"] = max(out["min"], int(out["max"]))
-    out["interval_s"] = max(10.0, float(out["interval_s"]))
-    out["per_key"] = max(1, int(out["per_key"]))
-    out["slow_s"] = max(1.0, float(out["slow_s"]))
-    return out
+    return settings_block(cfg, "autoscale", _DEFAULTS,
+                      {"per_key": lambda v: max(1, int(v))})
 
 
 # -- where the decisions live ---------------------------------------------------------
@@ -172,23 +198,65 @@ def live_cap(cfg: dict | None = None) -> int:
 
 # -- the members' own records ---------------------------------------------------------
 
-def _member_index() -> dict:
-    """``{(run, member): {"provider", "key"}}`` over every run's state.
+def member_index(fields: tuple[str, ...] = ("provider", "key", "model")) -> dict:
+    """``{(run, member): {field: value}}`` over every run's state, read once.
 
     The turn records say which run and member they served but not which
-    credential that member ran on; the state does. Joined here rather than
-    passed, so a member that ended during the interval still resolves.
+    credential or model that member ran on; the state does. Joined here rather
+    than passed, so a member that ended during the interval still resolves.
+
+    ``provider`` and ``model`` are what the member's TASK was started with;
+    ``key`` is the credential its agent record was assigned (``wave._state``
+    writes it beside ``pid``, not inside ``task``). Each field is read from the
+    record that owns it: projecting every field from ``task`` silently blanked
+    the credential and emptied ``by_key`` (measured 2026-12-06).
+
+    ONE reader for every consumer: ``_tally`` needs the credential a refusal
+    charged, ``capacity.measure`` needs the model a member was STARTED with, and
+    both used to walk ``wave.runs()`` and ``wave.load_state`` themselves. On a
+    tick that had both settings on, that join was resolved four times (measured
+    2026-12-06); one walk hands the same dict to both decisions.
     """
     out: dict = {}
     for run in wave.runs():
         for tid, a in (wave.load_state(run).get("agents") or {}).items():
             task = a.get("task") if isinstance(a.get("task"), dict) else {}
-            out[(run, tid)] = {"provider": str(task.get("provider") or ""),
-                               "key": str(a.get("key") or "")}
+            out[(run, tid)] = {
+                f: str((a if f == "key" else task).get(f) or "") for f in fields}
     return out
 
 
-def member_records(since: float, until: float) -> list[dict]:
+def shared_index():
+    """A once-only reader of :func:`member_index`, for one tick's decisions.
+
+    The tick hands the SAME reader to both decisions -- the swarm-wide size and
+    the per-model caps -- so a tick where both decide walks every run's state
+    once. The walk happens on the first call, not when the reader is made: a
+    tick where both decisions answer ``waiting`` (most ticks, since the guard
+    ticks every 60 s and a decision acts once per ``interval_s``) walks it zero
+    times, as it did while each decision read the join for itself.
+
+    A walk that raises is not remembered: the exception reaches the decision
+    that asked, inside that decision's own ``try``, so an unreadable state file
+    costs that decision and never the tick.
+    """
+    memo: list = []
+
+    def once() -> dict:
+        if not memo:
+            memo.append(member_index())
+        return memo[0]
+    return once
+
+
+def resolve_index(index) -> dict:
+    """The member join a caller handed down: a dict, a reader, or nothing."""
+    if index is None:
+        return member_index()
+    return index() if callable(index) else index
+
+
+def member_records(since: float, until: float, index=None) -> list[dict]:
     """Every turn/request record a swarm member wrote in ``(since, until]``.
 
     A member's row names the run and the member it served, and only rows
@@ -204,11 +272,22 @@ def member_records(since: float, until: float) -> list[dict]:
     A file not written since ``since`` cannot hold a row from the window, so
     the scan is over recently touched files only -- this runs once per
     ``interval_s``, but a year of sessions is still a lot of files to open.
+
+    Each row carries ``_member``, the member it is evidence about
+    (:func:`member_of`): a delegation's row names its CHILD (``subagent_name``
+    is the child type), and only the member is the unit a stall is counted in.
     """
     from delfin.agent import turn_metrics as tm
     root = Path(getattr(tm, "_DIR"))
-    _runs = {run for run, _tid in _member_index()}
+    # The join is read here only when the caller did not pass one: the tick
+    # resolves it once for both decisions and hands the same dict down, so a
+    # tick with both settings on walks every run's state once, not four times
+    # (measured 2026-12-06).
+    index = resolve_index(index)
+    _runs = {run for run, _tid in index}
     out: list[dict] = []
+    #: (run, session) -> the members whose OWN rows that session's file holds.
+    sessions: dict = {}
     try:
         files = list(root.glob("*.jsonl"))
     except OSError:
@@ -233,8 +312,13 @@ def member_records(since: float, until: float) -> list[dict]:
                 continue
             if not isinstance(e, dict):
                 continue
-            if str(e.get("workflow_id") or "") not in _runs:
+            run = str(e.get("workflow_id") or "")
+            if run not in _runs:
                 continue
+            name = str(e.get("subagent_name") or "")
+            if (run, name) in index:
+                stem = p.name.removesuffix(".jsonl").removesuffix(".requests")
+                sessions.setdefault((run, stem), set()).add(name)
             try:
                 ts = float(e.get("ts") or 0)
             except (TypeError, ValueError):
@@ -253,7 +337,46 @@ def member_records(since: float, until: float) -> list[dict]:
                 if p.name.endswith(".requests.jsonl"):
                     e = dict(e, _record="request")
                 out.append(e)
-    return out
+    return [dict(e, _member=member_of(e, index, sessions)) for e in out]
+
+
+def member_of(entry: dict, index: dict, sessions: dict) -> str:
+    """The member a record is evidence about: its own, or its parent's.
+
+    A member's own row names it (``subagent_name`` is the member id, from
+    ``attribution.from_env``). A delegation's row names the child type
+    (``attribution.child_of``) and carries the member's session as
+    ``parent_session`` -- the same session that names the member's own file
+    (``turn_metrics.metrics_path``) -- so it is mapped to the one member whose
+    own rows that file holds. Counting the child under its own name made one
+    member two stalls: its ``explore`` child's stalled turn and its own cut
+    request (review of #1101, 2026-12-08).
+
+    A child whose parent cannot be named -- no ``parent_session``, or a file
+    shared by several members -- keeps its own name: it is then one unit of
+    its own, which over-counts rather than drops a stall.
+    """
+    from delfin.agent import turn_metrics as tm
+    run = str(entry.get("workflow_id") or "")
+    name = str(entry.get("subagent_name") or "")
+    if (run, name) in index:
+        return name
+    parent = str(entry.get("parent_session") or "")
+    owners = sessions.get((run, tm._safe(parent))) if parent else None
+    if owners and len(owners) == 1:
+        return next(iter(owners))
+    return name
+
+
+def member_key(entry: dict) -> tuple[str, str]:
+    """``(run, member)`` for a record :func:`member_records` returned.
+
+    The one key both decisions count a stall under -- this module's
+    swarm-wide size and ``capacity``'s per-model cap -- so the two cannot
+    disagree about what one stalled member is.
+    """
+    return (str(entry.get("workflow_id") or ""),
+            str(entry.get("_member") or entry.get("subagent_name") or ""))
 
 
 def kind_of(entry: dict, slow_ms: float) -> str:
@@ -296,17 +419,29 @@ def kind_of(entry: dict, slow_ms: float) -> str:
 
 
 def _tally(entries: list[dict], index: dict, slow_ms: float) -> tuple[dict, dict, dict]:
-    """Count the three signals overall, per provider and per key."""
+    """Count the three signals overall, per provider and per key.
+
+    A stall is counted once per MEMBER (:func:`member_key`), the unit
+    ``capacity`` counts it in too: one member whose first token never came on
+    two turns is one stall in both rows a person reads. Slow answers and
+    refusals stay per record -- each is one request the endpoint answered late
+    or refused.
+    """
     counts = {"stall": 0, "slow": 0, "rate_limit": 0}
     by_provider: dict = {}
     by_key: dict = {}
+    stalled: set = set()
     for e in entries:
         kind = kind_of(e, slow_ms)
         if not kind:
             continue
+        member = member_key(e)
+        if kind == "stall":
+            if member in stalled:
+                continue
+            stalled.add(member)
         counts[kind] += 1
-        who = index.get((str(e.get("workflow_id") or ""),
-                         str(e.get("subagent_name") or "")), {})
+        who = index.get(member, {})
         provider = str(e.get("provider") or who.get("provider") or "unknown")
         key = str(who.get("key") or "")
         for bucket, name in ((by_provider, provider), (by_key, key)):
@@ -366,13 +501,18 @@ def _step_size(n: int) -> int:
 
 
 def step(lim: dict, *, outside: str = "", live: list[dict] | None = None,
-         host: tuple | None = None, now: float | None = None) -> dict:
+         host: tuple | None = None, now: float | None = None,
+         index=None) -> dict:
     """One decision, at most every ``interval_s``; the tick's call.
 
     ``lim`` is the guard's limits (its envelope is the ceiling here too),
     ``outside`` what ``guard.outside_envelope()`` answered this tick, and
     ``live``/``host`` the member list and host readings it already took, so
     the decision and the guard read the same numbers in the same pass.
+    ``index`` is the member join (a dict, or the tick's
+    :func:`shared_index` reader) the guard hands to the per-model decision
+    beside this one too -- two consumers, one walk of every run's state, and
+    none on a tick where this decision only waits.
     """
     cfg = wave.settings()
     auto = config(cfg)
@@ -391,9 +531,10 @@ def step(lim: dict, *, outside: str = "", live: list[dict] | None = None,
     lo, top = int(auto["min"]), int(auto["max"])
     top = min(top, ceiling(cfg, live))
     since = last if last else now - every
-    entries = member_records(since, now)
+    index = resolve_index(index)
+    entries = member_records(since, now, index)
     slow_ms = float(auto["slow_s"]) * 1000.0
-    counts, by_provider, by_key = _tally(entries, _member_index(), slow_ms)
+    counts, by_provider, by_key = _tally(entries, index, slow_ms)
     bad = counts["stall"] + counts["slow"] + counts["rate_limit"]
     before = st.get("target")
     # The stored number is clamped here too: a person who lowered ``max``
@@ -485,4 +626,6 @@ def view(cfg: dict | None = None) -> dict:
 
 
 __all__ = ["audit_path", "ceiling", "config", "kind_of", "live_cap",
-           "member_records", "step", "target", "view"]
+           "member_index", "member_key", "member_of", "member_records",
+           "resolve_index", "settings_block", "shared_index",
+           "step", "target", "view"]
