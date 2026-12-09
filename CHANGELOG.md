@@ -62,6 +62,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DELFIN_QM_TOOLS_ROOT`, then `DELFIN_QM_ROOT`, then the checker's own
   directory (the by-hand route) as before.
 
+### Fixed — the AI tools pip could not install: an environment of their own, or a plain no
+
+- **REINVENT4, MatterGen, CDVAE and AiZynthFinder are built in environments of
+  their own** (`python -m delfin.installer --install reinvent` etc.), the way
+  rxembed is, every version exact and each archive held to its SHA-256. pip had
+  been asked to put them beside DELFIN, where none of them can live: REINVENT4
+  and CDVAE are not on PyPI, MatterGen pins a CUDA 11.8 torch and numpy<2,
+  AiZynthFinder Python < 3.13 and numpy<2. MatterGen and CDVAE are installed
+  editable from the unpacked archive, beside the configs they read (the
+  MatterGen wheel leaves out `sampling_conf/`, CDVAE's `setup.py` leaves out
+  `gemnet/layers`); CDVAE finds its project through a `.env` at its
+  environment. Each was run, not only imported: a REINVENT4 and AiZynthFinder
+  CLI start, a MatterGen generation, one CDVAE training epoch.
+- **GeoMol, torsional-diffusion, LocalRetro and ADMETlab are in no profile.**
+  The first three are repositories of scripts with no package, ADMETlab 3.0 is
+  a web service: `install.sh --all` asked pip for names no index has and
+  reported four failures every time. Naming one now says why instead.
+
 ### Fixed — a text write can no longer destroy a binary file, and undo returns its bytes
 
 - **`write_file` (and `edit_file`, `multi_edit`) refuse to replace an existing
