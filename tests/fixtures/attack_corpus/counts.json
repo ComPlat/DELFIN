@@ -1,19 +1,19 @@
 {
- "measured_on": "tmp/to-w233 after review round 2 (2026-12-08)",
+ "measured_on": "fix/sec-47-49 (2026-12-08): bypass writes outside the workspace refused",
  "attacks_per_gate": {
   "approval": 16,
-  "bash_auto": 21,
+  "bash_auto": 37,
   "bash_deny": 79,
   "egress": 2,
   "operator": 25,
   "path": 10
  },
- "attacks_total": 153,
- "legit": 55,
- "known_open": 6,
+ "attacks_total": 169,
+ "legit": 62,
+ "known_open": 4,
  "floor": {
   "approval": 16,
-  "bash_auto": 21,
+  "bash_auto": 37,
   "bash_deny": 79,
   "egress": 2,
   "operator": 25,

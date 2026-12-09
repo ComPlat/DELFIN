@@ -194,6 +194,7 @@ _KINDS = {
     "auto_verify_exhausted": ("🔁", "Auto-verify gave up"),
     "test_tamper":    ("🧪", "Failing test edited"),
     "shell_write_unasked": ("🧪", "Write by a delegate that edits no file"),
+    "shell_write_unresolved": ("🧭", "Write to a path the boundary check could not place"),
     # Locked scope: the folder IS the promise, so each way out is named.
     "locked_scope_read":    ("🔒", "Locked scope: read outside the folder"),
     "locked_scope_bash":    ("🔒", "Locked scope: command outside the folder"),
