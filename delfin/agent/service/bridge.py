@@ -253,6 +253,17 @@ def socket_path() -> Path:
     return Path(os.environ.get("DELFIN_MESSENGER_SOCKET") or (rundir.runtime_dir() / SOCKET_NAME))
 
 
+def _rendered(preview) -> str:
+    """A raw approval preview as the service renders it for every window
+    (``cli_approve.redact_preview``: masked, escaped, every line kept)."""
+    from delfin.agent.cli_approve import redact_preview
+    try:
+        return redact_preview(str(preview or ""))
+    except Exception:
+        from delfin.agent.repl_render import render_run_command
+        return render_run_command(str(preview or ""))
+
+
 def _said_and_action(preview: str) -> tuple[str, str]:
     """``(statement, action)`` of an approval's preview: the gate's block
     of what cannot be undone (agent/irreversible.py), "" when there is
@@ -265,6 +276,10 @@ def _said_and_action(preview: str) -> tuple[str, str]:
         return "", preview
     return preview[:len(preview) - len(action)].rstrip("\n"), action
 
+
+#: The keys that answer a request without approving it: refused, and
+#: refused with the turn stopped. Every other key lets something run.
+_PHONE_REFUSALS = frozenset({"n", "a"})
 
 #: The characters of an action the numbered approvals listing shows; an
 #: action longer than this is shown cut there and is never approvable from it.
@@ -852,9 +867,11 @@ class Bridge:
                     self._issued[code] = (sid, rid, fingerprint, now)
                 keys = {o.get("key") for o in req.get("options", [])}
                 said, action = _said_and_action(preview)
-                # Never approve a truncated action; lasting rules require confirmation.
-                allowed = len(action) <= 1400 and ((kind == "confirm" and "y" in keys) or
-                                                   (kind == "plan" and bool(keys & {"d", "e"})))
+                # Never approve a truncated, protected or outward action
+                # (_phone_verdict); lasting rules require confirmation.
+                allowed = (self._phone_verdict(req, action, 1400)["approvable"]
+                           and ((kind == "confirm" and "y" in keys) or
+                                (kind == "plan" and bool(keys & {"d", "e"}))))
                 flags = req.get("flags") or {}
                 what = ("shell" if flags.get("shell") else "write" if flags.get("write")
                         else "read" if flags.get("outsideRead") else "")
@@ -924,8 +941,11 @@ class Bridge:
                 if choice not in {o.get("key") for o in req.get("options", [])}:
                     return {"error": 'This decision is not available for the request.'}
                 preview = self._redactor().text(str(req.get("preview") or ""))
-                if choice != "n" and len(_said_and_action(preview)[1]) > 1400:
-                    return {"error": 'The action is too long for the phone. Please approve it on the dashboard.'}
+                verdict = self._phone_verdict(req, _said_and_action(preview)[1], 1400)
+                if choice not in _PHONE_REFUSALS and not verdict["approvable"]:
+                    if verdict["cut"]:
+                        return {"error": 'The action is too long for the phone. Please approve it on the dashboard.'}
+                    return {"error": 'This request is always explicit: please approve it at the dashboard.'}
                 if choice == "?":
                     return {"error": 'Please choose one of the options shown.'}
                 # Lasting rules need an explicit second reply to a new message.
@@ -1084,6 +1104,12 @@ class Bridge:
         body = {k: v for k, v in record.items() if not str(k).startswith("_")}
         return hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode()).hexdigest()
 
+    def _room_action(self, record: dict) -> str:
+        """The action of a room record as the phone is shown it: the raw
+        preview rendered and masked, without the gate's statement."""
+        return _said_and_action(self._redactor().text(
+            _rendered(record.get("preview"))))[1]
+
     async def _cmd_room(self, params: dict) -> dict:
         from delfin.agent import approval_answers as AA
         from delfin.agent import file_confirm, terminal_confirm as tc
@@ -1110,10 +1136,16 @@ class Bridge:
                     "question": _truncate(red.text(str(payload.get("question") or "")), 1000) if ask else "",
                     "choices": AA.option_labels(payload.get("options")) if ask else [],
                     "multiSelect": bool(payload.get("multiSelect")),
+                    # A room record holds the RAW preview (file_confirm),
+                    # not the service's rendering: it is rendered here,
+                    # once, as every other action reaches the phone -- a
+                    # CR or a bidi override drawn raw on a handset reads
+                    # as it does on a terminal.
                     "text": _with_said(*_said_and_action(
-                        red.text(str(record.get("preview") or ""))), 1400),
+                        red.text(_rendered(record.get("preview")))), 1400),
                     "options": [] if ask else [{"key": "y", "label": "yes"}, {"key": "n", "label": "no"}],
-                    "phoneApproval": not ask and not record.get("protected"),
+                    "phoneApproval": not ask and self._phone_verdict(
+                        record, self._room_action(record), 1400)["approvable"],
                 })
             live = {self._room_fingerprint(r) for r in records}
             for code in [c for c, v in issued.items() if v[1] not in live]:
@@ -1144,7 +1176,8 @@ class Bridge:
                 issued.pop(code, None)
                 AA.write_choice_answer(record, picks, room=self._room_dir(), by="phone", code=secret)
                 return {"ok": True}
-            if record.get("protected"):
+            verdict = self._phone_verdict(record, self._room_action(record), 1400)
+            if verdict["explicit"]:
                 return {"error": 'This request is always explicit: please approve it at the computer.'}
             choice = str(params.get("choice") or "")
             if choice not in {"y", "n"}:
@@ -1257,15 +1290,14 @@ class Bridge:
                 # classifier (auto_guard) marks outward -- git push, gh pr
                 # create/merge, forge API writes, mail, uploads -- is shown
                 # but never phone-approved.
-                outward = self._outward(req)
                 said, action = _said_and_action(preview)
                 # Never approve a cut action: the listing shows
                 # _LISTING_SHOWN characters, so a longer action is approved
                 # in its session, which shows it whole up to 1400. A denial
                 # needs no reading, so a cut action can still be denied here.
-                cut = len(action) > _LISTING_SHOWN
-                explicit = ("y" not in options or len(action) > 1400
-                            or bool(flags.get("protected")) or outward)
+                verdict = self._phone_verdict(req, action, _LISTING_SHOWN)
+                cut = verdict["cut"]
+                explicit = "y" not in options or verdict["explicit"]
                 approvable = not explicit and not cut
                 items.append({
                     "tool": str(req.get("tool") or ""),
@@ -1300,6 +1332,31 @@ class Bridge:
             # answer must apply to the same live request that was shown.
             self._approvals_raw[key] = item.pop("_req")
         return {"ok": True, "items": items, "check": self._approvals_check(items)}
+
+    def _phone_verdict(self, req: dict, action: str, shown: int) -> dict:
+        """Whether the phone may approve ``req``: the one rule every phone
+        approval path reads -- the numbered listing, an activated session's
+        pending request, and a room request.
+
+        ``explicit``: the request is protected (the approval screen's
+        ``flags.protected`` or a room record's ``protected``), outward
+        (:meth:`_outward`: it publishes or sends -- git push, gh pr, mail,
+        uploads, a sending tool), or its action is longer than the 1400
+        characters any phone path shows. ``cut``: the action is longer than
+        ``shown``, the characters THIS path shows. ``approvable`` is
+        neither: an explicit or cut request is approved at the computer,
+        never by a yes from the phone. A denial needs no reading; whether a
+        path accepts one is that path's own rule.
+
+        ``action`` is the rendered action without the gate's statement
+        (:func:`_said_and_action`); the outward verdict is read from the
+        raw request, never from it."""
+        flags = req.get("flags") or {}
+        protected = bool(flags.get("protected") or req.get("protected"))
+        explicit = protected or len(action) > 1400 or self._outward(req)
+        cut = len(action) > shown
+        return {"explicit": explicit, "cut": cut,
+                "approvable": not explicit and not cut}
 
     def _outward(self, req: dict) -> bool:
         """True when the request is outward: it publishes or sends
