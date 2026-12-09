@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — the ELN is chosen in Settings, for any Chemotion instance
+
+- **Settings > Electronic Lab Notebook (Chemotion)** takes the ELN's address
+  as the browser shows it (`https://eln.example.org/home` is stored as
+  `https://eln.example.org`), refuses plain http to another machine and an
+  address with a user name or password, and "Test connection" reads the
+  person's collections with one GET. The token is stored like every other key,
+  under Diagnosis & API key (`CHEMOTION_API_TOKEN`). Before, the address could
+  only be written into the settings file by hand, and a missing token pointed
+  at `delfin-agent key set`, which does not exist; it now names
+  `delfin-agent credentials set`.
+
 ### Fixed — a text write can no longer destroy a binary file, and undo returns its bytes
 
 - **`write_file` (and `edit_file`, `multi_edit`) refuse to replace an existing

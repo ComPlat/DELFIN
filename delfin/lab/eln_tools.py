@@ -41,6 +41,7 @@ from pathlib import Path
 import fnmatch
 import json
 import os
+from urllib.parse import urlsplit, urlunsplit
 from typing import Optional
 
 from . import eln_api, eln_write
@@ -82,6 +83,107 @@ def base_url() -> str:
         return str(got or "").strip().rstrip("/")
     except Exception:                                   # noqa: BLE001
         return ""
+
+
+#: Paths of Chemotion's web front end. A person copies the address from the
+#: browser, where it ends in one of these; the API lives at the origin.
+_FRONTEND_PATHS = ("/home", "/mydb", "/welcome", "/about")
+
+
+def normalize_base_url(text: str) -> str:
+    """The ELN address a person typed, as :func:`base_url` stores it.
+
+    Accepts what a browser shows (``https://eln.example.org/home``) and
+    returns the address the API is under (``https://eln.example.org``).
+    Raises ``ValueError`` for anything that is not one: no scheme or host,
+    a scheme other than http(s), plain http to another machine (the token
+    travels in a header), or a user name or password in the address.
+    An empty text returns "" (the setting is cleared).
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    if "://" not in raw:
+        raw = "https://" + raw
+    try:
+        parts = urlsplit(raw)
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError(f"not an address: {exc}") from None
+    scheme = (parts.scheme or "").lower()
+    host = (parts.hostname or "").lower()
+    if scheme not in ("http", "https") or not host:
+        raise ValueError("the address needs https:// and a host name")
+    if parts.username or parts.password:
+        raise ValueError("the address must not carry a user name or password; "
+                         f"the token is stored separately as {eln_api.TOKEN_NAME}")
+    netloc = host if port is None else f"{host}:{port}"
+    url = urlunsplit((scheme, netloc, "", "", ""))
+    if scheme == "http" and not eln_api.is_loopback(url):
+        raise ValueError("use https:// -- over plain http the token would be "
+                         "readable on the network (http is only for this machine)")
+    path = parts.path.rstrip("/")
+    for front in _FRONTEND_PATHS:
+        if path == front or path.endswith(front):
+            path = path[: -len(front)]
+            break
+    return url + path.rstrip("/")
+
+
+def save_base_url(text: str, settings_path=None) -> str:
+    """Store the ELN address in the person's settings; return what was stored.
+
+    The value is validated by :func:`normalize_base_url` first, so a refused
+    address leaves the settings unchanged.
+    """
+    url = normalize_base_url(text)
+    from delfin.user_settings import load_settings, save_settings
+    payload = load_settings(settings_path) or {}
+    lab = dict(payload.get("lab") or {})
+    eln = dict(lab.get("eln") or {})
+    eln["base_url"] = url
+    lab["eln"] = eln
+    payload["lab"] = lab
+    save_settings(payload, settings_path)
+    return url
+
+
+def token_present() -> bool:
+    """Is a token stored under :data:`eln_api.TOKEN_NAME`? Never its value."""
+    try:
+        return bool(_credential(eln_api.TOKEN_NAME))
+    except Exception:                                   # noqa: BLE001
+        return False
+
+
+def check_connection(transport=None) -> dict:
+    """One read against the configured ELN: does the address and token work?
+
+    Returns ``{"ok", "url", "token", "collections", "error"}``. ``url`` is
+    the display form (no user name, no query); ``collections`` lists the
+    labels of the person's own collections; ``error`` is the client's
+    refusal, which names the credential's NAME and never its value. Sends
+    one GET; changes nothing on the server.
+    """
+    url = base_url()
+    result = {"ok": False, "url": eln_api.display_url(url),
+              "token": token_present(), "collections": [], "error": ""}
+    if not url:
+        result["error"] = "no ELN address set"
+        return result
+    if not result["token"]:
+        result["error"] = f"no {eln_api.TOKEN_NAME} stored"
+        return result
+    try:
+        answer = _client(transport=transport).collections()
+    except eln_api.ClientError as exc:
+        result["error"] = str(exc)
+        return result
+    own = (answer or {}).get("own") if isinstance(answer, dict) else None
+    result["collections"] = [str((c or {}).get("label") or "")
+                             for c in (own or []) if isinstance(c, dict)]
+    result["ok"] = True
+    return result
 
 
 def _credential(name: str) -> str:
