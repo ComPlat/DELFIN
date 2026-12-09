@@ -32,6 +32,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and every other host are placed exactly as before; a partition from the
   settings or `DELFIN_SLURM_PARTITIONS` still wins.
 
+### Fixed — the Genarris install checks the installed package, not its clone
+
+- **`install_csp_tools.sh` runs its Python checks from `/`.** It works inside
+  the Genarris clone, and `python -c` puts the current directory first on
+  `sys.path`, so `import gnrs` found the clone: the SWIG wrapper
+  `pygenarris_mpi.py` the wheel leaves out was "added" to the clone instead of
+  site-packages, and the load check imported the clone, which has no compiled
+  extension -- "C extension verification failed", reported as an MPI mismatch,
+  on a build that was fine. `py_probe` runs each check (module present,
+  installed path, extension load, mpi4py's libmpi, version) from `/`, with a
+  relative interpreter path resolved first.
+
 ### Fixed — a text write can no longer destroy a binary file, and undo returns its bytes
 
 - **`write_file` (and `edit_file`, `multi_edit`) refuse to replace an existing
