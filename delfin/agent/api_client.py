@@ -13778,6 +13778,11 @@ def _role_defers(role: str) -> bool:
 _MODULE_TOOL_NAMES: dict[str, frozenset[str]] = {
     "documents": _OFFICE_TOOL_NAMES,
     "notebook": frozenset({"notebook_read", "notebook_edit"}),
+    # A research request names PubChem, a DOI or the literature; with
+    # verify_source deferred the model never saw it and took web_search
+    # and web_fetch for every compound value and DOI instead (2026-12-09:
+    # 12 searches and 8 fetches through a reader proxy, no verify_source).
+    "web": frozenset({"verify_source"}),
 }
 
 
