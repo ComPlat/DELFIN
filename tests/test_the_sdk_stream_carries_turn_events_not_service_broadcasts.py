@@ -21,8 +21,28 @@ from __future__ import annotations
 
 import pytest
 
-from delfin.agent.sdk import SDKError
-from delfin.agent.sdk._service import OverService
+try:
+    from delfin.agent.sdk import SDKError
+    from delfin.agent.sdk._service import OverService
+except ImportError:  # the package is the bundle's own: a base tree has none
+    class _Absent:
+        """Stands in for the package where it does not exist.
+
+        This file has to COLLECT on a base, or the duty reports a usage error
+        instead of a red test and learns nothing about the change. Every use
+        below therefore fails its own test, which is the verdict.
+        """
+
+        def __init__(self, what: str) -> None:
+            object.__setattr__(self, "_what", what)
+
+        def _fail(self, *a, **k):
+            raise AssertionError(
+                f"delfin.agent.sdk is absent from this tree ({self._what})")
+
+        __getattr__ = __call__ = __iter__ = __len__ = _fail
+
+    SDKError = OverService = _Absent("delfin.agent.sdk")
 
 
 class _Connection:
@@ -41,7 +61,6 @@ class _Connection:
     def send(self, method, params=None):
         return 1
 
-
 def _service(events: list[dict]) -> OverService:
     backend = OverService.__new__(OverService)
     backend._client = _Connection(events)
@@ -49,7 +68,6 @@ def _service(events: list[dict]) -> OverService:
     backend.workspace = "."
     backend.options = {}
     return backend
-
 
 def test_a_service_broadcast_does_not_end_the_turn():
     """A ``session.summary`` for this session is skipped, and the turn goes on."""
@@ -71,7 +89,6 @@ def test_a_service_broadcast_does_not_end_the_turn():
             break
     assert seen == ["turn.started", "text.ended", "turn.ended"], seen
 
-
 def test_a_name_the_protocol_does_not_declare_still_raises():
     """Fail closed: an undeclared name is an error, not a row to skip."""
     events = [
@@ -85,7 +102,6 @@ def test_a_name_the_protocol_does_not_declare_still_raises():
     with pytest.raises(SDKError) as raised:
         backend._next_turn_event(after, None, 5)
     assert "sdk.invented.this" in str(raised.value)
-
 
 def test_the_session_broadcast_of_another_session_is_not_this_turns():
     """A summary naming a different session is filtered out entirely."""

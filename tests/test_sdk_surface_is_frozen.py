@@ -19,12 +19,32 @@ from pathlib import Path
 
 import pytest
 
-from delfin.agent.sdk import __all__ as SDK_ALL
-from delfin.agent.sdk import SDK_VERSION
-from delfin.agent.sdk import events as sdk_events
+try:
+    from delfin.agent.sdk import __all__ as SDK_ALL
+    from delfin.agent.sdk import SDK_VERSION
+    from delfin.agent.sdk import events as sdk_events
+except ImportError:  # the package is the bundle's own: a base tree has none
+    class _Absent:
+        """Stands in for the package where it does not exist.
+
+        This file has to COLLECT on a base, or the duty reports a usage error
+        instead of a red test and learns nothing about the change. Every use
+        below therefore fails its own test, which is the verdict.
+        """
+
+        def __init__(self, what: str) -> None:
+            object.__setattr__(self, "_what", what)
+
+        def _fail(self, *a, **k):
+            raise AssertionError(
+                f"delfin.agent.sdk is absent from this tree ({self._what})")
+
+        __getattr__ = __call__ = __iter__ = __len__ = _fail
+
+    SDK_ALL = SDK_VERSION = sdk_events = _Absent("delfin.agent.sdk")
+
 
 FIXTURE = Path(__file__).parent / "fixtures" / "sdk_surface.json"
-
 
 def _surface() -> dict:
     """What this build actually exposes, as the fixture records it."""
@@ -36,10 +56,8 @@ def _surface() -> dict:
         "event_names": sorted(sdk_events.EVENT_NAMES),
     }
 
-
 def _recorded() -> dict:
     return json.loads(FIXTURE.read_text(encoding="utf-8"))
-
 
 def test_the_surface_matches_the_fixture_or_the_version_moved():
     """Compare every part; a difference is only allowed with a new version.
@@ -67,7 +85,6 @@ def test_the_surface_matches_the_fixture_or_the_version_moved():
         + ", ".join(changed)
         + f". Update {FIXTURE.name} with the new surface.")
 
-
 def test_every_public_name_is_importable_and_called_by_the_docs():
     """A name in ``__all__`` must exist, and the guide must show the same set.
 
@@ -85,14 +102,12 @@ def test_every_public_name_is_importable_and_called_by_the_docs():
     for name in SDK_ALL:
         assert name in text, f"docs/SDK.md never mentions the public {name}"
 
-
 def test_the_event_vocabulary_is_the_protocol_s_own():
     """No second vocabulary: the SDK's names are ``protocol.EVENTS``' keys."""
     from delfin.agent.service import protocol
 
     assert sdk_events.EVENT_NAMES == frozenset(protocol.EVENTS)
     assert len(sdk_events.EVENT_NAMES) == len(protocol.EVENTS)
-
 
 def test_an_invented_event_name_is_refused():
     """The check above is not vacuous: a name outside the table raises."""

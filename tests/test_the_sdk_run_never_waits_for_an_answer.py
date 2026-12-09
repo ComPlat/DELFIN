@@ -33,7 +33,27 @@ from __future__ import annotations
 
 import pytest
 
-from delfin.agent.sdk._service import OverService
+try:
+    from delfin.agent.sdk._service import OverService
+except ImportError:  # the package is the bundle's own: a base tree has none
+    class _Absent:
+        """Stands in for the package where it does not exist.
+
+        This file has to COLLECT on a base, or the duty reports a usage error
+        instead of a red test and learns nothing about the change. Every use
+        below therefore fails its own test, which is the verdict.
+        """
+
+        def __init__(self, what: str) -> None:
+            object.__setattr__(self, "_what", what)
+
+        def _fail(self, *a, **k):
+            raise AssertionError(
+                f"delfin.agent.sdk is absent from this tree ({self._what})")
+
+        __getattr__ = __call__ = _fail
+
+    OverService = _Absent("delfin.agent.sdk._service")
 
 
 class ScriptedService:
