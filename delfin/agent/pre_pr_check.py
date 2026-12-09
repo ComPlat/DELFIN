@@ -280,7 +280,11 @@ INVARIANT_SUITES = (
     "tests/test_tool_schema_budget.py",                        # schema budget
     "tests/test_the_tool_surface_is_exercised.py",             # tool inventory
     "tests/test_every_file_has_a_licence_by_reuse.py",         # licence guard
-    "tests/test_license_guard.py"
+    "tests/test_license_guard.py",
+    # The two repo-wide ratchets the land stage once re-implemented as its own
+    # weaker selections; they read the whole tree, so no diff selects them.
+    "tests/test_no_silent_fail_open_in_a_security_module.py",  # fail-open census
+    "tests/test_a_test_is_bound_to_delfin_not_to_a_machine.py",  # host binding
 )
 
 
