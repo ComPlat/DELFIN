@@ -51,7 +51,13 @@ def test_every_piece_is_in_the_protected_zone():
     regex does not match, so ``protected_reason`` returns "" and an unattended
     loop may rewrite the scanner it is judged by.
     """
-    unguarded = [p for p in _pieces()
+    # The premise, asserted: with no pieces on disk the list below is empty
+    # and this test passes without having looked at anything. That is the
+    # green-by-absence the split's own guard test exists to catch, so each
+    # test here re-states it -- a run on a tree without the pieces is red.
+    pieces = _pieces()
+    assert pieces, "no verify_guard pieces on disk: nothing to check"
+    unguarded = [p for p in pieces
                  if not auto_guard.protected_reason(f"delfin/agent/{p.name}")]
     assert not unguarded, (
         "these verify_guard pieces are outside the protected zone, so an "
@@ -66,6 +72,7 @@ def test_the_facade_itself_is_still_guarded():
     Without this, the test above would pass on a tree where the whole zone
     collapsed -- it only ever asserts a positive.
     """
+    assert _pieces(), "no verify_guard pieces on disk: the zone is untested"
     assert auto_guard.protected_reason("delfin/agent/verify_guard.py")
 
 
@@ -90,6 +97,7 @@ def test_a_file_that_only_looks_like_a_guard_is_not_protected(name):
     the opposite of what it is here to prove. The path stays a full path in
     ``name``; only the label is short.
     """
+    assert _pieces(), "no verify_guard pieces on disk: no neighbour to tell apart"
     assert auto_guard.protected_reason(name) == ""
 
 
@@ -102,8 +110,10 @@ def test_the_fail_open_census_can_read_every_piece():
     """
     from delfin.agent import auto_guard as _ag
 
+    pieces = _pieces()
+    assert pieces, "no verify_guard pieces on disk: the census reads nothing"
     named = {f"delfin/agent/{n}.py" for n in _ag._GUARD_MODULES}
-    missing = [p.name for p in _pieces()
+    missing = [p.name for p in pieces
                if f"delfin/agent/{p.name}" not in named]
     assert not missing, (
         f"the fail-open census does not scan {missing}: their broad handlers "
@@ -125,7 +135,9 @@ def test_the_moved_handlers_are_all_marked_best_effort():
         silent_handlers,
     )
 
-    found = {p.name: silent_handlers(p) for p in _pieces()}
+    pieces = _pieces()
+    assert pieces, "no verify_guard pieces on disk: the property is unread"
+    found = {p.name: silent_handlers(p) for p in pieces}
     unmarked = {name: rows for name, rows in found.items() if rows}
     assert not unmarked, (
         "a moved scanner body carries an unmarked silent broad handler; the "
