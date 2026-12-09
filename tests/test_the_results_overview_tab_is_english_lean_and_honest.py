@@ -22,6 +22,7 @@ Output:
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import threading
 import time
@@ -92,6 +93,8 @@ def test_the_redox_headers_name_the_fc_reference():
 
 
 def test_the_texmf_tree_is_removed_after_the_pdf_run(tmp_path, monkeypatch):
+    import shutil
+
     seen = {}
 
     def fake_run(argv, cwd=None, env=None, **kwargs):
@@ -102,6 +105,11 @@ def test_the_texmf_tree_is_removed_after_the_pdf_run(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(argv, 0, b"", b"")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
+    # The export's PATH diagnosis (shutil.which) runs BEFORE subprocess.run
+    # and would walk out on a compute node without pdflatex -- the stub
+    # keeps the temp-tree contract testable regardless of the host.
+    monkeypatch.setattr(shutil, "which",
+                        lambda name: "/usr/bin/pdflatex" if name == "pdflatex" else None)
     panel = _panel(tmp_path)
     calc = tmp_path / "c"
     calc.mkdir()

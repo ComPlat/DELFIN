@@ -204,6 +204,8 @@ def test_pdflatex_runs_without_shell_escape_and_reads_only_its_directory(
     """
     import subprocess
 
+    import shutil
+
     from delfin.dashboard import tab_results_overview as tab
 
     calls = []
@@ -215,6 +217,10 @@ def test_pdflatex_runs_without_shell_escape_and_reads_only_its_directory(
         return subprocess.CompletedProcess(argv, 0, b"", b"")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
+    # Compute nodes have no pdflatex; the export's PATH check would exit
+    # before subprocess.run. The stub keeps this argv pin machine-independent.
+    monkeypatch.setattr(shutil, "which",
+                        lambda name: "/usr/bin/pdflatex" if name == "pdflatex" else None)
 
     class _Ctx:
         calc_dir = str(tmp_path)

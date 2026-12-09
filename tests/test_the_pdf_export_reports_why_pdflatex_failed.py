@@ -175,6 +175,8 @@ def test_the_format_seed_reports_when_no_candidate_exists(tmp_path):
 
 def test_the_security_pins_survive_in_the_argv(tmp_path, monkeypatch):
     """The shell-escape ban and the openin restriction stay in the call."""
+    import shutil
+
     calls = []
 
     def fake_run(argv, cwd=None, **kwargs):
@@ -184,6 +186,13 @@ def test_the_security_pins_survive_in_the_argv(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(argv, 0, b"", b"")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
+    # The export's diagnosis walks out early when shutil.which reports the
+    # binary missing -- which is TRUE on the compute nodes (no pdflatex
+    # there) and would make this argv contract untestable outside a
+    # TeX-Live machine. The stub binds the test to the argv, not the host.
+    monkeypatch.setattr(shutil, "which",
+                        lambda name: "/usr/bin/pdflatex" if name == "pdflatex" else None)
+
     panel = _panel_with_one_row(tmp_path)
     panel._on_export_latex()
     argv = [a for a in calls if a and a[0] == "pdflatex"][0]
