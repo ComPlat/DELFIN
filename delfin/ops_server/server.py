@@ -1975,20 +1975,32 @@ def _eln(name: str, arguments: dict) -> str:
 
 
 def tool_eln_find(collection: str = "", element: str = "samples",
-                  query: str = "", max_pages: int = 20) -> str:
-    """Chemotion ELN read: your collections, or the samples/reactions in one.
+                  query: str = "", max_pages: int = 20, smiles: str = "",
+                  inchikey: str = "") -> str:
+    """Chemotion ELN read: your collections, one collection's elements, or a STRUCTURE.
 
     ``element="collections"`` (no ``collection``) lists the collections
     this account can read, own and shared, with their ids. Any other
     element searches inside ``collection`` (its name or id), which the
     search needs. ``query`` is a JSON OBJECT as a string (the search body
-    the server takes). Nothing is written.
+    the server takes).
+
+    ``smiles`` or ``inchikey`` asks a different question -- "is this
+    MOLECULE in the notebook, whatever it was called" -- and is answered by
+    the structure the samples carry, not by their names: the SMILES is
+    canonicalised (RDKit) to the InChIKey the notebook stores, and a row
+    counts as a match only when its own molecule carries that exact key.
+    Give one of the two, never both. Nothing is written.
     """
     args: dict = {"element": element or "samples", "max_pages": max_pages}
     if collection:
         args["collection"] = collection
     if query:
         args["query"] = query
+    if smiles:
+        args["smiles"] = smiles
+    if inchikey:
+        args["inchikey"] = inchikey
     return _eln("eln_find", args)
 
 
