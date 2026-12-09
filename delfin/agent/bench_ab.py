@@ -42,6 +42,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -569,7 +570,7 @@ def gate_refusal(opts: dict, repo: Path | str = ".") -> str:
         head = resolve_commit(repo, str(opts.get("head") or ""))
     except AbRefused as exc:
         return str(exc)
-    if base == head and not opts.get("switch"):
+    if base == head and not opts.get("switch") and not opts.get("profile"):
         return ("--gate needs a comparison between two different commits; a "
                 "same-commit run measures sampling noise and cannot decide "
                 "acceptance either way")
@@ -967,6 +968,108 @@ def switch_key_refusal(key: str, *, provider: str = "") -> str:
     return ""
 
 
+@dataclass(frozen=True)
+class HarnessProfile:
+    """A NAMED set of harness settings, moved together as ONE declared axis.
+
+    ``--switch`` moves one key. A harness *profile* is the case a single key
+    cannot express: "the classifier AND the verify nudge off", or two
+    compaction settings together. The pair is still ONE axis -- the profile has
+    a name, and the name is what the report credits the difference to -- so
+    moving several keys together does not turn the comparison into a
+    multi-factor experiment that cannot attribute its own result.
+
+    WHY THIS IS NOT A SECOND ``--switch`` IMPLEMENTATION. The settings go
+    through the SAME ``_child_env(switch=...)`` channel, the SAME
+    ``switch_key_refusal`` per-key gate, the SAME same-commit rule and the SAME
+    ``TaskAB`` intervals. What is added is a name and the permission to carry
+    more than one key under it; nothing is measured differently.
+    """
+
+    name: str
+    settings: dict[str, str]
+
+
+#: Separates the profile's NAME from its settings in ``--profile``.
+_PROFILE_ASSIGN = "="
+#: Separates the profile's settings from each other.
+_PROFILE_SETTING_SEP = ","
+#: A profile name is short and printable: it appears in the report's axis line
+#: and in a saved JSON report, so it carries no spaces or control characters.
+_PROFILE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$")
+
+
+def parse_harness_profile(text: str) -> HarnessProfile:
+    """``NAME=K=V[,K=V...]`` as a :class:`HarnessProfile`; malformed is refused.
+
+    Refusals name the offending part instead of returning an empty profile: an
+    empty profile is a declared axis with nothing in it, which is the
+    "axis that cannot fail" defect this file already refuses elsewhere.
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        raise AbRefused("--profile needs NAME=KEY=VALUE[,KEY=VALUE]; got an "
+                        "empty declaration")
+    name, sep, body = raw.partition(_PROFILE_ASSIGN)
+    name = name.strip()
+    if not sep or not name:
+        raise AbRefused(
+            f"--profile {text!r} needs NAME=KEY=VALUE: the part before the "
+            f"first '=' is the profile's name, so a person reading the report "
+            f"can say which profile the difference belongs to")
+    if not _PROFILE_NAME_RE.match(name):
+        raise AbRefused(
+            f"--profile name {name!r} is not usable: it appears in the "
+            f"report's axis line, so it is 1-40 characters of letters, "
+            f"digits, '.', '_' or '-', starting with a letter or digit")
+    settings: dict[str, str] = {}
+    for item in body.split(_PROFILE_SETTING_SEP):
+        item = item.strip()
+        if not item:
+            continue
+        key, has_value, value = item.partition(_PROFILE_ASSIGN)
+        key = key.strip()
+        # An empty VALUE is refused too, as ``--switch K=`` is: a setting with
+        # no value is not a declared axis.
+        if not has_value or not key or not value.strip():
+            raise AbRefused(
+                f"--profile {name}: setting {item!r} is not KEY=VALUE, so the "
+                f"declaration reads as NAME=VALUE rather than "
+                f"NAME=KEY=VALUE[,KEY=VALUE]. A setting with no value cannot "
+                f"be told from the OFF arm, so the pair would compare the "
+                f"profile with itself")
+        if key in settings:
+            raise AbRefused(
+                f"--profile {name}: {key} is declared twice. Two values for "
+                f"one key would leave the worker env holding whichever came "
+                f"last, and the report claiming a setting the attempt never ran")
+        settings[key] = value.strip()
+    if not settings:
+        raise AbRefused(
+            f"--profile {name} declares no settings: an empty profile moves "
+            "nothing, so its difference would be zero by construction and "
+            "would read as 'no effect' rather than 'no axis'")
+    return HarnessProfile(name=name, settings=settings)
+
+
+def harness_profile_refusal(profile: HarnessProfile, *,
+                            provider: str = "") -> str:
+    """Why ``profile`` may not be a declared axis, or "" when it may.
+
+    Each setting goes through ``switch_key_refusal`` -- the SAME gate a single
+    ``--switch`` passes -- so a profile cannot become the hole that lets
+    ``HOME``, ``PYTHONPATH``, an XDG root, a state root or a credential into the
+    attempt. A profile that admitted one of those would undo the pair's own
+    isolation while still printing "the sides differ in the profile".
+    """
+    for key in sorted(profile.settings):
+        why = switch_key_refusal(key, provider=provider)
+        if why:
+            return (f"--profile {profile.name}: "
+                    f"{why.replace('--switch', 'setting')}")
+    return ""
+
+
 def _child_env(worktree: Path, home: Path, seed: str,
                temperature: str, *, parent: Optional[dict] = None,
                provider: str = "", switch: Optional[dict] = None) -> dict[str, str]:
@@ -1158,6 +1261,11 @@ class ABReport:
     #: The declared axis of a same-commit pair (``bench ab --switch``).
     #: Empty on the default route, whose axis is the commit itself.
     switch: dict[str, str] = field(default_factory=dict)
+    #: The declared harness PROFILE (``bench ab --profile``): a named set of
+    #: settings moved together as one axis. ``{"name": str, "settings": {k: v}}``,
+    #: empty when none was declared. Carried beside ``switch`` because the
+    #: report credits the difference to the profile's NAME, not to each key.
+    profile: dict[str, Any] = field(default_factory=dict)
 
     @property
     def n_no_difference(self) -> int:
@@ -1375,6 +1483,7 @@ class ABReport:
             "seed": self.seed,
             "temperature": self.temperature,
             "switch": dict(self.switch),
+            "profile": dict(self.profile),
             "same_commit": self.base.commit == self.head.commit,
             "interval_method": INTERVAL_METHOD,
             "interval_why": INTERVAL_WHY,
@@ -1416,8 +1525,18 @@ def format_report(rep: ABReport) -> str:
         lines.append("  NOTE: both sides are the SAME COMMIT — this measures "
                      "sampling noise alone, and any difference reported here "
                      "is a false positive by construction.")
-    if rep.switch:
-        axis = ", ".join(f"{k}={v}" for k, v in sorted(rep.switch.items()))
+    if rep.profile or rep.switch:
+        # A declared PROFILE is credited by its NAME: the settings are listed
+        # beside it, but the axis a reader carries into the next experiment is
+        # "profile X on vs off", not five keys moved at once. A bare --switch
+        # keeps the KEY=VALUE form it has always had.
+        if rep.profile:
+            settings = ", ".join(f"{k}={v}" for k, v in
+                                 sorted(rep.profile.get("settings", {}).items()))
+            axis = f"profile {rep.profile.get('name', '?')} ({settings})"
+        else:
+            axis = "switch " + ", ".join(
+                f"{k}={v}" for k, v in sorted(rep.switch.items()))
         # ``run`` refuses a switch pair whose sides resolve different commits,
         # so a report built by ``run`` always reaches this with one commit.
         # The sentence states what THIS report holds, though, because a caller
@@ -1777,6 +1896,7 @@ def run(*,
         temperature: str = "",
         noise_from: str = "",
         switch: dict[str, str] | None = None,
+        profile: str = "",
         log: Callable[[str], None] = print,
         after_sides: Optional[Callable[[dict[str, Path]], None]] = None,
         ) -> ABReport:
@@ -1851,16 +1971,47 @@ def run(*,
             raise AbRefused(
                 f"--switch needs KEY=VALUE (got {key!r}={value!r}); an empty "
                 "key or value is not a declared axis")
-    # ONE axis. A same-commit pair with two switches would confound them:
-    # a difference could not be attributed to either, and the one-instrument
-    # rule this form exists to keep would be broken silently. Checked BEFORE
-    # the per-key gate, so two axes are always answered as "two axes" even
-    # when one of the names is also unreadable.
-    if len(switch) > 1:
+
+    # --- the harness profile -------------------------------------------
+    # A PROFILE is the named form of the same axis: several registered switches
+    # moved together under one name. It exists because the refusal below -- one
+    # switch per pair -- makes a harness setting that needs two keys
+    # inexpressible, and the goal names exactly that case (two compaction
+    # settings). The attribution the one-switch rule protects is kept by the
+    # NAME: the report credits the difference to the profile, not to each key.
+    #
+    # A profile and a --switch cannot both be declared. Two declared axes are
+    # two axes however they are spelled, so the same refusal applies -- the
+    # profile is a form of the single-axis rule, never an exemption from it.
+    declared = parse_harness_profile(profile) if str(profile or "").strip() else None
+    if declared is not None and switch:
+        raise AbRefused(
+            f"--profile {declared.name} and --switch "
+            f"({', '.join(sorted(switch))}) are two declared axes; a pair "
+            "compares ONE axis, so state the harness settings as the "
+            "profile alone or run one pair per switch")
+    # The per-key gate a single --switch already passes. Run for the profile's
+    # settings too, so a profile is never the hole that lets HOME, PYTHONPATH,
+    # an XDG root, a state root or a credential into the attempt.
+    if declared is not None:
+        why = harness_profile_refusal(declared, provider=provider)
+        if why:
+            raise AbRefused(why)
+        switch = dict(declared.settings)
+    # ONE axis. A same-commit pair with two independent switches would confound
+    # them: a difference could not be attributed to either, and the
+    # one-instrument rule this form exists to keep would be broken silently.
+    # Checked BEFORE the per-key gate, so two axes are always answered as "two
+    # axes" even when one of the names is also unreadable. A declared PROFILE
+    # is exempt because its name IS the single axis; an undeclared multi-key
+    # --switch is still refused.
+    if declared is None and len(switch) > 1:
         raise AbRefused(
             f"--switch declares {len(switch)} axes "
             f"({', '.join(sorted(switch))}); a pair compares ONE switch, so "
-            "run one pair per switch")
+            "run one pair per switch, or name them as one harness profile "
+            "(--profile NAME=K=V,K=V) so the difference is credited to the "
+            "profile")
     # Each axis has to be a behaviour switch the product reads, and none of
     # them may be a key the pair's own isolation rests on: _child_env applies
     # the switch LAST, so HOME / PYTHONPATH / a state root named here would
@@ -1994,7 +2145,10 @@ def run(*,
                       unmatched_tags=sorted(set(unmatched_tags)),
                       unmatched_files=sorted(set(unmatched_files)),
                         selection="; ".join(selection_parts),
-                        switch=switch)
+                        switch=switch,
+                        profile=({"name": declared.name,
+                                 "settings": dict(declared.settings)}
+                                if declared is not None else {}))
     if baseline is not None:
         # ``_baseline_ids`` is a field of the CHECK, not of the report: it stays
         # out of the document a person reads and out of the saved baseline.
@@ -2148,4 +2302,5 @@ def _cmd_options_from_args(args: Any) -> dict[str, Any]:
         "temperature": getattr(args, "temperature", "") or "",
         "noise_from": getattr(args, "noise_from", "") or "",
         "switch": _switch("ab_switch"),
+        "profile": str(getattr(args, "ab_profile", "") or "").strip(),
     }

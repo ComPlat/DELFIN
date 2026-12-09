@@ -757,6 +757,7 @@ delfin/
   xtb_crest.py             # xTB / GOAT / CREST / ALPB solvation workflows
   imag.py, cli_imag.py     # imaginary-frequency elimination
   co2/                     # CO2 coordinator
+  analysis/                # results overview: per-stage tables, SMILES and exports
 
   # ── Structure generation ──
   manta/                   # the coordination-structure engine (~120 modules)
@@ -769,6 +770,7 @@ delfin/
   fffree/                  # force-field-free aromatic bond targets (vendored data)
   topology_hard_gate.py    # optional SMILES-vs-XYZ topology gate
   ml_train/                # build, train and evaluate chemistry models
+  ontology/                # typed, domain-neutral core (units, PROV, rules) + domain packs
 
   # ── ORCA and recovery ──
   orca.py                  # running ORCA, retries

@@ -487,6 +487,13 @@ INVARIANT_SUITES = (
     "tests/test_the_tool_surface_is_exercised.py",             # tool inventory
     "tests/test_every_file_has_a_licence_by_reuse.py",         # licence guard
     "tests/test_license_guard.py",
+    # The two repo-wide ratchets the land stage USED TO re-implement as its own
+    # selections (a weaker second copy: a whole-file AST read of every changed
+    # module, no `# best-effort:` marker, no shrinking pin). They read the whole
+    # tree, so no diff selects them; naming them here is what puts them on the
+    # MERGED tree and on the base as its control, which the copies never did.
+    "tests/test_no_silent_fail_open_in_a_security_module.py",  # fail-open census
+    "tests/test_a_test_is_bound_to_delfin_not_to_a_machine.py",  # host binding
 )
 
 
@@ -519,10 +526,13 @@ INVARIANT_SUITES = (
 ENUMERATOR_GLOB = "tests/test_every_*.py"
 
 
-def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str]:
+def consuming_tests(wt: Path, base: str = "origin/main",
+                    rev: str = "HEAD") -> tuple[list[str], str]:
     """The test files that CONSUME what the branch changed, mechanically.
 
-    Input: the member's worktree and its base. Output: ``(tests, why)``
+    Input: the member's worktree, its base, and the tip to measure (``rev``:
+    ``HEAD`` for the member's own worktree, another ref for a replay of a
+    landed branch). Output: ``(tests, why)``
     where ``tests`` are paths of ``tests/*.py`` relative to the worktree,
     sorted, and ``why`` is "" or one sentence saying what could not be read
     (then ``tests`` is empty, because a partial duty run would report green
@@ -549,7 +559,7 @@ def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str
     """
     import re
     from . import member_files
-    files = git(["diff", "--name-only", f"{base}...HEAD"], wt).stdout.split()
+    files = git(["diff", "--name-only", f"{base}...{rev}"], wt).stdout.split()
     if not files:
         return [], "the branch changes nothing beyond its base"
     changed_tests = sorted(f for f in files
@@ -557,7 +567,8 @@ def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str
     product = [f for f in files
                if not f.startswith("tests/") and f.endswith(".py")]
     try:
-        listing = git(["ls-files", "tests/"], wt).stdout.split()
+        listing = git(["ls-tree", "-r", "--name-only", rev, "tests/"],
+                      wt).stdout.split()
     except Exception as exc:
         return [], f"the branch's test files cannot be listed ({exc})"
     # Item 11: the invariant lists are taken from the BASE's listing, not the
@@ -600,7 +611,22 @@ def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str
         # unrelated suites -- on the w85 diff the loose form selected 110
         # of 575 files, the suite by another name.
         rel = f[len("delfin/"):] if f.startswith("delfin/") else f
-        needles.append(re.escape(rel[:-3]))                 # agent/swarm/land
+        # A NESTED module ("agent/swarm/land") trims to a path fragment no prose
+        # carries. A TOP-LEVEL one ("cli.py") trims to the bare word "cli":
+        # measured on this tree, 1790 of 3697 test modules contain it, so a
+        # bundle touching delfin/cli.py selected 1830 files and the duty ran out
+        # of budget without measuring ("NOT measured, not green"). That is the
+        # loose form the note above says was removed -- it was removed for
+        # nested modules only, and the w85 diff had no top-level one. A
+        # top-level module is consumed by its dotted path, its
+        # ``from delfin import <stem>`` form, or its literal file path.
+        if "/" in rel[:-3]:
+            needles.append(re.escape(rel[:-3]))             # agent/swarm/land
+        else:
+            needles.append(rf"\bdelfin\.{re.escape(stem)}\b")
+            needles.append(
+                rf"\bfrom\s+delfin\s+import\s+[^#\n]*\b{re.escape(stem)}\b")
+            needles.append(re.escape(f))
         parts = [x for x in p.with_suffix("").parts
                  if x not in ("delfin", "__init__")]
         for i in range(len(parts) - 1):
@@ -625,8 +651,19 @@ def consuming_tests(wt: Path, base: str = "origin/main") -> tuple[list[str], str
             tests.add(t)
             continue
         try:
-            text = member_files.read_text(wt, t, limit=1 << 22)
-        except OSError as exc:
+            if rev == "HEAD":
+                text = member_files.read_text(wt, t, limit=1 << 22)
+            else:
+                # A replay measures another tip, so the TEXT has to come from
+                # that tip too -- reading the worktree's copy would mix two
+                # trees into one selection. Read through the one reader of a
+                # revision's files (`quality.rev_blobs`).
+                from delfin.agent.quality import rev_blobs
+                got = rev_blobs(wt, rev, lambda p: p == t)
+                if not got:
+                    continue
+                text = got[0][1].decode("utf-8", "replace")
+        except (OSError, ValueError) as exc:
             return [], f"{t} cannot be read to see what it consumes ({exc})"
         if want.search(text):
             tests.add(t)
@@ -996,8 +1033,27 @@ def proof_refusal(wt: Path, base: str, *, run: str = "", tid: str = "") -> str:
     return ""
 
 
+def _resolved_base(wt: Path, base: str = "origin/main", *, run: str = "",
+                   repo=None) -> dict:
+    """The base this duty measures against, resolved ONCE (its one home).
+
+    Every duty of the land stage -- :func:`test_duty` and
+    :func:`land_check` -- starts here, so the wave's two phases cannot fetch
+    the same ref separately and disagree about what "main" was: they share one
+    resolution, one ``refreshed`` record and one SHA.
+
+    Output: :func:`landcheck.resolve_base`'s dict -- ``sha`` the commit, or
+    ``ok`` False with ``why`` for a ref that never resolved (the caller
+    REFUSES; a fall-back to the ref NAME would measure in the member's own
+    worktree after all, which is the defect this exists for). A value that is
+    not a git ref raises ``ValueError`` from :func:`landcheck.check_base`.
+    """
+    from . import landcheck
+    return landcheck.resolve_base(wt, base, run=run, repo=repo)
+
+
 def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "",
-              timeout: int = 7200) -> dict:
+              timeout: int = 7200, resolved: dict | None = None) -> dict:
     """The lander's test phase: the CONSUMING tests, both trees, once each.
 
     The land stage's test duty, as code the land stage provides and the
@@ -1030,6 +1086,27 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
     import tempfile
     import xml.etree.ElementTree as ET
     started = time.monotonic()
+    # Backlog 26: ``base`` reached git BY NAME from the member's worktree, so a
+    # member's own ``config.worktree`` chose what "origin/main" meant (measured
+    # 2026-12-06: a bundle fetched ITS main and measured clean against itself).
+    # Resolved ONCE, in the OPERATOR's repository, through the helper this duty
+    # shares with :func:`land_check` -- so the two phases of one landing measure
+    # against the same commit and neither re-fetches the ref.
+    try:
+        resolved = resolved or _resolved_base(wt, base, run=run)
+    except ValueError as exc:
+        return {"ok": False, "why": f"the base is not usable: {exc}", "tests": [],
+                "seconds": round(time.monotonic() - started, 1),
+                "pre_existing": [], "own": [], "recorded": False}
+    # A ref that never resolved names no commit at all. Falling back to the NAME
+    # would hand the unresolved name to every call below, i.e. measure against
+    # the member's own main after all. Refuse instead.
+    if not resolved.get("sha"):
+        return {"ok": False,
+                "why": f"the base is not usable: {resolved.get('why')}",
+                "tests": [], "seconds": round(time.monotonic() - started, 1),
+                "pre_existing": [], "own": [], "recorded": False}
+    base = str(resolved["sha"])
     tests, why = consuming_tests(wt, base)
     if why:
         return {"ok": False, "why": why, "tests": [], "seconds": 0.0,
@@ -1038,6 +1115,46 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
         return {"ok": False, "why": ("the branch adds or changes no test, and "
                                      "no test consumes what it changed"),
                 "tests": [], "seconds": round(time.monotonic() - started, 1),
+                "pre_existing": [], "own": [], "recorded": False}
+
+    # The SELECTION keeps a file the branch DELETED: that is what names the
+    # removal to a reader, and ``landcheck.removed_invariants`` reports it as a
+    # finding of its own. The RUN cannot take it -- pytest aborts the whole
+    # selection with exit 4 ("file or directory not found"), and the duty then
+    # reports no verdict rather than a measured one. Measured on a tests-only
+    # bundle that replaces one invariant suite with another: "the report has no
+    # test case for a selection of 51 (exit 4); nothing was measured". So the
+    # argv is what gets the guard, not the selection.
+    #
+    # The guard asks whether the BRANCH DELETED the path, not whether the file
+    # is absent from ``wt``: a caller may hand a tree that holds none of the
+    # selection yet (a bare directory in a test, a tree mid-archive), and
+    # dropping every such name left argv empty and returned before the cage --
+    # which is the run path ``test_rt_39`` pins. Only a path git records as
+    # deleted is unmeasurable, and only it is dropped; anything else is handed
+    # to pytest, whose verdict step (``landcheck.report_verdict``) refuses a
+    # run that collected nothing. Fail closed either way.
+    deleted: set[str] = set()
+    try:
+        gone = git(["diff", "--name-only", "--diff-filter=D", f"{base}...HEAD"], wt)
+        # An error EXIT (``git`` returns it, it does not raise) leaves the
+        # listing empty and the selection whole. That stays closed: a deleted
+        # path left in the argv is pytest's exit 4, which the verdict step
+        # below refuses. Refusing here instead would refuse every caller that
+        # hands a tree with no repository (``test_rt_39`` pins one).
+        deleted = set((gone.stdout or "").split())
+    except Exception as exc:  # noqa: BLE001 -- a listing that cannot run refuses
+        return {"ok": False, "why": ("the deleted paths cannot be listed, so "
+                                     "the run cannot be trusted to hold only "
+                                     f"measurable files ({exc})"), "tests": tests,
+                "seconds": round(time.monotonic() - started, 1),
+                "pre_existing": [], "own": [], "recorded": False}
+    runnable = [t for t in tests if t not in deleted]
+    if not runnable:
+        return {"ok": False, "why": ("every selected test file is one the branch "
+                                     "deleted, so there is nothing to run"),
+                "tests": tests,
+                "seconds": round(time.monotonic() - started, 1),
                 "pre_existing": [], "own": [], "recorded": False}
 
     def cases(report: Path) -> dict[str, str]:
@@ -1061,7 +1178,7 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
     try:
         run_branch_code([PYCI, "-m", "pytest", "-q", "-p", "no:cacheprovider",
                          *harness_pytest_args(report_dir, wt),
-                         f"--junitxml={branch_report}", *tests],
+                         f"--junitxml={branch_report}", *runnable],
                         wt, timeout=timeout, write=[report_dir])
         if not _junit_counts(branch_report)[0]:
             return {"ok": False,
@@ -1072,16 +1189,28 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
         try:
             _archive_tree(Path(wt), base, Path(base_tree))
             base_report = Path(report_dir) / "base.xml"
-            run_branch_code([PYCI, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-                             *harness_pytest_args(report_dir, base_tree),
-                             f"--junitxml={base_report}", *tests],
-                            base_tree, timeout=timeout, write=[report_dir])
-            if not _junit_counts(base_report)[0]:
-                return {"ok": False,
-                        "why": f"the control run left no verdict: {_junit_counts(base_report)[1]}",
-                        "tests": tests, "seconds": round(time.monotonic() - started, 1),
-                        "pre_existing": [], "own": [], "recorded": False}
-            on_branch, on_base = cases(branch_report), cases(base_report)
+            # The base tree is its own archive: a file the branch deleted is
+            # still THERE, and measuring it there is the control that says the
+            # removal changed an outcome. So each side is filtered by its own
+            # tree, not by the branch's.
+            on_base_side = [t for t in tests if (Path(base_tree) / t).is_file()]
+            # Every selected file new on the branch leaves the base side
+            # nothing to run, and pytest given no path collects the WHOLE
+            # suite of the base tree. Not run then: a branch failure with no
+            # base result already counts as the branch's own.
+            on_base: dict[str, str] = {}
+            if on_base_side:
+                run_branch_code([PYCI, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                                 *harness_pytest_args(report_dir, base_tree),
+                                 f"--junitxml={base_report}", *on_base_side],
+                                base_tree, timeout=timeout, write=[report_dir])
+                if not _junit_counts(base_report)[0]:
+                    return {"ok": False,
+                            "why": f"the control run left no verdict: {_junit_counts(base_report)[1]}",
+                            "tests": tests, "seconds": round(time.monotonic() - started, 1),
+                            "pre_existing": [], "own": [], "recorded": False}
+                on_base = cases(base_report)
+            on_branch = cases(branch_report)
             own = sorted(n for n, s in on_branch.items()
                          if s == "fail" and on_base.get(n) != "fail")
             pre_existing = sorted(n for n, s in on_branch.items()
@@ -1110,7 +1239,7 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
 
 
 def land_check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "",
-               timeout: int = 7200) -> dict:
+               timeout: int = 7200, resolved: dict | None = None) -> dict:
     """The lander's SELF-CHECK: the four measurements a brief cannot make.
 
     The one entry the CLI (``delfin-agent swarm wave land-test``), the MCP tool
@@ -1134,10 +1263,16 @@ def land_check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str =
     Kept separate from :func:`test_duty` rather than folded into it, because the
     two answer different questions: ``test_duty`` is "do the tests that consume
     this change pass", this one is "would this bundle have survived the review
-    that refused the last two". A caller that needs both (the stage) runs both.
+    that refused the last two". A caller that needs both (the stage) runs both,
+    and both start from :func:`_resolved_base`.
+
+    ``resolved`` is :func:`_resolved_base`'s answer when the caller already has
+    it: the two duties then measure against the SAME commit and the ref is
+    fetched once per landing, not once per phase.
     """
     from . import landcheck
-    return landcheck.run(wt, base, run=run, tid=tid, timeout=timeout)
+    return landcheck.run(wt, base, run=run, tid=tid, timeout=timeout,
+                         resolved=resolved)
 
 
 
