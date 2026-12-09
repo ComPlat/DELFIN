@@ -362,7 +362,7 @@ def test_the_door_takes_the_cage_and_the_defaults_from_roots_files(tmp_path, mon
         "DELFIN_AGENT_SANDBOX_NETWORK", "DELFIN_SETTINGS_DEFAULTS")}
     env["DELFIN_AGENT_SANDBOX"] = "bwrap"
     monkeypatch.setattr(os, "environ", env)     # the door writes os.environ: a private copy
-    monkeypatch.setattr(gate, "_root_file", lambda path: True)
+    monkeypatch.setattr("delfin.agent.install_env._root_file", lambda path: True)
     applied = gate.shared_install_env(root)
     assert applied == {"DELFIN_MCP_ISOLATION": "builtin",
                        "PLAYWRIGHT_BROWSERS_PATH": "/opt/delfin/ms-playwright",

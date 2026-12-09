@@ -43,7 +43,7 @@ _SERVER = Path(api.__file__).resolve().parent / "ops_server" / "server.py"
 _ELN_READS = ("eln_find", "eln_read", "eln_pending")
 
 #: The ELN writes: each needs one person's approval, in every mode.
-_ELN_WRITES = ("eln_draft", "eln_attach", "eln_approve")
+_ELN_WRITES = ("eln_draft", "eln_attach", "eln_approve", "eln_upload_run")
 
 
 def _perms(tmp_path, mode="default", **kw):
@@ -83,6 +83,7 @@ def test_an_eln_write_is_asked_about_in_the_modes_that_can_ask(
     args = ({"element": "samples", "name": "x", "collection_id": 1}
             if tool == "eln_draft" else
             {"path": "/tmp/x.json", "element_id": 1} if tool == "eln_attach"
+            else {"run_id": "run-1"} if tool == "eln_upload_run"
             else {"request_id": "r1"})
     # The gate is deny-by-default, so `out is not None` alone is satisfied by a
     # name nobody has ever heard of -- and measured, it is: an unknown name gets
@@ -99,14 +100,24 @@ def test_an_eln_write_is_asked_about_in_the_modes_that_can_ask(
         f"{out!r}")
 
 
-def test_the_write_refuses_a_bypass_session_without_an_approval(monkeypatch):
+def test_the_write_refuses_a_bypass_session_without_an_approval(monkeypatch,
+                                                               tmp_path):
     """The package's core rule, at the layer that enforces it.
 
     A bypass session has no dialog, so the MCP gate lets the call through.
     The write must then refuse on its own -- which is why the mode is not
     one of ``create_draft``'s parameters.
+
+    The shape precondition is satisfied first (a capture for ``sample.create``
+    exists), because this test measures the APPROVAL gate: without it the
+    refusal would be the shape gate's, and the assertion would pass for the
+    wrong reason.
     """
     from delfin.lab import eln_write, store
+
+    from _eln_fake import seed_captures
+    monkeypatch.setenv("DELFIN_ELN_CAPTURE",
+                       seed_captures(tmp_path / "captures"))
 
     class _Client:
         base_url = "http://eln.invalid"

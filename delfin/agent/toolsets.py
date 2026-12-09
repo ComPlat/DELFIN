@@ -260,6 +260,12 @@ _REQUEST_TERMS: dict[str, tuple[str, ...]] = {
         "geometrie", "schwingung", "frequenz", "übergangszustand",
         "basissatz", "lösungsmittel", "quantenchem", "molekül",
         "frequenzrechnung", "einzelpunkt",
+        # The electronic lab notebook: its tools (eln_find, eln_draft ...)
+        # are on the ops server. A request names the notebook and no
+        # chemistry method, so the group stayed hidden and the agent looked
+        # for another way in (the Pi, 2026-12-03). "eln" opens no ordinary
+        # word at a word start.
+        "chemotion", "eln", "lab notebook", "laborjournal", "labjournal",
     ),
     OFFICE: (
         "docx", "doc-datei", "xlsx", "xlsm", "ods", "odt", "pdf",

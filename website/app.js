@@ -53,16 +53,21 @@
     animatePanel($('.research-panel'));
   });
   content.animals.forEach((animal) => {
-    const card = document.createElement('a');
+    // A card without an href is shown with the same look, but not as a link.
+    const card = document.createElement(animal.href ? 'a' : 'div');
     card.className = 'animal-card reveal';
-    card.href = animal.href;
+    if (animal.href) card.href = animal.href;
     const img = document.createElement('img');
     img.src = animal.image; img.alt = animal.name + ' logo'; img.width = 100; img.height = 100; img.loading = 'lazy';
     const title = document.createElement('h3'); title.textContent = animal.name;
     const role = document.createElement('p'); role.className = 'animal-role'; role.textContent = animal.role;
     const description = document.createElement('p'); description.textContent = animal.description;
-    const arrow = document.createElement('span'); arrow.className = 'animal-arrow'; arrow.textContent = '↗'; arrow.setAttribute('aria-hidden', 'true');
-    card.append(img, title, role, description, arrow);
+    card.append(img, title, role);
+    if (animal.description) card.append(description);
+    if (animal.href) {
+      const arrow = document.createElement('span'); arrow.className = 'animal-arrow'; arrow.textContent = '↗'; arrow.setAttribute('aria-hidden', 'true');
+      card.append(arrow);
+    }
     $('.animal-grid').append(card);
   });
 
@@ -108,10 +113,10 @@
 
   $('#copy-install').addEventListener('click', async () => {
     try {
-      await navigator.clipboard.writeText('pip install delfin-complat');
+      await navigator.clipboard.writeText($('#install-full').textContent);
       $('#copy-status').textContent = 'Copied. Ready for your terminal.';
     } catch {
-      const range = document.createRange(); range.selectNodeContents($('.install-command code'));
+      const range = document.createRange(); range.selectNodeContents($('#install-full'));
       const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range);
       $('#copy-status').textContent = 'Command selected. Press Ctrl+C or ⌘C to copy.';
     }

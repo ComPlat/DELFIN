@@ -42,6 +42,7 @@ from delfin.runtime_setup import (
     stage_packaged_mlp_tools,
 )
 from delfin.qm_runtime import canonical_tool_name, discover_tool_installations, settings_selectable_tools
+from delfin.dashboard.widget_lifecycle import replace_children
 from delfin.user_settings import (
     carry_runtime_sections,
     get_settings_defaults_path,
@@ -2632,14 +2633,17 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
                         layout=widgets.Layout(width='100%', margin='1px 0'),
                     ))
 
-            qm_status_box.children = rows if rows else [
+            # Each press of Refresh builds a fresh set of rows. The ones it
+            # replaces are closed, or the kernel keeps growing by a row per
+            # press and sends all of them again on every page reload.
+            replace_children(qm_status_box, rows if rows else [
                 widgets.HTML('<span style="color:#616161;">No QM tool status available.</span>')
-            ]
+            ])
         except Exception as exc:
             logging.exception("Failed to refresh QM tools status")
-            qm_status_box.children = [widgets.HTML(
+            replace_children(qm_status_box, [widgets.HTML(
                 f'<span style="color:#d32f2f;">Could not load QM tools status: {html.escape(str(exc))}</span>'
-            )]
+            )])
 
     # ------------------------------------------------------------------
     # does it work, and if not, what would fix it
@@ -2824,14 +2828,14 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
                     layout=widgets.Layout(width='100%', margin='1px 0'),
                 ))
 
-            csp_status_box.children = rows if rows else [
+            replace_children(csp_status_box, rows if rows else [
                 widgets.HTML('<span style="color:#616161;">No CSP tool status available.</span>')
-            ]
+            ])
         except Exception as exc:
             logging.exception("Failed to refresh CSP tools status")
-            csp_status_box.children = [widgets.HTML(
+            replace_children(csp_status_box, [widgets.HTML(
                 f'<span style="color:#d32f2f;">Could not load CSP tools status: {html.escape(str(exc))}</span>'
-            )]
+            )])
 
     def _refresh_analysis_status(button=None):
         try:
@@ -2868,12 +2872,12 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
                     pip_pkg_name=pkg, conda_cmd=conda,
                 ))
 
-            analysis_status_box.children = rows
+            replace_children(analysis_status_box, rows)
         except Exception as exc:
             logging.exception("Failed to refresh analysis tools status")
-            analysis_status_box.children = [widgets.HTML(
+            replace_children(analysis_status_box, [widgets.HTML(
                 f'<span style="color:#d32f2f;">Could not load analysis tools status: {html.escape(str(exc))}</span>'
-            )]
+            )])
 
     # ── conda/mamba environment detection ─────────────────────────────────
 
@@ -3260,12 +3264,12 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
                 f'<div style="margin-top:4px;font-size:0.9em;">{torch_line}{gpu_line}</div>'
             )
 
-            mlp_status_box.children = rows + [footer]
+            replace_children(mlp_status_box, rows + [footer])
         except Exception as exc:
             logging.exception("Failed to refresh MLP status")
-            mlp_status_box.children = [widgets.HTML(
+            replace_children(mlp_status_box, [widgets.HTML(
                 f'<span style="color:#d32f2f;">Could not load MLP status: {html.escape(str(exc))}</span>'
-            )]
+            )])
 
     def _refresh_ai_status(button=None):
         try:
@@ -3310,12 +3314,12 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
                 f'{n_installed}/{n_total} AI tools installed</div>'
             ))
 
-            ai_status_box.children = children
+            replace_children(ai_status_box, children)
         except Exception as exc:
             logging.exception("Failed to refresh AI tools status")
-            ai_status_box.children = [widgets.HTML(
+            replace_children(ai_status_box, [widgets.HTML(
                 f'<span style="color:#d32f2f;">Could not load AI tools status: {html.escape(str(exc))}</span>'
-            )]
+            )])
 
     def _on_pip_install_editable(button):
         import sys
@@ -4945,6 +4949,85 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
         ]
         return {'enabled': bool(_ros_enabled.value), 'enabled_shapes': shapes}
 
+    # ── Security posture: what protects a session on THIS host ───────────
+    # The same six probes `delfin-agent security posture` prints and
+    # `cmd_run` refuses an unattended start from (security_posture). The
+    # panel reads that module and does not probe anything itself: a second
+    # detector in a UI could disagree with the one that refuses, and then
+    # the screen would show a run as fine that the product stops.
+    posture_html = widgets.HTML(value='')
+    posture_refresh = widgets.Button(
+        description='Check this host', button_style='',
+        layout=widgets.Layout(width='170px', height='28px'),
+    )
+
+    def _render_posture(_btn=None):
+        try:
+            from delfin.agent import security_posture as _SP
+            layers = _SP.posture(unattended=True,
+                                 source=_SP.source_of_this_process())
+            rows = ''.join(
+                '<tr>'
+                '<td style="padding:2px 10px 2px 0;">' + html.escape(l.label)
+                + '</td>'
+                + '<td style="padding:2px 10px 2px 0;color:'
+                + {'active': '#2e7d32', 'degraded': '#b26500'}
+                .get(l.state, '#c62828') + ';font-weight:600;">'
+                + html.escape({'active': 'active', 'degraded': 'DEGRADED'}
+                              .get(l.state, 'UNAVAILABLE')) + '</td>'
+                + '<td style="padding:2px 0;color:#455a64;">'
+                + html.escape(l.detail) + '</td>'
+                '</tr>'
+                for l in layers)
+            missing = _SP.missing_required(layers)
+            verdict = (
+                '<span style="color:#c62828;">An unattended run is REFUSED '
+                'here: ' + html.escape(', '.join(l.label for l in missing))
+                + '</span>' if missing else
+                '<span style="color:#2e7d32;">No layer refuses an unattended '
+                'run here.</span>')
+            accepted = _SP.exceptions_in_settings()
+            if accepted:
+                verdict += (
+                    '<br><span style="color:#b26500;">Your settings accept '
+                    + html.escape(', '.join(accepted))
+                    + ' missing; every start that runs under that is written '
+                      'to the audit log.</span>')
+            posture_html.value = (
+                '<table style="border-collapse:collapse;font-size:12px;">'
+                + rows + '</table>'
+                + '<div style="margin-top:6px;font-size:12px;">' + verdict
+                + '</div>'
+                + '<div style="margin-top:4px;color:#757575;font-size:11px;">'
+                  'The same report on the command line: '
+                  '<code>delfin-agent security posture</code>'
+                '</div>')
+        except Exception as exc:
+            posture_html.value = (
+                '<span style="color:#c62828;">Security posture unavailable: '
+                + html.escape(str(exc)) + '</span>')
+
+    posture_refresh.on_click(_render_posture)
+    _render_posture()
+    posture_box = widgets.VBox(
+        [
+            widgets.HTML(
+                value=('<b style="font-size:13px;">Security posture on this '
+                       'host</b><br>'
+                       '<span style="color:#757575;font-size:12px;">Which '
+                       'protection layers are active here, and whether an '
+                       'unattended run (a swarm member, a schedule, the SSH '
+                       'door) would be refused. Reads the same functions the '
+                       'product decides with.</span>')),
+            widgets.HBox([posture_refresh]),
+            posture_html,
+        ],
+        layout=widgets.Layout(
+            padding='8px', gap='4px', border='1px solid #e0e0e0',
+            border_radius='4px',
+        ),
+    )
+
     agent_section = widgets.VBox(
         [
             agent_backend_input,
@@ -4952,6 +5035,7 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
             agent_model_input,
             role_models_box,
             _ros_box,
+            posture_box,
             widgets.HBox([agent_save_btn, agent_status_html]),
             agent_env_hint,
         ],

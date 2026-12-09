@@ -14,8 +14,9 @@ DELFIN_MESSENGER_DIR), ``pair.json``, format 2::
      "schedules_room", "schedule_seq",
      "mac": "<HMAC-SHA256 of the rest>"}
 
-``person`` is a person of people mode (delfin.messenger.people) or ``""``,
-the account owner. A contact is bound to exactly one person; the binding is
+``person`` is a person of people mode (delfin.messenger.people), ``""``,
+the account owner, or ``acct:<name>``, a person with a Linux account of
+their own (served by their own bridge, delfin.messenger.accounts). A contact is bound to exactly one person; the binding is
 never changed in place: :func:`bind` refuses a contact that is bound, and
 a rebind is :func:`revoke_contact` plus a new pairing. A contact is
 ``unverified`` from the moment its phone connects until the person types the
@@ -59,7 +60,7 @@ from pathlib import Path
 from ..agent.state_paths import state_root
 
 from . import pairing
-from .people import OWNER, valid as valid_person
+from .people import OWNER, valid_key as valid_person
 
 VERSION = 2
 _REFUSED_SEEN: set[str] = set()

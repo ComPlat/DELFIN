@@ -253,6 +253,17 @@ def socket_path() -> Path:
     return Path(os.environ.get("DELFIN_MESSENGER_SOCKET") or (rundir.runtime_dir() / SOCKET_NAME))
 
 
+def _rendered(preview) -> str:
+    """A raw approval preview as the service renders it for every window
+    (``cli_approve.redact_preview``: masked, escaped, every line kept)."""
+    from delfin.agent.cli_approve import redact_preview
+    try:
+        return redact_preview(str(preview or ""))
+    except Exception:
+        from delfin.agent.repl_render import render_run_command
+        return render_run_command(str(preview or ""))
+
+
 def _said_and_action(preview: str) -> tuple[str, str]:
     """``(statement, action)`` of an approval's preview: the gate's block
     of what cannot be undone (agent/irreversible.py), "" when there is
@@ -264,6 +275,11 @@ def _said_and_action(preview: str) -> tuple[str, str]:
     if said is None:
         return "", preview
     return preview[:len(preview) - len(action)].rstrip("\n"), action
+
+
+#: The characters of an action the numbered approvals listing shows; an
+#: action longer than this is shown cut there and is never approvable from it.
+_LISTING_SHOWN = 300
 
 
 def _with_said(said: str, action: str, limit: int) -> str:
@@ -417,7 +433,14 @@ class Bridge:
             # a missing socket.
             attempts = 0
             while True:
-                self._connect_service()
+                if self._wakes_own_service():
+                    # An account person's bridge: their agent service exits
+                    # when idle and is started for the phone (_client). Its
+                    # absence is the normal state, never a reason to exit.
+                    if not await self._await_own_service(serving):
+                        return
+                else:
+                    self._connect_service()
                 attempts += 1
                 self._pump_task = self._loop.run_in_executor(
                     None, self._pump_service)
@@ -435,7 +458,7 @@ class Bridge:
                     except Exception:
                         pass
                     self._service = None
-                if attempts > self.SERVICE_RECONNECTS:
+                if attempts > self.SERVICE_RECONNECTS and not self._wakes_own_service():
                     raise ConnectionError(
                         "agent service connection closed "
                         f"{attempts} times; giving up")
@@ -450,6 +473,33 @@ class Bridge:
                 self._service.close()
             if self._pump_task is not None:
                 await self._pump_task
+
+    #: How often an account bridge looks whether its person's service is up.
+    OWN_SERVICE_LOOK_S = 5.0
+
+    def _wakes_own_service(self) -> bool:
+        """The owner's context of an account person's bridge (one Linux
+        account per person): its service is started on demand."""
+        from delfin.messenger import people
+        return not self.person and people.account_wakes()
+
+    async def _await_own_service(self, serving) -> bool:
+        """(Account bridge.) Until the person's service is connected --
+        by this look or by a phone's command (_client) -- look again every
+        OWN_SERVICE_LOOK_S. False once the gateway side ended."""
+        while True:
+            client = self._service
+            if client is not None and not getattr(client, "closed", False):
+                return True
+            try:
+                self._connect_service()
+                return True
+            except OSError:
+                self._service = None
+            done, _ = await asyncio.wait([serving], timeout=self.OWN_SERVICE_LOOK_S)
+            if serving in done:
+                serving.result()
+                return False
 
     def _pump_service(self):
         """Thread: shorten and fan out what the service sends. The client
@@ -600,11 +650,13 @@ class Bridge:
         return None
 
     def _client(self):
-        if self._service is None or (self.person and getattr(self._service, "closed", False)):
+        wakes = bool(self.person) or self._wakes_own_service()
+        if self._service is None or (wakes and getattr(self._service, "closed", False)):
             try:
                 self._connect_service()
             except OSError:
-                if not self.person:
+                self._service = None
+                if not wakes:
                     raise
                 # A person's service exits when idle: started for the phone
                 # the way their windows start it (people.request_start), in
@@ -627,7 +679,7 @@ class Bridge:
         if not self._may_start_person_service():
             return False
         thread = threading.Thread(target=self._start_person_service, daemon=True,
-                                  name=f"person-start-{self.person}")
+                                  name=f"person-start-{self.person or 'account'}")
         self._start_thread = thread
         thread.start()
         return True
@@ -655,12 +707,16 @@ class Bridge:
         """(In its own thread.) Start this person's agent service and
         connect to it; audited. True once connected."""
         from delfin.messenger import audit, people
-        if not people.request_start(self.person):
+        who = self.person or "this account"
+        why: list = []
+        asked = people.request_start(self.person) if self.person else people.request_account_start(why)
+        if not asked:
             audit.event("messenger_service_start_refused",
-                        f"agent service of {self.person}: start refused or failed", blocked=True)
+                        f"agent service of {who}: start refused or failed"
+                        + (f" ({why[0]})" if why else ""), blocked=True)
             return False
         audit.event("messenger_service_started",
-                    f"agent service of {self.person} started for the phone")
+                    f"agent service of {who} started for the phone")
         deadline = time.monotonic() + people.START_WAIT_S
         while True:
             try:
@@ -1065,8 +1121,13 @@ class Bridge:
                     "question": _truncate(red.text(str(payload.get("question") or "")), 1000) if ask else "",
                     "choices": AA.option_labels(payload.get("options")) if ask else [],
                     "multiSelect": bool(payload.get("multiSelect")),
+                    # A room record holds the RAW preview (file_confirm),
+                    # not the service's rendering: it is rendered here,
+                    # once, as every other action reaches the phone -- a
+                    # CR or a bidi override drawn raw on a handset reads
+                    # as it does on a terminal.
                     "text": _with_said(*_said_and_action(
-                        red.text(str(record.get("preview") or ""))), 1400),
+                        red.text(_rendered(record.get("preview")))), 1400),
                     "options": [] if ask else [{"key": "y", "label": "yes"}, {"key": "n", "label": "no"}],
                     "phoneApproval": not ask and not record.get("protected"),
                 })
@@ -1214,11 +1275,19 @@ class Bridge:
                 # but never phone-approved.
                 outward = self._outward(req)
                 said, action = _said_and_action(preview)
-                approvable = ("y" in options and len(action) <= 1400
-                              and not flags.get("protected") and not outward)
+                # Never approve a cut action: the listing shows
+                # _LISTING_SHOWN characters, so a longer action is approved
+                # in its session, which shows it whole up to 1400. A denial
+                # needs no reading, so a cut action can still be denied here.
+                cut = len(action) > _LISTING_SHOWN
+                explicit = ("y" not in options or len(action) > 1400
+                            or bool(flags.get("protected")) or outward)
+                approvable = not explicit and not cut
                 items.append({
                     "tool": str(req.get("tool") or ""),
-                    "text": _with_said(said, action, 300),
+                    "text": _with_said(said, action, _LISTING_SHOWN),
+                    "cut": cut,
+                    "explicit": explicit,
                     "risk": what,
                     "session": title,
                     "sessionId": sid,
@@ -1249,16 +1318,28 @@ class Bridge:
         return {"ok": True, "items": items, "check": self._approvals_check(items)}
 
     def _outward(self, req: dict) -> bool:
-        """True when the existing classifier (auto_guard) marks this
-        request outward: it publishes or sends something. One classifier,
-        not a second list: the same rules the agent's own guard applies
-        to git push, gh pr create/merge, forge API writes, mail, uploads
-        and the outward MCP tools. Never raises (an error refuses)."""
+        """True when the request is outward: it publishes or sends
+        something, so it is shown but never phone-approved. The verdict
+        comes from the RAW command, never the rendered preview: the
+        renderer escapes an invisible separator to its spelling
+        ("\\t"), and the spelling carries no whitespace for the outward
+        rules to anchor on, so a "git push" separated by a TAB or a
+        NO-BREAK SPACE would classify as not outward and the phone could
+        approve it. The classification runs where the raw command is in
+        hand (approvals.describe -> flags.outward); a request that
+        carries no such verdict -- an older event, or a direct call --
+        is classified here from the raw command field itself, again
+        never the rendered text. Never raises (an error refuses)."""
+        flags = req.get("flags") or {}
+        if "outward" in flags:
+            return bool(flags.get("outward"))
         from delfin.agent import auto_guard
         name = str(req.get("tool") or "")
-        text = _said_and_action(str(req.get("preview") or ""))[1]
-        # The preview holds the command as the screen shows it ("$ cmd");
-        # auto_guard matches shell commands either way.
+        # The raw command when the request carries it; a request that
+        # carries only the preview (an event built by hand, an older
+        # broker) is classified from the preview text as before.
+        raw = str(req.get("command") or "")
+        text = raw or _said_and_action(str(req.get("preview") or ""))[1]
         verdict = auto_guard.classify_call(name, {"command": text})
         return bool(verdict and verdict.kind in {"outward", "protected"})
 
@@ -1300,8 +1381,10 @@ class Bridge:
                 return {"error": f"No open request number {n}. approvals lists the open ones."}
             if not self._approvals_check_ok(items, check):
                 return {"error": 'The check does not match or the request has changed. First approvals, then answer.'}
-            if not item["approvable"]:
+            if item["explicit"]:
                 return {"error": 'This request is always explicit: please approve it at the dashboard.'}
+            if item["cut"] and ok:
+                return {"error": 'This request is too long to show here whole: approve it in its session or at the dashboard.'}
             key = (item["sessionId"], item["requestId"])
             shown = self._approvals_raw.get(key)
             live = await self._request("session.pending", {"sessionId": item["sessionId"]})

@@ -204,7 +204,11 @@ group_specs() {
 # fetched as one pinned release held to its SHA-256, never curl | sh) into the
 # user's qm_tools, where DELFIN's resolver looks. xtb pulls tblite and dftd4
 # into its environment; their binaries are linked beside it.
-PI_XTB_SPEC="xtb==6.7.1"
+# 6.8.0, not 6.7.1: the conda-forge aarch64 builds of 6.7.1 get GFN1 and GFN2
+# energies right and their gradients wrong, so every optimisation ruins the
+# molecule (Pi 5, 2026-12-02: benzene C-C 2.3 instead of 1.385 A, with three
+# builds and older libraries alike; 6.8.0 agrees with x86-64 to 1e-5 Eh).
+PI_XTB_SPEC="xtb==6.8.0"
 PI_CREST_SPEC="crest==3.0.2"
 PI_QM_ROOT="$HOME/.delfin/qm_tools"
 # The shared layout: one copy for every account, beside the browsers
@@ -245,10 +249,26 @@ install_pip_group() {
     rm -f "$frozen"
 }
 
+# A tool from conda in place that is not its pinned version: a changed pin
+# replaces it at the next deploy. A file without a conda record (somebody's
+# own build) is left alone.
+conda_outdated() {
+    local name="${1%%=*}" version="${1##*=}" meta
+    meta="$PI_QM_ROOT/.mamba_env/$name/conda-meta"
+    compgen -G "$meta/$name-[0-9]*.json" >/dev/null || return 1
+    ! compgen -G "$meta/$name-$version-*.json" >/dev/null
+}
+
+qm_outdated() {
+    conda_outdated "$PI_XTB_SPEC" || conda_outdated "$PI_CREST_SPEC"
+}
+
 install_xtb_group() {
-    local installer="$ROOT/src/delfin/qm_tools/install_qm_tools.sh" out b
+    local installer="$ROOT/src/delfin/qm_tools/install_qm_tools.sh" out b update=0
+    if qm_outdated; then update=1; fi
     echo "==> optional xtb: installing $PI_XTB_SPEC $PI_CREST_SPEC from conda-forge (about 55 MB)"
     if ! out="$(DELFIN_QM_TOOLS_ROOT="$PI_QM_ROOT" XTB_SPEC="$PI_XTB_SPEC" CREST_SPEC="$PI_CREST_SPEC" \
+            FORCE_CONDA_UPDATE="$update" \
             bash "$installer" xtb crest </dev/null 2>&1)"; then
         echo "warning: optional xtb not (fully) installed: $(first_reason "$out")" >&2
     fi
@@ -260,6 +280,11 @@ install_xtb_group() {
     # Every account runs these binaries: no one but the install account may
     # change them. conda leaves its files group-writable (0775/0664).
     [[ -d "$PI_QM_ROOT" ]] && chmod -R go-w "$PI_QM_ROOT"
+    # The installer only warns when an update fails: the record decides.
+    if qm_outdated; then
+        echo "warning: optional xtb is still not $PI_XTB_SPEC $PI_CREST_SPEC: $(first_reason "$out")" >&2
+        return 0
+    fi
     [[ -x "$PI_QM_ROOT/bin/xtb" ]] && echo "==> optional xtb: $PI_XTB_SPEC $PI_CREST_SPEC (+ tblite, dftd4)"
     return 0
 }
@@ -282,7 +307,7 @@ install_optional_groups() {
         # status said ok while the shared copy did not exist (the Pi,
         # 2026-12-01). The file itself decides.
         if [[ "$g" == xtb ]]; then
-            [[ -x "$PI_QM_ROOT/bin/xtb" ]] && continue
+            [[ -x "$PI_QM_ROOT/bin/xtb" ]] && ! qm_outdated && continue
         else
             [[ "$(group_status "$g")" == "ok" ]] && continue
         fi

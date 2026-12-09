@@ -46,12 +46,13 @@ beyond a few thousand atoms, training) goes to a cluster.
 | `pyscf` | PySCF: HF, DFT, MP2, CC on small molecules | `DELFIN_PI_PYSCF` | PyPI `pyscf==2.14.0` (aarch64 wheel) |
 | `openmm` | OpenMM, CPU/Reference platforms | `DELFIN_PI_OPENMM` | PyPI `openmm==8.6.1` (manylinux_2_34 aarch64 wheel) |
 | `torch` | torch (CPU) + MACE | `DELFIN_PI_TORCH` | PyPI CPU index, `mace-torch==0.3.17` (also in the `mlp-full` extra) |
-| `xtb` | xtb 6.7.1, CREST 3.0.2, tblite, dftd4 | `DELFIN_PI_XTB` | conda-forge linux-aarch64 via `install_qm_tools.sh` into `~/.delfin/qm_tools` |
+| `xtb` | xtb 6.8.0, CREST 3.0.2, tblite, dftd4 | `DELFIN_PI_XTB` | conda-forge linux-aarch64 via `install_qm_tools.sh` into `~/.delfin/qm_tools` |
 
 A switch is read where `deploy_pi.sh` runs and forwarded to the Pi
 (`DELFIN_PI_PYSCF=0 scripts/pi/deploy_pi.sh delfin@<host>`); `0` means this
 deploy does not install the group, nothing is removed. A group is installed
-only while it is missing. A group that cannot be installed prints
+only while it is missing; an xtb or CREST from conda-forge that is not the
+pinned version is updated to it. A group that cannot be installed prints
 `warning: optional <group> not installed: <reason>` and the deploy goes on.
 The Python groups install with the venv's current versions as constraints,
 so they never move a version the extras resolved. xtb and CREST come from
@@ -65,6 +66,7 @@ import longer) and prints `smoke <group> ok|partial|missing|failed|off
 <detail>`: water RHF/STO-3G in PySCF (-74.963 Eh), one harmonic bond in an
 OpenMM context (0.2 kJ/mol), a 2x2 eigenproblem in torch with MACE's model
 class imported, `xtb --version` + a GFN2 water single point (-5.070 Eh) and
+optimisation (O-H 0.959 A, which a wrong gradient misses) and
 the versions of CREST, tblite, dftd4, an ORCA input written by OPI. A failed
 smoke test does not fail the deploy. `python -m delfin.agent.optional_tools
 list` shows presence only, as the doctor does.
@@ -217,7 +219,8 @@ unchanged; then it takes seconds.
 | `pi_github_deploy_key.sh` | Pi (agent user) | Push access to one repository via a deploy key, GitHub host key pinned |
 | `pi_harden_host.sh` | Pi (root) | Host lockdown: sshd key only, nftables, fail2ban, security updates, sudo password |
 | `delfin_people.sh` | Pi (agent user) | `delfin-people`: who works in the account through the Windows launcher, `--attach NAME` to watch |
-| `delfin_accounts.sh` | Pi (root, admin) | `delfin-accounts`: one Linux account per person (opt-in, `DELFIN_PI_ACCOUNTS=1`): add with an invitation, lock, unlock, remove |
+| `delfin_accounts.sh` | Pi (root, admin) | `delfin-accounts`: one Linux account per person (opt-in, `DELFIN_PI_ACCOUNTS=1`): add with an invitation, lock, unlock, remove; each person's phone messenger bridge (`bridges`) |
+| `messenger_accounts_realrun.sh` | a TEST host (root) | a real run of per-person phone pairing with two throw-away accounts and a fake SimpleX daemon; refuses a real box |
 | `pi_accounts_migrate.sh` | Pi (root, via `pi_bootstrap.sh`) | moves a running default-layout box to the per-person variant (`DELFIN_PI_MIGRATE=1`) and back (`DELFIN_PI_MIGRATE=back`) |
 | `delfin_deploy.sh` | Pi (root, admin) | `delfin-deploy`: the root step that deploys the shared installation of the per-person variant (`deploy_pi.sh --shared`) |
 | `lab/delfin-lab-estop.service`, `lab/delfin-lab-watchdog.service` | Pi (agent user, systemd user units) | Lab control: the e-stop owner and the dead-man, installed and restarted by `pi_install.sh`; the deploy then runs `python -m delfin.lab.smoke` (prints `smoke lab ok`). Admin steps: lingering (`pi_bootstrap.sh` does it), and GPIO only with `LAB_GPIO=1` (adds the agent user to `gpio`). See `docs/design/lab-control.md` |
@@ -512,8 +515,10 @@ What stays shared, and what is the `delfin` account's alone:
   mode), so another account on the box cannot use it without the token.
 - The services (`delfin-dashboard`, the agent service, the messenger bridge
   and gateway) and the lab units run as `delfin`; a person's dashboard starts
-  its own agent service in their account. The messenger pairs phones for the
-  `delfin` account only.
+  its own agent service in their account. Each person pairs their own phone
+  from their own dashboard or terminal (`/pair`): their phone messenger
+  bridge, `delfin-messenger-bridge@<name>`, runs with their uid (below,
+  "SimpleX messenger").
 - Optional QM tools installed by the deploy and the build's own Bun are
   `delfin-install`'s (its home, 700); the terminal window's packages are in
   the installation. A person's dashboard and agent do not need the rest.
@@ -583,6 +588,18 @@ unpairs a person's, `--revoke-owner` the account owner's (lost phone: revoke,
 then `/pair` again). Details:
 [several people](../../docs/design/messenger-simplex.md#several-people-one-account-people-mode).
 
+With one Linux account per person (`delfin-accounts`), every person has a
+bridge of their own, `delfin-messenger-bridge@<name>`, running with their
+uid: `/pair` in their own dashboard or terminal pairs their phone, and the
+phone reaches only that account -- an operating-system boundary, not only an
+application one. `pi_messenger.sh` installs the template when
+`/etc/delfin/accounts.conf` exists; `delfin-accounts add` and `unlock` start
+a person's bridge, `lock` and `remove` stop it and unpair their phones,
+`delfin-accounts bridges` (run by `pi_messenger.sh` and every deploy) brings
+all of them in step. Unpair one person's phones by hand:
+`sudo bash pi_messenger.sh --revoke-account=NAME`. Details:
+[one account per person](../../docs/design/messenger-simplex.md#one-linux-account-per-person).
+
 Installing the messenger (once, by the admin):
 
 Set up in one run on the Pi (or any Linux with systemd and glibc >= 2.34),
@@ -591,6 +608,12 @@ after a deploy, as the admin user (`pi`; the agent user has no sudo):
 ```bash
 sudo bash ~delfin/delfin/src/scripts/pi/pi_messenger.sh --whisper --pair --name=Pi
 ```
+
+On a box with one account per person the deployed tree is
+`/opt/delfin/src`: `sudo bash /opt/delfin/src/scripts/pi/pi_messenger.sh
+--whisper --name=Pi`. The bridge and agent service of `delfin` then run the
+shared installation (`/opt/delfin/.venv`, which deploys update), no longer
+`~delfin/delfin/.venv`.
 
 `--pair` pairs the account owner's phone (sessions outside `~/people`); it asks
 for the code the phone receives (later: `--verify`).

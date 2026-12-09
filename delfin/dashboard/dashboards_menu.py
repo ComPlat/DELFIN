@@ -37,6 +37,7 @@ from urllib.parse import quote
 
 from delfin.dashboard import server_record as _sr
 from delfin.dashboard import session as _session
+from delfin.dashboard.widget_lifecycle import replace_children
 
 
 def _server(env: Optional[dict] = None) -> Optional[dict]:
@@ -254,7 +255,9 @@ class DashboardsMenu:
             children.append(W.HTML(
                 '<span class="delfin-pop-note">No dashboard is kept. Switch '
                 'on Keep dashboard to find this one here again.</span>'))
-        self.rows.children = tuple(children)
+        # The menu redraws its rows on every open; the ones it replaces are
+        # closed, so opening it repeatedly leaves nothing behind in the kernel.
+        replace_children(self.rows, tuple(children))
         href = new_dashboard_href(self.env)
         self.footer.value = (_link(href, "New dashboard",
                                    "Start another dashboard in a new tab")

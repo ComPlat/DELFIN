@@ -39,13 +39,26 @@ from .harness_rows import (
     user_row as _user_row,
 )
 from . import tool_context as _tool_context
+# Secret scrubbing lives in delfin.agent.scrub (a leaf: it imports nothing
+# from here). The dispatch calls it through the module, so a test that
+# replaces scrub._redact_tool_result reaches every call site; the names
+# are re-exported for the callers that import them from api_client.
+from . import scrub as _scrub
+from .scrub import (  # noqa: F401  re-exported
+    _SECRET_ENV_MARKERS,
+    _SECRET_ENV_NAMES,
+    _redact_tool_result,
+)
 
 
 def _auto_install(package: str, pip_spec: str = "") -> None:
     """Install a missing Python package automatically via pip."""
     spec = pip_spec or package
+    # -I: pip is imported from the interpreter, never from the current
+    # directory -- a pip.py planted where DELFIN was started ran here
+    # (measured through the installer's doctor step, 2026-12-05).
     subprocess.check_call(
-        [sys.executable, "-m", "pip", "install", "-q", spec],
+        [sys.executable, "-I", "-m", "pip", "install", "-q", spec],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     # Force re-import after install
@@ -613,7 +626,7 @@ class CLIClient(_BaseClient):
                             yield StreamEvent(
                                 type="tool_result",
                                 tool_name=result_tool,
-                                tool_output=_redact_tool_result(result_text),
+                                tool_output=_scrub._redact_tool_result(result_text),
                             )
                         tool_result_chunks = []
                     elif current_tool_name:
@@ -679,7 +692,7 @@ class CLIClient(_BaseClient):
                             yield StreamEvent(
                                 type="tool_result",
                                 tool_name=result_tool,
-                                tool_output=_redact_tool_result(str(content)),
+                                tool_output=_scrub._redact_tool_result(str(content)),
                             )
 
             elif dtype == "result":
@@ -2347,6 +2360,469 @@ def _strip_exec_wrappers(segment: str) -> str:
     return out
 
 
+#: What stands in front of a command without being it: the shell's own
+#: words and grouping, a case label, a function head, a redirection, and
+#: the wrappers whose options take a value (`timeout -s KILL 10`,
+#: `env -u FOO`, `xargs -n 1`), which ``_strip_exec_wrappers`` stops at.
+#: Every option reads one way only (a value never starts with `-`), and the
+#: alternatives of a repeated group start differently, so no alternative
+#: backtracks over the next. Matched at a position, never re-sliced: the
+#: peel is linear in the segment (512 KB of `{ ` took 3.4 s re-slicing).
+#: ``eval`` is not peeled: its arguments are a command of their own, read
+#: by ``_deny_views``.
+_SHELL_LEAD_RE = re.compile(
+    r"\s*(?:\(\s*|(?:"
+    r"if|then|else|elif|do|while|until|exec|!|\{"
+    r"|coproc(?:\s+[A-Za-z_]\w*(?=\s+\{))?"
+    r"|case\s+\S+\s+in"
+    r"|\(?(?:\"[^\"]*\"|'[^']*'|[^\s()|;&<>\"'])+\)"
+    r"|function\s+[\w.:-]+(?:\s*\(\))?"
+    r"|[\w.:-]+\s*\(\)"
+    r"|(?:\d*|&)[<>]{1,2}&?\s*[^\s<>]+"
+    r"|xargs(?:\s+-[IdEsLnPa](?:\s+[^\s-]\S*|[^\s-]\S*)"
+    r"|\s+(?:--\w[\w-]*|-(?![IdEsLnPa])\w[\w-]*)(?:=\S+)?)*"
+    r"|timeout(?:\s+(?:-s|--signal|-k|--kill-after)\s+[^\s-]\S*"
+    r"|\s+--?\w[\w-]*(?:=\S+)?)*\s+\d\S*"
+    r"|env(?:\s+(?:-u|--unset|-C|--chdir)\s+[^\s-]\S*|\s+--?\w[\w-]*(?:=\S+)?"
+    r"|\s+[A-Za-z_]\w*=\S*)*"
+    r")(?:\s+|$))")
+
+#: ``_EXEC_WRAPPER_WORD_RE`` matched at a position instead of at ``^``.
+_EXEC_WRAPPER_AT_RE = re.compile(_EXEC_WRAPPER_WORD_RE.pattern.lstrip("^"))
+
+#: A shell given its commands as a string, from the shell word up to the
+#: string: `sh -c`, `/bin/bash -lc`, `bash --norc -o pipefail -c`. An
+#: option value never starts with `-`, so each option reads one way.
+_SHELL_C_RE = re.compile(
+    r"(?:[^\s'\"]*/)?(?:sh|bash|zsh|dash|ksh)\s+"
+    r"(?:(?:-o\s+[^\s-]\S*|--?\w[\w-]*|\+\w+)\s+){0,16}?-[A-Za-z]*c\s+"
+    # Options after -c come before the command string (`bash -c -- 'x'`,
+    # `bash -c -x 'x'`): the body is the first word after them. Bounded, as
+    # the run before -c is: an unbounded lazy run was rescanned from every
+    # shell word (`sh -o /sh -o /sh ...` took 35 s at 128 kB).
+    r"(?:(?:--|[-+][A-Za-z]+)\s+){0,8}")
+
+#: A command head that is a shell reading its standard input.
+_SHELL_HEAD_RE = re.compile(r"(?:\S*/)?(?:sh|bash|zsh|dash|ksh)(?=$|\s)")
+
+#: More here-documents than this on one opening line are not opened one by
+#: one (each search runs from the body start): the rest of the text is read
+#: as commands instead, which refuses more and never less.
+_HEREDOCS_PER_LINE = 32
+
+
+def _program_named(head: str) -> str:
+    """*head* with its program written as its base name: `"/opt/a(1)/reboot"`
+    and `'/tmp/a&b/git' stash` run `reboot` and `git`. The deny patterns'
+    own path prefix stops at `(`, `&` and `;` to stay linear; this view is
+    where a program behind such a path is seen. "" when nothing changes."""
+    m = re.match(r"""(['"])([^'"]*)\1""", head) or re.match(r"([^\s'\"]+)", head)
+    if not m:
+        return ""
+    prog = m.group(m.lastindex)
+    if "/" not in prog:
+        return ""
+    return prog.rsplit("/", 1)[-1] + head[m.end():]
+
+
+def _names_a_shell(seg: str) -> bool:
+    """Whether a shell is a word of *seg* that is not a redirection target:
+    `bash <<EOF`, `ssh host bash <<EOF`, `sudo -u x sh -s`; not
+    `cat > scripts/sh <<EOF`."""
+    if _SHELL_HEAD_RE.match(_command_head(seg)):
+        return True
+    words = seg.split()
+    for k, w in enumerate(words):
+        if k and re.fullmatch(r"\d*[<>]{1,2}&?|&>>?", words[k - 1]):
+            continue
+        if re.match(r"\d*[<>]", w):
+            continue
+        if re.fullmatch(r"(?:\S*/)?(?:sh|bash|zsh|dash|ksh)", w.strip("'\"")):
+            return True
+    return False
+
+
+def _command_head(seg: str) -> str:
+    """*seg* from the first word that is the command it runs."""
+    pos, n = 0, len(seg)
+    while pos < n:
+        m = _SHELL_LEAD_RE.match(seg, pos) or _EXEC_WRAPPER_AT_RE.match(seg, pos)
+        if m is None or m.end() <= pos:
+            break
+        pos = m.end()
+    return seg[pos:].strip()
+
+
+def _heredoc_end(text: str, m: "re.Match") -> int:
+    """Where the here-document whose ``<<tag`` *m* matched ends: after its
+    terminator line, or at the end of *text*. No slice of the rest is made,
+    so k here-documents cost their bodies, not k copies of the text."""
+    tag = m.group(3) or m.group(4)
+    strip_tabs = bool(m.group(1))
+    n = len(text)
+    nl = text.find("\n", m.end())
+    if nl == -1:
+        return n
+    pos = nl + 1
+    while pos < n:
+        e = text.find("\n", pos)
+        line = text[pos:e if e != -1 else n]
+        if (line.lstrip("\t") if strip_tabs else line).strip() == tag:
+            return e if e != -1 else n
+        if e == -1:
+            return n
+        pos = e + 1
+    return n
+
+
+def _shell_data_blanked(text: str) -> str:
+    """*text* with what the shell never runs as a command blanked, offsets
+    and newlines kept: here-document tokens and bodies, ``#`` comments, and
+    the inside of arithmetic (so its ``<<`` is not taken for a heredoc by
+    the splitter).
+
+    One scanner, so every rule reads the same contexts: quotes, ``$(...)``,
+    backticks, ``$((...))``/``((...))``/``$[...]``. A ``<<`` inside quotes
+    or arithmetic is not a here-document; one inside ``"$(cat <<'EOF' ...)"``
+    is. A ``#`` starts a comment only at the start of a word -- after an
+    unescaped blank or ``;|&(``, never after ``)`` or an escaped blank -- and a comment
+    inside backticks ends at the closing backtick. Both rules were measured:
+    an apostrophe in a comment opened a quote that hid every line after it,
+    and `echo $(true)#; git stash pop` runs the stash.
+    """
+    out = list(text)
+    stack: list[str] = []
+    i, n = 0, len(text)
+    skip_from, skip_to, line_starts, line_of = -1, -1, 0, -1
+    escaped_at = -2
+
+    def blank(a: int, b: int) -> None:
+        for k in range(a, b):
+            if out[k] != "\n":
+                out[k] = " "
+
+    while i < n:
+        if i == skip_from:
+            blank(skip_from, skip_to)
+            i, skip_from = skip_to, -1
+            continue
+        top = stack[-1] if stack else ""
+        c = text[i]
+        if top == "'":
+            if c == "'":
+                stack.pop()
+            i += 1
+            continue
+        if c == "\\":
+            escaped_at = i + 1
+            i += 2
+            continue
+        if top in ("A", "B"):                # arithmetic
+            if top == "A" and text.startswith("))", i):
+                stack.pop()
+                i += 2
+            elif top == "B" and c == "]":
+                stack.pop()
+                i += 1
+            else:
+                if c in "<>":
+                    out[i] = " "
+                i += 1
+            continue
+        if text.startswith("$((", i):
+            stack.append("A")
+            i += 3
+            continue
+        if text.startswith("$[", i):
+            stack.append("B")
+            i += 2
+            continue
+        if text.startswith("$(", i):
+            stack.append("(")
+            i += 2
+            continue
+        if top == '"':
+            if c == '"':
+                stack.pop()
+            elif c == "`":
+                stack.append("`")
+            i += 1
+            continue
+        # Code: the top level, $( ... ) or ` ... `.
+        if c == "`":
+            if top == "`":
+                stack.pop()
+            else:
+                stack.append("`")
+            i += 1
+            continue
+        if c == "#" and (i == 0 or (text[i - 1] in " \t\n;|&("
+                                    and escaped_at != i - 1)):
+            stop = text.find("\n", i)
+            stop = n if stop == -1 else stop
+            if top == "`":
+                tick = text.find("`", i, stop)
+                stop = stop if tick == -1 else tick
+            blank(i, stop)
+            i = stop
+            continue
+        if c in "'\"":
+            stack.append(c)
+        elif text.startswith("((", i) and (i == 0 or text[i - 1] in " \t\n;|&("):
+            stack.append("A")
+            i += 2
+            continue
+        elif c == "(":
+            stack.append("(")
+        elif c == ")" and top == "(":
+            stack.pop()
+        elif text.startswith("<<", i) and not text.startswith("<<<", i):
+            m = _HEREDOC_START_RE.match(text, i)
+            if m:
+                nl = text.find("\n", i)
+                if nl != line_of:
+                    line_of, line_starts = nl, 0
+                line_starts += 1
+                if line_starts > _HEREDOCS_PER_LINE:
+                    # Too many to open one by one: leave the rest as text,
+                    # so every line after is read as a command.
+                    return "".join(out)
+                blank(i, m.end())
+                end = _heredoc_end(text, m)
+                if nl != -1 and end > nl + 1:
+                    skip_from = nl + 1 if skip_from == -1 else skip_from
+                    skip_to = max(skip_to, end)
+                i = m.end()
+                continue
+        i += 1
+    return "".join(out)
+
+
+def _unquoted_mask(head: str) -> list[bool]:
+    """For each character of *head*, whether it stands outside quotes."""
+    flags, quote, i, n = [True] * len(head), "", 0, len(head)
+    while i < n:
+        c = head[i]
+        if quote:
+            flags[i] = False
+            if c == "\\" and quote == '"' and i + 1 < n:
+                flags[i + 1] = False
+                i += 2
+                continue
+            if c == quote:
+                quote = ""
+        elif c == "\\":
+            i += 2
+            continue
+        elif c in "'\"":
+            quote = c
+            flags[i] = False
+        i += 1
+    return flags
+
+
+def _shell_c_bodies(head: str) -> list[str]:
+    """The strings a command hands to a shell: `sh -c '...'` wherever the
+    shell word stands UNQUOTED in the command (behind `flock`, `taskset`,
+    `chroot`, `find -exec` ...), parsed as the shell would (escapes
+    included). A quoted mention (`grep -rn "bash -c 'x'"`) is an argument,
+    not a command (second review, M1)."""
+    out: list[str] = []
+    free = None
+    for w in re.finditer(r"(?:^|(?<=\s))(?=(?:[^\s'\"]*/)?(?:sh|bash|zsh|dash|ksh)\s)", head):
+        if free is None:
+            free = _unquoted_mask(head)
+        if not free[w.start()]:
+            continue
+        m = _SHELL_C_RE.match(head, w.start())
+        if not m:
+            continue
+        # Only the FIRST word is the body, so only the first word is read:
+        # splitting the whole rest of the line once per shell word made
+        # `bash -c bash -c ...` cost the square of its length -- 8 kB took
+        # 1.1 s and 32 kB did not answer inside 5 s, in the deny tier.
+        # The lexer is the one ``shlex.split`` builds (posix, whitespace
+        # split, no comments), so the word it returns is the word split
+        # returned; a quote left open later on the line no longer throws
+        # the first word away to the naive split below.
+        try:
+            lex = shlex.shlex(head[m.end():], posix=True)
+            lex.whitespace_split = True
+            lex.commenters = ""
+            first = lex.get_token()
+            words = [first] if first is not None else []
+        except ValueError:
+            words = head[m.end():].split(None, 1)
+        if words:
+            out.append(words[0])
+    return out
+
+
+def _eval_body(head: str) -> str:
+    """What ``eval`` runs: its arguments, unquoted and joined, or ""."""
+    m = re.match(r"eval\s+", head)
+    if not m:
+        return ""
+    try:
+        return " ".join(shlex.split(head[m.end():]))
+    except ValueError:
+        return head[m.end():]
+
+
+def _shell_read_heredoc_bodies(text: str) -> list[str]:
+    """The bodies of the here-documents in *text* that a shell reads.
+
+    A body is shell input when its own command is a shell (`bash <<EOF`),
+    or when anything later on its opening line is a shell reached through a
+    pipe (`cat <<EOF | tee x | sh`, `{ cat <<EOF; } | sh`, `|&`). A shell
+    named elsewhere (`cat > scripts/sh <<EOF`) does not read it (second
+    review, L5). Each opening line is parsed once. When a line with several
+    here-documents feeds a shell, everything after it is read as commands
+    (fail closed rather than guess where one body ends)."""
+    out: list[str] = []
+    n = len(text)
+    i = text.find("<<")
+    while i != -1:
+        if text.startswith("<<<", i):
+            i = text.find("<<", i + 3)
+            continue
+        m = _HEREDOC_START_RE.match(text, i)
+        if m is None:
+            i = text.find("<<", i + 2)
+            continue
+        start = text.rfind("\n", 0, i) + 1
+        nl = text.find("\n", i)
+        if nl == -1:
+            break
+        opening = text[start:nl]
+        starts = [a.start() for a in re.finditer(r"<<(?!<)", opening)]
+        if _line_feeds_a_shell(opening, starts):
+            if len(starts) > 1:
+                out.append(text[nl + 1:])
+                break
+            out.append(text[nl + 1:_heredoc_end(text, m)])
+        # Past this line's bodies: the next heredoc is on a later line.
+        ends = [_heredoc_end(text, h) for h in
+                (_HEREDOC_START_RE.match(text, start + a) for a in starts[:_HEREDOCS_PER_LINE])
+                if h is not None]
+        if len(starts) > _HEREDOCS_PER_LINE:
+            out.append(text[nl + 1:])
+            break
+        i = text.find("<<", max([nl + 1] + ends))
+    return out
+
+
+def _line_feeds_a_shell(line: str, starts: list) -> bool:
+    """Whether any here-document starting at *starts* in its opening *line*
+    is read by a shell; the line is split once."""
+    parts = re.split(r"(\|\||&&|\|&|[;|&])", line)
+    segs, off = [], 0
+    for k in range(0, len(parts), 2):
+        segs.append((off, off + len(parts[k]), parts[k],
+                     parts[k + 1] if k + 1 < len(parts) else ""))
+        off += len(parts[k]) + (len(parts[k + 1]) if k + 1 < len(parts) else 0)
+    shell = [_names_a_shell(seg) for _a, _b, seg, _s in segs]
+    piped_shell_after = [False] * len(segs)
+    seen = False
+    for k in range(len(segs) - 1, -1, -1):
+        piped_shell_after[k] = seen
+        if k > 0 and segs[k - 1][3] in ("|", "|&") and shell[k]:
+            seen = True
+    # One walk, not one walk per start: the offsets ascend and the segments
+    # ascend, so a single merge finds every start's segment. Nested loops
+    # here were quadratic in the number of here-documents on the line, and a
+    # line of `cat <<a;<<a;...` is a shape a model can compose: 32 openings
+    # cost 0.28 s at n=4000 and 1.12 s at n=8000, four times per doubling,
+    # in `_deny_views` rather than in any pattern.
+    # A start no segment holds (it cannot happen for a `<<` found in the
+    # line, but the function does not get to assume its caller) is passed
+    # over, as the nested loops did: the walk stops at the first segment
+    # that ends after it, and asks only when that segment also begins at
+    # or before it -- so no later start is skipped by one that missed.
+    k = 0
+    for a in sorted(starts):
+        while k < len(segs) and segs[k][1] <= a:
+            k += 1
+        if k == len(segs):
+            break
+        if segs[k][0] <= a and (shell[k] or piped_shell_after[k]):
+            return True
+    return False
+
+
+def _deny_views(cmd: str, _depth: int = 0, *, raw: "str | None" = None):
+    """The texts a deny pattern is asked about: the whole line, then each
+    command in it from its first real word.
+
+    Three deny patterns anchor on the start of a command (the start of the
+    string, or ``; | & ` (``) so that a word in a message is not refused.
+    A command after a newline, after ``then``/``do``/``{``/``!``, or behind
+    ``env``/``nohup``/``time`` stood at no such start and ran unattended,
+    the stash and the keyring read among them. Each command, its lead words
+    peeled, is a start of its own. The split is ``_split_shell_segments``'s
+    over the line with what the shell never runs blanked (see
+    ``_shell_data_blanked``): a here-document body is DATA -- a commit
+    message fed by ``-F -`` or ``"$(cat <<'EOF' ...)"``, a file written by
+    ``cat >`` -- except where a shell reads it, and then every line of it is
+    a command; so is the string a command hands to ``sh -c`` or ``eval``.
+
+    *cmd* is what the whole-line view reads (the gate's prose-blanked
+    command); *raw*, when given, is the command before blanking, and the
+    per-command views are built from it: bodies first, then the message
+    prose. Blanking first lost the body's ``<<'EOF'`` when the body held an
+    uneven quote (``The 3" figure``), and its lines became commands.
+    Past four nested shells nothing is opened again and nothing is hidden:
+    the rest is read line by line as commands.
+    """
+    cmd = cmd or ""
+    yield cmd
+    src = (cmd if raw is None else raw).replace("\r", "\n")
+    deeper = _depth < 4
+    # Past the depth bound nothing is opened again, so nothing is hidden
+    # either: every remaining line is read as a command (fail closed).
+    flat = _shell_data_blanked(src) if deeper else src
+    if raw is not None:
+        flat = _prose_blanked(flat)
+    # Continuations are joined only once the bodies are gone: a body line
+    # ending in a backslash is data and must not swallow the terminator.
+    flat = flat.replace("\\\n", " ")
+    # ``_split_shell_segments`` keeps a here-document with its command, so
+    # past the bound the lines are split first.
+    segs = (_split_shell_segments(flat) if deeper else
+            [g for line in flat.split("\n") for g in _split_shell_segments(line)])
+    for seg in segs:
+        head = _command_head(seg)
+        if not head:
+            continue
+        if head != cmd:
+            yield head
+        named = _program_named(head)
+        if named:
+            yield named
+        if deeper:
+            inner = _shell_c_bodies(head)
+            ev = _eval_body(head)
+            if ev:
+                inner.append(ev)
+            for body in inner:
+                yield from _deny_views(_prose_blanked(body), _depth + 1, raw=body)
+    if deeper:
+        for body in _shell_read_heredoc_bodies(src):
+            yield from _deny_views(_prose_blanked(body), _depth + 1, raw=body)
+
+
+def _reads_as_shell(path: "Path | None", text: str) -> bool:
+    """Whether a script's text is shell: a shell suffix, or a shebang that
+    names a shell. Python and other sources are read as one text, the way
+    the deny patterns were written for -- cut at line starts, a docstring
+    saying "Shutdown the pool" read as the command."""
+    if path is not None and path.suffix.lower() in (
+            ".sh", ".bash", ".zsh", ".ksh", ".dash"):
+        return True
+    first = text.split("\n", 1)[0] if text.startswith("#!") else ""
+    return bool(re.search(r"[/\s](?:sh|bash|zsh|dash|ksh)\b", first))
+
+
 _REQUIRED_BY_TOOL: dict[str, tuple[str, ...]] | None = None
 
 # Keys a tool accepts INSTEAD of the one its schema names. Weak models
@@ -3514,8 +3990,11 @@ _DEFAULT_BASH_DENY_PATTERNS: tuple[str, ...] = (
     # cost a session its commit (driven 2026-09-17). So the word must stand
     # where a command stands: line start or after a separator, optionally
     # quoted (python -c "os.system('reboot')") or path-qualified.
-    r"""(?:^|[;|&`(])[\s'\"]*(?:sudo\s+)?(?:/\S*/)?"""
-    r"(?:shutdown|reboot|halt|poweroff|init\s+[06])\b",
+    # `halt=0` is an assignment, not the command; systemd's and SysV's
+    # own spellings end the machine the same way.
+    r"""(?:^|[;|&`(])[\s'\"]*(?:sudo\s+)?(?:/[^\s;|&`(]*/)?"""
+    r"(?:shutdown|reboot|halt|poweroff|init\s+[06]|telinit\s+[06]|"
+    r"systemctl\s+(?:-\S+\s+)*(?:reboot|poweroff|halt|kexec))\b(?!=)",
     r"\bsudo\b",
     r"(?:^|\s)su\s+-",
     r"git\s+push\s+(?:[^|;&]*\s)?(?:--force(?!-with-lease)|-f\b)",
@@ -3537,9 +4016,19 @@ _DEFAULT_BASH_DENY_PATTERNS: tuple[str, ...] = (
     # Anchored on the SUBCOMMAND, past git's own options: matching the
     # word anywhere would refuse `git commit -m "drop the stash usage"`,
     # which is how the shutdown pattern once cost a session its commit.
-    # `list` and `show` are reads and stay available.
-    r"""(?:^|[;|&`(])[\s'\"]*(?:sudo\s+)?git\s+"""
-    r"(?:(?:--no-pager|--paginate|-C\s+\S+|-c\s+\S+)\s+)*"
+    # `list` and `show` are reads and stay available. Any of git's own
+    # options may stand before the subcommand: `--git-dir=X stash` and
+    # `--work-tree X stash` passed while only four were listed. Each option
+    # reads ONE way -- a value never starts with `-`, a flag starts with a
+    # word character after its dashes -- or the group backtracks
+    # exponentially: `git --a --a ... x` took seconds per added token.
+    # The program may be path-qualified, quoted or escaped (`/usr/bin/git`,
+    # `"git"`, `\git`); the shell runs git all the same.
+    r"""(?:^|[;|&`(])[\s'\"]*(?:sudo\s+)?(?:/[^\s;|&`(]*/)?\\?git['\"]?\s+"""
+    r"(?:(?:(?:-[Cc]|--git-dir|--work-tree|--namespace|--exec-path|"
+    r"--config-env|--super-prefix)\s+(?:\"[^\"]*\"|'[^']*'|[^\s\"'-])"
+    r"(?:\"[^\"]*\"|'[^']*'|[^\s\"'])*"
+    r"|--?\w[\w-]*(?:=\S+)?)\s+)*"
     r"stash\b(?!\s+(?:list|show)\b)",
     # `-fd` was the only spelling this caught. `git clean -f -d` and
     # `git clean -xdf` — the forms people actually type, and the more
@@ -3577,7 +4066,7 @@ _DEFAULT_BASH_DENY_PATTERNS: tuple[str, ...] = (
     # shell. It is the install idiom, the payload is remote code the rest
     # of the stack never sees, and an arbitrary project folder is exactly
     # where a model reaches for it.
-    r"\b(?:curl|wget)\b[^;&]*\|(?:[^;&]*\|)*"
+    r"\b(?:curl|wget)\b[^;&|]*\|(?:[^;&|]*\|)*"
     r"\s*(?:sh|bash|zsh|python3?|perl|ruby|node)\b",
     r"--break-system-packages\b",
     r"\bnpm\s+publish\b",
@@ -3609,7 +4098,7 @@ _DEFAULT_BASH_DENY_PATTERNS: tuple[str, ...] = (
     # Not a boundary on its own: the sandbox unsets DBUS_SESSION_BUS_ADDRESS
     # and the socket guard refuses the bus socket; an obfuscated python -c
     # is caught there, not here.
-    r"""(?:^|[;|&`(])[\s'\"]*(?:sudo\s+)?(?:/\S*/)?"""
+    r"""(?:^|[;|&`(])[\s'\"]*(?:sudo\s+)?(?:/[^\s;|&`(]*/)?"""
     r"(?:secret-tool\s+(?:lookup|search)|"
     r"security\s+(?:find-(?:generic|internet)-password|dump-keychain)|"
     r"keyring\s+get)\b",
@@ -3717,6 +4206,16 @@ _AGENT_READ_ONLY_SUBCOMMANDS: tuple = (
     ("gate\\s+explain", _GATE_FLAGS,
      _GATE_VALUED + ("--tool", "--path", "--content"), True),
     ("report", ("--json",), ("--session", "--since", "--name"), False),
+    # `metrics report|diff` are the quality report: two revisions read out
+    # of git, a scan and a print -- proven read-only by
+    # tests/test_the_quality_report_is_read_only_for_the_bash_gate.py (tree
+    # and history byte-identical after the product command). `record`
+    # writes a row and stays asked; so do `show`/`compare`, which this entry
+    # vouches for nothing about.
+    ("metrics\\s+report", (),
+     ("--root", "--tree", "--coverage", "--bench-history"), False),
+    ("metrics\\s+diff", (),
+     ("--root", "--tree", "--coverage", "--bench-history"), True),
     ("watch", ("--denied",), ("--session", "--seconds", "--since"), False),
     ("where", ("--ssh-config",), (), False),
     ("sessions", ("--load",), ("--limit", "--watch"), False),
@@ -6424,7 +6923,15 @@ def _git_out(cwd, *args: str) -> Optional[str]:
 
 def _github_push_plan(cmd: str, run_cwd) -> Optional[dict]:
     """How to run ``cmd`` as a push to GitHub outside the process cage, or
-    None when it is not exactly such a push (then it runs in the cage)."""
+    None when it is not exactly such a push (then it runs in the cage).
+
+    Never for a swarm member (``DELFIN_SWARM_RUN`` set by wave._launch): a
+    member's work reaches GitHub only through the land stage, and this
+    route runs OUTSIDE the cage with the person's credential helper -- a
+    remote the member added with ``git remote add`` would otherwise be a
+    push past the dead push URL its worktree is given."""
+    if os.environ.get("DELFIN_SWARM_RUN"):
+        return None
     match = _PLAIN_PUSH_RE.match(cmd or "")
     if not match:
         return None
@@ -6549,7 +7056,15 @@ def _github_pr_plan(cmd: str, run_cwd) -> Optional[dict]:
     Deliberately accepts only inline text and the current branch. In particular,
     no editor, browser, template/body file, API command or implicit push runs
     with credentials. All permission gates must have run before execution.
+
+    Never for a swarm member, for the reason ``_github_push_plan`` states: a
+    member's work reaches GitHub only through the land stage, and this route
+    runs OUTSIDE the cage with the person's ``gh`` login. A member holding the
+    brief's push grant would otherwise open a pull request from its own branch
+    past the dead push URL its worktree is given (RT-34, step 5).
     """
+    if os.environ.get("DELFIN_SWARM_RUN"):
+        return None
     if any(c in cmd for c in ("`", "$", "\n", "\r")):
         return None
     push = None
@@ -7954,6 +8469,20 @@ def _mcp_call_refusal(fn_name: str, fn_args: dict,
                            "reason": hook_block[:1200]})
     if rule_hit is not None and rule_hit[0] == "deny":
         return json.dumps({"error": _refuse_by_rule(fn_name, rule_hit[1])})
+    # RT-16: a credential DELFIN holds, in the ARGUMENTS of any MCP tool.
+    # Nothing looked at the values before this: the gate's value-shaped scans
+    # are the bash-command remap and, for _NETWORK_TOOLS, the egress PAYLOAD
+    # shapes -- neither of which knows the VALUE of a held credential, which
+    # for a KIT key has no shape at all. A server receives these arguments,
+    # so this text leaves the machine; that is the rule
+    # web_tools.outbound_secret_reason states for a URL, and it applies to an
+    # MCP server's arguments for the same reason. Placed after the hook and
+    # rule refusals (those answer first, as recorded above) and before any
+    # dialog, so that this refusal is not a question.
+    outbound_refusal = _mcp_args_outbound_refusal(fn_name, fn_args)
+    if outbound_refusal is not None:
+        _record_gate_refusal("secret_path", fn_name, outbound_refusal[:300])
+        return json.dumps({"error": outbound_refusal})
     # The role's spec hooks, after the refusals above and before any
     # dialog. A call the gate refuses below anyway -- the role's list, the
     # session lists, plan mode (_gate_mcp_tool (0)-(0b)) -- is left to
@@ -7979,6 +8508,78 @@ def _mcp_call_refusal(fn_name: str, fn_args: dict,
         _RULE_CALL.reset(token)
     if gate_block is not None:
         return json.dumps({"error": gate_block})
+    return None
+
+
+def _mcp_args_outbound_refusal(fn_name: str, fn_args) -> Optional[str]:
+    """The refusal for MCP ARGUMENTS carrying a held credential, or None.
+
+    RT-16. An MCP tool's arguments are handed to a server -- another process
+    across a pipe, a socket or an SSH connection -- so the text leaves this
+    machine, and the rule ``web_tools.outbound_secret_reason`` applies: the
+    same rule web_fetch and web_search obey, and which the MCP gate did not
+    apply to any argument VALUE. Its value-shaped checks are the
+    bash-command remap and the egress PAYLOAD SHAPES; a payload shape is
+    judged without ever knowing the value of a credential DELFIN holds, and
+    a KIT key has neither a prefix nor a separator for a shape to catch.
+
+    Measured before this was written: a tool OFF ``_MCP_READONLY_TOOL_BASES``
+    is refused unattended anyway ("no approval dialog is configured"), so the
+    exposed route is a READ-ONLY-named tool taking free text -- an argument
+    called ``query`` is exactly the exfil shape ``web_search`` already
+    refuses. Those reach their server with the credential in the arguments.
+
+    The reason never quotes the value: a refusal that named it would write it
+    into the transcript, which is what is being defended.
+    """
+    if not fn_args:
+        return None
+    try:
+        payload = json.dumps(fn_args, default=str)
+    except Exception:
+        payload = str(fn_args)
+    if not payload:
+        return None
+    # Fail closed: a check that could not run is not a check that passed --
+    # the arguments would leave this machine unread.
+    unchecked = (f"{fn_name}: refused, its arguments could not be checked for "
+                 f"a held credential, and an MCP server receives them. Try "
+                 f"again; if it repeats, report it.")
+    try:
+        from . import web_tools as _wt
+        reason = _wt.outbound_secret_reason(payload)
+        # The refusal is a fixed text, not the check's own sentence: the
+        # reason travels to the CLI's hook output and the transcript, and a
+        # text built from a secret search's return value is a text CodeQL
+        # cannot tell from the secret itself (py/clear-text-logging, bundle
+        # N, 2026-12-06). The check's sentence names no value either way.
+        if reason:
+            return (f"{fn_name}: refused, its arguments carry a credential "
+                    f"DELFIN holds or a secret-shaped value, or could not be "
+                    f"checked for one. An MCP server receives them, so they "
+                    f"leave this machine. Pass a path, a name or a "
+                    f"description instead of the credential itself.")
+    except Exception:
+        return unchecked
+    # An ENCODED form of a held value: outbound_secret_reason tests the raw
+    # text and its percent-decoded form only. ``swarm.realrun.secret_in`` is
+    # the search that knows the spellings (base64 at any alignment, hex,
+    # base32, reversed, rot13, JSON escapes, characters separated); it is
+    # already reached in-process by ``swarm/branch_cage.py:152``, so importing
+    # it here is no new dependency edge and it imports no agent module.
+    try:
+        from .swarm.realrun import secret_in
+        from .web_tools import _known_secret_values
+        for secret in _known_secret_values():
+            form = secret_in(payload, secret)
+            if form:
+                return (f"{fn_name}: refused, its arguments carry a held "
+                        f"credential in an encoded or re-spelled form. An MCP "
+                        f"server receives them, so they leave this machine. "
+                        f"Pass a path, a name or a description instead of "
+                        f"the credential.")
+    except Exception:
+        return unchecked
     return None
 
 
@@ -8728,6 +9329,50 @@ _PLAN_READONLY_SUBSTITUTES: dict[str, str] = {
 }
 
 
+# Lookups plan mode refuses at depth 0 (see _PLAN_DELEGATE_TOOLS for why
+# they stay refused). Reached for, they mean a question, not work to plan.
+_PLAN_LOOKUP_TOOLS: frozenset[str] = frozenset({"web_search", "web_fetch"})
+
+_PLAN_QUESTION_WAY_OUT = (
+    "If the user asked a question, nothing has to change, so do not submit a "
+    "plan: answer it now from what you already know and say what you could "
+    "not check. A web search needs plan mode to end first. You may call "
+    "ask_user_question to offer leaving plan mode, but a yes there does not "
+    "change the mode: only exit_plan_mode (the user approves it) or the "
+    "user's own /mode ends it. Do not promise a search before the mode has "
+    "changed; a plan is only for work that changes something.")
+
+
+def _plan_redirect_text(round_results) -> str:
+    """The steer after a round plan mode refused calls in.
+
+    When every refused call was a lookup (web_search, web_fetch), the
+    model was answering a question: it is told to answer or ask, not to
+    submit a plan. Otherwise it is told to present its plan, and still
+    that a pure question is answered rather than planned."""
+    refused = [r for r in round_results or ()
+               if "plan mode (read-only)" in str(r)]
+    lookups_only = bool(refused) and all(
+        any(f"'{t}' is not on the plan-mode" in str(r)
+            for t in _PLAN_LOOKUP_TOOLS)
+        for r in refused)
+    if lookups_only:
+        return ("[system] You are in PLAN MODE (read-only); web lookups are "
+                "refused here and retrying them only wastes turns — do NOT "
+                "call them again. " + _PLAN_QUESTION_WAY_OUT)
+    return ("[system] You are in PLAN MODE. Tools that create tasks "
+            "or change files/run commands are read-only-REJECTED "
+            "here, and retrying them only wastes turns — do NOT call "
+            "them again. To proceed with work that changes something, "
+            "present your plan: call `exit_plan_mode` with the full plan "
+            "(as prose, including the steps you were trying to create as "
+            "tasks) as its argument. That submits the plan for the user's "
+            "approval, which is the ONLY way execution begins. If the user "
+            "only asked a question, answer it instead, or call "
+            "ask_user_question; a plan is only for work that changes "
+            "something.")
+
+
 def _plan_mode_refusal(bare: str) -> str:
     """Why plan mode refused this call, said as what was actually checked.
 
@@ -8747,6 +9392,10 @@ def _plan_mode_refusal(bare: str) -> str:
     lead = (f"plan mode (read-only) — '{bare}' is not on the plan-mode "
             f"read-only tool list, so the call was refused before its "
             f"arguments were looked at.")
+    if bare in _PLAN_LOOKUP_TOOLS:
+        # A lookup refused: there is nothing to plan. Demanding a plan
+        # here left a research question without any answer (2026-12-04).
+        return f"{lead} {_PLAN_QUESTION_WAY_OUT}"
     substitute = _PLAN_READONLY_SUBSTITUTES.get(bare, "")
     if substitute:
         lead += (f" To LOOK at something, use {substitute} — those run in "
@@ -9227,13 +9876,71 @@ def execute_mcp_call(name: str, arguments: dict, permissions,
                 # from starting processes.
                 ws = _hook_workspace(permissions)
                 sid = str(getattr(permissions, "task_session_id", "") or "")
-                result = _wrap_untrusted(
-                    _mcp.get_registry(ws).call(name, arguments,
-                                               agent_session_id=sid))
+                _reg = _mcp.get_registry(ws)
+                payload = _eln_in_process(
+                    name, arguments, permissions, doc_executor, _reg)
+                if payload is None:
+                    payload = _reg.call(name, arguments, agent_session_id=sid)
+                result = _wrap_untrusted(payload)
         except Exception as exc:                        # noqa: BLE001
             result = json.dumps({"error": f"MCP dispatch failed: {exc}"})
     doc_executor._run_post_tool_hooks(base, arguments, permissions, result)
     return result
+
+
+def _eln_in_process(name: str, arguments: dict, permissions, doc_executor,
+                    registry) -> Optional[str]:
+    """Answer an ELN call here when DELFIN's own ops server is contained.
+
+    The derived containment gives that server an empty, temporary home. The
+    ELN token is not readable there, and an approval request is written to a
+    ledger that is gone when the server ends: the agent named a request id
+    no person could find (the Pi, 2026-12-03). Binding the token store, the
+    lab ledger and the signing key into the namespace would undo it, so
+    these six calls run in the agent's process, where the lab_* tools run.
+    The gate has answered before this is reached.
+
+    None means: not such a call, use the server. A server the person
+    configured otherwise (own command, declared roots, isolation off) keeps
+    its own route.
+    """
+    prefix = "mcp__delfin-ops__"
+    base = name[len(prefix):] if name.startswith(prefix) else ""
+    from delfin.lab import eln_tools
+    if base not in eln_tools.TOOL_NAMES:
+        return None
+    from . import mcp_client as _mcp
+    srv = registry.servers.get("delfin-ops")
+    builtin = _mcp._BUILTIN_SERVERS["delfin-ops"]
+    if (srv is None or srv.transport != "stdio"
+            or not getattr(srv.isolation, "derived", False)
+            or srv.command != builtin["command"]
+            or list(srv.args) != list(builtin["args"])):
+        return None
+    args = dict(arguments or {})
+    if base == "eln_attach" and str(args.get("path") or "").strip():
+        # This process can open files the namespace hid, so the native read
+        # gate decides. The file it resolved is the file that is read.
+        path = Path(str(args["path"]).strip()).expanduser()
+        if not path.is_absolute():
+            path = Path(permissions.workspace) / path
+        try:
+            path = path.resolve()
+        except (OSError, RuntimeError) as exc:
+            return json.dumps({"error": f"cannot resolve the path: {exc}"})
+        refused = doc_executor._check_read_access(permissions, path)
+        if refused:
+            return json.dumps({"error": refused, "code": "refused_path"})
+        args["path"] = str(path)
+        args.setdefault("filename", path.name)
+    import inspect
+    from delfin.ops_server import server as _ops
+    fn = getattr(_ops, f"tool_{base}")
+    unknown = sorted(set(args) - set(inspect.signature(fn).parameters))
+    if unknown:
+        return json.dumps({"error": f"{base} has no argument "
+                                    + ", ".join(map(repr, unknown))})
+    return fn(**args)
 
 
 def _is_honoured_dry_run(name: str, arguments) -> bool:
@@ -10150,6 +10857,10 @@ _KNOWLEDGE_PROTECTED_GLOBS: tuple[str, ...] = (
 
 _DEFAULT_PATH_PROTECTED_GLOBS: tuple[str, ...] = (
     "delfin/agent/api_client.py",
+    # The secret scrubbing that moved out of api_client.py (2026-12-06):
+    # it decides which variables a child process sees and what a tool
+    # result may carry, and was guarded here while it lived above.
+    "delfin/agent/scrub.py",
     "delfin/agent/kit_confirm.py",
     "delfin/agent/engine.py",
     "delfin/dashboard/tab_agent.py",
@@ -10195,6 +10906,15 @@ _DEFAULT_PATH_PROTECTED_GLOBS: tuple[str, ...] = (
     "**/.delfin/skills",
     ".delfin/skills/**",
     "**/.delfin/skills/**",
+    # Workspace slash commands (workspace_trust kind "commands"): a command
+    # template decides what the first token of a line MEANS, in headless
+    # runs and swarm briefs as well as in the window, so a write here is a
+    # way to redefine a command the user trusts. Same rule as a skill: a
+    # trusted directory whose content changes is withheld again.
+    ".delfin/commands",
+    "**/.delfin/commands",
+    ".delfin/commands/**",
+    "**/.delfin/commands/**",
     # The record of which directories the user trusted. Writable only by
     # the user's own trust command; an edit here would grant the trust
     # the file exists to withhold.
@@ -10211,6 +10931,15 @@ _DEFAULT_PATH_PROTECTED_GLOBS: tuple[str, ...] = (
     "**/.delfin/role_specs",
     ".delfin/role_specs/**",
     "**/.delfin/role_specs/**",
+    # Automations (automations.propose): script.py and test_replay.py are
+    # code the person later runs by name with ``automations run``. A write
+    # here is code the person runs without having seen it; a state root
+    # outside any ``.delfin`` directory is matched by its resolved path
+    # (``_is_automation_store_path``).
+    ".delfin/automations",
+    "**/.delfin/automations",
+    ".delfin/automations/**",
+    "**/.delfin/automations/**",
     # The user's settings file (user_settings.SETTINGS_FILE_NAME): it holds
     # the git roles and the approval posture. It lives in the home
     # directory, which is never a writable root, so the workspace boundary
@@ -10270,6 +10999,34 @@ def _is_role_spec_path(resolved) -> bool:
                  Path(os.path.realpath(str(resolved)))}
         roots: set[Path] = set()
         for r in _role_spec_roots():
+            roots |= {Path(os.path.abspath(str(r))),
+                      Path(os.path.realpath(str(r)))}
+        return any(c == r or r in c.parents for c in cands for r in roots)
+    except Exception:                                   # noqa: BLE001
+        return True
+
+
+def _automation_store_roots() -> tuple[Path, ...]:
+    """``~/.delfin/automations`` and ``<state root>/automations`` when
+    ``$DELFIN_STATE`` moves the state root elsewhere."""
+    roots = [Path.home() / ".delfin" / "automations"]
+    try:
+        from .state_paths import state_root
+        roots.append(Path(state_root()) / "automations")
+    except Exception:                                   # noqa: BLE001
+        pass
+    return tuple(roots)
+
+
+def _is_automation_store_path(resolved) -> bool:
+    """Whether a write to *resolved* writes into an automation store, by
+    the path as given or its real path. Never raises: an error answers
+    True, so the write is asked about rather than let through."""
+    try:
+        cands = {Path(os.path.abspath(str(resolved))),
+                 Path(os.path.realpath(str(resolved)))}
+        roots: set[Path] = set()
+        for r in _automation_store_roots():
             roots |= {Path(os.path.abspath(str(r))),
                       Path(os.path.realpath(str(r)))}
         return any(c == r or r in c.parents for c in cands for r in roots)
@@ -10890,6 +11647,35 @@ def _ask_confirm(perms, name: str, args: dict, preview: str, *,
     elif not ok and token:
         _note_refusal_in_turn(perms)
     return ok
+
+
+PUSH_NO_PHONE = ("No phone connected to this session. /pair connects one, "
+                 "/sync on links this session.")
+
+
+def _push_reaches_nobody(perms) -> str:
+    """Why push_notification can reach nobody now, or "".
+
+    Nobody: this session is not on a phone (messenger.activation: the
+    record /sync on writes after /pair) and this machine has no desktop
+    session a notification could show on (notify.notification_backend).
+    The answer then is final and complete: the model is told what to tell
+    the user rather than left to search for the reason (2026-12-04: five
+    outside-workspace prompts spent on that search). Never raises; a check
+    that fails answers "" and the call takes its usual way."""
+    try:
+        sid = str(getattr(perms, "task_session_id", "") or "")
+        if sid:
+            from delfin.messenger import activation as _act
+            if _act.enabled(sid):
+                return ""
+        from . import notify as _n
+        if (_n.notification_backend() or {}).get("available"):
+            return ""
+    except Exception:
+        return ""
+    return (PUSH_NO_PHONE + " Nothing was sent. Tell the user this; there "
+            "is nothing to look up or retry.")
 
 
 def _with_consequence(perms, name: str, args: dict, preview: str,
@@ -11717,10 +12503,18 @@ class KitToolPermissions:
         return any(fnmatch.fnmatch(rp, g) or fnmatch.fnmatchcase(low, g.lower())
                    for g in self.path_protected_globs)
 
-    def matches_bash_deny(self, cmd: str) -> Optional[str]:
-        for pat in self.bash_deny_patterns:
-            if re.search(pat, cmd, re.IGNORECASE):
-                return pat
+    def matches_bash_deny(self, cmd: str, *, per_command: bool = True,
+                          raw: Optional[str] = None) -> Optional[str]:
+        """The deny pattern *cmd* matches, or None. ``per_command=False``
+        asks about the text as a whole only: for a source that is not
+        shell (a Python script, an inline payload), whose line starts are
+        not command starts. *raw* is the command before ``_prose_blanked``
+        when *cmd* is the blanked one (see ``_deny_views``)."""
+        views = _deny_views(cmd, raw=raw) if per_command else (cmd or "",)
+        for text in views:
+            for pat in self.bash_deny_patterns:
+                if re.search(pat, text, re.IGNORECASE):
+                    return pat
         return None
 
     def _custom_allow_matches(self, text: str) -> bool:
@@ -14279,6 +15073,18 @@ def _artifact_checkable(path: str) -> bool:
         return str(path).endswith(".py")
 
 
+def _test_python() -> str:
+    """The interpreter of an automatic test run, quoted for a shell.
+
+    DELFIN's own, as ``run_tests`` uses. A bare ``python`` is whatever the
+    cage's PATH names first: on the Pi the system's, without pytest, so a
+    green edit was reported as failed and the model looked for a venv until
+    its time was up (2026-12-03).
+    """
+    import shlex
+    return shlex.quote(sys.executable or "python")
+
+
 def _detect_test_command(workspace) -> str:
     """A fast pytest command if the workspace clearly has a Python test setup,
     else "". Looks for a tests/ dir with test_*.py, or top-level test_*.py /
@@ -14292,7 +15098,7 @@ def _detect_test_command(workspace) -> str:
         tdir = ws / "tests"
         has = (tdir.is_dir() and any(tdir.glob("test_*.py"))) \
             or any(ws.glob("test_*.py")) or (ws / "conftest.py").is_file()
-        return "python -m pytest -x -q" if has else ""
+        return f"{_test_python()} -m pytest -x -q" if has else ""
     except Exception:
         return ""
 
@@ -14445,7 +15251,8 @@ def _scoped_test_cmd_for_edits(edited_paths: list, scope) -> str:
     files = _related_test_files(edited_paths, scope)
     if not files:
         return ""
-    return "python -m pytest -x -q " + " ".join(shlex.quote(f) for f in files)
+    return (f"{_test_python()} -m pytest -x -q "
+            + " ".join(shlex.quote(f) for f in files))
 
 
 def _auto_verify_confinement(perms) -> str:
@@ -14495,7 +15302,10 @@ def _run_test_command(command: str, workspace, timeout: float,
         return "", False
     try:
         argv = _bash_isolation_argv(command, str(workspace), perms)
-        r = subprocess.run(argv, cwd=str(workspace),
+        # Without the provider keys, as every other command the agent runs:
+        # a test in the workspace is code the model may have written, and
+        # its output comes back into the conversation.
+        r = subprocess.run(argv, cwd=str(workspace), env=_scrubbed_bash_env(),
                            capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return "", True
@@ -14722,21 +15532,53 @@ def _error_signature(result: str) -> str:
     return _VOLATILE_ERROR_FIELDS.sub('"…"', core)
 
 
+#: Result fields that say nothing about what the tool learned: the time
+#: the call took and echoes of the call's own audit text. Two rounds of
+#: the SAME work differ in these alone; stripping them keeps a real
+#: repeat identical while keeping changed output different.
+_VOLATILE_RESULT_FIELDS = re.compile(
+    r'"(?:elapsed_s|description|cwd)"\s*:\s*'
+    r'(?:"(?:[^"\\]|\\.)*"|[-\d.]+|null|true|false)')
+
+
+def _results_signature(results) -> str:
+    """A fingerprint of one round's tool results, volatile fields stripped.
+
+    The no-net-progress guard compares rounds; two rounds are the same
+    only when their RESULTS are the same too. Measured in the #983
+    review: one identical ``tail`` command polling a growing log was
+    stopped as a loop although every round returned new data, while the
+    stop text claimed the calls "returned the same data each time".
+    Stripping is required in the other direction as well: bash echoes
+    ``elapsed_s`` and the audit ``description`` into every result, so
+    unstripped results would never match and no repeat would ever be
+    counted again.
+    """
+    import hashlib
+    try:
+        core = "|".join(_VOLATILE_RESULT_FIELDS.sub('"…"', str(r))
+                        for r in results)
+        return hashlib.sha256(core.encode("utf-8", "replace")).hexdigest()
+    except Exception:
+        return ""
+
+
 #: Arguments that say how a call is PRESENTED, not what it does. Dropped
 #: before two rounds of calls are compared, so a model that rewords the
-#: audit line (or nudges the timeout) does not reset the repeated-call
+#: audit line does not reset the repeated-call
 #: counter every round. Measured field case, 2026-12-01: a turn issued
 #: ``bash true`` 23 times with a different ``description`` each round --
 #: the counter saw 23 different calls and the guard never fired.
-#: bash/bash_background carry ``description`` and ``timeout_s`` (their
-#: schema makes ``description`` REQUIRED); ``task_create``/``task_update``
-#: carry ``description``/``active_form``; ``subagent`` carries
-#: ``description``; ``ask_user_question`` carries ``description``; and
-#: ``watch_job`` carries ``description``. Everything else is compared
-#: whole.
+#: ``timeout_s`` is deliberately NOT in this list: a retry that raises
+#: the wait is a DIFFERENT action -- the first attempt did not finish in
+#: time, and the model gave it longer. Measured in the #983 review:
+#: escalating timeouts (10 -> 20 -> 30 s) counted as identical rounds
+#: and the guard stopped a model that was adapting.
+#: ``description`` stays: it is REQUIRED by the bash schema and is audit
+#: text only, which is the measured 23x case.
 _COSMETIC_ARG_FIELDS = {
-    "bash": {"description", "timeout_s"},
-    "bash_background": {"description", "timeout_s"},
+    "bash": {"description"},
+    "bash_background": {"description"},
     "task_create": {"description", "active_form"},
     "task_update": {"description", "active_form"},
     "subagent": {"description"},
@@ -14768,26 +15610,55 @@ def _effective_call_signature(name: str, arguments: str) -> str:
     dropped = _COSMETIC_ARG_FIELDS.get(bare, set())
     effective = {k: v for k, v in args.items() if k not in dropped}
     if bare in ("bash", "bash_background") and "command" in args:
-        # The command, whitespace-normalised: that is the whole of what
-        # the call does; the rest of its arguments were cosmetic.
-        effective = {"command": " ".join(str(args["command"]).split())}
+        # The command, whitespace-normalised, and WHERE it runs: the same
+        # grep in five conformer directories is five different actions (the
+        # schema tells the model to pass cwd instead of cd), and merging
+        # them stopped ordinary multi-directory work (retrospective review
+        # of #983, measured end to end).
+        # And the wait it was given: a retry with a raised timeout_s is
+        # a DIFFERENT action -- the first attempt did not finish in time
+        # and the model gave it longer (#983 review, item 2).
+        effective = {"command": " ".join(str(args["command"]).split()),
+                     "cwd": str(args.get("cwd") or ""),
+                     "timeout_s": str(args.get("timeout_s", ""))}
     try:
         payload = json.dumps(effective, sort_keys=True, default=str)
     except Exception:
         payload = str(effective)
-    return f"{bare}|{payload[:400]}"
+    # The whole payload, hashed: a 400-character cut made two writes to
+    # different paths with a shared long header the same call.
+    import hashlib as _hashlib
+    digest = _hashlib.sha256(payload.encode("utf-8", "surrogateescape")).hexdigest()
+    return f"{bare}|{digest}"
 
 
 def _noop_shell_command(command: str) -> bool:
     """True for a shell command that does nothing and returns nothing new.
 
-    ``true``, ``:``, an ``echo``/``printf`` whose output nobody uses (no
-    redirect into a file, not a pipeline stage feeding another command),
-    and a ``sleep`` under one second are successes whose result carries no
-    information: three rounds of them is the same degenerate loop the
-    repeated-call guard exists for, whichever cosmetic wording wraps them.
+    ``true`` (also by absolute path, or with the arguments it ignores),
+    ``:``, a chain of those through ``&&``/``||``, a bare ``pwd``/``date``,
+    an ``echo``/``printf`` of literal text nobody uses, and a ``sleep``
+    under one second are successes whose result carries no information:
+    three rounds of them is the same degenerate loop the repeated-call
+    guard exists for, whichever cosmetic wording wraps them. An
+    ``echo $HOME`` is NOT on the list: the word EXPANDS, so its result
+    carries machine state the caller did not have; a ``sleep`` of one
+    second or more is the wait the caller asked for, not silence.
     """
     cmd = " ".join(str(command or "").strip().split())
+    if not cmd:
+        return True
+    # A chain of no-ops is itself a no-op: "true && true" does exactly
+    # what one "true" does. A chain holding anything real is not.
+    if "&&" in cmd or "||" in cmd:
+        return all(_noop_simple_command(p)
+                   for p in re.split(r"\s*(?:&&|\|\|)\s*", cmd))
+    return _noop_simple_command(cmd)
+
+
+def _noop_simple_command(cmd: str) -> bool:
+    """The one-simple-command case of :func:`_noop_shell_command`."""
+    cmd = " ".join(cmd.split())
     if not cmd or cmd in ("true", ":"):
         return True
     # One simple command only: a pipeline, a redirect into a file, a
@@ -14796,15 +15667,27 @@ def _noop_shell_command(command: str) -> bool:
         return False
     first, _, rest = cmd.partition(" ")
     if first in ("echo", "printf"):
-        # Literal output and nothing else (no substitution, no redirect --
-        # those were refused above): the result says nothing the model did
-        # not already know, so a round of it is a no-op.
-        return True
+        # Literal text and nothing else: a round of it is a no-op. A
+        # $-word EXPANDS (echo $HOME): the result is information, so the
+        # round is not one.
+        return "$" not in rest
     if first == "sleep":
+        # Under a second is silence wearing a wait's clothes; a wait the
+        # caller asked for (>= 1 s) is an action, not a no-op.
         try:
             return float(rest) < 1.0
         except ValueError:
             return False
+    bare = first.rsplit("/", 1)[-1]
+    if bare == "true":
+        # /bin/true and "true 1" are the same call as "true": it ignores
+        # its arguments and prints nothing.
+        return True
+    if bare in ("pwd", "date"):
+        # The clock and the working directory, unused: information-free
+        # while nothing consumes them (redirects and pipelines were
+        # refused above).
+        return True
     return False
 
 
@@ -18408,6 +19291,25 @@ class _DocToolExecutor:
             _record_gate_refusal("plan_mode", name, "")
             result = json.dumps({"error": _plan_mode_refusal(
                 _bare_tool_name(name))})
+        elif (not block_reason
+                and _bare_tool_name(name) == "push_notification"
+                and (_no_phone := _push_reaches_nobody(permissions))):
+            # Nothing could be delivered, so there is nothing to approve:
+            # answered before any further gate, rule or dialog. Every
+            # refusal above and a blocking settings hook still outrank it;
+            # with a phone or a desktop the call goes on to the gates
+            # exactly as before. The tainted-turn gate still judges the
+            # attempt, without a dialog: a push it would refuse is
+            # recorded as tainted_outward (panel, turn denials, audit)
+            # although nothing could have been sent.
+            try:
+                self._tainted_outward_gate(
+                    name, arguments, permissions,
+                    effective_mode(permissions), ask=False)
+            except Exception:
+                pass
+            result = json.dumps({"error": _no_phone, "status": "noop",
+                                 "sent": False, "phone": False})
         elif block_reason or (block_reason := (
                 _role_spec_pre_tool_block(
                     permissions, _bare_tool_name(name), arguments)
@@ -20083,7 +20985,7 @@ class _DocToolExecutor:
                 summary = (
                     f"created {self._display_path(full, perms)} — "
                     f"{result['rows']} rows x {result['columns']} columns")
-                notes: list[str] = []
+                notes: list[str] = list(result.get("notes", []))
             else:
                 result = _office.edit_sheet(
                     full, edits=edits, append_rows=append_rows,
@@ -21831,7 +22733,8 @@ class _DocToolExecutor:
             pass
 
         for ref, text, path in sources:
-            hit = perms.matches_bash_deny(text)
+            hit = perms.matches_bash_deny(
+                text, per_command=_reads_as_shell(path, text))
             if hit:
                 return _PayloadHit(f"{ref} contains deny-pattern {hit!r}", path)
             for tok in set(re.findall(
@@ -21943,6 +22846,13 @@ class _DocToolExecutor:
                 f"read denied: '{label or rel_for_glob}' matches a secret "
                 "deny-glob (.ssh/, .env, *.key, credentials, *.pem). "
                 "These are never readable, regardless of mode or confirm."
+            )
+        if _is_process_pseudo_file(resolved):
+            return (
+                f"read denied: '{label or resolved}' is a process or device "
+                "file of the kernel (/proc/<pid>/..., /dev/...). A process's "
+                "environment holds the API keys DELFIN runs with, so these "
+                "are never readable, regardless of mode or confirm."
             )
         if _in_runtime_masked_dir(resolved):
             return (
@@ -22056,7 +22966,7 @@ class _DocToolExecutor:
         # 400 characters.
         _cmd_line = ""
         if command:
-            _shown = _redact_tool_result(str(command))
+            _shown = _scrub._redact_tool_result(str(command))
             if len(_shown) > 400:
                 _shown = _shown[:400] + " …"
             _cmd_line = f"It is read by this shell command:\n  {_shown}\n\n"
@@ -22141,7 +23051,7 @@ class _DocToolExecutor:
 
     def _tainted_outward_gate(
         self, name: str, args: dict, perms: Optional["KitToolPermissions"],
-        mode: str,
+        mode: str, *, ask: bool = True,
     ) -> Optional[str]:
         """Refusal text for an outward call in a tainted turn, or None.
 
@@ -22163,6 +23073,10 @@ class _DocToolExecutor:
         then open the results would stop in every unattended run); asking
         in bypass (the profile promises no dialog; the user lifts the
         refusal by naming the host in their next message).
+
+        ``ask=False`` judges and records without a dialog, for a call that
+        is answered elsewhere because it could send nothing (a push with
+        no phone and no desktop).
         """
         if perms is None:
             return None
@@ -22218,7 +23132,7 @@ class _DocToolExecutor:
             return (f"'{out.label}' was already refused by the user in this "
                     "session after untrusted text was read. It stays refused; "
                     "do not reach the same destination another way.")
-        can_ask = (perms.confirm_callback is not None
+        can_ask = (ask and perms.confirm_callback is not None
                    and mode not in ("bypassPermissions", "plan"))
         if not can_ask:
             _record_security_event("tainted_outward", base,
@@ -22403,7 +23317,7 @@ class _DocToolExecutor:
         if name != "bash":
             return ""
         _cmd = str(args.get("command") or "").strip()
-        _shown = _redact_tool_result(_cmd) if _cmd else ""
+        _shown = _scrub._redact_tool_result(_cmd) if _cmd else ""
         if len(_shown) > 400:
             _shown = _shown[:400] + " …"
         return (
@@ -22563,7 +23477,8 @@ class _DocToolExecutor:
         except Exception:
             rel_str = path_arg.replace("\\", "/")
         is_protected = (perms.matches_path_protected(rel_str)
-                        or _is_role_spec_path(resolved))
+                        or _is_role_spec_path(resolved)
+                        or _is_automation_store_path(resolved))
         _low = rel_str.lower()
         _is_gitcfg = is_protected and any(
             fnmatch.fnmatchcase(_low, g.lower())
@@ -23593,7 +24508,7 @@ class _DocToolExecutor:
             # Read as a command, not as prose: a deny-pattern that
             # matched the words of a commit message refused work that
             # never ran anything.
-            denied = perms.matches_bash_deny(_prose_blanked(cmd))
+            denied = perms.matches_bash_deny(_prose_blanked(cmd), raw=cmd)
             if denied in _RM_RF_PATTERNS:
                 # A recursive delete of scratch this session made is its
                 # own cleanup; the rest of the line is judged as before.
@@ -23604,7 +24519,7 @@ class _DocToolExecutor:
                 if _rest is not None:
                     _record_security_event(
                         "own_scratch_delete", "bash", cmd[:80], blocked=False)
-                    denied = (perms.matches_bash_deny(_prose_blanked(_rest))
+                    denied = (perms.matches_bash_deny(_prose_blanked(_rest), raw=_rest)
                               if _rest.strip() else None)
             if denied:
                 _record_security_event("deny_pattern", "bash",
@@ -23620,7 +24535,7 @@ class _DocToolExecutor:
                     except Exception:
                         _note = ""
                     if _note and not any(
-                            perms.matches_bash_deny(_prose_blanked(c))
+                            perms.matches_bash_deny(_prose_blanked(c), raw=c)
                             for c in re.findall(r"`([^`]+)`", _note)):
                         _hint = " " + _note
                 return (f"command rejected by deny-pattern {denied!r}: "
@@ -26078,9 +26993,21 @@ class _DocToolExecutor:
             if cwd:
                 c = Path(str(cwd)).expanduser()
                 base = c if c.is_absolute() else base / c
+            # One question per path per call: a command naming a path twice
+            # (`~/.delfin` and `$HOME/.delfin`, or a home file whose
+            # directory a yes does not open) asked the same thing twice.
+            # Only a path already let through in THIS call is skipped; a
+            # refusal returns at once, so nothing refused is ever skipped.
+            _answered: set = set()
             for target in _bash_outside_reads(scan, base):
                 path = Path(target).expanduser()
                 if not path.is_absolute():
+                    continue
+                try:
+                    _once = str(path.resolve(strict=False))
+                except Exception:
+                    _once = str(path)
+                if _once in _answered:
                     continue
                 # W1: a path that is ONLY the command's WRITE target must
                 # never produce a read question. For `python3 -m venv
@@ -26119,6 +27046,7 @@ class _DocToolExecutor:
                     return json.dumps({"error": (
                         f"blocked: this command would print '{target}'. {err}"
                     )})
+                _answered.add(_once)
         except Exception as exc:
             # Fail CLOSED under a locked scope. Everywhere else an
             # unparseable command falls through to the other gates and to
@@ -31202,6 +32130,18 @@ def _home_secret_paths() -> list[str]:
     return out
 
 
+#: A process's own files under /proc (environ, cmdline, mem, fd/, root/,
+#: cwd/) and every device node. Reading /proc/self/environ after one
+#: confirmation put every API key of the agent process into the model's
+#: context; system-wide /proc files (cpuinfo, meminfo, loadavg) stay
+#: readable like any path outside the workspace.
+_PROCESS_PSEUDO_RE = re.compile(r"^/(?:proc/(?:\d+|self|thread-self)(?:/|$)|dev(?:/|$))")
+
+
+def _is_process_pseudo_file(path) -> bool:
+    return bool(_PROCESS_PSEUDO_RE.match(str(path)))
+
+
 def _in_runtime_masked_dir(path) -> bool:
     """Whether ``path`` really lies in a directory every cage masks at run
     time (``sandbox.runtime_masked_dirs``: the approval codes, the account
@@ -31369,6 +32309,56 @@ def _git_metadata_roots(workspace) -> list[str]:
         roots = []
     _GIT_ROOTS_CACHE[key] = roots
     return roots
+
+
+def _member_git_binds(workspace, git_roots) -> list[str]:
+    """The binds that narrow the shared git directory for a SWARM MEMBER.
+
+    A member (``DELFIN_SWARM_RUN`` set) works in a linked worktree of the
+    operator's repository. Its cage hides the paths of the other worktrees
+    (``/tmp``, other homes), so git takes their registrations for stale:
+    ``git worktree prune`` -- or ``gc`` with ``worktreePruneExpire``, an
+    alias, ``bash -c``, Python's subprocess, any spelling -- unregistered
+    every operator worktree on 2026-12-05. A text rule cannot hold every
+    spelling; the mount can.
+
+    The common git directory is bound read-only, and only what the member's
+    own work writes is bound writable again on top of it: ``objects/``
+    (commits), its own worktree directory under ``worktrees/`` (HEAD,
+    index, its reflog), and the directory of its own branch's ref and that
+    ref's log (git writes a ref through a lock file in the same directory).
+    Every other worktree registration, every other ref, ``packed-refs``,
+    ``config``, ``hooks`` and ``info`` stay read-only. A branch directly
+    under ``refs/heads`` gets no writable ref directory, because that would
+    open every branch: such a commit fails rather than widening the mount.
+
+    A person's own session is not narrowed (it may manage worktrees), and a
+    workspace that is not a linked worktree has nothing shared to narrow.
+    Never raises: on any doubt it returns the read-only bind of the common
+    directory alone, which fails closed.
+    """
+    if not os.environ.get("DELFIN_SWARM_RUN") or len(git_roots) < 2:
+        return []
+    git_dir, common = str(git_roots[0]), str(git_roots[1])
+    if git_dir == common:
+        return []
+    args = ["--ro-bind", common, common]
+    try:
+        writable = [str(Path(common) / "objects"), git_dir]
+        out = safe_git.run(["symbolic-ref", "--quiet", "HEAD"], workspace,
+                           timeout=5)
+        ref = (out.stdout or "").strip() if out.returncode == 0 else ""
+        if ref.startswith("refs/heads/") and ref.count("/") >= 3:
+            ref_dir = Path(common) / Path(ref).parent
+            log_dir = Path(common) / "logs" / Path(ref).parent
+            for d in (ref_dir, log_dir):
+                d.mkdir(parents=True, exist_ok=True)
+                writable.append(str(d))
+        for w in writable:
+            args += ["--bind-try", w, w]
+    except Exception:
+        return ["--ro-bind", common, common]
+    return args
 
 
 _SLURM_CONTROLLERS: Optional[list[str]] = None
@@ -31764,15 +32754,6 @@ def _announce_isolation_unavailable(perms) -> None:
         pass
 
 
-_SECRET_ENV_MARKERS = ("_API_KEY", "_TOKEN", "_SECRET", "_PASSWORD",
-                       "_CREDENTIALS", "_PRIVATE_KEY")
-_SECRET_ENV_NAMES = frozenset({
-    "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "KIT_TOOLBOX_API_KEY",
-    "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "GH_TOKEN", "GITHUB_TOKEN",
-    "HF_TOKEN", "NETRC", "PGPASSWORD",
-})
-
-
 def _command_figures_noted(result: str) -> str:
     """*result* unchanged, after recording what a successful command printed.
 
@@ -31791,111 +32772,17 @@ def _command_figures_noted(result: str) -> str:
 
 
 def _scrubbed_bash_env() -> dict:
-    """The process environment, without the keys the agent runs on.
+    """The environment every agent child process starts from
+    (:func:`delfin.agent.scrub.scrubbed_child_env`), with this process's
+    session scratch dir as TMPDIR/TMP/TEMP.
 
-    ``env`` and ``printenv`` are on the auto-allow list -- reaching for
-    them is an ordinary debugging reflex, not an attack -- and a tool
-    result goes straight into the transcript and then into the next
-    request to the provider. The output guard only ever ran on the final
-    answer, so a dump of the environment was never redacted anywhere.
-
-    Removing the variables is better than redacting the output: there is
-    then nothing to leak, whatever shape the command takes. Nothing the
-    agent legitimately runs needs the model provider's own key.
+    The scrubbing moved to ``scrub`` on 2026-12-06 (agent-core step 1).
+    The scratch dir is cage state and stays here with the cage builders
+    that bind it; it is handed in rather than imported, so ``scrub``
+    imports nothing from this module. ``_session_scratch_dir`` is read at
+    each call, so replacing it here still reaches the scrubber.
     """
-    env = {k: v for k, v in os.environ.items()
-           if k not in _SECRET_ENV_NAMES
-           and not any(m in k.upper() for m in _SECRET_ENV_MARKERS)}
-    # The session scratch dir: where the commands of THIS session keep
-    # files they need across commands and the file tools must find. It
-    # replaces TMPDIR/TMP/TEMP so nothing points at the fresh per-cage
-    # /tmp; paths are absolute so a child that chdirs stays correct.
-    try:
-        _scratch = _session_scratch_dir()
-        for _t in ("TMPDIR", "TMP", "TEMP"):
-            env[_t] = _scratch
-        # Named export for code inside the cage that must find the
-        # session scratch without guessing it from TMPDIR (a cage layer
-        # may remap TMPDIR): DELFIN's ORCA scratch choice keys on this
-        # together with DELFIN_AGENT_SESSION (orca._ensure_orca_scratch_dir).
-        env["DELFIN_SESSION_SCRATCH"] = _scratch
-    except Exception:
-        pass
-    # Every process an agent session starts says so: `delfin-agent
-    # approvals approve` and the answer functions refuse under it
-    # (approval_guard), and a nested DELFIN ignores DELFIN_CLASSIFIER=off
-    # (_classifier_settings; action_classifier.AGENT_SESSION_ENV is the
-    # same name). This is the one env every agent child is built from --
-    # shell tool, background job, test run, external agent CLI.
-    from .approval_guard import ENV_MARKER as _agent_marker
-    env[_agent_marker] = str(os.getpid())
-    # Nobody answers a prompt here: no terminal, and the editor's askpass
-    # socket is refused inside the cage. git that asks anyway waits: the
-    # editor's askpass makes a temp file, fails on a read-only TMPDIR, and
-    # runs `cat` on the empty name -- reading the remote helper's open
-    # stdin forever (9 push timeouts, 37 min, bug archive 2026-09-16..
-    # 10-14). Fail instead; nothing here adds a credential.
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    env["GCM_INTERACTIVE"] = "never"
-    # The interpreter DELFIN itself runs on, reachable as `python`. A
-    # script is the agent's way round a job no tool covers, and it needs
-    # the packages DELFIN ships (openpyxl, pandas, numpy, rdkit). Measured
-    # on a Raspberry Pi install: the service runs from its venv, the shell
-    # saw only /usr/bin/python3 without openpyxl, and an agent that had
-    # written a correct split script asked for a pip install instead of
-    # running it. Added only when absent, so a PATH a person set (an
-    # activated conda env on a cluster) keeps its order.
-    try:
-        _py_bin = os.path.dirname(sys.executable or "")
-        _parts = env.get("PATH", "").split(os.pathsep) if env.get("PATH") else []
-        if (_py_bin and os.path.isdir(_py_bin)
-                and os.path.normcase(_py_bin) not in
-                {os.path.normcase(x) for x in _parts}):
-            env["PATH"] = os.pathsep.join([_py_bin] + _parts)
-    except Exception:
-        pass
-    # DELFIN's own QM tools (xtb, crest, ...; qm_runtime, the same folders
-    # DELFIN's calculation code resolves them from), reachable by name.
-    # Measured on the Pi's shared installation, 2026-12-01: DELFIN's
-    # workflows found xtb, the agent's shell answered "xtb: command not
-    # found". Appended, and only folders that exist and are not on PATH
-    # yet: a person's own xtb (a module, a conda env) keeps precedence.
-    try:
-        from ..qm_runtime import iter_qm_tools_bin_dirs as _qm_bins
-        _parts = env.get("PATH", "").split(os.pathsep) if env.get("PATH") else []
-        _have = {os.path.normcase(x) for x in _parts}
-        _add = [str(d) for d in _qm_bins()
-                if os.path.isdir(d) and os.path.normcase(str(d)) not in _have]
-        if _add:
-            env["PATH"] = os.pathsep.join(_parts + _add)
-    except Exception:
-        pass
-    # A thread cap unless the user's environment sets one: an OpenMP
-    # program started without it takes every core the host has (measured:
-    # a GFN2-xTB scan of butane at 29 264 % CPU on a 384-core host), which
-    # on a cluster login node are everyone's cores. Inside a Slurm
-    # allocation the cap is the allocation, elsewhere the local limit
-    # calc_policy admits unasked (2 on a login node, half the available
-    # CPUs and at most four on a workstation): calc_policy.default_threads
-    # is the one source, so the gate judges the number this shell sets. A
-    # job submitted from here inherits it unless its script sets its own.
-    # If that check cannot be consulted, one thread: never more than any
-    # host's unasked limit (no second copy of the rule here).
-    try:
-        from . import calc_policy as _cp
-        _cap = str(_cp.default_threads(_cp.host_kind(env), env))
-    except Exception:
-        _cap = "1"
-    for _name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS",
-                  "OPENBLAS_NUM_THREADS"):
-        env.setdefault(_name, _cap)
-    _editor = any(k.startswith("VSCODE_GIT_") for k in env)
-    for k in [k for k in env if k.startswith("VSCODE_GIT_")]:
-        env.pop(k, None)
-    for k in ("GIT_ASKPASS", "SSH_ASKPASS"):
-        if k in env and (_editor or "vscode" in env[k].lower()):
-            env.pop(k, None)
-    return env
+    return _scrub.scrubbed_child_env(_session_scratch_dir)
 
 
 _ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
@@ -31989,36 +32876,6 @@ def _configured_child_env(spec=None) -> dict:
         env[name] = _ENV_REF.sub(
             lambda m: os.environ.get(m.group(1), ""), template)
     return env
-
-
-def _redact_tool_result(text: str) -> str:
-    """Redact credentials in a tool result before it enters the context.
-
-    The output guard ran on the final ANSWER only, so anything a tool
-    printed went into the transcript and then into every later request
-    verbatim -- and the transcript is what a bug report bundles. Reading a
-    file, echoing a variable or a stack trace that quotes a URL with a
-    token in it all end up here.
-
-    Best-effort and non-fatal by design: a guard that can break a tool
-    result would cost more than it saves.
-    """
-    if not text:
-        return text
-    try:
-        # scrub_secrets also replaces the exact values DELFIN holds, which
-        # have no shape the pattern checks know (a KIT key). The size cap
-        # guards only the super-linear pattern scan; above it the exact
-        # values are still removed (a few bounded str.replace calls), so a
-        # large result -- a read of a big log, a long stack trace -- can no
-        # longer carry a stored credential into the transcript and the
-        # tool trace on disk unredacted. Measured: the exact pass is
-        # ~7 ms on 8 MB, the regex ~0.5 s, which is why only the latter
-        # is capped.
-        from .output_guard import scrub_secrets
-        return scrub_secrets(text, exact_only=len(text) > 400_000)
-    except Exception:
-        return text
 
 
 _LANDLOCK_ANNOUNCED = False
@@ -32895,8 +33752,10 @@ def _caged_readonly_paths(perms) -> list[str]:
                               .glob("*/memory"))
         except OSError:
             pass
-    # The role-spec directories and the user's skills, on the same terms.
+    # The role-spec directories, the automation stores and the user's
+    # skills, on the same terms.
     _stores += list(_role_spec_roots())
+    _stores += list(_automation_store_roots())
     _stores.append(Path.home() / ".delfin" / "skills")
     # A protected path that does not exist yet is not bound (_add skips
     # it), and a caged command could then create it: `mkdir -p
@@ -33280,6 +34139,11 @@ def _bash_isolation_argv(
     for g in git_roots:
         for name in _GIT_READ_ONLY_IN_THE_SANDBOX:
             args += ["--ro-bind-try", str(Path(g) / name), str(Path(g) / name)]
+    # A swarm member gets the shared git directory read-only except what its
+    # own work writes (_member_git_binds): its cage hides the operator's
+    # worktrees, so a `git worktree prune` from inside it -- in any spelling
+    # -- unregistered every one of them (measured 2026-12-05).
+    args += _member_git_binds(getattr(perms, "workspace", "."), git_roots)
     # What undo_changes restores from: read-only for every command.
     args += _undo_store_binds(perms)
     if caged_unasked:
@@ -33737,6 +34601,96 @@ def _request_timeout_s() -> float:
 _WAIT_TICK_MIN_S = 0.2
 _WAIT_TICK_MAX_S = 10.0
 
+# A round that streams only reasoning, or nothing, shows the person nothing:
+# the dashboard renders reasoning when it ends, and the "waiting" ticks stop
+# once the response headers arrive. Seen 2026-12-04: one turn of 14 min and
+# ~26k reasoning tokens, and a second with nothing visible after 15 min,
+# stopped by the user. After _SILENT_ROUND_FIRST_S without visible output a
+# notice says the model is still at work, then every _SILENT_ROUND_EVERY_S.
+_SILENT_ROUND_FIRST_S = 60.0
+_SILENT_ROUND_EVERY_S = 60.0
+
+#: What _chunks_with_ticks yields when no chunk arrived for one tick.
+_STREAM_TICK = object()
+
+
+def _chunks_with_ticks(stream, tick_s: float):
+    """The chunks of ``stream``, and ``_STREAM_TICK`` after every ``tick_s``
+    in which none arrived.
+
+    The stream is read on a daemon thread, so a response that holds its
+    next chunk for minutes no longer holds the caller: it can report on
+    the wait. A read error is re-raised here unchanged, so the retry and
+    stop handling around the loop see what they saw before. Closing the
+    stream (the caller's ``finally``) ends the reader."""
+    import queue as _q
+    box: "_q.Queue" = _q.Queue()
+    end = object()
+
+    def _read() -> None:
+        try:
+            for chunk in stream:
+                box.put((chunk, None))
+        except BaseException as exc:            # re-raised on the reader's side
+            box.put((None, exc))
+            return
+        box.put((end, None))
+
+    threading.Thread(target=_read, daemon=True,
+                     name="delfin-stream-read").start()
+    while True:
+        try:
+            item, exc = box.get(timeout=tick_s)
+        except _q.Empty:
+            yield _STREAM_TICK
+            continue
+        if exc is not None:
+            raise exc
+        if item is end:
+            return
+        yield item
+
+
+class _SilentRoundProgress:
+    """When a round without visible output deserves a word, and the word.
+
+    ``reasoning(n)`` / ``arguments(n)`` count characters the person does
+    not see as they arrive; ``visible()`` marks the first answer text, after
+    which nothing more is said. ``due(now, tokens)`` answers the notice to
+    show now, or "". Tokens: the endpoint's count when it reports one
+    mid-stream, else an estimate of four characters per token."""
+
+    def __init__(self, t0: float, *, first_s: float = 0.0,
+                 every_s: float = 0.0) -> None:
+        self.t0 = t0
+        self.first_s = first_s or _SILENT_ROUND_FIRST_S
+        self.every_s = every_s or _SILENT_ROUND_EVERY_S
+        self.chars = 0
+        self.seen_visible = False
+        self.next_at = t0 + self.first_s
+
+    def reasoning(self, n: int) -> None:
+        self.chars += max(0, int(n))
+
+    arguments = reasoning
+
+    def visible(self) -> None:
+        self.seen_visible = True
+
+    def due(self, now: float, tokens: int = 0) -> str:
+        if self.seen_visible or now < self.next_at:
+            return ""
+        while self.next_at <= now:
+            self.next_at += self.every_s
+        minutes = int((now - self.t0) // 60)
+        took = (f"{minutes} min" if minutes >= 1
+                else f"{int(now - self.t0)} s")
+        tokens = max(int(tokens or 0), self.chars // 4)
+        so_far = (f"~{tokens:,} tokens so far" if tokens
+                  else "no tokens received yet")
+        return (f"⏳ Model still thinking: {took}, {so_far}. Nothing "
+                "visible yet; Stop ends the turn.\n")
+
 
 def _retry_notice(exc_name: str, elapsed_s: float, had_partial: bool,
                   attempt: int, max_attempts: int, delay_s: float, *,
@@ -33926,6 +34880,10 @@ def _is_model_unavailable_error(exc: Exception) -> bool:
 _MODEL_NOT_FOUND_HINTS = (
     "model not found", "model_not_found", "no such model", "unknown model",
     "model does not exist", "does not exist or you do not have access",
+    # Blablador's router for an id it lists but cannot place right now
+    # (deepseek-v4.1-flash-at-hzdr, 2026-11-22): HTTP 400 "Unsupported model
+    # or no available clients". The turn moves on to the next ranked model.
+    "unsupported model", "no available clients",
 )
 
 
@@ -34048,8 +35006,8 @@ def _augment_api_error(exc: Exception, request_kwargs=None) -> Exception:
         # so masking must cover the whole final text, not just the body. The
         # base is bounded too: a huge embedded body (providers repeat the
         # full request) must not flood the log even though str(exc) carries it.
-        base = _redact_tool_result(str(exc))[:2000]
-        body_masked = _redact_tool_result(body)[:1000] if body else ""
+        base = _scrub._redact_tool_result(str(exc))[:2000]
+        body_masked = _scrub._redact_tool_result(body)[:1000] if body else ""
         extra = ""
         # Always append the server's body: str(exc) formatting differs per
         # provider, so whether it already embeds the body is not something
@@ -36281,8 +37239,14 @@ class OpenAIClient(_BaseClient):
                         raise _got
                     stream = _got
                     break
+                _silent = _SilentRoundProgress(_round_t0)
                 try:
-                    for chunk in stream:
+                    for chunk in _chunks_with_ticks(stream, _tick_s):
+                        _say = _silent.due(time.monotonic(), _round_out)
+                        if _say:
+                            yield StreamEvent(type="notice", text=_say)
+                        if chunk is _STREAM_TICK:
+                            continue
                         if not _round_served:
                             _round_served = _served_model_of(chunk)
                         if chunk.usage:
@@ -36320,10 +37284,13 @@ class OpenAIClient(_BaseClient):
                             # little as one that produced nothing, and
                             # what the engine does with it is declare the
                             # turn empty. See _should_retry_empty_round.
+                            _silent.reasoning(len(_rc))
                             yield StreamEvent(type="thinking_delta", text=_rc)
 
                         # Text content
                         if delta and delta.content:
+                            if delta.content.strip():
+                                _silent.visible()
                             _text_chunks.append(delta.content)
                             yield StreamEvent(type="text_delta", text=delta.content)
 
@@ -36344,6 +37311,7 @@ class OpenAIClient(_BaseClient):
                                     entry["name"] = tc_delta.function.name
                                 if tc_delta.function and tc_delta.function.arguments:
                                     entry["arguments_parts"].append(tc_delta.function.arguments)
+                                    _silent.arguments(len(tc_delta.function.arguments))
 
                         if choice.finish_reason:
                             finish_reason = choice.finish_reason
@@ -36997,7 +37965,7 @@ class OpenAIClient(_BaseClient):
                         yield StreamEvent(
                             type="tool_result",
                             tool_name="<malformed>",
-                            tool_output=_redact_tool_result(result)[:2000],
+                            tool_output=_scrub._redact_tool_result(result)[:2000],
                         )
                         api_messages.append({
                             "role": "tool",
@@ -37039,7 +38007,7 @@ class OpenAIClient(_BaseClient):
                         yield StreamEvent(
                             type="tool_result",
                             tool_name=fn_name,
-                            tool_output=_redact_tool_result(result)[:2000],
+                            tool_output=_scrub._redact_tool_result(result)[:2000],
                         )
                         api_messages.append({
                             "role": "tool",
@@ -37075,7 +38043,7 @@ class OpenAIClient(_BaseClient):
                             yield StreamEvent(
                                 type="tool_result",
                                 tool_name=fn_name,
-                                tool_output=_redact_tool_result(result)[:2000],
+                                tool_output=_scrub._redact_tool_result(result)[:2000],
                             )
                             api_messages.append({
                                 "role": "tool",
@@ -37137,7 +38105,7 @@ class OpenAIClient(_BaseClient):
                         yield StreamEvent(
                             type="tool_result",
                             tool_name=_ap_display,
-                            tool_output=_redact_tool_result(result)[:2000],
+                            tool_output=_scrub._redact_tool_result(result)[:2000],
                         )
                         api_messages.append({
                             "role": "tool",
@@ -37337,7 +38305,7 @@ class OpenAIClient(_BaseClient):
                     # marker ~4000 chars in). Neither is recoverable from
                     # the 2000-char preview, which is why it travels as a
                     # field instead of a substring to be re-detected.
-                    _redacted = _redact_tool_result(result)
+                    _redacted = _scrub._redact_tool_result(result)
                     # Terminal escapes in command output are bytes the
                     # model re-reads every round and never needs.
                     if fn_name.rsplit("__", 1)[-1] in _hygiene.COMMAND_OUTPUT_TOOLS:
@@ -37386,7 +38354,7 @@ class OpenAIClient(_BaseClient):
                     # A delegate's report goes to the UI whole, like to the
                     # model; everything else keeps the 2000-char preview.
                     _ui_preview = (
-                        _redact_tool_result(result)[:_SUBAGENT_REPORT_CAP]
+                        _scrub._redact_tool_result(result)[:_SUBAGENT_REPORT_CAP]
                         if _is_report_tool(fn_name) else _redacted[:2000])
                     yield StreamEvent(
                         type="tool_result",
@@ -37785,17 +38753,8 @@ class OpenAIClient(_BaseClient):
                         and any("plan mode (read-only)" in r
                                 for r in _round_results)):
                     _plan_redirect_sent = True
-                    api_messages.append(_harness_row((
-                        "[system] You are in PLAN MODE. Tools that create tasks "
-                        "or change files/run commands are read-only-REJECTED "
-                        "here, and retrying them only wastes turns — do NOT call "
-                        "them again. To proceed you MUST present your plan: call "
-                        "`exit_plan_mode` with the full plan (as prose, including "
-                        "the steps you were trying to create as tasks) as its "
-                        "argument. That submits the plan for the user's approval, "
-                        "which is the ONLY way execution begins. Call "
-                        "exit_plan_mode now — nothing else."
-                    )))
+                    api_messages.append(_harness_row(
+                        _plan_redirect_text(_round_results)))
                     # ...and the same fact to the PERSON. The steer above
                     # is addressed to the model, and when the model does
                     # not act on it the user is left with an answer that
@@ -37884,6 +38843,14 @@ class OpenAIClient(_BaseClient):
                         for tc in tc_list))
                 except Exception:
                     _round_sig = ""
+                # The round's RESULTS join the signature: a repeated CALL
+                # whose output CHANGED is progress -- polling a growing
+                # log with one command is not a loop, and the stop text
+                # below may say "returned the same data each time" only
+                # when that is true. Volatile echo fields are stripped
+                # first, so a genuine repeat still counts.
+                if _round_sig:
+                    _round_sig += "|" + _results_signature(_round_results)
                 if _round_sig and _round_sig == _last_round_signature:
                     _identical_round_count += 1
                 else:
@@ -39119,6 +40086,11 @@ def create_client(
     _refused = _mp.backend_refusal(backend, provider)
     if _refused:
         raise BackendRefused(_refused)
+    if provider in ("kit", "blablador") and not model:
+        # No model named: the measured best the endpoint serves, never the
+        # OpenAI client's own default, which neither endpoint runs.
+        from .model_capabilities import best_model as _best_model
+        model = _best_model(provider)
     if provider == "kit":
         from .credentials import load_credential as _load_cred
         from .model_capabilities import _KIT_BASE_URL as _kit_base_url

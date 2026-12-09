@@ -11,8 +11,8 @@ Output, two forms over one table (:data:`GROUPS`):
 * :func:`smoke` -- one tiny computation per group, about a second each on a
   Raspberry Pi 5: water RHF/STO-3G in PySCF, the energy of one harmonic bond
   in an OpenMM context, a 2x2 eigenproblem in torch with MACE's model class
-  imported, ``xtb --version`` and a GFN2 water single point, an ORCA input
-  written by OPI (ORCA itself is not needed for that). ``pi_install.sh``
+  imported, ``xtb --version``, a GFN2 water single point and optimisation, an ORCA
+  input written by OPI (ORCA itself is not needed for that). ``pi_install.sh``
   runs it after every deploy; ``python -m delfin.agent.optional_tools smoke``
   runs it by hand.
 
@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import math
 import os
 import re
 import shlex
@@ -65,6 +66,11 @@ WATER = (("O", 0.0, 0.0, 0.1173), ("H", 0.0, 0.7572, -0.4692),
 # not another method.
 _RHF_STO3G_EH = -74.963023
 _GFN2_EH = -5.070371
+# Optimised water, the same on x86-64 (6.7.1) and aarch64 (6.8.0), 2026-12-02.
+# aarch64 6.7.1 has the energy above and wrong gradients: it ends at -4.98459
+# Eh with O-H 1.25 A and reports convergence.
+_GFN2_OPT_EH = -5.070544
+_GFN2_OPT_OH = 0.9592
 _BOND_KJ = 0.2          # 0.5 * 1000 kJ/mol/nm^2 * (0.10 - 0.12 nm)^2
 
 _CHILD_TIMEOUT_S = 300   # torch + e3nn import on a Pi 5 SD card: tens of s
@@ -278,22 +284,41 @@ def _version_line(path: str) -> str:
     return m.group(1).rstrip(".")
 
 
-def _xtb_water(path: str) -> float:
+def _xtb_run(path: str, what: str, *args: str) -> tuple[float, str]:
+    """(energy, optimised xyz or "") of one GFN2 run on water."""
     with tempfile.TemporaryDirectory(prefix="delfin-xtb-smoke-") as work:
         xyz = Path(work) / "water.xyz"
         xyz.write_text("3\nwater\n" + "".join(
             f"{a} {x} {y} {z}\n" for a, x, y, z in WATER))
-        proc = subprocess.run([path, str(xyz), "--sp", "--gfn", "2"], cwd=work,
+        proc = subprocess.run([path, str(xyz), "--gfn", "2", *args], cwd=work,
                               capture_output=True, text=True, check=False,
                               timeout=_BINARY_TIMEOUT_S, env=_child_env())
+        done = Path(work) / "xtbopt.xyz"
+        final = done.read_text() if done.is_file() else ""
     m = re.search(r"TOTAL ENERGY\s+(-?\d+\.\d+)\s+Eh", proc.stdout or "")
     if proc.returncode != 0 or not m:
         tail = [ln for ln in (proc.stderr or proc.stdout or "").splitlines() if ln.strip()]
-        raise RuntimeError("water single point: " + (tail[-1].strip() if tail else
-                                                     f"exit {proc.returncode}"))
-    energy = float(m.group(1))
+        raise RuntimeError(f"water {what}: " + (tail[-1].strip() if tail else
+                                              f"exit {proc.returncode}"))
+    return float(m.group(1)), final
+
+
+def _xtb_water(path: str) -> float:
+    """The energy of a single point, after checking that the forces are right
+    too: a build can answer every energy and ruin every structure."""
+    energy, _ = _xtb_run(path, "single point", "--sp")
     if abs(energy - _GFN2_EH) > 1e-3:
         raise RuntimeError(f"water GFN2 {energy:.6f} Eh, expected {_GFN2_EH:.6f}")
+    final, xyz = _xtb_run(path, "optimisation", "--opt")
+    try:
+        o, h = ([float(v) for v in ln.split()[1:4]] for ln in xyz.splitlines()[2:4])
+        bond = math.dist(o, h)
+    except ValueError as exc:
+        raise RuntimeError("water optimisation: no structure written") from exc
+    if abs(final - _GFN2_OPT_EH) > 1e-3 or abs(bond - _GFN2_OPT_OH) > 5e-3:
+        raise RuntimeError(
+            f"water GFN2 optimised to {final:.6f} Eh, O-H {bond:.3f} A, expected "
+            f"{_GFN2_OPT_EH:.6f} Eh, {_GFN2_OPT_OH:.3f} A: its gradients are wrong")
     return energy
 
 

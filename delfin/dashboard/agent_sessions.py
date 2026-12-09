@@ -25,6 +25,9 @@ from typing import Any, Callable, Optional
 
 import ipywidgets as widgets
 
+from delfin.dashboard import agent_window as _agent_window
+from delfin.dashboard.widget_lifecycle import close_dropped, replace_children
+
 _OPEN_SESSIONS_PATH = Path.home() / ".delfin" / "agent_open_sessions.json"
 # Each open session is a full agent tab with its own engine and timers.
 _MAX_OPEN = 8
@@ -74,6 +77,7 @@ def login_node_refusal(open_here: int, *, kind: Optional[str] = None,
     if on_host is None:
         try:
             import socket
+
             from delfin.agent import session_presence
             me = socket.gethostname().split(".")[0]
             on_host = sum(1 for r in session_presence.open_sessions()
@@ -286,6 +290,22 @@ _SIDEBAR_CSS = """<style>
 .jupyter-button.delfin-keep-session.mod-active::after { left: 21px; }
 .jupyter-button.delfin-keep-session:disabled { opacity: .55; }
 .jupyter-button.delfin-keep-session i { display: none; }
+/* New window: a link (the person's own click opens it, so no popup blocker
+   stops it) drawn as the button beside Keep session -- same height, border
+   and type, with the "opens elsewhere" icon. */
+.delfin-agent-own-window-cell, .delfin-agent-own-window-cell .widget-html-content {
+    margin: 0; flex: 0 0 auto; display: flex; align-items: center; }
+a.delfin-agent-own-window { display: inline-flex; align-items: center; gap: 6px;
+    height: 28px; padding: 0 12px; box-sizing: border-box; border-radius: 999px;
+    border: 1px solid #d1d5db; background: #ffffff; color: #1f2937;
+    font: 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    line-height: 26px; white-space: nowrap; text-decoration: none;
+    transition: background .15s, border-color .15s; }
+a.delfin-agent-own-window svg { color: #475569; flex: 0 0 auto; }
+a.delfin-agent-own-window:hover { background: #f1f5f9; border-color: #94a3b8;
+    color: #0f172a; }
+a.delfin-agent-own-window:focus-visible { outline: 2px solid #93c5fd;
+    outline-offset: 1px; }
 /* Open a saved session: a search field whose list pops over the page
    and closes after a choice or Esc. _RESUME_KEYS_JS moves the list to the
    page's body while it is shown: inside the agent tab a fixed element is
@@ -392,6 +412,75 @@ _SIDEBAR_CSS = """<style>
 .delfin-path-suggest { max-height: 300px; }
 .delfin-path-option:hover, .delfin-path-option.delfin-path-active {
     background: #dbeafe !important; color: #0f172a; }
+/* The folder browser under the box: quick access, path bar with "up"
+   and "Open", the sub-folders of the folder it is in (click or the arrow
+   keys select; double-click, Enter or "Open" goes in; Backspace or
+   Alt+Up goes up), what Start uses and "Use this folder". */
+.delfin-folder-quick-row { gap: 4px; flex-wrap: wrap; align-items: center; }
+.delfin-folder-quick-label { font-size: 10px; color: #94a3b8; margin-right: 2px; }
+.delfin-folder-quick { width: auto !important; max-width: 100%;
+    height: 22px !important; padding: 0 8px !important; margin: 0 !important;
+    border: 1px solid #e5e7eb; border-radius: 11px;
+    background: #f8fafc !important; color: #334155; font-size: 11px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.delfin-folder-quick:hover { background: #dbeafe !important; }
+.delfin-folder-bar { gap: 2px; align-items: center; flex-wrap: wrap;
+    border: 1px solid #e5e7eb; border-radius: 6px; padding: 2px 4px;
+    background: #f8fafc; }
+.delfin-folder-up { width: 24px !important; height: 22px !important;
+    padding: 0 !important; margin: 0 4px 0 0 !important; border: 0;
+    background: transparent !important; color: #334155; font-size: 13px; }
+.delfin-folder-up:hover:not([disabled]) { background: #e2e8f0 !important; }
+.delfin-folder-go { width: auto !important; height: 22px !important;
+    padding: 0 10px !important; margin: 0 0 0 auto !important;
+    border: 1px solid #cbd5e1; border-radius: 4px;
+    background: #ffffff !important; color: #1d4ed8; font-size: 11px; }
+.delfin-folder-go:hover:not([disabled]) { background: #dbeafe !important; }
+.delfin-folder-crumb { width: auto !important; height: 22px !important;
+    padding: 0 4px !important; margin: 0 !important; border: 0;
+    background: transparent !important; color: #1d4ed8; font-size: 12px;
+    font-family: 'SF Mono', 'Consolas', monospace; }
+.delfin-folder-crumb:hover { background: #e2e8f0 !important; }
+.delfin-folder-sep { color: #94a3b8; font-size: 12px; }
+.delfin-folder-list { gap: 0; max-height: 220px; overflow-y: auto !important;
+    overflow-x: hidden !important; border: 1px solid #e5e7eb;
+    border-radius: 6px; background: #ffffff; }
+.delfin-folder-row { width: 100% !important; height: 24px !important;
+    flex: 0 0 24px !important; margin: 0 !important; padding: 0 8px !important;
+    border: 0; background: transparent !important; text-align: left;
+    font-size: 12px; line-height: 24px; color: #1f2937; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis; user-select: none; }
+.delfin-folder-row:hover { background: #f1f5f9 !important; }
+.delfin-folder-row.delfin-folder-selected { background: #dbeafe !important;
+    color: #0f172a; box-shadow: inset 3px 0 0 #2563eb; }
+/* The folder one came up out of (up, a crumb): marked, and scrolled to. */
+.delfin-folder-row.delfin-folder-reveal:not(.delfin-folder-selected) {
+    box-shadow: inset 3px 0 0 #93c5fd; }
+.delfin-folder-row:focus-visible, .delfin-folder-crumb:focus-visible,
+.delfin-folder-up:focus-visible, .delfin-folder-go:focus-visible,
+.delfin-folder-use:focus-visible, .delfin-folder-quick:focus-visible {
+    outline: 2px solid #93c5fd; outline-offset: -2px; }
+.delfin-folder-empty { font-size: 11px; color: #6b7280; padding: 4px 8px; }
+/* Why a folder could not be opened, where the person is looking: under
+   the list (rows above it do not move); hidden while there is none. */
+.delfin-folder-status { font-size: 11px; color: #b45309; line-height: 1.35;
+    padding: 0 2px; }
+.delfin-folder-status .widget-html-content,
+.delfin-folder-target .widget-html-content { height: auto !important;
+    line-height: 1.35; white-space: normal; }
+/* What Start uses, and the action that makes it the folder shown. */
+.delfin-folder-target-row { gap: 6px; align-items: center; }
+.delfin-folder-target { flex: 1 1 auto !important; min-width: 0;
+    font-size: 11px; color: #475569; overflow: hidden; }
+.delfin-folder-target code { font-family: 'SF Mono', 'Consolas', monospace;
+    font-size: 11px; color: #0f172a; white-space: nowrap; overflow: hidden;
+    text-overflow: ellipsis; display: inline-block; max-width: 100%;
+    vertical-align: bottom; }
+.delfin-folder-use { flex: 0 0 auto !important; width: auto !important;
+    height: 22px !important; padding: 0 8px !important; margin: 0 !important;
+    border: 1px solid #cbd5e1; border-radius: 4px;
+    background: #ffffff !important; color: #1d4ed8; font-size: 11px; }
+.delfin-folder-use:hover:not([disabled]) { background: #dbeafe !important; }
 /* Rename in place: the field takes the name's place and size. */
 .delfin-session-rename { width: 100%; margin: 0; }
 .delfin-session-rename-input { width: 100% !important; margin: 0 !important; }
@@ -448,7 +537,10 @@ _SIDEBAR_CSS = """<style>
 #: scrolls; workspace_choices bounds what is read at _PICKER_MAX).
 _SUGGEST_SHOWN = 40
 
-#: Keys of the working-directory box: Tab, Up/Down, Enter, Esc.
+#: Keys of the working-directory box (Tab, Up/Down, Enter opens the typed
+#: folder, Ctrl+Enter starts, Esc) and the folder browser under it
+#: (double-click read from its two presses, Up/Down/Home/End, Enter,
+#: Backspace and Alt+Up; scroll and focus after a listing; list-box roles).
 _PATH_KEYS_JS = """\
 (function () {
     if (window.__delfinPathKeys) return;
@@ -463,8 +555,173 @@ _PATH_KEYS_JS = """\
             if (j === i && b.scrollIntoView) b.scrollIntoView({block: 'nearest'});
         });
     }
+    // -- the folder browser of the form ------------------------------------
+    // The kernel learns of a folder gone into through the form's hidden
+    // field (ipywidgets buttons know only single clicks).
+    function send(form, path) {
+        var q = form && form.querySelector('.delfin-folder-open input');
+        if (!q || !path) return false;
+        q.value = JSON.stringify({path: path, at: Date.now()});
+        q.dispatchEvent(new Event('input', {bubbles: true}));
+        return true;
+    }
+    function rowsOf(form) {
+        return Array.prototype.slice.call(
+            form.querySelectorAll('.delfin-folder-list .delfin-folder-row'));
+    }
+    // After a navigation by keyboard the focus goes back into the list
+    // (the rows it was on are gone).
+    function keepFocus(form) { if (form) form.__delfinFolderFocus = Date.now(); }
+    function openRow(e, b) {
+        var form = b && b.closest('.delfin-session-form');
+        if (send(form, b.getAttribute('title') || '')) e.preventDefault();
+    }
+    // Scroll the list, never the page, so that *row* is in view.
+    function inView(list, row, centre) {
+        var r = row.getBoundingClientRect(), l = list.getBoundingClientRect();
+        if (centre) {
+            list.scrollTop += (r.top - l.top) - (list.clientHeight - r.height) / 2;
+        } else if (r.top < l.top) {
+            list.scrollTop -= l.top - r.top;
+        } else if (r.bottom > l.bottom) {
+            list.scrollTop += r.bottom - l.bottom;
+        }
+    }
+    // Roles for assistive technology: a list box of folder options.
+    function decorate(list) {
+        list.setAttribute('role', 'listbox');
+        list.setAttribute('aria-label', 'Folders');
+        rowsOf(list).forEach(function (r) {
+            r.setAttribute('role', 'option');
+            r.setAttribute('aria-selected',
+                r.classList.contains('delfin-folder-selected') ? 'true' : 'false');
+        });
+    }
+    // A new listing (the rows replaced) starts at its top, or, coming up
+    // out of a folder, with that folder's row (delfin-folder-reveal) in
+    // the middle; a selection (a class change) scrolls nothing. The rows
+    // of a listing arrive one by one, the old ones leave after them: the
+    // list settles once they are all in.
+    function settle(list, form) {
+        decorate(list);
+        var reveal = list.querySelector('.delfin-folder-reveal');
+        if (reveal) inView(list, reveal, true); else list.scrollTop = 0;
+        var asked = form.__delfinFolderFocus;
+        if (asked && Date.now() - asked < 4000) {
+            var to = reveal || list.querySelector('.delfin-folder-row');
+            if (to) to.focus({preventScroll: true});
+        }
+    }
+    function settleSoon(list, form) {
+        clearTimeout(list.__delfinFolderSettle);
+        list.__delfinFolderSettle = setTimeout(function () { settle(list, form); }, 40);
+    }
+    // Bound per list element, when the form is first used: a re-render
+    // brings a new element, which is bound on its first use in turn.
+    function watch(form) {
+        var list = form && form.querySelector('.delfin-folder-list');
+        if (!list || list.__delfinFolderWatch) return;
+        list.__delfinFolderWatch = true;
+        decorate(list);
+        new MutationObserver(function (changes) {
+            var listing = changes.some(function (c) {
+                return c.type === 'childList' && c.target === list; });
+            if (listing) settleSoon(list, form); else decorate(list);
+        }).observe(list, {childList: true, subtree: true,
+                          attributes: true, attributeFilter: ['class']});
+    }
+    function formOf(e) {
+        var t = e.target;
+        return t && t.closest ? t.closest('.delfin-session-form') : null;
+    }
+    document.addEventListener('focusin', function (e) { watch(formOf(e)); }, true);
+    document.addEventListener('mouseover', function (e) { watch(formOf(e)); }, true);
+    // A double-click is read from its two presses, the way the
+    // calculations browser reads one (two presses on one entry), not from
+    // the browser's dblclick: whatever the first click changes on the page
+    // before the second one (the suggestion list closing above the rows
+    // was one) moves the rows under the pointer, and the second click and
+    // its dblclick then land on another element. The first press remembers
+    // its row; the second press of the double-click (the press count the
+    // browser gives it, or, without one, a press close in time and place)
+    // goes into THAT row wherever the pointer now is, and the click it
+    // ends in is swallowed, so it selects nothing else.
+    var press = {path: '', form: null, t: 0, x: 0, y: 0, swallow: 0, opened: 0};
+    document.addEventListener('mousedown', function (e) {
+        if (e.button != null && e.button !== 0) return;
+        var form = formOf(e);
+        press.swallow = 0;
+        if (form) form.__delfinFolderFocus = 0;
+        if (!form) { press.path = ''; return; }
+        watch(form);
+        var now = Date.now();
+        var x = e.clientX || 0, y = e.clientY || 0;
+        var second = press.path && press.form === form && now - press.t < 800
+            && (e.detail >= 2 || (!e.detail && now - press.t < 500
+                && Math.abs(x - press.x) <= 8 && Math.abs(y - press.y) <= 8));
+        if (second) {
+            var path = press.path;
+            press.path = '';
+            if (send(form, path)) {
+                press.swallow = now + 1000;
+                press.opened = now;
+                e.preventDefault();
+                e.stopPropagation();
+            }
+            return;
+        }
+        var row = e.target.closest('.delfin-folder-row');
+        press.path = row ? (row.getAttribute('title') || '') : '';
+        press.form = form;
+        press.t = now;
+        press.x = x;
+        press.y = y;
+    }, true);
+    document.addEventListener('click', function (e) {
+        if (!press.swallow) return;
+        var live = press.swallow > Date.now();
+        press.swallow = 0;
+        if (live && formOf(e)) { e.preventDefault(); e.stopPropagation(); }
+    }, true);
+    // A dblclick that came without its two presses (a pen, an assistive
+    // tool); after the presses went in, the same dblclick is not a second.
+    document.addEventListener('dblclick', function (e) {
+        var b = e.target && e.target.closest && e.target.closest('.delfin-folder-row');
+        if (b && Date.now() - press.opened > 1000) openRow(e, b);
+    }, true);
+    // Keys in the browser, as in a file manager: Up/Down/Home/End move the
+    // selection, Enter goes in, Backspace or Alt+Up goes up.
+    function browserKeys(e, t) {
+        var form = t.closest('.delfin-session-form');
+        var inBrowser = form && t.closest('.delfin-folder-list, .delfin-folder-bar');
+        if (!inBrowser) return false;
+        watch(form);
+        if (e.key === 'Backspace' || (e.key === 'ArrowUp' && e.altKey)) {
+            var up = form.querySelector('.delfin-folder-up');
+            e.preventDefault();
+            if (up && !up.disabled) { keepFocus(form); up.click(); }
+            return true;
+        }
+        var row = t.closest('.delfin-folder-row');
+        if (!row) return false;
+        if (e.key === 'Enter') { keepFocus(form); openRow(e, row); return true; }
+        var rows = rowsOf(form), i = rows.indexOf(row), j = -1;
+        if (e.key === 'ArrowDown') j = Math.min(rows.length - 1, i + 1);
+        else if (e.key === 'ArrowUp') j = Math.max(0, i - 1);
+        else if (e.key === 'Home') j = 0;
+        else if (e.key === 'End') j = rows.length - 1;
+        if (j < 0) return false;
+        e.preventDefault();
+        if (j !== i && rows[j]) {
+            rows[j].focus({preventScroll: true});
+            inView(rows[j].closest('.delfin-folder-list'), rows[j], false);
+            rows[j].click();
+        }
+        return true;
+    }
     document.addEventListener('keydown', function (e) {
         var t = e.target;
+        if (t && t.closest && t.tagName !== 'INPUT' && browserKeys(e, t)) return;
         if (!t || !t.closest || t.tagName !== 'INPUT') return;
         var host = t.closest('.delfin-path-input');
         var form = host && t.closest('.delfin-session-form');
@@ -482,12 +739,24 @@ _PATH_KEYS_JS = """\
             e.preventDefault();
             (list[at >= 0 ? at : 0]).click();
             setTimeout(function () { t.focus(); }, 0);
-        } else if (e.key === 'Enter') {
+        } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+            // Ctrl+Enter (Cmd+Enter) starts, as it sends a form elsewhere.
             e.preventDefault();
-            if (at >= 0) { list[at].click(); setTimeout(function () { t.focus(); }, 0); return; }
             var start = form.querySelector('.delfin-session-start');
             // Let the typed value reach the kernel before Start reads it.
             if (start) setTimeout(function () { start.click(); }, 120);
+        } else if (e.key === 'Enter') {
+            // Enter opens the typed folder, as an explorer's address bar
+            // does: the kernel shows it, or says why it cannot.
+            e.preventDefault();
+            if (at >= 0) { list[at].click(); setTimeout(function () { t.focus(); }, 0); return; }
+            var q = form.querySelector('.delfin-folder-open input');
+            // The path goes along: the box's own last update may still be
+            // held back by the page (the kernel keeps the opened folder).
+            if (q) {
+                q.value = JSON.stringify({path: t.value, typed: true, at: Date.now()});
+                q.dispatchEvent(new Event('input', {bubbles: true}));
+            }
         } else if (e.key === 'Escape') {
             var cancel = form.querySelector('.delfin-session-cancel');
             if (cancel) { e.preventDefault(); cancel.click(); }
@@ -1190,6 +1459,26 @@ def default_workspace(ctx: Any) -> str:
 _PICKER_MAX = 200
 
 
+def _known_dirs(ctx: Any) -> list[str]:
+    """DELFIN's own directories the dashboard names: the default, the
+    agent workspace, the calculations and the DELFIN checkout."""
+    out: list[str] = []
+    for d in (default_workspace(ctx), getattr(ctx, "agent_dir", None),
+              getattr(ctx, "calc_dir", None), getattr(ctx, "repo_dir", None)):
+        text = str(d or "").strip()
+        if text and text not in out:
+            out.append(text)
+    return out
+
+
+def working_boundary(ctx: Any):
+    """Where a session of this person may work: one rule for the folder
+    browser, the Tab completion and the Start button
+    (delfin.dashboard.folder_browser.Boundary)."""
+    from delfin.dashboard.folder_browser import Boundary
+    return Boundary(known=_known_dirs(ctx))
+
+
 def workspace_choices(ctx: Any, typed: str = "") -> list[str]:
     """Directories offered for a new session.
 
@@ -1212,13 +1501,21 @@ def workspace_choices(ctx: Any, typed: str = "") -> list[str]:
     decision is made once per sidecar -- the subfolders of one worktree all
     find the same record (measured before: 199 presence reads for 200
     entries, 200 ms per keystroke).
+
+    A folder outside ``working_boundary`` -- another account's home, the
+    directory of the homes, another person's folder in people mode -- is
+    never offered.
     """
     rows: list = []
     decided: dict = {}
+    try:
+        boundary = working_boundary(ctx)
+    except Exception:
+        return []
 
     def _offer(text: str) -> bool:
         text = str(text or "").strip()
-        if not text:
+        if not text or not boundary.allows(text):
             return False
         try:
             side = read_worktree_sidecar(text)
@@ -1238,9 +1535,7 @@ def workspace_choices(ctx: Any, typed: str = "") -> list[str]:
         return decided[key]
 
     out: list[str] = []
-    for d in (default_workspace(ctx), getattr(ctx, "agent_dir", None),
-              getattr(ctx, "calc_dir", None), getattr(ctx, "repo_dir", None)):
-        text = str(d or "").strip()
+    for text in _known_dirs(ctx):
         if _offer(text) and text not in out:
             out.append(text)
     for text in _folders_like(typed):
@@ -1290,7 +1585,9 @@ def _folders_like(typed: str) -> list[str]:
 
 #: The sidecar a session worktree carries (delfin.agent.session_worktree,
 #: which makes the tree; read below by read_worktree_sidecar).
-from delfin.agent.session_worktree import WORKTREE_SIDECAR as _WORKTREE_SIDECAR  # noqa: E402
+from delfin.agent.session_worktree import (
+    WORKTREE_SIDECAR as _WORKTREE_SIDECAR,  # noqa: E402
+)
 
 
 def _write_worktree_sidecar(info) -> None:
@@ -1979,7 +2276,7 @@ def dashboard_session_settings() -> dict:
         saved = {}
     out: dict = {}
     provider = str(saved.get("provider") or "")
-    if provider in ("claude", "openai", "kit"):
+    if provider in ("claude", "openai", "kit", "blablador"):
         out["provider"] = provider
     for key in ("model", "effort", "mode"):
         if str(saved.get(key) or "").strip():
@@ -2319,12 +2616,20 @@ class RunningPanel:
         self._ordered = ordered
         seen_ids = {r["sessionId"] for r in rows}
         for sid in [s for s in self._rows if s not in seen_ids]:
-            self._rows.pop(sid, None)
-            for widgets_of in (self.buttons, self.stops, self.confirms, self.confirm_yes,
-                               self.confirm_no):
+            row = self._rows.pop(sid, None)
+            for widgets_of in (self.buttons, self.stops, self.confirms,
+                                 self.confirm_yes, self.confirm_no):
                 widgets_of.pop(sid, None)
-        if tuple(self.list_box.children) != tuple(children):
-            self.list_box.children = tuple(children)
+            # The row is the panel's own: nobody else hands it out, so it is
+            # closed here, where it is forgotten.
+            if row is not None:
+                close_dropped([row["box"]], [])
+        # Plain assignment: the rows and the "Headless runs" separator in
+        # this box are the panel's cache and the session list shows them
+        # too. Closing what this box no longer shows would take a cached
+        # row (or the separator) with it, and the next render would put the
+        # dead widget back on the page.
+        self.list_box.children = tuple(children)
         self.empty.layout.display = "none" if rows else ""
         count = f"{needs} need{'s' * (needs == 1)} you" if needs else ""
         if self.count.value != count:
@@ -2337,7 +2642,8 @@ class RunningPanel:
 
 def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = None,
                session_defaults: Optional[Callable[[], dict]] = None,
-               start_in: Optional[str] = None, hosting: Optional[dict] = None):
+               start_in: Optional[str] = None, hosting: Optional[dict] = None,
+               solo: str = ""):
     """Build the session list and reopen the sessions that were open.
 
     ``build`` makes one in-kernel session's tab from its context
@@ -2354,6 +2660,14 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
     that takes a session over runs the scripted engine).
     ``session_defaults``: the create settings of a new service session
     (``dashboard_session_settings`` by default). Returns ``(widget, refs)``.
+
+    ``solo``: the session id of a WINDOW OF ITS OWN (``agent_window``).
+    That window opens ONE session -- the one named -- and nothing else: no
+    second new session, no other session restored from this browser's last
+    visit, and no switch away from the one it was opened for. The session
+    itself is untouched by this: it is attached to where it already runs,
+    the same way ``open_live`` attaches this dashboard's own view, so the
+    other window keeps working on it (one session, two windows).
     """
     connector = _service_connector(service, explicit_build=build is not None)
     # The person's own service, started when a session first needs it (its
@@ -2388,15 +2702,46 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
     # The working directory is picked the way a terminal or an editor's
     # quick-open does it: type a path, the folders that fit are listed
     # under the box; Tab takes the highlighted (or first) one, Up/Down move
-    # the highlight, a click goes into a folder, Enter starts (or takes the
-    # highlighted folder first), Esc closes the card. The browser's own
-    # datalist could do none of that.
+    # the highlight, a click goes into a folder, Enter opens the typed
+    # folder in the browser below (or takes the highlighted one first),
+    # Ctrl+Enter starts, Esc closes the card. The browser's own datalist
+    # could do none of that.
     workdir_box = widgets.Text(
         value=default_workspace(ctx), continuous_update=True,
         placeholder="Working directory -- type a path, Tab completes",
         layout=widgets.Layout(width="100%"))
     workdir_box.add_class("delfin-path-input")
     path_suggest = _classed(widgets.VBox(), "delfin-path-suggest")
+    # The folder browser (delfin.dashboard.folder_browser): quick access,
+    # the path bar with "up", the sub-folders of the folder it is in. It
+    # opens in the home directory, and the box shows the home. A click (or
+    # an arrow key) selects a folder (the box shows it, Start uses it); a
+    # double-click, Enter or "Open" goes into it (the box shows the folder
+    # gone into); "Use this folder" takes the folder shown. Start always
+    # uses what the box says, and the line above Start repeats it.
+    folder_quick = _classed(widgets.HBox(), "delfin-folder-quick-row")
+    folder_up = _classed(widgets.Button(description="\u2191",
+                                        tooltip="Up one folder"),
+                         "delfin-folder-up")
+    folder_go = _classed(widgets.Button(description="Open", disabled=True,
+                                        tooltip="Go into the selected folder"),
+                         "delfin-folder-go")
+    folder_bar = _classed(widgets.HBox([folder_up, folder_go]),
+                          "delfin-folder-bar")
+    folder_list = _classed(widgets.VBox(), "delfin-folder-list")
+    # Why the last folder asked for could not be shown (hidden when none).
+    folder_status = _classed(widgets.HTML(
+        "", layout=widgets.Layout(display="none")), "delfin-folder-status")
+    # What Start uses, and the action that makes it the folder shown.
+    folder_target = _classed(widgets.HTML(""), "delfin-folder-target")
+    folder_use = _classed(widgets.Button(
+        description="Use this folder",
+        tooltip="Start in the folder shown in the list"), "delfin-folder-use")
+    folder_target_row = _classed(widgets.HBox([folder_target, folder_use]),
+                                 "delfin-folder-target-row")
+    folder_open = _classed(widgets.Text(
+        value="", continuous_update=True,
+        layout=widgets.Layout(display="none")), "delfin-folder-open")
     start_btn = _classed(widgets.Button(description="Start"),
                          "delfin-session-start")
     cancel_btn = _classed(widgets.Button(description="Cancel"),
@@ -2421,7 +2766,9 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
     consent_no.on_click(lambda _b: _hide_consent())
     new_form = _classed(widgets.VBox(
         [_classed(widgets.HTML("Working directory"), "delfin-session-label"),
-         workdir_box, path_suggest, own_worktree_box, worktree_hint,
+         workdir_box, path_suggest, folder_quick, folder_bar, folder_list,
+         folder_status, folder_target_row,
+         folder_open, own_worktree_box, worktree_hint,
          consent_box,
          _classed(widgets.HBox([cancel_btn, start_btn]),
                   "delfin-session-actions")],
@@ -2467,6 +2814,10 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         continuous_update=True), "delfin-session-resume")
     resume_search.layout.width = "100%"
     resume_rows_box = _classed(widgets.VBox(), "delfin-resume-rows", "delfin-resume-pop")
+    # The rows of resume_rows_box by (session, label, background), and its
+    # two notes: reused by every refresh (_refresh_resume_options).
+    resume_buttons: dict = {}
+    resume_notes: dict = {}
     resume_box = _classed(widgets.VBox([resume_search, resume_rows_box]),
                           "delfin-resume-combo")
     list_lock = threading.RLock()
@@ -2695,6 +3046,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             # closes; off, it ends with its last one. Said over the host
             # link, so this dashboard's own connection does not hold it.
             import time as _time
+
             from delfin.dashboard import kept_agent_sessions as K
             rec["kept"] = on
             rec["keep_sent"] = (on, _time.monotonic() + 5.0)
@@ -2753,6 +3105,37 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         children = list(row.children)
         at = children.index(after) + 1 if after in children else len(children)
         children.insert(at, switch)
+        row.children = tuple(children)
+
+    def _add_own_window_link(rec: dict, *, row, after=None) -> None:
+        """'Open in its own window', in the session's control row.
+
+        The person's own click on a plain link (``agent_window``), so a
+        popup blocker has nothing to block. Only where a window of its own
+        can be opened: the session must be one windows ATTACH to -- a
+        session running in this kernel would be taken over by the second
+        window, which ends it here -- and this window must not be the solo
+        one already.
+        """
+        if row is None or solo or rec.get("own_window_link") is not None:
+            return
+        sid = _session_id(rec)
+        if not sid or not (rec.get("live") or _hosted(rec)):
+            # An in-kernel session has no window to attach to: the second
+            # window would take it over and this one would lose it.
+            return
+        href = _agent_window.solo_url(sid)
+        markup = _agent_window.solo_link_html(href)
+        if not markup:
+            # No request URL to take the path from (a bare `python -
+            # m ...`, a test): the address would be a guess, and a link
+            # that does not open the same session is worse than none.
+            return
+        link = _classed(widgets.HTML(markup), "delfin-agent-own-window-cell")
+        rec["own_window_link"] = link
+        children = list(row.children)
+        at = children.index(after) + 1 if after in children else len(children)
+        children.insert(at, link)
         row.children = tuple(children)
 
     def _add_close_ask(rec: dict) -> None:
@@ -2851,6 +3234,12 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         rec["host_why"] = ""
         rec["keep_sent"] = (bool(rec.get("kept")), _time.monotonic() + 5.0)
         _show_keep(rec, bool(rec.get("kept")))
+        # A session started here can be opened in a second window once the
+        # service hosts it -- after its first message, which is when it has
+        # an id. Its row was built before that, so the control comes now.
+        _refs = rec.get("refs") or {}
+        _add_own_window_link(rec, row=_refs.get("control_row") or _refs.get("controls"),
+                             after=rec.get("keep_switch"))
 
     def _follow_service_keep(rec: dict) -> None:
         """Keep session switched in another window (the terminal's /keep, a
@@ -2918,6 +3307,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         shown = view["active"] == key
         if rec in sessions:
             sessions.remove(rec)
+        _forget_row(rec)
         if not sid:
             stage.children = tuple(r["tab"] for r in sessions)
             _render_list()
@@ -2965,6 +3355,19 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             return bool(summary) and summary.get("keep") is not False
         return bool(rec.get("kept"))
 
+    def _forget_row(rec: dict) -> None:
+        """Close the sidebar row of a record that is gone for good.
+
+        The list only displays a record's row; the record owns it, so the
+        close happens where the record is dropped -- not in ``_render_list``,
+        which also sees a record step out and back (``_wake``) and would close
+        a row that is about to be shown again. Called after the record has
+        left ``sessions``.
+        """
+        row = rec.get("row")
+        if row is not None:
+            close_dropped([row], [])
+
     def _set_class(widget, name: str, on: bool) -> None:
         if on:
             widget.add_class(name)
@@ -2989,8 +3392,14 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             for row in running_panel.ordered():
                 (running if row["running"] else stopped).append(row["box"])
             children = running + stopped
-            if tuple(list_box.children) != tuple(children):
-                list_box.children = tuple(children)
+            # Plain assignment, deliberately: neither kind of row is this
+            # box's to close. A running panel's row (and its "Headless runs"
+            # separator) is the panel's cache and is handed out again on the
+            # next render; a record's row is closed by ``_forget_row`` where
+            # the record is dropped for good, never here -- a record briefly
+            # out of ``sessions`` (``_wake`` takes it out to put the loaded
+            # session in its place) comes back with the same row.
+            list_box.children = tuple(children)
 
     running_panel.on_render = lambda: _render_list()
 
@@ -3034,6 +3443,13 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
     def _persist() -> None:
         if view["restoring"]:
             return
+        if solo:
+            # A window of its own did not choose what this browser has
+            # open; it was told. Writing the list from here would replace
+            # the arrangement the other window owns with this window's one
+            # session, and the next dashboard start would reopen that and
+            # drop the rest.
+            return
         save_open_sessions([
             {"session_id": sid, "workspace": rec["workspace"],
              **({"live": True} if rec.get("live") else {}),
@@ -3060,6 +3476,13 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             return ""
 
     def _refresh_resume_options() -> None:
+        # The 3 s timer thread and the kernel thread (search, rename, close,
+        # resume) both refresh this list; unserialised, one refresh could
+        # close the buttons the other just put on screen.
+        with list_lock:
+            _refresh_resume_options_locked()
+
+    def _refresh_resume_options_locked() -> None:
         """The searchable resume list: newest first, deduplicated, named
         by something readable; the person's own sessions before the
         background runs, which are marked."""
@@ -3073,6 +3496,11 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
 
         def _button(row: dict) -> widgets.Button:
             label = row["title"] + (f" — {row['where']}" if row["where"] else "")
+            # The same row keeps its button: a refresh that built new ones
+            # each time left the old ones open in the kernel (widget_lifecycle).
+            key = (row["session_id"], label, bool(row["background"]))
+            if key in resume_buttons:
+                return resume_buttons[key]
             btn = widgets.Button(description=label, tooltip=(
                 "Resume this saved session"
                 + (" (a background run)" if row["background"] else "")))
@@ -3081,18 +3509,31 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
                 btn.add_class("delfin-resume-background")
             btn.on_click(lambda _b, _sid=row["session_id"]:
                          _on_resume({"new": _sid}))
+            resume_buttons[key] = btn
             return btn
+
+        def _note(kind: str, text: str) -> widgets.HTML:
+            note = resume_notes.get(kind)
+            if note is None:
+                note = resume_notes[kind] = _classed(widgets.HTML(), kind)
+            note.value = text
+            return note
 
         children += [_button(r) for r in own]
         if background:
-            children.append(_classed(widgets.HTML("Background runs"), "delfin-resume-group"))
+            children.append(_note("delfin-resume-group", "Background runs"))
             children += [_button(r) for r in background]
         if not children:
-            children.append(_classed(widgets.HTML(
+            children.append(_note("delfin-resume-empty",
                 "No saved session matches" if str(resume_search.value or "").strip()
-                else "No saved sessions"), "delfin-resume-empty"))
-        if tuple(resume_rows_box.children) != tuple(children):
-            resume_rows_box.children = tuple(children)
+                else "No saved sessions"))
+        shown = set(map(id, children))
+        # What leaves the list is closed below, so it must not be handed
+        # out again by the next refresh.
+        for cache in (resume_buttons, resume_notes):
+            for key in [k for k, w in cache.items() if id(w) not in shown]:
+                del cache[key]
+        replace_children(resume_rows_box, children)
 
     # -- the agent service --------------------------------------------------
 
@@ -3104,6 +3545,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         if via is None:
             return False
         import time as _time
+
         from delfin.dashboard import live_sessions as LS
         live["retry_at"] = _time.monotonic() + _RECONNECT_S
         try:
@@ -3218,6 +3660,8 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         rec["tab"], rec["refs"] = tab, refs
         _add_keep_switch(rec, row=refs.get("controls"), after=refs.get("cancel_btn"),
                          on=_rec_kept(rec))
+        _add_own_window_link(rec, row=refs.get("controls"),
+                             after=rec.get("keep_switch"))
         shown = view["active"] == rec["key"]
         tab.layout.display = "" if shown else "none"
         stage.children = tuple(r["tab"] for r in sessions)
@@ -3278,6 +3722,8 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         _add_close_ask(rec)
         _add_keep_switch(rec, row=refs.get("controls"), after=refs.get("cancel_btn"),
                          on=running_panel.keep_of(sid) if summary else True)
+        _add_own_window_link(rec, row=refs.get("controls"),
+                             after=rec.get("keep_switch"))
         sessions.append(rec)
         stage.children = tuple(r["tab"] for r in sessions)
         if show:
@@ -3363,6 +3809,14 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             return rec
         if view["start_in_service"] or client is None:
             return open_live(sid)
+        if solo:
+            # A window of its own never takes a session over into its
+            # kernel. Its session belongs to the window that started it
+            # (or to the service), and taking it over would end it there --
+            # the person would see the conversation they are working in
+            # leave the window they are working in. It attaches instead,
+            # which is the whole point of the second window.
+            return open_live(sid)
         if LS.state_word(summary) in ("working", "needs you"):
             # Not cut off mid-turn: its view now, live, and the full chat
             # once the turn is over (_into_chat_when_idle, on the tick).
@@ -3397,6 +3851,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         True: let go and saved; False: not saved in time (said); None: the
         service refused the stop (said)."""
         import time as _time
+
         from delfin.dashboard import live_sessions as LS
         client = live["client"]
         try:
@@ -3422,7 +3877,15 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         """A view that becomes the full chat once its session is free
         (_into_chat_when_idle). Kept by a dashboard kernel of this host
         (a closed window's): this dashboard waits for it, so the hand-over
-        leaves it here rather than putting it into the service first."""
+        leaves it here rather than putting it into the service first.
+
+        Never in a window of its own: that window's whole point is to be a
+        second view of a session that stays where it is, and taking it over
+        into this kernel would end it in the window the person is still
+        working in.
+        """
+        if solo:
+            return
         from delfin.dashboard import kept_agent_sessions as _K
         rec["into_chat"] = True
         rec.setdefault("await_since", __import__("time").monotonic())
@@ -3451,7 +3914,9 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         import time as _time
         held_long = (_time.monotonic() - rec.get("await_since", _time.monotonic())
                      > _held_grace())
-        if summary.get("host") == "dashboard" and held_long and not busy:
+        window = _holders_window(rec["session_id"])
+        if summary.get("host") == "dashboard" and (
+                window == "open" or (not window and held_long and not busy)):
             text = ("Open in another dashboard; it moves here once that one is "
                     "closed. You can type meanwhile.")
         elif summary.get("host") == "dashboard":
@@ -3466,6 +3931,24 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         else:
             text = "Moving into this dashboard; a moment."
         transit(text)
+
+    def _holders_window(sid: str) -> str:
+        """Whether the dashboard kernel that writes ``sid`` still has a
+        window: ``"open"``, ``"closed"``, or ``""`` when that is not known.
+
+        Known only for a kernel on this host that named itself in the
+        writer lock (``set_lock_identity``), from the record the server
+        keeps of kernels without a window (``window_state``). A dashboard
+        that is still open is never announced as "closed" because the view
+        was opened inside a closed window's grace; when nothing is known,
+        the grace decides as before.
+        """
+        try:
+            from delfin.agent.session_store import session_lock_holder
+            from delfin.dashboard import window_state
+            return window_state.holder_window(session_lock_holder(sid))
+        except Exception:
+            return ""
 
     def _held_by_another_process(sid: str) -> bool:
         """Whether a live process (a service worker, another kernel) holds
@@ -3537,6 +4020,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             pass
         if rec in sessions:
             sessions.remove(rec)
+        _forget_row(rec)
         _K.unwant(sid)
         if how == "record" and not shown:
             new = open_dormant(sid, workspace, name)
@@ -3700,6 +4184,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         ordinary not-running row when it turns out to be nowhere, or open in
         a dashboard that is still open."""
         import time as _time
+
         from delfin.dashboard import kept_agent_sessions as _K
         from delfin.dashboard import live_sessions as LS
         sid = rec["session_id"]
@@ -3783,6 +4268,9 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             stage.children = tuple(r["tab"] for r in sessions)
             _render_list()
             return None
+        # The session stands in the row's place now: the not-running record
+        # is gone for good, so its row is closed with it.
+        _forget_row(rec)
         if new in sessions:
             sessions.remove(new)
             sessions.insert(min(at, len(sessions)), new)
@@ -3802,6 +4290,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         loaded from its record once it ended where it ran (not kept). Until
         then its line says what happens (_transit_line)."""
         import time as _time
+
         from delfin.dashboard import kept_agent_sessions as _K
         from delfin.dashboard import live_sessions as LS
         for rec in [r for r in sessions if r.get("live") and r.get("into_chat")]:
@@ -3947,6 +4436,8 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             rec["kept"] = False
         _add_keep_switch(rec, row=(refs or {}).get("control_row"),
                          after=(refs or {}).get("stop_button"), on=rec["kept"])
+        _add_own_window_link(rec, row=(refs or {}).get("control_row"),
+                             after=rec.get("keep_switch"))
         editing = {"on": False}
 
         def _open_rename(_b=None):
@@ -4107,6 +4598,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             # Only this view goes: the session runs on in the service, its
             # worktree and its presence record are the worker's.
             sessions.remove(rec)
+            _forget_row(rec)
             stage.children = tuple(r["tab"] for r in sessions)
             if sessions and view["active"] == key:
                 activate(sessions[-1]["key"])
@@ -4135,6 +4627,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         except Exception:
             pass
         sessions.remove(rec)
+        _forget_row(rec)
         stage.children = tuple(r["tab"] for r in sessions)
         if not sessions:
             open_session()
@@ -4343,7 +4836,17 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             worktree_hint.value = ""
 
     def _on_new(_btn=None) -> None:
-        _refresh_folder_choices()
+        # The list under the box is for typing; the browser below it opens
+        # in the home directory every time -- not in the last session's
+        # folder or the checkout (those are quick access) -- and the box
+        # shows the home. The suggestion rows are built per render, so the
+        # ones the New click drops are closed.
+        replace_children(path_suggest, ())
+        view["suggested"] = None
+        folder_view["typed"] = None
+        folder_view["at"] = ""
+        _fill_quick()
+        _browse(str(Path.home()))
         new_form.layout.display = ""
         new_btn.layout.display = "none"
         _suggest_worktree()
@@ -4352,12 +4855,26 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         new_form.layout.display = "none"
         new_btn.layout.display = ""
 
+    def _refused_here(target: str) -> bool:
+        """Say why *target* may not be worked in (working_boundary, the
+        rule the browser and the completion follow); True when refused."""
+        try:
+            why = working_boundary(ctx).refusal(target)
+        except Exception:
+            why = "The folder could not be checked."
+        if why:
+            _say(f"{_short_path(target)} cannot be the working directory: "
+                 f"{why} Pick a folder of your own.")
+        return bool(why)
+
     def _on_start(_btn=None) -> None:
         where = str(workdir_box.value or "").strip()
         if where and not Path(where).expanduser().is_dir():
             _say(f"Not a directory: {where}")
             return
         target = str(Path(where).expanduser()) if where else ""
+        if _refused_here(target or default_workspace(ctx)):
+            return
         plain = plain_workspace(target or default_workspace(ctx)) \
             if (own_worktree_box.value
                 and own_worktree_box.layout.display != "none") else False
@@ -4391,10 +4908,11 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
                 # the engine's own window asks, asked once per start.
                 _say("")
                 from delfin.agent import local_project as _LP
-                consent_box.children = (widgets.HTML(
+                # The previous question's row is closed, not just dropped.
+                replace_children(consent_box, (widgets.HTML(
                     "<div style='font-size:11px'>"
                     f"{html.escape(_LP.consent_question(_LP.plan(target)))}"
-                    "</div>"), consent_yes, consent_no)
+                    "</div>"), consent_yes, consent_no))
                 consent_box.layout.display = ""
                 start_btn.layout.display = "none"
                 return
@@ -4413,6 +4931,8 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         where = str(workdir_box.value or "").strip()
         target = str(Path(where).expanduser()) if where \
             else default_workspace(ctx)
+        if _refused_here(target):
+            return
         try:
             made = start_session_worktree(target, ask=lambda _q: True)
             target = made["path"]
@@ -4423,7 +4943,14 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         open_session(target)
 
     def _hide_consent(_btn=None) -> None:
-        consent_box.children = ()
+        # The row is assembled once and only hidden: Continue and Cancel are
+        # permanent -- replace_children would close them, and the next Start
+        # would put them back dead (widget_lifecycle closes what a swap
+        # drops). The question line above them may go: it is rebuilt per
+        # start, so it is dropped through replace_children, which closes it.
+        replace_children(consent_box,
+                         tuple(w for w in consent_box.children
+                               if isinstance(w, widgets.Button)))
         consent_box.layout.display = "none"
         start_btn.layout.display = ""
 
@@ -4466,7 +4993,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
                          "delfin-path-option")
             b.on_click(lambda _b, _p=path: _pick_folder(_p))
             buttons.append(b)
-        path_suggest.children = tuple(buttons)
+        replace_children(path_suggest, buttons)
 
     def _refresh_folder_choices(change=None) -> None:
         """The list under the box follows what is typed, like a shell's Tab:
@@ -4481,7 +5008,291 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         except Exception:
             pass
 
-    workdir_box.observe(_refresh_folder_choices, names="value")
+    def _refresh_on_typing(change=None) -> None:
+        """Typed (or Tab-completed) paths list their folders under the
+        box, and the browser follows into a folder it may show; a folder
+        the browser selected changes neither."""
+        if view.get("browser_sets"):
+            return
+        typed = str((change or {}).get("new") or "").strip()
+        # The page holds back a field's next update while one is on its
+        # way, so the last keys typed before Enter can arrive after the
+        # folder they name was opened: the box keeps the opened folder.
+        opened = view.pop("opened_typed", None)
+        if opened and typed == opened[0]:
+            _set_box(opened[1])
+            return
+        _refresh_folder_choices(change)
+        browser = folder_view["browser"]
+        if typed and browser is not None and browser.allowed(typed, typed=True):
+            # A hidden folder in the home is shown only when typed: going
+            # in further from there is allowed, clicking into another not.
+            folder_view["typed"] = browser.hidden_top(typed)
+            real = os.path.realpath(os.path.expanduser(typed))
+            if real == folder_view["at"]:
+                # Still the folder shown: its rows stay (no redraw per key).
+                _show_status("")
+                _mark_selected()
+            else:
+                _browse(typed, select=False)
+            return
+        # A typed folder that exists but may not be shown says why (an
+        # unreadable one, another account's home); a path still being
+        # typed (no such folder yet) says nothing.
+        why = ""
+        try:
+            if typed and browser is not None and os.path.isdir(
+                    os.path.expanduser(typed)):
+                why = browser.refusal(typed, typed=True)
+        except OSError:
+            why = ""
+        _show_status(why)
+        _mark_selected()
+
+    workdir_box.observe(_refresh_on_typing, names="value")
+
+    # -- the folder browser -------------------------------------------------
+
+    folder_view: dict[str, Any] = {"browser": None, "at": "", "rows": {},
+                                   "typed": None}
+
+    def _quick_folders() -> list:
+        """The quick-access folders: the ones the dashboard knows (the
+        default, the agent workspace, calculations, the DELFIN checkout),
+        then the latest few saved sessions worked in. Existing folders
+        only, a held session worktree left out."""
+        known = _known_dirs(ctx)
+        recent: list = []
+        try:
+            from delfin.agent import session_store as _store
+            rows = sorted(_store.list_sessions(limit=30) or (),
+                          key=lambda r: -float(r.get("updated_at") or 0))
+            recent = [r.get("workspace") for r in rows]
+        except Exception:
+            pass
+        out: list[str] = []
+        extra = 0
+        for i, d in enumerate(known + recent):
+            text = str(d or "").strip()
+            if not text:
+                continue
+            try:
+                text = str(Path(text).expanduser().resolve())
+                if text in out or not Path(text).is_dir():
+                    continue
+                if session_worktree_state(text).get("why"):
+                    continue
+            except Exception:
+                continue
+            if i >= len(known):
+                if extra >= 3:
+                    break
+                extra += 1
+            out.append(text)
+        return out
+
+    def _fill_quick() -> None:
+        quick = _quick_folders()
+        from delfin.dashboard.folder_browser import Browser
+        # Quick access is browsable only inside the home or DELFIN's own
+        # directories (Browser drops the rest, a recent "/" among them).
+        try:
+            boundary = working_boundary(ctx)
+        except Exception:
+            boundary = None
+        folder_view["browser"] = Browser(roots=quick, boundary=boundary)
+        quick = [p for p in quick
+                 if folder_view["browser"].root_of(p) is not None]
+        buttons = [_classed(widgets.HTML("Quick access"),
+                            "delfin-folder-quick-label")]
+        for path in quick:
+            name = Path(path).name or path
+            b = _classed(widgets.Button(description=name,
+                                        tooltip=_short_path(path)),
+                         "delfin-folder-quick")
+            b.on_click(lambda _b, _p=path: _browse(_p))
+            buttons.append(b)
+        replace_children(folder_quick, buttons)
+
+    def _select(path: str) -> None:
+        """The folder Start uses: the box shows it. Gone into a folder,
+        the suggestions of what was typed are done with."""
+        _set_box(path)
+        # The rows were built for what was typed, so they are closed, not
+        # only taken out of children.
+        replace_children(path_suggest, ())
+        view["suggested"] = None
+
+    def _set_box(path: str) -> None:
+        view["browser_sets"] = True
+        try:
+            workdir_box.value = path
+        finally:
+            view["browser_sets"] = False
+        # No suggestion list is cleared here: a click on a row keeps the
+        # list above it, so the second click of a double-click lands on
+        # the row the first one did.
+        _mark_selected()
+
+    def _choose_row(button, path: str) -> None:
+        """A click on a row selects it. Nothing else moves: the suggestion
+        list above stays as it is, so a second click of a double-click
+        lands on the row the first one did. A row of a listing that is no
+        longer shown (a click that arrived after a navigation) is ignored:
+        the box never names a folder the list does not show."""
+        if folder_view["rows"].get(path) is not button:
+            return
+        _set_box(path)
+
+    def _show_status(text: str) -> None:
+        """Why the folder asked for could not be shown, under the list."""
+        folder_status.value = (
+            f"<span role='status'>{html.escape(text)}</span>" if text else "")
+        folder_status.layout.display = "" if text else "none"
+
+    def _show_target(_change=None) -> None:
+        """The line above Start: the folder it starts in (the box)."""
+        where = str(workdir_box.value or "").strip()
+        shown = folder_view["at"]
+        real = os.path.realpath(os.path.expanduser(where)) if where else ""
+        if not where:
+            text = "Start uses the default folder"
+        else:
+            text = (f"Start in <code title='{html.escape(where, quote=True)}'>"
+                    f"{html.escape(_display_path(where))}</code>")
+        folder_target.value = text
+        # "Use this folder" is offered while the box names another folder
+        # than the one shown.
+        folder_use.disabled = not shown or real == shown
+
+    def _mark_selected() -> None:
+        want = os.path.realpath(os.path.expanduser(
+            str(workdir_box.value or "").strip())) if workdir_box.value else ""
+        for path, row in folder_view["rows"].items():
+            if path == want:
+                row.add_class("delfin-folder-selected")
+            else:
+                row.remove_class("delfin-folder-selected")
+        folder_go.disabled = want not in folder_view["rows"]
+        _show_target()
+
+    def _browse(path: str, *, select: bool = True) -> None:
+        """Show the folders in *path*; with ``select``, it is also the
+        folder Start uses (a double-click, the path bar, up, quick access).
+        Coming up out of a folder (up, a crumb), the row of the folder one
+        came from is marked to be scrolled to (``delfin-folder-reveal``)."""
+        if folder_view["browser"] is None:
+            _fill_quick()
+        b = folder_view["browser"]
+        top = folder_view["typed"]
+        real = os.path.realpath(os.path.expanduser(str(path)))
+        typed = top is not None and (real == str(top)
+                                     or real.startswith(str(top) + os.sep))
+        shown = b.listing(path, typed=typed)
+        if shown["error"]:
+            # Stays where it was; says why where the person is looking.
+            _say(shown["error"])
+            _show_status(shown["error"])
+            return
+        _show_status("")
+        came_from = folder_view["at"]
+        folder_view["at"] = shown["path"]
+        bar: list = [folder_up]
+        for i, (label, where) in enumerate(shown["crumbs"]):
+            if i:
+                bar.append(_classed(widgets.HTML("/"), "delfin-folder-sep"))
+            c = _classed(widgets.Button(description=label, tooltip=where),
+                         "delfin-folder-crumb")
+            c.on_click(lambda _b, _p=where: _browse(_p))
+            bar.append(c)
+        folder_up.disabled = shown["up"] is None
+        # The crumbs are built for this bar alone; folder_go is on the page
+        # either way and is kept by the swap.
+        replace_children(folder_bar, tuple(bar) + (folder_go,))
+        reveal = ""
+        if came_from and came_from.startswith(shown["path"].rstrip(os.sep) + os.sep):
+            rest = came_from[len(shown["path"].rstrip(os.sep)) + 1:]
+            reveal = os.path.join(shown["path"], rest.split(os.sep, 1)[0])
+        rows: dict = {}
+        for name, where in shown["folders"]:
+            r = _classed(widgets.Button(description="\U0001F4C1 " + name,
+                                        tooltip=where), "delfin-folder-row")
+            if where == reveal:
+                r.add_class("delfin-folder-reveal")
+            r.on_click(lambda _b, _p=where: _choose_row(_b, _p))
+            rows[where] = r
+        folder_view["rows"] = rows
+        tail: list = []
+        if not rows:
+            tail.append(_classed(widgets.HTML("No sub-folders here."),
+                                 "delfin-folder-empty"))
+        elif shown["more"]:
+            tail.append(_classed(widgets.HTML(
+                "More folders than shown -- type the path above."),
+                "delfin-folder-empty"))
+        replace_children(folder_list, tuple(rows.values()) + tuple(tail))
+        if select:
+            _select(shown["path"])
+        else:
+            _mark_selected()
+
+    def _on_folder_up(_btn=None) -> None:
+        b = folder_view["browser"]
+        up = b.up(folder_view["at"]) if b is not None and folder_view["at"] else None
+        if up:
+            _browse(up)
+
+    def _on_folder_open(change) -> None:
+        try:
+            ask = json.loads(change.get("new") or "{}")
+        except ValueError:
+            return
+        path = str((ask or {}).get("path") or "") if isinstance(ask, dict) else ""
+        if isinstance(ask, dict) and ask.get("typed"):
+            _open_typed(path)
+        elif path:
+            _browse(path)
+
+    def _open_typed(path: str) -> None:
+        """Enter in the box: show the typed folder (the box, the path bar
+        and the list), or say why not and stay. Nothing is started."""
+        typed = str(path or "").strip()
+        b = folder_view["browser"]
+        if not typed or b is None:
+            return
+        try:
+            is_dir = os.path.isdir(os.path.expanduser(typed))
+        except (OSError, ValueError):
+            is_dir = False
+        if not is_dir:
+            _show_status(f"No such folder: {typed}")
+            return
+        why = b.refusal(typed, typed=True)
+        if why:
+            _show_status(why)
+            return
+        folder_view["typed"] = b.hidden_top(typed)
+        _browse(typed)
+        if folder_view["at"]:
+            view["opened_typed"] = (typed, folder_view["at"])
+
+    def _on_folder_go(_btn=None) -> None:
+        """Go into the selected folder (Open: keyboard and touch)."""
+        want = os.path.realpath(os.path.expanduser(
+            str(workdir_box.value or "").strip())) if workdir_box.value else ""
+        if want and want in folder_view["rows"]:
+            _browse(want)
+
+    def _on_folder_use(_btn=None) -> None:
+        """Start in the folder shown (the selection in it is dropped)."""
+        if folder_view["at"]:
+            _set_box(folder_view["at"])
+
+    folder_up.on_click(_on_folder_up)
+    folder_go.on_click(_on_folder_go)
+    folder_use.on_click(_on_folder_use)
+    workdir_box.observe(_show_target, names="value")
+    folder_open.observe(_on_folder_open, names="value")
     def _on_stop_all(_btn=None) -> None:
         """Two clicks: the first arms the button for a few seconds."""
         import time as _time
@@ -4531,7 +5342,9 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         or in the service, it is left to the caller: the view laid out as
         the full chat, then the chat in its place. True when a row was made."""
         from delfin.dashboard import kept_agent_sessions as _K
-        if view["start_in_service"]:
+        if view["start_in_service"] or solo:
+            # A window of its own takes nothing over (the window it came
+            # from, or the service, keeps the session); it only attaches.
             return False                # those stay in the service's view
         sid = row["session_id"]
         where = _K.where_kept(sid)
@@ -4550,8 +5363,14 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
 
     # -- start ------------------------------------------------------------------
 
-    rows = load_open_sessions()
-    wanted = (str(getattr(ctx, "initial_session_id", "") or "").strip()
+    # A window of its own restores nothing from the list: it was opened
+    # FOR one session, and a second one appearing beside it (another open
+    # session of this browser, or a fresh empty one) is exactly what the
+    # person did not ask for. The rows it would have restored are left to
+    # the window they came from.
+    rows = [] if solo else load_open_sessions()
+    wanted = (str(solo or "").strip()
+              or str(getattr(ctx, "initial_session_id", "") or "").strip()
               or os.environ.get("DELFIN_RESUME_SESSION", "").strip())
     if wanted == "latest":
         try:
@@ -4614,7 +5433,15 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
     except Exception:
         pass
     if not sessions:
-        open_session()
+        # A solo window asked for one session: when that one could not be
+        # opened (the service refused it, or it is gone), the window says
+        # so instead of quietly handing the person a new empty session --
+        # which would look like their conversation had been replaced.
+        if solo:
+            _say(f"Session {solo[:8]} could not be opened in this window. "
+                 "It may have ended; open it again from the other window.")
+        else:
+            open_session()
     # The one in front when it closed is in front again, loaded; else the
     # last one.
     in_front = next((r for r in sessions if front_sid and (
@@ -4665,7 +5492,15 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         "refresh": refresh,
         "stop_refresh": stop_refresh,
         "form": {"new": new_btn, "workdir": workdir_box,
+                 "folders": folder_list, "folder_bar": folder_bar,
+                 "folder_up": folder_up, "folder_open": folder_open,
+                 "folder_go": folder_go, "folder_use": folder_use,
+                 "folder_status": folder_status,
+                 "folder_target": folder_target,
+                 "folder_quick": folder_quick,
+                 "folder_at": lambda: folder_view["at"],
                  "own_worktree": own_worktree_box, "start": start_btn,
+                 "cancel": cancel_btn, "suggest": path_suggest,
                  "consent_yes": consent_yes, "consent_no": consent_no},
         # Exported so the reclamation can be driven in a test; a pass that
         # removes directories should not be reachable only at startup.

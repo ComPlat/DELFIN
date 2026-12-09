@@ -491,8 +491,8 @@ _DOC_TOOLS_OPENAI: list[dict[str, Any]] = [
         "function": {
             "name": "lab_estop",
             "description": (
-                "E-stop: all devices, or one module, to safe state; a "
-                "person clears it."
+                "E-stop, at once, no question; no module = ALL devices. "
+                "A person clears it."
             ),
             "parameters": {
                 "type": "object",

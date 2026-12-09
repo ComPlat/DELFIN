@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 # delfin-review's setup, in both Pi layouts (run as root):
-#   delfin_review_setup.sh AGENT PYTHON
+#   delfin_review_setup.sh AGENT PYTHON [ADMIN]
 # AGENT   the agent account (people mode: everyone's folders are its own)
 # PYTHON  the DELFIN python that redacts each file as its account: the
 #         shared installation's (one account per person) or the agent
 #         account's own (one account)
+# ADMIN   optional: the admin's login (pi). It may then read the copy
+#         without its password -- delfin-review --list, --list FOLDER,
+#         --show PATH and a refresh, nothing else -- so a reviewer (the
+#         admin's own agent on another machine) can study the chats.
 # Installs delfin_review.py (next to this script) as /usr/local/sbin/
 # delfin-review, writes /etc/delfin/review.conf (the notice every person
 # sees, the agent account, the python), makes the copy root's alone
@@ -68,4 +72,35 @@ WantedBy=timers.target
 EOF
 systemctl daemon-reload
 systemctl enable --now delfin-review.timer >/dev/null 2>&1 || true
+
+# The admin's password-free read. Named to sort after the hardening's
+# 95-delfin-login-password (ADMIN ALL=(ALL) ALL): sudo takes the LAST rule
+# that matches, so a reader rule sorted before it never applied (the Pi,
+# 2026-12-01). The temporary file has a dot in its name: sudo skips it.
+admin="${3:-}"
+if [[ -n "$admin" && "$admin" != root ]]; then
+    if [[ ! "$admin" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || ! id -u "$admin" >/dev/null 2>&1; then
+        echo "delfin-review setup: invalid admin $admin" >&2; exit 1
+    fi
+    install -d -m 750 -o root -g root /etc/sudoers.d
+    rule=/etc/sudoers.d/97-delfin-review-reader
+    tmp="$(mktemp /etc/sudoers.d/.97-delfin-review-reader.XXXXXX)"
+    cat > "$tmp" <<EOF
+# delfin-review: $admin reads the redacted copy of the agent chats without a
+# password (list, list one folder, show one file, refresh). Every read is
+# logged in /var/log/delfin-review.log with the admin's login.
+Cmnd_Alias DELFIN_REVIEW_READ = /usr/local/sbin/delfin-review --list, /usr/local/sbin/delfin-review --list *, /usr/local/sbin/delfin-review --show *, /usr/local/sbin/delfin-review ""
+$admin ALL=(root) NOPASSWD: DELFIN_REVIEW_READ
+EOF
+    chown root:root "$tmp"
+    chmod 440 "$tmp"
+    if visudo -cf "$tmp" >/dev/null; then
+        mv "$tmp" "$rule"
+        rm -f /etc/sudoers.d/40-delfin-review-reader
+        echo "==> review: $admin reads the copy without its password (delfin-review --list / --show only)"
+    else
+        rm -f "$tmp"
+        echo "delfin-review setup: the reader rule does not parse, not installed" >&2
+    fi
+fi
 echo "==> review: agent chats of $agent and every person, redacted, hourly to /var/lib/delfin-review (root only; read with sudo delfin-review --list / --show, logged in /var/log/delfin-review.log)"

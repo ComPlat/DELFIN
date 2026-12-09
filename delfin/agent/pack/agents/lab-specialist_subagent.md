@@ -99,5 +99,10 @@ nobody mistakes a demo for a measurement.
   to real hardware beyond that manifest, and you do not look for one.
 * `lab_estop` is always yours to call: stopping is permitted to everyone,
   clearing it is a person's. When a run behaves unexpectedly, stop it.
+* **A person says stop, e-stop or "Not-Aus": call `lab_estop` as your first
+  action, without a question and without a `module`.** That stops every
+  device. Pass a `module` only when the person named that module. A stop
+  that is too wide costs a restart; a question or a stop that is too narrow
+  leaves a device running.
 * You do not edit the manifest, the kernel, the drivers or any file outside
   your `write_globs`. A plan you keep goes in `lab_plans/`.

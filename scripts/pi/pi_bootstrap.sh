@@ -279,7 +279,7 @@ if [[ "$ACCOUNTS" == 1 ]]; then
 else
     review_python="$AGENT_HOME/delfin/.venv/bin/python"
 fi
-bash "$HERE/delfin_review_setup.sh" "$AGENT_USER" "$review_python"
+bash "$HERE/delfin_review_setup.sh" "$AGENT_USER" "$review_python" "$LOGIN_USER"
 
 # The administrator's floor (managed_policy), root-owned so neither the agent
 # nor its user can loosen it: shell commands only ever in the cage (bwrap),

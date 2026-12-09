@@ -80,12 +80,18 @@ from delfin.agent import api_client
 PINNED_COUNT = 98
 PINNED_NAMES_SHA256 = (
     "7903960c5ec64ec468cbd81d93b4d3b4be10d1823ab2a4d7a18547fd5dfc449f")
+# Re-taken on 2026-12-03. THE DELIBERATE CAUSE: the ``lab_estop`` description
+# now says that a requested stop is made at once, without a question, and that
+# no module means all devices. Asked for "Not-Aus", a model asked which one and
+# stopped one module (the Pi). Measured: estimate 12,167 -> 12,168, report
+# total 12,077 -> 12,078;
+# the count and the name order are unmoved.
 PINNED_BLOB_SHA256 = (
-    "c1437b7a83210e47b4a639e2d776dcd92942735d5fd32ed96cd1a3ab9340c519")
-PINNED_ESTIMATE = 12167
+    "dc5d802a265b474fc0be01ef78d57cf365e8f6508fe5f2d1edda2c39a13351f2")
+PINNED_ESTIMATE = 12168
 PINNED_REPORT_SHA256 = (
-    "ade091e769307f1562e5a0315d1006e11631e4f7f2691fe4386b6be6eebd0356")
-PINNED_REPORT_TOTAL_TOKENS = 12077
+    "ab8e4508eab4eb19aa14a10696c5b0eeb7a7ecc2acf14f62d6136f935222a685")
+PINNED_REPORT_TOTAL_TOKENS = 12078
 
 
 def _names_sha256() -> str:

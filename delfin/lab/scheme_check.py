@@ -43,6 +43,15 @@ from typing import Any, Iterable, Optional
 #: The side names, in the order a scheme reads.
 SIDES = ("reactants", "reagents", "products")
 
+#: Bounds checked BEFORE RDKit sees a string. RDKit's canonicalisation is
+#: about quadratic and recursive in the atom count: a 20 kB SMILES (a
+#: 20k-atom chain) segfaulted the process under the default 8 MB stack,
+#: which inside the long-lived delfin-ops server killed the server
+#: (retrospective review of #991, measured). A reaction drawn in a paper
+#: has a handful of species of at most a few hundred atoms.
+MAX_SMILES_CHARS = 2000
+MAX_SPECIES_PER_SIDE = 20
+
 
 def _species(smiles: str) -> dict:
     """Parse and sanitise one SMILES; the per-structure verdict."""
@@ -59,6 +68,11 @@ def _species(smiles: str) -> dict:
         return entry
     if not str(smiles).strip():
         entry.update(ok=False, error="empty SMILES")
+        return entry
+    if len(str(smiles)) > MAX_SMILES_CHARS:
+        entry.update(ok=False,
+                     error=f"SMILES longer than {MAX_SMILES_CHARS} characters "
+                           "is not checked (not a species of a drawn scheme)")
         return entry
     # RDKit's parse errors go to its own logger as noise on stderr; the
     # verdict below is the channel. (DisableLog is not a context manager
@@ -126,6 +140,10 @@ def check_scheme(scheme: dict) -> dict:
         if not isinstance(raw, (list, tuple)):
             reasons.append(f"'{side}' must be a list of SMILES")
             raw = []
+        if len(raw) > MAX_SPECIES_PER_SIDE:
+            reasons.append(f"'{side}' lists {len(raw)} structures; at most "
+                           f"{MAX_SPECIES_PER_SIDE} are checked per side")
+            raw = list(raw)[:MAX_SPECIES_PER_SIDE]
         sides[side] = list(raw)
         species[side] = [_species(s) for s in sides[side]]
 

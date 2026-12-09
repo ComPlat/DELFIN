@@ -102,7 +102,11 @@ def test_the_worker_copies_the_parents_digest_rule():
         _stub.run_task = run_task
         sys.modules["delfin.agent.benchmark_runner"] = _stub
     """)
-    source = prelude + "\n" + ab._WORKER_SOURCE
+    # Filled through the module's own `worker_source()` -- the one place the
+    # gate-list placeholder is made ready, and what `subprocess_runner` runs.
+    # The raw `_WORKER_SOURCE` still carries the unfilled placeholder and is
+    # not a runnable program on its own.
+    source = prelude + "\n" + ab.worker_source("")
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "attempt.json"
         proc = subprocess.run(

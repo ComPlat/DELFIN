@@ -34,6 +34,7 @@ import json
 import os
 import re
 import stat
+import time
 from pathlib import Path
 
 from . import wave
@@ -60,6 +61,14 @@ _NOTICES = [
     (r"announced an action", ("nudge", "announced_action")),
     (r"\[empty turn\]", ("model", "empty_turn")),
 ]
+
+#: The retry ladder's last rung, read off its own line. The round is on its
+#: final attempt, so the next refusal ends the turn -- and a swarm that keeps
+#: launching members onto that endpoint pays the whole ladder for nothing
+#: (measured 2026-12-04: 27 members gave up after 7/7 while two other models
+#: sat at 0 %). A table entry cannot decide this: the attempt and the ceiling
+#: are two groups that have to be COMPARED, which ``_classify`` does not do.
+_RETRY_TAIL = re.compile(r"retrying (\d+)/(\d+)")
 _STDERR = [
     (r"permission mode \w+ from --permission-mode", None),
     (r"SyntaxWarning", ("warning", "SyntaxWarning")),
@@ -114,6 +123,14 @@ def records(lines: list[str]):
                 if not kind:
                     kind, code = "notice", re.sub(r"\d+", "N", text.strip())[:50]
                 yield kind, code, text
+                # The same line, read once more for the retry ladder: a
+                # ``retrying 7/7`` is the endpoint refusing the last attempt
+                # as well, which the ``api_retry`` count does not distinguish
+                # -- and that distinction is what says a member is about to
+                # end for the endpoint's reasons rather than the wave's.
+                tail = _RETRY_TAIL.search(text)
+                if tail and tail.group(1) == tail.group(2):
+                    yield "giveup", "last_attempt", text
             elif t == "result":
                 stop = e.get("stop_reason") or "none"
                 calls = e.get("tool_calls")
@@ -150,7 +167,7 @@ def collect(run_names: list[str] | None = None) -> list[dict]:
             # the member's worktree and are read through member_files.
             sources = [(lambda p=Path(a["log"]): p.read_text(errors="replace"), "member")]
             sources += [(lambda rel=rel: member_files.read_text(wt, rel),
-                         "realrun:" + Path(rel).stem)
+                         _SRC_REALRUN + Path(rel).stem)
                         for rel in member_files.list_files(wt, "scratch/realrun", "*.jsonl")]
             for read, src in sources:
                 try:
@@ -210,6 +227,12 @@ def report(run_names: list[str] | None = None, top: int = 30) -> dict:
 #: ``member``; the ledger adds the member, because a line that only says
 #: "member" cannot be traced back to the log it came from.
 _SRC = "member:"
+
+#: The prefix of a REAL-RUN probe's log, which the sweep reads beside the
+#: member's own (``_sources``). A consumer that judges a model from saturation
+#: evidence has to tell the two apart: a probe runs a member against a failure
+#: on purpose, so its lines measure the test, not the model.
+_SRC_REALRUN = "realrun:"
 
 #: How many ledger lines the once-an-hour report keeps. Each line is one
 #: friction record (a few hundred bytes); 50k lines is a few MB, which holds
@@ -271,7 +294,7 @@ def _sources(run: str, tid: str, a: dict) -> list[tuple[Path, str]]:
         # Through member_files: no link below the member's tree is followed
         # (a linked scratch/realrun listed a harness directory, 2026-11-29).
         from . import member_files
-        out += [(wt / rel, "realrun:" + Path(rel).stem)
+        out += [(wt / rel, _SRC_REALRUN + Path(rel).stem)
                 for rel in member_files.list_files(wt, "scratch/realrun", "*.jsonl")]
     return out
 
@@ -287,7 +310,7 @@ def _open_source(path: Path, a: dict) -> int:
     return os.open(str(path), os.O_RDONLY | os.O_CLOEXEC)
 
 
-def sweep(run_names: list[str] | None = None) -> dict:
+def sweep(run_names: list[str] | None = None, *, now: float | None = None) -> dict:
     """Append what is new since the last sweep to ``<root>/.friction.jsonl``.
 
     Each member log is read from the byte the last sweep stopped at, not
@@ -305,6 +328,15 @@ def sweep(run_names: list[str] | None = None) -> dict:
     a line only half written is left for the next pass (the cursor stops at
     the last newline). A log that shrank -- a member resumed onto the same
     path -- is read again from the top, so its second life is counted too.
+
+    ``now`` is the clock the rows are stamped with, and it is the CALLER's:
+    a decision that reads this ledger for one interval has to be able to say
+    which interval a row lands in, and a stamp taken from a second reading of
+    ``time.time()`` -- or rounded to a tenth as it was -- lands either side of
+    that decision's own clock (measured 2026-12-05: four give-ups counted in
+    the first tick or the second depending on the fractional second). Default
+    is this function's own clock, which is what a caller that is not deciding
+    an interval wants.
 
     Returns ``{"appended": n, "sources": n}``.
     """
@@ -360,12 +392,21 @@ def sweep(run_names: list[str] | None = None) -> dict:
                         continue                       # takes it from byte 0
                     done = chunk[:cut + 1]
                     model = str((a.get("task") or {}).get("model") or "")
+                    # The sweep's own clock, not the member's: a log line
+                    # carries no timestamp, and a window can only be measured
+                    # from when the line REACHED the ledger. ``read_ledger``
+                    # and ``capacity`` name the same field. Not rounded: a
+                    # stamp rounded to a tenth lands one side or the other of
+                    # the interval it was taken for, which is exactly the
+                    # nondeterminism this parameter removes.
+                    stamp = time.time() if now is None else float(now)
                     new[key] = {"next": start + len(done),
                                 "recs": [{"run": run, "id": tid, "model": model, "src": src,
+                                          "t": stamp,
                                           "kind": k, "code": _redact(str(c))[:60],
                                           "detail": _redact(str(d))}
                                          for k, c, d in records(done.decode("utf-8", "replace")
-                                                                .splitlines())]}
+                                                                 .splitlines())]}
         appended = 0
         led = _ledger_path()
         led.parent.mkdir(parents=True, exist_ok=True)

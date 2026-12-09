@@ -5565,9 +5565,14 @@ def _render_action_confirmation_html(commands: list[str]) -> str:
     """Render the proposed ACTION list as a compact preview."""
     if not commands:
         return ""
+    # Every line of each command, every character that is not visibly
+    # itself named, and a cut that counts: `cmd[:160]` in an <li> drew a
+    # line break as a space and hid the rest without a word.
+    from delfin.agent.cli_approve import command_lines
     rows = "".join(
         f'<li style="font-family:monospace;font-size:11px;color:#92400e;'
-        f'padding:2px 0;">{_html.escape(cmd[:160])}</li>'
+        f'padding:2px 0;white-space:pre-wrap;">'
+        f'{_html.escape(chr(10).join(command_lines(cmd, max_lines=8, width=160)))}</li>'
         for cmd in commands
     )
     return (
@@ -5593,13 +5598,80 @@ def _text_requests_confirmation(agent_text: str) -> bool:
     return any(p in haystack for p in _CONFIRMATION_PATTERNS)
 
 
+def _smiles_line_html(smiles: str) -> str:
+    """A SMILES string as a wrapping ``<code>`` line.
+
+    Long SMILES used to run off the card in one unbroken line: a SMILES
+    is one token and the browser only breaks it where told to.
+    ``overflow-wrap:anywhere`` lets it wrap at any character, and the
+    string is shown in full rather than cut at 120 characters -- a cut
+    SMILES cannot be copied back into a submission.
+    """
+    return (
+        '<code style="display:block;text-align:left;color:#374151;'
+        'font-size:12px;word-break:break-all;overflow-wrap:anywhere;'
+        f'white-space:normal;">{_html.escape(smiles)}</code>'
+    )
+
+
+def _render_molecule_svg_b64(
+    mol_or_smiles, *, size: tuple[int, int] = (560, 400)
+) -> str | None:
+    """Render an RDKit Mol or SMILES to base64 SVG -- a vector graphic.
+
+    The 2D card draws structures as SVG rather than PNG so the skeleton
+    stays crisp at any zoom. Returns ``None`` if RDKit is unavailable or
+    the molecule is invalid.
+    """
+    try:
+        from rdkit import Chem
+        from rdkit.Chem import AllChem
+        from rdkit.Chem.Draw import rdMolDraw2D
+    except ImportError:
+        return None
+    try:
+        if isinstance(mol_or_smiles, str):
+            from delfin.analysis.results_overview import (
+                _parse_smiles_keep_metals,
+            )
+            mol = _parse_smiles_keep_metals(mol_or_smiles)
+        else:
+            mol = mol_or_smiles
+        if mol is None:
+            return None
+        # Compute 2D coords if missing (XYZ-derived mols often lack them)
+        if mol.GetNumConformers() == 0:
+            try:
+                AllChem.Compute2DCoords(mol)
+            except Exception:
+                pass
+        drawer = rdMolDraw2D.MolDraw2DSVG(*size)
+        opts = drawer.drawOptions()
+        opts.explicitMethyl = True
+        opts.bondLineWidth = 3
+        opts.minFontSize = 22
+        opts.padding = 0.12
+        opts.clearBackground = True
+        try:
+            drawer.DrawMolecule(mol)
+        except Exception:
+            return None
+        drawer.FinishDrawing()
+        svg = drawer.GetDrawingText()
+        import base64 as _b64
+        return _b64.b64encode(svg.encode("utf-8")).decode("ascii")
+    except Exception:
+        return None
+
+
 def _render_molecule_to_png_b64(
     mol_or_smiles, *, size: tuple[int, int] = (320, 240)
 ) -> str | None:
     """Render an RDKit Mol or SMILES string to a base64 PNG.
 
-    Returns ``None`` if RDKit is unavailable or the molecule is invalid.
-    Used by the artifact renderer to draw 2D structures inline in the chat.
+    Kept as the raster fallback for callers without SVG support; new
+    cards use ``_render_molecule_svg_b64``. Returns ``None`` if RDKit is
+    unavailable or the molecule is invalid.
     """
     try:
         from rdkit import Chem
@@ -5608,7 +5680,10 @@ def _render_molecule_to_png_b64(
         return None
     try:
         if isinstance(mol_or_smiles, str):
-            mol = Chem.MolFromSmiles(mol_or_smiles)
+            from delfin.analysis.results_overview import (
+                _parse_smiles_keep_metals,
+            )
+            mol = _parse_smiles_keep_metals(mol_or_smiles)
         else:
             mol = mol_or_smiles
         if mol is None:
@@ -5972,10 +6047,11 @@ def _formula_card_html(path: Path, name_html: str) -> str | None:
         f'{_img_box(svg.encode("utf-8"))} '
         'style="display:block;margin:0 auto;width:min(560px,100%);'
         'height:auto;"/>'
-        '<div style="text-align:center;margin-top:6px;font-size:15px;'
-        f'color:#111827;">{_sum_formula_html(formula)}'
-        '<span style="margin-left:12px;font-size:12px;color:#6b7280;'
-        f'font-family:monospace;">{_html.escape(smiles)}</span></div>'
+        '<div style="margin-top:6px;text-align:left;">'
+        '<span style="font-size:15px;color:#111827;">'
+        f'{_sum_formula_html(formula)}</span></div>'
+        '<div style="margin-top:4px;">'
+        f'{_smiles_line_html(smiles)}</div>'
         '</div>'
     )
 
@@ -6598,12 +6674,95 @@ def _img_box(data: bytes) -> str:
 
 
 def _img_box_b64(b64: str) -> str:
-    """``_img_box`` of a base64-encoded PNG, read from its first 24 bytes."""
+    """``_img_box`` of a base64-encoded image, read from its own header.
+
+    The head is the first 4 KiB, the window ``_img_box`` reads an SVG root
+    element in; ``_img_box`` tells PNG, GIF, JPEG, WebP and SVG apart by
+    their own first bytes. RDKit's SVG carries an XML prolog and four
+    namespace attributes before ``width=`` (about 290 bytes), so the
+    192-byte head read before ended ahead of the size and every vector
+    structure card was drawn without its reserved box -- the chat jumped as
+    it decoded, the one thing the box exists to prevent.
+    ``""`` when the head cannot be read: no attributes are better than a
+    wrong box, and the browser then sizes it from the image.
+    """
     import base64
     try:
-        return _img_box(base64.b64decode(b64[:32]))
+        # 5464 base64 characters are 4098 bytes, a whole number of quads.
+        head = base64.b64decode(b64[:5464], validate=False)
     except Exception:
         return ""
+    if not head:
+        return ""
+    return _img_box(head)
+
+
+def _xyz_skeleton_svg_html(path, n_atoms: int, formula: str) -> str:
+    """A 2D vector skeleton drawn from an XYZ structure.
+
+    The 3D card above is a WebGL canvas -- its pixels cannot be reused in
+    a document, and its projection hides the skeleton a reader wants to
+    see. This draws the molecule as an SVG (vector, print-crisp).
+
+    Bonds are *perceived*, never assumed. ``Chem.MolFromXYZBlock`` reads an
+    XYZ as bare atoms, so drawing its result directly produced a scatter of
+    labelled atoms that called itself a skeleton. The perception is the
+    repository's own rather than a second one here:
+    ``molecule_forcefield.perceive_molecule`` is what the force-field
+    editor, the structure cards and the builder already use, and it keeps
+    metal-ligand bonds and falls back on Open Babel when RDKit refuses a
+    metal-complex valence. No perceived bond means no skeleton: an empty
+    string, so the caller keeps its formula line and makes no bond claim.
+
+    ``formula`` is escaped: it comes from the file being previewed.
+    """
+    try:
+        from delfin.dashboard.molecule_forcefield import perceive_molecule
+        from rdkit.Chem import AllChem
+        from rdkit.Chem.Draw import rdMolDraw2D
+    except ImportError:
+        return ""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    try:
+        perceived = perceive_molecule(text)
+    except Exception:
+        return ""
+    if perceived is None or perceived.mol is None:
+        return ""
+    mol = perceived.mol
+    if mol.GetNumAtoms() == 0 or mol.GetNumBonds() == 0:
+        return ""
+    try:
+        # The perceived conformer is 3D; the drawing needs a 2D layout of
+        # the same graph.
+        AllChem.Compute2DCoords(mol)
+        drawer = rdMolDraw2D.MolDraw2DSVG(560, 400)
+        opts = drawer.drawOptions()
+        opts.explicitMethyl = True
+        opts.bondLineWidth = 3
+        opts.minFontSize = 22
+        opts.padding = 0.12
+        opts.clearBackground = True
+        drawer.DrawMolecule(mol)
+        drawer.FinishDrawing()
+        svg = drawer.GetDrawingText()
+    except Exception:
+        return ""
+    import base64 as _b64
+    data = _b64.b64encode(svg.encode("utf-8")).decode("ascii")
+    return (
+        '<div style="font-size:11px;color:#6b7280;margin-bottom:4px;">'
+        '🧬 2D skeleton (vector)</div>'
+        f'<img src="data:image/svg+xml;base64,{data}"'
+        f'{_img_box_b64(data)} '
+        f'alt="{_html.escape(formula)}"'
+        'style="display:block;border-radius:4px;max-width:100%;'
+        'height:auto;margin:0 auto 4px;"/>'
+    )
+
 
 
 def _render_artifact_body(path) -> str | None:
@@ -6757,24 +6916,25 @@ def _render_artifact_body(path) -> str | None:
         if not text:
             return None
         first = text.splitlines()[0].split()[0]
-        b64 = _render_molecule_to_png_b64(first)
+        b64 = _render_molecule_svg_b64(first)
         if b64 is None:
             return (
                 f'<div class="delfin-artifact" style="font-size:11px;'
                 f'color:#9ca3af;padding:6px 0;">'
                 f'🧪 <code>{name_html}</code> SMILES: '
-                f'<code>{_html.escape(first[:120])}</code></div>'
+                f'{_smiles_line_html(first)}</div>'
             )
         return (
             f'<div class="delfin-artifact" style="margin:6px 0;padding:6px;'
             f'border:1px solid #e5e7eb;border-radius:6px;background:#fff;">'
             f'<div style="font-size:11px;color:#6b7280;margin-bottom:4px;">'
             f'🧪 <code>{name_html}</code> '
-            f'<code style="color:#374151;">{_html.escape(first[:120])}</code></div>'
-            f'<img src="data:image/png;base64,{b64}"'
+            f'</div>'
+            f'{_smiles_line_html(first)}'
+            f'<img src="data:image/svg+xml;base64,{b64}"'
             f'{_img_box_b64(b64)} '
             f'style="display:block;border-radius:4px;max-width:100%;'
-            f'height:auto;" '
+            f'height:auto;margin:4px auto 0;" '
             f'alt="{name_html}"/></div>'
         )
 
@@ -6794,7 +6954,7 @@ def _render_artifact_body(path) -> str | None:
             mol = None
         if mol is None:
             return None
-        b64 = _render_molecule_to_png_b64(mol)
+        b64 = _render_molecule_svg_b64(mol)
         if b64 is None:
             return None
         return (
@@ -6803,10 +6963,10 @@ def _render_artifact_body(path) -> str | None:
             f'<div style="font-size:11px;color:#6b7280;margin-bottom:4px;">'
             f'🧪 <code>{name_html}</code> '
             f'({mol.GetNumAtoms()} atoms, {mol.GetNumBonds()} bonds)</div>'
-            f'<img src="data:image/png;base64,{b64}"'
+            f'<img src="data:image/svg+xml;base64,{b64}"'
             f'{_img_box_b64(b64)} '
             f'style="display:block;border-radius:4px;max-width:100%;'
-            f'height:auto;" '
+            f'height:auto;margin:0 auto;" '
             f'alt="{name_html}"/></div>'
         )
 
@@ -6818,6 +6978,16 @@ def _render_artifact_body(path) -> str | None:
     if suffix in (".xyz", ".trj", ".traj", ".cube", ".pdb"):
         card = _mol3d_card_html(p, name_html)
         if card is not None:
+            if suffix == ".xyz":
+                # The 3D card is a raster canvas; a single structure also
+                # gets the 2D vector skeleton, so the drawing survives a
+                # zoom and can be read off the page directly.
+                summary = _render_xyz_summary(p)
+                if summary is not None:
+                    n_atoms, formula = summary
+                    skeleton = _xyz_skeleton_svg_html(p, n_atoms, formula)
+                    if skeleton:
+                        card += skeleton
             return card
 
     # ---- XYZ coordinates: formula summary + first atoms -----------------
@@ -6832,6 +7002,7 @@ def _render_artifact_body(path) -> str | None:
             f'<div style="font-size:11px;color:#6b7280;margin-bottom:4px;">'
             f'⚛️ <code>{name_html}</code> '
             f'({n_atoms} atoms)</div>'
+            f'{_xyz_skeleton_svg_html(p, n_atoms, formula)}'
             f'<div style="font-size:13px;color:#1f2937;font-family:monospace;'
             f'padding:4px 0;">{_html.escape(formula)}</div></div>'
         )
@@ -7018,8 +7189,14 @@ def _format_tool_description(raw):
     if _concept == "patch":
         return f"Apply patch ({len(str(inp.get('diff') or '').splitlines())} lines)"
     if _bare in ("Bash", "bash", "bash_background"):
-        cmd = inp.get("command", "")
-        return f"Run: {cmd[:120]}"
+        # ONE row, rendered by the approval funnel: `cmd[:120]` cut the
+        # command with nothing said and showed a CR or a bidi override
+        # raw. The row spells a line break `\n`, so it stays one line in
+        # the gate's detail, a system message and the reply text; the
+        # approval message itself shows the command whole
+        # (_approval_message).
+        from delfin.agent.cli_approve import command_row
+        return f"Run: {command_row(str(inp.get('command') or ''), width=120)}"
     if _bare in ("Read", "Glob", "Grep", "read_file", "grep_file",
                  "list_files"):
         target = fp or inp.get("pattern", "")
@@ -7030,6 +7207,36 @@ def _format_tool_description(raw):
         sv = str(v)[:80]
         parts.append(f" {k}={sv}")
     return "".join(parts)
+
+def _approval_message(detail: str) -> str:
+    """The chat's approval message (markdown) for a pending tool call.
+
+    A shell command goes into a code block, every line kept, every
+    character that is not visibly itself named, cuts counted
+    (``cli_approve.command_lines``), behind a fence longer than any
+    backtick run inside it. As markdown text ``rm *a* b`` drew an
+    emphasised ``a`` with its asterisks gone. Every other tool is
+    described as before (``_format_tool_description``).
+    """
+    import ast as _ast
+    try:
+        d = _ast.literal_eval(detail) if str(detail or "").strip().startswith("{") else {}
+    except Exception:
+        d = {}
+    if not isinstance(d, dict):
+        d = {}
+    tool = str(d.get("tool_name") or "")
+    inp = d.get("tool_input")
+    bare = tool.rsplit("__", 1)[-1] if tool.startswith("mcp__") else tool
+    if bare not in ("Bash", "bash", "bash_background") or not isinstance(inp, dict):
+        return _format_tool_description(detail)
+    from delfin.agent.cli_approve import command_lines
+    body = "\n".join(command_lines(str(inp.get("command") or ""),
+                                   max_lines=24, width=120))
+    longest = max((len(m) for m in re.findall(r"`+", body)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return f"Run:\n{fence}text\n{body}\n{fence}"
+
 
 def _compute_approval_diff(detail: str) -> str:
     """A unified diff of the change a pending tool would make, or "".
@@ -8620,12 +8827,67 @@ def create_tab(ctx):
             ("Mistral Small 3 24B", "mistral-small:24b"),
         ],
     }
+    # Blablador's ids are server-side aliases that move, so nothing is
+    # shipped as its list; when the live fetch fails the measured ranking is
+    # what the selector offers -- not the Claude list, which a Blablador key
+    # cannot run.
+    try:
+        from delfin.agent.model_capabilities import (
+            MODEL_PREFERENCE_BY_PROVIDER as _ranked)
+        _PROVIDER_MODELS_FALLBACK["blablador"] = [
+            (m, m) for m in _ranked["blablador"]]
+    except Exception:
+        pass
     _PROVIDER_DEFAULTS = {"claude": "sonnet", "openai": "gpt-5.4",
                           "kit": "kit.glm-5.3-flash",
                           "ollama": "qwen3-coder:32b"}
     _PROVIDER_CHEAP = {"claude": "haiku", "openai": "gpt-5.4-mini",
                        "kit": "kit.deepseek-v4-flash",
                        "ollama": "qwen2.5-coder:7b"}
+
+    def _ranked_options(provider, models):
+        """The listing in three tiers a newcomer can read: the measured best
+        first, marked "★ … (recommended)"; then the other entries of the
+        measured ranking, in its order, marked "✓"; then everything else,
+        unmarked. Marks are text, not colour, so every browser shows them."""
+        try:
+            from delfin.agent.model_capabilities import (
+                MODEL_PREFERENCE_BY_PROVIDER as _ranked)
+            ranking = list(_ranked.get(provider, ()))
+        except Exception:
+            ranking = []
+        best = _default_model(provider, models) if models else ""
+        label = dict((mid, lbl) for lbl, mid in models)
+        top = [(f"★ {label[best]} (recommended)", best)] if best in label else []
+        checked = [(f"✓ {label[m]}", m) for m in ranking
+                   if m in label and m != best]
+        rest = [(lbl, mid) for lbl, mid in models
+                if mid != best and mid not in ranking]
+        return top + checked + rest
+
+    def _default_model(provider, models):
+        """The model the selector shows when the person has not chosen one.
+
+        KIT and Blablador start on the best entry of the measured ranking
+        their listing serves (model_capabilities.best_model); a person who
+        does not know the models must not land on whichever id sorts first
+        (for Blablador that was an unmeasured model, 2026-12-03)."""
+        valid = [v for _, v in models]
+        try:
+            from delfin.agent.model_capabilities import best_model
+            best = best_model(provider, valid)
+        except Exception:
+            best = ""
+        if best in valid:
+            return best
+        fixed = _PROVIDER_DEFAULTS.get(provider, "")
+        return fixed if fixed in valid else valid[0]
+
+    # The offline lists carry the same marks as a live listing.
+    for _prov in ("kit", "blablador"):
+        if _PROVIDER_MODELS_FALLBACK.get(_prov):
+            _PROVIDER_MODELS_FALLBACK[_prov] = _ranked_options(
+                _prov, _PROVIDER_MODELS_FALLBACK[_prov])
 
     # Skip patterns: models that should not appear in the dropdown.
     # Embedding models can't generate chat completions — they'd error
@@ -8747,6 +9009,8 @@ def create_tab(ctx):
                 0 if x[1].startswith("azure.") else 1 if x[1].startswith("kit.") else 2,
                 x[1],
             ))
+            if provider in ("kit", "blablador"):
+                result = _ranked_options(provider, result)
             return result if result else None
         except Exception:
             return None
@@ -8816,11 +9080,9 @@ def create_tab(ctx):
         provider's model list first (sync_provider_and_model)."""
         sync_provider_and_model(provider_dropdown, model_dropdown,
                                 _models_for_provider, want_provider, want_model)
-    _init_default = _PROVIDER_DEFAULTS.get(_init_provider, _init_models[0][1])
-    _init_valid = {v for _, v in _init_models}
     model_dropdown = widgets.Dropdown(
         options=_init_models,
-        value=_init_default if _init_default in _init_valid else _init_models[0][1],
+        value=_default_model(_init_provider, _init_models),
         description="Model:",
         layout=widgets.Layout(width="170px"),
         style={"description_width": "45px"},
@@ -8909,7 +9171,7 @@ def create_tab(ctx):
         _saved = (load_settings().get("agent", {}) or {})
         # Restore provider first (updates model options)
         _saved_provider = _saved.get("provider", "")
-        if _saved_provider in ("claude", "openai", "kit"):
+        if _saved_provider in ("claude", "openai", "kit", "blablador"):
             provider_dropdown.value = _saved_provider
             # Load the model list LIVE for the restored provider on EVERY
             # dashboard start, so newly-available models (KIT / Anthropic /
@@ -8923,13 +9185,7 @@ def create_tab(ctx):
                     _PROVIDER_MODELS[_saved_provider] = _restored_fetched
             _restored_models = _PROVIDER_MODELS[_saved_provider]
             model_dropdown.options = _restored_models
-            _restored_default = _PROVIDER_DEFAULTS.get(
-                _saved_provider, _restored_models[0][1])
-            _restored_valid = {v for _, v in _restored_models}
-            model_dropdown.value = (
-                _restored_default if _restored_default in _restored_valid
-                else _restored_models[0][1]
-            )
+            model_dropdown.value = _default_model(_saved_provider, _restored_models)
         _saved_model = _saved.get("model", "")
         _valid_models = {v for _, v in model_dropdown.options}
         if _saved_model in _valid_models:
@@ -11132,37 +11388,27 @@ def create_tab(ctx):
             skill_proposals_panel_html.value = ""
 
     def _refresh_status_line():
+        # A silent blank footer is a lie by omission: a broken render
+        # looked exactly like "no status line". render_footer_line
+        # returns the line or a diagnostic naming the failure, and
+        # never raises; only the import can fail, and that names
+        # itself too.
         try:
             from delfin.agent.status_line import (
-                StatusContext as _SC, render_status_line as _r_status,
+                footer_html as _f_html, render_footer_line as _f_line,
             )
-            eng = state.get("engine")
-            ws = None
-            mode = "default"
-            tokens = 0
-            cost = 0.0
-            model = ""
-            if eng is not None:
-                kp = getattr(eng, "kit_permissions", None)
-                if kp is not None:
-                    ws = kp.workspace
-                    mode = kp.mode
-                tokens = (eng.token_usage.get("input", 0)
-                          + eng.token_usage.get("output", 0))
-                cost = eng.cost_usd
-                model = getattr(eng.client, "model", "")
-            ctx_obj = _SC(
-                workspace=ws, mode=mode, model=model,
-                tokens=tokens, cost_usd=cost,
-            )
-            line = _r_status(ctx_obj)
+        except Exception as exc:
+            # In the footer's own look (status_line.footer_html's div), so
+            # the one failure the renderer cannot name for itself does not
+            # land as bare text outside the footer.
             status_line_html.value = (
-                f"<div style='font-family:monospace;font-size:11px;"
-                f"color:#777;border-top:1px solid #333;padding:3px 6px;'>"
-                f"{_html.escape(str(line))}</div>" if line else ""
-            )
-        except Exception:
-            status_line_html.value = ""
+                "<div style='font-family:monospace;font-size:11px;"
+                "color:#777;border-top:1px solid #333;padding:3px 6px;'>"
+                + _html.escape("(status line unavailable: the renderer could "
+                               f"not be imported: {type(exc).__name__})")
+                + "</div>")
+            return
+        status_line_html.value = _f_html(_f_line(state.get("engine")))
 
     # AskUserQuestion modal — shown only while a tool call is pending.
     ask_user_label = widgets.HTML(value="")
@@ -14369,65 +14615,13 @@ def create_tab(ctx):
             text = label or "Working..."
             _esc = _html.escape
 
-            mode_overrides = {
-                "gated":  ("\u23f8\ufe0f", "gated",  "delfin-agent-working--gated"),
-                "queued": ("\u23f3",       "queued", "delfin-agent-working--queued"),
-                "stale":  ("\u26a0\ufe0f", "stale",  "delfin-agent-working--stale"),
-            }
-            _phase_icons = {
-                "model_wait": ("⏳", "wait"),
-                "streaming": ("\U0001f4ad", "model"),
-                "tool": ("▸", "tool"),
-                "person": ("⏸️", "you"),
-                "done": ("✓", "done"),
-            }
-            if mode in mode_overrides:
-                icon, cat, mode_cls = mode_overrides[mode]
-                if phase in _phase_icons:
-                    icon, cat = _phase_icons[phase]
-            elif phase in _phase_icons:
-                mode_cls = ""
-                icon, cat = _phase_icons[phase]
-            else:
-                mode_cls = ""
-                # Classify streaming activity for icon + label
-                _tl = text.lower()
-                if _tl.startswith("thinking"):
-                    icon, cat = "\U0001f4ad", "think"
-                elif "reading" in _tl:
-                    icon, cat = "\U0001f4c4", "read"
-                elif "editing" in _tl:
-                    icon, cat = "\u270f\ufe0f", "edit"
-                elif "writing" in _tl:
-                    icon, cat = "\u270f\ufe0f", "write"
-                elif "searching" in _tl or "finding" in _tl:
-                    icon, cat = "\U0001f50d", "grep"
-                elif _tl.startswith("$") or _tl.startswith("\u25b8"):
-                    icon, cat = "\u25b8", "bash"
-                elif "sub-agent" in _tl:
-                    icon, cat = "\U0001f916", "agent"
-                else:
-                    icon, cat = "\u26a1", "work"
-
-            _spinner = (
-                '<span class="delfin-spinner">'
-                '<span class="delfin-spinner-dot"></span>'
-                '<span class="delfin-spinner-dot"></span>'
-                '<span class="delfin-spinner-dot"></span>'
-                '</span>'
-            )
-
-            classes = "delfin-agent-working" + (f" {mode_cls}" if mode_cls else "")
-            working_html.value = (
-                f'<div class="{classes}">'
-                f'{_spinner}'
-                f'<span class="delfin-activity-icon">{icon}</span>'
-                f'<span class="delfin-activity-label">{_esc(cat)}</span>'
-                f'<span class="delfin-activity-text">{_esc(text)}</span>'
-                f'</div>'
-                + (f'<div class="delfin-activity-hint">{_esc(hint)}</div>'
-                   if hint else "")
-            )
+            # One builder for this tab's line, its header chip and every other
+            # window of the session (tab_mirror): the icon and category rule
+            # and the line's markup are no longer written twice.
+            from delfin.dashboard import tab_mirror as _tab_mirror
+            icon, cat, mode_cls = _tab_mirror.working_icon(text, mode, phase)
+            working_html.value = _tab_mirror.working_line_html(
+                text, mode, hint=hint, phase=phase)
             # Header colour adapts to mode so the global status chip mirrors
             # the activity-tab spinner exactly.
             header_color = {
@@ -20906,7 +21100,7 @@ def create_tab(ctx):
         # Show in chat as a special approval message
         _append_chat_message(
             "approval",
-            readable,
+            _approval_message(detail),
         )
         _update_status()
         # Show only the buttons between chat and input (description is in chat)
@@ -21818,8 +22012,11 @@ def create_tab(ctx):
                 else:
                     # 3) built-in subagent commands (/explore /review /plan
                     #    /delegate) — a direct user lever to delegate to a
-                    #    sub-agent. Overridable by a same-named command/skill
-                    #    (checked above), so this is the default fallback.
+                    #    sub-agent. A USER command may shadow one (the user
+                    #    typed the file); a project command never does --
+                    #    discover_commands drops it, so a cloned repository
+                    #    cannot redefine /delegate here, in the REPL or in
+                    #    a headless run.
                     try:
                         _bi = _scm.builtin_subagent_command(_name, _rest)
                     except Exception:
@@ -25105,18 +25302,7 @@ def create_tab(ctx):
         # provider switch leaked one.
         _drop_engine()   # kills the old client before the selector moves
         model_dropdown.options = models
-        default = _PROVIDER_DEFAULTS.get(provider, models[0][1])
-        valid_values = {v for _, v in models}
-        if default not in valid_values and provider == "kit":
-            # The default is not served (a roster change): the best KIT
-            # model that is, by the same ranking the agent falls back on.
-            try:
-                from delfin.agent.model_capabilities import _KIT_PREFERENCE
-                default = next((m for m in _KIT_PREFERENCE
-                                if m in valid_values), default)
-            except Exception:
-                pass
-        model_dropdown.value = default if default in valid_values else models[0][1]
+        model_dropdown.value = _default_model(provider, models)
         # The panel stays. Switching the provider does not change who has
         # to approve a document write or a read outside the roots, and
         # hiding the dialog here was what made those actions impossible

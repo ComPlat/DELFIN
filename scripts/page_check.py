@@ -540,8 +540,8 @@ def _open_agent_tab(browser, args, url: str, rec: dict, *, name: str = "",
     # The agent tab's own composer, or a service session's view -- the one
     # on screen: several sessions share the page and the first match may be
     # a hidden one.
-    if _until(lambda: _visible(page, ".delfin-agent-input textarea, "
-                               ".delfin-live-input textarea"), WAIT_COMPOSER, 2) is None:
+    if _until(lambda: _visible(page, ".delfin-agent-input textarea"),
+              WAIT_COMPOSER, 2) is None:
         _shot(page, args, f"stuck{name}", rec)
         raise RuntimeError("no composer on screen")
     t[f"composer{name}"] = round(time.time() - t0, 1)
@@ -1153,12 +1153,17 @@ def _chat_session_mark(page) -> str:
 
 
 def _live_send(page, text: str) -> bool:
-    """Type *text* into the visible view's composer and send it."""
+    """Type *text* into the visible view's composer and send it.
+
+    The view is laid out as the full chat: its box is the full chat's
+    ``.delfin-agent-input``, under the view's own ``.delfin-live-root``
+    (the agent tab's chat on the same page has one too)."""
     return bool(page.evaluate(
-        "(text) => { const ta = (" + _VISIBLE_JS + ")('.delfin-live-input textarea')[0];"
+        "(text) => { const ta = (" + _VISIBLE_JS + ")("
+        "'.delfin-live-root .delfin-agent-input textarea')[0];"
         " if (!ta) return false; ta.focus(); ta.value = text;"
         " ta.dispatchEvent(new Event('input', {bubbles: true}));"
-        " const b = (" + _VISIBLE_JS + ")('.delfin-live-send')[0];"
+        " const b = (" + _VISIBLE_JS + ")('.delfin-live-root .delfin-live-send')[0];"
         " if (!b) return false; setTimeout(() => b.click(), 800); return true; }", text))
 
 

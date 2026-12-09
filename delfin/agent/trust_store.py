@@ -258,35 +258,63 @@ def _record_path(name: str) -> Optional[Path]:
     return store_dir() / safe
 
 
-def read_record(name: str) -> Optional[dict]:
+def read_record(name: str, *, strict: bool = False) -> Optional[dict]:
     """A JSON record of the store, or None (absent, unreadable, not a
-    private regular file of this account, not an object)."""
+    private regular file of this account, not an object).
+
+    ``strict`` keeps None for "absent" only and raises
+    :class:`state_file.StateFileUnreadable` for a record that exists but
+    cannot be used -- the same split ``state_file.read_json(strict=True)``
+    makes. A checker needs it: measured 2026-12-06, ``audit_log`` read an
+    anchor at mode 000, and one holding ``{garbage``, as "no anchor" and
+    reported the log intact.
+    """
+    from .state_file import StateFileUnreadable
+
+    def _unusable(why: str) -> None:
+        if strict:
+            raise StateFileUnreadable(f"{path.name} {why}")
+        return None
+
     path = _record_path(name)
     if path is None:
         return None
     try:
         fd = os.open(str(path), os.O_RDONLY | _NOFOLLOW)
-    except OSError:
+    except FileNotFoundError:
         return None
+    except OSError as exc:
+        return _unusable(f"cannot be read ({type(exc).__name__})")
     try:
         info = os.fstat(fd)
-        if (not _stat.S_ISREG(info.st_mode)
-                or (hasattr(os, "getuid") and info.st_uid != os.getuid())
-                or info.st_mode & 0o077 or info.st_size > 8 << 20):
-            return None
+        if not _stat.S_ISREG(info.st_mode):
+            return _unusable("is not a regular file")
+        if hasattr(os, "getuid") and info.st_uid != os.getuid():
+            return _unusable("is not owned by this account")
+        if info.st_mode & 0o077:
+            return _unusable("is not private to this account (mode "
+                             f"{_stat.S_IMODE(info.st_mode):o})")
+        if info.st_size > 8 << 20:
+            return _unusable("is larger than a record can be")
         chunks = []
         while True:
             chunk = os.read(fd, 1 << 20)
             if not chunk:
                 break
             chunks.append(chunk)
+    except StateFileUnreadable:
+        raise
+    except OSError as exc:
+        return _unusable(f"cannot be read ({type(exc).__name__})")
     finally:
         os.close(fd)
     try:
         data = json.loads(b"".join(chunks).decode("utf-8"))
-    except ValueError:
-        return None
-    return data if isinstance(data, dict) else None
+    except ValueError as exc:
+        return _unusable(f"is not readable JSON: {exc}")
+    if not isinstance(data, dict):
+        return _unusable("is not a JSON object")
+    return data
 
 
 def write_record(name: str, data: dict) -> bool:
