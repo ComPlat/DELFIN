@@ -560,19 +560,16 @@ class Client:
         ``total_elements`` becomes :attr:`Page.total`.
         """
         element = _element_name(element)
-        # One body builder for every search (the w277 rule a1 merges), with
-        # #1159/#1161's default selection kept at this layer: a caller with
-        # no selection of its own still gets all elements of the type, and
-        # a selection the caller passed is kept untouched (checked below
-        # by `test_a_selection_the_caller_gave_is_kept`). The tool layer
-        # (`eln_tools._find`) builds its own body and does not pass through
-        # here for a caller-supplied query, so the two paths stay distinct.
-        body = dict(query or {})
-        body.setdefault("selection", dict(DEFAULT_SELECTION))
-        if not body.get("collection_id"):
-            body["collection_id"] = None
-        body.setdefault("page", page)
-        body.setdefault("per_page", per_page)
+        # One body builder for every search (the w277 rule both packages
+        # merge): the body is built by `search_body`, which supplies
+        # #1159/#1161's default selection to a caller that gave none and
+        # keeps a selection the caller passed untouched (checked by
+        # `test_a_selection_the_caller_gave_is_kept`). It leaves
+        # `collection_id` OUT when there is none -- sending null would make
+        # the body look considered -- so a search with no collection stays
+        # the caller's question, answered at the tool layer with the
+        # collection listing.
+        body = search_body(query=query, page=page, per_page=per_page)
         answer = self._send("POST", f"/api/v1/search/{element}", body=body)
         data = answer.body if isinstance(answer.body, dict) else {}
         rows = data.get(element)
@@ -681,14 +678,17 @@ def search_body(*, collection_id: Any = None, query: Any = None,
     ``collection_id`` is left OUT when it is None instead of sent as null:
     a search with no collection is a question the server has no answer to,
     and sending null would make it look like a body that was considered.
-    What the caller passed in ``query`` is kept -- a key this function does
-    not know is not dropped (the same rule ``eln_write.draft_body`` holds
-    to) -- and ``selection`` is created empty when the caller had none,
-    because the server requires its presence, not its contents.
+      What the caller passed in ``query`` is kept -- a key this function does
+      not know is not dropped (the same rule ``eln_write.draft_body`` holds
+      to) -- and ``selection`` falls back to ``DEFAULT_SELECTION`` when the
+      caller had none: the server requires the KEY (``requires :selection``)
+      and the test instance answered 400 without it, so the default carries
+      the measured contents rather than an empty hash a broader search
+      would answer with nothing.
     """
     body: dict = dict(query) if isinstance(query, dict) else {}
     if not isinstance(body.get("selection"), dict):
-        body["selection"] = {}
+        body["selection"] = dict(DEFAULT_SELECTION)
     if collection_id is not None and body.get("collection_id") is None:
         body["collection_id"] = collection_id
     if page is not None:
