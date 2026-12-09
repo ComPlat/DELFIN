@@ -27,6 +27,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   double-click or Enter does. On a touch screen, where a double-click does not
   reach the page reliably, a second tap on the selected folder goes into it.
 
+### Fixed — the agent reaches the ELN from any folder, and can list the collections
+
+- **Once an ELN address is set, the `eln_*` tools are offered in every folder.**
+  They belonged to the chemistry group, which follows the folder's files, so an
+  agent asked about the notebook from an empty office folder had no ELN tool and
+  went looking for the configuration with bash. Without an address they stay
+  with the chemistry group, as before.
+- **`eln_find` lists the person's collections** (`element: collections`), own and
+  shared, with their ids. A search without a collection is refused with that
+  list instead of reaching the server, which answers it with HTTP 400.
+
 ### Fixed — a text write can no longer destroy a binary file, and undo returns its bytes
 
 - **`write_file` (and `edit_file`, `multi_edit`) refuse to replace an existing
