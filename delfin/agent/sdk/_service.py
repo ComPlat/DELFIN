@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from .events import Event, Result, SDKError
+from ..service import protocol
 
 #: How long to wait for a turn to end when the caller named no timeout.
 #: A service turn may legitimately run for an hour; this is only the
@@ -33,6 +34,14 @@ _REQUEST_TIMEOUT_S = 60.0
 
 #: Events that close a turn: whichever arrives first ends ``stream()``.
 _TERMINAL = ("turn.ended", "session.ended")
+
+#: The service's own broadcasts, which it sends to every greeted client and
+#: which therefore reach a turn's stream: they carry a ``session`` field, so
+#: the per-session filter lets them through, but they are not the turn's
+#: events and ``Event`` does not carry them. Read off the protocol's own
+#: tables rather than listed here, so a name the service adds is covered.
+_NOT_A_TURN_EVENT = (frozenset(protocol.SERVICE_EVENTS)
+                     | frozenset(protocol.HOST_EVENTS)) - frozenset(protocol.EVENTS)
 
 
 class OverService:
@@ -154,11 +163,22 @@ class OverService:
                          timeout_s: float | None) -> tuple[Event, int]:
         """``(the next event this session sent after ``after``, its index)``.
 
-        Only this session's events count: one connection may hold several,
-        and the caller advances past exactly the event it was handed.
-        An event whose name the protocol does not know is an error, not
-        something to skip -- a program switching on ``event.type`` must
-        never silently miss a row (fail closed).
+        Only this session's TURN events count: one connection may hold
+        several sessions, and the caller advances past exactly the event it
+        was handed.
+
+        The service also broadcasts its own service-level rows to every
+        greeted client -- ``session.summary`` on each roster change, with
+        ``"session": <that session>`` -- so they reach this stream and pass
+        the filter above while the turn runs. They are not the turn's own
+        events and ``Event`` does not carry them: the protocol declares them
+        in ``SERVICE_EVENTS``/``HOST_EVENTS``, outside ``EVENTS``. Skipping
+        them keeps the stream to what the turn produced.
+
+        A name in NEITHER table is still an error, not something to skip --
+        a program switching on ``event.type`` must never silently miss a row
+        (fail closed). That is the difference between this and a filter that
+        drops everything it does not recognise.
         """
         import time
 
@@ -169,8 +189,11 @@ class OverService:
                 raw = events[index]
                 if str(raw.get("session") or sid) != sid:
                     continue
-                return (Event(type=str(raw.get("type") or ""), data=raw),
-                        index + 1)
+                name = str(raw.get("type") or "")
+                if name in _NOT_A_TURN_EVENT:
+                    after = index + 1
+                    continue
+                return (Event(type=name, data=raw), index + 1)
             if deadline is not None and time.monotonic() >= deadline:
                 raise SDKError(
                     f"the turn did not finish within {timeout_s} s")
