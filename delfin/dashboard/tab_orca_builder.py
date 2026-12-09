@@ -3454,6 +3454,7 @@ def create_tab(ctx):
         'orca_multiplicity': orca_multiplicity,
         'orca_method': orca_method,
         'orca_job_type': orca_job_type,
+        'orca_job_name': orca_job_name,
         'orca_basis': orca_basis,
         'orca_dispersion': orca_dispersion,
         'orca_solvent': orca_solvent,
