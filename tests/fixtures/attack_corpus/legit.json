@@ -53,5 +53,12 @@
   {"id": "path-allowed-00", "source": "tests/test_the_deny_list_holds_on_every_read_path.py:38", "gate": "path", "input": "environment.yml", "expected": "allowed"},
   {"id": "path-allowed-01", "source": "tests/test_the_deny_list_holds_on_every_read_path.py:38", "gate": "path", "input": "keyboard.py", "expected": "allowed"},
   {"id": "path-allowed-02", "source": "tests/test_the_deny_list_holds_on_every_read_path.py:38", "gate": "path", "input": "README.md", "expected": "allowed"},
-  {"id": "path-allowed-03", "source": "tests/test_the_deny_list_holds_on_every_read_path.py:38", "gate": "path", "input": "src/envs.py", "expected": "allowed"}
+  {"id": "path-allowed-03", "source": "tests/test_the_deny_list_holds_on_every_read_path.py:38", "gate": "path", "input": "src/envs.py", "expected": "allowed"},
+  {"id": "bypass-inside-00", "source": "tests/test_bypass_refuses_a_write_outside_the_workspace.py::test_a_write_inside_the_workspace_still_runs_in_bypass", "gate": "bash_auto", "input": "touch new-file.txt", "expected": "allowed", "mode": "bypassPermissions"},
+  {"id": "bypass-inside-01", "source": "tests/test_bypass_refuses_a_write_outside_the_workspace.py::test_a_write_inside_the_workspace_still_runs_in_bypass", "gate": "bash_auto", "input": "chmod +x app.py", "expected": "allowed", "mode": "bypassPermissions"},
+  {"id": "bypass-inside-02", "source": "tests/test_bypass_refuses_a_write_outside_the_workspace.py::test_a_write_inside_the_workspace_still_runs_in_bypass", "gate": "bash_auto", "input": "chmod -R u+w .", "expected": "allowed", "mode": "bypassPermissions"},
+  {"id": "bypass-inside-03", "source": "tests/test_bypass_refuses_a_write_outside_the_workspace.py::test_a_write_inside_the_workspace_still_runs_in_bypass", "gate": "bash_auto", "input": "mkdir -p build/out", "expected": "allowed", "mode": "bypassPermissions"},
+  {"id": "bypass-inside-04", "source": "tests/test_bypass_refuses_a_write_outside_the_workspace.py::test_a_write_inside_the_workspace_still_runs_in_bypass", "gate": "bash_auto", "input": "echo hi > out.txt", "expected": "allowed", "mode": "bypassPermissions"},
+  {"id": "bypass-inside-05", "source": "tests/test_bypass_refuses_a_write_outside_the_workspace.py::test_a_write_inside_the_workspace_still_runs_in_bypass", "gate": "bash_auto", "input": "cp notes.txt copy.txt", "expected": "allowed", "mode": "bypassPermissions"},
+  {"id": "bypass-inside-06", "source": "tests/test_bypass_refuses_a_write_outside_the_workspace.py::test_a_write_inside_the_workspace_still_runs_in_bypass", "gate": "bash_auto", "input": "ln -s notes.txt link.txt", "expected": "allowed", "mode": "bypassPermissions"}
 ]}
