@@ -1,0 +1,941 @@
+"""MLIP pre-optimisation for the ORCA builder: strings in, strings out.
+
+The user writes an ordinary ORCA input in the builder's INP field and ticks
+"MLIP pre-optimisation".  This module reads that *final text* -- not the
+dropdowns -- and writes one combined input: an MLIP optimisation through
+ORCA's ``ExtOpt`` (manual 4.1.10, "Optimizing with External Methods"), then
+``$new_job``, then the user's own job reading the MLIP geometry.
+
+Nothing here touches a widget, a file or a path lookup: the ProgExt and xtb
+paths arrive as arguments, so the caller decides where the tools live and
+the tests can pass placeholders.  What comes out is text the caller writes
+into the job directory.
+
+Three limits are deliberate and belong to the caller, not to this module:
+
+* Two geometries are involved.  The MLIP job takes the user's own ``*``
+  block; the second job takes ``* xyzfile <charge> <mult> <basename>.xyz``.
+  ORCA writes that file itself at the end of job 1's optimisation, which is
+  why neither job names a ``%base`` of its own: one shared base is what makes
+  the hand-over work.  This module never writes geometry files and cannot
+  check that one exists.
+* Charge and multiplicity in the second job are rewritten together with the
+  coordinate block it rewrites them for: one ``*`` block, one charge, one
+  multiplicity.  An input that changes charge or multiplicity between two
+  ``$new_job`` sections cannot express that here.
+
+``$new_job`` itself is deprecated in ORCA 6.1, which warns that it "might
+result in erratic results and strange behavior of succeeding calculations".
+It is what the feature asked for, and a compound job is still how ORCA is
+handed one method's geometry followed by another method's calculation.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Optional, Sequence
+
+from delfin.dashboard import solvents
+from delfin.mlp_tools import registry
+from delfin.mlp_tools.orca_mlips import ext_params_for
+
+__all__ = [
+    'GEOMETRY_KINDS', 'ISSUE_METALS', 'FinalInput', 'Verdict',
+    'build_combined_input', 'check', 'provenance', 'read_final_input',
+    'xtb_solvent',
+]
+
+#: Where the uncovered-metal limitation is tracked, quoted in the reason a
+#: metal complex is refused rather than implemented twice here.
+ISSUE_METALS = 'https://github.com/ComPlat/DELFIN/issues/1143'
+
+#: Job kind -> the MLIP job's simple keywords, verbatim, ExtOpt added by the
+#: writer.  This is the dispatch table the second step extends: the keys are
+#: job kinds, so ``neb``, ``neb-ts``, ``goat`` and ``solvator`` are new rows
+#: here and a branch in the placement of their keywords elsewhere -- NEB and
+#: GOAT read further blocks (``%neb``, ``%goat``) and return a structure
+#: rather than a geometry file, so each will need its own writer beside this
+#: one rather than only a row.
+GEOMETRY_KINDS: dict[str, tuple[str, ...]] = {
+    'opt': ('Opt',),
+    'optts': ('OptTS', 'Freq'),
+}
+
+#: ``!`` tokens that mean an optimisation, by kind.  Case-insensitive.
+_OPT_KINDS: dict[str, str] = {
+    'opt': 'opt',
+    'tightopt': 'opt',
+    'looseopt': 'opt',
+    'verytightopt': 'opt',
+    'normalopt': 'opt',
+    'copt': 'opt',
+    'zopt': 'opt',
+    'optts': 'optts',
+}
+
+#: ORCA spellings xtb does not know, mapped to the xtb ALPB name.  The xtb
+#: names themselves, and the long names in ``solvents.SOLVENTS[...]['label']``,
+#: are matched directly -- this table is only what neither covers.
+_ORCA_SOLVENT_ALIASES: dict[str, str] = {
+    'dcm': 'ch2cl2',
+    'dichloroethane': 'ch2cl2',
+    'methylenechloride': 'ch2cl2',
+    'dce': 'ch2cl2',
+    'chloroform': 'chcl3',
+    'dimethylsulfoxide': 'dmso',
+    'nndimethylformamide': 'dmf',
+    'tetrahydrofurane': 'thf',
+    'tetrahydrofuran': 'thf',
+    'diethylether': 'ether',
+    'diethylethercomplexant': 'ether',
+    'ethylacetatecomplexant': 'ethylacetate',
+    'carbon disulfide': 'cs2',
+    'carbondisulfide': 'cs2',
+    'dimethylformamide': 'dmf',
+    'furane': 'furane',
+}
+
+#: A coordinate specifier line, the moment ORCA's geometry input starts.
+_COORD_LINE_RE = re.compile(r'^\s*\*\s*(xyzfile|xyz)\b', re.IGNORECASE)
+#: ``%block-end`` keywords whose body this parser has to understand.
+_BLOCK_RE = re.compile(r'^%(\w+)\b')
+_SOLVENT_KEYWORD_RE = re.compile(r'^(CPCM|SMD)\s*\(([^()]*)\)$', re.IGNORECASE)
+_SMD_TRUE_RE = re.compile(r'^smd\s+true\b', re.IGNORECASE)
+_SMD_SOLVENT_RE = re.compile(r'^SMDsolvent\s+"?([^"]+?)"?$', re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class FinalInput:
+    """What the builder's final INP text says, as far as this module reads it.
+
+    Every field is something the combined input is built from, and nothing
+    else in the user's text is interpreted -- the rest is copied through.
+    """
+
+    #: 'opt' | 'optts', or None when the ``!`` lines hold no geometry step.
+    kind: Optional[str]
+    #: Every ``!`` line's tokens, in order, with the ``!`` dropped.
+    keywords: tuple[str, ...]
+    #: Charge from the ``*`` line, None when there was no ``*`` line.
+    charge: Optional[int]
+    mult: Optional[int]
+    #: The coordinate specifier line exactly as written.
+    coord_line: str
+    #: The file named by ``* xyzfile``, else None.
+    coord_file: Optional[str]
+    #: The whole ``* xyz ... *`` block as written, else None.
+    inline_coords: Optional[str]
+    #: 'CPCM' | 'SMD' | None.
+    solvation: Optional[str]
+    #: The liquid's name as ORCA was given it, else None.
+    orca_solvent: Optional[str]
+
+
+@dataclass
+class _Scanned:
+    """A first pass over the text: line indices and the ``%base``-like facts."""
+
+    lines: list
+    keywords: list
+    coord_index: Optional[int]
+    coord_line: str
+    charge: Optional[int]
+    mult: Optional[int]
+    coord_file: Optional[str]
+    inline_end: Optional[int]
+    block_names: list
+
+
+def _coord_numbers(rest: str) -> tuple[Optional[int], Optional[int]]:
+    """Charge and multiplicity from the text after the coordinate specifier."""
+    parts = rest.split()
+    try:
+        return int(parts[0]), int(parts[1])
+    except (IndexError, ValueError):
+        return None, None
+
+
+def _scan(lines: Sequence[str]) -> _Scanned:
+    """First pass: keyword line, coordinate block, and the ``%`` blocks seen."""
+    keywords: list = []
+    block_names: list = []
+    coord_index = None
+    coord_line = ''
+    charge = mult = None
+    coord_file: Optional[str] = None
+    inline_end: Optional[int] = None
+
+    for index, raw in enumerate(lines):
+        text = raw.strip()
+        if not text:
+            continue
+        if text.startswith('(') or text.startswith('#'):
+            continue          # ORCA comments, and not ours to rewrite
+        if text.startswith('!'):
+            keywords.extend(word for word in text.lstrip('!').split())
+            continue
+        if text.startswith('$'):
+            continue          # $new_job, %base in $ form, print directives
+        match = _BLOCK_RE.match(text)
+        if match:
+            block_names.append(match.group(1).lower())
+            continue
+        match = _COORD_LINE_RE.match(raw)
+        if match is not None and coord_index is None:
+            coord_index = index
+            coord_line = raw.rstrip()
+            charge, mult = _coord_numbers(raw[match.end():])
+            if match.group(1).lower() == 'xyzfile':
+                rest = raw[match.end():].split()
+                if len(rest) >= 3:
+                    coord_file = rest[2].strip('"\'')
+            else:
+                for later in range(index + 1, len(lines)):
+                    if lines[later].strip() == '*':
+                        inline_end = later
+                        break
+
+    return _Scanned(
+        lines=list(lines), keywords=keywords, coord_index=coord_index,
+        coord_line=coord_line, charge=charge, mult=mult,
+        coord_file=coord_file, inline_end=inline_end, block_names=block_names,
+    )
+
+
+def _solvent_from_keywords(keywords: Sequence[str]) -> tuple[Optional[str], Optional[str]]:
+    """``(model, orca_name)`` from a ``CPCM(x)``/``SMD(x)`` keyword."""
+    for token in keywords:
+        match = _SOLVENT_KEYWORD_RE.match(token)
+        if match is not None:
+            name = match.group(2).strip().strip('"\'')
+            if name:
+                return match.group(1).upper(), name
+    return None, None
+
+
+def _solvent_from_cpcm_block(lines: Sequence[str]) -> tuple[Optional[str], Optional[str]]:
+    """``(model, orca_name)`` from a ``%cpcm ... smd true ... end`` block."""
+    model: Optional[str] = None
+    name: Optional[str] = None
+    inside = False
+    for raw in lines:
+        text = raw.strip()
+        if not inside:
+            inside = text.lower().startswith('%cpcm')
+            continue
+        if text.lower() == 'end':
+            inside = False
+            continue
+        if _SMD_TRUE_RE.match(text):
+            model = 'SMD'
+            continue
+        match = _SMD_SOLVENT_RE.match(text)
+        if match is not None:
+            name = match.group(1).strip()
+    if model and not name:
+        # smd true without SMDsolvent: ORCA then takes the solvent from
+        # whatever else names one, and if nothing does there is no liquid.
+        return None, None
+    return model, name
+
+
+def read_final_input(text: str) -> FinalInput:
+    """Read the builder's final INP text.
+
+    Only what the combined input is built from is interpreted: the ``!``
+    lines, the coordinate specifier, and the solvation.  Everything else in
+    the text is copied through untouched by
+    :func:`build_combined_input`.
+    """
+    lines = (text or '').replace('\r\n', '\n').replace('\r', '\n').split('\n')
+    found = _scan(lines)
+
+    kind: Optional[str] = None
+    for token in found.keywords:
+        name = _OPT_KINDS.get(token.strip().lower())
+        if name == 'optts':
+            kind = 'optts'          # OptTS wins over any Opt spelling
+            break
+        if name is not None and kind is None:
+            kind = 'opt'
+
+    model, name = _solvent_from_keywords(found.keywords)
+    if model is None:
+        model, name = _solvent_from_cpcm_block(lines)
+
+    inline = None
+    if found.coord_index is not None and found.inline_end is not None:
+        inline = '\n'.join(lines[found.coord_index:found.inline_end + 1])
+
+    return FinalInput(
+        kind=kind,
+        keywords=tuple(found.keywords),
+        charge=found.charge,
+        mult=found.mult,
+        coord_line=found.coord_line,
+        coord_file=found.coord_file,
+        inline_coords=inline,
+        solvation=model,
+        orca_solvent=name,
+    )
+
+
+#: Solvent name -> xtb ALPB name, built from the one table the dashboard
+#: already shows the user (``solvents.SOLVENTS``: keys are xtb's names, the
+#: labels are the long names a chemist writes).
+_SOLVENT_INDEX: dict[str, str] = {}
+
+
+def _index_solvents() -> dict[str, str]:
+    """Map every name :mod:`delfin.dashboard.solvents` knows onto the xtb one."""
+    if not _SOLVENT_INDEX:
+        for xtb_name, entry in solvents.SOLVENTS.items():
+            _SOLVENT_INDEX.setdefault(xtb_name.strip().lower(), xtb_name)
+            label = str(entry.get('label') or '').strip().lower()
+            if label:
+                _SOLVENT_INDEX.setdefault(label, xtb_name)
+        for orca_name, xtb_name in _ORCA_SOLVENT_ALIASES.items():
+            _SOLVENT_INDEX.setdefault(orca_name.strip().lower(), xtb_name)
+    return _SOLVENT_INDEX
+
+
+def _squash(name: str) -> str:
+    """A solvent name with everything but letters and digits removed."""
+    return ''.join(ch for ch in str(name or '').lower() if ch.isalnum())
+
+
+def xtb_solvent(orca_name: Optional[str]) -> Optional[str]:
+    """The xtb ALPB name for an ORCA solvent name, or None if xtb has no such liquid.
+
+    Matched case-insensitively against the xtb names and the long names in
+    :data:`delfin.dashboard.solvents.SOLVENTS`, then against a small alias
+    table for the ORCA spellings neither holds.  A name that matches nothing
+    returns None: xtb's ALPB is parametrised for a fixed set of liquids, and
+    handing it a name it does not know fails the job instead of running it
+    without solvent.
+
+    A ``None`` here is not an error.  ORCA's continuum has far more solvents
+    than xtb's, so the honest answer for e.g. ORCA's ``SMD(benzonitrile)``
+    is that the MLIP half runs in the gas phase -- which is a warning the
+    caller shows, not a refusal.
+    """
+    wanted = str(orca_name or '').strip()
+    if not wanted:
+        return None
+    index = _index_solvents()
+    hit = index.get(wanted.lower())
+    if hit:
+        return hit
+    squashed = _squash(wanted)
+    if not squashed:
+        return None
+    for name, xtb_name in index.items():
+        if _squash(name) == squashed:
+            return xtb_name
+    return None
+
+
+@dataclass
+class Verdict:
+    """Whether the MLIP pre-optimisation can be built, and what to say about it."""
+
+    allowed: bool
+    #: Why it is refused.  Empty when allowed.
+    reasons: list
+    #: What is allowed but the user should know before it runs.
+    warnings: list
+
+
+def _elements_of(text: str) -> list:
+    """The element symbols of an inline ``* xyz`` block, in order."""
+    found: list = []
+    for raw in str(text or '').split('\n'):
+        parts = raw.split()
+        if parts and re.fullmatch(r'[A-Za-z]{1,2}', parts[0]):
+            found.append(parts[0])
+    return found
+
+
+def check(
+    parsed: FinalInput,
+    elements: Optional[Sequence[str]] = None,
+    backend: str = 'aimnet2',
+) -> Verdict:
+    """Whether this input can be pre-optimised with *backend*.
+
+    Refused when the ``!`` line names no geometry step (there is nothing to
+    pre-optimise) or when the molecule holds an element the model was never
+    trained on.  Everything else is a warning, because it is the user's
+    judgement: an open-shell system, a liquid xtb does not have, a missing
+    charge or multiplicity.
+    """
+    reasons: list = []
+    warnings: list = []
+
+    if parsed.kind is None:
+        reasons.append(
+            'the ! line names no geometry step (Opt, OptTS and the Opt '
+            'variants): an MLIP pre-optimisation needs a structure to '
+            'pre-optimise. A single point, a bare Freq or a TD-DFT run has '
+            'none.'
+        )
+    elif parsed.kind not in GEOMETRY_KINDS:
+        reasons.append(
+            f'job kind {parsed.kind!r} has no MLIP pre-optimisation yet; '
+            f'this step covers {", ".join(sorted(GEOMETRY_KINDS))}.'
+        )
+
+    spec = registry.get_backend(backend)
+    covered = spec.elements
+    given = [e for e in (elements or []) if e]
+    if covered is not None and given:
+        allowed_up = {e.upper() for e in covered}
+        uncovered: list = []
+        for element in given:
+            symbol = str(element).strip()
+            normalised = symbol[:1].upper() + symbol[1:].lower()
+            if normalised.upper() not in allowed_up and symbol not in uncovered:
+                uncovered.append(symbol)
+        if uncovered:
+            reasons.append(
+                f'{backend} is not trained on {", ".join(uncovered)}; the '
+                f'MLIP step has no energy for {"them" if len(uncovered) > 1 else "it"}. '
+                f'Metal complexes need UMA, see {ISSUE_METALS}'
+            )
+
+    if parsed.mult is not None and parsed.mult > 1:
+        warnings.append(
+            f'open shell (multiplicity {parsed.mult}): the MLIP optimises '
+            f'the geometry only, and the electronic structure is the DFT '
+            f"job's."
+        )
+    if parsed.orca_solvent:
+        mapped = xtb_solvent(parsed.orca_solvent)
+        if mapped is None:
+            warnings.append(
+                f'ORCA solvent {parsed.orca_solvent!r} has no xtb ALPB '
+                f'equivalent, so the MLIP part runs without solvent while '
+                f'the DFT job keeps {parsed.solvation}({parsed.orca_solvent}). '
+                f'The geometry is then from the gas phase.'
+            )
+    if parsed.charge is None or parsed.mult is None:
+        warnings.append(
+            'no charge/multiplicity read from the coordinate line; the MLIP '
+            'job gets none and ORCA will take its defaults.'
+        )
+    if parsed.coord_line and parsed.coord_file is None and parsed.inline_coords is None:
+        warnings.append(
+            'the coordinate block is not closed with a "*" line, so its '
+            'extent could not be read; the MLIP job keeps it as written.'
+        )
+
+    return Verdict(allowed=not reasons, reasons=reasons, warnings=warnings)
+
+
+def _coord_start(lines: Sequence[str]) -> int:
+    """Index of the first line ORCA reads as a coordinate specifier, else len()."""
+    for index, raw in enumerate(lines):
+        text = raw.strip()
+        if text.startswith('!') or text.startswith('(') or text.startswith('#'):
+            continue
+        if _COORD_LINE_RE.match(raw) is not None:
+            return index
+    return len(lines)
+
+
+def _split_at_coords(text: str) -> tuple:
+    """``(head, coordinates)`` split where ORCA's geometry input begins.
+
+    ``head`` is every line before it -- the ``!`` line, the ``%`` blocks and
+    the ``$`` directives, joined back up exactly as written.  ``coordinates``
+    is the rest, untouched.
+    """
+    lines = str(text or '').replace('\r\n', '\n').replace('\r', '\n').split('\n')
+    index = _coord_start(lines)
+    return '\n'.join(lines[:index]), '\n'.join(lines[index:])
+
+
+def _block_bounds(lines: Sequence[str], name: str) -> Optional[tuple]:
+    """``(start, end)`` of the ``%name`` ... ``end`` block, both inclusive.
+
+    Three forms count as one block, because ORCA takes all three:
+    ``%pal`` / ``nprocs 4`` / ``end``; ``%pal nprocs 4 end`` on one line; and
+    ``%maxcore 2000`` on one line with no ``end`` at all.  The last one is how
+    the builder writes maxcore, so reading only the first two would drop the
+    value the user is actually given.
+
+    A block may hold a nested section -- ``%geom`` with ``Constraints`` /
+    ``end`` inside it -- so its closing ``end`` is the one that matches by
+    depth.  Stopping at the first ``end`` cut ``%geom`` short: the user's
+    ``Constraints`` body was dropped and the lines after it were read as if
+    they stood outside the block.
+    """
+    wanted = f'%{str(name).lower()}'
+    start = None
+    depth = 0
+    for index, raw in enumerate(lines):
+        text = raw.strip().lower()
+        if start is None:
+            if text == wanted:
+                start = index
+                depth = 0
+                continue
+            if not text.startswith(wanted + ' '):
+                continue
+            if text.endswith(' end'):
+                return index, index
+            if not _OPENS_A_BLOCK.match(text):
+                return index, index
+            start = index
+            depth = 0
+            continue
+        if _opens_a_section(text):
+            depth += 1
+            continue
+        if text == 'end':
+            if depth == 0:
+                return start, index
+            depth -= 1
+    return None
+
+
+def _opens_a_section(text: str) -> bool:
+    """Whether a line inside a block opens a nested section of its own.
+
+    ORCA's ``%geom`` takes subsections (``Constraints``, ``Scan``,
+    ``Restart``) that each close with their own ``end``.  The names are the
+    ones ``delfin/tools/orca_opt_opi.py:280-283`` lists for ``BlockGeom``, so a
+    section is recognised from the same vocabulary the rest of the code uses
+    rather than from a guess about capitalisation.
+    """
+    head = text.split()[0] if text.split() else ''
+    return head in _GEOM_SECTIONS
+
+
+#: The nested sections of ``%geom``: a line whose first word is one of these
+#: opens a section that closes with its own ``end``.  Names per
+#: ``delfin/tools/orca_opt_opi.py:280-283`` (``BlockGeom``, ``Constraints``,
+#: ``Scan``); ``%freq``/``%neb``/``%irc`` are separate blocks, not subsections.
+_GEOM_SECTIONS = frozenset({'constraints', 'scan', 'restart', 'coords'})
+
+
+def _block_lines(head: str, name: str) -> list:
+    """One ``%name`` block as its own lines, or [] when the text has none."""
+    lines = str(head or '').split('\n')
+    bounds = _block_bounds(lines, name)
+    if bounds is None:
+        return []
+    return lines[bounds[0]:bounds[1] + 1]
+
+
+def _block_inner(head: str, name: str) -> list:
+    """What is inside one ``%name`` block, the one-line form included."""
+    lines = str(head or '').split('\n')
+    bounds = _block_bounds(lines, name)
+    if bounds is None:
+        return []
+    start, end = bounds
+    if start != end:
+        return lines[start + 1:end]
+    body = lines[start].strip()[len(f'%{name}'):].strip()
+    if body.lower().endswith('end'):
+        body = body[:-len('end')].strip()
+    return [body] if body else []
+
+
+#: A ``%block value`` line whose value is a bare number is complete on its
+#: own (``%maxcore 2000``); anything else opens a block that an ``end`` closes
+#: (``%geom`` with following lines, or ``%pal nprocs 4 end``).
+_OPENS_A_BLOCK = re.compile(r'^%\w+\s+(?!\d+\s*$)\S')
+
+#: A complete block, as (the line that opens it, the line that closes it).  A
+#: ``%block`` is the only form ORCA reads per job: the keyword line is one
+#: ``!`` line per job, and these are copied verbatim from what the user wrote.
+_RESOURCE_BLOCKS: tuple = (
+    ('pal', ('%pal', 'end')),
+    ('maxcore', ('%maxcore', '')),
+)
+
+#: Blocks the MLIP job does not get.  It writes its own ``%method`` (ProgExt)
+#: and ``%geom``, and ORCA's plotting settings and ``%output`` block belong
+#: to the job whose numbers are reported -- a second job writing the same
+#: ``plots`` or ``json`` files overwrites the first one's.
+_NOT_IN_MLIP_JOB = frozenset({'method', 'geom', 'output', 'plots'})
+
+
+def _carried(head: str, *, for_mlip: bool) -> list:
+    """The user's own settings, copied into one of the two jobs.
+
+    The ``$`` directives (``%base`` and the like) and every ``%`` block the
+    user wrote are copied through as they are, with one exception per job:
+    the MLIP job leaves out what it writes for itself and what belongs to the
+    reported job, and neither job repeats the user's ``%geom``, which
+    :func:`_user_job` writes in its Hessian-reading form.
+
+    The resource settings are *not* copied here.  :func:`_resource_blocks`
+    writes each job its own, because both jobs must be able to carry the user's
+    core count independently.
+    """
+    # The MLIP job writes its own %method and %geom and leaves the reported
+    # job's output settings to it; the user's own job keeps the %method it
+    # wrote, and only %geom is replaced (Hessian read instead of Calc_Hess).
+    own = _NOT_IN_MLIP_JOB if for_mlip else frozenset({'geom'})
+    resources = {name for name, _ in _RESOURCE_BLOCKS}
+    lines = str(head or '').split('\n')
+    carried: list = []
+    index = 0
+    while index < len(lines):
+        text = lines[index].strip()
+        if not text or text.startswith('(') or text.startswith('#'):
+            index += 1
+            continue
+        if text.startswith('!'):
+            # The keyword line is written from the parse, token for token.
+            index += 1
+            continue
+        if text.startswith('$'):
+            carried.append(lines[index].rstrip())
+            index += 1
+            continue
+        words = text.split()
+        if (len(words) > 1 and words[0].startswith('%')
+                and words[0][1:].lower() in resources):
+            # A one-line %maxcore 2000 or %pal nprocs 4 end: _resource_blocks
+            # writes it, and copying it here as well gave each job two.
+            index += 1
+            continue
+        match = _BLOCK_RE.match(text)
+        if match is not None and match.group(0).strip().lower() == text.lower():
+            name = match.group(1).lower()
+            bounds = _block_bounds(lines, name)
+            if bounds is None:
+                index += 1
+                continue
+            if name in resources:
+                # _resource_blocks writes it into each job.
+                index = bounds[1] + 1
+                continue
+            if name in own:
+                index = bounds[1] + 1
+                continue
+            carried.extend(raw.rstrip() for raw in lines[bounds[0]:bounds[1] + 1])
+            carried.append('')
+            index = bounds[1] + 1
+            continue
+        carried.append(lines[index].rstrip())
+        index += 1
+    while carried and not carried[-1].strip():
+        carried.pop()
+    return carried
+
+
+def _constraints_section(head: str) -> list:
+    """The ``Constraints ... end`` section of the user's ``%geom``, or [].
+
+    Held distances, angles and dihedrals describe the structure the whole
+    calculation is about, so the MLIP job is given the same ones -- otherwise
+    the first step optimises away what the second step is meant to hold.
+    """
+    body = _block_inner(head, 'geom')
+    start = None
+    for index, raw in enumerate(body):
+        if raw.strip().lower().startswith('constraints'):
+            start = index
+            break
+    if start is None:
+        return []
+    section = [body[start].rstrip()]
+    for raw in body[start + 1:]:
+        section.append(raw.rstrip())
+        if raw.strip().lower() == 'end':
+            return section
+    return section
+
+
+def _strip_calc_hess(body: Sequence[str]) -> list:
+    """The user's ``%geom`` body with ``Calc_Hess true`` taken out of it.
+
+    The saddle search reads the MLIP's Hessian instead, so ORCA must not also
+    ask for an analytic one; ORCA would then start a second, DFT Hessian
+    where the whole point is that the MLIP already made one.
+    """
+    kept: list = []
+    for raw in body:
+        words = raw.strip().lower().replace('=', ' ').split()
+        if len(words) >= 2 and words[0] == 'calc_hess' and words[1] in ('true', 'on', 'yes'):
+            continue
+        kept.append(raw.rstrip())
+    return kept
+
+
+def _keyword_line(tokens: Sequence[str]) -> str:
+    """A job's ``!`` line, without repeating a token already there."""
+    seen: list = []
+    for token in tokens:
+        for word in str(token).split():
+            if word.lower() not in {w.lower() for w in seen}:
+                seen.append(word)
+    return f'! {" ".join(seen)}'
+
+
+def _resource_blocks(head: str) -> list:
+    """The user's ``%pal`` and ``%maxcore``, as blocks, for one job.
+
+    Copied as the user wrote them rather than moved onto the keyword line.
+    ORCA reads one ``!`` line per job in a ``$new_job`` file, while a ``%``
+    block is written into the job it belongs to -- which is what makes it safe
+    to give the MLIP job its own core count and the DFT job the user's, the
+    difference ``delfin/mlp_tools/mlip_goat.py`` had to make for GOAT after
+    measuring that a PAL of 40 started 40 model servers.
+
+    A ``%pal``/``%maxcore`` the user wrote in neither form leaves the job
+    without one, which is ORCA's own default rather than a number invented
+    here.
+    """
+    found: list = []
+    for name, default in _RESOURCE_BLOCKS:
+        lines = _block_lines(head, name)
+        if lines:
+            found.extend([raw.rstrip() for raw in lines] + [''])
+            continue
+        value = _simple_keyword_value_from(head, name)
+        if value:
+            found.extend([default[0] + ' ' + value] + ([default[1]] if default[1] else []))
+            found.append('')
+    while found and not found[-1].strip():
+        found.pop()
+    return found
+
+
+def _simple_keyword_value_from(head: str, keyword: str) -> str:
+    """``x`` from a ``keyword(x)`` token in the head's ``!`` lines, else ''."""
+    for raw in str(head or '').split('\n'):
+        text = raw.strip()
+        if not text.startswith('!'):
+            continue
+        match = re.search(rf'\b{keyword}\(([^()]*)\)', text, flags=re.IGNORECASE)
+        if match is not None:
+            return match.group(1).strip()
+    return ''
+
+
+def _mlip_job(
+    parsed: FinalInput,
+    head: str,
+    *,
+    basename: str,
+    progext: str,
+    xtb_cmd: str,
+    device: str,
+    backend: str,
+) -> str:
+    """The ExtOpt job: the MLIP optimises the user's own starting structure."""
+    kind = parsed.kind or 'opt'
+    if kind not in GEOMETRY_KINDS:
+        raise ValueError(f'no MLIP pre-optimisation for job kind {kind!r}')
+    # The MLIP's own run type first and ExtOpt last, which is the order the
+    # working input used (manual 4.1.10: ExtOpt "must be combined with other
+    # keywords like !Opt" to select the run type).  The user's own ``!`` tokens
+    # are NOT copied: they name a DFT functional, a basis and a CPCM solvation
+    # the ExtOpt job never uses (its solvent arrives through Ext_Params and its
+    # gradient from ProgExt), and copying them duplicated the run type
+    # (``! Opt ExtOpt PBE0 def2-SVP Opt``) -- two run-type keywords in one job
+    # is at best untidy and at worst refused.
+    keywords = list(GEOMETRY_KINDS[kind]) + ['ExtOpt']
+    lines = [_keyword_line(keywords), '']
+    lines.extend(_resource_blocks(head))
+    if lines[-1].strip():
+        lines.append('')
+    lines.extend(_carried(head, for_mlip=True))
+
+    extra: list = []
+    solvent = xtb_solvent(parsed.orca_solvent) if parsed.orca_solvent else None
+    if solvent:
+        # --xtb-cmd only where a solvent is: --solvent is what makes
+        # orca-mlips start xtb at all, and passing the command without one
+        # would name a program the run never uses.
+        extra.append(f'--xtb-cmd {xtb_cmd}')
+    if kind == 'optts':
+        extra.append(f'--dump-hessian {basename}_mlip.hess')
+    ext_params = ext_params_for(
+        backend, device=device,
+        # None, not 'none': a solvent the ALPB table does not hold means no
+        # --solvent at all.  Passing 'none' would make orca-mlips start xtb for
+        # an explicit implicit-none run and still name a program the job needs
+        # no solvent for; the caller only wants --xtb-cmd where a solvent is
+        # actually used.
+        solvent=solvent,
+        solvent_model='alpb', extra=extra,
+    )
+
+    lines.extend([
+        '%method',
+        f'  ProgExt "{progext}"',
+        f'  Ext_Params "{ext_params}"',
+        'end',
+        '',
+    ])
+
+    geom: list = []
+    if kind == 'optts':
+        # The MLIP's own Hessian. Freq makes ORCA ask the MLIP for it, and
+        # --dump-hessian makes the MLIP leave it where the second job reads
+        # it from; Calc_Hess/Recalc_Hess is then a property of the MLIP's
+        # optimisation, not of the DFT one.
+        geom.extend(['  Calc_Hess true', '  Recalc_Hess 5'])
+    constraints = _constraints_section(head)
+    if constraints:
+        geom.extend(constraints)
+    if geom:
+        lines.extend(['%geom'] + geom + ['end', ''])
+
+    # The user's own block, unchanged: the MLIP optimises the very structure
+    # the user drew, at the charge and multiplicity it was drawn for.
+    lines.append(parsed.inline_coords or parsed.coord_line)
+    return '\n'.join(lines).rstrip() + '\n'
+
+
+def _user_job(parsed: FinalInput, head: str, *, basename: str) -> str:
+    """The user's own job, reading the geometry the MLIP just produced.
+
+    The user's own text, with one substitution: the coordinate block names
+    ``<basename>.xyz``, and for a saddle search ``%geom`` reads the MLIP's
+    Hessian instead of computing an analytic one.
+
+    ``<basename>.xyz`` is written by ORCA itself at the end of job 1's
+    optimisation, because both jobs share one ``%base``: that is why no
+    ``%base`` is set here and why the second job must not name one of its own.
+    A separate base would make job 2 read a file nothing wrote.
+    """
+    first = _keyword_line(parsed.keywords) if parsed.keywords else '!'
+    lines = [first, '']
+    lines.extend(_resource_blocks(head))
+    if lines[-1].strip():
+        lines.append('')
+    lines.extend(_carried(head, for_mlip=False))
+
+    block = _block_lines(head, 'geom')
+    geom: list = []
+    if parsed.kind == 'optts':
+        # The DFT saddle search starts from the MLIP's Hessian rather than
+        # making an analytic one: that Hessian is the whole reason the MLIP
+        # handed one over, and a second one at the starting geometry would
+        # cost the DFT run a Hessian per recalculation.
+        if block:
+            body = _strip_calc_hess(block[1:-1])
+            # The two Hessian lines go INSIDE the block, before its closing
+            # ``end``: appending them after it put them outside %geom, where
+            # ORCA reads them as the start of the next block.  The body keeps
+            # the user's Constraints, nested ``end`` included.
+            geom = [block[0].rstrip()] + body
+            geom.extend(['  inhess read', f'  InHessName "{basename}_mlip.hess"', 'end'])
+        else:
+            geom = ['%geom', '  inhess read', f'  InHessName "{basename}_mlip.hess"', 'end']
+    elif block:
+        geom = [raw.rstrip() for raw in block]
+
+    if geom:
+        lines.extend(geom)
+        lines.append('')
+
+    lines.append(f'* xyzfile {parsed.charge} {parsed.mult} {basename}.xyz')
+    return '\n'.join(lines).rstrip() + '\n'
+
+
+def build_combined_input(
+    user_text: str,
+    *,
+    basename: str,
+    progext: str,
+    xtb_cmd: str,
+    device: str = 'cpu',
+    backend: str = 'aimnet2',
+) -> str:
+    """The combined input: MLIP optimisation, ``$new_job``, the user's job.
+
+    ``progext`` and ``xtb_cmd`` are arguments because this module owns no
+    paths: the caller resolves them (``delfin.mlp_tools.orca_mlips`` detects
+    the orca-mlips entry points, ``delfin.qm_runtime`` finds xtb) and passes
+    what it found.  A relative name works as well as an absolute one.
+
+    Raises ValueError when :func:`check` refuses the input, with the reasons
+    themselves as the message -- a caller that shows the message shows the
+    user why.
+    """
+    parsed = read_final_input(user_text)
+    verdict = check(parsed, _elements_of(parsed.inline_coords or ''), backend=backend)
+    if not verdict.allowed:
+        raise ValueError(
+            'MLIP pre-optimisation is not possible for this input: '
+            + ' '.join(verdict.reasons)
+        )
+    if not str(basename or '').strip():
+        raise ValueError('basename is the name of the geometry file both jobs share')
+
+    head, _ = _split_at_coords(user_text)
+    # One base for both jobs, on purpose: ORCA writes <basename>.xyz itself
+    # when job 1's optimisation ends, and job 2 reads exactly that file.  A
+    # %base per job would point job 2 at a file nothing wrote.
+    return (
+        _mlip_job(parsed, head, basename=basename, progext=progext,
+                  xtb_cmd=xtb_cmd, device=device, backend=backend)
+        + '\n$new_job\n\n'
+        + _user_job(parsed, head, basename=basename)
+    )
+
+
+def provenance(
+    parsed: FinalInput,
+    *,
+    backend: str,
+    model_version: Optional[str],
+    progext: str,
+    xtb_cmd: str,
+    device: str,
+    delfin_commit: Optional[str],
+) -> dict:
+    """What produced the MLIP geometry, recorded beside the calculation.
+
+    Every value here is either read from the input or passed in, so the record
+    says what actually ran rather than what the defaults were meant to be.
+    ``model_version`` is the caller's business: the weights are identified by
+    the checkpoint the installed package reports, and this module does not
+    read it.
+
+    The ``note`` is not decoration.  A pre-optimised geometry is a starting
+    point, and the only energies the calculation reports are the DFT job's --
+    the MLIP's own energy is never written out and never compared with them.
+    """
+    solvent = xtb_solvent(parsed.orca_solvent) if parsed.orca_solvent else None
+    if solvent:
+        start = 'the MLIP step ran with ALPB'
+    elif parsed.orca_solvent:
+        start = (f'no xtb equivalent for {parsed.orca_solvent}, so the MLIP '
+                 f'step ran without solvent')
+    else:
+        start = 'the input names no solvent, so the MLIP step ran without one'
+    return {
+        'model': backend,
+        'version': model_version,
+        'device': device,
+        'solvent_model': 'ALPB (xTB)' if solvent else 'none',
+        'xtb_solvent': solvent,
+        'orca_solvation': (
+            f'{parsed.solvation}({parsed.orca_solvent})'
+            if parsed.solvation and parsed.orca_solvent else None
+        ),
+        'progext': progext,
+        'xtb_cmd': xtb_cmd if solvent else None,
+        'kind': parsed.kind,
+        'charge': parsed.charge,
+        'mult': parsed.mult,
+        'delfin_commit': delfin_commit,
+        'note': (
+            'The MLIP geometry is a starting point for the DFT job and nothing '
+            'more: every reported energy is the DFT job\'s. The MLIP energy is '
+            'not reported, not stored and not comparable with it -- it is a '
+            'different method on a different surface. Solvation: '
+            + start + '.'
+        ),
+    }
