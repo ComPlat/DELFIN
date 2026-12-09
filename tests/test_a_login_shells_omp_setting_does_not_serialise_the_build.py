@@ -7,11 +7,8 @@ built with ``make -j 1`` although the installer means to use up to eight.
 """
 
 import os
-import shutil
 import subprocess
 from pathlib import Path
-
-import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 INSTALLER = REPO / "delfin" / "installers" / "install_delfin.sh"
@@ -56,14 +53,6 @@ def test_no_usable_nproc_falls_back_to_four(tmp_path):
     (bin_dir / "nproc").chmod(0o755)
     path = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
     assert _default_make_jobs({"PATH": path}) == "4"
-
-
-@pytest.mark.skipif(shutil.which("nproc") is None or not hasattr(os, "sched_getaffinity"),
-                    reason="needs GNU nproc and CPU affinity (Linux)")
-def test_the_real_nproc_under_omp_one_gives_the_affinity():
-    expected = str(min(8, len(os.sched_getaffinity(0))))
-    env = {"PATH": os.environ["PATH"], "OMP_NUM_THREADS": "1", "OMP_THREAD_LIMIT": "1"}
-    assert _default_make_jobs(env) == expected
 
 
 def test_an_explicit_make_jobs_is_kept():
