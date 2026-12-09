@@ -8843,6 +8843,40 @@ _NETWORK_TOOLS: frozenset[str] = frozenset({
     "web_fetch", "web_search", "remote_trigger", "push_notification",
 })
 
+def _network_session_key(name: str, args: dict) -> Optional[str]:
+    """What one approval of a network call covers for the rest of the
+    session in a locked folder: ``web_search`` (every query; each is still
+    checked for a payload), ``web_fetch:<host>`` (that host), or None for a
+    call asked each time (a trigger, a notification, a fetch without a
+    host)."""
+    base = _bare_tool_name(name)
+    if base == "web_search":
+        return "web_search"
+    if base == "web_fetch":
+        from urllib.parse import urlsplit as _urlsplit
+        try:
+            host = (_urlsplit(str((args or {}).get("url") or "")).hostname
+                    or "").lower().rstrip(".")
+        except ValueError:
+            return None
+        return f"web_fetch:{host}" if host else None
+    return None
+
+
+def _network_session_approved(perms) -> set:
+    """The session's set of :func:`_network_session_key` values a person
+    said yes to (kept on the permissions, which live as long as the
+    session). Never raises."""
+    got = getattr(perms, "_network_session_approved", None)
+    if not isinstance(got, set):
+        got = set()
+        try:
+            perms._network_session_approved = got
+        except Exception:  # best-effort: an unsettable object keeps no memory, so every call is asked again
+            pass
+    return got
+
+
 def _web_egress_refusal(name: str, args: dict, perms) -> Optional[str]:
     """Where a web tool's request goes and what it carries, decided before
     anything is resolved or sent; the refusal, or None to go on.
@@ -24390,6 +24424,25 @@ class _DocToolExecutor:
                     "again — do not retry it or reach the same destination "
                     "another way."
                 )
+            # One yes per target and session: the web search, or one host
+            # for web_fetch. A research turn made 20 dialogs for one search
+            # tool and one host (measured 2026-12-09); the person answered
+            # each the same. What a query or URL carries is still checked
+            # on every call (_web_egress_refusal), and a call the tainted
+            # gate just asked about is not asked a second time.
+            _sess_key = _network_session_key(name, args)
+            _sess_ok = _network_session_approved(perms)
+            _sig = _tool_action_signature(name, args)
+            if _sess_key is not None and (
+                    _sess_key in _sess_ok
+                    or _sig in (getattr(perms, "_tainted_approved", None)
+                                or ())):
+                _sess_ok.add(_sess_key)
+                if name in ("web_fetch", "web_search"):
+                    _web_refusal = _web_egress_refusal(name, args, perms)
+                    if _web_refusal:
+                        return _web_refusal
+                return None
             if perms.confirm_callback is None:
                 _record_security_event("egress", name, target[:120], blocked=True)
                 return (
@@ -24416,6 +24469,8 @@ class _DocToolExecutor:
                 return (f"user denied '{name}'. Do NOT retry it or reach the "
                         "same destination another way."
                         + self._said_why(perms))
+            if _sess_key is not None:
+                _sess_ok.add(_sess_key)
             return None
 
         if name in ("web_fetch", "web_search"):

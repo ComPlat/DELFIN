@@ -43,6 +43,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   answer's per-type block (`{samples: {elements, totalElements, pages}}`) is read
   as such: its keys were taken for rows, so an empty collection showed six.
 
+### Fixed — a locked folder asks once per web target, not once per call
+
+- **In a locked folder, one yes covers the web search, or one host, for the
+  rest of the session.** A research turn in an office folder put 20 dialogs
+  in front of the person (12 searches, 8 fetches of one host), each answered
+  yes. Every query and URL is still checked for carried data, a refused call
+  stays refused, and another host is its own question.
+- **A call the untrusted-text check just asked about is not asked again** by
+  the folder lock.
+- **Naming a service names its official host** for that check: "aus PubChem"
+  covers `pubchem.ncbi.nlm.nih.gov` (also Crossref, OpenAlex, arXiv,
+  ChemSpider, NIST WebBook, Europe PMC, DOI). Exact hosts only:
+  `pubchem.example.com` is not covered.
+
 ### Fixed — a text write can no longer destroy a binary file, and undo returns its bytes
 
 - **`write_file` (and `edit_file`, `multi_edit`) refuse to replace an existing
