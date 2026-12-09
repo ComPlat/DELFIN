@@ -35,6 +35,7 @@ from __future__ import annotations
 import ast
 import builtins
 import importlib
+import importlib.util
 import inspect
 import json
 from pathlib import Path
@@ -306,8 +307,17 @@ def test_a_patch_on_repl_still_bites_the_terminal_turn(monkeypatch):
     The other half of the pairing: retargeting every patch to the new modules
     would break the five that drive ``run_turn``, because that caller reads
     ``repl``'s globals and always did.
+
+    The premise is asserted first. ``run_turn`` reading ``repl``'s globals is
+    true on the base too, so without this line the test passes on a tree that
+    has no split at all, where the property it protects (the patches the split
+    could have broken still bite) cannot be broken. Red on the base with
+    "the split did not happen, so there is no retarget to check".
     """
     repl = _repl()
+    assert importlib.util.find_spec("delfin.agent.repl_fresh") is not None, (
+        "delfin.agent.repl_fresh does not exist: the split did not happen, so "
+        "there is no retarget for this test to check")
     archived = []
     monkeypatch.setattr(repl, "fresh_context_for_turn",
                         lambda *a, **k: "FRESH BLOCK")
@@ -347,8 +357,16 @@ def test_a_patch_on_repl_still_bites_the_block_reader():
     name inside ``repl`` is the correct answer; a ``repl_shell.`` qualifier is
     the defect, because a patch on ``repl.read_block_wakeable`` would then be
     applied and never consulted.
+
+    The premise is asserted first: on a tree with no split, the bare name is
+    bare for the only reason there is, and the assertion would hold without
+    saying anything about a move. Red on the base with "the split did not
+    happen".
     """
     repl = _repl()
+    assert importlib.util.find_spec("delfin.agent.repl_shell") is not None, (
+        "delfin.agent.repl_shell does not exist: the split did not happen, so "
+        "there is no moved call for this test to read")
     source = inspect.getsource(repl.TerminalAgent.run)
     assert "read_block_wakeable(" in source, (
         "TerminalAgent.run no longer reads a block; the patch point moved")
@@ -364,8 +382,15 @@ def test_every_patched_moved_name_is_still_a_module_global_of_repl():
     exist, so a name that stopped being a ``repl`` global turns those tests
     into errors rather than silent non-tests. This asserts the property
     directly, so the reason is in the failure.
+
+    The premise is asserted first: before the move every one of these was a
+    ``repl`` global because that is where they were defined, so on the base the
+    loop is a tautology. Red on the base with "the split did not happen".
     """
     repl = _repl()
+    assert importlib.util.find_spec("delfin.agent.repl_fresh") is not None, (
+        "delfin.agent.repl_fresh does not exist: the split did not happen, so "
+        "these names are repl globals only because nothing moved them")
     for name in ("_archive_cut_history", "fresh_context_for_turn",
                  "read_block_wakeable", "prepare_fresh_turn", "run_turn"):
         assert hasattr(repl, name), (
