@@ -7203,6 +7203,11 @@ def _note_user_named_urls(perms: Any, text: str) -> None:
             url = m.group(0).rstrip(".,;:!?")
             if len(url) > len("https://"):
                 urls.add(url)
+        # A service named in the person's own words ("prüf es an PubChem")
+        # names its official host: it is read unasked, like a URL typed.
+        from .tainted_turn import named_service_hosts
+        for host in named_service_hosts(own):
+            urls.add(f"https://{host}/")
     except Exception:
         return
 
@@ -8867,6 +8872,9 @@ def _network_session_approved(perms) -> set:
     """The session's set of :func:`_network_session_key` values a person
     said yes to (kept on the permissions, which live as long as the
     session). Never raises."""
+    shared = getattr(perms, "network_answers", None)
+    if isinstance(shared, set):
+        return shared
     got = getattr(perms, "_network_session_approved", None)
     if not isinstance(got, set):
         got = set()
@@ -8875,6 +8883,25 @@ def _network_session_approved(perms) -> set:
         except Exception:  # best-effort: an unsettable object keeps no memory, so every call is asked again
             pass
     return got
+
+
+def _ask_network_once(perms, key: Optional[str], ask) -> bool:
+    """Put ``ask()`` to the person unless ``key`` was allowed this session;
+    True for a yes. Calls for the same key wait for the first question's
+    answer instead of opening their own dialog: parallel tool calls and
+    sub-agents each asked for the same host while the first dialog was
+    still open."""
+    if key is None:
+        return bool(ask())
+    approved = _network_session_approved(perms)
+    from . import egress_proxy as _ep
+    with _ep.network_ask_lock(approved, key):
+        if key in approved:
+            return True
+        ok = bool(ask())
+        if ok:
+            approved.add(key)
+        return ok
 
 
 def _web_egress_refusal(name: str, args: dict, perms) -> Optional[str]:
@@ -12081,6 +12108,12 @@ class KitToolPermissions:
     #: proxy (egress_proxy.user_named_hosts). Shared by reference with
     #: sub-agents, whose prompts never add to it.
     user_named_urls: set = field(default_factory=set)
+    #: The network targets a person allowed for the rest of the session
+    #: (_network_session_key values: "web_search", "web_fetch:<host>").
+    #: Shared by reference with sub-agents (dataclasses.replace), so a yes
+    #: given once covers the delegates the session starts: three research
+    #: sub-agents asked three times for the same host (measured 2026-12-09).
+    network_answers: set = field(default_factory=set)
     #: URLs a web_search result or the text of a page web_fetch returned
     #: showed in this session. A fetch of exactly one of them carries
     #: nothing the model composed, so it skips the host decision and the
@@ -24433,8 +24466,17 @@ class _DocToolExecutor:
             _sess_key = _network_session_key(name, args)
             _sess_ok = _network_session_approved(perms)
             _sig = _tool_action_signature(name, args)
+            _named_host = False
+            if _sess_key is not None and _sess_key.startswith("web_fetch:"):
+                try:
+                    from . import egress_proxy as _ep_named
+                    _named_host = _sess_key.split(":", 1)[1] in (
+                        _ep_named.user_named_hosts(perms))
+                except Exception:  # best-effort: an unreadable list asks, as before
+                    _named_host = False
             if _sess_key is not None and (
                     _sess_key in _sess_ok
+                    or _named_host
                     or _sig in (getattr(perms, "_tainted_approved", None)
                                 or ())):
                 _sess_ok.add(_sess_key)
@@ -24453,7 +24495,9 @@ class _DocToolExecutor:
                 )
             preview = f"{name} -> {target[:400]}"
             try:
-                ok = bool(_ask_confirm(perms, name, args, preview))
+                ok = _ask_network_once(
+                    perms, _sess_key,
+                    lambda: _ask_confirm(perms, name, args, preview))
             except Exception as exc:
                 return f"confirm_callback raised: {exc}"
             _record_security_event("egress", name, target[:120], blocked=not ok)

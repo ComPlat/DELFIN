@@ -10,8 +10,14 @@ from __future__ import annotations
 
 import pathlib
 import tempfile
+import threading
+import time
+
+import pytest
 
 from delfin.agent import api_client as A
+from delfin.agent import egress_proxy as EP
+from delfin.agent import subagents as SA
 from delfin.agent import tainted_turn as T
 
 
@@ -88,3 +94,99 @@ def test_a_call_the_tainted_gate_just_approved_is_not_asked_again():
     perms._tainted_approved = {A._tool_action_signature("web_fetch", args)}
     assert _gate("web_fetch", args, perms) is None
     assert asked == []
+
+
+PUBCHEM = "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/{}/JSON"
+
+
+@pytest.fixture
+def proxy(monkeypatch):
+    """The host decision in force, as on the Pi (network mode proxy)."""
+    px = EP.EgressProxy(allowed_domains=["docs.allowed.test"],
+                        allowed_ports=[80, 443],
+                        upload_ask_bytes=1024 * 1024)
+    monkeypatch.setattr(EP, "_PROXY", px)
+    monkeypatch.setattr(EP, "network_mode", lambda: "proxy")
+    yield px
+    px.close()
+
+
+def test_the_folder_lock_and_the_host_decision_ask_once(proxy):
+    """One host came to the person twice: the folder lock asked, then the
+    host decision asked again for the next URL (2026-12-09)."""
+    asked: list = []
+    perms = _perms(asked)
+    for cid in (240, 244, 4311764):
+        assert _gate("web_fetch", {"url": PUBCHEM.format(cid)}, perms) is None
+    assert len(asked) == 1
+
+
+def test_a_sub_agent_keeps_the_sessions_yes(proxy):
+    """Three research sub-agents asked for the same host, each twice."""
+    asked: list = []
+    parent = _perms(asked)
+    assert _gate("web_fetch", {"url": PUBCHEM.format(240)}, parent) is None
+    for _ in range(3):
+        child = SA._derive_perms(parent, "acceptEdits")
+        assert child is not parent
+        assert _gate("web_fetch", {"url": PUBCHEM.format(244)}, child) is None
+    assert len(asked) == 1
+
+
+def test_a_sub_agent_yes_also_covers_the_parent(proxy):
+    asked: list = []
+    parent = _perms(asked)
+    child = SA._derive_perms(parent, "acceptEdits")
+    assert _gate("web_fetch", {"url": PUBCHEM.format(240)}, child) is None
+    assert _gate("web_fetch", {"url": PUBCHEM.format(244)}, parent) is None
+    assert len(asked) == 1
+
+
+def test_parallel_calls_wait_for_the_first_answer(proxy):
+    """Three calls at once opened three dialogs for one host."""
+    asked: list = []
+    release = threading.Event()
+    perms = _perms(asked)
+
+    def slow_yes(n, a, prev):
+        asked.append(n)
+        release.wait(5)
+        return True
+
+    perms.confirm_callback = slow_yes
+    results: list = []
+    threads = [threading.Thread(target=lambda c=cid: results.append(
+        _gate("web_fetch", {"url": PUBCHEM.format(c)},
+              SA._derive_perms(perms, "acceptEdits"))))
+        for cid in (240, 244, 4311764)]
+    for t in threads:
+        t.start()
+    time.sleep(0.3)
+    release.set()
+    for t in threads:
+        t.join(10)
+    assert results == [None, None, None]
+    assert len(asked) == 1
+
+
+def test_a_refusal_still_refuses_the_waiting_calls_ask(proxy):
+    asked: list = []
+    perms = _perms(asked)
+    perms.confirm_callback = lambda n, a, prev: (asked.append(n), False)[1]
+    assert _gate("web_fetch", {"url": PUBCHEM.format(240)}, perms) is not None
+    child = SA._derive_perms(perms, "acceptEdits")
+    assert _gate("web_fetch", {"url": PUBCHEM.format(244)}, child) is not None
+
+
+def test_naming_pubchem_in_a_message_lets_it_be_read_unasked(proxy):
+    asked: list = []
+    perms = _perms(asked)
+    A._note_user_named_urls(perms, "Prüf die Stoffdaten an PubChem.")
+    assert "pubchem.ncbi.nlm.nih.gov" in EP.user_named_hosts(perms)
+    assert _gate("web_fetch", {"url": PUBCHEM.format(240)}, perms) is None
+    child = SA._derive_perms(perms, "acceptEdits")
+    assert _gate("web_fetch", {"url": PUBCHEM.format(244)}, child) is None
+    assert asked == []
+    # A host the message did not name is still asked.
+    _gate("web_fetch", {"url": "https://example.org/x"}, perms)
+    assert len(asked) >= 1
