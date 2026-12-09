@@ -362,3 +362,20 @@ def test_an_unknown_format_is_refused_rather_than_silently_skipped(
     with pytest.raises(Exception) as caught:
         gp_export.write_all(profile, tmp_path / "out", formats=("json", "png"))
     assert "png" in str(caught.value)
+
+
+def test_an_output_without_a_level_of_theory_says_not_stated(profile):
+    """No method echo in the output: the cell says so, never a blank.
+
+    A guard of behaviour ``export`` already has (not a proof test): since
+    ``discover`` reads the ORCA 6 echo, the fixture states its method, so the
+    empty case is built here by clearing method and basis on the records.
+    A blank cell would read as "gas phase, some method".
+    """
+    bare = dataclasses.replace(profile, records=tuple(
+        dataclasses.replace(record, method="", basis="")
+        for record in profile.records))
+    rows = {row["state"]: row["values"]
+            for row in gp_export.provenance(bare)["rows"]}
+    assert rows["aa"]["method"] == gp_export.NOT_STATED
+    assert rows["aa"]["basis"] == gp_export.NOT_STATED
