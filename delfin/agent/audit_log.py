@@ -604,12 +604,19 @@ def _read_private_span(path: Path, offset: int) -> "tuple[bytes, int]":
         offset = max(0, min(int(offset), size))
         chunks = []
         pos = offset
-        while True:
-            chunk = os.pread(fd, 1 << 20, pos) if pos else os.read(fd, 1 << 20)
+        # Bounded by `size`, not only by the end-of-file read: a short read at
+        # EOF is the exit, and leaving that one condition to carry the whole
+        # loop means any defect in it (or in the arithmetic below) spins on a
+        # file that stopped growing. `size` is what `fstat` said a moment ago,
+        # so the loop cannot outlive the file it is reading.
+        while pos < size:
+            chunk = os.pread(fd, min(1 << 20, size - pos), pos) if pos else \
+                os.read(fd, min(1 << 20, size))
             if not chunk:
-                return b"".join(chunks), size
+                break
             chunks.append(chunk)
             pos += len(chunk)
+        return b"".join(chunks), size
     finally:
         os.close(fd)
 
