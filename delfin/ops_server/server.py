@@ -2004,7 +2004,8 @@ def tool_eln_pending() -> str:
 
 def tool_eln_draft(element: str = "", name: str = "",
                    collection_id: int = 0, materials: str = "",
-                   approval: str = "", scheme: str = "") -> str:
+                   approval: str = "", scheme: str = "",
+                   structure: str = "", allow_duplicate: bool = False) -> str:
     """Create ONE element in the Chemotion ELN as a DRAFT.
 
     ``materials`` is a JSON OBJECT as a string (``{"reactants": [ids]}``).
@@ -2015,8 +2016,20 @@ def tool_eln_draft(element: str = "", name: str = "",
     nothing — the refusal arrives before any approval request.
     Without ``approval`` a request is filed and the refusal names the draft,
     its id and the person's command; with one, the same body is sent once.
+
+    ``structure`` is the sample's own SMILES, and it is what the duplicate
+    lookup compares: a collection that already holds it answers
+    ``duplicate_found`` naming the existing sample (id, name, amount) instead
+    of filing a second one. It is a CALL argument and not a field, because
+    fields are the body the create route receives and that body is a shape a
+    capture must establish. ``allow_duplicate`` is the chemist's answer
+    "create a second one anyway": the same call with it set files the draft.
     """
     args: dict = {"element": element, "name": name}
+    if structure:
+        args["structure"] = structure
+    if allow_duplicate:
+        args["allow_duplicate"] = True
     if collection_id:
         args["collection_id"] = collection_id
     if materials:

@@ -73,6 +73,16 @@ SOURCES = {
                   "X-Total / X-Total-Pages headers)",
     "search": "app/api/chemotion/search_api.rb (POST /api/v1/search/<plural>, "
               "body = query, answer {<plural>: [...], total_elements: N})",
+    "search.params": "app/api/chemotion/search_api.rb @3657b15, `params "
+                     ":search_params`: `requires :selection, type: Hash` "
+                     "(line 34) and `requires :collection_id, type: String` "
+                     "(line 90), beside `optional :page` / `:per_page` / "
+                     ":molecule_sort` / `:is_public`. Grape's presence "
+                     "validator takes a key's PRESENCE (`params.key?`), and a "
+                     "body without them is answered 400 \"selection is "
+                     "missing, collection_id is missing\" -- measured on a "
+                     "test instance 2026-12-09, which is why every search body "
+                     "is built by :func:`search_body`",
     "samples": "app/api/chemotion/sample_api.rb and "
                "app/api/entities/sample_entity.rb",
     "reactions": "app/api/chemotion/reaction_api.rb and "
@@ -550,10 +560,7 @@ class Client:
         ``total_elements`` becomes :attr:`Page.total`.
         """
         element = _element_name(element)
-        body = dict(query or {})
-        body.setdefault("selection", dict(DEFAULT_SELECTION))
-        body.setdefault("page", page)
-        body.setdefault("per_page", per_page)
+        body = search_body(query=query, page=page, per_page=per_page)
         answer = self._send("POST", f"/api/v1/search/{element}", body=body)
         data = answer.body if isinstance(answer.body, dict) else {}
         rows = data.get(element)
@@ -626,9 +633,15 @@ class Client:
         if wanted is None:
             raise ClientError(f"element id must be an integer, not "
                               f"{element_id!r}", route=f"search {element}")
-        body = {"checkedAll": False, "checkedIds": [wanted],
-                "uncheckedIds": [], "included_ids": [wanted],
-                "excluded_ids": []}
+        # The id selection rides in ``selection.included_ids``: that is the
+        # shape ``:search_params`` declares for it, and the top-level
+        # ``included_ids`` a bare body used to carry is not a key the route
+        # validates. Both spellings are read by ``Usecases::Search::ByIds``
+        # on the server side; the nested one is the one that validates.
+        body = search_body(query={"selection": {
+            "included_ids": [wanted], "excluded_ids": [],
+            "checkedIds": [wanted], "uncheckedIds": [],
+            "checkedAll": False}})
         page = self.search(element, body, per_page=MAX_PER_PAGE)
         for row in page.rows:
             if _as_int(row.get("id")) == wanted:
@@ -637,6 +650,43 @@ class Client:
             f"no {_singular(element)} with id {wanted} in the answer; it may "
             "not exist, or this account may not read it",
             status=404, route=f"search {element}")
+
+
+def search_body(*, collection_id: Any = None, query: Any = None,
+                page: Optional[int] = None,
+                per_page: Optional[int] = None) -> dict:
+    """The ONE body a ``POST /api/v1/search/<plural>`` request may carry.
+
+    ``search_api.rb``'s ``:search_params`` DECLARE two required top-level
+    keys -- ``selection`` (a Hash) and ``collection_id`` (a String) -- and
+    Grape's presence validator takes a key's presence, so a body carrying
+    only ``{page, per_page}`` is answered 400 "selection is missing,
+    collection_id is missing". That is what a probe measured against a test
+    instance on 2026-12-09, and why the body is built here rather than at
+    each of the four callers (the probe, ``eln_find``, ``Client.search``
+    and ``Client.element``): one builder is one place to be right.
+
+    ``collection_id`` is left OUT when it is None instead of sent as null:
+    a search with no collection is a question the server has no answer to,
+    and sending null would make it look like a body that was considered.
+      What the caller passed in ``query`` is kept -- a key this function does
+      not know is not dropped (the same rule ``eln_write.draft_body`` holds
+      to) -- and ``selection`` falls back to ``DEFAULT_SELECTION`` when the
+      caller had none: the server requires the KEY (``requires :selection``)
+      and the test instance answered 400 without it, so the default carries
+      the measured contents rather than an empty hash a broader search
+      would answer with nothing.
+    """
+    body: dict = dict(query) if isinstance(query, dict) else {}
+    if not isinstance(body.get("selection"), dict):
+        body["selection"] = dict(DEFAULT_SELECTION)
+    if collection_id is not None and body.get("collection_id") is None:
+        body["collection_id"] = collection_id
+    if page is not None:
+        body.setdefault("page", int(page))
+    if per_page is not None:
+        body.setdefault("per_page", int(per_page))
+    return body
 
 
 def _element_name(element: str) -> str:
