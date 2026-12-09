@@ -411,10 +411,18 @@ or during the squash merge without touching anything published. The squash the
 gate composes takes the message once, which is why this is disclosed here
 rather than left to a reader to discover in `git log`.
 
-## The base moved, and the one place the two designs meet
+## The base moved, and the merge that resolved it
+
+**The base is merged into the branch (`ed4ef93fb`, parents `1ffbdf67c` and
+`8a57d896e`).** `git merge-base --is-ancestor origin/land/w196 HEAD` answers
+yes, and the bundle's diff against the base is 7 product files and 4 test files —
+measured with the harness's own `product_files` and `added_or_changed_tests`.
+Earlier attempts diffed against a base the branch did not contain, which is what
+made the consuming selection empty; merging is the fix for that, not a separate
+question.
 
 `origin/land/w196` advanced to `8a57d896e` while this bundle was being measured.
-It no longer merges textually into the branch, and the conflict is real, not a
+That base conflicted with the branch in one file, and the conflict was real, not a
 line-number drift:
 
 `tests/fixtures/unmounted_capabilities.txt` gained three entries on the base —
