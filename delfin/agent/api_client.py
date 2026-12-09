@@ -8872,7 +8872,7 @@ def _network_session_approved(perms) -> set:
         got = set()
         try:
             perms._network_session_approved = got
-        except Exception:
+        except Exception:  # best-effort: an unsettable object keeps no memory, so every call is asked again
             pass
     return got
 
