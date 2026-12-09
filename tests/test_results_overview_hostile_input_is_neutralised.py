@@ -221,6 +221,14 @@ def test_pdflatex_runs_without_shell_escape_and_reads_only_its_directory(
     # before subprocess.run. The stub keeps this argv pin machine-independent.
     monkeypatch.setattr(shutil, "which",
                         lambda name: "/usr/bin/pdflatex" if name == "pdflatex" else None)
+    # Second host dependency: the format seed's kpsewhich probe finds
+    # nothing on a compute node, and fmt_problem makes the export skip
+    # pdflatex. Injectable candidates (see _seed_pdflatex_format) bind the
+    # argv pin to the code, not the host's TeX Live.
+    fmt_file = tmp_path / "pdflatex.fmt"
+    fmt_file.write_bytes(b"% dummy format for the seed\n")
+    monkeypatch.setattr(tab, "_pdflatex_format_candidates",
+                        lambda: [str(fmt_file)])
 
     class _Ctx:
         calc_dir = str(tmp_path)

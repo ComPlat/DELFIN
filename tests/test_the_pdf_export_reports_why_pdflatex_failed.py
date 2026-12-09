@@ -192,6 +192,15 @@ def test_the_security_pins_survive_in_the_argv(tmp_path, monkeypatch):
     # TeX-Live machine. The stub binds the test to the argv, not the host.
     monkeypatch.setattr(shutil, "which",
                         lambda name: "/usr/bin/pdflatex" if name == "pdflatex" else None)
+    # The format seed is the second host dependency: without a real TeX Live
+    # its kpsewhich probe finds nothing, fmt_problem makes the export skip
+    # pdflatex entirely, and this argv pin never sees a pdflatex call. The
+    # seed's candidates are injectable for exactly this (tab_results_overview
+    # _seed_pdflatex_format docstring), so point it at a dummy format file.
+    fmt_file = tmp_path / "pdflatex.fmt"
+    fmt_file.write_bytes(b"% dummy format for the seed\n")
+    monkeypatch.setattr(tab, "_pdflatex_format_candidates",
+                        lambda: [str(fmt_file)])
 
     panel = _panel_with_one_row(tmp_path)
     panel._on_export_latex()
