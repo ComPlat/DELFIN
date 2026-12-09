@@ -5,7 +5,8 @@ Input: a tool name, its arguments as a model sent them, and the session's
 (:mod:`delfin.lab.tools`).
 
 ==========  ==================================================================
-eln_find    one collection, or the samples / reactions in it, or the ones a
+eln_find    the person's collections (element "collections"), one
+            collection, or the samples / reactions in it, or the ones a
             question selects -- a READ, nothing changes on the server
 eln_read    one sample or reaction by id with its analyses; a READ
 eln_pending the writes waiting for a person's approval, in words they can
@@ -160,6 +161,12 @@ def _find(args: dict, transport=None) -> dict:
     client = _client(transport)
     collection = str(args.get("collection") or "").strip()
     element = str(args.get("element") or "").strip() or "samples"
+    if element in ("collections", "collection") and not collection:
+        # "Which collections do I have?" -- the first question a person
+        # asks, and the one a search cannot answer: the server's search
+        # needs a collection id (HTTP 400 without one). The agent had no
+        # way to the list `delfin-agent eln collections` prints.
+        return {"element": "collections", **_collections(client)}
     query = args.get("query")
     if isinstance(query, str) and query.strip():
         try:
@@ -178,6 +185,12 @@ def _find(args: dict, transport=None) -> dict:
         body.setdefault("collection_id", row.get("id"))
     else:
         body = dict(query or {})
+    if body.get("collection_id") is None:
+        # Refused here rather than by the server's 400: the answer names
+        # the collections, so the next call can pick one.
+        return {"error": "a search needs a collection: pass `collection` "
+                         "(its name or id), one of those listed",
+                **_collections(client)}
     rows = client.search_all(element, body, max_pages=int(
         args.get("max_pages") or 20))
     out["rows"] = _condense(element, rows)
@@ -191,6 +204,20 @@ def _find(args: dict, transport=None) -> dict:
                        f"{body!r}; an empty answer can also mean the element "
                        "is not visible to this account")
     return out
+
+
+def _collections(client) -> dict:
+    """The person's collections, own and shared, as id and label."""
+    answer = client.collections() or {}
+
+    def rows(key: str) -> list:
+        return [{"id": (c or {}).get("id"),
+                 "label": (c or {}).get("label") or (c or {}).get("name")}
+                for c in (answer.get(key) or []) if isinstance(c, dict)]
+
+    own, shared = rows("own"), rows("shared_with_me")
+    return {"collections": own, "shared_with_me": shared,
+            "count": len(own) + len(shared)}
 
 
 def _condense(element: str, rows: list) -> list:
