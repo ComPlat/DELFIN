@@ -12,17 +12,17 @@ set -euo pipefail
 #   INSTALL_MOLFORMER            (default: 0)  MoLFormer (HuggingFace transformers)
 #   INSTALL_CHEMBERTA            (default: 0)  ChemBERTa (HuggingFace transformers)
 #   INSTALL_UNIMOL               (default: 0)  Uni-Mol
-#   INSTALL_REINVENT             (default: 0)  REINVENT4
+#   INSTALL_REINVENT             (default: 0)  REINVENT4, own environment (Python 3.12)
 #   INSTALL_SYNTHEMOL            (default: 0)  SyntheMol
-#   INSTALL_GEOMOL               (default: 0)  GeoMol
-#   INSTALL_TORSIONAL_DIFFUSION  (default: 0)  torsional-diffusion
-#   INSTALL_MATTERGEN            (default: 0)  MatterGen
-#   INSTALL_CDVAE                (default: 0)  CDVAE
-#   INSTALL_AIZYNTHFINDER        (default: 0)  AiZynthFinder
-#   INSTALL_LOCALRETRO           (default: 0)  LocalRetro
+#   INSTALL_GEOMOL               (default: 0)  GeoMol: no package exists, only says so
+#   INSTALL_TORSIONAL_DIFFUSION  (default: 0)  torsional-diffusion: no package exists, only says so
+#   INSTALL_MATTERGEN            (default: 0)  MatterGen, own environment (Python 3.10)
+#   INSTALL_CDVAE                (default: 0)  CDVAE, own environment (Python 3.8)
+#   INSTALL_AIZYNTHFINDER        (default: 0)  AiZynthFinder, own environment (Python 3.12)
+#   INSTALL_LOCALRETRO           (default: 0)  LocalRetro: no package exists, only says so
 #   INSTALL_RXNMAPPER            (default: 0)  RXNMapper
 #   INSTALL_DEEPCHEM             (default: 0)  DeepChem
-#   INSTALL_ADMETLAB             (default: 0)  ADMETlab
+#   INSTALL_ADMETLAB             (default: 0)  ADMETlab: a web service, only says so
 #   INSTALL_MOLSIMPLIFY          (default: 0)  molSimplify
 #   INSTALL_ARCHITECTOR          (default: 0)  architector
 #   INSTALL_EPIC_MACE            (default: 0)  epic-MACE, in an environment of its own
@@ -288,10 +288,13 @@ fetch_checked() {
 }
 
 install_own_env() {
-  # install_own_env SWITCH LABEL ENV_NAME MODULE "CONDA_SPECS" "PIP_DEPS" SPEC_OR_URL SHA256
+  # install_own_env SWITCH LABEL ENV_NAME MODULE "CONDA_SPECS" "PIP_DEPS" SPEC_OR_URL SHA256 [project]
   # The tool goes in with --no-deps after its exactly pinned dependencies; with a SHA256 the
-  # SPEC_OR_URL is an archive that is downloaded and checked first.
+  # SPEC_OR_URL is an archive that is downloaded and checked first. "project" keeps that
+  # archive unpacked at ENV/project and installs the tool editable from there, for a tool
+  # that reads its configs from its repository (CDVAE's conf/, MatterGen's sampling_conf/).
   local switch="$1" label="$2" name="$3" module="$4" specs="$5" deps="$6" pip_spec="$7" sha="$8"
+  local layout="${9:-}"
   if [ "${!switch:-0}" != "1" ]; then
     log "${switch}: skipped (${switch}=0)"
     return 0
@@ -336,9 +339,23 @@ install_own_env() {
       return 0
     fi
   fi
-  log "installing ${label} (${pip_spec}) into ${env_dir}..."
-  epic_mace_python "${py}" -m pip install --no-cache-dir --no-deps "${target}" \
-    2>&1 | tee -a "${log_file}" || true
+  if [ "${layout}" = "project" ] && [ -n "${sha}" ]; then
+    local project="${env_dir}/project"
+    rm -rf "${project}"
+    mkdir -p "${project}"
+    if ! tar -xzf "${target}" -C "${project}" --strip-components=1 >>"${log_file}" 2>&1; then
+      warn "${label} installation failed: ${target} could not be unpacked; see ${log_file}"
+      return 0
+    fi
+    target="${project}"
+    log "installing ${label} (${pip_spec}) into ${env_dir}, editable from ${project}..."
+    epic_mace_python "${py}" -m pip install --no-cache-dir --no-deps --use-pep517 -e "${target}" \
+      2>&1 | tee -a "${log_file}" || true
+  else
+    log "installing ${label} (${pip_spec}) into ${env_dir}..."
+    epic_mace_python "${py}" -m pip install --no-cache-dir --no-deps "${target}" \
+      2>&1 | tee -a "${log_file}" || true
+  fi
   if epic_mace_python "${py}" -c "import ${module}" >/dev/null 2>&1; then
     log "${label} installed: ${py}"
   else
@@ -466,6 +483,83 @@ install_oet() {
   unset SETUPTOOLS_SCM_PRETEND_VERSION_FOR_OET
 }
 
+# REINVENT4, MatterGen, CDVAE and AiZynthFinder, each in an environment of its
+# own, the way rxembed is: pip cannot put any of them beside DELFIN. REINVENT4
+# (Apache-2.0), MatterGen (MIT) and CDVAE (MIT) come from a pinned GitHub
+# archive held to its SHA-256 (REINVENT4 and CDVAE are not on PyPI, and the
+# MatterGen wheel there leaves out the sampling_conf/ it reads; MatterGen and
+# CDVAE are installed editable from the unpacked archive, beside the configs
+# they read). MatterGen pins a CUDA 11.8 build of torch 2.2.1 and numpy<2;
+# AiZynthFinder (MIT) needs Python < 3.13 and numpy<2; CDVAE needs Python 3.8,
+# torch 1.8 and torch-geometric 2.0. DELFIN finds them at
+# ${ROOT}/.mamba_env/<name>/bin/python (delfin/common/external_builders.py,
+# PROGRAMS); DELFIN_<NAME>_PYTHON points it elsewhere.
+#
+# Every version is exact, as pip resolved each tool in a clean environment of
+# this Python, and the tool itself goes in with --no-deps after them. Some pins
+# fill gaps in the tools' own metadata, each found by running the tool:
+# REINVENT4 4.9 imports scipy without naming it; AiZynthFinder 4.4.1 (numpy<2)
+# gets a pyarrow that needs numpy 2 unless it is held below 20; MatterGen's
+# pytorch-lightning 2.0 imports pkg_resources, gone from setuptools 81 on; and
+# CDVAE (December 2021 code) needs the torchmetrics, monty, ruamel.yaml, numpy,
+# sentry-sdk and protobuf of its time, and wandb, which its default config logs to.
+REINVENT_REF="${REINVENT_REF:-v4.9}"
+REINVENT_URL="${REINVENT_URL:-https://github.com/MolecularAI/REINVENT4/archive/refs/tags/${REINVENT_REF}.tar.gz}"
+REINVENT_SHA256="${REINVENT_SHA256:-729ebdfa934bce598fc08a5b6b0dbc13d884f14fa54cda1756d922b8581cdf5b}"
+REINVENT_CONDA_SPECS="${REINVENT_CONDA_SPECS:-python=3.12.16 pip}"
+REINVENT_PIP_DEPS="${REINVENT_PIP_DEPS:-torch==2.13.0 torchvision==0.28.0 tensorboard==2.22.0 rdkit==2026.9.3 numpy==2.5.5 molvs==0.1.1 xxhash==3.8.2 pydantic==2.14.4 python-dotenv==1.2.4 matplotlib==3.11.2 apted==1.0.3 mmpdb==2.1 pandas==3.1.2 polars==1.44.2 Pillow==13.0.0 PyYAML==6.0.4 psutil==7.2.2 requests==2.34.2 tqdm==4.70.1 pytest==9.2.0 pytest-mock==3.17.0 setuptools==84.2.1 scipy==1.18.1}"
+AIZYNTHFINDER_SPEC="${AIZYNTHFINDER_SPEC:-aizynthfinder==4.4.1}"
+AIZYNTHFINDER_CONDA_SPECS="${AIZYNTHFINDER_CONDA_SPECS:-python=3.12.16 pip}"
+AIZYNTHFINDER_PIP_DEPS="${AIZYNTHFINDER_PIP_DEPS:-dask==2026.11.0 deprecated==1.3.1 ipywidgets==7.8.5 jinja2==3.1.6 jupyter==1.1.1 jupytext==1.19.8 matplotlib==3.11.2 networkx==2.8.8 notebook==6.5.7 numpy==1.26.4 onnxruntime==1.32.0 pandas==2.3.3 paretoset==1.2.5 pillow==12.3.0 rdchiral==1.1.0 rdkit==2023.9.6 reaction-utils==1.9.4 requests==2.34.2 seaborn==0.13.2 tables==3.11.1 tqdm==4.70.1 pyarrow==19.0.1}"
+MATTERGEN_REF="${MATTERGEN_REF:-v1.0.3}"
+MATTERGEN_URL="${MATTERGEN_URL:-https://github.com/microsoft/mattergen/archive/refs/tags/${MATTERGEN_REF}.tar.gz}"
+MATTERGEN_SHA256="${MATTERGEN_SHA256:-e2f1a651f6b777346c515e746f817f0a9837ccb7586ed6482d993054b408c96b}"
+MATTERGEN_CONDA_SPECS="${MATTERGEN_CONDA_SPECS:-python=3.10.22 pip}"
+MATTERGEN_PIP_DEPS="${MATTERGEN_PIP_DEPS:---extra-index-url https://download.pytorch.org/whl/cu118 -f https://data.pyg.org/whl/torch-2.2.0+cu118.html torch==2.2.1+cu118 torchvision==0.17.1+cu118 torchaudio==2.2.1+cu118 torch_cluster==1.6.3+pt22cu118 torch_scatter==2.1.2+pt22cu118 torch_sparse==0.6.18+pt22cu118 torch_geometric==2.8.1 ase==3.29.0 autopep8==2.3.2 cachetools==7.3.6 contextlib2==21.6.0 emmet-core==0.85.1 fire==0.7.1 huggingface-hub==2.6.0 hydra-core==1.3.1 hydra-joblib-launcher==1.1.5 jupyterlab==4.6.7 lmdb==3.0.0 matplotlib==3.8.4 matscipy==1.1.1 mattersim==1.1.2 monty==2024.7.30 notebook==7.6.6 numpy==1.26.4 omegaconf==2.3.0 pymatgen==2024.10.29 pylint==4.1.5 pytest==9.2.0 pytorch-lightning==2.0.6 seaborn==0.13.2 setuptools==80.9.0 SMACT==3.2.0 sympy==1.14.0 tqdm==4.70.1 wandb==0.31.3}"
+CDVAE_REF="${CDVAE_REF:-f857f598d6f6cca5dc1ea0582d228f12dcc2c2ea}"
+CDVAE_URL="${CDVAE_URL:-https://github.com/txie-93/cdvae/archive/${CDVAE_REF}.tar.gz}"
+CDVAE_SHA256="${CDVAE_SHA256:-0d2d535cce1a50787f0ea49fd2f6ed1efc69d9122e01696862f14d130246133e}"
+CDVAE_CONDA_SPECS="${CDVAE_CONDA_SPECS:-python=3.8.20 pip}"
+CDVAE_PIP_DEPS="${CDVAE_PIP_DEPS:--f https://download.pytorch.org/whl/torch_stable.html -f https://data.pyg.org/whl/torch-1.8.0+cu111.html torch==1.8.1+cu111 torch-scatter==2.0.8 torch-sparse==0.6.12 torch-cluster==1.5.9 torch-spline-conv==1.2.1 torch-geometric==2.0.1 pytorch-lightning==1.3.8 torchmetrics==0.5.1 hydra-core==1.1.0 hydra-joblib-launcher==1.1.5 pymatgen==2020.12.31 monty==2021.8.17 ruamel.yaml==0.17.21 numpy==1.23.5 scikit-learn==1.3.2 ase==3.22.1 smact==2.2.1 p-tqdm==1.3.3 python-dotenv==1.0.1 wandb==0.10.33 sentry-sdk==1.45.1 protobuf==3.20.3}"
+
+install_generative_tools() {
+  install_own_env INSTALL_REINVENT REINVENT4 reinvent reinvent \
+    "${REINVENT_CONDA_SPECS}" "${REINVENT_PIP_DEPS}" "${REINVENT_URL}" "${REINVENT_SHA256}"
+  install_own_env INSTALL_MATTERGEN MatterGen mattergen mattergen \
+    "${MATTERGEN_CONDA_SPECS}" "${MATTERGEN_PIP_DEPS}" "${MATTERGEN_URL}" "${MATTERGEN_SHA256}" project
+  install_own_env INSTALL_CDVAE CDVAE cdvae cdvae \
+    "${CDVAE_CONDA_SPECS}" "${CDVAE_PIP_DEPS}" "${CDVAE_URL}" "${CDVAE_SHA256}" project
+  cdvae_dotenv
+  install_own_env INSTALL_AIZYNTHFINDER AiZynthFinder aizynthfinder aizynthfinder \
+    "${AIZYNTHFINDER_CONDA_SPECS}" "${AIZYNTHFINDER_PIP_DEPS}" "${AIZYNTHFINDER_SPEC}" ""
+}
+
+# CDVAE reads PROJECT_ROOT, HYDRA_JOBS and WABDB_DIR (its spelling) from a .env
+# that python-dotenv finds by walking up from the cdvae package: one at the
+# environment's root names its project, and the runs and logs go beside it.
+cdvae_dotenv() {
+  [ "${INSTALL_CDVAE}" = "1" ] || return 0
+  local env_dir="${ROOT}/.mamba_env/cdvae"
+  [ -d "${env_dir}/project/conf" ] || return 0
+  mkdir -p "${env_dir}/runs/hydra" "${env_dir}/runs/wandb"
+  printf 'PROJECT_ROOT=%s\nHYDRA_JOBS=%s\nWABDB_DIR=%s\n' \
+    "${env_dir}/project" "${env_dir}/runs/hydra" "${env_dir}/runs/wandb" > "${env_dir}/.env"
+  log "CDVAE: its project (conf/, scripts/) is ${env_dir}/project, named in ${env_dir}/.env"
+}
+
+# GeoMol, torsional-diffusion and LocalRetro are repositories of training and
+# sampling scripts with no package, and ADMETlab 3.0 is a web service: there is
+# nothing to install. pip was asked for names no index has, which only failed.
+not_packaged() {
+  # not_packaged SWITCH LABEL WHERE
+  local switch="$1" label="$2" where="$3"
+  if [ "${!switch:-0}" != "1" ]; then
+    log "${switch}: skipped (${switch}=0)"
+    return 0
+  fi
+  log "${label}: no package exists to install (${where}); skipped"
+}
+
 # ---------------------------------------------------------------------------
 main() {
   local python_bin
@@ -477,26 +571,22 @@ main() {
   pip_install "${python_bin}" INSTALL_CHEMBERTA  "transformers" transformers torch
   pip_install "${python_bin}" INSTALL_UNIMOL     "unimol_tools" unimol_tools
 
-  # Generative
-  pip_install "${python_bin}" INSTALL_REINVENT      "reinvent"       reinvent
+  # Generative (REINVENT4), crystal generation (MatterGen, CDVAE) and
+  # retrosynthesis (AiZynthFinder), each in an environment of its own
+  install_generative_tools
   pip_install "${python_bin}" INSTALL_SYNTHEMOL     "synthemol"      synthemol
 
   # Conformers
-  pip_install "${python_bin}" INSTALL_GEOMOL               "geomol"               geomol
-  pip_install "${python_bin}" INSTALL_TORSIONAL_DIFFUSION  "torsional_diffusion"  torsional-diffusion
-
-  # Crystal Generation
-  pip_install "${python_bin}" INSTALL_MATTERGEN  "mattergen"  mattergen
-  pip_install "${python_bin}" INSTALL_CDVAE      "cdvae"      cdvae
+  not_packaged INSTALL_GEOMOL GeoMol "github.com/PattanaikL/GeoMol: scripts only"
+  not_packaged INSTALL_TORSIONAL_DIFFUSION torsional-diffusion "github.com/gcorso/torsional-diffusion: scripts only"
 
   # Retrosynthesis
-  pip_install "${python_bin}" INSTALL_AIZYNTHFINDER "aizynthfinder"  aizynthfinder
-  pip_install "${python_bin}" INSTALL_LOCALRETRO    "localretro"     localretro
+  not_packaged INSTALL_LOCALRETRO LocalRetro "github.com/kaist-amsg/LocalRetro: scripts only"
   pip_install "${python_bin}" INSTALL_RXNMAPPER     "rxnmapper"      rxnmapper
 
   # Screening
   pip_install "${python_bin}" INSTALL_DEEPCHEM  "deepchem"   deepchem
-  pip_install "${python_bin}" INSTALL_ADMETLAB  "admetlab3"  admetlab3
+  not_packaged INSTALL_ADMETLAB ADMETlab "admetlab3.scbdd.com: a web service"
 
   # Metal Complex ML
   pip_install "${python_bin}" INSTALL_MOLSIMPLIFY "molSimplify" molSimplify
@@ -516,17 +606,9 @@ main() {
   for mod_label in \
     "transformers:MoLFormer/ChemBERTa" \
     "unimol_tools:Uni-Mol" \
-    "reinvent:REINVENT4" \
     "synthemol:SyntheMol" \
-    "geomol:GeoMol" \
-    "torsional_diffusion:torsional-diffusion" \
-    "mattergen:MatterGen" \
-    "cdvae:CDVAE" \
-    "aizynthfinder:AiZynthFinder" \
-    "localretro:LocalRetro" \
     "rxnmapper:RXNMapper" \
     "deepchem:DeepChem" \
-    "admetlab3:ADMETlab" \
     "molSimplify:molSimplify" \
     "architector:architector" \
     "plotly:plotly"; do
@@ -547,7 +629,8 @@ main() {
   for env_label in "rxembed:rxembed:rxembed" "molassembler:scine_molassembler:Molassembler" \
       "metallogen:MetalloGen:MetalloGen" "orca_mlips:orca_mlips_plugins:orca-mlips" \
       "orca_mlips:mace:orca-mlips MACE" "orca_mlips_uma:fairchem.core:orca-mlips UMA" \
-      "oet:oet:orca-external-tools"; do
+      "oet:oet:orca-external-tools" "reinvent:reinvent:REINVENT4" "mattergen:mattergen:MatterGen" \
+      "cdvae:cdvae:CDVAE" "aizynthfinder:aizynthfinder:AiZynthFinder"; do
     local env_name="${env_label%%:*}" rest="${env_label#*:}"
     local env_module="${rest%%:*}" env_shown="${rest#*:}"
     if [ -x "${ROOT}/.mamba_env/${env_name}/bin/python" ] \
