@@ -313,7 +313,7 @@ HARTREE_BEFORE = {"kcal/mol": 627.5094740631, "kj/mol": 2625.4996394799,
 
 
 @pytest.mark.parametrize(("module_name", "constant", "before"), MIGRATED,
-                         ids=[f"{module.split('.')[-1]}.{name}"
+                         ids=[f"{module.split('.')[-1]}--{name}"
                               for module, name, _ in MIGRATED])
 def test_a_migrated_constant_is_the_number_it_was(module_name, constant, before):
     """Relative difference from the pre-change literal <= 1e-12.
