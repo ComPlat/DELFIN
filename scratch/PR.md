@@ -219,12 +219,23 @@ The five reasons are read from this file by `not_red_reasons` (`landcheck.py:115
 which wants the node id and at least four characters of reason **after it on the
 same line**. Applying that function and the gate's own verdict path to
 `scratch/landtest/result.json`, changing nothing but the `reason` field the duty
-itself fills at `:2167-2169`:
+itself fills at `:2167-2169`, measured on the **committed** ref
+(`git archive HEAD | tar -x -C .ref-check`, then
+`not_red_reasons('.ref-check', …)` → `blocking_findings` → `waived`):
 
 ```
 reasons read: 5 of 5
 ok: True   findings: 0
 ```
+
+**Why the same five came back three times.** The stage materialises a member as
+`git worktree add --detach <dest> <ref>` (`landcheck.py:788-807`), so it reads
+the **committed** `scratch/PR.md`, not the worktree copy. My reasons were written
+into the dirty copy and left uncommitted, so every duty run read the older
+committed text and reported the same five. Measured on the uncommitted copy: 0 of
+5; on the committed ref after `33b013f43`: 5 of 5. The report is now committed
+for that reason, and the integrator's report it had been standing in for is kept
+at `scratch/arms/uni-int/PR.md`.
 
 - `tests/test_one_source_for_energy_factors.py::test_a_migrated_constant_is_the_number_it_was` — a guard, not the RED: on the base the constant IS the literal, so `rel <= 1e-12` holds by identity (the file says so at `:321-328`). What it rules out is a migration that moved the number; named failing input: migrating a coarse ledger site (`627.5095`, rel 3.3e-8) instead of a held one.
 - `tests/test_one_source_for_energy_factors.py::test_the_energy_profile_unit_table_is_the_number_it_was` — same shape for the dict `chat_plots` indexes: `HARTREE_BEFORE` is the pre-change literal, so the base passes. It guards `energy_profile.HARTREE`; that table's object-identity RED is `test_the_energy_profile_table_holds_the_shared_objects`.
