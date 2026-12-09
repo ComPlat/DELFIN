@@ -1534,19 +1534,28 @@ def local_docs_search(query: str, max_results: int = 3,
 
 def _markdown_sections(text: str) -> list[tuple[str, str]]:
     """``(heading, body)`` per Markdown heading; the text before the first
-    heading is filed under the file's own title."""
+    heading is filed under ``opening``.
+
+    The heading rule is ``indexer._markdown_headings`` -- one rule for both
+    readers, so a heading this search names for a ``file://`` anchor is the
+    same heading the search index stores a section under. This function only
+    shapes that result: a body without its heading line (the caller puts the
+    heading in the page title) and the preamble under ``opening``.
+    """
+    from delfin.doc_server.indexer import _markdown_headings
+
+    text = text or ""
+    headings = _markdown_headings(text)
     out: list[tuple[str, str]] = []
-    heading, body = "", []
-    for line in (text or "").splitlines():
-        if line.startswith("#"):
-            if heading or body:
-                out.append((heading or "opening", "\n".join(body)))
-            heading = line.lstrip("#").strip()
-            body = []
-        else:
-            body.append(line)
-    if heading or body:
-        out.append((heading or "opening", "\n".join(body)))
+    if not headings:
+        # An empty file has no section at all, not an empty ``opening``: a
+        # page whose only word is ``opening`` would answer that word.
+        return [("opening", text)] if text else []
+    if headings[0][1] > 0:
+        out.append(("opening", text[:headings[0][1]]))
+    for i, (_level, _start, title, body_start) in enumerate(headings):
+        end = headings[i + 1][1] if i + 1 < len(headings) else len(text)
+        out.append((title, text[body_start:end]))
     return out
 
 

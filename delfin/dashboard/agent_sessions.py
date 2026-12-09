@@ -26,6 +26,7 @@ from typing import Any, Callable, Optional
 import ipywidgets as widgets
 
 from delfin.dashboard import agent_window as _agent_window
+from delfin.dashboard.widget_lifecycle import close_dropped, replace_children
 
 _OPEN_SESSIONS_PATH = Path.home() / ".delfin" / "agent_open_sessions.json"
 # Each open session is a full agent tab with its own engine and timers.
@@ -76,6 +77,7 @@ def login_node_refusal(open_here: int, *, kind: Optional[str] = None,
     if on_host is None:
         try:
             import socket
+
             from delfin.agent import session_presence
             me = socket.gethostname().split(".")[0]
             on_host = sum(1 for r in session_presence.open_sessions()
@@ -1583,7 +1585,9 @@ def _folders_like(typed: str) -> list[str]:
 
 #: The sidecar a session worktree carries (delfin.agent.session_worktree,
 #: which makes the tree; read below by read_worktree_sidecar).
-from delfin.agent.session_worktree import WORKTREE_SIDECAR as _WORKTREE_SIDECAR  # noqa: E402
+from delfin.agent.session_worktree import (
+    WORKTREE_SIDECAR as _WORKTREE_SIDECAR,  # noqa: E402
+)
 
 
 def _write_worktree_sidecar(info) -> None:
@@ -2612,12 +2616,20 @@ class RunningPanel:
         self._ordered = ordered
         seen_ids = {r["sessionId"] for r in rows}
         for sid in [s for s in self._rows if s not in seen_ids]:
-            self._rows.pop(sid, None)
-            for widgets_of in (self.buttons, self.stops, self.confirms, self.confirm_yes,
-                               self.confirm_no):
+            row = self._rows.pop(sid, None)
+            for widgets_of in (self.buttons, self.stops, self.confirms,
+                                 self.confirm_yes, self.confirm_no):
                 widgets_of.pop(sid, None)
-        if tuple(self.list_box.children) != tuple(children):
-            self.list_box.children = tuple(children)
+            # The row is the panel's own: nobody else hands it out, so it is
+            # closed here, where it is forgotten.
+            if row is not None:
+                close_dropped([row["box"]], [])
+        # Plain assignment: the rows and the "Headless runs" separator in
+        # this box are the panel's cache and the session list shows them
+        # too. Closing what this box no longer shows would take a cached
+        # row (or the separator) with it, and the next render would put the
+        # dead widget back on the page.
+        self.list_box.children = tuple(children)
         self.empty.layout.display = "none" if rows else ""
         count = f"{needs} need{'s' * (needs == 1)} you" if needs else ""
         if self.count.value != count:
@@ -2802,6 +2814,10 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         continuous_update=True), "delfin-session-resume")
     resume_search.layout.width = "100%"
     resume_rows_box = _classed(widgets.VBox(), "delfin-resume-rows", "delfin-resume-pop")
+    # The rows of resume_rows_box by (session, label, background), and its
+    # two notes: reused by every refresh (_refresh_resume_options).
+    resume_buttons: dict = {}
+    resume_notes: dict = {}
     resume_box = _classed(widgets.VBox([resume_search, resume_rows_box]),
                           "delfin-resume-combo")
     list_lock = threading.RLock()
@@ -3030,6 +3046,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             # closes; off, it ends with its last one. Said over the host
             # link, so this dashboard's own connection does not hold it.
             import time as _time
+
             from delfin.dashboard import kept_agent_sessions as K
             rec["kept"] = on
             rec["keep_sent"] = (on, _time.monotonic() + 5.0)
@@ -3290,6 +3307,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         shown = view["active"] == key
         if rec in sessions:
             sessions.remove(rec)
+        _forget_row(rec)
         if not sid:
             stage.children = tuple(r["tab"] for r in sessions)
             _render_list()
@@ -3337,6 +3355,19 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             return bool(summary) and summary.get("keep") is not False
         return bool(rec.get("kept"))
 
+    def _forget_row(rec: dict) -> None:
+        """Close the sidebar row of a record that is gone for good.
+
+        The list only displays a record's row; the record owns it, so the
+        close happens where the record is dropped -- not in ``_render_list``,
+        which also sees a record step out and back (``_wake``) and would close
+        a row that is about to be shown again. Called after the record has
+        left ``sessions``.
+        """
+        row = rec.get("row")
+        if row is not None:
+            close_dropped([row], [])
+
     def _set_class(widget, name: str, on: bool) -> None:
         if on:
             widget.add_class(name)
@@ -3361,8 +3392,14 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             for row in running_panel.ordered():
                 (running if row["running"] else stopped).append(row["box"])
             children = running + stopped
-            if tuple(list_box.children) != tuple(children):
-                list_box.children = tuple(children)
+            # Plain assignment, deliberately: neither kind of row is this
+            # box's to close. A running panel's row (and its "Headless runs"
+            # separator) is the panel's cache and is handed out again on the
+            # next render; a record's row is closed by ``_forget_row`` where
+            # the record is dropped for good, never here -- a record briefly
+            # out of ``sessions`` (``_wake`` takes it out to put the loaded
+            # session in its place) comes back with the same row.
+            list_box.children = tuple(children)
 
     running_panel.on_render = lambda: _render_list()
 
@@ -3439,6 +3476,13 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             return ""
 
     def _refresh_resume_options() -> None:
+        # The 3 s timer thread and the kernel thread (search, rename, close,
+        # resume) both refresh this list; unserialised, one refresh could
+        # close the buttons the other just put on screen.
+        with list_lock:
+            _refresh_resume_options_locked()
+
+    def _refresh_resume_options_locked() -> None:
         """The searchable resume list: newest first, deduplicated, named
         by something readable; the person's own sessions before the
         background runs, which are marked."""
@@ -3452,6 +3496,11 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
 
         def _button(row: dict) -> widgets.Button:
             label = row["title"] + (f" — {row['where']}" if row["where"] else "")
+            # The same row keeps its button: a refresh that built new ones
+            # each time left the old ones open in the kernel (widget_lifecycle).
+            key = (row["session_id"], label, bool(row["background"]))
+            if key in resume_buttons:
+                return resume_buttons[key]
             btn = widgets.Button(description=label, tooltip=(
                 "Resume this saved session"
                 + (" (a background run)" if row["background"] else "")))
@@ -3460,18 +3509,31 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
                 btn.add_class("delfin-resume-background")
             btn.on_click(lambda _b, _sid=row["session_id"]:
                          _on_resume({"new": _sid}))
+            resume_buttons[key] = btn
             return btn
+
+        def _note(kind: str, text: str) -> widgets.HTML:
+            note = resume_notes.get(kind)
+            if note is None:
+                note = resume_notes[kind] = _classed(widgets.HTML(), kind)
+            note.value = text
+            return note
 
         children += [_button(r) for r in own]
         if background:
-            children.append(_classed(widgets.HTML("Background runs"), "delfin-resume-group"))
+            children.append(_note("delfin-resume-group", "Background runs"))
             children += [_button(r) for r in background]
         if not children:
-            children.append(_classed(widgets.HTML(
+            children.append(_note("delfin-resume-empty",
                 "No saved session matches" if str(resume_search.value or "").strip()
-                else "No saved sessions"), "delfin-resume-empty"))
-        if tuple(resume_rows_box.children) != tuple(children):
-            resume_rows_box.children = tuple(children)
+                else "No saved sessions"))
+        shown = set(map(id, children))
+        # What leaves the list is closed below, so it must not be handed
+        # out again by the next refresh.
+        for cache in (resume_buttons, resume_notes):
+            for key in [k for k, w in cache.items() if id(w) not in shown]:
+                del cache[key]
+        replace_children(resume_rows_box, children)
 
     # -- the agent service --------------------------------------------------
 
@@ -3483,6 +3545,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         if via is None:
             return False
         import time as _time
+
         from delfin.dashboard import live_sessions as LS
         live["retry_at"] = _time.monotonic() + _RECONNECT_S
         try:
@@ -3788,6 +3851,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         True: let go and saved; False: not saved in time (said); None: the
         service refused the stop (said)."""
         import time as _time
+
         from delfin.dashboard import live_sessions as LS
         client = live["client"]
         try:
@@ -3956,6 +4020,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             pass
         if rec in sessions:
             sessions.remove(rec)
+        _forget_row(rec)
         _K.unwant(sid)
         if how == "record" and not shown:
             new = open_dormant(sid, workspace, name)
@@ -4119,6 +4184,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         ordinary not-running row when it turns out to be nowhere, or open in
         a dashboard that is still open."""
         import time as _time
+
         from delfin.dashboard import kept_agent_sessions as _K
         from delfin.dashboard import live_sessions as LS
         sid = rec["session_id"]
@@ -4202,6 +4268,9 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             stage.children = tuple(r["tab"] for r in sessions)
             _render_list()
             return None
+        # The session stands in the row's place now: the not-running record
+        # is gone for good, so its row is closed with it.
+        _forget_row(rec)
         if new in sessions:
             sessions.remove(new)
             sessions.insert(min(at, len(sessions)), new)
@@ -4221,6 +4290,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         loaded from its record once it ended where it ran (not kept). Until
         then its line says what happens (_transit_line)."""
         import time as _time
+
         from delfin.dashboard import kept_agent_sessions as _K
         from delfin.dashboard import live_sessions as LS
         for rec in [r for r in sessions if r.get("live") and r.get("into_chat")]:
@@ -4528,6 +4598,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             # Only this view goes: the session runs on in the service, its
             # worktree and its presence record are the worker's.
             sessions.remove(rec)
+            _forget_row(rec)
             stage.children = tuple(r["tab"] for r in sessions)
             if sessions and view["active"] == key:
                 activate(sessions[-1]["key"])
@@ -4556,6 +4627,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         except Exception:
             pass
         sessions.remove(rec)
+        _forget_row(rec)
         stage.children = tuple(r["tab"] for r in sessions)
         if not sessions:
             open_session()
@@ -4767,8 +4839,9 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         # The list under the box is for typing; the browser below it opens
         # in the home directory every time -- not in the last session's
         # folder or the checkout (those are quick access) -- and the box
-        # shows the home.
-        path_suggest.children = ()
+        # shows the home. The suggestion rows are built per render, so the
+        # ones the New click drops are closed.
+        replace_children(path_suggest, ())
         view["suggested"] = None
         folder_view["typed"] = None
         folder_view["at"] = ""
@@ -4835,10 +4908,11 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
                 # the engine's own window asks, asked once per start.
                 _say("")
                 from delfin.agent import local_project as _LP
-                consent_box.children = (widgets.HTML(
+                # The previous question's row is closed, not just dropped.
+                replace_children(consent_box, (widgets.HTML(
                     "<div style='font-size:11px'>"
                     f"{html.escape(_LP.consent_question(_LP.plan(target)))}"
-                    "</div>"), consent_yes, consent_no)
+                    "</div>"), consent_yes, consent_no))
                 consent_box.layout.display = ""
                 start_btn.layout.display = "none"
                 return
@@ -4869,7 +4943,14 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         open_session(target)
 
     def _hide_consent(_btn=None) -> None:
-        consent_box.children = ()
+        # The row is assembled once and only hidden: Continue and Cancel are
+        # permanent -- replace_children would close them, and the next Start
+        # would put them back dead (widget_lifecycle closes what a swap
+        # drops). The question line above them may go: it is rebuilt per
+        # start, so it is dropped through replace_children, which closes it.
+        replace_children(consent_box,
+                         tuple(w for w in consent_box.children
+                               if isinstance(w, widgets.Button)))
         consent_box.layout.display = "none"
         start_btn.layout.display = ""
 
@@ -4912,7 +4993,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
                          "delfin-path-option")
             b.on_click(lambda _b, _p=path: _pick_folder(_p))
             buttons.append(b)
-        path_suggest.children = tuple(buttons)
+        replace_children(path_suggest, buttons)
 
     def _refresh_folder_choices(change=None) -> None:
         """The list under the box follows what is typed, like a shell's Tab:
@@ -5031,13 +5112,15 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
                          "delfin-folder-quick")
             b.on_click(lambda _b, _p=path: _browse(_p))
             buttons.append(b)
-        folder_quick.children = tuple(buttons)
+        replace_children(folder_quick, buttons)
 
     def _select(path: str) -> None:
         """The folder Start uses: the box shows it. Gone into a folder,
         the suggestions of what was typed are done with."""
         _set_box(path)
-        path_suggest.children = ()
+        # The rows were built for what was typed, so they are closed, not
+        # only taken out of children.
+        replace_children(path_suggest, ())
         view["suggested"] = None
 
     def _set_box(path: str) -> None:
@@ -5046,6 +5129,9 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             workdir_box.value = path
         finally:
             view["browser_sets"] = False
+        # No suggestion list is cleared here: a click on a row keeps the
+        # list above it, so the second click of a double-click lands on
+        # the row the first one did.
         _mark_selected()
 
     def _choose_row(button, path: str) -> None:
@@ -5120,7 +5206,9 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             c.on_click(lambda _b, _p=where: _browse(_p))
             bar.append(c)
         folder_up.disabled = shown["up"] is None
-        folder_bar.children = tuple(bar) + (folder_go,)
+        # The crumbs are built for this bar alone; folder_go is on the page
+        # either way and is kept by the swap.
+        replace_children(folder_bar, tuple(bar) + (folder_go,))
         reveal = ""
         if came_from and came_from.startswith(shown["path"].rstrip(os.sep) + os.sep):
             rest = came_from[len(shown["path"].rstrip(os.sep)) + 1:]
@@ -5142,7 +5230,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             tail.append(_classed(widgets.HTML(
                 "More folders than shown -- type the path above."),
                 "delfin-folder-empty"))
-        folder_list.children = tuple(rows.values()) + tuple(tail)
+        replace_children(folder_list, tuple(rows.values()) + tuple(tail))
         if select:
             _select(shown["path"])
         else:
