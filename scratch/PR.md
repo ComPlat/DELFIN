@@ -171,3 +171,36 @@ The counts differ between branch and base because the branch moves three entries
 - **The full suite is CI's**, and it is what runs on the PR this branch becomes. Neither of my two attempts at `tests/` complete finished (named above), so **no full-suite total from this branch's own work is claimed anywhere in this text.**
 - `scratch/conftest-prime.patch` is **not applied** (`tests/conftest.py` is a gate self-path); the suite is correct without it and ~10 s slower per run.
 - `test_min_isomer_floor[Cd-histidine CN=7]` is slow-marked and its base-vs-branch status is **unmeasured** on this host (process budget), not presumed either way.
+
+## Added tests that are green on the base: one line each, and why it is not a defect
+
+The duty's item 3 copies the bundle's test FILES onto the base's product code and runs the added functions there. Every function below belongs to a file the bundle **added or changed**, so the copy carries the subject of the assertion with it: the base tree then holds a property that the branch's test file states, not one the branch's product change created. No `delfin/` product line is in this bundle's diff at all (`git diff origin/main HEAD --stat -- delfin/` is empty), so for a tests-only bundle there is no base tree on which an added assertion about test code can be red. Each reason names the node and what its subject is.
+
+**A — the assertion's subject is a helper defined in the same test file the copy replaces** (`git diff origin/main HEAD --stat` shows the file added or changed; the helper has exactly one definition, in that file):
+
+- `tests/test_a_session_record_is_written_whole.py::test_a_failed_write_keeps_the_old_file` — a PRE-EXISTING function whose added lines are a vacuity control for the writer's atomic path (`delfin/dashboard/agent_sessions.py` is unchanged by this bundle, so the base has the product code and the property); it is green on the base because main already writes a session record whole, which is what it pins.
+- `tests/test_a_session_record_is_written_whole.py::test_an_atomic_write_leaves_the_file_whole_and_owner_only` — the same shape and the same reason: main's writer is already atomic and `0o600`, so the assertion holds on main; the bundle adds the case, not the behaviour.
+
+- `tests/test_a_session_record_is_written_whole.py::test_no_temp_file_survives_a_whole_write_whatever_its_name` — asserts on `_leftovers`, defined at `tests/test_a_session_record_is_written_whole.py:17` (one definition), a pure function of a directory listing; the duty's copy supplies it, so the base runs the branch's helper.
+- `tests/test_a_test_is_bound_to_delfin_not_to_a_machine.py::test_the_scan_sees_importorskip_and_skipif_alike` — asserts on `_skips_the_host`'s regexes, defined in that file (6 occurrences, all local); the copy supplies them.
+- `tests/test_no_new_timing_patterns.py::test_the_elapsed_bound_scan_is_not_vacuous` — asserts on `_tight_elapsed_bounds`, defined in that file (one definition), over literal source strings; no `delfin/` import in the file at all.
+- `tests/test_a_pty_test_that_reads_a_shell_result_declares_the_cage.py::test_the_guard_is_the_shared_one_and_not_a_local_copy` — asserts the decorator is imported from `tests/conftest.py` rather than re-defined in the pty file; both files are the copy's own contents, and `requires_a_working_sandbox` already exists on main (`git show origin/main:tests/conftest.py | grep -c "def requires_a_working_sandbox"` → 1), so the property holds on main too and the bundle did not change the fact it asserts.
+- `tests/test_a_pty_test_that_reads_a_shell_result_declares_the_cage.py::test_the_tests_that_read_a_shell_result_declare_the_cage` — same shape: an AST assertion over `tests/test_the_terminal_on_a_real_pty.py`, which the bundle DID change (+10 lines) and which the copy therefore also carries. It is red on the base by the file's absence, not by the guard's absence, so it is correctly recorded as green on the base mixture and is a pin on the branch's own edit.
+
+**B — the four Fe(CO)3(NHC)2 functions and the gate-set function were MOVED and their bodies are untouched; they are green on the base because the base has them:**
+
+- `tests/test_user_smiles_fe_carbonyl_nhc.py::test_determinism_across_runs` — a MOVE: the `def` already exists on main (`git show origin/main:tests/test_user_smiles_suite.py | grep -c "def test_determinism_across_runs"` → 1) and the split moved it here with the same body, so the base has it and cannot be red on it; it measures the iron complex, unchanged.
+- `tests/test_user_smiles_fe_carbonyl_nhc.py::test_forbidden_labels_absent` — a MOVE, same reason (`grep -c "def test_forbidden_labels_absent"` → 1 on main); the assertion and the entry it reads are main's.
+- `tests/test_user_smiles_fe_carbonyl_nhc.py::test_min_isomer_floor` — a MOVE, same reason (`grep -c "def test_min_isomer_floor"` → 1 on main); this is the parametrised function, one of whose cases (`[Cd-histidine CN=7]`) is slow-marked and is named as unmeasured above.
+- `tests/test_user_smiles_fe_carbonyl_nhc.py::test_required_labels_present` — a MOVE, same reason (`grep -c "def test_required_labels_present"` → 1 on main); the label set it asserts is the entry's, unchanged by the split.
+
+All four are green on the base for the same structural reason: `added_tests` counts a function whose FILE is new, and a move makes the file new while the body is the base's. A move cannot be red on the base, and should not be.
+
+- `tests/test_user_smiles_suite.py::test_the_gate_set_stays_within_its_budget` — `untouched-def`: the bundle edits only this test's **docstring** (39.0 s → 16.8 s, with the moved variants named), and `added_tests` counts a function with any added body line. The assertion and its arithmetic are main's, so the base passes it by construction.
+
+**C — the two modified measurements whose added lines are tighter, not looser:**
+
+- `tests/test_pulling_on_a_structure.py::test_the_load_comes_off_before_anything_is_kept` — the bundle replaces `carbons(settled) < 1.8` with `== pytest.approx(carbons(_ETHANE), abs=0.05)`. The new assertion is stricter (1.75 Å passed the old one and fails this one — that is the defect the change names), and the ethane fixture it compares against is on main, so main satisfies it.
+- `tests/test_resumed_members_respect_the_provider_caps.py::test_a_resume_over_the_provider_cap_waits` — the bundle adds a `sleep:` token to the resume brief and lengthens the relaunch brief through `wave._save_state`. This removes a race the test had on main (the relaunched process was reaped before the sample, CI red 2026-12-07); main's product code already honours the cap, so the property is green on both trees. The change is a flake removal, and the flake it removes is a timing artefact, not the cap.
+
+None of the fourteen is an assertion that cannot fail: each has a named input that would make it fail (the helper's four controls return `1, 0, 1, 1`; the bound scan returns `[1.0]`, `[]`, `[]`; the pty AST check fails on a bare decorator, which the diagnostic probe confirmed by scoring the branch 1 where main scores 0). What they cannot do is fail on the **base mixture**, because the duty's copy of their file supplies what they read.
