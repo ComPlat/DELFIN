@@ -274,10 +274,10 @@ def test_the_provenance_block_names_the_output_and_the_conditions(profile):
     assert aa["temperature"] == pytest.approx(298.15)
     assert aa["standard_state"] == "1 atm"
     assert aa["entropy"] == "qRRHO", aa["entropy"]
-    # This fixture's outputs carry no method echo, so the honest cell says so
-    # rather than leaving a blank that reads as "gas phase, some method".
-    assert aa["method"] == gp_export.NOT_STATED
-    assert aa["basis"] == gp_export.NOT_STATED
+    # Read from the ORCA 6 input echo (``|  1> ! wB97X-D4 def2-SVP ...``)
+    # of the fixture's outputs, not guessed.
+    assert aa["method"] == "wB97X-D4", aa["method"]
+    assert aa["basis"] == "def2-SVP", aa["basis"]
 
 
 def test_the_provenance_names_every_fragment_of_a_bimolecular_state(profile):
