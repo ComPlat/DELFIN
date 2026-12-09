@@ -73,6 +73,16 @@ SOURCES = {
                   "X-Total / X-Total-Pages headers)",
     "search": "app/api/chemotion/search_api.rb (POST /api/v1/search/<plural>, "
               "body = query, answer {<plural>: [...], total_elements: N})",
+    "search.params": "app/api/chemotion/search_api.rb @3657b15, `params "
+                     ":search_params`: `requires :selection, type: Hash` "
+                     "(line 34) and `requires :collection_id, type: String` "
+                     "(line 90), beside `optional :page` / `:per_page` / "
+                     ":molecule_sort` / `:is_public`. Grape's presence "
+                     "validator takes a key's PRESENCE (`params.key?`), and a "
+                     "body without them is answered 400 \"selection is "
+                     "missing, collection_id is missing\" -- measured on a "
+                     "test instance 2026-12-09, which is why every search body "
+                     "is built by :func:`search_body`",
     "samples": "app/api/chemotion/sample_api.rb and "
                "app/api/entities/sample_entity.rb",
     "reactions": "app/api/chemotion/reaction_api.rb and "
@@ -104,6 +114,14 @@ DEFAULT_TIMEOUT_S = 30.0
 
 #: The largest page the server will serve (``max_per_page: 100``).
 MAX_PER_PAGE = 100
+
+#: The ``selection`` a search sends when the caller gave none: every element
+#: of the type in the collection. The search route requires the key
+#: (``search_api.rb``: ``requires :selection, type: Hash``); without it a
+#: Chemotion test instance answered HTTP 400 "selection is missing" on
+#: 2026-12-09, so a search for the samples of a collection never worked.
+DEFAULT_SELECTION = {"elementType": "all", "name": "",
+                     "search_by_method": "substring"}
 
 #: The credential's NAME in DELFIN's credential store. The value is never
 #: written here; this is the key a person stores under.
@@ -350,7 +368,8 @@ class Client:
             if not value:
                 raise ClientError(
                     f"no {TOKEN_NAME} in the credential store; store it with "
-                    "`delfin-agent key set` (the value never goes in a prompt)")
+                    "`delfin-agent credentials set` or Settings > Diagnosis & API key "
+                    "(the value never goes in a prompt)")
             self._token = value
         return self._token
 
@@ -541,20 +560,45 @@ class Client:
         ``total_elements`` becomes :attr:`Page.total`.
         """
         element = _element_name(element)
+        # One body builder for every search (the w277 rule a1 merges), with
+        # #1159/#1161's default selection kept at this layer: a caller with
+        # no selection of its own still gets all elements of the type, and
+        # a selection the caller passed is kept untouched (checked below
+        # by `test_a_selection_the_caller_gave_is_kept`). The tool layer
+        # (`eln_tools._find`) builds its own body and does not pass through
+        # here for a caller-supplied query, so the two paths stay distinct.
         body = dict(query or {})
+        body.setdefault("selection", dict(DEFAULT_SELECTION))
+        if not body.get("collection_id"):
+            body["collection_id"] = None
         body.setdefault("page", page)
         body.setdefault("per_page", per_page)
         answer = self._send("POST", f"/api/v1/search/{element}", body=body)
         data = answer.body if isinstance(answer.body, dict) else {}
         rows = data.get(element)
+        total = _as_int(data.get("total_elements")) or answer.total
+        total_pages = answer.total_pages
+        if isinstance(rows, dict):
+            # The current search API answers one block per element type,
+            # ``{"samples": {"elements": [...], "totalElements": N,
+            # "pages": P, ...}, "reactions": {...}, ...}`` (measured on a
+            # test instance 2026-12-09). Taking the block itself as the rows
+            # turned its six keys into six "samples" of an empty collection.
+            block = rows
+            rows = block.get("elements")
+            if _as_int(block.get("totalElements")) is not None:
+                total = _as_int(block.get("totalElements"))
+            if _as_int(block.get("pages")) is not None:
+                total_pages = _as_int(block.get("pages"))
         if rows is None:
             for value in data.values():
                 if isinstance(value, list):
                     rows = value
                     break
-        total = _as_int(data.get("total_elements")) or answer.total
-        return Page(rows=list(rows or []), total=total,
-                    total_pages=answer.total_pages, page=page,
+        if not isinstance(rows, list):
+            rows = []
+        return Page(rows=list(rows), total=total,
+                    total_pages=total_pages, page=page,
                     per_page=per_page)
 
     def search_all(self, element: str, query: dict, *, max_pages: int = 20,
@@ -601,9 +645,15 @@ class Client:
         if wanted is None:
             raise ClientError(f"element id must be an integer, not "
                               f"{element_id!r}", route=f"search {element}")
-        body = {"checkedAll": False, "checkedIds": [wanted],
-                "uncheckedIds": [], "included_ids": [wanted],
-                "excluded_ids": []}
+        # The id selection rides in ``selection.included_ids``: that is the
+        # shape ``:search_params`` declares for it, and the top-level
+        # ``included_ids`` a bare body used to carry is not a key the route
+        # validates. Both spellings are read by ``Usecases::Search::ByIds``
+        # on the server side; the nested one is the one that validates.
+        body = search_body(query={"selection": {
+            "included_ids": [wanted], "excluded_ids": [],
+            "checkedIds": [wanted], "uncheckedIds": [],
+            "checkedAll": False}})
         page = self.search(element, body, per_page=MAX_PER_PAGE)
         for row in page.rows:
             if _as_int(row.get("id")) == wanted:
@@ -612,6 +662,40 @@ class Client:
             f"no {_singular(element)} with id {wanted} in the answer; it may "
             "not exist, or this account may not read it",
             status=404, route=f"search {element}")
+
+
+def search_body(*, collection_id: Any = None, query: Any = None,
+                page: Optional[int] = None,
+                per_page: Optional[int] = None) -> dict:
+    """The ONE body a ``POST /api/v1/search/<plural>`` request may carry.
+
+    ``search_api.rb``'s ``:search_params`` DECLARE two required top-level
+    keys -- ``selection`` (a Hash) and ``collection_id`` (a String) -- and
+    Grape's presence validator takes a key's presence, so a body carrying
+    only ``{page, per_page}`` is answered 400 "selection is missing,
+    collection_id is missing". That is what a probe measured against a test
+    instance on 2026-12-09, and why the body is built here rather than at
+    each of the four callers (the probe, ``eln_find``, ``Client.search``
+    and ``Client.element``): one builder is one place to be right.
+
+    ``collection_id`` is left OUT when it is None instead of sent as null:
+    a search with no collection is a question the server has no answer to,
+    and sending null would make it look like a body that was considered.
+    What the caller passed in ``query`` is kept -- a key this function does
+    not know is not dropped (the same rule ``eln_write.draft_body`` holds
+    to) -- and ``selection`` is created empty when the caller had none,
+    because the server requires its presence, not its contents.
+    """
+    body: dict = dict(query) if isinstance(query, dict) else {}
+    if not isinstance(body.get("selection"), dict):
+        body["selection"] = {}
+    if collection_id is not None and body.get("collection_id") is None:
+        body["collection_id"] = collection_id
+    if page is not None:
+        body.setdefault("page", int(page))
+    if per_page is not None:
+        body.setdefault("per_page", int(per_page))
+    return body
 
 
 def _element_name(element: str) -> str:
