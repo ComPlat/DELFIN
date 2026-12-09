@@ -70,7 +70,8 @@ def test_the_facade_itself_is_still_guarded():
 
 
 @pytest.mark.parametrize("name", ["delfin/agent/notes.py",
-                                  "delfin/agent/verify_guardian.py"])
+                                  "delfin/agent/verify_guardian.py"],
+                         ids=["notes", "verify_guardian"])
 def test_a_file_that_only_looks_like_a_guard_is_not_protected(name):
     """The zone is a list of guards, not a name prefix.
 
@@ -78,6 +79,16 @@ def test_a_file_that_only_looks_like_a_guard_is_not_protected(name):
     ``startswith("verify_guard")`` test, which would protect an unrelated
     neighbour and make ``protected_reason`` say "a guard" about a file that
     decides nothing.
+
+    The ids are spelled without a dot on purpose. pytest's parametrize id
+    becomes part of the node id, and a reader that splits the node's last
+    path segment on "." -- the land duty's ``subtree_case`` does, to separate
+    a class from its function, and ``landcheck.added_tests`` records the
+    UNparametrized id for such a function -- cuts inside ``notes.py`` and
+    matches nothing. The cases then report "no case in the report" and the
+    landing gate cannot see this test at all: a green-by-absence, which is
+    the opposite of what it is here to prove. The path stays a full path in
+    ``name``; only the label is short.
     """
     assert auto_guard.protected_reason(name) == ""
 
