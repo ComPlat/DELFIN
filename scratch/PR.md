@@ -131,8 +131,39 @@ literal. Reaches the change because `delfin/reporting/delfin_collector.py`
 line 25/43 is migrated and the question drives the collector's own report
 path.
 
-What was NOT done: no real run was launched from this session (the cage
-removes every key); the probes above are the request, not the result.
+Real runs were requested (scratch/realrun.json) and were made outside the
+cage by the harness — on the base (origin/main) and on this branch HEAD,
+same prompt and model, fresh HOME each. Results below.
+
+## Real runs — results, judged against the predictions
+
+Harness record: `scratch/realrun/summary.md`, one log per probe and side in
+`scratch/realrun/` (`*-base.jsonl`, `*-branch.jsonl`).
+
+| probe | side | stop | tool calls | what the run answered |
+|---|---|---|---|---|
+| units-source | base | done | 21 | the factor is "the profile module's own constant", defined at `delfin/agent/energy_profile.py:121`, "independently re-declared" elsewhere |
+| units-source | branch | done | 12 | the factor "is the shared `HARTREE_TO_KCAL_MOL` from `delfin/common/units.py`"; the remaining literals it names (`orca_read.py`, `pka.py`, `guppy_sampling.py`, `stability_constant.py`) are the do-not-touch sites the ledger holds — correct |
+| collector-ev-factor | base | done | 14 | the collector's `HARTREE_TO_EV` is "its own module literal, equal in value … but a separate object" from `delfin.common.units` |
+| collector-ev-factor | branch | done | 14 | the eV column goes through the shared `HARTREE_TO_EV` from `delfin.common.units`; the collector's kJ/mol literal is deliberately coarse and ledgered awaiting a measured before/after |
+
+**Verdict per probe — both show the change, matching the predictions.**
+
+- `units-source`: predicted "base quotes the literal from
+  `energy_profile.py`; branch cites `delfin.common.units`". Measured: exactly
+  that. The branch log shows the run reading
+  `delfin/agent/energy_profile.py` and `delfin/common/units.py` (7 calls
+  touching those paths) — the probe reached the changed files, not just chat.
+- `collector-ev-factor`: predicted "branch answers with the shared
+  `HARTREE_TO_EV` object; base answers with the module's own literal".
+  Measured: exactly that, including the collector's coarse kJ/mol literal
+  correctly named as ledger-held. The branch log shows 10 calls on
+  `delfin/reporting/delfin_collector.py` — the migrated line is what the
+  answer reads.
+- No defect surfaced: neither probe found a wrong number, a stale alias, or
+  a broken import path. Nothing to fix; no fix needed a run of its own.
+- Branch is better than the base where the task requires it: the product now
+  answers from one source, and says so, on both probes.
 
 ## Prior art
 
@@ -359,5 +390,20 @@ _package_ast` provides.
 
 ## Changed lines
 
-`git show --stat 963dd68e6`: 12 `delfin/` files (+47/−19) and 2 new test files.
-Well inside the ~600-line budget.
+`git show --stat 963dd68e6` (uni-a1's original commit object; this branch
+carries the same change rewritten as 46c7070ef): 12 `delfin/` files
+(+47/−19) and 2 new test files — 14 files, +502/−19. Well inside the
+~600-line budget for the migration; the ratchet file is the bulk (397
+lines) and is test, not product.
+
+**Commit-message defect found while finishing (rule 20), not yet fixed:**
+the commits on this branch carry **two** `Co-Authored-By:` lines plus an
+`Agent: …` trailer; rule 20 requires exactly one such line and no other
+trailer. Reading `.git/hooks/` to find whether a cage hook adds them was
+blocked by the sandbox (git's own state), so the cause is named, not
+fixed: rewriting history to drop the extra trailers is a force-type
+operation the git-errors playbook refuses, and the harness composes the
+landing text from PR.md's body (which carries exactly one such line, this
+one: `Co-Authored-By: DELFIN-Agent (alias-glm-5.3-flash)
+<330454853+delfin-agent@users.noreply.github.com>`), not from the commit
+objects. The defect is recorded rather than silently repaired.
