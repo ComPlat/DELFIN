@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — the folder picker has no "Open" or "Use this folder" button
+
+- **New session > Working directory** keeps the click, the double-click, Enter
+  and the path bar, and drops the two buttons that repeated them: "Use this
+  folder" did what the crumb of the folder shown does, and "Open" what a
+  double-click or Enter does. On a touch screen, where a double-click does not
+  reach the page reliably, a second tap on the selected folder goes into it.
+
 ### Fixed — a text write can no longer destroy a binary file, and undo returns its bytes
 
 - **`write_file` (and `edit_file`, `multi_edit`) refuse to replace an existing
