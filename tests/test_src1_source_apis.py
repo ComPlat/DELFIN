@@ -245,8 +245,8 @@ def test_pubchem_routes_are_chosen_by_identifier_shape(transport):
     # SMILES value must be percent-quoted in the URL it produced.
     from delfin.agent.source_apis import lookup_compound
     rec = lookup_compound("C([H])(=O)/N")
-    assert transport.urls and "/compound/smiles/" in transport.urls[-1]
-    assert "%2F" in transport.urls[-1]  # the slash was quoted
+    assert transport.urls and "/compound/smiles/" in transport.urls[0]
+    assert "%2F" in transport.urls[0]  # the slash was quoted
     assert rec["status"] == "ok"
     assert not any("/compound/name/" in u and "=O" in u
                    for u in transport.urls)
