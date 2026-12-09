@@ -103,17 +103,39 @@ def _big_log(tmp_path, *, size: int = BIG) -> Path:
     path = tmp_path / "state" / "audit.log"
     path.parent.mkdir(parents=True, exist_ok=True)
     i = 0
-    # Big records on purpose: 40 MB through the real writer in a couple of
-    # thousand appends rather than a hundred thousand. What is being measured
-    # is the reader (which reads bytes), and the writer's per-append work is
-    # the same either way -- a slow fixture would only make the suite slower.
+    # Big records on purpose: the log reaches ``size`` in a few hundred
+    # appends rather than thousands. What is being measured is the reader
+    # (which reads bytes), and the writer's per-append work is the same
+    # either way.
+    #
+    # The filler goes in ``extra``, not in ``command``: ``make_record`` caps
+    # ``command`` at 500 characters (``command[:500]``), so a 20 kB command
+    # filler produced ~700-byte records -- 7,880 appends and 4.7 s to reach
+    # 5.5 MB, measured 2026-12-09. ``extra`` is merged untrimmed (272 appends,
+    # 0.22 s for the same bytes). That 21x is what put this file over the
+    # land duty's 300 s mutant limit.
     filler = "x" * 20_000
     # ``size`` + one record: the writer checkpoints on a byte threshold, so a
     # log can end exactly ON a checkpoint. That case is tested on purpose
     # below; here the log carries a tail, which is what a live log has.
+    #
+    # The loop is bounded: a mutant that stops the writer from growing the file
+    # would otherwise spin here until the harness killed it, and a killed run
+    # reports no verdict at all -- one hang hid every mutant after it
+    # (measured 2026-12-09). At 20 kB a record, 5,000 appends is 100 MB: an
+    # order of magnitude above ``size``, and unreachable unless the writer
+    # stopped writing.
+    appends = 0
     while not path.exists() or path.stat().st_size <= size:
+        appends += 1
+        assert appends <= 5_000, (
+            f"the log stopped growing at {path.stat().st_size if path.exists() else 0} "
+            f"bytes after {appends} appends, wanted more than {size}: the "
+            "writer is not appending, so nothing about the reader can be "
+            "measured here")
         AL.append(AL.make_record(tool="bash", decision="auto",
-                                 command=f"echo record {i} {filler}"),
+                                 command=f"echo record {i}",
+                                 extra={"output": filler}),
                   log_path=path)
         i += 1
     return path
