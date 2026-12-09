@@ -274,22 +274,33 @@ def test_a_sample_draft_keeps_the_values_the_agent_passed(eln, captured):
 
     A purity the agent measured must reach the server as measured; a value
     this build invented over it would be a wrong number in the ELN.
+
+    ``fields`` is the route ``eln_tools._draft`` takes a caller's own
+    attributes on (the flat spelling names only name/collection_id/materials/
+    body/description/observation, and the MCP signature names fewer still),
+    so this is the shape a draft with a measured purity actually arrives in.
     """
     from delfin.lab import eln_tools
 
     url, fake = eln
     out = json.loads(eln_tools.execute(
         "eln_draft",
-        {"element": "sample", "name": "weighed", "collection_id": 3,
-         "purity": 0.95, "target_amount_value": 12.5,
-         "target_amount_unit": "mg", "description": "from the balance",
-         "location": "shelf B"}))
+        {"element": "sample", "collection_id": 3,
+         "fields": {"name": "weighed", "purity": 0.95,
+                    "target_amount_value": 12.5,
+                    "target_amount_unit": "mg",
+                    "description": "from the balance",
+                    "location": "shelf B"}}))
+    assert out.get("code") == "needs_approval", out
     body = out["draft"]["body"]
     assert body["purity"] == 0.95
     assert body["target_amount_value"] == 12.5
     assert body["target_amount_unit"] == "mg"
     assert body["description"] == "from the balance"
     assert body["location"] == "shelf B"
+    # And the field the caller did NOT set is still filled, not dropped.
+    assert body["is_top_secret"] is False
+    assert body["container"]["container_type"] == "root"
 
 
 # ---------------------------------------------------------------------------
