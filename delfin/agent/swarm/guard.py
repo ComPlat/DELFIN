@@ -1046,8 +1046,64 @@ def _tick(start_tasks: bool) -> dict:
     did["stalls"] = raise_stalls(found, st.setdefault("stalls", {}))
     did["friction"] = _ledger(lim)
     did["rework"] = _rework_wave_starts()
+    # Lazy, like ``rework`` below: proposal imports guard (for ``_attention``),
+    # so a module-level import here would be the cycle.
+    from . import proposal as _proposal
+    did["proposals"] = _take_requests()
+    try:
+        did["decisions"] = len(_proposal.open_requests())
+    except _proposal.StoreDamaged as exc:
+        # The inbox is the one store a person's question is in. A damaged one
+        # is said, not answered "nothing is waiting": the members held on those
+        # requests would look like members nobody asked about.
+        did["decisions"] = None
+        did["decisions_error"] = str(exc)[:300]
+        _attention("session_state", "Swarm decision inbox damaged: requests "
+                   "unreadable", str(exc)[:400])
     _save(st)
     return did
+
+
+def _take_requests() -> list[dict]:
+    """Take every member's pending request into the inbox, once each.
+
+    Runs every tick, for each run, over the members whose session has ended:
+    a request is a file in the member's own worktree (``proposal.REQUEST_REL``)
+    and the member cannot write the harness's store itself. Idempotent -- the
+    inbox answers "this member already has an open request" -- so the tick that
+    sees the same file again adds no row and raises no second notice.
+
+    A member held on its request is skipped: the question is open and only a
+    person's answer moves it, so re-reading the file every minute would cost a
+    read per held member per tick for an answer that cannot have changed.
+    """
+    from . import proposal as _proposal
+
+    took: list[dict] = []
+    for run in wave.runs():
+        try:
+            state = wave.load_state(run)
+        except (wave.WaveError, OSError, ValueError) as exc:
+            took.append({"run": run, "error": f"state unreadable: {str(exc)[:160]}"})
+            continue
+        for tid, a in (state.get("agents") or {}).items():
+            try:
+                if _proposal.held(run, tid):
+                    continue           # open, and only a person moves it
+                wt = Path(a.get("worktree") or wave.run_dir(run) / tid)
+                if not wave._member_file(wt, _proposal.REQUEST_REL):
+                    continue
+                got = _proposal.request(run, tid, wt)
+            except Exception as exc:   # noqa: BLE001 -- one member never stops the tick
+                took.append({"run": run, "id": tid,
+                             "error": f"{type(exc).__name__}: {str(exc)[:160]}"})
+                continue
+            if "error" in got:
+                took.append({"run": run, "id": tid, "error": got["error"]})
+            else:
+                took.append({"run": run, "id": tid, "request": got.get("id")})
+    return took
+
 
 
 def _rework_wave_starts() -> list[dict]:
