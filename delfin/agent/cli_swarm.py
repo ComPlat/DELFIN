@@ -927,8 +927,18 @@ def _cmd_land_test(args: argparse.Namespace, land) -> int:
               file=sys.stderr)
         return 1
     wt = Path(a["worktree"])
+    # The base is resolved ONCE for both halves below: the test duty and the
+    # self-check measure against the same commit, and the ref is fetched once
+    # per landing rather than twice (measured 2026-12-07: two fetches of
+    # origin/main seconds apart, and two chances to disagree about the base).
     try:
-        duty = land.test_duty(wt, args.base, run=args.run, tid=args.member)
+        resolved = land._resolved_base(wt, args.base, run=args.run)
+    except ValueError as exc:
+        print(f"ERROR: the base is not usable: {exc}", file=sys.stderr)
+        return 1
+    try:
+        duty = land.test_duty(wt, args.base, run=args.run, tid=args.member,
+                              resolved=resolved)
     except Exception as exc:
         print(f"ERROR: the test duty did not run: {exc}", file=sys.stderr)
         return 1
@@ -941,6 +951,11 @@ def _cmd_land_test(args: argparse.Namespace, land) -> int:
         print(f"  THIS BRANCH: {duty['why']}")
     elif duty["ok"]:
         print("  green on the branch; the full suite is CI's")
+    elif duty.get("why"):
+        # A refusal whose reason is never printed is a silent exit 1: the
+        # lander reads "0 consuming test file(s)" and cannot tell a base it
+        # never resolved from a branch that changed nothing.
+        print(f"  REFUSED: {duty['why']}")
     if not duty["recorded"]:
         print("  (the wall-clock record did not reach the run's event log)")
         return 1
@@ -948,7 +963,8 @@ def _cmd_land_test(args: argparse.Namespace, land) -> int:
     if getattr(args, "no_selfcheck", False):
         return code
     try:
-        got = land.land_check(wt, args.base, run=args.run, tid=args.member)
+        got = land.land_check(wt, args.base, run=args.run, tid=args.member,
+                              resolved=resolved)
     except Exception as exc:
         print(f"ERROR: the self-check did not run: {exc}", file=sys.stderr)
         return 1
