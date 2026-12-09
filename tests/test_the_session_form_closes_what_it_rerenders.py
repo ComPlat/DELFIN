@@ -243,7 +243,7 @@ def test_the_button_a_person_just_clicked_is_not_closed_under_them(form):
     rows = [r for r in form["folders"].children
             if "delfin-folder-row" in r._dom_classes]
     assert rows and all(r.comm is not None for r in rows)
-    assert form["folder_go"].comm is not None
+    assert form["folder_up"].comm is not None
     assert form["workdir"].comm is not None
     # Clicking a row still selects its folder (a live handler).
     row.click()
