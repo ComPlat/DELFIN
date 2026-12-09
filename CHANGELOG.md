@@ -44,6 +44,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   installed path, extension load, mpi4py's libmpi, version) from `/`, with a
   relative interpreter path resolved first.
 
+### Fixed — dftb+ is installed as a build the system's glibc can load
+
+- **Below glibc 2.35 the installer keeps to `dftbplus<26`, and an environment
+  whose dftb+ the loader refuses is built again.** conda-forge's dftbplus 26.1
+  needs libmvec from glibc 2.35 but declares no `__glibc` constraint, so on
+  RHEL 9 (glibc 2.34; HAICORE) micromamba installed it and it stopped at load
+  (`/lib64/libmvec.so.1: version 'GLIBC_2.35' not found`) while the installer
+  reported it installed. 25.1 needs `GLIBC_2.29` at most. A system with glibc
+  2.35 or newer gets the newest dftbplus as before.
+
 ### Fixed — a text write can no longer destroy a binary file, and undo returns its bytes
 
 - **`write_file` (and `edit_file`, `multi_edit`) refuse to replace an existing
