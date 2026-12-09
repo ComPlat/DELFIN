@@ -67,15 +67,19 @@ def transport(monkeypatch):
             "body": FAKE_CROSSREF},
         "https://api.crossref.org/works/10.9999%2Finvented.doi": {
             "status": 404},
-        "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/aspirin/property/MolecularFormula,InChIKey,MolecularWeight/JSON": {
+        "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/aspirin/property/MolecularFormula,InChIKey,MolecularWeight,SMILES,IUPACName/JSON": {
             "body": FAKE_PUBCHEM_BY_NAME},
-        "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/inchikey/BSYNRYMUTXBXSQ-UHFFFAOYSA-N/property/MolecularFormula,InChIKey,MolecularWeight/JSON": {
+        "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/inchikey/BSYNRYMUTXBXSQ-UHFFFAOYSA-N/property/MolecularFormula,InChIKey,MolecularWeight,SMILES,IUPACName/JSON": {
             "body": FAKE_PUBCHEM_BY_NAME},
-        "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/not-a-molecule/property/MolecularFormula,InChIKey,MolecularWeight/JSON": {
+        "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/not-a-molecule/property/MolecularFormula,InChIKey,MolecularWeight,SMILES,IUPACName/JSON": {
             "status": 404},
+        # The CAS number is one of the synonyms (source_apis._pubchem_cas).
+        "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/2244/synonyms/JSON": {
+            "body": {"InformationList": {"Information": [
+                {"CID": 2244, "Synonym": ["aspirin", "50-78-2"]}]}}},
         "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/smiles/"
         + urllib.parse.quote("C([H])(=O)/N", safe="") + "/property/"
-        "MolecularFormula,InChIKey,MolecularWeight/JSON": {
+        "MolecularFormula,InChIKey,MolecularWeight,SMILES,IUPACName/JSON": {
             "body": FAKE_PUBCHEM_BY_NAME},
     })
     from delfin.agent import source_apis
