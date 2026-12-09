@@ -406,7 +406,7 @@ def _xtb_charge(text: str):
 
 
 def _orca_charge(text: str):
-    """``Total Charge           Charge          ....    0`` -> ``0``.
+    r"""``Total Charge           Charge          ....    0`` -> ``0``.
 
     Read by ``delfin.agent.energy_profile.total_charge``, the one parser of
     that line in the tree. A local ``Total\s+Charge\s+\.+`` pattern missed
