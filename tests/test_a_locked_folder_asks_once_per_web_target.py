@@ -235,3 +235,29 @@ def test_a_yes_after_untrusted_text_is_not_asked_again_by_the_host_check(
     url = "https://chemicalsafety.ilo.org/dyn/icsc/showcard.display"
     assert _gate("web_fetch", {"url": url}, perms) is None
     assert len(asked) == 1
+
+
+ICSC = "https://chemicalsafety.ilo.org/dyn/icsc/showcard.display?p_card_id={}&p_version=2&p_lang=en"
+
+
+def test_pages_of_a_host_allowed_after_untrusted_text_are_asked_once(proxy):
+    """One safety-data site came as ten dialogs in one turn, one per card."""
+    asked: list = []
+    perms = _perms(asked)
+    perms.turn_untrusted_sources = ("web_fetch",)
+    for card in ("0102", "1670", "0103", "0044", "0563"):
+        assert _gate("web_fetch", {"url": ICSC.format(card)}, perms) is None
+    assert len(asked) == 1
+
+
+def test_after_untrusted_text_a_data_carrying_url_to_an_allowed_host_is_asked(
+        proxy):
+    asked: list = []
+    perms = _perms(asked)
+    perms.turn_untrusted_sources = ("web_fetch",)
+    assert _gate("web_fetch", {"url": ICSC.format("0102")}, perms) is None
+    n = len(asked)
+    _gate("web_fetch", {"url": "https://chemicalsafety.ilo.org/x?"
+                               "d=q8ZpX3kLmN2vB7cR9tY4wQ1eH6jU0sFdGaPo"},
+          perms)
+    assert len(asked) > n

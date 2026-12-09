@@ -23235,6 +23235,24 @@ class _DocToolExecutor:
                 pass
         if sig in approved:
             return None
+        # A host the person already allowed this session is read again
+        # without a dialog, as long as the URL carries no data: one
+        # safety-data site came up ten times in one turn, once per page
+        # (2026-12-09). A URL whose query carries encoded data is still
+        # asked, so an instruction in what was read cannot ship data to a
+        # host the person trusted.
+        if base == "web_fetch":
+            _host_key = _network_session_key(base, args)
+            if (_host_key is not None
+                    and _host_key in _network_session_approved(perms)):
+                try:
+                    from . import web_tools as _wt_t
+                    _carries = _wt_t.url_payload_reason(
+                        str(args.get("url") or ""))
+                except Exception:  # best-effort: unjudged URLs are asked
+                    _carries = "unjudged"
+                if not _carries:
+                    return None
         if perms.action_denied_earlier("tainted", sig):
             _record_security_event("denied_again", base, out.label[:120])
             return (f"'{out.label}' was already refused by the user in this "
