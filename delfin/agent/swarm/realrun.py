@@ -563,25 +563,6 @@ def _one(probe: dict, side: str, code: Path, provider: str, model: str, key: str
     try:
         home, ws = tmp / "home", tmp / "ws"
         home.mkdir()
-        # A granted credential rides as its NAME with the placeholder value
-        # in the run's credential FILE, not only in the environment: the CLI
-        # spawns its MCP servers through a scrubbed environment that strips
-        # every ``*_TOKEN``-named variable (api_client._cli_backend_env →
-        # scrubbed_child_env), so an env-var grant never reaches the process
-        # that reads the credential (``load_credential`` falls through to
-        # this file). The value is still worth nothing -- the forwarder adds
-        # the real one at the HTTP boundary -- but the client's fail-closed
-        # check must find it to run at all. Measured 2026-12-09: both sides
-        # of every probe refused at the credential store and no probe
-        # reached a live ELN read.
-        if creds:
-            cred_dir = home / ".delfin"
-            cred_dir.mkdir()
-            cred_file = cred_dir / "credentials.json"
-            cred_file.write_text(
-                json.dumps({name: PLACEHOLDER for name in sorted(creds)}),
-                encoding="utf-8")
-            cred_file.chmod(0o600)
         if probe.get("workspace") == "repo":
             subprocess.run(["cp", "-a", f"{code}/.", str(ws)], check=True)
         else:
