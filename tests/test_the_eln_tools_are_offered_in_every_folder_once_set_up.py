@@ -118,3 +118,65 @@ def test_a_search_without_a_collection_is_refused_with_the_list(eln_with_token):
     assert "needs a collection" in out["error"]
     assert [c["label"] for c in out["collections"]] == ["All", "Synthesis"]
     assert all(m == "GET" for m, _ in fake.calls)     # no search was sent
+
+
+class _SearchingEln(_FakeEln):
+    """Answers a search the way the server does: 400 without ``selection``."""
+
+    def __init__(self):
+        super().__init__()
+        self.bodies = []
+        self.samples = [{"id": 5, "name": "S1"}]
+
+    def send(self, method, url, body, headers, timeout):
+        import json
+        if "/api/v1/search/" not in url:
+            return super().send(method, url, body, headers, timeout)
+        self.calls.append((method, url))
+        sent = json.loads(body or b"{}")
+        self.bodies.append(sent)
+        if "selection" not in sent:
+            return 400, {}, b'{"error": "selection is missing"}'
+        # The answer's shape as a test instance gave it (2026-12-09): one
+        # block per element type, the rows under ``elements``.
+        def block(rows):
+            return {"elements": rows, "totalElements": len(rows), "page": 1,
+                    "pages": 1 if rows else 0, "perPage": 100,
+                    "ids": [r["id"] for r in rows]}
+        return 200, {}, json.dumps({
+            "samples": block(self.samples), "reactions": block([]),
+            "screens": block([]), "wellplates": block([]),
+            "research_plans": block([]), "cell_lines": block([])}).encode()
+
+
+def test_a_search_in_a_named_collection_sends_a_selection(eln_with_token):
+    import json
+    fake = _SearchingEln()
+    out = json.loads(eln_tools.execute(
+        "eln_find", {"element": "samples", "collection": "All",
+                     "_transport": fake.send}))
+    assert out.get("count") == 1, out
+    assert fake.bodies[0]["collection_id"] == 2
+    assert fake.bodies[0]["selection"]["elementType"] == "all"
+
+
+def test_a_selection_the_caller_gave_is_kept(eln_with_token):
+    import json
+    fake = _SearchingEln()
+    mine = {"elementType": "samples", "name": "benz",
+            "search_by_method": "substring"}
+    eln_tools.execute("eln_find", {
+        "element": "samples", "collection": "All",
+        "query": json.dumps({"selection": mine}), "_transport": fake.send})
+    assert fake.bodies[0]["selection"] == mine
+
+
+def test_an_empty_collection_is_reported_empty(eln_with_token):
+    import json
+    fake = _SearchingEln()
+    fake.samples = []
+    out = json.loads(eln_tools.execute(
+        "eln_find", {"element": "samples", "collection": "All",
+                     "_transport": fake.send}))
+    assert out["count"] == 0, out          # not the six blocks' keys
+    assert len([c for c in fake.calls if "/search/" in c[1]]) == 1

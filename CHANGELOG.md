@@ -37,6 +37,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`eln_find` lists the person's collections** (`element: collections`), own and
   shared, with their ids. A search without a collection is refused with that
   list instead of reaching the server, which answers it with HTTP 400.
+- **A search inside a collection works on the current Chemotion API.** The search
+  body now carries a `selection` (all elements of the type) when the caller gave
+  none; without it the server answered HTTP 400 "selection is missing". The
+  answer's per-type block (`{samples: {elements, totalElements, pages}}`) is read
+  as such: its keys were taken for rows, so an empty collection showed six.
 
 ### Fixed — a text write can no longer destroy a binary file, and undo returns its bytes
 
