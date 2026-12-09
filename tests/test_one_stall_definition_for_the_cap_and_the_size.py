@@ -131,8 +131,8 @@ _TABLE = [
 
 @pytest.mark.parametrize("case,turn_fields,rows,expect", _TABLE,
                          ids=[c[0].replace(" ", "_") for c in _TABLE])
-def test_the_record_classifier_is_the_same_for_both(swarm, case, turn_fields,
-                                                    rows, expect):  # noqa: F811
+def test_the_record_classifier_is_the_same_for_both(
+        swarm, case, turn_fields, rows, expect):  # noqa: F811
     """Property: a TURN record is classified identically by BOTH consumers.
 
     ``kind_of`` was already shared before this branch, so a turn-record case
