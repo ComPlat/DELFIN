@@ -46,6 +46,7 @@ import pytest
 from delfin.agent import api_client as A
 from delfin.agent import model_capabilities as MC
 from tests.agent_terminal_probes import fake_model
+from tests.core_parity_record import neutralise_host_trust_store
 
 #: The key every case sends. Distinctive enough that finding it anywhere
 #: means it leaked; it is not a credential and no endpoint accepts it.
@@ -133,16 +134,36 @@ def _rows(clause: str) -> list:
 
 
 def test_the_provider_list_is_derived_and_covers_both_client_families(
-        tmp_path):
+        monkeypatch, tmp_path):
     """A guard on the guard: a short list would make every case vacuous,
     and it must hold both client implementations for the suite to compare
     them."""
     assert len(PROVIDERS) >= 5, PROVIDERS
     assert "claude" in PROVIDERS and "ollama" in PROVIDERS, PROVIDERS
+    neutralise_host_trust_store(monkeypatch)
     kinds = {type(_client(p, "http://127.0.0.1:1/v1",
-                    str(tmp_path))).__name__
+                    str(tmp_path), monkeypatch)).__name__
              for p in ("claude", "ollama")}
     assert len(kinds) == 2, f"both families must be reachable: {kinds}"
+
+
+def test_a_dead_trust_store_pointer_does_not_stop_the_suite(monkeypatch,
+                                                            endpoint, tmp_path):
+    """The suite reports the code, not the host, on a machine whose CA
+    pointer names a bundle that is not there.
+
+    Every request here is answered by the scripted endpoint on loopback, so
+    no certificate is involved -- but the product's client builds its SSL
+    context anyway and ``ssl`` reads ``SSL_CERT_FILE`` from the environment,
+    raising ``FileNotFoundError`` in the CONSTRUCTOR when it names nothing.
+    Measured on this package's own real run: 24 of the 32 cases failed with
+    that error in a shell where the variable was set, and passed where it was
+    unset -- the suite measuring the shell. This case fails if
+    ``_client`` stops neutralising the pointer.
+    """
+    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "no-such-bundle"))
+    client = _client("openai", endpoint, str(tmp_path), monkeypatch)
+    assert client is not None
 
 
 @pytest.fixture()
@@ -167,10 +188,17 @@ def endpoint(monkeypatch):
         server.server_close()
 
 
-def _client(provider: str, base: str, workspace: str):
+def _client(provider: str, base: str, workspace: str, monkeypatch):
     """The client ``create_client`` builds for ``provider``, pointed at the
     fake. Every case sends the same canary key so clause 5 can search for
-    it."""
+    it.
+
+    ``monkeypatch`` is required, not optional: the host's trust-store
+    pointers must be dropped before the constructor runs, and a default here
+    would let a case build a client on a machine's CA setting by accident --
+    which is the defect this parameter exists to stop.
+    """
+    neutralise_host_trust_store(monkeypatch)
     extra = {"ollama_host": base} if provider == "ollama" else {}
     # workspace comes from pytest's tmp_path: a per-case project directory
     # that exists on every machine and is never $HOME or a system root, so
@@ -182,14 +210,14 @@ def _client(provider: str, base: str, workspace: str):
                            cwd=workspace, **extra)
 
 
-def _events(provider: str, base: str, prompt: str, budget: float = 30.0,
-            workspace: str = ""):
+def _events(provider: str, base: str, prompt: str, monkeypatch,
+            budget: float = 30.0, workspace: str = ""):
     """Stream one turn and return its events, with a wall-clock ceiling.
 
     The ceiling is what keeps a provider whose retry ladder sleeps from
     turning an assertion failure into a hung suite.
     """
-    gen = _client(provider, base, workspace).stream_message(
+    gen = _client(provider, base, workspace, monkeypatch).stream_message(
         "sys", [{"role": "user", "content": prompt}], max_tokens=64)
     out = []
     started = time.monotonic()
@@ -210,8 +238,10 @@ def _events(provider: str, base: str, prompt: str, budget: float = 30.0,
 @pytest.mark.parametrize("provider", _rows(C1))
 def test_text_deltas_arrive_in_order_and_a_usage_event_follows(provider,
                                                                endpoint,
+                                                               monkeypatch,
                                                                tmp_path):
-    events = _events(provider, endpoint, "do-md", workspace=str(tmp_path))
+    events = _events(provider, endpoint, "do-md", monkeypatch,
+                     workspace=str(tmp_path))
     deltas = [e for e in events if e.type == "text_delta"]
     assert deltas, f"{provider}: no text_delta event at all"
     # The scripted answer, whole. Completeness is asserted, not just a
@@ -237,8 +267,10 @@ def test_text_deltas_arrive_in_order_and_a_usage_event_follows(provider,
 
 @pytest.mark.parametrize("provider", _rows(C2))
 def test_a_tool_call_split_across_chunks_is_assembled(provider, endpoint,
+                                                      monkeypatch,
                                                       tmp_path):
-    events = _events(provider, endpoint, "do-split", workspace=str(tmp_path))
+    events = _events(provider, endpoint, "do-split", monkeypatch,
+                     workspace=str(tmp_path))
     calls = [e for e in events if e.type == "tool_use"]
     assert len(calls) == 1, (
         f"{provider}: expected ONE assembled tool_use, got "
@@ -261,11 +293,12 @@ def test_a_tool_call_split_across_chunks_is_assembled(provider, endpoint,
 def test_a_transient_status_becomes_an_event_not_an_exception(provider,
                                                               endpoint,
                                                               status,
+                                                              monkeypatch,
                                                               tmp_path):
     # The documented retry path YIELDS its notice before it sleeps
     # (api_client._retry_notice), so the contract is observable without
     # waiting out the ladder: stop at the first notice or error.
-    gen = _client(provider, endpoint, str(tmp_path)).stream_message(
+    gen = _client(provider, endpoint, str(tmp_path), monkeypatch).stream_message(
         "sys", [{"role": "user", "content": f"do-fail{status}"}],
         max_tokens=64)
     seen = []
@@ -292,8 +325,9 @@ def test_a_transient_status_becomes_an_event_not_an_exception(provider,
 
 @pytest.mark.parametrize("provider", _rows(C4))
 def test_a_truncated_stream_ends_with_an_error_event(provider, endpoint,
-                                                     tmp_path):
-    events = _events(provider, endpoint, "do-cut", workspace=str(tmp_path))
+                                                     monkeypatch, tmp_path):
+    events = _events(provider, endpoint, "do-cut", monkeypatch,
+                     workspace=str(tmp_path))
     assert events, f"{provider}: the truncated turn produced nothing"
     errors = [e for e in events if e.type == "error"]
     stops = [e.stop_reason for e in events if e.type == "message_delta"]
@@ -310,9 +344,11 @@ def test_a_truncated_stream_ends_with_an_error_event(provider, endpoint,
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("provider", _rows(C5))
-def test_the_api_key_never_appears_in_an_event(provider, endpoint, tmp_path):
+def test_the_api_key_never_appears_in_an_event(provider, endpoint,
+                                               monkeypatch, tmp_path):
     try:
-        events = _events(provider, endpoint, "do-md", workspace=str(tmp_path))
+        events = _events(provider, endpoint, "do-md", monkeypatch,
+                         workspace=str(tmp_path))
     except Exception as exc:        # noqa: BLE001 - searched, then failed
         assert KEY not in str(exc), (
             f"{provider}: the API key is in the exception text: "
@@ -333,8 +369,9 @@ def test_the_api_key_never_appears_in_an_event(provider, endpoint, tmp_path):
 
 @pytest.mark.parametrize("provider", _rows(C6))
 def test_cancelling_mid_stream_returns_within_two_seconds(provider, endpoint,
+                                                          monkeypatch,
                                                           tmp_path):
-    gen = _client(provider, endpoint, str(tmp_path)).stream_message(
+    gen = _client(provider, endpoint, str(tmp_path), monkeypatch).stream_message(
         "sys", [{"role": "user", "content": "do-slow"}], max_tokens=64)
     # One event proves the stream is live before the cancel, so a client
     # that never started is not credited with a fast cancel.
