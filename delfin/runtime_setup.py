@@ -270,9 +270,14 @@ def discover_orca_installations(
         _add_candidate(candidate.path)
 
     def _version_sort_key(value: str) -> tuple:
-        """Sort ORCA installations by version number, highest first."""
-        desc = describe_orca_installation(value)
-        match = _ORCA_VERSION_RE.search(desc)
+        """Sort ORCA installations by version number, highest first.
+
+        The version is read from the directory name: the label "ORCA 6.1.1"
+        has a blank after "ORCA" that the pattern does not take, so every
+        key was equal and the settings tab listed the versions in the order
+        the directory happened to list them.
+        """
+        match = _ORCA_VERSION_RE.search(Path(value).name)
         if match:
             parts = match.group(1).replace("_", ".").replace("-", ".").split(".")
             nums = []
