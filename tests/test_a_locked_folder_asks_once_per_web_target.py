@@ -190,3 +190,48 @@ def test_naming_pubchem_in_a_message_lets_it_be_read_unasked(proxy):
     # A host the message did not name is still asked.
     _gate("web_fetch", {"url": "https://example.org/x"}, perms)
     assert len(asked) >= 1
+
+
+INVENTED = ("https://routify-file-proxy-sg.oss-ap-southeast-1.aliyuncs.com/"
+            "proxy_temp_file/production/2026-07-30/"
+            "trace_21010ca817853770368612023e0bee/"
+            "requestId_0d2394c8a1f04e5b9c7d2e6f1a3b5c7d/f6055c46"
+            "?Expires=1816481041&OSSAccessKeyId=LTAIexampleQ8ZpX3kLmN"
+            "&Signature=q8ZpX3kLmN2vB7cR9tY4wQ1eH6jU0sFdGaPo")
+
+
+def test_a_composed_url_with_data_on_an_unknown_host_is_refused_unasked(proxy):
+    """The model meant PubChem and produced file-proxy links instead; each
+    became two dialogs the person could not judge (2026-12-09)."""
+    asked: list = []
+    perms = _perms(asked)
+    why = A._web_egress_refusal("web_fetch", {"url": INVENTED}, perms)
+    assert why and "without asking" in why and "verify_source" in why
+    assert asked == []
+
+
+def test_the_same_url_typed_by_the_person_is_read(proxy):
+    asked: list = []
+    perms = _perms(asked)
+    A._note_user_named_urls(perms, f"Lies bitte {INVENTED}")
+    assert A._web_egress_refusal("web_fetch", {"url": INVENTED}, perms) is None
+
+
+def test_a_plain_url_on_an_unknown_host_is_still_a_question(proxy):
+    asked: list = []
+    perms = _perms(asked)
+    assert A._web_egress_refusal(
+        "web_fetch", {"url": "https://www.example.org/page"}, perms) is None
+    assert len(asked) == 1
+
+
+def test_a_yes_after_untrusted_text_is_not_asked_again_by_the_host_check(
+        proxy):
+    """After a page was read, one fetch of a new host came as two dialogs:
+    the untrusted-text gate, then the host decision (2026-12-09)."""
+    asked: list = []
+    perms = _perms(asked)
+    perms.turn_untrusted_sources = ("web_fetch",)
+    url = "https://chemicalsafety.ilo.org/dyn/icsc/showcard.display"
+    assert _gate("web_fetch", {"url": url}, perms) is None
+    assert len(asked) == 1

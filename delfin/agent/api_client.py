@@ -8904,6 +8904,43 @@ def _ask_network_once(perms, key: Optional[str], ask) -> bool:
         return ok
 
 
+def _invented_url_refusal(url: str, perms, _ep, _wt) -> Optional[str]:
+    """A refusal, without a question, for a URL the model composed whose
+    host nobody knows and whose path carries data; None otherwise.
+
+    Nobody showed such a URL (the caller has already let through what the
+    user typed and what a search or page showed), its host is neither
+    allowed nor named nor allowed earlier this session, and the path holds
+    what the payload check flags. That is the shape of a leak and of a
+    made-up link alike, and neither is a decision for the person: a model
+    produced a dozen such links to a file-proxy host while it meant
+    PubChem, and each became two dialogs (2026-12-09). The person can
+    still have it read by writing the URL in a message."""
+    try:
+        from urllib.parse import urlsplit as _urlsplit
+        host = (_urlsplit(url).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return None
+    if not host:
+        return None
+    why = _wt.url_payload_reason(url)
+    if not why:
+        return None
+    try:
+        proxy = _ep.get_proxy()
+        if (proxy.known(host, perms) or proxy.upload_allowed(host)
+                or f"web_fetch:{host}" in _network_session_approved(perms)):
+            return None
+    except Exception:  # best-effort: no proxy to consult, the host decision that follows asks
+        return None
+    return (f"web_fetch refused without asking: {host} is not a host this "
+            "session knows, nobody showed this URL (not the user, a search "
+            f"result or a fetched page), and its path carries {why}. A "
+            "composed URL like this is not put to the user. For compound "
+            "data and DOIs use verify_source; to find a page, use "
+            "web_search and fetch one of its results.")
+
+
 def _web_egress_refusal(name: str, args: dict, perms) -> Optional[str]:
     """Where a web tool's request goes and what it carries, decided before
     anything is resolved or sent; the refusal, or None to go on.
@@ -8961,6 +8998,10 @@ def _web_egress_refusal(name: str, args: dict, perms) -> Optional[str]:
         except Exception:
             mode = "proxy"
         if mode != "open":
+            invented = _invented_url_refusal(url, perms, _ep, _wt)
+            if invented:
+                _record_security_event("egress_blocked", name, url[:160])
+                return invented
             try:
                 refusal = _ep.get_proxy().settle_fetch(url, perms)
             except Exception as exc:
@@ -23218,6 +23259,12 @@ class _DocToolExecutor:
                                blocked=not ok)
         if ok:
             approved.add(sig)
+            # The person just allowed this host: the host decision that
+            # follows (egress_proxy.settle_fetch) does not ask it again.
+            if base == "web_fetch":
+                _host_key = _network_session_key(base, args)
+                if _host_key is not None:
+                    _network_session_approved(perms).add(_host_key)
             return None
         if self._confirm_timed_out(perms):
             return (f"approval for '{out.label}' TIMED OUT -- the user is "
