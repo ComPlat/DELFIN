@@ -1,18 +1,20 @@
-"""The MLIP pre-optimisation input, built from strings only.
+"""The MLIP pre-optimisation inputs, built from strings only.
 
 Every path here is a placeholder under ``/opt``, because the module takes
 them as arguments and must never invent one.  Nothing in this file runs ORCA,
 reads a calculation directory or depends on what is installed on the host:
 what is checked is the text the builder hands to the job directory.
 
-The two halves of the feature that belong elsewhere are faked here rather
-than assumed: that the MLIP writes ``<basename>.xyz`` and that the caller
-writes the file, and that a real ORCA run accepts the keywords.  Both are
-named in the open questions of ``scratch/PR.md``.
+Two runs, not two jobs in one input.  ``$new_job`` was measured to fail on
+ORCA 6.1.1 -- ``%method ProgExt`` is carried into the second job, so the DFT
+job called orca-mlips again and reported the MLIP energy.  What these tests
+protect is the separation: the DFT text never mentions ProgExt, ExtOpt or
+orca-mlips, and it reads the geometry file the MLIP run writes.
 """
 
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
@@ -60,26 +62,25 @@ def _build(text, **overrides):
         'xtb_cmd': XTB,
     }
     kwargs.update(overrides)
-    return mlip_preopt.build_combined_input(text, **kwargs)
+    return mlip_preopt.build_inputs(text, **kwargs)
 
 
 def _jobs(text):
-    """The two job texts of a combined input, split on the $new_job line."""
-    parts = re.split(r'^\s*\$new_job\s*$', text, maxsplit=1, flags=re.MULTILINE)
-    assert len(parts) == 2, 'the combined input must hold exactly two jobs'
-    return parts[0], parts[1]
+    """``(mlip, dft)`` -- the two texts, as the box shows them."""
+    inputs = text if isinstance(text, mlip_preopt.PreoptInputs) else _build(text)
+    return inputs.mlip_text, inputs.dft_text
 
 
 def _keyword_line(job):
     for line in job.split('\n'):
         if line.strip().startswith('!'):
             return line.strip()
-    raise AssertionError('job has no keyword line')
+    raise AssertionError('run has no keyword line')
 
 
 def _ext_params(job):
     match = re.search(r'^\s*Ext_Params\s+"([^"]*)"', job, flags=re.MULTILINE)
-    assert match is not None, 'the MLIP job has no Ext_Params line'
+    assert match is not None, 'the MLIP run has no Ext_Params line'
     return match.group(1)
 
 
@@ -88,9 +89,37 @@ def _geom_body(job):
     return match.group(1) if match else ''
 
 
-def test_opt_with_cpcm_dichloromethane_runs_aimnet2_plus_xtb_then_the_user_job():
-    text = _build(OPT_INPUT)
-    mlip, user = _jobs(text)
+def test_the_two_inputs_are_named_after_the_job():
+    inputs = _build(OPT_INPUT)
+    assert inputs.mlip_name == f'{BASE}_mlip.inp'
+    assert inputs.dft_name == f'{BASE}.inp'
+    assert inputs.geometry_file == f'{BASE}_mlip.xyz'
+
+
+def test_no_input_mentions_new_job_any_more():
+    # ORCA carries %method ProgExt across $new_job into the second job.
+    for text in (_build(OPT_INPUT), _build(OPTTS_INPUT), _build(INLINE_INPUT)):
+        assert '$new_job' not in text.mlip_text
+        assert '$new_job' not in text.dft_text
+        assert '$new_job' not in mlip_preopt.preview_text(text)
+
+
+def test_the_dft_input_is_a_plain_dft_run():
+    """The defect the real runs found: the DFT job reported the MLIP energy.
+
+    A ProgExt or ExtOpt anywhere in this text is what makes ORCA hand the
+    job to orca-mlips, and an Ext_Params naming orca-mlips is the same
+    mistake written differently.
+    """
+    mlip, dft = _jobs(OPT_INPUT)
+    assert 'ProgExt' in mlip          # it belongs to the first run only
+    for leaked in ('ProgExt', 'Ext_Params', 'ExtOpt', 'orca-mlips', '%method'):
+        assert leaked not in dft, leaked
+
+
+def test_opt_runs_aimnet2_plus_xtb_then_the_user_job():
+    inputs = _build(OPT_INPUT)
+    mlip, dft = inputs.mlip_text, inputs.dft_text
 
     keyword_line = _keyword_line(mlip)
     # Exactly the spec's line, not merely a line that contains these words.
@@ -103,7 +132,7 @@ def test_opt_with_cpcm_dichloromethane_runs_aimnet2_plus_xtb_then_the_user_job()
     assert 'PBE0' not in mlip and 'def2-SVP' not in mlip
     assert 'CPCM' not in mlip
     # Resources stay blocks, as the user wrote them: the keyword line carries
-    # no core count, and each job keeps its own %pal/%maxcore.
+    # no core count, and each run keeps its own %pal/%maxcore.
     assert 'nprocs' not in keyword_line and 'maxcore' not in keyword_line.lower()
     assert '%pal' in mlip and 'nprocs 4' in mlip
     assert '%maxcore 2000' in mlip
@@ -114,44 +143,45 @@ def test_opt_with_cpcm_dichloromethane_runs_aimnet2_plus_xtb_then_the_user_job()
     assert '--solvent-model alpb' in params
     assert f'--xtb-cmd {XTB}' in params
     assert '--device cpu' in params
+    # An Opt has no Hessian to dump, so it must not name one either.
+    assert '--dump-hessian' not in params
 
-    # The MLIP job keeps the user's own starting structure.
+    # The MLIP run keeps the user's own starting structure.
     assert '* xyzfile 0 1 start.xyz' in mlip
 
     # The user's job is the user's, reading what the MLIP produced.
-    assert _keyword_line(user) == '! PBE0 def2-SVP Opt CPCM(dichloromethane)'
-    assert f'* xyzfile 0 1 {BASE}.xyz' in user
-    assert 'ExtOpt' not in user
-    assert 'ProgExt' not in user
+    assert _keyword_line(dft) == '! PBE0 def2-SVP Opt CPCM(dichloromethane)'
+    assert f'* xyzfile 0 1 {inputs.geometry_file}' in dft
+    assert 'start.xyz' not in dft
 
 
-def test_both_jobs_carry_the_users_pal_and_maxcore_as_blocks():
-    mlip, user = _jobs(_build(OPT_INPUT))
-    for job in (mlip, user):
+def test_both_inputs_carry_the_users_pal_and_maxcore_as_blocks():
+    mlip, dft = _jobs(OPT_INPUT)
+    for job in (mlip, dft):
         assert 'nprocs 4' in job
         assert '%maxcore 2000' in job
-    # One %pal per job: two in one job would be one silently thrown away.
-    assert len(re.findall(r'^%pal', user, flags=re.MULTILINE)) == 1
+    # One %pal per input: two in one would be one silently thrown away.
+    assert len(re.findall(r'^%pal', dft, flags=re.MULTILINE)) == 1
 
 
 def test_a_one_line_maxcore_pe_block_is_read_rather_than_dropped():
     # The builder writes %maxcore with no end line; reading only block/end
     # pairs would silently give the job no memory at all.
     text = '! PBE0 Opt\n%maxcore 2000\n* xyzfile 0 1 start.xyz\n'
-    mlip, user = _jobs(_build(text))
+    mlip, dft = _jobs(_build(text))
     assert '%maxcore 2000' in mlip
-    assert '%maxcore 2000' in user
+    assert '%maxcore 2000' in dft
 
 
-def test_a_pal_written_as_a_one_line_block_is_carried_to_both_jobs():
+def test_a_pal_written_as_a_one_line_block_is_carried_to_both_inputs():
     text = '! PBE0 Opt\n%pal nprocs 8 end\n* xyzfile 0 1 start.xyz\n'
-    mlip, user = _jobs(_build(text))
+    mlip, dft = _jobs(_build(text))
     assert 'nprocs 8' in mlip
-    assert 'nprocs 8' in user
+    assert 'nprocs 8' in dft
 
 
 @pytest.mark.parametrize('text', [OPT_INPUT, OPTTS_INPUT])
-def test_each_job_has_exactly_one_pal_and_one_maxcore(text):
+def test_each_input_has_exactly_one_pal_and_one_maxcore(text):
     # A one-line %maxcore 2000 (and %pal nprocs 4 end) used to be copied
     # with the user's other blocks as well as written as a resource, so
     # each job carried it twice.
@@ -160,8 +190,8 @@ def test_each_job_has_exactly_one_pal_and_one_maxcore(text):
         assert len(re.findall(r'^%maxcore\b', job, flags=re.MULTILINE)) == 1
 
 
-def test_a_full_dft_keyword_line_leaves_the_mlip_job_only_its_run_type():
-    # Everything the user names here belongs to the DFT job only: the MLIP
+def test_a_full_dft_keyword_line_leaves_the_mlip_input_only_its_run_type():
+    # Everything the user names here belongs to the DFT run only: the MLIP
     # takes its energy from ProgExt and its solvent from Ext_Params, and a
     # CPCM/SMD keyword on the ExtOpt job would put ORCA's continuum on top of
     # xTB's ALPB -- two solvation models, neither of them the one requested.
@@ -169,57 +199,79 @@ def test_a_full_dft_keyword_line_leaves_the_mlip_job_only_its_run_type():
         '! PBE0 OPT def2-SVP D4 RIJCOSX def2/J CPCM(dichloromethane)\n'
         '* xyzfile 0 1 start.xyz\n'
     )
-    mlip, user = _jobs(_build(text))
+    mlip, dft = _jobs(_build(text))
 
     assert _keyword_line(mlip) == '! Opt ExtOpt'
     for leaked in ('PBE0', 'def2-SVP', 'D4', 'RIJCOSX', 'def2/J', 'CPCM'):
         assert leaked not in mlip
-    # ... while the user's own job keeps every one of them.
+    # ... while the user's own run keeps every one of them.
     for kept in ('PBE0', 'OPT', 'def2-SVP', 'D4', 'RIJCOSX', 'CPCM'):
-        assert kept in _keyword_line(user)
+        assert kept in _keyword_line(dft)
 
 
-def test_an_opt_strength_keyword_does_not_reach_the_mlip_job():
+def test_an_opt_strength_keyword_does_not_reach_the_mlip_input():
     # TightOpt/LooseOpt/VeryTightOpt are convergence settings of a DFT
     # optimisation; ExtOpt's run type is Opt, and the MLIP has no such knob
     # (orca-mlips OPTIONS.md: --device/--solvent/--precision/--dump-hessian
     # only).  So the MLIP runs plain Opt whatever convergence the user asked.
     for strength in ('TightOpt', 'LooseOpt', 'VeryTightOpt'):
         text = f'! PBE0 {strength}\n* xyzfile 0 1 start.xyz\n'
-        mlip, user = _jobs(_build(text))
+        mlip, dft = _jobs(_build(text))
         assert _keyword_line(mlip) == '! Opt ExtOpt'
-        assert strength in _keyword_line(user)
+        assert strength in _keyword_line(dft)
 
 
-def test_no_base_is_set_because_both_jobs_share_one():
-    # ORCA writes <basename>.xyz at the end of job 1 and job 2 reads it.  A
-    # %base per job would break that hand-over, so the builder sets none.
-    mlip, user = _jobs(_build(OPT_INPUT))
-    assert '%base' not in mlip and '%base' not in user
-    assert '$base' not in mlip and '$base' not in user
+def test_no_base_is_set_because_each_run_takes_its_own_name():
+    # ORCA writes <input base>.xyz at the end of an Opt, so naming the MLIP
+    # input <base>_mlip.inp is what makes it write <base>_mlip.xyz.  A %base
+    # would break that by pointing both runs at one file.
+    mlip, dft = _jobs(_build(OPT_INPUT))
+    assert '%base' not in mlip and '%base' not in dft
+    assert '$base' not in mlip and '$base' not in dft
 
 
-def test_the_combined_input_is_two_jobs_and_sanitizing_it_changes_nothing():
-    text = _build(OPT_INPUT)
-    assert text.count('$new_job') == 1
-    before = [line for line in text.split('\n') if line.strip()]
-    after = [line for line in sanitize_orca_input(text).split('\n') if line.strip()]
-    assert before == after
+def test_optts_dumps_the_mlip_hessian_under_a_name_of_its_own():
+    """ORCA writes <mlip base>.hess itself, so the dump needs another name.
+
+    The MLIP job's NumHess makes ORCA write <base>_mlip.hess.  If the dump
+    used that name too the DFT job's ``inhess read`` could not tell which
+    file it got -- and the working run's evidence is that it read the MLIP's.
+    """
+    inputs = _build(OPTTS_INPUT)
+    assert inputs.hessian_file == f'{BASE}_mlip_dump.hess'
+    assert inputs.hessian_file != f'{BASE}_mlip.hess'
+    params = _ext_params(inputs.mlip_text)
+    assert f'--dump-hessian {BASE}_mlip_dump.hess' in params
 
 
-def test_optts_dumps_the_mlip_hessian_and_the_dft_job_reads_it_instead():
-    text = _build(OPTTS_INPUT)
-    mlip, user = _jobs(text)
+def test_optts_mlip_asks_for_a_numerical_hessian_and_no_frequency():
+    """Calc_Hess true alone died in orca_propint (SHARK) on the real run.
 
+    An ExtOpt job has no analytic second derivative to compute, so the
+    Hessian has to be numerical; and a Freq belongs to the DFT run, not to
+    the job that only optimises.
+    """
+    mlip, _ = _jobs(OPTTS_INPUT)
     keyword_line = _keyword_line(mlip)
-    assert keyword_line == '! OptTS Freq ExtOpt'
-    assert f'--dump-hessian {BASE}_mlip.hess' in _ext_params(mlip)
-    assert 'Calc_Hess true' in mlip
-    assert 'Recalc_Hess 5' in mlip
+    assert keyword_line == '! OptTS ExtOpt'
+    assert 'Freq' not in keyword_line
 
-    body = _geom_body(user)
+    body = _geom_body(mlip)
+    settings = [
+        line.strip().split()[0].lower().replace('=', '')
+        for line in body.split('\n') if line.strip()
+    ]
+    assert 'calc_hess' in settings
+    assert 'numhess' in settings
+    # One %geom in the MLIP input: two would be one silently dropped.
+    assert len(re.findall(r'^%geom', mlip, flags=re.MULTILINE)) == 1
+
+
+def test_optts_dft_reads_the_dumped_hessian_instead_of_making_one():
+    dft = _build(OPTTS_INPUT).dft_text
+    body = _geom_body(dft)
     assert 'inhess read' in body.lower()
-    assert f'InHessName "{BASE}_mlip.hess"' in body
+    assert f'InHessName "{BASE}_mlip_dump.hess"' in body
     # Calc_Hess must be gone, but Recalc_Hess must STAY -- so this has to ask
     # about the setting itself, not about a substring: 'calc_hess' also occurs
     # inside 'recalc_hess', and a bare membership test failed on exactly that.
@@ -230,13 +282,22 @@ def test_optts_dumps_the_mlip_hessian_and_the_dft_job_reads_it_instead():
     assert 'calc_hess' not in settings
     assert 'recalc_hess' in settings
     assert 'Recalc_Hess 5' in body
+    # NumHess belongs to the MLIP job that made the Hessian, not to this one.
+    assert 'numhess' not in settings
 
 
 def test_optts_without_a_geom_block_gets_one_carrying_the_hessian():
-    user = _jobs(_build('! PBE0 def2-SVP OptTS\n* xyzfile 0 1 start.xyz\n'))[1]
-    body = _geom_body(user)
+    dft = _build('! PBE0 def2-SVP OptTS\n* xyzfile 0 1 start.xyz\n').dft_text
+    body = _geom_body(dft)
     assert 'inhess read' in body.lower()
-    assert f'InHessName "{BASE}_mlip.hess"' in body
+    assert f'InHessName "{BASE}_mlip_dump.hess"' in body
+
+
+def test_an_opt_has_no_hessian_file_at_all():
+    inputs = _build(OPT_INPUT)
+    assert inputs.hessian_file is None
+    assert '--dump-hessian' not in _ext_params(inputs.mlip_text)
+    assert 'inhess' not in inputs.dft_text.lower()
 
 
 def test_optts_wins_over_opt_when_both_are_on_the_line():
@@ -251,13 +312,51 @@ def test_a_frequency_beside_the_opt_still_counts_as_a_geometry_step():
 
 
 def test_charge_and_multiplicity_are_the_user_jobs_own_and_appear_twice():
-    text = _build(INLINE_INPUT)
-    mlip, user = _jobs(text)
-    assert user.count(f'* xyzfile -1 2 {BASE}.xyz') == 1
-    # The MLIP job keeps the inline block, with the same -1 2 header.
+    inputs = _build(INLINE_INPUT)
+    mlip, dft = inputs.mlip_text, inputs.dft_text
+    assert dft.count(f'* xyzfile -1 2 {BASE}_mlip.xyz') == 1
+    # The MLIP run keeps the inline block, with the same -1 2 header.
     assert '* xyz -1 2' in mlip
     assert 'O  0.000000  0.000000  0.000000' in mlip
     assert mlip.rstrip().endswith('*')
+
+
+def test_the_users_own_block_is_not_written_twice_in_the_dft_input():
+    """Found while building this: the tail is what keeps it to one block.
+
+    Replacing the coordinate block must replace it, not add a second one --
+    an input with two ``* xyzfile`` lines is one ORCA refuses, or worse,
+    reads the wrong one of.
+    """
+    for text in (OPT_INPUT, INLINE_INPUT):
+        dft = _build(text).dft_text
+        assert dft.count('*') == 1, dft
+        assert 'start.xyz' not in dft
+        assert dft.count(BASE + '_mlip.xyz') == 1
+
+
+def test_what_the_user_wrote_after_the_coordinates_is_kept():
+    text = OPT_INPUT + '%eprnmr\n  Nuclei = all C\nend\n'
+    dft = _build(text).dft_text
+    assert '%eprnmr' in dft
+    assert 'Nuclei = all C' in dft
+    # ... and the MLIP run does not get it: it is a property of the DFT job.
+    assert '%eprnmr' not in _build(text).mlip_text
+
+
+def test_the_preview_names_both_runs_in_the_order_they_run():
+    inputs = _build(OPT_INPUT)
+    preview = mlip_preopt.preview_text(inputs)
+    first = preview.index(inputs.mlip_name)
+    second = preview.index(inputs.dft_name)
+    assert first < second
+    assert 'runs first' in preview
+    # The whole of both texts, so the box shows what will be written.
+    assert '! Opt ExtOpt' in preview
+    assert '! PBE0 def2-SVP Opt CPCM(dichloromethane)' in preview
+    # ORCA ignores a '#' line, so a copied box is still two valid inputs.
+    assert all('#' in line for line in preview.split('\n')[:1])
+    assert sanitize_orca_input(preview) != ''
 
 
 @pytest.mark.parametrize('line', [
@@ -330,8 +429,7 @@ end
     parsed = mlip_preopt.read_final_input(text)
     assert parsed.solvation == 'SMD'
     assert parsed.orca_solvent == 'water'
-    mlip, _ = _jobs(_build(text))
-    assert '--solvent water' in _ext_params(mlip)
+    assert '--solvent water' in _ext_params(_build(text).mlip_text)
 
 
 def test_an_unknown_orca_solvent_warns_and_the_mlip_part_runs_without_one():
@@ -340,8 +438,7 @@ def test_an_unknown_orca_solvent_warns_and_the_mlip_part_runs_without_one():
     assert verdict.allowed is True
     assert any('no xtb ALPB equivalent' in warning for warning in verdict.warnings)
 
-    mlip, _ = _jobs(_build(text))
-    params = _ext_params(mlip)
+    params = _ext_params(_build(text).mlip_text)
     assert '--solvent' not in params
     # '--solvent none' is not a substitute: the point is that no solvent runs.
     assert 'none' not in params
@@ -358,13 +455,17 @@ def test_constraints_are_copied_into_the_mlip_geom_and_kept_in_the_dft_one():
 end
 * xyzfile 0 1 start.xyz
 """
-    mlip, user = _jobs(_build(text))
+    inputs = _build(text)
+    mlip, dft = inputs.mlip_text, inputs.dft_text
+    # One %geom in each, and the constraint in both: the first run must not
+    # optimise away what the second is meant to hold.
     assert len(re.findall(r'^%geom', mlip, flags=re.MULTILINE)) == 1
+    assert len(re.findall(r'^%geom', dft, flags=re.MULTILINE)) == 1
     assert '{B 0 1 1.5 C}' in _geom_body(mlip)
-    assert '{B 0 1 1.5 C}' in _geom_body(user)
+    assert '{B 0 1 1.5 C}' in _geom_body(dft)
 
 
-def test_read_final_input_reports_what_the_text_says():
+def test_the_final_input_reads_keywords_coords_and_solvation():
     parsed = mlip_preopt.read_final_input(OPT_INPUT)
     assert parsed.kind == 'opt'
     assert parsed.charge == 0 and parsed.mult == 1
@@ -429,9 +530,40 @@ def test_the_module_hard_codes_no_path():
     assert 'orca-mlips-aimnet2' not in source
 
 
+def test_the_module_writes_no_new_job():
+    """The whole point of the change: two runs, so no compound input.
+
+    Checked on the AST rather than the text: the prose here explains at
+    length *why* ``$new_job`` was abandoned, and naming it in a docstring is
+    not writing it.  What must not exist is a string the module could emit --
+    so docstrings are excluded, and every other string literal is checked.
+    """
+    tree = ast.parse(Path(mlip_preopt.__file__).read_text())
+    # A docstring is an ast.Constant too; ast.walk cannot tell them apart, so
+    # collect them first and leave them out.  (Comments are not AST nodes at
+    # all, which is why the `# $new_job` comment needs no handling here.)
+    docstrings = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef,
+                             ast.AsyncFunctionDef)):
+            body = getattr(node, 'body', None)
+            if not body or not isinstance(body[0], ast.Expr):
+                continue
+            value = body[0].value
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                docstrings.add(id(value))
+    emitted = [
+        node.value for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        and id(node) not in docstrings
+    ]
+    assert not [text for text in emitted if '$new_job' in text], emitted
+
+
 def test_the_dispatch_table_names_the_kinds_it_covers():
     assert mlip_preopt.GEOMETRY_KINDS['opt'] == ('Opt',)
-    assert 'OptTS' in mlip_preopt.GEOMETRY_KINDS['optts']
+    # No Freq on the saddle row: the frequency is the DFT run's.
+    assert mlip_preopt.GEOMETRY_KINDS['optts'] == ('OptTS',)
     assert set(mlip_preopt.GEOMETRY_KINDS) == {'opt', 'optts'}
 
 

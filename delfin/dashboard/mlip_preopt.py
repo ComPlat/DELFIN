@@ -2,32 +2,42 @@
 
 The user writes an ordinary ORCA input in the builder's INP field and ticks
 "MLIP pre-optimisation".  This module reads that *final text* -- not the
-dropdowns -- and writes one combined input: an MLIP optimisation through
-ORCA's ``ExtOpt`` (manual 4.1.10, "Optimizing with External Methods"), then
-``$new_job``, then the user's own job reading the MLIP geometry.
+dropdowns -- and writes TWO inputs: an MLIP optimisation through ORCA's
+``ExtOpt`` (manual 4.1.10, "Optimizing with External Methods"), and the
+user's own job reading the geometry the first one produced.  They are two
+ORCA runs in one queue job, the first one followed by the second, not two
+jobs inside one input.
+
+Why not one input with ``$new_job``.  Measured with ORCA 6.1.1 on the
+cluster (SLURM 9322606, 9322613, 9323106):
+
+* With ``$new_job``, ORCA carries ``%method ProgExt`` over into the second
+  job.  The DFT job -- ``! r2SCAN-3c Opt CPCM(water)``, no ExtOpt anywhere --
+  called orca-mlips again and reported the *MLIP* energy.  Blanking it
+  (``ProgExt ""``) is refused at the input check with ``File "" not found``.
+* A separate ORCA run has none of that: the second input never mentions
+  ProgExt, ExtOpt or orca-mlips, so the reported file ``<basename>.out``
+  holds the DFT run and nothing else.
+
+The hand-over is two files ORCA itself writes:
+
+* ``<basename>_mlip.xyz`` -- ORCA writes ``<base>.xyz`` at the end of an
+  Opt, and the MLIP run's base is ``<basename>_mlip``.  The user's job reads
+  it with ``* xyzfile <charge> <mult> <basename>_mlip.xyz``.
+* for a saddle search, ``<basename>_mlip_dump.hess`` -- the Hessian the MLIP
+  dumped through ``--dump-hessian``.  It has its own name because ORCA also
+  writes ``<basename>_mlip.hess`` of its own (the ``NumHess`` one), and the
+  DFT job's ``%geom inhess read`` must find the MLIP's.
 
 Nothing here touches a widget, a file or a path lookup: the ProgExt and xtb
 paths arrive as arguments, so the caller decides where the tools live and
 the tests can pass placeholders.  What comes out is text the caller writes
-into the job directory.
+into the job directory -- this module never writes a file and cannot check
+that one exists.
 
-Three limits are deliberate and belong to the caller, not to this module:
-
-* Two geometries are involved.  The MLIP job takes the user's own ``*``
-  block; the second job takes ``* xyzfile <charge> <mult> <basename>.xyz``.
-  ORCA writes that file itself at the end of job 1's optimisation, which is
-  why neither job names a ``%base`` of its own: one shared base is what makes
-  the hand-over work.  This module never writes geometry files and cannot
-  check that one exists.
-* Charge and multiplicity in the second job are rewritten together with the
-  coordinate block it rewrites them for: one ``*`` block, one charge, one
-  multiplicity.  An input that changes charge or multiplicity between two
-  ``$new_job`` sections cannot express that here.
-
-``$new_job`` itself is deprecated in ORCA 6.1, which warns that it "might
-result in erratic results and strange behavior of succeeding calculations".
-It is what the feature asked for, and a compound job is still how ORCA is
-handed one method's geometry followed by another method's calculation.
+Charge and multiplicity in the user's job are rewritten together with the
+coordinate block it rewrites them for: one ``*`` block, one charge, one
+multiplicity.
 """
 
 from __future__ import annotations
@@ -41,9 +51,9 @@ from delfin.mlp_tools import registry
 from delfin.mlp_tools.orca_mlips import ext_params_for
 
 __all__ = [
-    'GEOMETRY_KINDS', 'ISSUE_METALS', 'FinalInput', 'Verdict',
-    'build_combined_input', 'check', 'provenance', 'read_final_input',
-    'xtb_solvent',
+    'GEOMETRY_KINDS', 'ISSUE_METALS', 'FinalInput', 'PreoptInputs',
+    'Verdict', 'build_inputs', 'check', 'preview_text', 'provenance',
+    'read_final_input', 'xtb_solvent',
 ]
 
 #: Where the uncovered-metal limitation is tracked, quoted in the reason a
@@ -57,9 +67,15 @@ ISSUE_METALS = 'https://github.com/ComPlat/DELFIN/issues/1143'
 #: GOAT read further blocks (``%neb``, ``%goat``) and return a structure
 #: rather than a geometry file, so each will need its own writer beside this
 #: one rather than only a row.
+#:
+#: No ``Freq`` on the saddle row: a frequency is a property of the DFT run,
+#: and asking the MLIP job for one put a second Hessian where the point is
+#: that the MLIP already made the only one the DFT job reads.  The MLIP job's
+#: own Hessian comes from ``%geom Calc_Hess true NumHess true`` -- a numerical
+#: Hessian for the saddle search itself.
 GEOMETRY_KINDS: dict[str, tuple[str, ...]] = {
     'opt': ('Opt',),
-    'optts': ('OptTS', 'Freq'),
+    'optts': ('OptTS',),
 }
 
 #: ``!`` tokens that mean an optimisation, by kind.  Case-insensitive.
@@ -109,7 +125,7 @@ _SMD_SOLVENT_RE = re.compile(r'^SMDsolvent\s+"?([^"]+?)"?$', re.IGNORECASE)
 class FinalInput:
     """What the builder's final INP text says, as far as this module reads it.
 
-    Every field is something the combined input is built from, and nothing
+    Every field is something the two inputs are built from, and nothing
     else in the user's text is interpreted -- the rest is copied through.
     """
 
@@ -130,6 +146,36 @@ class FinalInput:
     solvation: Optional[str]
     #: The liquid's name as ORCA was given it, else None.
     orca_solvent: Optional[str]
+
+
+@dataclass(frozen=True)
+class PreoptInputs:
+    """The two files an MLIP pre-optimised job consists of.
+
+    Each name is what the caller writes into the job directory and what the
+    next file refers to, so the three are one decision rather than three:
+    the MLIP input's base is the geometry file the user's input reads, and
+    the dumped Hessian has the name the user's ``%geom`` asks for.
+
+    The MLIP run goes first.  When it succeeds ORCA has written
+    :attr:`geometry_file` (and, for a saddle search,
+    :attr:`hessian_file`), and only then does :attr:`dft_name` -- which
+    reads that geometry -- make sense to start.
+    """
+
+    #: The MLIP input's file name, e.g. ``job_mlip.inp``.
+    mlip_name: str
+    #: The MLIP input as text.
+    mlip_text: str
+    #: The user's own input, e.g. ``job.inp`` -- the one whose ``.out`` is
+    #: the calculation that gets reported.
+    dft_name: str
+    #: The user's input as text, reading the MLIP geometry.
+    dft_text: str
+    #: The geometry file the MLIP run writes and the DFT run reads.
+    geometry_file: str
+    #: The Hessian the MLIP dumps for a saddle search, else None.
+    hessian_file: Optional[str]
 
 
 @dataclass
@@ -243,10 +289,9 @@ def _solvent_from_cpcm_block(lines: Sequence[str]) -> tuple[Optional[str], Optio
 def read_final_input(text: str) -> FinalInput:
     """Read the builder's final INP text.
 
-    Only what the combined input is built from is interpreted: the ``!``
+    Only what the two inputs are built from is interpreted: the ``!``
     lines, the coordinate specifier, and the solvation.  Everything else in
-    the text is copied through untouched by
-    :func:`build_combined_input`.
+    the text is copied through untouched by :func:`build_inputs`.
     """
     lines = (text or '').replace('\r\n', '\n').replace('\r', '\n').split('\n')
     found = _scan(lines)
@@ -444,16 +489,46 @@ def _coord_start(lines: Sequence[str]) -> int:
     return len(lines)
 
 
+def _coord_end(lines: Sequence[str], index: int) -> int:
+    """Index one past the user's coordinate block, which starts at ``index``.
+
+    Two forms.  ``* xyzfile ...`` is complete on its own line, so the block
+    ends there.  ``* xyz ... *`` runs until the closing ``*`` -- and when
+    there is none the block is taken to run to the end, which is the only
+    reading that does not drop lines the user wrote.
+    """
+    if index >= len(lines):
+        return len(lines)
+    match = _COORD_LINE_RE.match(lines[index])
+    if match is not None and match.group(1).lower() == 'xyzfile':
+        return index + 1
+    for later in range(index + 1, len(lines)):
+        if lines[later].strip() == '*':
+            return later + 1
+    return len(lines)
+
+
 def _split_at_coords(text: str) -> tuple:
-    """``(head, coordinates)`` split where ORCA's geometry input begins.
+    """``(head, coordinates, tail)`` around ORCA's geometry input.
 
     ``head`` is every line before it -- the ``!`` line, the ``%`` blocks and
     the ``$`` directives, joined back up exactly as written.  ``coordinates``
-    is the rest, untouched.
+    is the block itself, untouched.  ``tail`` is whatever the user wrote
+    after it (an ``%eprnmr``, a ``$`` directive), which their own input keeps
+    and the MLIP input does not get.
+
+    The tail is what keeps the rewritten coordinate block from being
+    duplicated: replacing only the block leaves the rest of the user's input
+    in the order they wrote it.
     """
     lines = str(text or '').replace('\r\n', '\n').replace('\r', '\n').split('\n')
     index = _coord_start(lines)
-    return '\n'.join(lines[:index]), '\n'.join(lines[index:])
+    end = _coord_end(lines, index)
+    return (
+        '\n'.join(lines[:index]),
+        '\n'.join(lines[index:end]),
+        '\n'.join(lines[end:]),
+    )
 
 
 def _block_bounds(lines: Sequence[str], name: str) -> Optional[tuple]:
@@ -568,14 +643,14 @@ def _carried(head: str, *, for_mlip: bool) -> list:
     """The user's own settings, copied into one of the two jobs.
 
     The ``$`` directives (``%base`` and the like) and every ``%`` block the
-    user wrote are copied through as they are, with one exception per job:
+    user wrote are copied through as they are, with one exception per input:
     the MLIP job leaves out what it writes for itself and what belongs to the
-    reported job, and neither job repeats the user's ``%geom``, which
-    :func:`_user_job` writes in its Hessian-reading form.
+    reported job, and neither input repeats the user's ``%geom``, which
+    :func:`_dft_job` writes in its Hessian-reading form.
 
     The resource settings are *not* copied here.  :func:`_resource_blocks`
-    writes each job its own, because both jobs must be able to carry the user's
-    core count independently.
+    writes each input its own, because the two runs must be able to carry the
+    user's core count independently.
     """
     # The MLIP job writes its own %method and %geom and leaves the reported
     # job's output settings to it; the user's own job keeps the %method it
@@ -683,11 +758,11 @@ def _resource_blocks(head: str) -> list:
     """The user's ``%pal`` and ``%maxcore``, as blocks, for one job.
 
     Copied as the user wrote them rather than moved onto the keyword line.
-    ORCA reads one ``!`` line per job in a ``$new_job`` file, while a ``%``
-    block is written into the job it belongs to -- which is what makes it safe
-    to give the MLIP job its own core count and the DFT job the user's, the
-    difference ``delfin/mlp_tools/mlip_goat.py`` had to make for GOAT after
-    measuring that a PAL of 40 started 40 model servers.
+    ORCA reads one ``!`` line per input, while a ``%`` block is written into
+    the run it belongs to -- which is what makes it safe to give the MLIP run
+    its own core count and the DFT run the user's, the difference
+    ``delfin/mlp_tools/mlip_goat.py`` had to make for GOAT after measuring
+    that a PAL of 40 started 40 model servers.
 
     A ``%pal``/``%maxcore`` the user wrote in neither form leaves the job
     without one, which is ORCA's own default rather than a number invented
@@ -724,13 +799,19 @@ def _mlip_job(
     parsed: FinalInput,
     head: str,
     *,
-    basename: str,
+    coords: str,
+    hessian_file: Optional[str],
     progext: str,
     xtb_cmd: str,
     device: str,
     backend: str,
 ) -> str:
-    """The ExtOpt job: the MLIP optimises the user's own starting structure."""
+    """The ExtOpt job: the MLIP optimises the user's own starting structure.
+
+    No ``%base`` is written: ORCA takes the input's own name as the base, so
+    ``<basename>_mlip.inp`` makes it write ``<basename>_mlip.xyz`` and
+    ``<basename>_mlip.hess`` -- the two files the user's job looks for.
+    """
     kind = parsed.kind or 'opt'
     if kind not in GEOMETRY_KINDS:
         raise ValueError(f'no MLIP pre-optimisation for job kind {kind!r}')
@@ -762,7 +843,10 @@ def _mlip_job(
                              'none was found in the DELFIN settings')
         extra.append(f'--xtb-cmd {xtb_cmd}')
     if kind == 'optts':
-        extra.append(f'--dump-hessian {basename}_mlip.hess')
+        # The Hessian the MLIP dumps, under a name of its own: ORCA also
+        # writes <mlip base>.hess itself (the NumHess one below), and the DFT
+        # job's ``%geom inhess read`` must find the MLIP's, not ORCA's.
+        extra.append(f'--dump-hessian {hessian_file}')
     ext_params = ext_params_for(
         backend, device=device,
         # None, not 'none': a solvent the ALPB table does not hold means no
@@ -784,11 +868,18 @@ def _mlip_job(
 
     geom: list = []
     if kind == 'optts':
-        # The MLIP's own Hessian. Freq makes ORCA ask the MLIP for it, and
-        # --dump-hessian makes the MLIP leave it where the second job reads
-        # it from; Calc_Hess/Recalc_Hess is then a property of the MLIP's
-        # optimisation, not of the DFT one.
-        geom.extend(['  Calc_Hess true', '  Recalc_Hess 5'])
+        # The MLIP's own Hessian, for the saddle search it is running:
+        # ``Calc_Hess true`` asks ORCA for one and ``NumHess true`` makes it
+        # numerical.  Measured, the analytic form dies here -- ``Calc_Hess
+        # true`` in an ExtOpt OptTS crashed in orca_propint (SHARK), because
+        # there is no analytic second derivative of an external gradient --
+        # and a numerical one walks the gradients ProgExt provides, which is
+        # what the working run did.
+        #
+        # No ``Freq`` on the keyword line: the frequency belongs to the DFT
+        # run, and asking the MLIP job for one put a second Hessian where
+        # this one is the only one the DFT job reads.
+        geom.extend(['  Calc_Hess true', '  NumHess true'])
     constraints = _constraints_section(head)
     if constraints:
         geom.extend(constraints)
@@ -797,21 +888,31 @@ def _mlip_job(
 
     # The user's own block, unchanged: the MLIP optimises the very structure
     # the user drew, at the charge and multiplicity it was drawn for.
-    lines.append(parsed.inline_coords or parsed.coord_line)
+    lines.append(coords)
     return '\n'.join(lines).rstrip() + '\n'
 
 
-def _user_job(parsed: FinalInput, head: str, *, basename: str) -> str:
-    """The user's own job, reading the geometry the MLIP just produced.
+def _dft_job(
+    parsed: FinalInput,
+    head: str,
+    tail: str,
+    *,
+    geometry_file: str,
+    hessian_file: Optional[str],
+) -> str:
+    """The user's own job, reading the geometry the MLIP run produced.
 
-    The user's own text, with one substitution: the coordinate block names
-    ``<basename>.xyz``, and for a saddle search ``%geom`` reads the MLIP's
-    Hessian instead of computing an analytic one.
+    The user's own text, with two substitutions: the coordinate block names
+    ``<geometry_file>``, and for a saddle search ``%geom`` reads the MLIP's
+    dumped Hessian instead of computing an analytic one.
 
-    ``<basename>.xyz`` is written by ORCA itself at the end of job 1's
-    optimisation, because both jobs share one ``%base``: that is why no
-    ``%base`` is set here and why the second job must not name one of its own.
-    A separate base would make job 2 read a file nothing wrote.
+    Two files make the hand-over and both are written by the MLIP run:
+    ``<geometry_file>`` is what ORCA writes as ``<base>.xyz`` at the end of
+    an Opt, and ``<hessian_file>`` is what ``--dump-hessian`` left behind.
+    This input must stay a plain DFT input otherwise -- no ProgExt, no
+    ExtOpt -- because that is what keeps the MLIP out of this run: ORCA
+    carried ``%method ProgExt`` across ``$new_job`` into the DFT job and
+    reported the MLIP's energy for it.
     """
     first = _keyword_line(parsed.keywords) if parsed.keywords else '!'
     lines = [first, '']
@@ -834,9 +935,9 @@ def _user_job(parsed: FinalInput, head: str, *, basename: str) -> str:
             # ORCA reads them as the start of the next block.  The body keeps
             # the user's Constraints, nested ``end`` included.
             geom = [block[0].rstrip()] + body
-            geom.extend(['  inhess read', f'  InHessName "{basename}_mlip.hess"', 'end'])
+            geom.extend(['  inhess read', f'  InHessName "{hessian_file}"', 'end'])
         else:
-            geom = ['%geom', '  inhess read', f'  InHessName "{basename}_mlip.hess"', 'end']
+            geom = ['%geom', '  inhess read', f'  InHessName "{hessian_file}"', 'end']
     elif block:
         geom = [raw.rstrip() for raw in block]
 
@@ -844,11 +945,17 @@ def _user_job(parsed: FinalInput, head: str, *, basename: str) -> str:
         lines.extend(geom)
         lines.append('')
 
-    lines.append(f'* xyzfile {parsed.charge} {parsed.mult} {basename}.xyz')
+    lines.append(f'* xyzfile {parsed.charge} {parsed.mult} {geometry_file}')
+    if tail.strip():
+        # Whatever followed the user's coordinate block -- a ``%eprnmr``, a
+        # second ``$`` directive -- is theirs and is copied as written.  It is
+        # put back after the coordinates because that is where they had it.
+        lines.append('')
+        lines.append(tail.rstrip())
     return '\n'.join(lines).rstrip() + '\n'
 
 
-def build_combined_input(
+def build_inputs(
     user_text: str,
     *,
     basename: str,
@@ -856,8 +963,8 @@ def build_combined_input(
     xtb_cmd: str,
     device: str = 'cpu',
     backend: str = 'aimnet2',
-) -> str:
-    """The combined input: MLIP optimisation, ``$new_job``, the user's job.
+) -> PreoptInputs:
+    """The two inputs an MLIP pre-optimised job runs, in order.
 
     ``progext`` and ``xtb_cmd`` are arguments because this module owns no
     paths: the caller resolves them (``delfin.mlp_tools.orca_mlips`` detects
@@ -866,8 +973,13 @@ def build_combined_input(
 
     Raises ValueError when :func:`check` refuses the input, with the reasons
     themselves as the message -- a caller that shows the message shows the
-    user why.
+    user why.  Nothing is written here: the caller writes the three files
+    beside the user's job and starts the first one before the second.
     """
+    stem = str(basename or '').strip()
+    if not stem:
+        raise ValueError('basename is the name of the geometry file both inputs share')
+
     parsed = read_final_input(user_text)
     verdict = check(parsed, _elements_of(parsed.inline_coords or ''), backend=backend)
     if not verdict.allowed:
@@ -875,18 +987,42 @@ def build_combined_input(
             'MLIP pre-optimisation is not possible for this input: '
             + ' '.join(verdict.reasons)
         )
-    if not str(basename or '').strip():
-        raise ValueError('basename is the name of the geometry file both jobs share')
 
-    head, _ = _split_at_coords(user_text)
-    # One base for both jobs, on purpose: ORCA writes <basename>.xyz itself
-    # when job 1's optimisation ends, and job 2 reads exactly that file.  A
-    # %base per job would point job 2 at a file nothing wrote.
+    geometry_file = f'{stem}_mlip.xyz'
+    # A name of its own, not <stem>_mlip.hess: ORCA writes that one itself
+    # for the MLIP job's NumHess, and the DFT job has to find the MLIP's.
+    hessian_file = f'{stem}_mlip_dump.hess' if parsed.kind == 'optts' else None
+
+    head, coords, tail = _split_at_coords(user_text)
+    return PreoptInputs(
+        mlip_name=f'{stem}_mlip.inp',
+        mlip_text=_mlip_job(
+            parsed, head, coords=coords, progext=progext, xtb_cmd=xtb_cmd,
+            hessian_file=hessian_file, device=device, backend=backend,
+        ),
+        dft_name=f'{stem}.inp',
+        dft_text=_dft_job(
+            parsed, head, tail,
+            geometry_file=geometry_file, hessian_file=hessian_file,
+        ),
+        geometry_file=geometry_file,
+        hessian_file=hessian_file,
+    )
+
+
+def preview_text(inputs: PreoptInputs) -> str:
+    """Both inputs, one after the other, for the builder's read-only box.
+
+    The ``#`` separator lines say which file each part is and in which order
+    they run.  The box is for reading: pasted into one file, the text would
+    be one input, not the two runs the job makes.
+    """
     return (
-        _mlip_job(parsed, head, basename=basename, progext=progext,
-                  xtb_cmd=xtb_cmd, device=device, backend=backend)
-        + '\n$new_job\n\n'
-        + _user_job(parsed, head, basename=basename)
+        f'# ---- {inputs.mlip_name}: MLIP pre-optimisation (runs first) ----\n'
+        + inputs.mlip_text.rstrip() + '\n'
+        + '\n'
+        + f'# ---- {inputs.dft_name}: your job (runs after it, on its geometry) ----\n'
+        + inputs.dft_text.rstrip() + '\n'
     )
 
 
