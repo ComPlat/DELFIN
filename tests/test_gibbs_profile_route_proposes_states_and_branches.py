@@ -117,6 +117,33 @@ def test_a_branch_step_is_not_mistaken_for_a_missing_saddle():
     assert not [s for s in route.states if not s.fragments]
 
 
+def test_two_products_of_a_late_branch_point_are_siblings_not_a_step():
+    """Step-1 saddles upstream must not hide that PROD-ba/PROD-bb are siblings.
+
+    The route branches twice: two saddles of step 1 into one ``Int-1``, then
+    two saddles of step 2 into two products. Measured before the fix: every
+    saddle ranked below the products counted as the branch point, so two
+    steps (1 and 2) were seen, the products were taken for two steps in a
+    row, and a ``TS-2-uncomputed`` hump was invented between them -- after
+    the products, which made ``propose_route`` refuse the folder.
+    """
+    records = [
+        _record("rxn/SM/mol-a", "C2 H6", kind=Kind.MINIMUM),
+        _record("rxn/SM/mol-b", "O1", kind=Kind.MINIMUM),
+        _record("rxn/TS-1-aa/TS-1-aa", "C2 H6 O1", kind=Kind.TS, calc="optts"),
+        _record("rxn/TS-1-ab/TS-1-ab", "C2 H6 O1", kind=Kind.TS, calc="optts"),
+        _record("rxn/Int-1/Int-1", "C2 H6 O1", kind=Kind.MINIMUM),
+        _record("rxn/TS-2-ba/TS-2-ba", "C2 H6 O1", kind=Kind.TS, calc="optts"),
+        _record("rxn/TS-2-bb/TS-2-bb", "C2 H6 O1", kind=Kind.TS, calc="optts"),
+        _record("rxn/PROD-ba/PROD-ba", "C2 H6 O1", kind=Kind.MINIMUM),
+        _record("rxn/PROD-bb/PROD-bb", "C2 H6 O1", kind=Kind.MINIMUM),
+    ]
+    route = gp_route.propose_route(records)
+    assert not [s.name for s in route.states if not s.fragments]
+    names = [state.name for state in route.states]
+    assert {"PROD-ba", "PROD-bb"} <= set(names)
+
+
 def test_a_duplicate_is_not_offered_as_a_state():
     route = gp_route.propose_route(_three_step_records())
     keys = {key for state in route.states for key in state.fragments}

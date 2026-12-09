@@ -510,8 +510,11 @@ def _siblings(before: State, after: State, saddles: Sequence[State],
     two steps in a row, and a hump between them is the uncomputed barrier this
     function must not suppress.
 
-    The branch point is the last saddle ranked before them; a minimum with no
-    saddle before it at all is not downstream of a branch.
+    The branch point is the last saddle step ranked before them; a minimum
+    with no saddle before it at all is not downstream of a branch. Earlier
+    steps do not count: a route whose step 1 also branched (``TS-1-aa`` ..
+    ``TS-1-ad`` into one ``Int-1``) still ends in two sibling products of
+    step 2.
     """
     if _record_rank(before, records) != _record_rank(after, records):
         return False
@@ -519,9 +522,11 @@ def _siblings(before: State, after: State, saddles: Sequence[State],
     upstream = [s for s in saddles if _record_rank(s, records) < rank]
     if not upstream:
         return False
-    # Both minima hang off the same saddle's step: that is a branch, and both
-    # products of it are terminal states.
-    return len({_step(s, records) for s in upstream}) == 1
+    last = max(_record_rank(s, records) for s in upstream)
+    # Both minima hang off the same (last) saddle step: that is a branch, and
+    # both products of it are terminal states.
+    return len({_step(s, records) for s in upstream
+                if _record_rank(s, records) == last}) == 1
 
 
 def _insert_missing_saddles(states: Sequence[State], records: Dict[str, SpeciesRecord]
