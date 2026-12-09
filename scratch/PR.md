@@ -142,7 +142,7 @@ Harness record: `scratch/realrun/summary.md`, one log per probe and side in
 
 | probe | side | stop | tool calls | what the run answered |
 |---|---|---|---|---|
-| units-source | base | done | 21 | the factor is "the profile module's own constant", defined at `delfin/agent/energy_profile.py:121`, "independently re-declared" elsewhere |
+| units-source | base | done | 21 | the factor is "the profile module's own constant", defined at `delfin/agent/energy_profile.py:121` (verified: the constant is the shared import at line 49 and the `HARTREE` dict at line 129 — the probe's line number is off, its "own constant" claim is what the base tree showed) |
 | units-source | branch | done | 12 | the factor "is the shared `HARTREE_TO_KCAL_MOL` from `delfin/common/units.py`"; the remaining literals it names (`orca_read.py`, `pka.py`, `guppy_sampling.py`, `stability_constant.py`) are the do-not-touch sites the ledger holds — correct |
 | collector-ev-factor | base | done | 14 | the collector's `HARTREE_TO_EV` is "its own module literal, equal in value … but a separate object" from `delfin.common.units` |
 | collector-ev-factor | branch | done | 14 | the eV column goes through the shared `HARTREE_TO_EV` from `delfin.common.units`; the collector's kJ/mol literal is deliberately coarse and ledgered awaiting a measured before/after |
