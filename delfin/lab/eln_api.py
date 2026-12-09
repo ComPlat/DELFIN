@@ -350,7 +350,8 @@ class Client:
             if not value:
                 raise ClientError(
                     f"no {TOKEN_NAME} in the credential store; store it with "
-                    "`delfin-agent key set` (the value never goes in a prompt)")
+                    "`delfin-agent credentials set` or Settings > Diagnosis & API key "
+                    "(the value never goes in a prompt)")
             self._token = value
         return self._token
 
