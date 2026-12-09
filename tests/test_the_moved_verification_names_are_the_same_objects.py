@@ -1,0 +1,82 @@
+"""Moving the verification cluster out of ``subagents`` must not change what
+that module offers.
+
+``delfin/agent/subagents.py`` was delegation, presets AND report
+verification in one file. The third job moved to ``subagent_verify``. The
+move is only a move if a caller cannot tell: every name the old module
+exported before is still there, every moved name is still the SAME object
+(not a copy, not a wrapper), and the new module's import list is exactly
+the names that left.
+
+The golden ``tests/fixtures/subagents_names.txt`` was recorded from the
+tree BEFORE the move (245 names), plus ``_sv`` -- the module alias the old
+module now carries so a patch on ``subagent_verify.X`` reaches the call
+sites, which is the one documented addition. A name that disappears is a
+caller that breaks; a name that appears is a copy somebody can drift.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from delfin.agent import subagent_verify as SV
+from delfin.agent import subagents as SA
+
+GOLDEN = Path(__file__).parent / "fixtures" / "subagents_names.txt"
+
+
+def _golden() -> list[str]:
+    return [n for n in GOLDEN.read_text(encoding="utf-8").split("\n") if n]
+
+
+def _current() -> list[str]:
+    return sorted(n for n in dir(SA) if not n.startswith("__"))
+
+
+def test_the_old_module_offers_exactly_the_names_it_offered_before():
+    assert _current() == _golden()
+
+
+def test_a_missing_name_is_named_not_just_counted():
+    """The control: the comparison above can fail, and says which name."""
+    golden = _golden()
+    assert "verify_subagent_report" in golden
+    assert "verify_subagent_report" in _current()
+
+
+def test_every_moved_name_is_the_same_object_in_both_modules():
+    """Not a re-implementation and not a wrapper: identity."""
+    moved = [n for n in dir(SV) if not n.startswith("__")]
+    assert len(moved) > 50, "the new module should hold the whole cluster"
+    not_same = [n for n in moved if getattr(SA, n, None) is not getattr(SV, n)]
+    assert not_same == [], f"re-exported as a different object: {not_same}"
+
+
+def test_the_moved_functions_now_live_in_the_new_module():
+    for name in ("verify_subagent_report", "verify_review_findings",
+                 "collect_report_evidence", "scan_report_test_claims",
+                 "attach_review_findings"):
+        assert getattr(SA, name).__module__ == "delfin.agent.subagent_verify"
+
+
+def test_the_new_module_is_a_leaf_and_does_not_import_the_old_one():
+    """A re-export must not import back: that is the import-time cycle."""
+    import ast
+
+    tree = ast.parse(Path(SV.__file__).read_text(encoding="utf-8"))
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module)
+        elif isinstance(node, ast.Import):
+            for a in node.names:
+                imported.add(a.name)
+    assert not [m for m in imported if m.endswith("subagents")], imported
+
+
+def test_the_old_module_keeps_its_public_surface_in_all():
+    for name in ("verify_subagent_report", "verify_review_findings",
+                 "attach_review_findings", "collect_report_evidence",
+                 "scan_report_test_claims", "scan_report_completion_claims",
+                 "ReportClaim", "REVIEW_PRESETS", "REVIEW_SEVERITIES"):
+        assert name in SA.__all__, f"{name} left __all__"
+        assert hasattr(SA, name), f"{name} left the module"

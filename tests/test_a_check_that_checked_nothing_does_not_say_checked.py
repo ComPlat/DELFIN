@@ -31,7 +31,16 @@ from __future__ import annotations
 
 import pytest
 
+from delfin.agent import subagent_verify as sv
 from delfin.agent import subagents as sa
+
+# The verification cluster moved from ``subagents`` to ``subagent_verify``,
+# and a patch has to follow the code: the scanner resolves its helpers in
+# its OWN module's globals, so an attribute set on ``subagents`` no longer
+# reaches it -- and the verifier catches the exception either way, so the
+# patch would stop biting SILENTLY. These tests are about the crash path;
+# they patch the module that defines the name.
+sa_verify = sv
 
 
 _TRACE = [{"name": "read_file", "input": {"path": "a.py"}, "output": "x = 1"}]
@@ -80,13 +89,13 @@ def _explode(*_a, **_k):
 
 
 def test_a_crash_does_not_report_as_checked(monkeypatch):
-    monkeypatch.setattr(sa, "collect_report_evidence", _explode)
+    monkeypatch.setattr(sa_verify, "collect_report_evidence", _explode)
     v = sa.verify_subagent_report(_payload("All tests pass."))
     assert v["status"] == "unavailable"
 
 
 def test_a_crash_says_it_could_not_check(monkeypatch):
-    monkeypatch.setattr(sa, "collect_report_evidence", _explode)
+    monkeypatch.setattr(sa_verify, "collect_report_evidence", _explode)
     v = sa.verify_subagent_report(_payload("All tests pass."))
     assert v["notice"], "a silent failure is the failure"
     assert "could not" in v["notice"].lower()
@@ -98,7 +107,7 @@ def test_a_crash_after_the_status_was_set_still_reports_unavailable(
     """The status is assigned before the scanners run, so the interesting
     crash is the one that happens after it."""
     monkeypatch.setattr(sa, "_report_claim_scanners", _explode, raising=False)
-    monkeypatch.setattr(sa, "scan_report_test_claims", _explode, raising=False)
+    monkeypatch.setattr(sa_verify, "scan_report_test_claims", _explode)
     monkeypatch.setattr(
         sa, "scan_report_completion_claims", _explode, raising=False)
     v = sa.verify_subagent_report(_payload("All tests pass."))
@@ -108,7 +117,7 @@ def test_a_crash_after_the_status_was_set_still_reports_unavailable(
 
 
 def test_a_crash_never_raises_at_the_parent(monkeypatch):
-    monkeypatch.setattr(sa, "collect_report_evidence", _explode)
+    monkeypatch.setattr(sa_verify, "collect_report_evidence", _explode)
     v = sa.verify_subagent_report(_payload("x"))
     assert isinstance(v, dict) and "status" in v
 
