@@ -2008,10 +2008,15 @@ def create_tab(ctx):
         kw_match = re.search(r'^(!.*)$', text, re.MULTILINE)
         if kw_match:
             old_line = kw_match.group(1)
-            manual_suffix = ''
-            if state['last_auto_keywords'] and old_line.startswith(state['last_auto_keywords']):
-                manual_suffix = old_line[len(state['last_auto_keywords']):]
-            text = re.sub(r'^!.*$', new_kw + manual_suffix, text, count=1, flags=re.MULTILINE)
+            last_auto = state['last_auto_keywords']
+            # A line the user rewrote by hand (``! Opt ExtOpt`` for an MLIP,
+            # say) is theirs: a dropdown change leaves it alone.  A line they
+            # only extended keeps following the dropdowns with its extra
+            # keywords, and an emptied preview is generated afresh.
+            if not last_auto or old_line.startswith(last_auto):
+                manual_suffix = old_line[len(last_auto):] if last_auto else ''
+                text = re.sub(r'^!.*$', lambda _m: new_kw + manual_suffix,
+                              text, count=1, flags=re.MULTILINE)
         state['last_auto_keywords'] = new_kw
 
         new_pal = f'%pal\n  nprocs {orca_pal.value}\nend'
