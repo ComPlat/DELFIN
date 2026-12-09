@@ -433,3 +433,9 @@ def test_the_dispatch_table_names_the_kinds_it_covers():
     assert mlip_preopt.GEOMETRY_KINDS['opt'] == ('Opt',)
     assert 'OptTS' in mlip_preopt.GEOMETRY_KINDS['optts']
     assert set(mlip_preopt.GEOMETRY_KINDS) == {'opt', 'optts'}
+
+
+@pytest.mark.parametrize('missing', [None, '', 'None'])
+def test_a_solvent_without_an_xtb_command_is_refused_not_written(missing):
+    with pytest.raises(ValueError, match='xtb'):
+        _build(OPT_INPUT, xtb_cmd=missing)

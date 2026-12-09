@@ -755,6 +755,11 @@ def _mlip_job(
         # --xtb-cmd only where a solvent is: --solvent is what makes
         # orca-mlips start xtb at all, and passing the command without one
         # would name a program the run never uses.
+        if not xtb_cmd or str(xtb_cmd).strip().lower() == 'none':
+            # Without it ALPB has no program to run, and an input saying
+            # "--xtb-cmd None" fails inside ORCA after the queue wait.
+            raise ValueError('a solvent for the MLIP needs the xtb command; '
+                             'none was found in the DELFIN settings')
         extra.append(f'--xtb-cmd {xtb_cmd}')
     if kind == 'optts':
         extra.append(f'--dump-hessian {basename}_mlip.hess')
