@@ -584,7 +584,19 @@ def decide(request_id: str, answer: str, *, by: str, note: str = "",
     if action == "repair":
         carry = rec.get("carry") or {}
         findings = carry.get("findings") or []
-        n = (rounds_used(run, task) or 0) + 1
+        # Refuse on an UNKNOWN count rather than reading it as zero: this path
+        # is reached by a person's yes, and a yes is not a way round the limit
+        # that sent the round here. A person who wants it anyway says so in a
+        # note, which arrives as the member's own brief on a resume.
+        used = rounds_used(run, task)
+        if used is None:
+            _hold(run, task, request_id)
+            out["why"] = ("answered, but it is not established how many rounds "
+                          "have run, so no round was added: resume the member to "
+                          "say what to do")
+            _record(run, task, request_id, answer, author)
+            return out
+        n = used + 1
         body = (f"{ROUND_SUBJECT.format(n=n, max=MAX_AUTOMATIC_ROUNDS, task=task, reason=carry.get('reason') or 'proposed')}\n\n"
                 "A person answered yes to a repair round wider than the package's "
                 f"own task.\n\nFindings:\n"

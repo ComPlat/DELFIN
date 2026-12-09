@@ -152,6 +152,24 @@ def test_what_is_wider_than_the_task_becomes_a_proposal_and_starts_nothing(
     assert proposal.held("r1", "m1") == rows[0]["id"]
 
 
+def test_an_unknown_round_count_does_not_start_a_round(world, monkeypatch):
+    """A git that cannot count the rounds is not a package that ran none.
+
+    A ``yes`` on a proposed round is not a way round the limit that sent the
+    round to a person: with the count unknown the round is refused and the
+    member stays held.
+    """
+    got = proposal.offer_repair("r1", "m1", findings=["the tests feel thin"],
+                                reason="a review")
+    rid = got["proposal"]["id"]
+    monkeypatch.setattr(proposal, "rounds_used", lambda run, task: None)
+    out = proposal.decide(rid, "yes", by="a person")
+    assert out["started"] is False, out
+    assert "not established how many rounds" in out["why"], out
+    assert world["added"] == [], "a round started on an unknown count"
+    assert proposal.held("r1", "m1") == rid, "the member was released unasked"
+
+
 def test_a_yes_starts_exactly_one_round(world):
     """The person's yes performs the proposed round once, and only once."""
     got = proposal.offer_repair("r1", "m1", findings=["the tests feel thin"],
