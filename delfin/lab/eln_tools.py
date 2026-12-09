@@ -150,12 +150,81 @@ def _refuse_secret_path(path: str) -> Optional[dict]:
 # The questions
 # ---------------------------------------------------------------------------
 
-def _find(args: dict, transport=None) -> dict:
-    """A collection with its contents, or a search across one.
+def _structure_key(args: dict) -> dict:
+    """The InChIKey a ``smiles=``/``inchikey=`` argument asks for.
 
-    Two shapes, because a chemist asks two things: "what is in collection
-    X" (``collection``) and "which samples in X have no analysis" (a
-    filter, encoded as the search body the server takes).
+    Returns ``{"key": <27-char InChIKey>}``, or ``{"error": <sentence>}``
+    when there is no structure to search for and none could be derived.
+    ``{}`` (both arguments absent) means "no structure question at all" and
+    the caller searches by name as it always did.
+
+    WHY A ``SMILES`` IS CANONICALISED FIRST. The server stores one InChIKey
+    per molecule, so a SMILES is only useful once it is that same key: two
+    spellings of benzaldehyde (``O=Cc1ccccc1``, ``c1ccccc1C=O``) must reach
+    the server as ONE value, or a sample already in the notebook is "not
+    found" because the person typed the ring the other way round.
+
+    The parse is :func:`delfin.lab.scheme_check._species`, this package's
+    one RDKit parse-and-sanitise: it bounds the input, refuses a wildcard
+    atom, and answers without RDKit by saying what to install. Its verdict
+    already carries ``inchikey``. A structure it refuses is refused here
+    with its own sentence -- an unparseable SMILES sent to the server as a
+    string search would come back "no rows", which reads as "this molecule
+    is not in the notebook" when the truth is "that was not a molecule".
+
+    A caller-supplied ``inchikey=`` is checked against the registered
+    ``InChIKey`` identifier scheme rather than a regex written here, so the
+    expected form comes from the one table that owns it.
+    """
+    smiles = str(args.get("smiles") or "").strip()
+    wanted = str(args.get("inchikey") or "").strip().upper()
+    if not smiles and not wanted:
+        return {}
+    if smiles and wanted:
+        return {"error": "give smiles= or inchikey=, not both: one structure "
+                         "per search, so the answer cannot be about two"}
+    if wanted:
+        from delfin.ontology.core import identifier as _identifier
+        # The chemistry pack registers the scheme on import; the lab reads
+        # it, and a process that never imported the pack says so rather
+        # than accepting any string.
+        try:
+            from delfin.ontology.domains.chemistry import \
+                identifiers as _identifiers  # noqa: F401  (registration import)
+            problem = _identifier.scheme("InChIKey").problem(wanted)
+        except (ImportError, ValueError) as exc:            # noqa: BLE001
+            return {"error": f"cannot check an InChIKey here: {exc}"}
+        if problem:
+            return {"error": problem}
+        return {"key": wanted}
+    from . import scheme_check
+    entry = scheme_check._species(smiles)
+    if not entry.get("ok"):
+        return {"error": f"not a structure RDKit can parse: "
+                         f"{entry.get('error') or 'unknown reason'}; nothing "
+                         "was searched. Send a valid SMILES, or the "
+                         "molecule's InChIKey as inchikey=."}
+    key = str(entry.get("inchikey") or "")
+    if not key:
+        return {"error": "RDKit parsed this SMILES but produced no InChIKey, "
+                         "so there is nothing to look it up by"}
+    return {"key": key, "canonical_smiles": entry.get("canonical_smiles"),
+            "formula": entry.get("formula")}
+
+
+def _find(args: dict, transport=None) -> dict:
+    """A collection with its contents, a search across one, or a STRUCTURE.
+
+    Three shapes, because a chemist asks three things: "what is in
+    collection X" (``collection``), "which samples in X have no analysis"
+    (a filter, encoded as the search body the server takes), and "is this
+    molecule already in the notebook, whatever it was called"
+    (``smiles``/``inchikey``).
+
+    The structure search is the third because a sample's NAME is the one
+    thing about it a person is free to choose: benzaldehyde bought in 2024
+    and made in 2026 are both the same molecule under two names, and the
+    question "do we already have this?" is about the molecule.
     """
     client = _client(transport)
     collection = str(args.get("collection") or "").strip()
@@ -169,12 +238,64 @@ def _find(args: dict, transport=None) -> dict:
     if query is not None and not isinstance(query, dict):
         return {"error": "query must be a JSON object"}
 
+    structure = _structure_key(args)
+    if structure.get("error"):
+        return {"error": structure["error"], "element": element}
+
     out: dict = {"element": element}
+    # ``resolved`` is the collection ROW the search is scoped to; the plain
+    # search below wants only its id, the structure search reports it.
+    resolved: Optional[dict] = None
     if collection:
-        row = eln_api.resolve_collection(client, collection)
-        out["collection"] = {"id": row.get("id"),
-                             "label": row.get("label") or row.get("name")}
-        body = eln_api.search_body(collection_id=row.get("id"), query=query)
+        resolved = eln_api.resolve_collection(client, collection)
+        out["collection"] = {"id": resolved.get("id"),
+                             "label": resolved.get("label")
+                                      or resolved.get("name")}
+    if structure:
+        # A search must name a collection the account can reach
+        # (``search_api.rb``: ``requires :collection_id``, and
+        # ``CollectionHelpers#set_var`` resolves it with
+        # ``Collection.accessible_for(current_user).find(c_id)``). When the
+        # person named none, the account's own root collection is the one
+        # that holds everything -- the locked ``All`` collection
+        # (``collection.rb``: ``label: 'All', is_locked: true``), which the
+        # collection listing serves like any other own collection. The row
+        # it resolved to is reported so the answer says what was searched.
+        if resolved is None:
+            resolved = _all_collection(client)
+            if resolved is not None:
+                out["collection"] = {"id": resolved.get("id"),
+                                     "label": resolved.get("label"),
+                                     "why": "no collection was named, so "
+                                            "the account's own 'All' "
+                                            "collection was searched"}
+        if resolved is None:
+            return {**out, "error": "no collection to search: name one with "
+                                    "collection=, or make sure the account "
+                                    "has its own 'All' collection",
+                    "searched_collections": [
+                        str(c.get("label") or c.get("id"))
+                        for c in _collections(client)]}
+        out["structure"] = {"query_inchikey": structure["key"],
+                            "matched_by": "molecule.inchikey",
+                            "exact": "each row's own molecule.inchikey is "
+                                     "compared with this key; the server's "
+                                     "text search only narrows the "
+                                     "candidates"}
+        if structure.get("canonical_smiles"):
+            out["structure"]["query_smiles"] = structure["canonical_smiles"]
+        if structure.get("formula"):
+            out["structure"]["formula"] = structure["formula"]
+        body = eln_api.search_body(
+            collection_id=resolved.get("id"),
+            query=_structure_query(structure["key"]))
+        rows = client.search_all(element, body, max_pages=int(
+            args.get("max_pages") or 20))
+        return _structure_answer(element, rows, structure["key"], out)
+
+    if resolved is not None:
+        body = eln_api.search_body(collection_id=resolved.get("id"),
+                                   query=query)
     else:
         # No collection was named. The body is still built by the one
         # builder, so a query that carries its own ``collection_id`` keeps
@@ -195,6 +316,117 @@ def _find(args: dict, transport=None) -> dict:
                        f"{body!r}; an empty answer can also mean the element "
                        "is not visible to this account")
     return out
+
+
+def _collections(client) -> list:
+    """Every collection the account may read, own and shared, as rows."""
+    listing = client.collections()
+    return [row for row in (list(listing.get("own") or [])
+                            + list(listing.get("shared_with_me") or []))
+            if isinstance(row, dict)]
+
+
+def _all_collection(client) -> Optional[dict]:
+    """The account's own locked root collection, by its label ``All``.
+
+    ``collection.rb`` looks it up as
+    ``find_by(user_id: user_id, label: 'All', is_locked: true)``, so that
+    is the row this asks the listing for. ``None`` when the account has
+    none -- the caller then says which collections it DID see, rather than
+    searching nothing and answering "not in the notebook".
+    """
+    own = [row for row in (client.collections().get("own") or [])
+           if isinstance(row, dict)]
+    for row in own:
+        if str(row.get("label") or "").strip().lower() == "all":
+            return row
+    return None
+
+
+def _structure_query(inchikey: str) -> dict:
+    """The search body that asks the server for this InChIKey's samples.
+
+    ``search_api.rb``'s ``:search_params`` nests the question under
+    ``selection``: ``search_by_method`` names the field to match and
+    ``name`` carries the value (``search_elements`` passes
+    ``params[:selection][:name]`` into ``Sample.search_by('inchikey', ...)``,
+    the ``pg_search_scope :search_by_inchikey`` on ``molecule.inchikey``).
+    """
+    return {"selection": {"search_by_method": "inchikey", "name": inchikey}}
+
+
+def _molecule_of(row: dict) -> Optional[dict]:
+    """The row's ``molecule`` as the entity exposes it, or None.
+
+    ``SampleEntity`` exposes ``molecule`` through ``Entities::MoleculeEntity``
+    only above sample detail level 0; below it the server answers exactly
+    ``{molecular_weight, exact_molecular_weight}`` and says nothing about
+    the structure. A dict without ``inchikey`` is therefore "this row does
+    not say", which is the third answer and not "no molecule".
+    """
+    molecule = row.get("molecule")
+    return molecule if isinstance(molecule, dict) else None
+
+
+def _structure_answer(element: str, rows: list, wanted: str,
+                      out: dict) -> dict:
+    """The answer to a structure search: what matched, and what could not say.
+
+    The server's answer is a CANDIDATE SET, never a proof of equality:
+    ``pg_search`` matches tokens, and the same scope is what a substring
+    search uses. So every row the server returned is compared on its own
+    ``molecule.inchikey`` here, and only an equal key is a match. A row
+    whose molecule the server withheld lands in ``undetermined`` with the
+    reason -- counting it as a match would be a guess, and counting it as
+    "absent" would be a wrong answer of the other kind.
+    """
+    matches: list = []
+    undetermined: list = []
+    for item in _condense(element, rows):
+        got = str(item.get("inchikey") or "").strip().upper()
+        if not got:
+            # ``_condense`` answers None for "the server did not say" and
+            # "" for "it said a molecule with no key"; neither can be
+            # compared, and neither is evidence of absence.
+            undetermined.append({**item, "why":
+                "the server did not give this row's molecule an InChIKey, "
+                "so it cannot be compared (a sample detail level of 0 "
+                "withholds the molecule); eln_read on this id, or a "
+                "collection with a higher detail level, answers it"})
+            continue
+        if got == wanted:
+            matches.append(item)
+        else:
+            # The server narrowed by tokens and this row is a different
+            # molecule that shares one. Named explicitly, so the count of
+            # candidates is visible next to the count of matches.
+            undetermined.append({**item, "why":
+                "the server returned this row as a candidate, but its "
+                "InChIKey differs from the one asked for"})
+    out["rows"] = matches
+    out["count"] = len(matches)
+    out["candidates"] = len(rows)
+    if undetermined:
+        out["undetermined"] = undetermined
+    out["population"] = (
+        f"{len(matches)} of {len(rows)} returned {element} carry the "
+        f"InChIKey {wanted}"
+        + (f" in collection {out['collection']['label']!r}"
+           if out.get("collection") else ""))
+    one = element[:-1] if element.endswith("s") else element
+    if matches:
+        out["answer"] = (f"{len(matches)} {one} with exactly this structure: "
+                         + ", ".join(str(m.get("name") or m.get("id"))
+                                     for m in matches))
+    elif rows:
+        out["answer"] = (f"none of the {len(rows)} rows the server returned "
+                         f"carries the InChIKey {wanted}")
+    else:
+        out["answer"] = (f"no {element} in this collection carries the "
+                         f"InChIKey {wanted}, or the collection holds none "
+                         "this account may read")
+    return out
+
 
 
 def _condense(element: str, rows: list) -> list:
@@ -221,6 +453,17 @@ def _condense(element: str, rows: list) -> list:
         }
         if element.startswith("sample"):
             item["sum_formula"] = row.get("sum_formula")
+            # The molecule the row carries, when it carries one. Three
+            # answers again: None (the server withheld it -- a sample detail
+            # level of 0 returns only two weights), a dict with
+            # ``inchikey``/``cano_smiles`` (what a structure search compares
+            # against and what a name search should show), or a dict without
+            # a key (the notebook has the row but no structure for it).
+            molecule = _molecule_of(row)
+            item["inchikey"] = (str(molecule.get("inchikey") or "")
+                                or None) if molecule is not None else None
+            if molecule is not None and molecule.get("cano_smiles"):
+                item["cano_smiles"] = molecule.get("cano_smiles")
             names = _analysis_names(row)
             # None is a THIRD answer, not an absence: the row does not say
             # whether this sample has an analysis, and reporting it as

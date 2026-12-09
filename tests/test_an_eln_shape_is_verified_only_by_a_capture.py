@@ -201,7 +201,12 @@ def test_the_capture_records_the_server_version_it_saw(served, tmp_path):
     assert fixture["status"] == 200
     # The answer's SHAPE, not its content: keys, types and counts only.
     assert set(fixture["response"]["object"]) == {"own", "shared_with_me"}
-    assert fixture["response"]["object"]["own"]["array"]["n"] == 2
+    # Three own collections: the fake's two named ones plus the account's
+    # locked root collection ``All`` (`collection.rb`: `label: 'All',
+    # is_locked: true`), which `serialized_own_collections_for` serves like
+    # any other own collection -- so a client that needs a collection to
+    # search in can find the one that holds everything.
+    assert fixture["response"]["object"]["own"]["array"]["n"] == 3
 
 
 # ---------------------------------------------------------------------------
