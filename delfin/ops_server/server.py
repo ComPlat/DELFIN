@@ -1976,10 +1976,13 @@ def _eln(name: str, arguments: dict) -> str:
 
 def tool_eln_find(collection: str = "", element: str = "samples",
                   query: str = "", max_pages: int = 20) -> str:
-    """Chemotion ELN read: one collection, or the samples/reactions in it.
+    """Chemotion ELN read: your collections, or the samples/reactions in one.
 
-    ``query`` is a JSON OBJECT as a string (the search body the server
-    takes). Nothing is written.
+    ``element="collections"`` (no ``collection``) lists the collections
+    this account can read, own and shared, with their ids. Any other
+    element searches inside ``collection`` (its name or id), which the
+    search needs. ``query`` is a JSON OBJECT as a string (the search body
+    the server takes). Nothing is written.
     """
     args: dict = {"element": element or "samples", "max_pages": max_pages}
     if collection:

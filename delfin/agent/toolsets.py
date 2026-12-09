@@ -132,9 +132,30 @@ def _office_tool_names() -> frozenset[str]:
     return _OFFICE_TOOL_NAMES
 
 
+#: The lab notebook's tools, served by the ops server. They belong to the
+#: chemistry group only while no ELN is set up: once a person has given an
+#: address (Settings > Electronic Lab Notebook), they are core tools in
+#: EVERY folder. A notebook request comes from any folder -- an empty
+#: office folder is the usual one -- and the chemistry group follows the
+#: folder's FILES, so the agent there had no ELN tool and went looking for
+#: the configuration with bash instead (the Pi, 2026-12-09).
+_ELN_MCP_PREFIX = "mcp__delfin-ops__eln_"
+
+
+def eln_configured() -> bool:
+    """Has this person set up an ELN (an address, in settings or env)?"""
+    try:
+        from delfin.lab.eln_tools import base_url
+        return bool(base_url())
+    except Exception:                                   # noqa: BLE001
+        return False
+
+
 def tool_group(name: str) -> Optional[str]:
     """The optional group *name* belongs to, or None for a core tool."""
     name = str(name or "")
+    if name.startswith(_ELN_MCP_PREFIX) and eln_configured():
+        return None
     if name.startswith(_CHEMISTRY_MCP_PREFIXES) or name in _CHEMISTRY_NATIVE:
         return CHEMISTRY
     if name in _office_tool_names():
@@ -575,5 +596,14 @@ def drop_hidden(tools: list[dict[str, Any]],
     """*tools* without the entries of a hidden group (order kept)."""
     if not hidden:
         return tools
+    # The ELN question is asked once per call, not once per tool: it reads
+    # the person's settings.
+    eln_core = eln_configured()
+
+    def _group(name: str) -> Optional[str]:
+        if eln_core and name.startswith(_ELN_MCP_PREFIX):
+            return None
+        return tool_group(name) if not name.startswith(_ELN_MCP_PREFIX) else CHEMISTRY
+
     return [t for t in tools
-            if tool_group(t.get("function", {}).get("name", "")) not in hidden]
+            if _group(t.get("function", {}).get("name", "")) not in hidden]
