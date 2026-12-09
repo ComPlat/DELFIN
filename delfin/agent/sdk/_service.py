@@ -180,8 +180,17 @@ class OverService:
 
     def run(self, prompt: str, *, unattended: bool = False,
             timeout_s: float | None = None) -> Result:
-        """One whole turn over the service, collected into a ``Result``."""
-        events = list(self.stream(prompt, unattended=unattended,
+        """One whole turn over the service, collected into a ``Result``.
+
+        A synchronous call has nobody to answer a question, so this always
+        streams unattended -- the same contract the in-process backend keeps.
+        Passing the caller's ``unattended`` through (the default is False)
+        asked the worker for an answer it could never receive: on a service
+        that files the caller as a window -- the acting path -- the turn
+        stopped at its first ``permission.asked`` and the call waited out its
+        timeout, where the documented outcome is a refusal on the turn.
+        """
+        events = list(self.stream(prompt, unattended=True,
                                   timeout_s=timeout_s))
         return _result_from(events, self.session_id)
 
