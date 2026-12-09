@@ -13,6 +13,8 @@ from typing import Any
 
 import ipywidgets as W
 
+from delfin.dashboard.widget_lifecycle import replace_children
+
 
 def _specs() -> list[dict[str, str]]:
     """One entry per CONTROL key: name, help, allowed, default, required."""
@@ -117,7 +119,10 @@ def build_key_search(
         entry = entries[names.index(name)]
         allowed = entry["allowed"] or "— (free-form; see the help text)"
         req = entry["required"]
-        card.children = (close_btn, W.HTML(
+        # Picking another key replaces this card's contents; the widgets the
+        # previous one left behind are closed, so picking keys all day does
+        # not grow the kernel by a card each time.
+        replace_children(card, (close_btn, W.HTML(
             "<div class='delfin-keycard'>"
             f"<div><code style='font-weight:700'>{name}</code>"
             f"{' — ' + req if req else ''}"
@@ -129,7 +134,7 @@ def build_key_search(
             "In CONTROL.txt write <code>KEY=?</code> for this text; "
             "full reference in the <b>Help</b> tab.</div>"
             "</div>"
-        ))
+        )))
         card.layout.display = ""
         _close()
         if on_open_key is not None:
@@ -177,10 +182,13 @@ def build_key_search(
         ]
         scored = (tab_hits + scored)[:max_suggestions]
         if not scored:
-            dropdown.children = (
+            # A suggestion list is rebuilt on every keystroke; the buttons the
+            # previous one showed are closed, or each letter of a query left a
+            # whole list of them in the kernel.
+            replace_children(dropdown, (
                 W.HTML("<div style='padding:4px 8px; color:#999'>no key "
                        "or tab matches</div>"),
-            )
+            ))
         else:
             buttons = []
             for e in scored:
@@ -209,7 +217,7 @@ def build_key_search(
                 )
                 btn.on_click(_on)
                 buttons.append(btn)
-            dropdown.children = tuple(buttons)
+            replace_children(dropdown, tuple(buttons))
         dropdown.layout.display = ""
 
     search.observe(lambda ch: _refresh(), names="value")

@@ -207,7 +207,16 @@ def test_a_worktree_whose_directory_is_gone_is_pruned(repo, tmp_path):
     gone = tmp_path / "wt-gone"
     _git(repo, "worktree", "add", "-q", "--detach", str(gone), "main")
     import shutil
+    from pathlib import Path
     shutil.rmtree(gone)
+    # Gone for longer than the window: a directory that vanished moments ago
+    # may only have been moved or unmounted, and is kept until its entry is
+    # old (``branch_cleanup.vanished_refusal``).
+    admin = Path(_git(repo, "rev-parse", "--path-format=absolute",
+                      "--git-common-dir"), "worktrees", "wt-gone")
+    old = time.time() - 40 * 86400
+    for item in [*admin.rglob("*"), admin]:
+        os.utime(item, (old, old))
     cands, _ = BC.candidates(repo, gh=None)
     c = [c for c in cands if c.path == str(gone)]
     assert c and "gone" in c[0].reason

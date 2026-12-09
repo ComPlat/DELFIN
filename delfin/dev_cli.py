@@ -19,6 +19,10 @@ Subcommand groups:
   legitimately lowers the number, and the same act is what would erase a new
   duplicate from the record; ``--write`` therefore refuses to raise it (see
   ``tests/test_the_dup_command_is_the_door_beside_the_ratchet.py``).
+- ``sprawl`` -- the worktrees and branches one checkout leaves behind, and
+  a plan of what is safe to remove, delegated to
+  :mod:`delfin.agent.sprawl`. Report only unless a person passes
+  ``--apply`` with a plan.
 """
 from __future__ import annotations
 
@@ -59,6 +63,11 @@ def main(argv: list[str] | None = None) -> int:
         help="duplication census: clone clusters, same-purpose families "
         "and provider forks (see delfin-dev dup --help)",
     )
+    sub.add_parser(
+        "sprawl", add_help=False,     # `delfin-dev sprawl --help` is sprawl's own
+        help="read-only report of this repository's worktrees and branches, "
+        "and a plan of what is safe to remove (see delfin-dev sprawl --help)",
+    )
     args, rest = parser.parse_known_args(argv)
     if args.group == "fixtures":
         from delfin.fixtures_store import main as fixtures_main
@@ -80,6 +89,10 @@ def main(argv: list[str] | None = None) -> int:
         from delfin.agent.dup_census import main as dup_main
 
         return dup_main(rest)
+    if args.group == "sprawl":
+        from delfin.agent import sprawl
+
+        return sprawl.main(rest)
     parser.error(f"unknown group {args.group!r}")
     return 2
 
