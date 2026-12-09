@@ -340,3 +340,69 @@ def test_a_dry_run_changes_nothing(session, monkeypatch):
     assert (session.workspace / "a.txt").read_bytes() == a_now
     assert session.engine() == engine_now
     assert "T1.end" in out
+
+
+def test_a_rewind_lands_on_the_step_and_cuts_everything_after_it(session, monkeypatch):
+    """What the conversation looks like afterwards, counted from the rows.
+
+    The other rewind tests compare the kept rows against
+    ``Checkpoint.keep_upto`` -- the value under test -- so they cannot tell a
+    wrong index from a right one. These assertions name the rows instead: a
+    step's rewind ends on that step's own tool result, and a turn's ``.end``
+    ends on that turn's closing answer with the next turn gone.
+
+    Each assertion below is the input that would make it fail: keeping the
+    asking row instead of its result leaves an ``assistant`` last; stopping at
+    the next call keeps the closing answer of the turn; and a turn-end index
+    that walks one turn too far keeps turn 3's prompt.
+    """
+    _three_turns(session, monkeypatch)
+    sid = session.saved()["session_id"]
+
+    rc, out, err = session.cli(["sessions", "rewind", sid, "--to", "T2.S1"])
+    assert rc == 0, f"stdout={out!r} stderr={err!r}"
+
+    kept = session.engine()
+    assert kept[-1].get("role") == "tool", f"last kept row: {kept[-1]!r}"
+    assert "b.txt" in str(kept[-1].get("content")), f"last kept row: {kept[-1]!r}"
+    assert sum(1 for m in kept if m.get("role") == "user") == 2, (
+        "turn 3 was not cut: the conversation still holds its prompt")
+
+    rc, out, err = session.cli(["sessions", "rewind", sid, "--to", "T2.end"])
+    assert rc == 0, f"stdout={out!r} stderr={err!r}"
+
+    kept = session.engine()
+    assert kept[-1].get("content") == "wrote and edited b", f"last kept row: {kept[-1]!r}"
+    assert sum(1 for m in kept if m.get("role") == "user") == 2, (
+        "the turn-end checkpoint kept the next turn")
+
+
+@pytest.mark.parametrize("target, message", [
+    ("X2.S1", "not a checkpoint id"),      # does not start with T
+    ("T2", "not a checkpoint id"),         # no step part at all
+    ("T2.X", "not a checkpoint id"),       # the step is not introduced by S
+    ("T2.S0", "step numbers start at 1"),  # steps are 1-based
+])
+def test_a_target_that_names_no_checkpoint_is_refused_by_name(
+        session, monkeypatch, target, message):
+    """A mistyped target is refused, in words, and nothing is rewound.
+
+    ``parse_target``'s own docstring: "a mistyped target that silently rewound
+    somewhere else is the failure that loses work". Each accepted form has its
+    own refusal, so the person is told which one it is. The file is asserted
+    unchanged because a refusal that still moved the session back would be the
+    same lost work with a message in front of it -- and a rewind to turn 1
+    would put ``a.txt`` back to ``a1``.
+    """
+    _three_turns(session, monkeypatch)
+    sid = session.saved()["session_id"]
+    a_now = (session.workspace / "a.txt").read_bytes()
+    assert a_now == b"a2\n", "turn 3's edit did not land as expected"
+
+    rc, out, err = session.cli(["sessions", "rewind", sid, "--to", target])
+
+    text = out + err
+    assert rc != 0, f"{target!r} was accepted: stdout={out!r}"
+    assert message in text, f"{target!r}: {text!r}"
+    assert (session.workspace / "a.txt").read_bytes() == a_now, (
+        f"{target!r} was refused but the session moved anyway")
