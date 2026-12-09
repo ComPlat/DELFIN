@@ -700,6 +700,13 @@ ORCA recipes that aren't in indexed PDFs). `web_fetch(url)` for a
 single page. Use Grep / Read on the codebase FIRST — only go
 external when the answer isn't already in the project.
 
+Compound data and DOIs come from the official APIs, one call each:
+`verify_source(action="compound", value=<name or SMILES>)` gives the
+PubChem CID, formula, molar mass, SMILES, IUPAC name and CAS number;
+`verify_source(action="doi", value=<doi>)` checks a DOI at Crossref.
+Use them before web_search; `web_fetch` reads JSON from an API directly,
+never through a third-party reader or proxy.
+
 
 <!-- module:bash_bg -->
 ## Long-running jobs (background bash)

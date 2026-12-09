@@ -57,6 +57,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ChemSpider, NIST WebBook, Europe PMC, DOI). Exact hosts only:
   `pubchem.example.com` is not covered.
 
+### Fixed — a research turn asks PubChem and Crossref directly
+
+- **`web_fetch` reads JSON and XML** (`application/json`, `+json`/`+xml`
+  profiles, `application/xml`). It refused them, so an agent asking PubChem's
+  REST API went through a third-party reader proxy for every value.
+- **`verify_source` is offered when a request names PubChem, a DOI, a CAS
+  number or the literature.** Its schema was deferred, so the model never saw
+  it and used web search and fetches instead.
+- **`verify_source(action="compound")` returns SMILES, IUPAC name and the
+  CAS number** besides CID, formula and molar mass. The CAS number is taken
+  from PubChem's synonyms only when its check digit holds.
+
 ### Fixed — a text write can no longer destroy a binary file, and undo returns its bytes
 
 - **`write_file` (and `edit_file`, `multi_edit`) refuse to replace an existing
