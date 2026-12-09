@@ -374,12 +374,24 @@ def test_a_log_that_ends_exactly_on_its_checkpoint_is_still_verified(
     i = 0
     while True:
         AL.append(AL.make_record(tool="bash", decision="auto",
-                                 command=f"echo r{i} " + "y" * 20_000),
+                                 command=f"echo r{i} ",
+                                 extra={"output": "y" * 20_000}),
                   log_path=log)
         i += 1
         record, _why = AL._read_checkpoint(log)
         if record and int(record["size"]) == log.stat().st_size:
             break                       # ended exactly on a checkpoint
+        # FAIL, do not spin. A mutant that stops the writer from recording a
+        # checkpoint leaves this loop true forever, and a run the harness has
+        # to kill reports NO verdict -- which is how one hang hid all 25
+        # mutants (2026-12-09). The bound is generous against the healthy
+        # count (a checkpoint every ~4 MB, ~200 records at 20 kB each) and
+        # turns the mutant into a fast, reported failure. The filler goes in
+        # ``extra`` for the reason ``_big_log`` states: ``command`` is capped
+        # at 500 chars, ``extra`` is not.
+        assert i <= 400, (
+            f"no checkpoint after {i} appends ({log.stat().st_size} bytes): "
+            "the writer stopped recording one, or one is not readable")
 
     on_boundary = AL.verify(log, bounded=True)
     assert on_boundary["ok"], on_boundary["problems"]
