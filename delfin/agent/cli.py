@@ -4042,7 +4042,7 @@ def _cmd_bench_ab(args: argparse.Namespace) -> int:
     if getattr(args, "gate", False):
         decision = report.decision
         if (report.base.commit and report.base.commit == report.head.commit
-                and not report.switch):
+                and not report.switch and not report.profile):
             print("\nbench ab refused: --gate needs a comparison between two "
                   "different commits; a same-commit run measures sampling "
                   "noise and cannot decide acceptance either way.",
@@ -7411,6 +7411,21 @@ def build_parser() -> argparse.ArgumentParser:
               "DELFIN_CONTEXT_WINDOW_CAP); the pair's own isolation (HOME, "
               "PYTHONPATH, PATH, XDG_*, the state roots) and any credential "
               "are refused"))
+    bench_ab.add_argument(
+        "--profile", default="", dest="ab_profile",
+        help=("Declared harness PROFILE: NAME=KEY=VALUE[,KEY=VALUE...]. The "
+              "same-commit pair runs this named set of agent settings on the "
+              "head side and none of them on the base side, so the sides "
+              "differ in the profile and in nothing else. Several settings "
+              "move together under ONE name, and the report credits the "
+              "difference to that name; --switch is the single-key form, and "
+              "the two cannot be combined. Every setting must be a behaviour "
+              "switch the agent reads (agent.compaction.candidate, "
+              "DELFIN_AUTO_VERIFY, DELFIN_VERIFY_NUDGE, DELFIN_CLASSIFIER, "
+              "DELFIN_CONTEXT_WINDOW_CAP); the pair's own isolation (HOME, "
+              "PYTHONPATH, PATH, XDG_*, the state roots) and any credential "
+              "are refused. Example: --profile "
+              "\"classifier-off=DELFIN_CLASSIFIER=off,DELFIN_VERIFY_NUDGE=off\""))
     bench_ab.add_argument("--json", action="store_true",
                           help=("Print ONLY the raw measurement as JSON on "
                                 "stdout: the human report is suppressed and the "
@@ -8708,8 +8723,9 @@ def build_parser() -> argparse.ArgumentParser:
     t6.add_argument("minutes", type=int, help="Job time limit in minutes")
     t6.add_argument("tests", nargs="+",
                     help="Test paths under tests/, e.g. tests/test_x.py")
-    t6.add_argument("--run-dir", default=".",
-                    help="Dir to write the job and collect logs")
+    t6.add_argument("--run-dir", default=None,
+                    help="Dir to write the job and collect logs "
+                         "(default: <repo>/.delfin/hpc_tests/<ref>-<time>)")
     t6.set_defaults(func=_cmd_test_on_slurm)
 
     # The terminal UI and the service its sessions live in. The handlers
