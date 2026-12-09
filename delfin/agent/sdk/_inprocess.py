@@ -425,3 +425,12 @@ class InProcess:
         ended some other way while this answer was on its way.
         """
         return self.driver.approve(request_id, choice)
+
+    def may_act(self) -> bool:
+        """Always True: an in-process engine answers to its own caller.
+
+        The service's watch-only verdict exists because a socket cannot tell
+        a person's window from a process an agent started. A program that
+        built its own engine has no such boundary to be refused at.
+        """
+        return True

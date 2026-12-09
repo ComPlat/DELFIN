@@ -67,6 +67,18 @@ class OverService:
         if client is not None:
             client.close()
 
+    def may_act(self) -> bool:
+        """Whether the service files this program as a window or an agent child.
+
+        Asked on the connection the turns use, and not on a second one: the
+        answer is the service's verdict on THIS process (``hello`` carries
+        it), and a prober connection would be a different peer on a host
+        whose sockets cross a pid namespace -- the same answer for the wrong
+        reason. True means ``session.create``/``session.prompt`` may act;
+        False means watch only, and an acting call raises ``SDKError``.
+        """
+        return bool(self.client.hello.get("mayAct"))
+
     # -- the session -------------------------------------------------------
     @property
     def session_id(self) -> str:

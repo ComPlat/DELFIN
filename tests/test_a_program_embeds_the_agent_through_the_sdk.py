@@ -162,6 +162,47 @@ def test_the_version_is_a_string_a_caller_can_pin():
     assert SDK_VERSION == "0.1"
 
 
+def test_may_act_reports_what_the_service_says_about_this_connection(home,
+                                                                     service):
+    """``Agent.may_act()`` answers for the connection its turns use.
+
+    The service files a connection as a window (may act) or as an agent
+    session's child (may watch only), and the SDK has to hand that verdict to
+    the caller instead of leaving it to guess. The assertion is the AGREEMENT
+    between the two -- ``may_act()`` true exactly when an acting call is
+    accepted -- so it holds on both answers and is not a statement about what
+    this host happens to be:
+
+    * a window: ``may_act()`` is True and ``run()`` succeeds, and the SDK
+      must not claim watch-only for a connection that can act;
+    * an agent child: ``may_act()`` is False and ``run()`` is refused, and an
+      SDK that answered True there would have told a caller it may act and
+      then failed on its first prompt.
+
+    Both disagree with a stale or guessed answer, which is what an SDK that
+    read the verdict off a second connection (a different peer) did.
+    """
+    from delfin.agent.sdk import connect
+
+    agent = connect(service.socket, workspace=str(service.workspace()),
+                    backend="fake")
+    try:
+        may = agent.may_act()
+        if may:
+            assert agent.run("hello there", timeout_s=120).ok
+        else:
+            with pytest.raises(SDKError):
+                agent.run("hello there", timeout_s=120)
+    finally:
+        agent.__exit__()
+
+
+def test_an_in_process_agent_may_always_act(home, workspace):
+    """A program with its own engine has no service to be refused by."""
+    agent = Agent(workspace, backend="fake")
+    assert agent.may_act() is True
+
+
 # ---------------------------------------------------------------------------
 # The same program, over a real service
 # ---------------------------------------------------------------------------
@@ -177,20 +218,20 @@ def service(tmp_path):
         svc.stop()
 
 
-def _may_act(service) -> bool:
-    """Whether the service files this process as a window or an agent child.
+def _may_act(service, agent) -> bool:
+    """Whether the service files this program as a window or an agent child.
 
-    It decides by the pid the socket reports (``SO_PEERCRED``) and reads
-    that process's environment. In a container whose unix sockets cross a
-    pid namespace the reported pid is not the connecting one, so the check
-    fails closed and files everything as an agent child. That is the
-    sandbox's answer about the host, not the SDK's behaviour, and the tests
-    below assert what each answer means instead of assuming one.
+    Asked through the SDK, on the connection the turns use. It used to open
+    its own connection and read ``hello.mayAct`` there, which is the same
+    question asked of a DIFFERENT peer: the service decides by the pid the
+    socket reports (``SO_PEERCRED``), and on a host whose sockets cross a pid
+    namespace -- a container, a sandbox -- that pid cannot be walked, so the
+    service fails closed and files every connection as an agent child. The
+    prober then answered "watch only" while the connection under test was
+    something else, and the two halves of each test disagreed with each other.
+    The SDK carries the verdict of its own connection, so this asks that.
     """
-    from delfin.agent.service.client import ServiceClient
-
-    with ServiceClient(service.socket, client="sdk-test-probe") as c:
-        return bool(c.hello.get("mayAct"))
+    return agent.may_act()
 
 
 def test_connect_speaks_the_protocol_and_acts_only_when_allowed(home, service):
@@ -207,7 +248,7 @@ def test_connect_speaks_the_protocol_and_acts_only_when_allowed(home, service):
     agent = connect(service.socket, workspace=str(service.workspace()),
                     backend="fake")
     try:
-        if _may_act(service):
+        if _may_act(service, agent):
             result = agent.run("hello there", timeout_s=120)
             assert isinstance(result, Result)
             assert result.session_id, "the service created a session"
@@ -224,16 +265,30 @@ def test_connect_speaks_the_protocol_and_acts_only_when_allowed(home, service):
 
 
 def test_a_service_turn_yields_protocol_event_names(home, service):
-    """Every event a service turn hands back is a protocol name."""
-    from delfin.agent.sdk import connect
+    """Every event a service turn hands back is a protocol name.
 
-    if not _may_act(service):
-        pytest.skip("the service files this host as an agent child; the "
-                    "acting half is asserted by the test above")
+    The stream is the SDK's own view of the protocol, so an event whose name
+    the protocol does not know raises rather than being handed on -- a
+    program switching on ``event.type`` must never silently miss a row.
+
+    A connection the service files as an agent child cannot start a turn at
+    all: its ``session.create`` is refused with the protocol's own reason.
+    That is the documented outcome of that answer, asserted here rather than
+    skipped. A skip made this test's verdict depend on the host's pid
+    namespace: on a host whose sockets cross one, every connection is filed
+    as a child and the test never ran, while the failure it was written to
+    catch -- an SDK inventing event names -- stayed unmeasured.
+    """
+    from delfin.agent.sdk import connect
 
     agent = connect(service.socket, workspace=str(service.workspace()),
                     backend="fake")
     try:
+        if not _may_act(service, agent):
+            with pytest.raises(SDKError) as refused:
+                list(agent.stream("hello there", timeout_s=120))
+            assert "may watch, not act" in str(refused.value)
+            return
         seen = [event.type for event in agent.stream("hello there",
                                                      timeout_s=120)]
     finally:

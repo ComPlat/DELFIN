@@ -200,6 +200,16 @@ class Agent:
         """Answer an open ``permission.asked``; False when it is not open."""
         return self._ensure().approve(request_id, choice)
 
+    def may_act(self) -> bool:
+        """Whether this program may start and prompt sessions.
+
+        A program owning its own engine always may. One connected to the
+        service gets the service's own verdict: a connection it files as an
+        agent session's child may watch, not act, and an acting call then
+        raises ``SDKError`` rather than failing later or hanging.
+        """
+        return bool(self._ensure().may_act())
+
     # -- sessions ----------------------------------------------------------
     @property
     def session_id(self) -> str:
