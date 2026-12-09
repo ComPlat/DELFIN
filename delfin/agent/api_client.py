@@ -29852,7 +29852,10 @@ class _DocToolExecutor:
     ) -> str:
         from . import worktree as _wt
         repo_arg = (arguments.get("repo_dir") or "").strip()
-        prefix = (arguments.get("branch_prefix") or "agent").strip() or "agent"
+        # No normalisation here: ``_wt.enter_worktree`` owns it (strip, empty
+        # -> "agent", separators collapsed) and it must validate what it
+        # actually builds, not what this layer handed it.
+        prefix = arguments.get("branch_prefix") or "agent"
         base_ref = (arguments.get("base_ref") or "").strip() or None
         if repo_arg:
             repo_dir = Path(repo_arg).expanduser()

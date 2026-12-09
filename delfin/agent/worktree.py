@@ -128,6 +128,74 @@ def _valid_ref(ref: str) -> bool:
     return bool(_REF_RE.match(ref or ""))
 
 
+#: The most components a ``branch_prefix`` may carry. A prefix is a scope
+#: label ("agent", "probe", "wave/w219"), not a path; the cap keeps a runaway
+#: value from producing a ref git would reject for its total length.
+_PREFIX_MAX_COMPONENTS = 4
+
+#: What the branch will be called after the prefix: ``enter_worktree`` appends
+#: ``uuid.uuid4().hex[:8]``, so a prefix must be judged as part of a ref that
+#: ends in an 8-character hex token. Measured: ``--branch HEAD`` and
+#: ``--branch a.`` are refused, while ``HEAD/7126ffc2`` and ``a./7126ffc2``
+#: are accepted, so a check of the prefix alone refuses scopes git allows.
+_PREFIX_SAMPLE = "7126ffc2"
+
+
+def _branch_prefix(value: str) -> str:
+    """The prefix as git will accept it, or ``WorktreeError``.
+
+    THE DEFECT THIS REPLACES: the prefix was interpolated into
+    ``f"{branch_prefix}/{suffix}"`` with nothing checking it, while
+    ``base_ref`` right above it went through ``_valid_ref``. Asked for
+    ``branch_prefix="probe/"`` -- the ordinary way to write a prefix when
+    the tool joins the halves itself -- the call built ``probe//7126ffc2``
+    and git answered ``fatal: '...' is not a valid branch name`` after the
+    worktree lock was taken. The caller learned git's syntax, on a name it
+    never wrote.
+
+    Two questions, in this order, because they have different answers:
+
+    * What does the caller MEAN? A trailing or repeated separator, or
+      surrounding spaces, is the same prefix -- normalize it.
+    * Can git use the result? Not by a character class of ours: the
+      question is asked of git, through ``safe_git.branch_name_ok``, on
+      the name that will actually be created. Measured on 2026-12-07,
+      ``_valid_ref`` let seven of eight names through that git refuses
+      (``a.lock``, ``a.lock/b``, ``a/b.lock``, ``a/.hidden``, ``a/.b``,
+      ``a^b``, ``a~1``); the class was a second, wrong answer to a
+      question git already answers. The old docstring here claimed the
+      ``check-ref-format`` call existed -- it did not.
+
+    The judgement is on ``f"{prefix}/{_PREFIX_SAMPLE}"``, not on the
+    prefix alone, because git's rule applies to the whole ref. Measured
+    2026-12-07: ``git check-ref-format --branch HEAD`` and ``... --branch
+    a.`` are both refused, while ``HEAD/7126ffc2`` and ``a./7126ffc2`` are
+    both accepted -- so judging the prefix on its own would refuse two
+    scopes git would have used. ``_PREFIX_SAMPLE`` stands for the
+    8-character hex suffix ``enter_worktree`` appends.
+
+    Anything still invalid is refused BEFORE ``git worktree add`` runs, so
+    a bad prefix cannot leave a worktree or a branch behind.
+    """
+    raw = (value or "").strip()
+    parts = [p for p in raw.replace("\\", "/").split("/") if p.strip()]
+    if not parts:
+        return "agent"
+    if len(parts) > _PREFIX_MAX_COMPONENTS:
+        raise WorktreeError(
+            f"branch_prefix {value!r} has {len(parts)} components; at most "
+            f"{_PREFIX_MAX_COMPONENTS} are allowed -- name the scope, not a "
+            "path.")
+    prefix = "/".join(p.strip() for p in parts)
+    if not safe_git.branch_name_ok(f"{prefix}/{_PREFIX_SAMPLE}"):
+        raise WorktreeError(
+            f"branch_prefix {value!r} is not usable as a branch name: git "
+            "refuses it. A ref may not end a component with '.lock', may not "
+            "start a component with '.', and may not contain '@{', '..', "
+            "'^', '~', ':', '?', '*', '[', a space or a control character.")
+    return prefix
+
+
 def _default_parent(repo: Path) -> Path:
     """Where a worktree goes when the caller does not say.
 
@@ -264,6 +332,10 @@ def enter_worktree(
                 f"base_ref {ref!r} does not name a commit in {repo}.")
     else:
         base_ref = _current_head(repo)
+
+    # Before the parent directory, the lock or the branch: a prefix git
+    # cannot use is refused while nothing has been created yet.
+    branch_prefix = _branch_prefix(branch_prefix)
 
     parent_dir = Path(parent) if parent else _default_parent(repo)
     parent_dir.mkdir(parents=True, exist_ok=True)
