@@ -13,18 +13,31 @@ equivalent question is narrower and it is what these tests ask: does the SAME
 ORCA block, written inside every one of those shell spellings, still reach the
 gate -- and does prose that merely mentions a keyword stay silent?
 
-State on the base: the two modules these tests import did not exist before the
-split, so this file fails at import there. Its assertions -- not just the
-import -- are what pin the behaviour on the branch.
+Why the split modules are imported inside each test and never at module level:
+on the base those modules do not exist. A module-level import turns the whole
+file into a COLLECTION error, pytest exits 4, and "it could not run there" is
+not a verdict -- the duty says so in as many words. Imported at call time the
+base runs a failing TEST on each id instead, which is what "red on the base
+for the reason it states" is supposed to mean.
 """
+
+import importlib
 
 import pytest
 
-from delfin.agent import verify_guard_keywords as kw
-from delfin.agent import verify_guard_quantities as qty
+
+def _gate(module: str):
+    """The split module, or a failure that names what is missing and why."""
+    try:
+        return importlib.import_module(f"delfin.agent.{module}")
+    except ImportError as exc:              # the base state, named not swallowed
+        raise AssertionError(
+            f"delfin.agent.{module} does not exist on this tree: the guard "
+            f"split these tests pin has not happened here ({exc})"
+        ) from exc
 
 
-def _unknown_keyword() -> str:
+def _unknown_keyword(kw) -> str:
     """A token absent from the committed ORCA namespace, checked, not assumed.
 
     Without the premise the detector would be silent for the wrong reason (an
@@ -65,7 +78,8 @@ def test_the_orca_block_gate_sees_the_block_inside_every_shell_spelling(spelling
     detector flags those for the same reason it flags the token under test.
     What matters is that the block inside the spelling is still read.
     """
-    token = _unknown_keyword()
+    kw = _gate("verify_guard_keywords")
+    token = _unknown_keyword(kw)
     text = _SPELLINGS[spelling].format(block=_ORCA_BLOCK.format(kw=token))
     fired = [f.keyword for f in kw.scan_for_unverified_keywords(text)]
     assert token in fired, (
@@ -80,7 +94,8 @@ def test_prose_without_a_percent_block_is_not_read_as_orca_input(spelling):
     A bare ``%`` (``50 %``) must not count as block syntax either, which is
     the reason the gate matches ``%[A-Za-z]`` and not ``%``.
     """
-    token = _unknown_keyword()
+    kw = _gate("verify_guard_keywords")
+    token = _unknown_keyword(kw)
     del spelling                      # the wrapper is the same; the block is gone
     text = ("bash -c 'echo 50 % done'; /usr/bin/orca ran; "
             f"env OMP_NUM_THREADS=4 exec {token} = 5")
@@ -90,6 +105,7 @@ def test_prose_without_a_percent_block_is_not_read_as_orca_input(spelling):
 
 def test_a_quantity_in_a_fenced_block_is_not_a_claim():
     """Code the answer quoted is not a number the answer asserted."""
+    qty = _gate("verify_guard_quantities")
     fenced = "```\nE = -76.42 au\n```\n"
     assert qty.scan_for_unsourced_quantities(fenced) == []
     prose = "The energy is -76.42 au.\n"
@@ -105,8 +121,7 @@ def test_the_fence_gate_is_not_escaped_by_a_shell_spelling(spelling):
     The fence is what says "this is quoted output"; a wrapper around it must
     not turn quoted output into an asserted number.
     """
-    token = _unknown_keyword()
-    del token                          # the keyword is unused in a quantity text
+    qty = _gate("verify_guard_quantities")
     body = "E = -76.42 au"
     wrapped = {
         "plain": f"```\n{body}\n```\n",
