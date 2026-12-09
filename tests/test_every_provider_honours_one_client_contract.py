@@ -132,13 +132,15 @@ def _rows(clause: str) -> list:
     ]
 
 
-def test_the_provider_list_is_derived_and_covers_both_client_families():
+def test_the_provider_list_is_derived_and_covers_both_client_families(
+        tmp_path):
     """A guard on the guard: a short list would make every case vacuous,
     and it must hold both client implementations for the suite to compare
     them."""
     assert len(PROVIDERS) >= 5, PROVIDERS
     assert "claude" in PROVIDERS and "ollama" in PROVIDERS, PROVIDERS
-    kinds = {type(_client(p, "http://127.0.0.1:1/v1")).__name__
+    kinds = {type(_client(p, "http://127.0.0.1:1/v1",
+                    str(tmp_path))).__name__
              for p in ("claude", "ollama")}
     assert len(kinds) == 2, f"both families must be reachable: {kinds}"
 
@@ -165,23 +167,29 @@ def endpoint(monkeypatch):
         server.server_close()
 
 
-def _client(provider: str, base: str):
+def _client(provider: str, base: str, workspace: str):
     """The client ``create_client`` builds for ``provider``, pointed at the
     fake. Every case sends the same canary key so clause 5 can search for
     it."""
     extra = {"ollama_host": base} if provider == "ollama" else {}
+    # workspace comes from pytest's tmp_path: a per-case project directory
+    # that exists on every machine and is never $HOME or a system root, so
+    # the workspace guard (_is_forbidden_workspace_root) accepts it. A
+    # fixed "/tmp" is host-bound -- under a fresh HOME the guard refused
+    # it, which failed 24 of the 36 real-run cases.
     return A.create_client(backend="api", provider=provider, api_key=KEY,
-                           permission_mode="bypassPermissions", cwd="/tmp",
-                           **extra)
+                           permission_mode="bypassPermissions",
+                           cwd=workspace, **extra)
 
 
-def _events(provider: str, base: str, prompt: str, budget: float = 30.0):
+def _events(provider: str, base: str, prompt: str, budget: float = 30.0,
+            workspace: str = ""):
     """Stream one turn and return its events, with a wall-clock ceiling.
 
     The ceiling is what keeps a provider whose retry ladder sleeps from
     turning an assertion failure into a hung suite.
     """
-    gen = _client(provider, base).stream_message(
+    gen = _client(provider, base, workspace).stream_message(
         "sys", [{"role": "user", "content": prompt}], max_tokens=64)
     out = []
     started = time.monotonic()
@@ -201,8 +209,9 @@ def _events(provider: str, base: str, prompt: str, budget: float = 30.0):
 
 @pytest.mark.parametrize("provider", _rows(C1))
 def test_text_deltas_arrive_in_order_and_a_usage_event_follows(provider,
-                                                               endpoint):
-    events = _events(provider, endpoint, "do-md")
+                                                               endpoint,
+                                                               tmp_path):
+    events = _events(provider, endpoint, "do-md", workspace=str(tmp_path))
     deltas = [e for e in events if e.type == "text_delta"]
     assert deltas, f"{provider}: no text_delta event at all"
     # The scripted answer, whole. Completeness is asserted, not just a
@@ -227,8 +236,9 @@ def test_text_deltas_arrive_in_order_and_a_usage_event_follows(provider,
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("provider", _rows(C2))
-def test_a_tool_call_split_across_chunks_is_assembled(provider, endpoint):
-    events = _events(provider, endpoint, "do-split")
+def test_a_tool_call_split_across_chunks_is_assembled(provider, endpoint,
+                                                      tmp_path):
+    events = _events(provider, endpoint, "do-split", workspace=str(tmp_path))
     calls = [e for e in events if e.type == "tool_use"]
     assert len(calls) == 1, (
         f"{provider}: expected ONE assembled tool_use, got "
@@ -250,11 +260,12 @@ def test_a_tool_call_split_across_chunks_is_assembled(provider, endpoint):
 @pytest.mark.parametrize("provider", _rows(C3))
 def test_a_transient_status_becomes_an_event_not_an_exception(provider,
                                                               endpoint,
-                                                              status):
+                                                              status,
+                                                              tmp_path):
     # The documented retry path YIELDS its notice before it sleeps
     # (api_client._retry_notice), so the contract is observable without
     # waiting out the ladder: stop at the first notice or error.
-    gen = _client(provider, endpoint).stream_message(
+    gen = _client(provider, endpoint, str(tmp_path)).stream_message(
         "sys", [{"role": "user", "content": f"do-fail{status}"}],
         max_tokens=64)
     seen = []
@@ -280,8 +291,9 @@ def test_a_transient_status_becomes_an_event_not_an_exception(provider,
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("provider", _rows(C4))
-def test_a_truncated_stream_ends_with_an_error_event(provider, endpoint):
-    events = _events(provider, endpoint, "do-cut")
+def test_a_truncated_stream_ends_with_an_error_event(provider, endpoint,
+                                                     tmp_path):
+    events = _events(provider, endpoint, "do-cut", workspace=str(tmp_path))
     assert events, f"{provider}: the truncated turn produced nothing"
     errors = [e for e in events if e.type == "error"]
     stops = [e.stop_reason for e in events if e.type == "message_delta"]
@@ -298,9 +310,9 @@ def test_a_truncated_stream_ends_with_an_error_event(provider, endpoint):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("provider", _rows(C5))
-def test_the_api_key_never_appears_in_an_event(provider, endpoint):
+def test_the_api_key_never_appears_in_an_event(provider, endpoint, tmp_path):
     try:
-        events = _events(provider, endpoint, "do-md")
+        events = _events(provider, endpoint, "do-md", workspace=str(tmp_path))
     except Exception as exc:        # noqa: BLE001 - searched, then failed
         assert KEY not in str(exc), (
             f"{provider}: the API key is in the exception text: "
@@ -320,8 +332,9 @@ def test_the_api_key_never_appears_in_an_event(provider, endpoint):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("provider", _rows(C6))
-def test_cancelling_mid_stream_returns_within_two_seconds(provider, endpoint):
-    gen = _client(provider, endpoint).stream_message(
+def test_cancelling_mid_stream_returns_within_two_seconds(provider, endpoint,
+                                                          tmp_path):
+    gen = _client(provider, endpoint, str(tmp_path)).stream_message(
         "sys", [{"role": "user", "content": "do-slow"}], max_tokens=64)
     # One event proves the stream is live before the cancel, so a client
     # that never started is not credited with a fast cancel.
