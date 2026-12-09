@@ -48,7 +48,7 @@ __all__ = [
     "SDK_VERSION",
     "Session",
     "connect",
-    "tool_names",
+    "tool_names"
 ]
 
 #: The backends ``Agent(backend=...)`` accepts.
