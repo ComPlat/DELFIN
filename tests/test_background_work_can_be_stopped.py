@@ -128,3 +128,39 @@ def test_the_panel_offers_a_stop_for_this_sessions_work_only(tmp_path,
         "ci:ComPlat/DELFIN@8feb1765"]
     assert "Stopped watching" in str(refs["state"]["chat_messages"])
     refs["shutdown"]()
+
+
+def test_stop_ends_this_sessions_background_subagents(tmp_path, monkeypatch):
+    """Stop reached a background run only through the turn's stop flag,
+    which the next Send clears. A run inside a long call missed it and
+    carried on. Stop now cancels this session's runs by id; another
+    session's runs are left alone."""
+    pytest.importorskip("ipywidgets")
+    from delfin.dashboard import tab_agent
+    from delfin.dashboard.context import DashboardContext
+
+    monkeypatch.setattr(jm, "_AGENT_WATCH_INDEX_PATH", tmp_path / "index.json")
+    monkeypatch.setattr(S, "_GLOBAL", S.Scheduler(path=tmp_path / "cron.json"))
+    for name in ("calc", "archive", "office", "project"):
+        (tmp_path / name).mkdir()
+    ctx = DashboardContext(calc_dir=tmp_path / "calc",
+                           archive_dir=tmp_path / "archive",
+                           office_dir=tmp_path / "office")
+    ctx.run_js = lambda script: None
+    ctx.agent_workspace = str(tmp_path / "project")
+    running = {"mine": {"type": "explore", "owner_session": "S"},
+               "theirs": {"type": "explore", "owner_session": "T"}}
+    monkeypatch.setattr(sa, "read_running", lambda **_: dict(running))
+    _tab, refs = tab_agent.create_tab(ctx)
+    try:
+        refs["state"]["active_session_id"] = "S"
+        refs["stop_button"].disabled = False
+        refs["stop_button"].click()
+        assert sa.cancel_requested("mine")
+        assert not sa.cancel_requested("theirs")
+        assert "Stopped 1 background sub-agent" in str(
+            refs["state"]["chat_messages"])
+    finally:
+        sa._CANCELLED.discard("mine")
+        sa._CANCELLED.discard("theirs")
+        refs["shutdown"]()
