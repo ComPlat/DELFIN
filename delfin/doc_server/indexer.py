@@ -206,13 +206,61 @@ def _chunk_pdf_into_sections(pages: list[dict[str, Any]]) -> list[dict[str, Any]
 # Markdown / text extraction
 # ---------------------------------------------------------------------------
 
+#: One Markdown heading: one to six hashes at the start of a line, then
+#: whitespace and the title. Six is CommonMark's bound and also the shape
+#: ``dashboard/chat_markdown.py`` renders (``_HEADING``), which is why it is
+#: six and not the four this module used to accept.
+#:
+#: What this rule deliberately does NOT decide: block context, and indenting.
+#: Both old rules read column 0 only, and neither gave a fenced code block,
+#: an indented code block, a list item or an HTML block precedence over a
+#: heading. Widening either would move text between sections on the corpus
+#: this repository already searches -- ``^ {0,3}#`` adds README's 8 indented
+#: ``# ── ...`` lines inside a shell snippet as headings, and dropping
+#: fenced lines removes 7 sections from ``docs/USER_MANUAL.md``. Un-indexing
+#: quoted text is a visible change to what the index stores, not a
+#: deduplication, so it is left out of this one.
+_MD_HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(.*?)[ \t]*$", re.MULTILINE)
+
+
+def _markdown_headings(text: str) -> list[tuple[int, int, str, int]]:
+    """``(level, start, title, body_start)`` for each Markdown heading, in order.
+
+    *start* is the offset of the heading line itself, so a caller that quotes
+    the section with its heading can cut at *start*; *body_start* is the
+    offset just past that line, for a caller that wants the body alone.
+
+    One rule, two readers: ``_extract_markdown_sections`` here (what the
+    search index stores) and ``agent.search_sources._markdown_sections``
+    (what a question about DELFIN's own docs is answered from). They used to
+    carry two rules -- one to four hashes with a required space, against any
+    number of hashes and no space needed. On the 52 real Markdown files this
+    repository searches the two found the same 815 headings, because 0 of
+    those files has a fifth-level heading and 0 has a ``#`` with no space; so
+    the split was invisible in the corpus and nobody could see it disagree.
+    On a document that has one it disagrees twice: the index folded a fifth-
+    or sixth-level heading into its parent (a passage under it could only be
+    cited at the parent heading, and the id, title and anchor all named the
+    parent), while the doc search minted ``#NotAHeading`` -- a paragraph in
+    Markdown -- into a section and a ``file://...#notaheading`` anchor.
+    """
+    headings: list[tuple[int, int, str, int]] = []
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        heading = _MD_HEADING_RE.match(line)
+        if heading:
+            headings.append((len(heading.group(1)), offset,
+                             heading.group(2).strip(), offset + len(line)))
+        offset += len(line)
+    return headings
+
+
 def _extract_markdown_sections(path: Path) -> list[dict[str, Any]]:
     """Split a Markdown file into sections based on ``#`` headings."""
     text = path.read_text(encoding="utf-8", errors="replace")
-    heading_re = re.compile(r"^(#{1,4})\s+(.+)$", re.MULTILINE)
+    headings = _markdown_headings(text)
 
-    matches = list(heading_re.finditer(text))
-    if not matches:
+    if not headings:
         return [{
             "section_id": "full_document",
             "title": path.stem,
@@ -221,11 +269,8 @@ def _extract_markdown_sections(path: Path) -> list[dict[str, Any]]:
         }]
 
     sections: list[dict[str, Any]] = []
-    for i, match in enumerate(matches):
-        level = len(match.group(1))
-        title = match.group(2).strip()
-        start = match.start()
-        end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
+    for i, (level, start, title, _body) in enumerate(headings):
+        end = headings[i + 1][1] if i + 1 < len(headings) else len(text)
         section_text = text[start:end].strip()
 
         section_id = re.sub(r"[^a-z0-9]+", "_", title.lower()).strip("_")
