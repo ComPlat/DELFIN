@@ -152,6 +152,18 @@ NAMED_SERVICES = {
 }
 
 
+def named_service_hosts(user_text: str) -> list[str]:
+    """The official hosts of the services (:data:`NAMED_SERVICES`) that
+    ``user_text`` names as a word of its own ("PubChem", "Crossref")."""
+    low = (user_text or "").lower()
+    out: list[str] = []
+    for word, hosts in NAMED_SERVICES.items():
+        if re.search(r"(?<![a-z0-9])" + re.escape(word) + r"s?(?![a-z0-9])",
+                     low):
+            out.extend(h for h in hosts if h not in out)
+    return out
+
+
 def host_named(host: str, user_text: str) -> bool:
     """True when ``host`` or a domain above it (two labels at least) stands
     in ``user_text`` as a word of its own, or the user names the service
