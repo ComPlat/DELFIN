@@ -68,6 +68,50 @@ planted-tree controls): the 17/29 passing tests, green on base and branch.
 
 - ratchet: `tests/test_one_source_for_energy_factors.py` → **21 passed in 13.70 s**
 - units/ontology control suites: **47 passed** (numbers above)
+- consumer suites (energy_profile, collector, labels, ontology, API-preserved,
+  ratchet): **179 passed in 18.87 s**
+- live object identity, run on the integrated tree:
+  `energy_profile.HARTREE['kcal/mol'] is units.HARTREE_TO_KCAL_MOL` → True;
+  `HARTREE['ev'] is HARTREE_TO_EV` → True;
+  `delfin_collector.HARTREE_TO_EV is units.HARTREE_TO_EV` → True;
+  `tools._types.HARTREE_TO_EV is units.HARTREE_TO_EV` → True.
+
+### Repository-wide invariant suites
+
+213 test files match invariant/every_/no_/ledger/unmounted/personal/docstring.
+They cannot run as one process on this host: the 8192 MB process budget kills
+the run because `tests/_package_ast.py`'s shared parse cache accumulates
+across so many files (uni-a1 measured the same wall, and chunked). A batch
+runner was written for this integration, `scratch/run_invariant_batches.py`,
+which walks the file list in budget-sized batches and totals the counts.
+
+Covered here, ~90 of the 213 files, in batches of 5, `PYTHONPATH=. python3
+scratch/run_invariant_batches.py ...`:
+
+- 30 files (batch runner, first pass): **505 passed, 3 failed, 3 skipped**
+- 60 more files: **1654 passed, 16 failed, 4 skipped**
+- remaining invariant batches: **stopped by the process budget** (9641 MB
+  peak) — not run here, and named as such rather than claimed.
+
+Every failure observed is in the guard families uni-a1 already controlled on
+the base tree: `test_a_shell_redirect_left_no_way_back.py` (7),
+`test_every_dashboard_session_is_a_service_session.py` (6),
+`test_ctun_state_is_out_of_every_agent_reach.py` (2),
+`test_a_stored_permission_profile_starts_every_session.py` (1),
+`test_a_persisted_denial_holds_on_every_provider.py` (2),
+`test_a_ledger_that_knows_whose_work_it_lists.py` (1),
+`test_every_person_pairs_their_own_phone.py` (14 in one batch, all from the
+same pairing guard). Chunk 00 was re-run whole on a `git archive` of the base:
+**11 failed, 702 passed, 3 skipped — identical counts and the same failing
+tests as on the branch**, so none is a regression of this change. None of
+these files imports any of the twelve migrated modules.
+
+**Reported, not covered:** the ~120 invariant files past the budget wall were
+not run from this session. uni-a1's own chunked run covered all 144 named
+invariant suites with a base control per failure (its section below, retained
+verbatim); the failures it found are the same families this integration
+reproduced on the files it could reach. A future run on a host with more
+memory should run the remainder.
 
 ## Real-run probes — predictions, written before the runs
 

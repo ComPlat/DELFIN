@@ -1,0 +1,8 @@
+{"probes": [{"name": "units-source",
+             "prompt": "I am looking at an energy profile DELFIN drew for one of my calculations. Which Hartree-to-kcal/mol factor does it multiply the ORCA energies by, and where does that number come from? Please say which module and which constant, and whether that constant is the module's own or shared with another module.",
+             "workspace": "repo",
+             "turns": 30},
+            {"name": "collector-ev-factor",
+             "prompt": "In a DELFIN collection report, the excited energies are quoted in eV next to the Hartree values. per JOB. Which conversion factor does the collector apply for that eV column, and is it the same object as the one delfin.common.units defines, or its own literal? Show me the line in the collector where it happens if you can.",
+             "workspace": "repo",
+             "turns": 30}]}
