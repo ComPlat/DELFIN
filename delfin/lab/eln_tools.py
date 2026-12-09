@@ -417,6 +417,13 @@ def _find(args: dict, transport=None) -> dict:
         return {"error": "a search needs a collection: pass `collection` "
                          "(its name or id), one of those listed",
                 **_collections(client)}
+    # #1161's default selection rides with a search the caller gave no
+    # query of its own: the server requires the key (``requires
+    # :selection``), and the empty pattern answers the whole collection.
+    # A caller-supplied query keeps the selection it carried (the builder
+    # keeps it; see test_a_selection_the_caller_gave_is_kept).
+    if not body.get("selection"):
+        body["selection"] = dict(eln_api.DEFAULT_SELECTION)
     rows = client.search_all(element, body, max_pages=int(
         args.get("max_pages") or 20))
     out["rows"] = _condense(element, rows)

@@ -508,7 +508,16 @@ class FakeELN:
         selection = selection if isinstance(selection, dict) else {}
         conditions = str(selection.get("search_by_method") or "")
         value = str(selection.get("name") or "")
-        if conditions == "substring" and value:
+        if conditions == "substring" and not value:
+            # ``SAMPLE_TEXT_SEARCHES`` builds its pattern with
+            # ``websearch_to_tsquery``; an empty query string matches
+            # everything the collection holds (the same answer a search
+            # with no condition returns). DEFAULT_SELECTION rides with an
+            # empty ``name`` when the caller gave no query of its own, so
+            # the fake must model the empty pattern rather than call it
+            # an unmodelled question.
+            pass
+        elif conditions == "substring" and value:
             source = [r for r in source
                       if value.lower() in str(r.get("name", "")).lower()]
         elif conditions == "inchikey" and value:

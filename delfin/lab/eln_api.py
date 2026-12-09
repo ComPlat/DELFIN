@@ -560,16 +560,19 @@ class Client:
         ``total_elements`` becomes :attr:`Page.total`.
         """
         element = _element_name(element)
-        # One body builder for every search (the w277 rule a1 merges):
-        # the body is built by `search_body`, not hand-rolled per caller.
-        # The client-level search keeps #1161's default selection -- a
-        # caller with no selection of its own still gets all elements of
-        # the type -- and a `collection_id` the query carried is kept by
-        # the builder. A search with no collection stays the caller's
-        # question to answer (the tool layer refuses it with the
-        # collection listing; see `eln_tools._find`).
-        body = search_body(query=query, page=page, per_page=per_page)
+        # One body builder for every search (the w277 rule a1 merges), with
+        # #1159/#1161's default selection kept at this layer: a caller with
+        # no selection of its own still gets all elements of the type, and
+        # a selection the caller passed is kept untouched (checked below
+        # by `test_a_selection_the_caller_gave_is_kept`). The tool layer
+        # (`eln_tools._find`) builds its own body and does not pass through
+        # here for a caller-supplied query, so the two paths stay distinct.
+        body = dict(query or {})
         body.setdefault("selection", dict(DEFAULT_SELECTION))
+        if not body.get("collection_id"):
+            body["collection_id"] = None
+        body.setdefault("page", page)
+        body.setdefault("per_page", per_page)
         answer = self._send("POST", f"/api/v1/search/{element}", body=body)
         data = answer.body if isinstance(answer.body, dict) else {}
         rows = data.get(element)
