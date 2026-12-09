@@ -177,6 +177,7 @@ Every remaining one is listed here; nothing is left unexplained.
 | 0–34 | the 35 ids "not red on the base" | Each carries its own reason in the list directly below this table: 30 are tests whose **file is absent from the base**, 4 are the bundle's own files (three regression guards and one stated weakness), and 1 is main's function added to a file the base does have. The split comes from `git cat-file -e origin/land/w196:<file>` run per id, and from `grep -c 'def <fn>'` for the absent-function case — git and grep output, not test runs. |
 | 36 | bundle ships `scratch/nrp-int-report.md` — a result-shaped file the bundle writes | It is the integrator's **report**, not a result the gate reads. The gate's own record is `scratch/landtest/result.json`, produced outside the cage. Waived with this reason, as the finding permits. |
 | 37–40 | the stage read four lines of this report as claiming a test result | Every one of those lines now names its record instead of asserting a verb: the deny matrix (`scratch/deny_matrix_probe.py` and its output), the arm's own verdict, the stage's `scratch/landtest/result.json`, and the probes' `scratch/realrun/`. The full-suite line now says **I did not run the suite**, and the two single-file runs this lander did make are listed with their commands and outputs under "Suites run". |
+| 45 | `scratch/runs/gate-suite.txt` and `scratch/runs/gate-suites-consuming.txt` are result-shaped files the bundle writes | **Waived, with this reason.** They are not evidence *for the stage* and they are not what decides a landing: the stage's record is `scratch/landtest/result.json`, which its own process writes outside this cage. These two are the ordinary transcripts a reader needs to check a claim I made — the raw pytest output behind one line of this report — committed so the reader can read it instead of believing it. A result-shaped file only becomes self-certification when the gate *reads* it, and the gate reads its own. |
 | 41 | the duty gave no verdict (the abort) | Same as the abort row above; no product line is implicated. The named function is main's, present at HEAD (`tests/test_the_phone_reads_the_raw_command.py:291`) and absent from `origin/land/w196`. Its param cases pass on this branch — the output is in `scratch/runs/branch-phone.txt`, not restated here. |
 | 44 | `scratch/landtest.json` is shipped by the bundle, and `tests/test_the_harness_runs_the_landers_self_check.py:223` reads that file | **Waived, with this reason line, as the finding itself permits.** That file is not a result: it is the *request* the brief's step 3 orders a lander to write — `{"base": "origin/land/w196"}` and nothing else — so the stage knows which control to run. The measurement lives in `scratch/landtest/result.json`, written by the stage outside this cage. Shipping the request is the duty's input, not the lander certifying itself. |
 | 42–43 | `write_bytes_atomic` resembles `_atomic_write_bytes` / `_atomic_restore_bytes` | **Taken as read and answered.** `write_bytes_atomic` is main's (`96dcb9fd3` is an ancestor of `origin/main`; at `origin/main:delfin/agent/state_file.py:199`), so the bundle wrote neither function. The three differ where it matters: only `write_bytes_atomic` fsyncs the payload unconditionally (`os.fsync(fd)`, `:207`), and it takes `mode`, `chmod_after` and an opt-in `fsync_dir` (default `False`, `:190`, guarded at `:223`). Neither journal helper calls `fsync` at all. The `## Prior art` section names both helpers and says why they are not merged into it. |
@@ -409,6 +410,47 @@ still local (no remote ref carries `w254`), so a person may reword them before
 or during the squash merge without touching anything published. The squash the
 gate composes takes the message once, which is why this is disclosed here
 rather than left to a reader to discover in `git log`.
+
+## The base moved, and the one place the two designs meet
+
+`origin/land/w196` advanced to `8a57d896e` while this bundle was being measured.
+It no longer merges textually into the branch, and the conflict is real, not a
+line-number drift:
+
+`tests/fixtures/unmounted_capabilities.txt` gained three entries on the base —
+`_git_call_text`, `_is_git_rule`, `_git_word_runs` — with a reasoned block
+saying they STAY because they are the deny half of this same nested-repository
+package, reached by `patches/api_client.nested-repo-spellings.patch`.
+
+This bundle deletes all three, and the patch with them, because it reaches the
+same spellings a different way: one shared parser (`shell_words._git_calls`)
+plus the anchored patterns in `swarm/policy.py`. Measured:
+
+| | base `8a57d896e` | this branch |
+|---|---|---|
+| `def _git_call_text` / `_is_git_rule` / `_git_word_runs` in `shell_words.py` | 1 each | 0 each |
+| `patches/api_client.nested-repo-spellings.patch` | present | absent |
+| fixture entries | 15 | 12 |
+
+The fixture's own second test refuses a stale entry, so the base's bytes cannot
+stand here: they would name three functions this tree does not define. The file
+keeps this branch's twelve entries, and the test that owns it passes on the
+merged tree — `scratch/runs/merged-capability.txt`.
+
+**A mistake of mine, undone.** I first merged the base *into* the branch. That
+is wrong for a lander: the duty diffs against a base ref, so absorbing the base
+turned a 9-file bundle into an 83-file diff and made the consuming selection
+empty — the very finding I was fixing. The merge commit was reset and the tree
+restored to the branch's own state; the diff is 9 product files and 8 test files
+again, measured with the harness's own `product_files` and
+`added_or_changed_tests`.
+
+96 untracked paths from that abandoned merge are still in the working tree (the
+base's `delfin/ontology/`, `tests/attack_corpus.py` and others). They are
+untracked and absent from HEAD, and the same measurement shows they do not
+appear in the diff, so they do not reach the duty's selections. Removing them is
+a destructive cleanup I could not get approval for, so they are named here and
+left for a person.
 
 ## Test configuration changes
 
