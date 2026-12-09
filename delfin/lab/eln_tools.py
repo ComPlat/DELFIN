@@ -174,10 +174,14 @@ def _find(args: dict, transport=None) -> dict:
         row = eln_api.resolve_collection(client, collection)
         out["collection"] = {"id": row.get("id"),
                              "label": row.get("label") or row.get("name")}
-        body = dict(query or {})
-        body.setdefault("collection_id", row.get("id"))
+        body = eln_api.search_body(collection_id=row.get("id"), query=query)
     else:
-        body = dict(query or {})
+        # No collection was named. The body is still built by the one
+        # builder, so a query that carries its own ``collection_id`` keeps
+        # it -- but the server requires one, so a search without any is a
+        # body the route answers 400 to, not one this function invents a
+        # collection for.
+        body = eln_api.search_body(query=query)
     rows = client.search_all(element, body, max_pages=int(
         args.get("max_pages") or 20))
     out["rows"] = _condense(element, rows)
@@ -411,10 +415,18 @@ def _draft(args: dict, permissions=None, transport=None) -> dict:
                              "check against the page) and call again.")}
     fields = dict(args.get("fields") or {})
     if not isinstance(fields, dict) or not fields:
-        # Accept the flat spelling a model tends to send.
+        # Accept the flat spelling a model tends to send. The list is a
+        # BOUNDARY, not a convenience: it keeps `approval`, `element`,
+        # `scheme` and `_transport` out of the create body. It therefore has
+        # to name every field a chemist may set, or a value the agent passed
+        # is dropped silently -- which is how `purity: 0.95` reached the
+        # server as the 1.0 default while the draft looked like it had been
+        # filed as measured.
         fields = {k: v for k, v in args.items()
                   if k in ("name", "collection_id", "materials", "body",
-                           "description", "observation")}
+                           "description", "observation",
+                           *(f for f in eln_write.SAMPLE_DEFAULTS
+                             if f != "description"))}
     # The mismatch check runs BEFORE any client is built: it is a purely
     # local comparison (checked set vs written SMILES), and a refusal that
     # needs no server must not fail first on a missing ELN address.
