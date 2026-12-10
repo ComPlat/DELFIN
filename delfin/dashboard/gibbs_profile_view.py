@@ -60,14 +60,15 @@ PATHWAY_COLOURS = ('#397ca3', '#8a6d3b', '#2e7d32', '#7b1fa2', '#c62828')
 def _quantity_label(profile: Profile) -> str:
     """The y-axis label: quantity, unit, standard state and temperature.
 
-    ``ΔG`` is written only for a Gibbs profile; an electronic profile says
-    ``E`` and a composite one ``ΔE``. Two different quantities never share
-    one symbol, because a reader who sees ``ΔG`` takes it for a free energy.
+    The symbol is the export table's (:func:`delfin.gibbs_profile.export.
+    _quantity`): ``ΔG`` for a Gibbs or composite profile (composite is
+    E(single point) + (G - E)(freq), a free energy), ``ΔE`` for an electronic
+    one. The bars are relative to the reference, hence the Δ. One table for
+    both, so the axis and the exported file cannot name one number twice.
     """
+    from delfin.gibbs_profile.export import _quantity
     route = profile.route
-    energy = getattr(route, 'energy', 'gibbs') or 'gibbs'
-    symbol = {'gibbs': '\u0394G', 'electronic': 'E',
-              'composite': '\u0394E'}.get(energy, '\u0394G')
+    symbol = '\u0394' + _quantity(profile)
     unit = getattr(route, 'units', 'kcal/mol') or 'kcal/mol'
     state = getattr(route, 'standard_state', '1M') or '1M'
     temp = float(getattr(route, 'temperature_k', 298.15) or 298.15)

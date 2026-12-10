@@ -84,7 +84,19 @@ def test_the_axis_label_names_quantity_unit_state_and_temperature():
 def test_an_electronic_profile_is_never_labelled_dg():
     label = _quantity_label(make_profile([0.0, 3.0], energy='electronic'))
     assert '\u0394G' not in label, label
-    assert label.startswith('E ('), label
+    # the bars are relative to the reference: a difference, as the export
+    # table writes it (dE)
+    assert label.startswith('\u0394E ('), label
+
+
+def test_a_composite_profile_is_labelled_dg():
+    """Composite is E(single point) + (G - E)(freq): a Gibbs energy.
+
+    RED before: the view drew ``ΔE`` on the axis of a composite profile while
+    the export table of the same profile wrote ``dG``.
+    """
+    label = _quantity_label(make_profile([0.0, 3.0], energy='composite'))
+    assert label.startswith('\u0394G ('), label
 
 
 def test_one_connector_per_consecutive_pair_per_pathway():
