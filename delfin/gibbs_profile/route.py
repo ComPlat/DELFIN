@@ -653,6 +653,82 @@ def _single_points(pool: Sequence[SpeciesRecord],
     return pairs
 
 
+#: The group's file layout: one step per name ``<X>``, its three outputs
+#: ``final_Opt_<X>_educt``, ``final_OptTS_<X>_TS`` and ``final_Opt_<X>_product``
+#: (the discovery key keeps ``Opt_``/``OptTS_`` once ``final_`` is removed).
+_STEP_FILE = re.compile(
+    r"^(?:final_)?(?:optts|opt)_(?P<step>.+?)_(?P<role>educt|ts|product)$",
+    re.IGNORECASE)
+
+#: The order the three files of one step are read in.
+_STEP_ROLES = ("educt", "ts", "product")
+
+
+def _step_files(pool: Sequence[SpeciesRecord]
+                ) -> Optional[Dict[str, Dict[str, SpeciesRecord]]]:
+    """``{step: {role: record}}`` when every candidate is one step's file.
+
+    ``None`` when any candidate does not follow the layout -- then the
+    folder is read by composition and folder hints as before -- or when no
+    step has a transition state (three minima are not a step).
+    """
+    steps: Dict[str, Dict[str, SpeciesRecord]] = defaultdict(dict)
+    for record in pool:
+        stem = _key_parts(record.key)[-1] if _key_parts(record.key) else ""
+        found = _STEP_FILE.match(stem)
+        if not found:
+            return None
+        role = found.group("role").lower()
+        step = found.group("step")
+        if role in steps[step]:
+            return None                 # two files claim one role: ambiguous
+        steps[step][role] = record
+    if not any("ts" in roles for roles in steps.values()):
+        return None
+    return dict(steps)
+
+
+def _step_order(step: str) -> Tuple[int, str]:
+    return (_index_of(step), step.lower())
+
+
+def _route_from_steps(steps: Dict[str, Dict[str, SpeciesRecord]]
+                      ) -> Tuple[List[State], List[Pathway]]:
+    """One pathway per step, ``<X>-educt -> <X> -> <X>-product``.
+
+    The transition-state output of a step is the step's TS state; a step
+    whose TS file is missing gets no invented hump (the person sees the
+    two minima and the missing file in the label). A TS file without an
+    imaginary mode stays a ``ts`` state with ``# CHECK`` in its label, so
+    ``check`` names it rather than the route silently making it a minimum.
+    """
+    states: List[State] = []
+    pathways: List[Pathway] = []
+    for step in sorted(steps, key=_step_order):
+        roles = steps[step]
+        names: List[str] = []
+        for role in _STEP_ROLES:
+            record = roles.get(role)
+            if record is None:
+                continue
+            if role == "ts":
+                name, kind = step, Kind.TS
+                label = ("" if record.kind is Kind.TS else
+                         "# CHECK: the TS output has no imaginary mode")
+            else:
+                name, kind, label = f"{step}-{role}", Kind.MINIMUM, ""
+                if record.kind is Kind.TS:
+                    label = f"# CHECK: the {role} output is a saddle"
+            states.append(State(name, (record.key,), kind, label))
+            names.append(name)
+        if "ts" not in roles:
+            states[-1] = State(states[-1].name, states[-1].fragments,
+                               states[-1].kind,
+                               f"# CHECK: step {step} has no TS output")
+        pathways.append(Pathway(step, tuple(names)))
+    return states, pathways
+
+
 def propose_route(records: Iterable[SpeciesRecord], *, title: str = "") -> Route:
     """A route from what is in the folder, every decision written down.
 
@@ -668,6 +744,9 @@ def propose_route(records: Iterable[SpeciesRecord], *, title: str = "") -> Route
         raise GibbsProfileError(
             "no optimised structure with frequencies among the records; a "
             "route is built from opt/optts records, and there are none")
+    steps = _step_files(pool)
+    if steps is not None:
+        return _proposed_from_steps(steps, pool, everything, title)
     target, charge = _full_composition(pool)
     if not target:
         raise GibbsProfileError(
@@ -712,10 +791,43 @@ def propose_route(records: Iterable[SpeciesRecord], *, title: str = "") -> Route
         states=tuple(states),
         pathways=tuple(_pathways(states, by_key)),
         temperature_k=temperature,
-        standard_state="1atm",
+        standard_state="1M",
         energy=energy,
         single_points=single_points if energy == "composite" else {},
     )
+
+
+def _proposed_from_steps(steps, pool, everything, title) -> Route:
+    """The route of a folder in the step layout (see :data:`_STEP_FILE`)."""
+    states, pathways = _route_from_steps(steps)
+    single_points = _single_points(pool, everything)
+    energy = "composite" if all(
+        any(key in single_points for key in state.fragments)
+        for state in states if state.computed) else "gibbs"
+    temperatures = [r.temperature_k for r in pool if r.temperature_k]
+    return Route(
+        title=title or "",
+        root=".",
+        reference=next(s.name for s in states if s.kind is not Kind.TS),
+        states=tuple(states),
+        pathways=tuple(pathways),
+        temperature_k=float(temperatures[0]) if temperatures else 298.15,
+        standard_state="1M",
+        energy=energy,
+        single_points=single_points if energy == "composite" else {},
+    )
+
+
+def unused_outputs(route: Route, records: Iterable[SpeciesRecord]) -> List[str]:
+    """Keys of candidate outputs the route does not use, in key order.
+
+    A folder holding outputs that no state names is either a route that
+    forgot a step or a folder with extra conformers; either way the person
+    should see them, and ``check`` must not call such a route sound.
+    """
+    used = {key for state in route.states for key in state.fragments}
+    used.update(route.single_points.values())
+    return sorted(r.key for r in candidates(records) if r.key not in used)
 
 
 # --------------------------------------------------------------------------

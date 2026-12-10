@@ -8342,6 +8342,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Print the report as JSON instead of lines")
     sessions_p.set_defaults(func=cmd_sessions)
 
+    # checkpoints / rewind — the numbered points of a saved session, and the
+    # restore itself (package ckp). The body lives in cli_checkpoints.py,
+    # owned and tested there; this is the only hunk in cli.py (same pattern
+    # as the swarm subcommand). They hang under `sessions` because a
+    # checkpoint belongs to one saved session.
+    from .cli_checkpoints import configure_parser as _checkpoints_configure
+    _checkpoints_configure(sessions_p)
+
     # trace — one run read as a trace (OT1): text timeline from the
     # existing tool_trace / turn_metrics / session_store records, plus
     # an OTLP/JSON file with --otlp. Read-only; nothing is sent anywhere.

@@ -77,7 +77,9 @@ from delfin.common import units as _units
 from delfin.common.spreadsheet_cells import as_text, neutralise_formula
 
 from .energies import state_composition
-from .types import GibbsProfileError, Profile, ProfilePoint, Route
+from .types import (
+    GibbsProfileError, Profile, ProfilePoint, Route, standard_state_shift_kcal,
+)
 
 __all__ = [
     "NOT_COMPUTED", "NOT_STATED", "NOT_APPLIED", "FORMATS",
@@ -154,10 +156,14 @@ def state_columns(profile: Profile) -> List[Dict[str, str]]:
     quantity = _quantity(profile)
     unit = _unit_label(profile)
     total = "G" if quantity == "G" else "E"
-    return [
+    columns = [
         {"id": "state", "label": "State"},
         {"id": "kind", "label": "Kind"},
         {"id": "dg", "label": f"d{quantity} ({unit})"},
+    ]
+    if profile.route.units != "kcal/mol":
+        columns.append({"id": "dg_kcal_mol", "label": f"d{quantity} (kcal/mol)"})
+    return columns + [
         {"id": "total", "label": f"{total} (Eh)"},
         {"id": "temperature", "label": "T (K)"},
         {"id": "fragments", "label": "Fragment count"},
@@ -186,6 +192,8 @@ def table(profile: Profile) -> Dict[str, Any]:
                 "state": point.state,
                 "kind": point.kind.value,
                 "dg": point.dg_kcal,
+                "dg_kcal_mol": (None if point.dg_kcal is None
+                                else point.dg_kcal / _unit_factor(profile.route)),
                 "total": point.g_total_eh,
                 "temperature": _state_temperature(profile, point),
                 "fragments": len(point.fragments),
@@ -293,6 +301,13 @@ def provenance(profile: Profile) -> Dict[str, Any]:
     standards = {"1atm": "1 atm", "1M": "1 M"}
     standard = standards.get(route.standard_state, route.standard_state)
     shift_applied = route.standard_state == "1M"
+    if shift_applied:
+        # value, temperature and direction of the correction, in the
+        # profile's unit, so the cell can be checked without the code
+        per_molecule = (standard_state_shift_kcal(route.temperature_k)
+                        * _unit_factor(route))
+        standard = (f"1 M (1 atm -> 1 M: {per_molecule:+.3f} {route.units} "
+                    f"per molecule at {route.temperature_k:g} K)")
     rows: List[Dict[str, Any]] = []
     for point in profile.points:
         records = _fragment_records(profile, point)
@@ -387,6 +402,10 @@ def _csv_text(tables: Sequence[Dict[str, Any]]) -> str:
             cells = []
             for column in table_["columns"]:
                 value = row["values"].get(column["id"])
+                if column["id"] == "total" and isinstance(value, float):
+                    # a total in Eh: 4 decimals is 0.06 kcal/mol, so 8
+                    cells.append(f"{value:.8f}")
+                    continue
                 cells.append(_csv_cell(value))
             writer.writerow(cells)
     return buf.getvalue()
@@ -512,8 +531,19 @@ def to_json(profile: Profile, path: Any) -> Path:
     from delfin.agent.state_file import write_json_atomic
 
     path = Path(path)
-    write_json_atomic(path, profile.to_dict())
+    data = profile.to_dict()
+    # The discovery root is a path on the machine that ran the export; in a
+    # supporting-information file only its folder name means anything (the
+    # record paths are already relative to it).
+    data["route"]["root"] = _root_name(profile.route.root)
+    write_json_atomic(path, data)
     return path
+
+
+def _root_name(root: str) -> str:
+    """The discovery root as its folder name, never an absolute path."""
+    name = Path(str(root)).name
+    return name or "."
 
 
 #: What ``write_all`` writes, and the name each one gets.

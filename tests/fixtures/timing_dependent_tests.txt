@@ -16,3 +16,22 @@
 # history records where the pattern lived:)
 # tests/test_bg2_adversarial_registry.py::test_a3_large_output_after_adoption_is_complete | fixed-duration join racing a pump thread | s4-arm-a3 | fixed 2026-12-03 (wait for pump EOF, not a timer) | expired
 # tests/test_keep_bonds_keeps_the_structure_the_user_takes_away.py::test_a_hand_that_eases_off_right_after_the_third_refusal_is_answered | core-count left to the machine changes where constrained cycles land | s4-arm-a3 | fixed 2026-12-03 (DELFIN_GFN_CORES pinned to 1, the condition the file itself measured) | expired
+
+# The other spelling of the same mistake: an elapsed-time UPPER BOUND in an
+# assertion.  Below two seconds it measures how fast the runner was, not
+# whether the code hung -- the w247 audit found one at 1.8 s against a 1.0 s
+# budget on a loaded CI runner.  Each row below is a bound that encodes a real
+# property ("it did not block on the thing it would otherwise have waited
+# for"), measured as an absolute number; none has yet been rewritten against
+# that thing, so each is listed with its owner, how to see it, and when it is
+# due.  The guard refuses a NEW one without a row.
+test_tools_that_answer.py | 200 cached verdicts under 0.2 s (a version probe repeated per call) | fmh (w259) | make judge_xtb's cache miss on every call and watch the loop exceed the bound | 2027-03-01
+test_credentials_use_the_os_keyring.py | a cached keyring verdict returns under 0.25 s rather than waiting for the next backend | fmh (w259) | drop the verdict cache and the call blocks for the backend timeout | 2027-03-01
+test_bash_status_wait.py | wait_seconds=10 (and a no-wait status) returns under 0.5 s when the job is already finished | fmh (w259) | pass the wait through to the poll instead of returning on the finished state | 2027-03-01
+test_auto_mode_state_is_one_thread_at_a_time.py | disabling the tick does not wait for the running check | fmh (w259) | join the worker inside disable() and watch the bound cross | 2027-03-01
+test_zz_u12r3_review_findings.py | a second look at a judged URL / a routine command after a stall returns under 0.15 s | fmh (w259) | remove the stall memo and the classifier is asked again, taking its timeout | 2027-03-01
+test_a_free_command_cannot_edit_load_or_reach_out.py | the free-command gate refuses without a dialog | fmh (w259) | route the verdict through the confirm callback and the bound crosses | 2027-03-01
+test_a_tab_built_in_a_test_leaves_no_threads.py | a tab torn down in the test leaves no thread waiting on it | fmh (w259) | keep a tab thread alive and the join crosses the bound | 2027-03-01
+test_an_open_port_is_on_screen_and_can_be_closed.py | closing a port in the panel does not wait on a connection | fmh (w259) | make close() join the server thread and the bound crosses | 2027-03-01
+test_one_silent_mcp_server_cost_every_caller_the_full_wait.py | one silent server does not make every later caller pay the full wait | fmh (w259) | drop the per-server result cache and the next call waits the timeout | 2027-03-01
+test_the_security_wave_holds_together.py | the wave's checks do not serialise on one another | fmh (w259) | hold the shared lock across the check and watch the bound cross | 2027-03-01

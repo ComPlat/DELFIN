@@ -17,18 +17,19 @@ What is read, and why it cannot come from somewhere else:
   instead; a discovery folder often keeps only the ``.out``, so the echo is
   what is available.
 * **The NORMAL MODES table.** ORCA prints one block of columns per 3N/6
-  modes, ``mode column index -> 3N displacement rows in bohr``, and the
-  symmetry labels between the blocks (``1 2 3 4 5 6`` then
-  ``B1 BU A2 AG ...``) are there too, so the table is not a plain number
-  grid. ``SpeciesRecord.imag_mode`` is the Cartesian displacement of the
-  largest imaginary mode, in the atom order of ``SpeciesRecord.xyz``, which
-  is what the dashboard's TS animation displaces along.
+  modes: per block one row of mode indices, then ``3N`` rows of one
+  Cartesian component each. ORCA prints mass-weighted, normalised vectors
+  (``M(i,i) = 1/sqrt(m_i)``), so a column is a dimensionless direction, not a
+  displacement in bohr or Angstrom. ``SpeciesRecord.imag_mode`` is that
+  column for the largest imaginary mode, unscaled, in the atom order of
+  ``SpeciesRecord.xyz``; the dashboard's TS animation multiplies it by a
+  fixed display amplitude.
 * **The method, basis and solvation words** of that echo, as the record's
   ``method`` / ``basis`` / ``solvation``.
 
-The block layout is spelled out in one place (:data:`MODES_HEADER`,
-:data:`BOHR_IN_ANGSTROM`) and :func:`orca_output` writes fixtures from it, so
-a change here is a change to both sides at once.
+The block layout is spelled out in one place (:func:`normal_modes_table`
+writes the layout :func:`normal_mode` reads), and :func:`orca_output` writes
+fixtures from it, so a change here is a change to both sides at once.
 
 What is deliberately NOT read here: the Gibbs energy, the temperature, the
 entropy treatment (``delfin.orca_read.read_thermochemistry``), the charge
@@ -42,17 +43,16 @@ from __future__ import annotations
 import re
 from typing import Iterable, Optional, Sequence, Tuple
 
-from delfin.common.units import BOHR_TO_ANGSTROM
-
-#: Bohr -> Angstrom, the one value in :mod:`delfin.common.units`.
-#: ORCA's NORMAL MODES displacements are printed in bohr; ``SpeciesRecord.xyz``
-#: and the viewer are in Angstrom, so the vector is converted on the way in.
-BOHR_IN_ANGSTROM = BOHR_TO_ANGSTROM
-
-#: The one-line header ORCA 6 prints above a block of normal-mode columns,
-#: after the ``NORMAL MODES`` heading. The fixture writer emits this line, so
-#: the reader and the fixture cannot disagree about what a mode block is.
+#: The block header of an older, invented layout (``This is a block of N
+#: vectors (columns):``). ORCA does not print it; the reader still accepts it
+#: so a table in that shape is not misread, the writer never emits it.
 MODES_HEADER = "This is a block of %d vectors (columns):"
+
+#: What ORCA prints between the ``NORMAL MODES`` heading and the first block.
+MODES_PREAMBLE = (
+    "These modes are the Cartesian displacements weighted by the diagonal "
+    "matrix\nM(i,i)=1/sqrt(m[i]) where m[i] is the mass of the displaced "
+    "atom\nThus, these vectors are normalized but *not* orthogonal")
 
 #: The ``NORMAL MODES`` heading a frequency run prints after the frequency
 #: table. Everything between it and the next heading is the table.
@@ -200,7 +200,11 @@ def _blocks(table: str) -> Iterable[Tuple[list, list]]:
 
 
 def normal_mode(text: str, mode: int) -> Optional[Tuple[float, ...]]:
-    """Column ``mode`` of the last NORMAL MODES table, in Angstrom.
+    """Column ``mode`` of the last NORMAL MODES table, as ORCA prints it.
+
+    The values are a mass-weighted, normalised direction -- dimensionless,
+    not bohr and not Angstrom -- and are returned unscaled; a viewer that
+    animates the mode multiplies them by its own display amplitude.
 
     ``mode`` is ORCA's own mode index (its numbering starts at 0, so the
     first imaginary mode of a frequency table printed as ``6: -512.40`` is
@@ -217,56 +221,35 @@ def normal_mode(text: str, mode: int) -> Optional[Tuple[float, ...]]:
         vector = [row[column] for row in rows if column < len(row)]
         if not vector:
             return None
-        return tuple(value * BOHR_IN_ANGSTROM for value in vector)
+        return tuple(vector)
     return None
 
 
 def normal_modes_table(n_atoms: int, modes: Sequence[Sequence[float]],
                        *, columns: int = 6) -> str:
-    """One ``NORMAL MODES`` table in ORCA 6's layout, for fixtures.
+    """One ``NORMAL MODES`` table in the layout ORCA 6 prints, for fixtures.
 
-    ``modes[i][a]`` is mode ``i``'s displacement of atom ``a`` (``a * 3``,
-    ``a * 3 + 1``, ``a * 3 + 2`` are dx, dy, dz), in bohr as ORCA prints
-    them. The indentations, the wrapped index and symmetry rows and the
-    column-block headers all follow the layout :func:`normal_mode` reads, so
-    a fixture written by this function is read back by it without a second
-    description of the format.
-
-    The symmetry labels are deliberately meaningless (``A``): no reader in
-    this package interprets them, and a plausible-looking label would be an
-    invented result.
+    ``modes[i][a]`` is mode ``i``'s component ``a`` (``a * 3``, ``a * 3 + 1``,
+    ``a * 3 + 2`` are x, y, z of atom ``a``), a dimensionless entry of the
+    mass-weighted normalised vector. Per block of up to six modes: one row of
+    mode indices, then ``3N`` rows, one per Cartesian component, each the
+    component's index and one value per mode -- the layout
+    :func:`normal_mode` reads back.
     """
     rows: list = []
     n_modes = len(modes)
     for start in range(0, n_modes, columns):
         block = modes[start:start + columns]
-        rows.append(MODES_HEADER % len(block))
-        indices = " ".join(str(start + i) for i in range(len(block)))
-        rows.extend(_wrap(indices))
-        rows.extend(_wrap(" ".join("A" for _ in block)))
-        # one row per Cartesian component (0 .. 3N-1), one value per mode:
-        # ORCA's rows are the 3N coordinates, NOT the atoms.
+        # ORCA's widths: indices right-aligned in 11 columns after 8
+        # spaces; a row is the component in 7, the first value in 15, the
+        # rest in 11 (the same as the NORMAL MODES table it prints).
+        rows.append(" " * 8 + "".join(f"{start + i:>11}"
+                                      for i in range(len(block))) + "    ")
         for component in range(3 * n_atoms):
-            cells = [f"{mode[component]: .8f}" for mode in block]
-            rows.append(f"{component:>4}" + "".join(
-                f"  {cell}" for cell in cells))
-        rows.append("")
+            cells = [f"{mode[component]:.6f}" for mode in block]
+            rows.append(f"{component:>7}" + f"{cells[0]:>15}" + "".join(
+                f"{cell:>11}" for cell in cells[1:]))
     return "\n".join(rows)
-
-
-def _wrap(cells: str, width: int = 94) -> list:
-    """A row of cells wrapped the way ORCA wraps its index/symmetry rows."""
-    out: list = []
-    line = ""
-    for cell in cells.split():
-        if line and len(line) + len(cell) + 1 > width:
-            out.append(line)
-            line = cell
-        else:
-            line = f"{line} {cell}" if line else cell
-    if line:
-        out.append(line)
-    return out
 
 
 # ---------------------------------------------------------------------------
@@ -434,8 +417,8 @@ def orca_output(*, name: str = "job.inp",
                 by_index[imaginary_index] = list(imag_mode)
             table = normal_modes_table(
                 n_atoms, [by_index[i] for i in sorted(by_index)])
-            lines.extend(["------------", MODES_TABLE, "-------------", ""])
-            lines.append(table)
+            lines.extend(["------------", MODES_TABLE, "------------", "",
+                          MODES_PREAMBLE, "", table, "", ""])
 
     for block in thermochemistry:
         fields = dict(block)

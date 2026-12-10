@@ -151,8 +151,28 @@ def _log_daemon_error(event):
     err = event.get('chatError') or event.get('agentError') or event.get('rcvFileError') or {}
     kind = (err.get('errorType') or {}).get('type') or err.get('type') or '?'
     text = str((err.get('errorType') or {}).get('message') or err.get('message') or '')
-    print(f"[gateway] daemon {event.get('type')}: {kind} {pairing.mask(text)[:300]}".rstrip(),
-          file=sys.stderr, flush=True)
+    detail = _agent_error_detail(err.get('agentError'))
+    print(f"[gateway] daemon {event.get('type')}: {kind} {detail} {pairing.mask(text)[:300]}".rstrip()
+          .replace('  ', ' '), file=sys.stderr, flush=True)
+
+
+def _agent_error_detail(agent_error):
+    """What an ``errorAgent`` is about, from the nested ``agentError``: its
+    type, the type of each nested error object (``BROKER`` ``TIMEOUT``,
+    ``SMP`` ``AUTH``, ``CONN`` ...) and the relay's host name. The log said
+    only "errorAgent", every few seconds, while a phone could not pair: the
+    kind that tells a dead relay from a refused queue was dropped."""
+    if not isinstance(agent_error, dict):
+        return ''
+    parts = [str(agent_error.get('type') or '?')]
+    for value in agent_error.values():
+        if isinstance(value, dict) and value.get('type'):
+            parts.append(str(value['type']))
+    address = str(agent_error.get('brokerAddress') or agent_error.get('serverAddress') or '')
+    host = re.search(r'@([A-Za-z0-9.-]+)', address) or re.search(r'//([A-Za-z0-9.-]+)', address)
+    if host:
+        parts.append(host.group(1))
+    return ' '.join(parts)[:120]
 
 
 def _log_media_failure(task):

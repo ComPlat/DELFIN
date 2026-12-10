@@ -7,6 +7,168 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — a compiler module the login shell loads no longer reaches what the installer builds
+
+- **Beside a non-GNU compiler module, `install.sh` builds with the system's
+  GNU compilers.** HAICORE loads Intel oneAPI into every login shell
+  (`CC=icx`, `FC=ifx`, `CFLAGS=-O2 -xCORE-AVX2`). OpenMPI was built with icx,
+  needed `libimf`/`libsvml` and the module's `libhwloc`, and did not start
+  without the module (`libsvml.so: cannot open shared object file`); std2,
+  built with gcc by name, stopped on the inherited flag (`gcc: error: language
+  CORE-AVX2 not recognized`). Where `CC`/`CXX`/`FC`/`F77`/`F90` name a compiler
+  that is not GNU, or a flag holds an Intel `-x`/`-ax` option, the run uses
+  gcc/g++/gfortran without the shell's compile flags, OpenMPI brings its own
+  hwloc and libevent, and the tool builds (Genarris' mpi4py) use the
+  installer's OpenMPI instead of the module's `MPICC`. A shell with no
+  compiler set or a GNU one is left exactly as before;
+  `DELFIN_KEEP_COMPILER_ENV=1` keeps any shell as it is.
+- **The Settings tab's install buttons and the install a calculation starts
+  follow the same rule.** They run the family installers through
+  `delfin/installer.py`, not `install.sh`, so they still inherited the module:
+  std2 stopped on `-xCORE-AVX2` there. `installer.gnu_build_env` applies the
+  same detection and the same changes, and puts the OpenMPI
+  `~/.delfin_env.sh` names first for MPI builds; a run started by `install.sh`
+  arrives already clean and is left alone.
+- **The installer's own OpenMPI is reused only if it starts on its own.** An
+  icx build left by an earlier run is moved to `openmpi-<v>.unusable` and
+  built again. An OpenMPI of the site or named by `OPENMPI_PREFIX` is checked
+  as before.
+
+### Fixed — a login shell's `OMP_NUM_THREADS=1` no longer serialises the installer's builds
+
+- **`install.sh` builds with up to eight jobs again where `OMP_NUM_THREADS` is
+  set.** The default `MAKE_JOBS` came from a bare `nproc`, and GNU `nproc`
+  answers `OMP_NUM_THREADS` when it is set; clusters set it to 1 in every login
+  shell, so OpenMPI was built with `make -j 1` (seen on HAICORE: 152 cores,
+  8 per user, one compile job). `default_make_jobs` now asks `nproc` without
+  `OMP_NUM_THREADS`/`OMP_THREAD_LIMIT`, keeps the cap of eight and the fallback
+  of four, and an explicit `MAKE_JOBS` is still taken as given.
+
+### Added — HAICORE@KIT is a site profile of its own
+
+- **DELFIN recognises HAICORE and sends its jobs to partitions it has.** HAICORE
+  has one partition for everybody (`normal`), no default partition, and none
+  named `cpu` or `highmem`; the job template's defaults are bwUniCluster's, so
+  every dashboard job there went out with `--partition=cpu` (or `highmem` above
+  one node's memory) and was refused. A `haicn*` host, or a job on the SLURM
+  cluster `haic`, now gets the profile `haicore`: CPU and GPU jobs go to
+  `normal`, the template sizes against HAICORE's nodes (76 cores, 501600 MB)
+  and keeps large jobs in `normal` rather than a highmem partition. HAICORE's
+  active job_submit filter asks for a GPU only in partitions named
+  `*accelerated*`, so CPU jobs need no `--gres` there. bwUniCluster's profile
+  and every other host are placed exactly as before; a partition from the
+  settings or `DELFIN_SLURM_PARTITIONS` still wins.
+
+### Fixed — the Genarris install checks the installed package, not its clone
+
+- **`install_csp_tools.sh` runs its Python checks from `/`.** It works inside
+  the Genarris clone, and `python -c` puts the current directory first on
+  `sys.path`, so `import gnrs` found the clone: the SWIG wrapper
+  `pygenarris_mpi.py` the wheel leaves out was "added" to the clone instead of
+  site-packages, and the load check imported the clone, which has no compiled
+  extension -- "C extension verification failed", reported as an MPI mismatch,
+  on a build that was fine. `py_probe` runs each check (module present,
+  installed path, extension load, mpi4py's libmpi, version) from `/`, with a
+  relative interpreter path resolved first.
+
+### Fixed — dftb+ is installed as a build the system's glibc can load
+
+- **Below glibc 2.35 the installer keeps to `dftbplus<26`, and an environment
+  whose dftb+ the loader refuses is built again.** conda-forge's dftbplus 26.1
+  needs libmvec from glibc 2.35 but declares no `__glibc` constraint, so on
+  RHEL 9 (glibc 2.34; HAICORE) micromamba installed it and it stopped at load
+  (`/lib64/libmvec.so.1: version 'GLIBC_2.35' not found`) while the installer
+  reported it installed. 25.1 needs `GLIBC_2.29` at most. A system with glibc
+  2.35 or newer gets the newest dftbplus as before.
+
+### Fixed — `check_qm_tools.sh` checks the tools where `install.sh` put them
+
+- **The checker reads the root `~/.delfin_env.sh` names.** `install.sh` puts
+  the QM tools in `~/.delfin/qm_tools`; the checker looked only beside itself
+  in the checkout, so right after an install every program read MISSING.
+  `DELFIN_QM_TOOLS_ROOT`, then `DELFIN_QM_ROOT`, then the checker's own
+  directory (the by-hand route) as before.
+
+### Fixed — the AI tools pip could not install: an environment of their own, or a plain no
+
+- **REINVENT4, MatterGen, CDVAE and AiZynthFinder are built in environments of
+  their own** (`python -m delfin.installer --install reinvent` etc.), the way
+  rxembed is, every version exact and each archive held to its SHA-256. pip had
+  been asked to put them beside DELFIN, where none of them can live: REINVENT4
+  and CDVAE are not on PyPI, MatterGen pins a CUDA 11.8 torch and numpy<2,
+  AiZynthFinder Python < 3.13 and numpy<2. MatterGen and CDVAE are installed
+  editable from the unpacked archive, beside the configs they read (the
+  MatterGen wheel leaves out `sampling_conf/`, CDVAE's `setup.py` leaves out
+  `gemnet/layers`); CDVAE finds its project through a `.env` at its
+  environment. Each was run, not only imported: a REINVENT4 and AiZynthFinder
+  CLI start, a MatterGen generation, one CDVAE training epoch.
+- **GeoMol, torsional-diffusion, LocalRetro and ADMETlab are in no profile.**
+  The first three are repositories of scripts with no package, ADMETlab 3.0 is
+  a web service: `install.sh --all` asked pip for names no index has and
+  reported four failures every time. Naming one now says why instead.
+
+### Added — the ELN is chosen in Settings, for any Chemotion instance
+
+- **Settings > Electronic Lab Notebook (Chemotion)** takes the ELN's address
+  as the browser shows it (`https://eln.example.org/home` is stored as
+  `https://eln.example.org`), refuses plain http to another machine and an
+  address with a user name or password, and "Test connection" reads the
+  person's collections with one GET. The token is stored like every other key,
+  under Diagnosis & API key (`CHEMOTION_API_TOKEN`). Before, the address could
+  only be written into the settings file by hand, and a missing token pointed
+  at `delfin-agent key set`, which does not exist; it now names
+  `delfin-agent credentials set`.
+
+### Changed — the folder picker has no "Open" or "Use this folder" button
+
+- **New session > Working directory** keeps the click, the double-click, Enter
+  and the path bar, and drops the two buttons that repeated them: "Use this
+  folder" did what the crumb of the folder shown does, and "Open" what a
+  double-click or Enter does. On a touch screen, where a double-click does not
+  reach the page reliably, a second tap on the selected folder goes into it.
+
+### Fixed — the agent reaches the ELN from any folder, and can list the collections
+
+- **Once an ELN address is set, the `eln_*` tools are offered in every folder.**
+  They belonged to the chemistry group, which follows the folder's files, so an
+  agent asked about the notebook from an empty office folder had no ELN tool and
+  went looking for the configuration with bash. Without an address they stay
+  with the chemistry group, as before.
+- **`eln_find` lists the person's collections** (`element: collections`), own and
+  shared, with their ids. A search without a collection is refused with that
+  list instead of reaching the server, which answers it with HTTP 400.
+- **A search inside a collection works on the current Chemotion API.** The search
+  body now carries a `selection` (all elements of the type) when the caller gave
+  none; without it the server answered HTTP 400 "selection is missing". The
+  answer's per-type block (`{samples: {elements, totalElements, pages}}`) is read
+  as such: its keys were taken for rows, so an empty collection showed six.
+
+### Fixed — a locked folder asks once per web target, not once per call
+
+- **In a locked folder, one yes covers the web search, or one host, for the
+  rest of the session.** A research turn in an office folder put 20 dialogs
+  in front of the person (12 searches, 8 fetches of one host), each answered
+  yes. Every query and URL is still checked for carried data, a refused call
+  stays refused, and another host is its own question.
+- **A call the untrusted-text check just asked about is not asked again** by
+  the folder lock.
+- **Naming a service names its official host** for that check: "aus PubChem"
+  covers `pubchem.ncbi.nlm.nih.gov` (also Crossref, OpenAlex, arXiv,
+  ChemSpider, NIST WebBook, Europe PMC, DOI). Exact hosts only:
+  `pubchem.example.com` is not covered.
+
+### Fixed — a research turn asks PubChem and Crossref directly
+
+- **`web_fetch` reads JSON and XML** (`application/json`, `+json`/`+xml`
+  profiles, `application/xml`). It refused them, so an agent asking PubChem's
+  REST API went through a third-party reader proxy for every value.
+- **`verify_source` is offered when a request names PubChem, a DOI, a CAS
+  number or the literature.** Its schema was deferred, so the model never saw
+  it and used web search and fetches instead.
+- **`verify_source(action="compound")` returns SMILES, IUPAC name and the
+  CAS number** besides CID, formula and molar mass. The CAS number is taken
+  from PubChem's synonyms only when its check digit holds.
+
 ### Fixed — a text write can no longer destroy a binary file, and undo returns its bytes
 
 - **`write_file` (and `edit_file`, `multi_edit`) refuse to replace an existing

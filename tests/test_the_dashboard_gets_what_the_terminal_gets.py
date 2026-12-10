@@ -53,7 +53,19 @@ def test_under_budget_the_prompt_is_sent_unchanged():
 
 def test_over_budget_the_turn_starts_fresh_with_the_prompt_kept(monkeypatch):
     archived = []
-    monkeypatch.setattr(repl, "_archive_cut_history",
+    # `repl_fresh` is imported HERE, not at module level: on a tree without it
+    # this file must still COLLECT, so that the one test that needs the new
+    # module is red on that tree by failing here -- an ImportError at module
+    # level instead takes every other test in the file down uncollected, and a
+    # file that never ran is not a red test.
+    from delfin.agent import repl_fresh
+    # `prepare_fresh_turn` is the dashboard's entry and it moved to
+    # `repl_fresh`, so the archive it calls is resolved THERE. A patch on
+    # `repl._archive_cut_history` would still be applied and never consulted:
+    # the name the moved code reads is its own module's. The other four
+    # patches in this file drive `run_turn`, which stayed in `repl.py`, and
+    # keep patching `repl`.
+    monkeypatch.setattr(repl_fresh, "_archive_cut_history",
                         lambda engine, history: archived.append(len(history)))
     eng = _Engine(40, 4_000)                      # far over 1_000 tokens
     out = repl.prepare_fresh_turn(eng, "next step")
@@ -81,7 +93,8 @@ class _EngineWithTasks(_Engine):
 def test_a_fresh_start_names_the_open_task(monkeypatch):
     """``TaskState`` was constructed nowhere, so the fresh block carried
     no task on either surface. The engine's own store is rendered now."""
-    monkeypatch.setattr(repl, "_archive_cut_history", lambda e, h: None)
+    from delfin.agent import repl_fresh
+    monkeypatch.setattr(repl_fresh, "_archive_cut_history", lambda e, h: None)
     eng = _EngineWithTasks(40, 4_000, {
         "state": "open",
         "in_progress": [{"id": 2, "seq": 2, "subject": "Implement the fitness oracle"}],
@@ -96,7 +109,8 @@ def test_a_fresh_start_names_the_open_task(monkeypatch):
 
 
 def test_no_open_tasks_adds_no_block(monkeypatch):
-    monkeypatch.setattr(repl, "_archive_cut_history", lambda e, h: None)
+    from delfin.agent import repl_fresh
+    monkeypatch.setattr(repl_fresh, "_archive_cut_history", lambda e, h: None)
     eng = _EngineWithTasks(40, 4_000, {"state": "none", "in_progress": [],
                                        "pending": [], "blocked": []})
     out = repl.prepare_fresh_turn(eng, "next step")
@@ -104,7 +118,8 @@ def test_no_open_tasks_adds_no_block(monkeypatch):
 
 
 def test_a_task_store_that_cannot_be_read_costs_nothing(monkeypatch):
-    monkeypatch.setattr(repl, "_archive_cut_history", lambda e, h: None)
+    from delfin.agent import repl_fresh
+    monkeypatch.setattr(repl_fresh, "_archive_cut_history", lambda e, h: None)
     eng = _Engine(40, 4_000)
     class _Broken:
         def _open_task_state(self):

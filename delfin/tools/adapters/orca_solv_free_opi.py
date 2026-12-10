@@ -43,6 +43,7 @@ import time
 from typing import Any, Mapping, Optional, Sequence, Tuple
 
 from delfin.common.logging import get_logger
+from delfin.common.units import HARTREE_TO_KJ_MOL
 from delfin.tools._base import StepAdapter
 from delfin.tools._registry import register
 from delfin.tools._types import ErrorKind, StepResult, StepStatus
@@ -56,8 +57,8 @@ from delfin.tools.adapters.orca_sp_opi import (
 
 logger = get_logger(__name__)
 
-# Hartree -> kJ/mol, DELFIN's global energy conversion.
-_EH_TO_KJ = 2625.499639479947
+# Hartree -> kJ/mol, from the one place the tree states it.
+_EH_TO_KJ = HARTREE_TO_KJ_MOL
 # Faraday constant in kJ/(V mol) (DELFIN's redox convention).
 _F_KJ_PER_V_MOL = 96.4853321233100184
 

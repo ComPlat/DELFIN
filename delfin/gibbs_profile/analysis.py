@@ -342,6 +342,14 @@ def analyse(profile: Profile) -> Profile:
         except GibbsProfileError as exc:
             warnings.append(f"pathway {pathway.label!r}: no energetic span "
                             f"({exc})")
+    values = _energies(profile)
+    for point, names in sorted(_branch_points(profile).items()):
+        unpriced = [name for name in names if values.get(name) is None]
+        if unpriced and len(names) - len(unpriced) >= 2:
+            warnings.append(
+                f"branch point {point!r}: {', '.join(unpriced)} has no energy; "
+                f"the selectivity compares only the priced saddles and leaves "
+                f"out a channel that may compete")
     return replace(profile, spans=tuple(spans),
                    selectivities=tuple(selectivities(profile)),
                    warnings=tuple(dict.fromkeys(warnings)))

@@ -162,7 +162,7 @@ def test_an_unconverged_run_keeps_no_gibbs_energy():
 
 # ------------------------------------------------------ 5. the TS animation
 def test_the_imaginary_mode_displacement_is_read_for_the_animation():
-    """3N components in the atom order of ``xyz``, in Angstrom.
+    """3N components in the atom order of ``xyz``, unscaled.
 
     Red before the fix: ``imag_mode`` was never filled, so the dashboard's
     Play button was disabled for every transition state.
@@ -172,9 +172,9 @@ def test_the_imaginary_mode_displacement_is_read_for_the_animation():
     assert r.imag_cm == pytest.approx((-512.40,))
     n_atoms = len(r.xyz.strip().splitlines()) - 2
     assert len(r.imag_mode) == 3 * n_atoms
-    # the fixture's largest component, 0.18 bohr, converted to Angstrom
-    assert max(abs(v) for v in r.imag_mode) == pytest.approx(
-        0.18 * 0.529177210903, abs=1e-9)
+    # the fixture's largest component, as printed: a mass-weighted,
+    # normalised direction carries no length unit, so nothing scales it
+    assert max(abs(v) for v in r.imag_mode) == pytest.approx(0.18, abs=1e-9)
     # the direction is kept, not sorted away: the first component is negative
     assert r.imag_mode[0] < 0 < r.imag_mode[1]
 

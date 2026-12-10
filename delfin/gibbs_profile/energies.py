@@ -320,6 +320,12 @@ def route_problems(route: Route, records: Iterable[SpeciesRecord]) -> list:
         problems.append(
             f"route standard_state {route.standard_state!r} is not one of "
             f"{STANDARD_STATES}")
+    if route.energy == "electronic" and route.standard_state == "1M":
+        problems.append(
+            "route energy is 'electronic' with standard_state '1M': the "
+            "1 atm -> 1 M correction is a free-energy term (RT ln 24.46) and "
+            "does not belong on electronic energies -- write "
+            "standard_state: 1atm (no correction) or use energy: gibbs")
     if route.concentrations and route.standard_state != "1M":
         problems.append(
             f"route gives concentrations "

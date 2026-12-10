@@ -11,6 +11,8 @@ import logging
 from pathlib import Path
 from typing import Optional
 
+from delfin.common.units import HARTREE_TO_EV
+
 
 def parse_output(filepath: str | Path) -> Optional[dict]:
     """Parse a computational chemistry output file and return key results.
@@ -75,7 +77,7 @@ def extract_energies(filepath: str | Path) -> Optional[dict]:
     if "scfenergies" in parsed:
         scf_ev = float(parsed["scfenergies"][-1])
         result["scf_ev"] = scf_ev
-        result["scf_hartree"] = scf_ev / 27.211386245988
+        result["scf_hartree"] = scf_ev / HARTREE_TO_EV
     if "enthalpy" in parsed:
         result["enthalpy"] = float(parsed["enthalpy"])
     if "freeenergy" in parsed:

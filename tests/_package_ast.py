@@ -45,8 +45,13 @@ _CACHE: dict[str, tuple[int, int, str, ast.Module]] = {}
 _PRIMED: list[bool] = []
 
 
-def _prime() -> None:
-    """Parse every file of the package once, the collector paused."""
+def prime() -> None:
+    """Parse every file of the package once, the collector paused.
+
+    Public because the session primes it: guessing at a consumer's first
+    file still paid for that file twice (see ``tests/conftest.py``).
+    Idempotent -- a second call is a walk of a full cache.
+    """
     _PRIMED.append(True)
     was_enabled = gc.isenabled()
     gc.disable()
@@ -70,7 +75,7 @@ def _entry(path, errors: str):
     if hit is not None and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
         return hit
     if not _PRIMED and resolved.is_relative_to(_PACKAGE):
-        _prime()
+        prime()
         hit = _CACHE.get(key)
         if hit is not None and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
             return hit

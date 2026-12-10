@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import pytest
 
-from delfin.common.units import BOHR_TO_ANGSTROM
 from delfin.gibbs_profile.orca_text import normal_mode
 
 _TABLE = """\
@@ -62,11 +61,12 @@ def test_the_imaginary_column_is_read_from_orca_s_own_layout():
     vector = normal_mode(_TABLE, 6)
     assert vector is not None
     want = (-0.7, 0.1, 0.0, 0.7, -0.1, 0.0)
-    assert vector == pytest.approx(tuple(v * BOHR_TO_ANGSTROM for v in want))
+    # mass-weighted, normalised and dimensionless: returned as printed
+    assert vector == pytest.approx(want)
 
 
 def test_a_column_of_the_second_block_is_not_taken_from_the_first():
-    assert normal_mode(_TABLE, 7)[5] == pytest.approx(0.6 * BOHR_TO_ANGSTROM)
+    assert normal_mode(_TABLE, 7)[5] == pytest.approx(0.6)
 
 
 def test_an_integer_row_after_the_table_is_not_a_block():
