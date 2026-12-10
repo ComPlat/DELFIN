@@ -310,3 +310,29 @@ def test_a_person_answers_through_the_command_line(world, capsys):
 
     # An unknown id is refused by the verb too, with a non-zero exit.
     assert cli_swarm.main(["wave", "decide", "r9/x/1", "yes", "--by", "p"]) == 1
+
+
+# -- review fixes ---------------------------------------------------------------
+
+def test_a_yes_round_carries_the_findings_it_was_proposed_for(world):
+    """The ``yes`` is read back from the store, so the findings must be in it."""
+    got = proposal.offer_repair(
+        "r1", "m1", findings=[{"file": "pkg/new.py", "line": 3, "failure": "zzz"}],
+        reason="a review")
+    proposal.decide(got["proposal"]["id"], "yes", by="a person")
+    assert "pkg/new.py" in world["added"][0][0]["brief"]
+    assert "zzz" in world["added"][0][0]["brief"]
+
+
+@pytest.mark.parametrize("finding", [{"file": "pkg/core.py"}, "fix core.py"])
+def test_a_finding_without_a_line_is_not_concrete(world, finding):
+    assert proposal.concrete([finding]) is False
+
+
+def test_a_request_whose_hold_cannot_be_written_is_not_taken(world, monkeypatch):
+    """No hold means the member is free to be asked for more work."""
+    _write_request(world["wt"])
+    monkeypatch.setattr(proposal, "_hold",
+                        lambda *a: (_ for _ in ()).throw(OSError("read-only")))
+    with pytest.raises(OSError):
+        proposal.request("r1", "m1", world["wt"])
