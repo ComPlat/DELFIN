@@ -1,0 +1,282 @@
+# =====================================================================================
+#  data/final_inputs.yaml -- the ONE file that names every input of the paper's numbers,
+#  tables and figures.
+#
+#  Regenerate everything (numbers, tables, figures, numbers.tex), then the PDF:
+#      make data                                  # this file
+#      make data FINAL=data/final_inputs_2026-10-12.yaml   # another input file
+#      make                                       # check-numbers + PDF
+#  (equivalent: ~/micromamba/bin/python data/make_paper_data.py --inputs data/final_inputs.yaml)
+#
+#  For the final regeneration only the paths below change: point `manta` at the full-batch
+#  reading, `bench.tools` at the final competitor readings, `xtb` at the final spin readings and
+#  `bench.tools.crest|goat` at the collected CREST/GOAT archives.  `null` = not measured yet:
+#  the analysis writes its table skeleton, marks it pending and the build does not fail.
+#
+#  Placeholders: {results} {bench} {ccdc} {private} (block `roots`).  A relative path without a
+#  placeholder is relative to {results}.  Private data only: the files named here contain
+#  refcodes and coordinates and never enter this repository; only aggregates are written here.
+#
+#  STATE 30.09.2026: current best available inputs (6000-system pool, reading RV12 = EYE24 of
+#  the shipped champion pcmbid6k_off; 500-system bench readings RVB_*; xTB spin readings
+#  RVB_*_xtb_s0|s1|s2).  All numbers built from them are preliminary.
+# =====================================================================================
+
+roots:
+  results: ~/agent_workspace/MANTA2/results
+  bench: ~/agent_workspace/MANTA2/bench_competitors
+  ccdc: ~/agent_workspace/quality_framework/CCDC_all/clean_v2   # crystal xyz per entry (eye's EYE_CCDC_DIR)
+  private: ~/agent_workspace/MANTA2/results/paper_data_private  # per-refcode intermediates
+  eyedev: ~/agent_workspace_eyedev/MANTA2/results              # readings of the eyedev tree (stage-1 competitors: RV28 set = version 27)
+  returned: ~/agent_workspace/justus_returned/runs_2026_10      # cluster runs of the competitors
+  cluster: ~/agent_workspace/justus_batch/RUN_2026_10           # cluster inputs (held-out list)
+  analysis: ~/agent_workspace/MANTA2/analysis                    # private analysis scripts and their outputs
+  freeze: ~/agent_workspace_eyedev/ANALYSE_2026_10_09_isoaxis/wt/MANTA2/results   # readings under the freeze eye F (stamp 2b11e96ef7626c6f): RVBF3_* comparison set + xTB, RVS1I_* held-out set
+  fair: ~/agent_workspace/FREEZE2_AUSWERTUNG/out                 # fair held-out comparison: probe, frame-0 audit, distinct counts (fair_extern.sh)
+  scripts: ~/agent_workspace/ANALYSE_2026_10_20_ml_targets/skripte # private analysis scripts (distinct.py)
+
+# ------------------------------------------------------------------ MANTA, one reading of one run
+manta:
+  eye_version: F                                      # label written into the registry: the final WEDDELL version (stamp 7f75025a34445ade)
+  run: manta_frzdet_a_srv                             # runtime only: the pool build at the freeze commit on the server (frames byte-identical to the frozen build, det_frzdet)
+  rows: "~/agent_workspace/PENDINGS_2026_11_23/rows_freeze2nt6_pool6000_ccdc_.json"   # 23.11.2026: frozen full build (c3189ce42) read with the final version incl. re-read (rows_RVF_canon_manta_freeze2_all_nt6), cut to the 6000-entry pool (subset_rows.py)
+  realitygap: "{results}/realitygap_RVF_freeze2_pool6000_F.txt"   # frozen_pool_inputs.py: hard types of the rows vs the paired crystal floor read with the final version
+  topk_rows: "~/agent_workspace/PENDINGS_2026_11_23/rows_topkF_pool_ccdc_.json"   # same reading, frames re-ordered to the EMITTED order (topk_pool_inputs.py), for the top-k analysis
+  eyever: "{results}/eyever_RVF_canon_manta_freeze2_all_nl6.json"
+  archive: "{results}/archive_canon_manta_freeze2_all"   # emitted frames of the frozen build (canonical order)
+  builder: "{private}/bauer_frames_freeze2_pool6000_anyff.json"   # path per entry: constructor when it carries >= 1 constructor frame (frozen_pool_inputs.py)
+  pool: "{results}/pool_6000.txt"                     # FINAL: the full Batch.txt pool file (refcode|SMILES)
+  decomposition: "{bench}/decomp_pool6000.jsonl"      # ligand split (bench_competitors/delfin_decomp.py POOL OUT)
+  time_limit_s: 7200                                  # per-system build limit of the run (LOOP_PER_TIMEOUT)
+  determinism_checks:                                 # loop repeat samples (det_<label>.json: n, byte_identical)
+    - "{results}/det_pcmbid6k_on.json"
+  clean_first: null                                   # {rows: ..., archive: ...} of a clean-first emission, when it exists
+  landings: null                                      # JSON list {label, rows, series}; null = built-in PRELIMINARY list
+  verdicts:
+    - "{results}/verdict_pairgate6kv.json"
+    - "{results}/verdict_pairgate70.json"
+    - "{results}/verdict_symmfoldadd6k.json"
+    - "{results}/verdict_hplace6k4.json"
+    - "{results}/verdict_mirrfix6kb.json"
+    - "{results}/verdict_detrng6k.json"
+    - "{results}/verdict_lonepair6k3.json"
+    - "{results}/verdict_codwerte6k.json"
+
+# ------------------------------------------------------------------ tool comparison (bench set)
+bench:
+  members: "{bench}/bench_members.csv"                # refcode list of the comparison set
+  conversion: "{bench}/conversion_bench.csv"          # per tool: input admissible (ok) or why not
+  manta_archive: "{results}/archive_bench_manta_frozen"   # 23.11.2026: MANTA frames of the FROZEN build on the bench set (emitted order; links into archive_manta_freeze2*)
+  champion_run: manta_frzdet_a_srv                   # run times of MANTA on the bench set: the pool build at the freeze commit (server)
+  champion_archive: "{results}/archive_manta_frzdet_a_srv"   # identity check: bench frames against that build
+  champion_rows: "~/agent_workspace/PENDINGS_2026_11_23/rows_freeze2nt6_pool6000_ccdc_.json"
+  manta_builder: "{private}/bauer_frames_freeze2_pool6000_anyff.json"   # path: constructor when an entry carries constructor frames
+  manta_rows: "{results}/rows_RVBF4_bench_manta_frozen.json"   # final WEDDELL version (RVBF4 = bench, final state of the freeze version; RVBF3 = earlier state F3)
+  manta_eyever: "{results}/eyever_RVBF4_bench_manta_frozen.json"
+  tools:
+    architector:
+      rows: "{results}/rows_RVBF4_bench_architector.json"
+      eyever: "{results}/eyever_RVBF4_bench_architector.json"
+      archive: "{bench}/archive_bench_architector"
+      meta: "{bench}/archive_bench_architector/_meta"  # per system: status, n_frames, wall_s, timeout_s
+      repeat: {archive: "{bench}/archive_bench_architector_repro50", refs: "{bench}/repro50_refs.txt"}
+    molsimplify:
+      rows: "{results}/rows_RVBF4_bench_molsimplify.json"
+      eyever: "{results}/eyever_RVBF4_bench_molsimplify.json"
+      archive: "{bench}/archive_bench_molsimplify"
+      meta: "{bench}/archive_bench_molsimplify/_meta"
+      repeat: null                                     # molSimplify repeat run: pending
+    mace:
+      rows: "{results}/rows_RVBF4_bench_mace.json"
+      eyever: "{results}/eyever_RVBF4_bench_mace.json"
+      archive: "{bench}/archive_bench_mace"
+      report: "{bench}/mace_bench/report_paper_systems.csv"
+      determinism: "{bench}/mace_bench/determinism_repro10.txt"
+    crest:                                             # FINAL: collected CREST archive + reading (repro500)
+      rows: null
+      archive: null
+      meta: null
+      repeat: null
+    goat:                                              # FINAL: collected ORCA GOAT archive + reading (repro500)
+      rows: null
+      archive: null
+      meta: null
+      repeat: null
+
+# ------------------------------------------------------------------ GFN2-xTB relaxation per spin slot
+xtb:
+  slots_meaning: {s0: "lowest multiplicity (uhf = parity)", s1: "uhf + 2", s2: "uhf + 4"}
+  spin_csv:
+    manta: "{bench}/xtb/csv/bench_xtbspin_manta_frozen.csv"   # 23.11.2026: GFN2-xTB of the frozen MANTA bench frames
+    architector: "{bench}/xtb/csv/bench_xtbspin_architector.csv"
+    molsimplify: "{bench}/xtb/csv/bench_xtbspin_molsimplify.csv"
+  readings:                                           # start = reading of the unrelaxed frames
+    manta: {start: "{results}/rows_RVBF4_bench_manta_frozen.json", s0: "{results}/rows_RVBF4_bench_manta_frozen_xtb_s0.json",
+            s1: "{results}/rows_RVBF4_bench_manta_frozen_xtb_s1.json", s2: "{results}/rows_RVBF4_bench_manta_frozen_xtb_s2.json"}
+    architector: {start: "{results}/rows_RVBF4_bench_architector.json", s0: "{results}/rows_RVBF4_bench_architector_xtb_s0.json",
+                  s1: "{results}/rows_RVBF4_bench_architector_xtb_s1.json", s2: "{results}/rows_RVBF4_bench_architector_xtb_s2.json"}
+    molsimplify: {start: "{results}/rows_RVBF4_bench_molsimplify.json", s0: "{results}/rows_RVBF4_bench_molsimplify_xtb_s0.json",
+                  s1: "{results}/rows_RVBF4_bench_molsimplify_xtb_s1.json", s2: "{results}/rows_RVBF4_bench_molsimplify_xtb_s2.json"}
+
+# ------------------------------------------------------------------ determinism: two runs of the same inputs
+#  One definition for every tool (det_pairs.py): identical = byte-identical xyz files (or no file in both runs
+#  with the same failure status); censored = time limit or memory kill in either run, outside the denominator.
+#  Competitors: cluster run s1 against the repeat run rep4000 (4000 held-out entries each); MANTA: two complete
+#  builds of the 6000-entry pool at the freeze commit c3189ce42 (frzdet_a/b, 14.11.2026; before: null6k_a/b of 09.10.).
+determinism_pairs:
+  file: "{analysis}/determinism_competitors/det_pairs_2026_11_14_frzdet.json"
+  tools:
+    manta: manta_manta_frzdet_a_srv_vs_manta_frzdet_b_srv
+    architector: architector_s1_vs_rep4000
+    mace: mace_s1_vs_rep4000
+    molsimplify: molsimplify_s1_vs_rep4000
+
+# ------------------------------------------------------------------ determinism across machines
+cross_machine: {}   # per tool: {a: archive, b: archive, label: "local vs JUSTUS"}; empty = pending
+determinism_runtime:   # 28.11.2026: the two repetitions of the runtime measurement (all eight tools, calibration set)
+  file: "~/agent_workspace/LAUFZEIT_MESSUNG/server/out_main/analyse.json"
+
+# ------------------------------------------------------------------ held-out set (stage 1 of the cluster runs)
+#  21 119 molecules outside the 6000-entry development pool (SMILES-deduplicated), built on the cluster by
+#  every competitor and read on the server with the FREEZE EYE F (F3 = freeze_eye_env.txt: RV29 set + own-polyhedron
+#  gate/crystal-isomer axes, inclusive broken cut, CN3-planar chelate theory; stamp 2b11e96ef7626c6f, readings RVS1I_*,
+#  12.10.2026; earlier: version 27 RVS1F_*, F2 RVS1H_*).  NOT the eye of the `manta` block above (EYE24): the
+#  two must not be mixed without saying so.  MANTA joins after the freeze build
+#  (tools.manta: its stage-1 reading with the same eye).  A tool whose rows file does not exist yet is pending.
+stage1:
+  eye_version: "F"
+  members: "{cluster}/inputs/stage1_v2.txt"           # ID;SMILES
+  tools:
+    architector:
+      rows: "{freeze}/rows_RVS1I_architector.json"
+      archive: "{returned}/architector_s1/collected/architector_s1/archive_architector_s1"
+      build: "{returned}/architector_s1/collected/architector_s1/build_architector_s1.json"
+      buildtime: "{returned}/architector_s1/collected/architector_s1/buildtime_architector_s1.json"
+    molsimplify:
+      rows: "{freeze}/rows_RVS1I_molsimplify.json"
+      archive: "{returned}/molsimplify_s1/collected/molsimplify_s1/archive_molsimplify_s1"
+      build: "{returned}/molsimplify_s1/collected/molsimplify_s1/build_molsimplify_s1.json"
+      buildtime: "{returned}/molsimplify_s1/collected/molsimplify_s1/buildtime_molsimplify_s1.json"
+    mace:                                              # epic-MACE, paper geometries
+      rows: "{freeze}/rows_RVS1I_mace.json"
+      archive: "{returned}/mace_s1/collected/mace_s1/archive_mace_s1"
+      build: "{returned}/mace_s1/collected/mace_s1/build_mace_s1.json"
+      buildtime: "{returned}/mace_s1/collected/mace_s1/buildtime_mace_s1.json"
+    manta: null                                        # after the freeze build
+
+# ------------------------------------------------------------------ held-out set: the FAIR comparison (19.11.2026)
+#  All tools, one judge (freeze reading, eye_env_RVF_null6k_b), rules of the pre-registration and its addenda 1-7
+#  (agent_workspace/VORREGISTRIERUNG_PAPER_*): best input per tool, best frame against best frame per molecule,
+#  first-k frames, first frame defect-free, distinct clean frames capped at 1000, common / own denominators,
+#  class B and rxembed-dative-only separate, unread per tool, seen / unseen.  Module data/fair_heldout.py, keys
+#  si.fair.*.  Per tool `label`: rows {results}/rows_RVF_<label>_nt6.json (after the re-read; without it the tool
+#  is pending, MANTA alone may use the main reading as `provisional`), archive {results}/archive_<label>, probe /
+#  frame-0 audit / distinct counts in {fair} (FREEZE2_AUSWERTUNG/fair_extern.sh).  The older block `stage1`
+#  stays for the numbers the text still quotes from it.
+stage1_fair:
+  members: "{cluster}/inputs/stage1_v2.txt"           # ID;SMILES, 21 119
+  extern: "{fair}"                                    # probe_<L>_ccdc_.jsonl, audit_f0_<L>_ccdc_.jsonl, distinkt_fair_<L>_ccdc_.json
+  scripts: "{scripts}"                                # distinct.py (dk_flags, dk_read_frames) is imported from here
+  crystal_dirs: ["{ccdc}", "~/agent_workspace/quality_framework/CCDC_all/csd_fetched"]
+  class_b: "~/agent_workspace/justus_batch/competitors/fairness_v2/out/s1_fail_classes.tsv"
+  class_b_admissible_ref: "{results}/build_cmp_architector_s1.json"   # registered 323 = class B not expressible
+  h_short: "~/agent_workspace/MESSUNG_EXTERN/eingabe_check_ccdc_.tsv"   # h_lost > 0: the 155 inputs short of hydrogen
+  rx_input: "~/agent_workspace/KONKURRENZ_RXEMBED/runner/out/rxembed_s1_v3b/input.tsv"   # source rasmussen_dative = 607
+  seen_pools:                                         # development pools before the held-out draw (union: 10 022)
+    - "{results}/pool_diverse_50k.txt"
+    - "{results}/pool_full_50000.txt"
+    - "{results}/pool_diverse_5k.txt"
+    - "{results}/pool_full_10000.txt"
+    - "{results}/pool_fast7000.txt"
+    - "{results}/pool_full_5000.txt"
+  decomposition: "{private}/decomp_stage1_common.jsonl"   # ligand split of the common set (+ without epic-MACE), bench_competitors/delfin_decomp.py, 26.11.2026
+  ref: manta
+  bootstrap_B: 2000
+  bootstrap_seed: 12
+  extra_pairs: [[rxembed, molassembler]]              # head-to-head pairs without MANTA stated in the text (keys paired.common.<a>_vs_<b>.*)
+  workers: 4                                         # processes for the digest (archive re-mapping only)
+  rows_dir: "{results}/smiles_v2"                     # 27.11.2026: final rows with the judge SMILES source corrected (rows_RVF_<L>_smv2.json, distinct counts on them); fair_heldout.rows_choice
+  tools:
+    manta:               {label: canon_manta_freeze2_all, build: "{results}/build_canon_manta_freeze2_all.json", provisional: true}
+    architector:         {label: canon_cmp_architector_s1, build: "{results}/build_cmp_architector_s1.json"}
+    architector_norelax: {label: canon_cmp_architector_norelax_s1, build: "{results}/build_cmp_architector_norelax_s1.json"}
+    molsimplify:         {label: canon_cmp_molsimplify_s1, build: "{results}/build_cmp_molsimplify_s1.json"}
+    mace:                {label: canon_cmp_mace_s1, build: "{results}/build_cmp_mace_s1.json"}
+    mace_ext:            {label: canon_cmp_mace_ext_s1, build: "{results}/build_cmp_mace_ext_s1.json"}
+    mecobi:              {label: canon_cmp_mecobi_s1_merged_fix1c, build: "{results}/build_cmp_mecobi_s1_merged_fix1c.json"}
+    mecobi_norelax:      {label: canon_cmp_mecobi_norelax_s1_merged_fix1b, build: "{results}/build_cmp_mecobi_norelax_s1_merged_fix1b.json"}
+    molassembler:        {label: canon_cmp_molassembler_s1_v3, build: "{results}/build_cmp_molassembler_s1_v3.json"}   # 23.11.: main + re-read, re-read stopped at the deadline (rows_RVF_..._nt6)
+    rxembed:             {label: canon_cmp_rxembed_s1_v3b, build: "{results}/build_cmp_rxembed_s1_v3b.json"}   # 23.11.: main + re-read, re-read stopped at the deadline (rows_RVF_..._nt6)
+  # further blocks on the same code path (data/fair_levels.py; 24.11.2026).  A tool with `level_b` reuses the values
+  # of that level-B tool; a tool with `label` is read like the tools above (rows_RVF_<label>[_nt6].json, probe /
+  # distinct counts in {fair}).  Missing input -> the block is pending.
+  extra_levels:
+    # registered level C (addendum 3, 13.11.2026): GFN2-xTB protocol of si_xtb.tex on the level-B frames of every
+    # tool, 1000 molecules of the conformer-search set, evaluated on the 455 of them in the level-B common set;
+    # level-C frames = k best per isomer, chosen spin, relaxed (agent_workspace/EBENE_C, run labels ec_<L>_k<K>).
+    # k from the k test on the all-frame set (smallest k >= 3 with >= 95 %), except Molassembler and rxembed: relaxing
+    # every frame of the 1000 would cost about 7 700 and 19 800 core-hours, so k = 3 (registered minimum, NOT measured,
+    # k_measured: false) on the 455 common molecules (coordinator decision 24.11.2026; no sample).  Measured k: MANTA 6,
+    # Architector (no relaxation) 3, molSimplify 3, epic-MACE 9 (both), MeCoBi (no relaxation) 3 (k tests 24./25.11., set 27.11.).  Block level_c_k3:
+    # the same with k = 3 for every tool (one k for all).  k of MANTA and MeCoBi: set from their k test when it exists.
+    level_c:
+      ids: "~/agent_workspace/justus_batch/RUN_2026_10_crestgoat/inputs/crestgoat_1000_v3.txt"
+      base: common
+      ref: manta
+      paired_vs_level_b: true
+      metrics: &lcm [clean, clean_eye, k2_003, k2_005, k2_008, k2_010, iso, isocov, distinct, hard_frame_frac]
+      tools:
+        manta:               {k: 6, label: canon_cmp_ec_manta_freeze2_s1_k6, build: "{results}/build_cmp_ec_manta_freeze2_s1_k6.json", compare_b: manta, extra: "{results}/ebene_c/extra_ec_manta_freeze2_s1_k6.json"}   # measured k = 6 (k test 25.11.)
+        architector_norelax: {k: 3, label: canon_cmp_ec_architector_norelax_s1_k3, build: "{results}/build_cmp_ec_architector_norelax_s1_k3.json", compare_b: architector_norelax, extra: "{results}/ebene_c/extra_ec_architector_norelax_s1_k3.json"}
+        molsimplify:         {k: 3, label: canon_cmp_ec_molsimplify_s1_k3, build: "{results}/build_cmp_ec_molsimplify_s1_k3.json", compare_b: molsimplify, extra: "{results}/ebene_c/extra_ec_molsimplify_s1_k3.json"}
+        mace:                {k: 9, label: canon_cmp_ec_mace_s1_k9, build: "{results}/build_cmp_ec_mace_s1_k9.json", compare_b: mace, extra: "{results}/ebene_c/extra_ec_mace_s1_k9.json"}
+        mace_ext:            {k: 9, label: canon_cmp_ec_mace_ext_s1_k9, build: "{results}/build_cmp_ec_mace_ext_s1_k9.json", compare_b: mace_ext, extra: "{results}/ebene_c/extra_ec_mace_ext_s1_k9.json"}
+        mecobi_norelax:      {k: 3, label: canon_cmp_ec_mecobi_norelax_fix1b_s1_k3, build: "{results}/build_cmp_ec_mecobi_norelax_fix1b_s1_k3.json", compare_b: mecobi_norelax, extra: "{results}/ebene_c/extra_ec_mecobi_norelax_fix1b_s1_k3.json"}   # measured k = 3 (k test 24.11.)
+        molassembler:        &lcmol {k: 3, k_measured: false, label: canon_cmp_ec_molassembler_v3_s1_k3_c455, build: "{results}/build_cmp_ec_molassembler_v3_s1_k3_c455.json", compare_b: molassembler, extra: "{results}/ebene_c/extra_ec_molassembler_v3_s1_k3_c455.json"}
+        rxembed:             &lcrx {k: 3, k_measured: false, label: canon_cmp_ec_rxembed_v3b_s1_k3_c455, build: "{results}/build_cmp_ec_rxembed_v3b_s1_k3_c455.json", compare_b: rxembed, extra: "{results}/ebene_c/extra_ec_rxembed_v3b_s1_k3_c455.json"}
+    level_c_k3:
+      ids: "~/agent_workspace/justus_batch/RUN_2026_10_crestgoat/inputs/crestgoat_1000_v3.txt"
+      base: common
+      ref: manta
+      paired_vs_level_b: true
+      metrics: *lcm
+      tools:
+        manta:               {k: 3, label: canon_cmp_ec_manta_freeze2_s1_k3, build: "{results}/build_cmp_ec_manta_freeze2_s1_k3.json", compare_b: manta}
+        architector_norelax: {k: 3, label: canon_cmp_ec_architector_norelax_s1_k3, build: "{results}/build_cmp_ec_architector_norelax_s1_k3.json", compare_b: architector_norelax}
+        molsimplify:         {k: 3, label: canon_cmp_ec_molsimplify_s1_k3, build: "{results}/build_cmp_ec_molsimplify_s1_k3.json", compare_b: molsimplify}
+        mace:                {k: 3, label: canon_cmp_ec_mace_s1_k3, build: "{results}/build_cmp_ec_mace_s1_k3.json", compare_b: mace}
+        mace_ext:            {k: 3, label: canon_cmp_ec_mace_ext_s1_k3, build: "{results}/build_cmp_ec_mace_ext_s1_k3.json", compare_b: mace_ext}
+        mecobi_norelax:      {k: 3, label: canon_cmp_ec_mecobi_norelax_fix1b_s1_k3, build: "{results}/build_cmp_ec_mecobi_norelax_fix1b_s1_k3.json", compare_b: mecobi_norelax}
+        molassembler:        *lcmol
+        rxembed:             *lcrx
+    # input-form ablation of rxembed (addendum 15.11.2026, (i)): the stopped first run (charge-separated input, no
+    # polyhedron list, 7199 systems) on a random sample of it (fixed sha256 order, seed 12; PENDINGS_2026_11_24/rx_cs),
+    # read with the final judge, against the final run (dative input, every polyhedron), paired on the same systems
+    ablation_rx:
+      ids: "{results}/build_cmp_rxembed_s1_cs2000.json"
+      base: judgeable
+      ref: rxembed
+      metrics: [clean, clean_eye, k2_003, k2_005, k2_008, k2_010, iso, isocov, distinct, hard_frame_frac]
+      tools:
+        rxembed:    {level_b: rxembed}
+        rxembed_cs: {label: canon_cmp_rxembed_s1_cs2000, build: "{results}/build_cmp_rxembed_s1_cs2000.json", name: "rxembed, charge-separated input"}
+
+# ------------------------------------------------------------------ held-out set: representative of the full input set?
+#  Composition from the SMILES graph only (no build).  The held-out set was drawn deterministically by
+#  stratification with a floor per stratum (select_heldout.py: primary stratum = row x topology x CN bin x
+#  denticity bin, floor 50 + proportional rest; inside a stratum systematic sampling over donor set, ligand size
+#  and charge; the earlier 20k draw kept, 7 refilled).  Rare strata are therefore over-represented by design; the
+#  analysis compares the set as drawn AND weighted by stratum (universe members / held-out members) with Batch_v2.
+heldout_repr:
+  batch: "{cluster}/inputs/Batch_v2.txt"              # the full input set, every line
+  members: "{cluster}/inputs/stage1_v2.txt"           # held-out set (stage 1)
+  universe: ["{cluster}/inputs/stage1_v2.txt", "{cluster}/inputs/stage2_b*.txt"]   # filtered universe it was drawn from
+  selector: "~/agent_workspace/justus_batch/competitors/select_heldout.py"   # strata definitions
+  census: "{cluster}/docs/stages_v2_census.txt"        # drawing record (allocation, kept, refilled)
+  workers: 8
+
+# ------------------------------------------------------------------ what make_paper_data.py runs
+run:
+  main_figures: true        # figures/make_main_figures.py (needs PyMOL + the private archives)
+  si_analyses: [topk, cost, chemspace, taxonomy, xtb, determinism, stage1, stage1_fair, fair_per_tool, heldout]
+  workers: 16               # processes for the per-frame analyses (top-k)
