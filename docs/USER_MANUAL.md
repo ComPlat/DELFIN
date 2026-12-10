@@ -1363,6 +1363,11 @@ User settings are stored in `~/.delfin_settings.json` (outside the git repo, not
 
 ### ORCA resolution order
 
+Several ORCA versions can be installed side by side, for example
+`~/software/orca_6_1_1_…` and `~/software/orca_7_0_0_…`. The settings tab
+lists every one it finds, newest first; the one chosen there is the one every
+job runs, whether the dashboard or the agent submits it.
+
 DELFIN takes the first of these that points at a usable ORCA:
 
 1. A path given explicitly to the call
@@ -1370,9 +1375,12 @@ DELFIN takes the first of these that points at a usable ORCA:
    `runtime.slurm.orca_base` for SLURM. This beats the global setting.
 3. The global `runtime.orca_base` setting
 4. The environment: `DELFIN_ORCA_BASE`, then `ORCA_BINARY`, then `ORCA_PATH`
-5. Installations the dashboard found beside the notebook directory (SLURM backend),
-   preferring a 6.1.1
-6. `orca` on `PATH`
+5. What `delfin doctor` names: an ORCA on `PATH`, else the **newest** unpacked
+   `orca_*` under `~/software`, `~` or the project's `software` directory,
+   else a system or module ORCA
+
+With nothing chosen (step 5), a newly unpacked ORCA becomes the one jobs run.
+To keep a version, choose it in the settings tab.
 
 ### Tool detection
 
