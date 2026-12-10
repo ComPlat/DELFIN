@@ -58,7 +58,7 @@ def test_a_nested_worktree_is_never_moved_as_a_tree_copy():
     assert (repo / ".worktree-a1" / ".git").exists()
 
 
-def test_a_real_tree_copy_is_still_moved():
+def test_a_real_tree_copy_is_still_moved(tmp_path, monkeypatch):
     """The control: the w166 shape (a plain copy, no .git) is still moved."""
     tmp = tempfile.mkdtemp()
     repo = Path(tmp) / "repo"
@@ -89,9 +89,11 @@ def test_a_real_tree_copy_is_still_moved():
     # point it at a throwaway root -- the move is the claim under test, not
     # the bookkeeping.
     import delfin.agent.swarm.wave as wave
-    root = tempfile.mkdtemp()
-    (Path(root) / "r1").mkdir()
-    wave.settings = lambda: {"waves_root": root}
+    root = str(tmp_path / "waves")
+    (Path(root) / "r1").mkdir(parents=True)
+    # monkeypatch, not an assignment: a bare ``wave.settings = ...`` outlives
+    # this test and every later wave test then reads a one-key settings dict.
+    monkeypatch.setattr(wave, "settings", lambda: {"waves_root": root})
     kept, moved = stages._move_tree_copies("r1", "p1-a1", repo,
                                            [".green-1/", *loose], base)
     assert moved == [".green-1"], moved
