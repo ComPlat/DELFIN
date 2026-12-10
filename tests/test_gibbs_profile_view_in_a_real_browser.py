@@ -265,3 +265,19 @@ def test_a_click_after_a_redraw_still_reaches_python():
         finally:
             browser.close()
     assert selected[-1] == 's3', selected
+
+
+def test_the_axis_label_is_inside_the_canvas(page):
+    """The y label names quantity, unit, standard state and T: all of it shows.
+
+    RED before: the rotated label started at mid-height and ran upward past
+    the top of the SVG, so ``298.15 K`` was cut off.
+    """
+    inside = page.evaluate('''() => {
+        const svg = document.querySelector("svg.gibbs-profile-svg");
+        const label = svg.querySelector(".gibbs-y-label");
+        const s = svg.getBoundingClientRect(), l = label.getBoundingClientRect();
+        return [l.top >= s.top, l.bottom <= s.bottom, l.left >= s.left,
+                l.height > 50];
+    }''')
+    assert inside == [True, True, True, True], inside
