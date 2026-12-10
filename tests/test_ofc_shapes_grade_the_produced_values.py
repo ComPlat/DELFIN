@@ -19,7 +19,6 @@ the attempt's produced file only.
 from __future__ import annotations
 
 import importlib.util
-import os
 from pathlib import Path
 
 import pytest
@@ -44,12 +43,17 @@ _SETUP_MOD = _load(_SETUP, "ofc_setup_tables_module_level")
 
 
 def _grade(ws: Path, task_id: str) -> tuple[bool, str]:
-    """The real accept script, as the runner runs it: env carries the id."""
-    env = dict(os.environ, DELFIN_BENCH_TASK_ID=task_id)
+    """The real accept script's own ``check()``, for one produced file.
+
+    The environment variable the runner exports is how its SUBPROCESS is told
+    which task is scored; here the script is loaded as a module and the id is
+    handed to ``check()`` -- the parameter that variable ends up as. The
+    earlier version also built an ``env`` dict and stashed it on the module,
+    where nothing read it.
+    """
     spec = importlib.util.spec_from_file_location("ofc_accept_under_test", _ACCEPT)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    mod.__dict__["__ENV_SENTINEL"] = env  # not used by the script; argv is the contract
     return mod.check(ws, task_id)
 
 

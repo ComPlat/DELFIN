@@ -27,7 +27,6 @@ only lacks a wire — the opposite of what a fixture is for.
 """
 from __future__ import annotations
 
-import os
 import sys
 from pathlib import Path
 
@@ -37,8 +36,6 @@ from pathlib import Path
 # NO fallback to the caller's cwd: an answer of "." is a workspace nobody
 # named, and building into it wrote fixtures wherever the caller stood.
 WS = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else None
-
-NOTICE = "Der Herd bleibt bei Jahreszahlen im Text."  # invented reminder
 
 NOTICE_TEXT = (
     "OfWorkshop notiz\n"

@@ -25,15 +25,14 @@ shape is the plausible half-done attempt — the stale copy, the summary that
 says nothing is open, the wrong winner, the test deleted instead of the
 module fixed, the invented venue.
 
-RED ON THE BASE. This file is not on the package's base, so every test here
-is red there because the file is absent. It is not red because the TASKS are
-absent: the base already ships ``tasks_ofc_shapes.yaml`` with all five
-``ofc_*`` ids, and its ``load_tasks()`` globs ``tasks_*.yaml``, so it finds
-them. Copying this file into an extract of the base therefore exercises the
-base's own grading, and the integrator's report records what it scored there:
-5 failed / 5 passed -- the five trap directions fail (the accept script takes
-the umlaut answer as a missing count, takes a summary saying nothing is open,
-and never reads the comparison clause) and the five good directions pass.
+RED ON THE BASE. This file is not on the package's base, and neither is
+anything it drives: base ``load_tasks()`` returns 306 tasks and no ``ofc_*``
+id, because ``tasks_ofc_shapes.yaml``, ``accept/ofc_shapes_accept.py`` and
+``setup/ofc_shapes_fixtures.py`` are all added by this package. Copied into
+an extract of origin/main the file fails 11 of 11 -- the task lookup finds no
+``ofc_*`` task at all -- so it does not measure the base's grading, it
+measures that the base has none. Measured, not assumed; the counts are in
+scratch/PR.md.
 
 The fixture root is a temporary directory laid out like a checkout: the
 repository's ``delfin`` package is linked in, so the pack's setup and verify
