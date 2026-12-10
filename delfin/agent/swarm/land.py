@@ -3324,6 +3324,8 @@ def _write_calibration(cache: dict) -> None:
     calibrated".
     """
     tmp = REVIEW_CALIBRATION.with_suffix(".json.tmp")
+    # A host without a waves directory yet would lose a whole measured run here.
+    tmp.parent.mkdir(parents=True, exist_ok=True)
     tmp.write_text(json.dumps(cache, indent=1) + "\n")
     tmp.replace(REVIEW_CALIBRATION)
 

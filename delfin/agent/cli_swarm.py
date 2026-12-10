@@ -301,9 +301,9 @@ def configure_parser(
                    help="Model ids to measure (required: recall is a property of a "
                         "model answering a role's brief)")
     w.add_argument("--check", action="store_true",
-                   help="Check mode: refuse without a model id, print the cost "
-                        "estimate before any model call, score with the fake "
-                        "reviewer first (nothing is sent to any model)")
+                   help="Measure live: refuse without a model id, print the cost "
+                        "estimate, then call each named model on every case and "
+                        "record the result in the calibration store")
     w.add_argument("--corpus-module", dest="corpus_module", metavar="MODULE",
                    default=None,
                    help="Populate the corpus from a Python module (e.g. "

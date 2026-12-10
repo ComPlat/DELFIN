@@ -308,3 +308,14 @@ def test_a_debian_style_gcc_is_gnu_in_both_routes(tmp_path):
     assert "set aside" not in out
     env, note = gnu_build_env(shell)
     assert env is shell and note == ""
+
+
+def test_every_installer_function_is_defined_once():
+    # The tests above read the first definition of a function; bash runs the
+    # last. A block left twice by a merge made bash run a stale copy while
+    # every test still read the corrected one.
+    import re
+    for script in sorted((REPO / "delfin" / "installers").glob("*.sh")):
+        names = re.findall(r"^([A-Za-z_][A-Za-z0-9_]*)\(\) \{", script.read_text(encoding="utf-8"), re.M)
+        twice = sorted({n for n in names if names.count(n) > 1})
+        assert not twice, f"{script.name} defines {twice} more than once"

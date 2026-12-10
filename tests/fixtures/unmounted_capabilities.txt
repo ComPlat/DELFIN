@@ -279,7 +279,7 @@ test-only	workflow_is	delfin/agent/pack/benchmark/accept/w20_common.py:15
 # calibrate) met both, then 3331 once the precheck shard check lost its dead
 # plan helper);
 # the row's tier is unchanged.
-test-only	calibration_record	delfin/agent/swarm/land.py:3331
+test-only	calibration_record	delfin/agent/swarm/land.py:3333
 # ---------------------------------------------------------------------------
 # Rows added 2026-11-25 by the widening of the census to delfin/tools/.
 # Measured on the tree BEFORE that widening: delfin/tools/ held 591
