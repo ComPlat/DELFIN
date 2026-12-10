@@ -261,3 +261,43 @@ def test_after_untrusted_text_a_data_carrying_url_to_an_allowed_host_is_asked(
                                "d=q8ZpX3kLmN2vB7cR9tY4wQ1eH6jU0sFdGaPo"},
           perms)
     assert len(asked) > n
+
+
+# --- The yes covers exactly one host of one session -------------------------
+# Review pins: a host-shaped string that is not the host allowed must be its
+# own question, and a new session starts with no answers.
+
+
+@pytest.mark.parametrize("other", [
+    "https://github.com@evil.example/x",        # userinfo names github.com
+    "https://github.com.evil.example/x",        # github.com as a label prefix
+    "https://evil.example/github.com",          # github.com in the path
+    "https://evilgithub.com/x",                 # github.com as a suffix
+])
+def test_a_yes_for_one_host_does_not_cover_a_lookalike(other):
+    asked: list = []
+    perms = _perms(asked)
+    assert _gate("web_fetch", {"url": "https://github.com/a"}, perms) is None
+    assert len(asked) == 1
+    _gate("web_fetch", {"url": other}, perms)
+    assert len(asked) == 2, f"{other} rode on the yes for github.com"
+
+
+def test_case_and_a_trailing_dot_are_the_same_host_not_a_new_one():
+    asked: list = []
+    perms = _perms(asked)
+    assert _gate("web_fetch", {"url": "https://GitHub.COM./a"}, perms) is None
+    assert _network_key("https://github.com/b") in perms.network_answers
+
+
+def _network_key(url):
+    return A._network_session_key("web_fetch", {"url": url})
+
+
+def test_a_new_session_asks_again():
+    asked: list = []
+    first = _perms(asked)
+    assert _gate("web_fetch", {"url": "https://github.com/a"}, first) is None
+    second = _perms(asked)
+    _gate("web_fetch", {"url": "https://github.com/a"}, second)
+    assert len(asked) == 2
