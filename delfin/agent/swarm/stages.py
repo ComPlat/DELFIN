@@ -709,7 +709,8 @@ def _is_a_copy_of_the_tree(wt: Path, rel: str) -> bool:
     return len(top & entries) >= 2
 
 
-def _move_tree_copies(run: str, tid: str, wt: Path, paths: list[str]) -> tuple[list[str], list[str]]:
+def _move_tree_copies(run: str, tid: str, wt: Path, paths: list[str],
+                      base: str | None = None) -> tuple[list[str], list[str]]:
     """Move every top-level copy of the tree in ``paths`` under
     ``scratch/moved-out-of-the-tree/``, and return ``(kept, moved)``: the
     paths still counted as work, and the paths that were moved.
@@ -732,6 +733,13 @@ def _move_tree_copies(run: str, tid: str, wt: Path, paths: list[str]) -> tuple[l
     for p in paths:
         rel = p[:-1] if p.endswith("/") else p
         if "/" in rel:
+            continue
+        # A path the scan half confirms a REPOSITORY is never a copy: it is
+        # the second repository the hold exists for, and moving it would
+        # disarm the hold and mark the member final with the tree still
+        # nested (measured on this fix: a linked worktree matches >= 2 of the
+        # repository's own top-level names, so the copy test alone said yes).
+        if rel in nested_repo_roots(wt, base):
             continue
         if _is_a_copy_of_the_tree(wt, rel):
             candidates.append((p, rel))
@@ -1487,7 +1495,7 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None,
             # -- never deleted -- before anything is decided about the ending,
             # so a member whose only loose paths were copies finishes normally:
             # the move empties ``loose`` and the block below is skipped for it.
-            loose, moved = _move_tree_copies(run, tid, wt, loose)
+            loose, moved = _move_tree_copies(run, tid, wt, loose, base)
             if moved:
                 done.append({"id": tid, "did": "tree copies moved",
                              "why": f"{len(moved)} copy(ies) of the tree moved to "
