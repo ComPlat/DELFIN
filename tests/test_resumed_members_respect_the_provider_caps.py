@@ -145,7 +145,10 @@ def test_a_resume_over_the_provider_cap_waits(waves, monkeypatch):
     did = json.loads(M.h_tick())
     launched = [e for e in did.get("resumes", []) if e.get("resumed")]
     assert [(e["run"], e["id"]) for e in launched] == [("r", "a")], did.get("resumes")
-    assert _live("r") == ["a", "c"], _live("r")
+    # "a" ends at once after its launch (see _plant), so it may already be
+    # gone here; the launch itself is asserted above. What must hold: "b"
+    # stays stopped and "c" stays live.
+    assert [m for m in _live("r") if m != "a"] == ["c"], _live("r")
 
 
 def test_a_resume_with_room_still_launches(waves, monkeypatch):
