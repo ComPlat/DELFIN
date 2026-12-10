@@ -662,7 +662,13 @@ def _log_stopped_before_boot(a: dict, boot: float) -> bool:
     resumed, so a mutant that flips this ``return`` is killed.
     """
     try:
-        return Path(a["log"]).stat().st_mtime < boot
+        log = Path(a["log"])
+        if wave._last_result(log):
+            # The session wrote its closing result line: it ENDED, it was not
+            # cut. Its stage owns that ending; a resume here would give a
+            # finished member new work.
+            return False
+        return log.stat().st_mtime < boot
     except (OSError, KeyError, TypeError):
         return False
 
@@ -681,7 +687,9 @@ def _resume_after_a_reboot(st: dict) -> list[dict]:
       * its run is one this tick drives (``state["driven"]``) -- a root may
         hold runs another tool started, whose members are not ours to resume;
       * its process is gone (``wave.member_alive`` false);
-      * its log stopped growing BEFORE this boot (``_log_stopped_before_boot``);
+      * its log stopped growing BEFORE this boot and holds no closing
+        ``result`` line -- the session was cut, not finished
+        (``_log_stopped_before_boot``);
       * it is neither final nor held (a held member waits on a person, and a
         hold marker is that person's business -- ``wave.HOLD_MARKERS``).
 

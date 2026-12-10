@@ -134,14 +134,21 @@ def _started_and_ended(waves, run, tid="arm", *, stages_on=True):
     return ended["pid"]
 
 
-def _log_before_boot(waves, run, tid="arm"):
+def _log_before_boot(waves, run, tid="arm", *, killed=True):
     """Make the member's log look like a log the reboot ended.
+
+    ``killed`` drops the stand-in's closing ``result`` line: a session the
+    machine going down cut short never wrote one, while a member that ended
+    by itself did (``killed=False`` keeps it).
 
     The log's mtime is the evidence the tick reads, so the case states it:
     a write 100 s ago, against a boot moment 10 s ago. Nothing else about the
     file changes -- its contents are the real stream-json the member wrote.
     """
     log = Path(wave.load_state(run)["agents"][tid]["log"])
+    if killed:
+        log.write_text("".join(l for l in log.read_text().splitlines(keepends=True)
+                               if not l.startswith('{"type": "result"')))
     ago = time.time() - 100
     os.utime(log, (ago, ago))
     return log
@@ -390,3 +397,16 @@ def test_the_resume_note_says_the_host_rebooted_and_the_worktree_is_intact(waves
     # And it does not claim a review, which would send the member to re-read
     # its own work instead of continuing it.
     assert "not by a review" in brief.lower(), brief[:400]
+
+
+def test_a_member_that_ended_by_itself_before_the_boot_is_not_resumed(waves, monkeypatch):
+    """Its log holds the closing ``result`` line: the session ended, it was not
+    cut. Resuming it would hand a finished member new work (and a false note
+    that the host rebooted under it); the stage owns that ending."""
+    before = _started_and_ended(waves, "rb9", stages_on=False)
+    _log_before_boot(waves, "rb9", killed=False)
+    _booted(monkeypatch, 10)
+    did = guard.tick()
+    assert not [r for r in did.get("reboot_resumes") or [] if r.get("id") == "arm"], did
+    assert wave.load_state("rb9")["agents"]["arm"]["pid"] == before
+    assert not _events("rb9", "resumed_after_reboot")
