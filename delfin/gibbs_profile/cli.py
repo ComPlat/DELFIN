@@ -14,9 +14,8 @@ number: a profile is built from outputs that are already finished, by
 ``energies.build_profile``, and written by ``export.write_all``.
 
 The three actions are plain functions (:func:`propose`, :func:`export`,
-:func:`check`) returning dicts, so the agent tool
-(:mod:`delfin.gibbs_profile.agent_tool`) calls the same code the command
-line does.
+:func:`check`) returning dicts, so other callers can use the same code
+the command line does.
 """
 
 from __future__ import annotations
@@ -44,7 +43,7 @@ def _split_formats(text: Any) -> List[str]:
 
 
 # --------------------------------------------------------------------------
-# the three actions, shared with the agent tool
+# the three actions, plain functions returning dicts
 
 
 def propose(root: Any, out: Any, *, title: str = "") -> Dict[str, Any]:
