@@ -23,17 +23,20 @@ def test_recall_verb_parser_accepts_check_and_corpus_module():
     assert args.models == ["alias-test-model"]
 
 
-def test_recall_dispatch_passes_flags_through_to_review_recall():
+def test_recall_dispatch_passes_flags_through_to_review_recall(monkeypatch):
     # The dispatch is the caller the flags need: an import is not a call.
     # Drive main() with a stubbed scorer and record what it was handed.
+    # monkeypatch, not a bare assignment: a stub left on the module outlives
+    # this file and the next test that drives review_recall.main then runs
+    # against it instead of the product.
     handed = {}
     from delfin.agent.swarm import review_recall
 
-    def fake_main(argv):
+    def fake_main(argv, out=print):
         handed["argv"] = argv
         return 0
 
-    review_recall.main = fake_main
+    monkeypatch.setattr(review_recall, "main", fake_main)
     rc = cli_swarm.main(["wave", "recall", "--check",
                          "--corpus-module", "review_defects",
                          "alias-test-model"])
@@ -42,18 +45,20 @@ def test_recall_dispatch_passes_flags_through_to_review_recall():
                               "alias-test-model"], handed
 
 
-def test_recall_dispatch_without_flags_sends_only_models():
+def test_recall_dispatch_without_flags_sends_only_models(monkeypatch):
     # Bare invocation stays bare: no --check was given, so none is forwarded —
     # the scorer's own fail-closed refusal (no model id / no --check) stays
-    # reachable at the boundary it belongs to.
+    # reachable at the boundary it belongs to. The stub takes ``out`` because
+    # that is the real signature (review_recall.main(argv, out=print)); a stub
+    # narrower than the product fails the caller that passes it.
     handed = {}
     from delfin.agent.swarm import review_recall
 
-    def fake_main(argv):
+    def fake_main(argv, out=print):
         handed["argv"] = argv
         return 2
 
-    review_recall.main = fake_main
+    monkeypatch.setattr(review_recall, "main", fake_main)
     rc = cli_swarm.main(["wave", "recall", "alias-test-model"])
     assert rc == 2
     assert handed["argv"] == ["alias-test-model"], handed

@@ -416,14 +416,21 @@ def unresolved(repo=None) -> list[str]:
     A corpus that silently skipped an item it could not find would report a
     recall over a denominator nobody can see. The caller decides what to do
     with a shortfall; this function only names it.
+
+    The check is a git read against a repository DELFIN does not control, so
+    it goes through ``safe_git`` like every other one: run plainly, git would
+    honour whatever that checkout's local configuration and attributes name
+    (fsmonitor, hooks, filters, an ssh command) with the person's rights,
+    outside every cage. ``safe_git.run`` never raises and answers non-zero for
+    a missing commit as well as for a git that is absent or refused, all of
+    which are honestly "this checkout cannot show it".
     """
-    import subprocess
+    from delfin.agent import safe_git
 
     missing = []
     for c in commits():
-        r = subprocess.run(["git", "cat-file", "-e", f"{c}^{{commit}}"],
-                           cwd=str(repo) if repo else None,
-                           capture_output=True)
+        r = safe_git.run(["cat-file", "-e", f"{c}^{{commit}}"],
+                         str(repo) if repo else ".")
         if r.returncode != 0:
             missing.append(c)
     return missing
