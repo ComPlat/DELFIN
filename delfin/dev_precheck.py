@@ -580,8 +580,8 @@ _LOG_SINKS = frozenset({
 })
 
 
-def _secret_call_names(node: ast.AST) -> list[str]:
-    """Secret-named calls whose value reaches ``node``, innermost sink first.
+def _flagged_call_names(node: ast.AST) -> list[str]:
+    """Calls named like a secret whose value reaches ``node``, innermost sink first.
 
     The descent stops at a nested LOG SINK: for
     ``print(json.dumps(read_token()))`` the value is already in a string at
@@ -599,7 +599,7 @@ def _secret_call_names(node: ast.AST) -> list[str]:
         if name and _SECRET_NAME.search(name):
             found.append(name)
     for child in ast.iter_child_nodes(node):
-        found.extend(_secret_call_names(child))
+        found.extend(_flagged_call_names(child))
     return found
 
 
@@ -648,7 +648,7 @@ def clear_text_logging_warnings(root: Path | None = None) -> list[str]:
             if sink not in _LOG_SINKS:
                 continue
             for argument in node.args:
-                for name in _secret_call_names(argument):
+                for name in _flagged_call_names(argument):
                     warnings.append(
                         f"{rel}:{node.lineno}: {sink}() carries the "
                         f"result of {name}() in clear text")
