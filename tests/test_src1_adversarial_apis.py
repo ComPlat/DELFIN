@@ -102,6 +102,9 @@ def test_pubchem_routes_by_shape(transport):
             {"json": {"PropertyTable": {"Properties": [{"CID": 241}]}}},
         "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/inchikey/":
             {"json": {"PropertyTable": {"Properties": [{"CID": 2244}]}}},
+        # The CAS synonyms lookup after a hit; absent here, so no CAS.
+        "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/":
+            {"code": 404},
     }
     assert source_apis.lookup_compound("caffeine")["cid"] == 2519
     assert source_apis.lookup_compound("CN1C=NC2=C1C=O")["cid"] == 241

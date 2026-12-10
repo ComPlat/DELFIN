@@ -648,6 +648,13 @@ def _from_section(body: bytes, fragment: str) -> tuple[bytes, bool | None]:
     return text[at:].encode("utf-8", errors="replace"), True
 
 
+#: Content types that are text although they do not start with ``text/``:
+#: JSON and XML, with their ``+json``/``+xml`` profiles. Refusing them sent
+#: an agent asking PubChem's REST API (``application/json``) through a
+#: third-party reader proxy for every value (2026-12-09).
+_STRUCTURED_TEXT = re.compile(
+    r"^application/(?:json|xml|x-ndjson|[\w.-]+\+(?:json|xml))(?:\s*;|\s*$)")
+
 def web_fetch(url: str, *, timeout_s: int = _DEFAULT_TIMEOUT_S) -> dict:
     """Download a URL, return text + metadata.
 
@@ -689,7 +696,7 @@ def web_fetch(url: str, *, timeout_s: int = _DEFAULT_TIMEOUT_S) -> dict:
         if fragment:
             body, section = _from_section(body, fragment)
         text = _html_to_text(body)
-    elif ctype_lower.startswith("text/"):
+    elif ctype_lower.startswith("text/") or _STRUCTURED_TEXT.search(ctype_lower):
         fragment = urllib.parse.urlparse(url).fragment
         if fragment:
             body, section = _from_section(body, fragment)
@@ -698,8 +705,9 @@ def web_fetch(url: str, *, timeout_s: int = _DEFAULT_TIMEOUT_S) -> dict:
         return {
             "error": (
                 f"unsupported content type {ctype!r}; web_fetch returns "
-                "plain text only (HTML, text/*). PDFs / binaries must "
-                "be fetched via bash + downloaded to a local file."
+                "text only (HTML, text/*, JSON, XML). A PDF or other "
+                "binary is not read here; for compound data and DOIs "
+                "verify_source asks PubChem and Crossref directly."
             ),
             "url": url,
             "content_type": ctype,

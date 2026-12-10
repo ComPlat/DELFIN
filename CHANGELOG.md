@@ -80,6 +80,68 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a web service: `install.sh --all` asked pip for names no index has and
   reported four failures every time. Naming one now says why instead.
 
+### Added — the ELN is chosen in Settings, for any Chemotion instance
+
+- **Settings > Electronic Lab Notebook (Chemotion)** takes the ELN's address
+  as the browser shows it (`https://eln.example.org/home` is stored as
+  `https://eln.example.org`), refuses plain http to another machine and an
+  address with a user name or password, and "Test connection" reads the
+  person's collections with one GET. The token is stored like every other key,
+  under Diagnosis & API key (`CHEMOTION_API_TOKEN`). Before, the address could
+  only be written into the settings file by hand, and a missing token pointed
+  at `delfin-agent key set`, which does not exist; it now names
+  `delfin-agent credentials set`.
+
+### Changed — the folder picker has no "Open" or "Use this folder" button
+
+- **New session > Working directory** keeps the click, the double-click, Enter
+  and the path bar, and drops the two buttons that repeated them: "Use this
+  folder" did what the crumb of the folder shown does, and "Open" what a
+  double-click or Enter does. On a touch screen, where a double-click does not
+  reach the page reliably, a second tap on the selected folder goes into it.
+
+### Fixed — the agent reaches the ELN from any folder, and can list the collections
+
+- **Once an ELN address is set, the `eln_*` tools are offered in every folder.**
+  They belonged to the chemistry group, which follows the folder's files, so an
+  agent asked about the notebook from an empty office folder had no ELN tool and
+  went looking for the configuration with bash. Without an address they stay
+  with the chemistry group, as before.
+- **`eln_find` lists the person's collections** (`element: collections`), own and
+  shared, with their ids. A search without a collection is refused with that
+  list instead of reaching the server, which answers it with HTTP 400.
+- **A search inside a collection works on the current Chemotion API.** The search
+  body now carries a `selection` (all elements of the type) when the caller gave
+  none; without it the server answered HTTP 400 "selection is missing". The
+  answer's per-type block (`{samples: {elements, totalElements, pages}}`) is read
+  as such: its keys were taken for rows, so an empty collection showed six.
+
+### Fixed — a locked folder asks once per web target, not once per call
+
+- **In a locked folder, one yes covers the web search, or one host, for the
+  rest of the session.** A research turn in an office folder put 20 dialogs
+  in front of the person (12 searches, 8 fetches of one host), each answered
+  yes. Every query and URL is still checked for carried data, a refused call
+  stays refused, and another host is its own question.
+- **A call the untrusted-text check just asked about is not asked again** by
+  the folder lock.
+- **Naming a service names its official host** for that check: "aus PubChem"
+  covers `pubchem.ncbi.nlm.nih.gov` (also Crossref, OpenAlex, arXiv,
+  ChemSpider, NIST WebBook, Europe PMC, DOI). Exact hosts only:
+  `pubchem.example.com` is not covered.
+
+### Fixed — a research turn asks PubChem and Crossref directly
+
+- **`web_fetch` reads JSON and XML** (`application/json`, `+json`/`+xml`
+  profiles, `application/xml`). It refused them, so an agent asking PubChem's
+  REST API went through a third-party reader proxy for every value.
+- **`verify_source` is offered when a request names PubChem, a DOI, a CAS
+  number or the literature.** Its schema was deferred, so the model never saw
+  it and used web search and fetches instead.
+- **`verify_source(action="compound")` returns SMILES, IUPAC name and the
+  CAS number** besides CID, formula and molar mass. The CAS number is taken
+  from PubChem's synonyms only when its check digit holds.
+
 ### Fixed — a text write can no longer destroy a binary file, and undo returns its bytes
 
 - **`write_file` (and `edit_file`, `multi_edit`) refuse to replace an existing
