@@ -234,6 +234,43 @@ PROGRAMS = {
         "managed_env": ".mamba_env/oet",
         "install": "python -m delfin.installer --install orca-external-tools",
     },
+    # AI tools pip cannot put beside DELFIN, each built by install_ai_tools.sh
+    # in an environment of its own under the same root, the same way: REINVENT4
+    # and CDVAE are not on PyPI (pinned GitHub archives), MatterGen pins a
+    # CUDA 11.8 torch and numpy<2, AiZynthFinder Python < 3.13 and numpy<2, and
+    # CDVAE Python 3.8 with torch 1.8. Found by their distributions.
+    "reinvent": {
+        "display": "REINVENT4",
+        "module": "reinvent",
+        "dist": "reinvent",
+        "python_env": "DELFIN_REINVENT_PYTHON",
+        "managed_env": ".mamba_env/reinvent",
+        "install": "python -m delfin.installer --install reinvent",
+    },
+    "mattergen": {
+        "display": "MatterGen",
+        "module": "mattergen",
+        "dist": "mattergen",
+        "python_env": "DELFIN_MATTERGEN_PYTHON",
+        "managed_env": ".mamba_env/mattergen",
+        "install": "python -m delfin.installer --install mattergen",
+    },
+    "cdvae": {
+        "display": "CDVAE",
+        "module": "cdvae",
+        "dist": "cdvae",
+        "python_env": "DELFIN_CDVAE_PYTHON",
+        "managed_env": ".mamba_env/cdvae",
+        "install": "python -m delfin.installer --install cdvae",
+    },
+    "aizynthfinder": {
+        "display": "AiZynthFinder",
+        "module": "aizynthfinder",
+        "dist": "aizynthfinder",
+        "python_env": "DELFIN_AIZYNTHFINDER_PYTHON",
+        "managed_env": ".mamba_env/aizynthfinder",
+        "install": "python -m delfin.installer --install aizynthfinder",
+    },
 }
 
 #: Tools whose build is defined in delfin.cluster_bench.tool_workers.smiles_tools.

@@ -27,6 +27,11 @@ from delfin.common.logging import get_logger
 #: expected a start twelve days after cpu_il (264 nodes).
 PROFILE_PARTITIONS: dict[str, tuple[str, ...]] = {
     'bwunicluster3': ('cpu', 'cpu_il'),
+    # HAICORE@KIT has no default partition and no CPU-only one: every job
+    # names `normal` (1 node, 3 days; advanced needs a ticket). Its job_submit
+    # filter asks for a GPU only in partitions named *accelerated*, so a CPU
+    # job without --gres is accepted there (checked 2026-12-08 on haicn1992).
+    'haicore': ('normal',),
 }
 
 
@@ -37,6 +42,7 @@ PROFILE_PARTITIONS: dict[str, tuple[str, ...]] = {
 #: so --test-only drops them for longer jobs by itself.
 PROFILE_GPU_PARTITIONS: dict[str, tuple[str, ...]] = {
     'bwunicluster3': ('gpu_h100', 'gpu_a100_il', 'gpu_h100_il', 'gpu_h100_short', 'gpu_a100_short'),
+    'haicore': ('normal',),
 }
 
 
@@ -86,6 +92,12 @@ def detect_site_profile() -> str:
     except Exception:
         fqdn = ''
     hostname = os.environ.get('HOSTNAME', '').lower() or fqdn.split('.')[0]
+    # HAICORE's login and compute nodes are haicn*, their fqdn .localdomain;
+    # inside a job SLURM names the cluster (ClusterName=haic). Asked first, so
+    # a HAICORE host is never taken for bwUniCluster by an SCC domain.
+    if hostname.startswith('haicn') or fqdn.startswith('haicn') \
+            or os.environ.get('SLURM_CLUSTER_NAME', '').lower() == 'haic':
+        return 'haicore'
     if fqdn == 'scc.kit.edu' or fqdn.endswith('.scc.kit.edu') \
             or hostname.startswith('uc3'):
         return 'bwunicluster3'

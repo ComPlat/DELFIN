@@ -2,7 +2,12 @@
 
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# install.sh puts the tools in ~/.delfin/qm_tools and ~/.delfin_env.sh names
+# that root; this script sat in the checkout and looked only beside itself, so
+# after an install every program read MISSING. The named root comes first,
+# this directory (the by-hand route of install_qm_tools.sh) otherwise.
+ROOT="${DELFIN_QM_TOOLS_ROOT:-${DELFIN_QM_ROOT:-${SCRIPT_DIR}}}"
 BIN="${ROOT}/bin"
 XTB4STDA_RUNTIME_ROOT="${XTB4STDAHOME:-${ROOT}/share/xtb4stda}"
 PYTHON_BIN="${PYTHON_BIN:-${PYTHON:-python}}"
@@ -96,7 +101,7 @@ check_prog() {
 failures=0
 
 print_header "Activation"
-printf "source %s/env.sh\n" "${ROOT}"
+printf "source %s/env.sh\n" "${SCRIPT_DIR}"
 
 print_header "Python"
 if ! check_python_module "rdkit" "rdkit"; then
