@@ -47,7 +47,7 @@ coarse	delfin/tools/adapters/orca_goat_opi.py	627.509474	HARTREE_TO_KCAL_MOL	coa
 held	delfin/agent/pack/benchmark/accept/w20_ce1_verify.py	627.5094740631	HARTREE_TO_KCAL_MOL	held: an acceptance script's own arithmetic; a benchmark that imported the product's constant would not be an independent check
 held	delfin/agent/pack/benchmark/setup/fund_sign_unit.py	627.5094740631	HARTREE_TO_KCAL_MOL	held: benchmark setup writes a fixture with a stated value; it is the oracle, not a consumer
 held	delfin/agent/pack/benchmark/setup/w20_ce1_ensemble_fixture.py	627.5094740631	HARTREE_TO_KCAL_MOL	held: same reason as fund_sign_unit.py -- it generates the fixture the product is measured against
-held	delfin/agent/verify_guard.py	27.211386245988	HARTREE_TO_EV	held: the value sits in _ENERGY_UNITS_IN_EV, a unit table used to recognise that one answer states the same quantity twice; it is not a Hartree->eV conversion, and taking it from units.py would need the other four entries to move too
+held	delfin/agent/verify_guard_quantities.py	27.211386245988	HARTREE_TO_EV	held: the value sits in _ENERGY_UNITS_IN_EV, a unit table used to recognise that one answer states the same quantity twice; it is not a Hartree->eV conversion, and taking it from units.py would need the other four entries to move too
 held	delfin/api.py	627.5094740631	HARTREE_TO_KCAL_MOL	held: named in this package's do-not-touch list (public API surface, 6492 lines, its own release contract)
 held	delfin/cli_calculations.py	2625.499639479947	HARTREE_TO_KJ_MOL	held: not one of the twelve files this package names
 held	delfin/dashboard/structure_editor.py	627.5094740631	HARTREE_TO_KCAL_MOL	held: named in this package's do-not-touch list

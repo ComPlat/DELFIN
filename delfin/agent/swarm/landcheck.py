@@ -2163,7 +2163,7 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
     # still owes the answer, and a bundle refused for its claim must say why.
     try:
         result["ui_unproven"], result["ui_error"] = ui_findings(wt, at)
-    except (RuntimeError, OSError, ValueError) as exc:
+    except Exception as exc:  # any cause is "not measured", as for the classes above
         result["ui_unproven"] = []
         result["ui_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
     if cage is None:
