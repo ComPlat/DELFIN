@@ -402,14 +402,6 @@ def commits() -> list[str]:
     return seen
 
 
-def by_role() -> dict:
-    """``{role: [defect ids]}`` -- the denominator a per-role recall uses."""
-    out: dict[str, list[str]] = {}
-    for d in defects():
-        out.setdefault(d["role"], []).append(d["id"])
-    return out
-
-
 def unresolved(repo=None) -> list[str]:
     """The commits this checkout cannot show, so the corpus can say so.
 
