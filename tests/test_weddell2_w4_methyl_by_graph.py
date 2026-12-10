@@ -19,7 +19,7 @@ What this file verifies:
   * a frame without a graph (no SMILES): geometric fallback, violation labelled
     membership="geometry" (the finding says so);
   * determinism: two identical runs give byte-identical results;
-  * switch OFF == weddell2/dev on the detector AND on the verdict (the byte-pin suite).
+  * switch OFF == WEDDELL as shipped with the paper on the detector AND on the verdict (the byte-pin suite).
 
 Runs without crystal data or a CSD licence: structures are RDKit-embedded or hand-built.
 """
@@ -28,7 +28,6 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import json
-import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -42,10 +41,10 @@ from delfin.weddell.detectors import find_methyl_angle_quality as M  # noqa: E40
 from delfin.weddell.detectors.find_ml_bond_length import _structure_mapping  # noqa: E402
 
 SWITCH = M.METHYL_BY_GRAPH_SWITCH          # "WEDDELL_METHYL_BY_GRAPH"
-# the weddell2/dev commit (the pre-W4 base).  A SHA, not the local branch name: CI may not have
-# the branch, but the commit is an ancestor of every branch that carries W4.
-WEDDELL2_DEV_SHA = "8087d3a2b8eb990cabdfb27a28762f5871087109"
 REPO = Path(__file__).resolve().parents[1]
+# the switch-off reference: the methyl detector as WEDDELL shipped with the paper (before
+# WEDDELL2), stored in the repository so the test needs no git history.
+BASE_DETECTOR = REPO / "tests/fixtures/weddell2_base/find_methyl_angle_quality.py.txt"
 
 
 # ---------------------------------------------------------------------------
@@ -161,9 +160,7 @@ def _run(mod, syms, P, smiles):
 
 
 def _load_base_detector():
-    src = subprocess.run(
-        ["git", "show", f"{WEDDELL2_DEV_SHA}:delfin/weddell/detectors/find_methyl_angle_quality.py"],
-        cwd=REPO, check=True, capture_output=True, text=True).stdout
+    src = BASE_DETECTOR.read_text()
     p = REPO / "tests" / "_w4_base_detector_tmp.py"
     p.write_text(src)
     try:

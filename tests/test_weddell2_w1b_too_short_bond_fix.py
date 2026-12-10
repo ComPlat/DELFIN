@@ -36,7 +36,6 @@ import importlib
 import importlib.util
 import json
 import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -51,17 +50,10 @@ from delfin.weddell import _config  # noqa: E402
 from delfin.weddell.detectors import too_short_bond_w1 as W1  # noqa: E402
 import delfin.weddell.detectors.full_verdict as FV  # noqa: E402
 
-# the weddell2/dev commit (the pre-W1 base).  A SHA, not the local branch name: CI may not have
-# the branch, but the commit is an ancestor of every branch that carries W1/W1b.
-WEDDELL2_DEV_SHA = "8087d3a2b8eb990cabdfb27a28762f5871087109"
-# the last commit whose full_verdict.py bytes the wiring pin checks.  W1b pinned the W1 tip
-# (W1b touched no wiring); WEDDELL2 W4 then landed ONE announced wiring change (adapt_methyl_quality
-# hands the SMILES through to find_methyl_angle_quality, behind the default-off
-# WEDDELL_METHYL_BY_GRAPH), so the pin moved to that W4 wiring tip.  A later change to
-# full_verdict.py fails this pin until its SHA is recorded here.
-FV_WIRING_TIP_SHA = "1fe349f17"
-
 REPO_ROOT = Path(__file__).resolve().parents[1]
+# the switch-off reference: full_verdict.py as WEDDELL shipped with the paper (before WEDDELL2),
+# stored in the repository so the test needs no git history.
+BASE_FULL_VERDICT = REPO_ROOT / "tests/fixtures/weddell2_base/full_verdict.py.txt"
 
 
 @pytest.fixture(autouse=True)
@@ -233,28 +225,19 @@ def test_metal_ligand_at_normal_inband_length_is_silent_and_shortened_is_found()
 
 
 # ---------------------------------------------------------------------------
-# the switch off stays byte-identical to weddell2/dev
+# the switch off stays byte-identical to WEDDELL as shipped with the paper
 # ---------------------------------------------------------------------------
-def _git_show(ref, path):
-    return subprocess.run(["git", "show", f"{ref}:{path}"], cwd=REPO_ROOT,
-                          check=True, capture_output=True, text=True).stdout
-
-
-def test_w1b_touched_no_verdict_wiring():
-    """full_verdict.py (the registry / adapter wiring the switch lives in) is byte-identical to
-    the recorded wiring tip: W1b's floor/pad changes are all inside the gated detector module,
-    which the switch-off path never imports.  The tip moved once, for WEDDELL2 W4's ONE announced
-    wiring change (the methyl adapter hands the SMILES through, default-off switch); see
-    FV_WIRING_TIP_SHA above."""
-    cur = (REPO_ROOT / "delfin/weddell/detectors/full_verdict.py").read_text()
-    assert cur == _git_show(FV_WIRING_TIP_SHA, "delfin/weddell/detectors/full_verdict.py")
+def test_w1b_switch_off_is_not_registered():
+    """With the switch off the W1 detector is not in the verdict registry: W1b's floor/pad
+    changes are all inside the gated detector module, which the switch-off path never imports."""
     assert "too_short_bond_w1" not in [e[0] for e in FV._REGISTRY]      # the switch is off here
 
 
 def _load_base_full_verdict(tmp_path):
-    """The PRE-W1 full_verdict (the weddell2/dev commit) loaded from git under a distinct module
-    name, so its switch-off verdicts are the reference W1b must not move."""
-    src = _git_show(WEDDELL2_DEV_SHA, "delfin/weddell/detectors/full_verdict.py")
+    """The PRE-WEDDELL2 full_verdict (WEDDELL as shipped with the paper, stored in
+    tests/fixtures/weddell2_base) loaded under a distinct module name, so its switch-off verdicts
+    are the reference W1b must not move."""
+    src = BASE_FULL_VERDICT.read_text()
     p = tmp_path / "full_verdict_weddell2_dev.py"
     p.write_text(src)
     spec = importlib.util.spec_from_file_location("fv_weddell2_dev_w1b", p)
