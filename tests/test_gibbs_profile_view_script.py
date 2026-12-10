@@ -105,3 +105,27 @@ def test_on_sync_accepts_the_payload_the_script_writes():
     view = ProfileView(on_order=got.append, run_js=lambda s: None)
     view.sync.value = sent({'seq': 7, 'order': ['b', 'a']})
     assert got == [['b', 'a']], got
+
+
+def _html_values(widget):
+    import ipywidgets as widgets
+    if isinstance(widget, widgets.HTML):
+        yield widget.value
+    for child in getattr(widget, 'children', ()) or ():
+        yield from _html_values(child)
+
+
+def test_the_view_puts_its_stylesheet_on_the_page():
+    """The dashes, cursors and the selection outline are CSS rules.
+
+    RED before: ``PROFILE_CSS`` had no caller outside tests, so on the page
+    the connectors were solid lines and a selected bar was not outlined.
+    """
+    from tests.test_gibbs_profile_view_gestures import make_view
+    view = make_view(run_js=lambda s: None)
+    styles = [v for v in _html_values(view.widget) if '<style>' in v]
+    assert styles, 'no stylesheet in the widget tree'
+    css = styles[0]
+    assert '.gibbs-connector' in css and 'stroke-dasharray' in css, css
+    # every class the stylesheet styles for the axis is one the SVG draws
+    assert 'gibbs-y-label' in css, css

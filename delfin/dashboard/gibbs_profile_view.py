@@ -930,7 +930,13 @@ class ProfileView:
         viewer_out = output_guard.guarded_output(layout=widgets.Layout(
             width='100%', height='420px', overflow='hidden'))
         viewer_out.add_class('gibbs-profile-viewer-output')
+        # The dashes, cursors and the selection outline are CSS rules; an
+        # ipywidgets.HTML <style> applies (the page CSP allows inline styles,
+        # see web_security.py), unlike a <script> in the same place.
+        from delfin.dashboard.gibbs_profile_js import profile_page_css
+        style = widgets.HTML('<style>%s</style>' % profile_page_css())
         self.widget = widgets.VBox([
+            style,
             widgets.HBox([svg, widgets.VBox(
                 [zoom_bar, pathway_bar, insert_bar, self.live_pathway, controls,
                  viewer_out])]),
