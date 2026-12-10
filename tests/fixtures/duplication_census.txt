@@ -126,14 +126,14 @@ clone-size	81	delfin/agent/api_client.py::_is_automation_store_path|delfin/agent
 clone-size	81	delfin/dashboard/live_tab.py::build_live_tab.on_submit_channel|delfin/dashboard/tab_agent.py::create_tab._on_submit_channel
 clone-size	81	delfin/dashboard/tab_calculations_browser.py::create_tab._render_extract_table_html|delfin/dashboard/tab_remote_archive.py::create_tab._render_extract_table_html
 clone-size	81	delfin/dashboard/tab_calculations_browser.py::create_tab.calc_extract_orca_xyz_block|delfin/dashboard/tab_remote_archive.py::create_tab._extract_orca_xyz_block
-clone-size	80	delfin/agent/office.py::_is_counted_noun|delfin/agent/verify_guard.py::_is_countable_noun
+clone-size	80	delfin/agent/office.py::_is_counted_noun|delfin/agent/verify_guard_tables.py::_is_countable_noun
 clone-size	80	delfin/dashboard/tab_calculations_browser.py::create_tab.calc_on_xyz_batch_build|delfin/dashboard/tab_calculations_browser.py::create_tab.calc_on_xyz_batch_copy
 clone-size	80	delfin/reporting/occupier_reports.py::generate_summary_report_OCCUPIER.file_for_index|delfin/reporting/occupier_reports.py::generate_summary_report_OCCUPIER_safe.file_for_index
 clone-size	79	delfin/cluster_bench/tool_workers/bench_worker.py::bench_write_archive|delfin/cluster_bench/tool_workers/mace_worker.py::mw_write_archive
 clone-size	79	delfin/dashboard/tab_calculations_browser.py::create_tab._json_item_matches_filter|delfin/dashboard/tab_remote_archive.py::create_tab._json_item_matches_filter
 clone-size	79	delfin/hyperpol.py::_run_xtb4stda|delfin/tadf_xtb.py::_run_xtb4stda
 clone-size	79	delfin/tools/adapters/uv_vis.py::IrParseAdapter.execute|delfin/tools/adapters/uv_vis.py::UvVisParseAdapter.execute
-clone-size	77	delfin/agent/verify_guard.py::_read_this_turn_clause|delfin/agent/verify_guard.py::verification_marker
+clone-size	77	delfin/agent/verify_guard_claims.py::_read_this_turn_clause|delfin/agent/verify_guard_output.py::verification_marker
 clone-size	77	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_mo_plot_parse_indices|delfin/dashboard/tab_calculations_browser.py::create_tab._calc_print_mode_parse_modes
 clone-size	77	delfin/dashboard/tab_settings.py::create_tab._on_install_analysis_tools|delfin/dashboard/tab_settings.py::create_tab._on_update_analysis_tools
 clone-size	77	delfin/tools/adapters/orca.py::_extract_energy|delfin/tools/adapters/orca.py::_extract_gibbs
@@ -211,6 +211,7 @@ family	credential_read	delfin/lab/drivers/opcua_lads.py::OpcUaLadsDriver._connec
 family	credential_read	delfin/lab/drivers/opcua_lads.py::_credential
 family	credential_read	delfin/lab/drivers/shelly_tasmota.py::_auth_ref
 family	credential_read	delfin/lab/eln_tools.py::_credential
+family	credential_read	delfin/lab/eln_tools.py::token_present
 family	credential_read	delfin/orca.py::_ensure_orca_scratch_dir
 family	heredoc_scan	delfin/agent/api_client.py::KitToolPermissions.matches_bash_auto_allow
 family	heredoc_scan	delfin/agent/api_client.py::_ShellDirWalk.enter
