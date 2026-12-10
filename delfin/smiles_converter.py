@@ -4813,9 +4813,12 @@ def smiles_to_xyz_mace(smiles: str) -> Tuple[Optional[str], Optional[str]]:
 def smiles_to_xyz_rxembed(smiles: str) -> Tuple[Optional[str], Optional[str]]:
     """Convert a SMILES to XYZ using rxembed (first frame).
 
-    Same shared build as the dashboard's RXEMBED button: ``rx.embed(rx.isomers(smiles))``
-    (every isomer on rxembed's default polyhedron), in rxembed's own environment
-    (``DELFIN_RXEMBED_PYTHON``, or the one the installer built).  The first frame is the
+    Same shared build as the dashboard's RXEMBED button, in rxembed's own
+    environment (``DELFIN_RXEMBED_PYTHON``, or the one the installer built).
+    ``build_frames`` applies the best-input rule
+    (``delfin.common.constructor_inputs.input_for``): rxembed builds the dative
+    form of DELFIN's split, strictly the same molecule as the SMILES, on every
+    polyhedron of its register for the site count.  The first frame is the
     first conformer of the first species rxembed lists.
     """
     from delfin.common.external_builders import build_first_xyz
@@ -4825,10 +4828,13 @@ def smiles_to_xyz_rxembed(smiles: str) -> Tuple[Optional[str], Optional[str]]:
 def smiles_to_xyz_molassembler(smiles: str) -> Tuple[Optional[str], Optional[str]]:
     """Convert a SMILES to XYZ using Molassembler (first frame).
 
-    Same shared build as the dashboard's MOLASSEMBLER button: every stereoisomer,
-    ten distance-geometry conformers each, in Molassembler's own environment
-    (``DELFIN_MOLASSEMBLER_PYTHON``).  Dative bonds (``->``) cannot be read by
-    Molassembler; such a SMILES is an error, never another builder.
+    Same shared build as the dashboard's MOLASSEMBLER button: every stereoisomer
+    of every shape combination per metal centre, ten distance-geometry
+    conformers each, in Molassembler's own environment
+    (``DELFIN_MOLASSEMBLER_PYTHON``).  Molassembler's reader has no dative bond;
+    ``build_frames`` writes a SMILES with arrows charge-separated first
+    (``delfin.common.constructor_inputs.input_for``).  The first frame is the
+    first conformer of the first isomer of the shape Molassembler infers.
     """
     from delfin.common.external_builders import build_first_xyz
     return build_first_xyz('molassembler', smiles)
@@ -4844,6 +4850,59 @@ def smiles_to_xyz_metallogen(smiles: str) -> Tuple[Optional[str], Optional[str]]
     """
     from delfin.common.external_builders import build_first_xyz
     return build_first_xyz('metallogen', smiles)
+
+
+def smiles_to_xyz_mecobi(smiles: str, relax: bool = True) -> Tuple[Optional[str], Optional[str]]:
+    """Convert a metal-complex SMILES to XYZ using MeCoBi (first frame).
+
+    Same shared build as the dashboard's MECOBI button, in MeCoBi's own
+    environment (``DELFIN_MECOBI_PYTHON``, or the one the installer built):
+    every geometry MeCoBi offers for the coordination number, all isomers, as
+    its CLI ``mecobi build --all-isomers`` builds them from DELFIN's split.
+    With *relax* (the default, MeCoBi as shipped; CONTROL ``MECOBI_RELAX=yes``)
+    each structure is relaxed with its own GFN2-xTB and the first frame is the
+    one of lowest GFN2-xTB energy; ``relax=False`` (``MECOBI_RELAX=no``, for
+    construction-only comparisons) gives no energies, and the first frame is
+    the first isomer of MeCoBi's default geometry.
+    """
+    from delfin.common.external_builders import build_first_xyz
+    if relax:
+        return build_first_xyz('mecobi', smiles)
+    return build_first_xyz('mecobi', smiles, options={'relax': False})
+
+
+#: Converter mode -> the function that builds it with an external constructor (first
+#: frame).  The one table for CONTROL and the pipeline block (delfin.workflows.pipeline.
+#: build_smiles_geometry) and the thermodynamics workflow; QUICK, NORMAL and MANTA are
+#: DELFIN's own and are dispatched there.  Every other mode of
+#: delfin.common.control_validator.SMILES_CONVERTER_MODES must be a key here (pinned by
+#: tests/test_one_converter_list_everywhere.py).
+CONSTRUCTOR_BUILDS = {
+    'ARCHITECTOR': 'smiles_to_xyz_architector',
+    'MOLSIMPLIFY': 'smiles_to_xyz_molsimplify',
+    'MACE': 'smiles_to_xyz_mace',
+    'RXEMBED': 'smiles_to_xyz_rxembed',
+    'MOLASSEMBLER': 'smiles_to_xyz_molassembler',
+    'METALLOGEN': 'smiles_to_xyz_metallogen',
+    'MECOBI': 'smiles_to_xyz_mecobi',
+}
+
+
+def smiles_to_xyz_with(mode: str, smiles: str,
+                       config: Optional[Dict[str, Any]] = None) -> Tuple[Optional[str], Optional[str]]:
+    """Build *smiles* with the external constructor of converter *mode* (first frame).
+
+    *config* is the run's CONTROL; the one constructor option it carries is
+    ``MECOBI_RELAX`` (yes, the default: MeCoBi as shipped; no: without its
+    relaxation).  The function is looked up when called, so a test that
+    replaces one of them is seen.
+    """
+    build = globals()[CONSTRUCTOR_BUILDS[mode]]
+    if mode == 'MECOBI':
+        relax = str((config or {}).get('MECOBI_RELAX', 'yes') or 'yes').strip().lower()
+        if relax in ('no', 'false', '0', 'off'):
+            return build(smiles, relax=False)
+    return build(smiles)
 
 
 # ---------------------------------------------------------------------------
