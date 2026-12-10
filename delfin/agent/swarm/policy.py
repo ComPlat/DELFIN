@@ -42,11 +42,24 @@ _GIT_VALUE_OPTS_RE = "|".join(_GIT_VALUE_OPTS)
 #: and was refused by the unanchored rules this replaces (measured
 #: 2026-12-08: `grep -rn "git clone" docs/` was refused although it runs no
 #: git call at all).
+#:
+#: The verbs that run the next word include the shells and a privilege
+#: escalator: a call prefixed by one of them stands at a command position
+#: whether or not the token after it was counted below.
 _AT_A_CALL = (r"(?:^|[;|&`(]\s*"
-              r"|\b(?:xargs|exec|eval|command|env|nohup|time)\s+)")
+              r"|\b(?:xargs|exec|eval|command|env|nohup|time|nice|setsid"
+              r"|stdbuf|then|do|else)\s+)")
 
 #: The program word, optionally quoted or path-qualified.
-_GIT = r"(?:/[^\s;|&`(]*/)?git['\"]?"
+#:
+#: A program word the SHELL runs need not be bare: `"git" clone`, `'git'
+#: clone` and `\git clone` all run git, and the first cut read only the
+#: trailing quote of a quoted word -- so a leading quote or a backslash put
+#: the word out of reach of every rule below (measured 2026-12-08: five such
+#: spellings ALLOWED while `git clone` was refused). The opening quote or
+#: escape is matched here, and `_AT_A_CALL` gained the quoted forms for the
+#: same reason: a quote opens a command position just as a parenthesis does.
+_GIT = r"(?:/[^\s;|&`(]*/)?[\"'\\]?git['\"]?"
 
 #: git's own options before the subcommand, one parse per token.
 #:
@@ -116,8 +129,14 @@ SECOND_TREE_DENY_PATTERNS: tuple[str, ...] = (
     r"(?:clone|worktree|submodule|init)\b",
     # A program that RUNS the string handed to it. The text is the only place
     # this shape is visible at all, and it was refused before; not losing it
-    # is what keeps this change from trading one hole for another.
-    _AT_A_CALL + r"(?:[^\s;|&]*/)?(?:python[0-9.]*|perl|ruby|node|php)\b"
+    # is what keeps this change from trading one hole for another. The list
+    # is the interpreters a member's tree plausibly carries, plus the two
+    # shells: `sh -c 'git clone ...'` and `bash -c '...'` run it exactly as
+    # `python -c` does, and leaving them out refused the direct spelling
+    # while allowing the wrapped one (measured 2026-12-08: `sh -c 'git clone
+    # . inner'` was allowed until the shell was named here).
+    _AT_A_CALL + r"(?:[^\s;|&]*/)?(?:python[0-9.]*|perl|ruby|node|php"
+    r"|sh|bash|zsh|dash|lua|tclsh)\b"
     r"[^|&]*?\bgit\b[^|&]*?\b(?:clone\b|submodule[ \t]+add\b"
     r"|worktree[ \t]+add\b|init\b[^|&]*(?:--bare|--separate-git-dir)\b)",
 )
