@@ -130,7 +130,13 @@ def test_a_deleted_test_file_does_not_fail_the_precheck(tmp_path):
     dev_precheck.changed_files = lambda *a, **k: [deleted, surviving]
     dev_precheck.subprocess.run = _fake_run
     try:
-        code = dev_precheck.precheck(["--skip-ruff"])
+        # The invariant and collection steps are separate checks with their
+        # own tests; they also start their own processes, which this fake
+        # replaces with an empty-output stub. Skipped so the pin argument is
+        # what this test measures -- the fake's empty stdout is not a
+        # collection result and must not be read as one.
+        code = dev_precheck.precheck(
+            ["--skip-ruff", "--skip-invariants", "--skip-collection"])
     finally:
         dev_precheck.changed_files, dev_precheck.subprocess.run = real_changed, real_run
 

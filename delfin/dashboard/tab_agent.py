@@ -25035,6 +25035,26 @@ def create_tab(ctx):
         _threading_stop.Thread(target=_repeat, daemon=True,
                                name="delfin-stop-hold").start()
 
+    def _stop_own_background_subagents() -> int:
+        """Ask this session's running background sub-agents to stop.
+
+        A background run only listened to the parent's stop flag, and that
+        flag lives one turn: the next Send clears it. A run busy in a long
+        model call or tool missed the Stop, and the next message took the
+        flag away before it looked. Its own cancel holds until it ends.
+        Returns how many were asked."""
+        asked = 0
+        try:
+            _owner = _background_owner()
+            from delfin.agent import subagents as _sa_stop
+            for _sa_id, _entry in (_sa_stop.read_running() or {}).items():
+                if str((_entry or {}).get("owner_session") or "") == _owner:
+                    if _sa_stop.cancel_background(str(_sa_id)):
+                        asked += 1
+        except Exception:  # best-effort: the turn's own stop still goes out
+            pass
+        return asked
+
     def _on_stop(button):
         # Soft-stop: cooperative end of the running turn so the next Send
         # can continue the same conversation (CLI session_id preserved).
@@ -25043,6 +25063,8 @@ def create_tab(ctx):
         # the queue, which forced a full re-init on every ESC.
         engine = state["engine"]
         _send_stop(engine)
+        # Stop means the session's work, not only the turn on screen.
+        _stopped_subagents = _stop_own_background_subagents()
         thread = state.get("_turn_thread")
         if not state.get("streaming") and _turn_thread_alive():
             # A second press on a turn already stopped once: stop again and
@@ -25088,6 +25110,10 @@ def create_tab(ctx):
             )
         else:
             _append_system_message("Stop. Send a message to continue.")
+        if _stopped_subagents:
+            _append_system_message(
+                f"Stopped {_stopped_subagents} background sub-agent(s); "
+                "each ends at its next step with what it has.")
 
     def _on_new_cycle(button):
         # Save current session before clearing so it can be restored later
@@ -26293,14 +26319,7 @@ def create_tab(ctx):
         # Its background sub-agents end with it. They kept running with the
         # parent's permissions and a confirm callback bound to a closed tab
         # (security review 2026-09-16).
-        try:
-            _owner = _background_owner()
-            from delfin.agent import subagents as _sa_close
-            for _sa_id, _entry in (_sa_close.read_running() or {}).items():
-                if str((_entry or {}).get("owner_session") or "") == _owner:
-                    _sa_close.cancel_background(str(_sa_id))
-        except Exception:
-            pass
+        _stop_own_background_subagents()
         engine = state.get("engine")
         if engine is not None:
             try:

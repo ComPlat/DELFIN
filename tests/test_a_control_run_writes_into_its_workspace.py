@@ -103,6 +103,38 @@ def no_orca(monkeypatch):
     import delfin.orca as orca_mod
 
     monkeypatch.setattr(orca_mod, "find_orca_executable", lambda: "/bin/true")
+    # No progress thread per stand-in ORCA call: each one outlives its call by
+    # up to a minute of polling the workspace.
+    monkeypatch.setenv("DELFIN_ORCA_PROGRESS", "0")
+
+
+@pytest.fixture(autouse=True)
+def _the_run_leaves_nothing_running():
+    """Take down what ``delfin.cli.main`` sets up for the whole process.
+
+    A pipeline run attaches its ``delfin_run.log`` to the root logger, starts
+    the global job manager and its SIGINT watchdog thread, and installs the
+    manager's SIGINT handler.  Left in place they slowed every later agent
+    session in the same pytest process (the session rewind test went from 3 s
+    to over 100 s), so each test here puts them back.
+    """
+    import logging
+    import signal
+
+    from delfin.workflows.scheduling.manager import GlobalJobManager
+
+    root = logging.getLogger()
+    handlers_before = list(root.handlers)
+    sigint_before = signal.getsignal(signal.SIGINT)
+    yield
+    for handler in [h for h in root.handlers if h not in handlers_before]:
+        root.removeHandler(handler)
+        handler.close()
+    manager = GlobalJobManager._instance
+    if manager is not None:
+        manager._shutdown_requested.set()  # ends the watchdog loop
+        GlobalJobManager.reset()
+    signal.signal(signal.SIGINT, sigint_before)
 
 
 def _run(workspace: Path, caller_dir: Path, monkeypatch) -> tuple[int, Path]:

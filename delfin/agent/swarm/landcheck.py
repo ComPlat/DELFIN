@@ -2487,7 +2487,12 @@ def subtree_case(got: dict[str, str], node: str) -> str:
         if not full.startswith(wanted + "."):
             continue
         tail = full[len(wanted) + 1:]
-        if tail.rsplit(".", 1)[-1].split("[")[0] != func:
+        # The pytest parameter comes off BEFORE the dot split: a parameter of
+        # its own may contain a dot (``[pytest.ini]``, ``[1.2.3]``), and
+        # splitting first read such a case as ``ini]`` -- so a case that had
+        # run was reported as no case at all, and a FAILING one was reported
+        # as unmeasured rather than red.
+        if tail.split("[")[0].rsplit(".", 1)[-1] != func:
             continue
         if value == "fail":
             return "fail"

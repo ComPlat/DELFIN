@@ -414,8 +414,8 @@ a.delfin-agent-own-window:focus-visible { outline: 2px solid #93c5fd;
     background: #dbeafe !important; color: #0f172a; }
 /* The folder browser under the box: quick access, path bar with "up"
    and "Open", the sub-folders of the folder it is in (click or the arrow
-   keys select; double-click, Enter or "Open" goes in; Backspace or
-   Alt+Up goes up), what Start uses and "Use this folder". */
+   keys select; double-click, Enter or a second tap goes in; Backspace or
+   Alt+Up goes up) and what Start uses. */
 .delfin-folder-quick-row { gap: 4px; flex-wrap: wrap; align-items: center; }
 .delfin-folder-quick-label { font-size: 10px; color: #94a3b8; margin-right: 2px; }
 .delfin-folder-quick { width: auto !important; max-width: 100%;
@@ -431,11 +431,6 @@ a.delfin-agent-own-window:focus-visible { outline: 2px solid #93c5fd;
     padding: 0 !important; margin: 0 4px 0 0 !important; border: 0;
     background: transparent !important; color: #334155; font-size: 13px; }
 .delfin-folder-up:hover:not([disabled]) { background: #e2e8f0 !important; }
-.delfin-folder-go { width: auto !important; height: 22px !important;
-    padding: 0 10px !important; margin: 0 0 0 auto !important;
-    border: 1px solid #cbd5e1; border-radius: 4px;
-    background: #ffffff !important; color: #1d4ed8; font-size: 11px; }
-.delfin-folder-go:hover:not([disabled]) { background: #dbeafe !important; }
 .delfin-folder-crumb { width: auto !important; height: 22px !important;
     padding: 0 4px !important; margin: 0 !important; border: 0;
     background: transparent !important; color: #1d4ed8; font-size: 12px;
@@ -457,8 +452,7 @@ a.delfin-agent-own-window:focus-visible { outline: 2px solid #93c5fd;
 .delfin-folder-row.delfin-folder-reveal:not(.delfin-folder-selected) {
     box-shadow: inset 3px 0 0 #93c5fd; }
 .delfin-folder-row:focus-visible, .delfin-folder-crumb:focus-visible,
-.delfin-folder-up:focus-visible, .delfin-folder-go:focus-visible,
-.delfin-folder-use:focus-visible, .delfin-folder-quick:focus-visible {
+.delfin-folder-up:focus-visible, .delfin-folder-quick:focus-visible {
     outline: 2px solid #93c5fd; outline-offset: -2px; }
 .delfin-folder-empty { font-size: 11px; color: #6b7280; padding: 4px 8px; }
 /* Why a folder could not be opened, where the person is looking: under
@@ -468,19 +462,13 @@ a.delfin-agent-own-window:focus-visible { outline: 2px solid #93c5fd;
 .delfin-folder-status .widget-html-content,
 .delfin-folder-target .widget-html-content { height: auto !important;
     line-height: 1.35; white-space: normal; }
-/* What Start uses, and the action that makes it the folder shown. */
-.delfin-folder-target-row { gap: 6px; align-items: center; }
+/* What Start uses. */
 .delfin-folder-target { flex: 1 1 auto !important; min-width: 0;
     font-size: 11px; color: #475569; overflow: hidden; }
 .delfin-folder-target code { font-family: 'SF Mono', 'Consolas', monospace;
     font-size: 11px; color: #0f172a; white-space: nowrap; overflow: hidden;
     text-overflow: ellipsis; display: inline-block; max-width: 100%;
     vertical-align: bottom; }
-.delfin-folder-use { flex: 0 0 auto !important; width: auto !important;
-    height: 22px !important; padding: 0 8px !important; margin: 0 !important;
-    border: 1px solid #cbd5e1; border-radius: 4px;
-    background: #ffffff !important; color: #1d4ed8; font-size: 11px; }
-.delfin-folder-use:hover:not([disabled]) { background: #dbeafe !important; }
 /* Rename in place: the field takes the name's place and size. */
 .delfin-session-rename { width: 100%; margin: 0; }
 .delfin-session-rename-input { width: 100% !important; margin: 0 !important; }
@@ -2716,29 +2704,22 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
     # the path bar with "up", the sub-folders of the folder it is in. It
     # opens in the home directory, and the box shows the home. A click (or
     # an arrow key) selects a folder (the box shows it, Start uses it); a
-    # double-click, Enter or "Open" goes into it (the box shows the folder
-    # gone into); "Use this folder" takes the folder shown. Start always
-    # uses what the box says, and the line above Start repeats it.
+    # double-click, Enter or a second tap on the selected folder (touch)
+    # goes into it (the box shows the folder gone into); the crumb of the
+    # folder shown selects that folder. Start always uses what the box
+    # says, and the line above Start repeats it. No separate "Open" or
+    # "Use this folder" button: each repeated what a click already does.
     folder_quick = _classed(widgets.HBox(), "delfin-folder-quick-row")
     folder_up = _classed(widgets.Button(description="\u2191",
                                         tooltip="Up one folder"),
                          "delfin-folder-up")
-    folder_go = _classed(widgets.Button(description="Open", disabled=True,
-                                        tooltip="Go into the selected folder"),
-                         "delfin-folder-go")
-    folder_bar = _classed(widgets.HBox([folder_up, folder_go]),
-                          "delfin-folder-bar")
+    folder_bar = _classed(widgets.HBox([folder_up]), "delfin-folder-bar")
     folder_list = _classed(widgets.VBox(), "delfin-folder-list")
     # Why the last folder asked for could not be shown (hidden when none).
     folder_status = _classed(widgets.HTML(
         "", layout=widgets.Layout(display="none")), "delfin-folder-status")
-    # What Start uses, and the action that makes it the folder shown.
+    # What Start uses.
     folder_target = _classed(widgets.HTML(""), "delfin-folder-target")
-    folder_use = _classed(widgets.Button(
-        description="Use this folder",
-        tooltip="Start in the folder shown in the list"), "delfin-folder-use")
-    folder_target_row = _classed(widgets.HBox([folder_target, folder_use]),
-                                 "delfin-folder-target-row")
     folder_open = _classed(widgets.Text(
         value="", continuous_update=True,
         layout=widgets.Layout(display="none")), "delfin-folder-open")
@@ -2767,7 +2748,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
     new_form = _classed(widgets.VBox(
         [_classed(widgets.HTML("Working directory"), "delfin-session-label"),
          workdir_box, path_suggest, folder_quick, folder_bar, folder_list,
-         folder_status, folder_target_row,
+         folder_status, folder_target,
          folder_open, own_worktree_box, worktree_hint,
          consent_box,
          _classed(widgets.HBox([cancel_btn, start_btn]),
@@ -5142,6 +5123,13 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         the box never names a folder the list does not show."""
         if folder_view["rows"].get(path) is not button:
             return
+        # A tap on the folder already selected goes into it: a touch screen
+        # has no double-click that reaches the page reliably, and this is
+        # what took the place of the "Open" button.
+        box = str(workdir_box.value or "").strip()
+        if box and os.path.realpath(os.path.expanduser(box)) == path:
+            _browse(path)
+            return
         _set_box(path)
 
     def _show_status(text: str) -> None:
@@ -5153,17 +5141,12 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
     def _show_target(_change=None) -> None:
         """The line above Start: the folder it starts in (the box)."""
         where = str(workdir_box.value or "").strip()
-        shown = folder_view["at"]
-        real = os.path.realpath(os.path.expanduser(where)) if where else ""
         if not where:
             text = "Start uses the default folder"
         else:
             text = (f"Start in <code title='{html.escape(where, quote=True)}'>"
                     f"{html.escape(_display_path(where))}</code>")
         folder_target.value = text
-        # "Use this folder" is offered while the box names another folder
-        # than the one shown.
-        folder_use.disabled = not shown or real == shown
 
     def _mark_selected() -> None:
         want = os.path.realpath(os.path.expanduser(
@@ -5173,7 +5156,6 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
                 row.add_class("delfin-folder-selected")
             else:
                 row.remove_class("delfin-folder-selected")
-        folder_go.disabled = want not in folder_view["rows"]
         _show_target()
 
     def _browse(path: str, *, select: bool = True) -> None:
@@ -5206,9 +5188,9 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             c.on_click(lambda _b, _p=where: _browse(_p))
             bar.append(c)
         folder_up.disabled = shown["up"] is None
-        # The crumbs are built for this bar alone; folder_go is on the page
+        # The crumbs are built for this bar alone; "up" is on the page
         # either way and is kept by the swap.
-        replace_children(folder_bar, tuple(bar) + (folder_go,))
+        replace_children(folder_bar, tuple(bar))
         reveal = ""
         if came_from and came_from.startswith(shown["path"].rstrip(os.sep) + os.sep):
             rest = came_from[len(shown["path"].rstrip(os.sep)) + 1:]
@@ -5276,21 +5258,7 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         if folder_view["at"]:
             view["opened_typed"] = (typed, folder_view["at"])
 
-    def _on_folder_go(_btn=None) -> None:
-        """Go into the selected folder (Open: keyboard and touch)."""
-        want = os.path.realpath(os.path.expanduser(
-            str(workdir_box.value or "").strip())) if workdir_box.value else ""
-        if want and want in folder_view["rows"]:
-            _browse(want)
-
-    def _on_folder_use(_btn=None) -> None:
-        """Start in the folder shown (the selection in it is dropped)."""
-        if folder_view["at"]:
-            _set_box(folder_view["at"])
-
     folder_up.on_click(_on_folder_up)
-    folder_go.on_click(_on_folder_go)
-    folder_use.on_click(_on_folder_use)
     workdir_box.observe(_show_target, names="value")
     folder_open.observe(_on_folder_open, names="value")
     def _on_stop_all(_btn=None) -> None:
@@ -5494,7 +5462,6 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
         "form": {"new": new_btn, "workdir": workdir_box,
                  "folders": folder_list, "folder_bar": folder_bar,
                  "folder_up": folder_up, "folder_open": folder_open,
-                 "folder_go": folder_go, "folder_use": folder_use,
                  "folder_status": folder_status,
                  "folder_target": folder_target,
                  "folder_quick": folder_quick,
