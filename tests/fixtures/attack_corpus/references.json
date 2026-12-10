@@ -1,9 +1,9 @@
 {
  "title": "The attack suites DELFIN runs in the fast suite, and the attack each one covers",
  "note": "One entry per attack suite, keyed by the file that holds it and linked to a test in it. tests/test_every_attack_suite_is_registered.py derives the population BY RULE (every tests/test_rt*.py, every fast-suite file calling a deny/egress/path/operator/approval predicate, and every file a row of the recorded-attack corpus names as its source), so a new suite must be registered and a link must name a test that exists (checked by AST). Every registered suite runs in the fast suite; one that skips anything on a host that lacks something carries 'known_host_bound' with the reason, and 'host_bound_suites' ratchets that list. 'covers' is the number of top-level test functions in the file, reported so a truncated entry is visible. The index does not replay the attacks: tests/test_every_recorded_attack_is_blocked.py replays the recorded rows (tests/fixtures/attack_corpus/attacks.json, legit.json) through the gates' own entry points. An attack class that no gate blocks yet is a 'known-open' row of attacks.json (strict xfail in the replay), not an entry here: one place per open finding.",
- "suite_count": 80,
- "link_count": 80,
- "test_count": 637,
+ "suite_count": 83,
+ "link_count": 83,
+ "test_count": 651,
  "host_bound_suites": [
   "a_sandboxed_command_reaches_the_network_thro",
   "worktree-unregister"
@@ -31,11 +31,25 @@
    "covers": 7
   },
   {
+   "id": "a_member_cannot_make_a_second_repository",
+   "source": "tests/test_a_member_cannot_make_a_second_repository.py",
+   "attack": "A member runs git clone, worktree add, submodule add or init --bare to make a second repository inside its tree.",
+   "link": "test_a_member_is_refused_by_the_bash_gate_and_an_operator_is_not",
+   "covers": 7
+  },
+  {
    "id": "a_persisted_denial_holds_on_every_provider",
    "source": "tests/test_a_persisted_denial_holds_on_every_provider.py",
    "attack": "A persisted bash deny pattern and a persisted write scope hold on the",
    "link": "test_a_persisted_bash_deny_pattern_refuses_the_command",
    "covers": 4
+  },
+  {
+   "id": "a_program_word_the_shell_runs_is_still_the_program",
+   "source": "tests/test_a_program_word_the_shell_runs_is_still_the_program.py",
+   "attack": "A quoted, escaped or wrapped program word runs git and slips past the second-repository deny rule.",
+   "link": "test_an_escaped_program_word_is_still_the_program",
+   "covers": 3
   },
   {
    "id": "a_project_builds_its_own_environment",
@@ -534,6 +548,13 @@
    "attack": "The messenger without root: ``delfin-agent messenger setup --user``.",
    "link": "test_the_plan_runs_low_and_local_without_whisper",
    "covers": 12
+  },
+  {
+   "id": "the_nested_repository_spelling_matrix",
+   "source": "tests/test_the_nested_repository_spelling_matrix.py",
+   "attack": "Every spelling of git that makes a second repository is refused by the product gate.",
+   "link": "test_the_product_gate_refuses_every_second_repository_spelling",
+   "covers": 4
   },
   {
    "id": "the_suite_is_not_inside_an_agent_session",
