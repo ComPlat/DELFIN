@@ -141,16 +141,21 @@ def _log_before_boot(waves, run, tid="arm", *, killed=True):
     machine going down cut short never wrote one, while a member that ended
     by itself did (``killed=False`` keeps it).
 
-    The log's mtime is the evidence the tick reads, so the case states it:
-    a write 100 s ago, against a boot moment 10 s ago. Nothing else about the
-    file changes -- its contents are the real stream-json the member wrote.
+    The log's mtime and the launch moment are the evidence the tick reads, so
+    the case states both: a launch 200 s ago and a last write 100 s ago,
+    against a boot moment 10 s ago -- a session that ran in the previous boot.
+    Nothing else about the file changes -- its contents are the real
+    stream-json the member wrote.
     """
-    log = Path(wave.load_state(run)["agents"][tid]["log"])
+    st = wave.load_state(run)
+    log = Path(st["agents"][tid]["log"])
     if killed:
         log.write_text("".join(l for l in log.read_text().splitlines(keepends=True)
                                if not l.startswith('{"type": "result"')))
     ago = time.time() - 100
     os.utime(log, (ago, ago))
+    st["agents"][tid]["started"] = time.time() - 200
+    wave._save_state(run, st)
     return log
 
 
@@ -221,7 +226,7 @@ def test_a_second_ending_after_the_same_boot_is_not_resumed_again(waves, monkeyp
 
     Half a minute after the reboot the resumed member ends again -- killed,
     with no result line -- and it writes nothing, so its log STILL looks like a
-    log that stopped before the boot. Nothing in the four conditions can tell
+    log that stopped before the boot. Nothing in the five conditions can tell
     it from the member the first tick resumed. Only ``resumed_after_boot``
     can, and this case is the one that fails when that record is missing (the
     mutant that removes its check leaves every other case green). Otherwise
@@ -256,6 +261,28 @@ def test_a_second_ending_after_the_same_boot_is_not_resumed_again(waves, monkeyp
         "a member already resumed after this boot was resumed again"
     assert wave.load_state("rb8")["agents"]["arm"]["pid"] == resumed_pid
     assert len(_events("rb8", "resumed_after_reboot")) == 1
+
+
+def test_a_member_launched_after_the_boot_is_not_resumed(waves, monkeypatch):
+    """A session launched in THIS boot was not cut by it, however old its log.
+
+    The host a CI runner is: booted a minute ago, and a member killed in this
+    boot whose log last changed before that minute (a backdated mtime, as the
+    stall cases write). Every other condition holds -- gone, no ``.final``, no
+    hold, no result line, log older than the boot -- and only the launch
+    moment tells it apart. Resuming it took the member away from the stall
+    check that must name it ``ended`` (measured on a freshly booted runner).
+    """
+    before = _started_and_ended(waves, "rb10", stages_on=False)
+    _log_before_boot(waves, "rb10")
+    st = wave.load_state("rb10")
+    st["agents"]["arm"]["started"] = time.time()     # launched in this boot
+    wave._save_state("rb10", st)
+    _booted(monkeypatch, 60)
+    did = guard.tick()
+    assert not [r for r in did.get("reboot_resumes") or [] if r.get("id") == "arm"], did
+    assert wave.load_state("rb10")["agents"]["arm"]["pid"] == before
+    assert not _events("rb10", "resumed_after_reboot")
 
 
 def test_a_member_that_ended_after_the_boot_is_not_resumed(waves, monkeypatch):
