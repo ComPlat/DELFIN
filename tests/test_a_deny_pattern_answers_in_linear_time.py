@@ -35,6 +35,7 @@ really is quadratic, which is what makes the passing cases evidence.
 from __future__ import annotations
 
 import re
+import time
 
 import pytest
 
@@ -75,12 +76,26 @@ def _search(pattern: str):
 
 
 def _growth(fn, small: str, large: str, label: str) -> None:
-    """Fail unless ``fn`` costs like the line grows, not like its square."""
+    """Fail unless ``fn`` costs like the line grows, not like its square.
+
+    A pattern whose cost on the SMALL line is below :data:`C.LINEAR_FLOOR_S`
+    passes without a ratio being asked. At tens of microseconds a ratio is
+    the host's noise rather than the pattern's growth: pattern[47] is a
+    literal ('\\bGet-StoredCredential\\b') that costs the same at both
+    lengths, and a loaded CI host reported x8.9 for it on an unrelated
+    change. The other direction is held by
+    :func:`test_the_measure_convicts_a_quadratic_pattern`, which proves a
+    pattern above the floor that really backtracks is still convicted.
+    """
     try:
         ratio, t_small, t_large = C.growth_ratio(fn, small, large)
     except C.PatternHangs as exc:
         pytest.fail(f"{label}: {exc} -- a pattern that does not return has "
                     f"no cost to compare ({small[:50]!r})")
+    if ratio == 0.0:
+        # Below the floor. The ceiling test still holds this line to
+        # C.CPU_CEILING_S, so "fast, so not asked" is not "unmeasured".
+        return
     assert ratio < C.LINEAR_RATIO_MAX, (
         f"{label}: cost grew x{ratio:.1f} for a 4x longer line "
         f"({t_small:.6f}s -> {t_large:.6f}s) on {small[:50]!r}")
@@ -170,6 +185,84 @@ def test_the_measure_convicts_a_quadratic_pattern():
     assert ratio >= C.LINEAR_RATIO_MAX * 4, (
         f"the instrument did not convict a known exponential pattern: "
         f"n=12 {t_small:.6f}s -> n=18 {t_large:.6f}s (x{ratio:.1f})")
+
+
+def test_a_measured_sample_ignores_the_one_lucky_run():
+    """The stat is a median, so one FAST run cannot pull the reading down.
+
+    This is the flake made reproducible without a loaded host. The old measure
+    kept the CHEAPEST of three runs, so a single pass the scheduler favoured --
+    a cache-warm one, a quiet microsecond -- became the whole reading, and the
+    ratio built on it was the host's luck. That is the flake: a literal
+    pattern, costing the same at both lengths, reported x8.9 against the 8.0
+    bound on a loaded host.
+
+    Pin the direction the flake took: four of five runs slow (50 ms), one fast
+    (0 s). The median reports the slow ones; a minimum reports the fast one
+    and calls the pattern cheap. The clock is patched, so this is the same on
+    every machine.
+    """
+    from unittest import mock
+
+    def fake_clock():
+        fake_clock.calls += 1
+        c = fake_clock.calls
+        # process_time is read twice per run: once before, once after.
+        run, is_start = (c - 1) // 2, c % 2 == 1
+        base = 1000.0 + run * 10.0
+        return base if is_start else base + (0.0 if run == 0 else 0.05)
+    fake_clock.calls = 0
+
+    with mock.patch.object(time, "process_time", fake_clock):
+        measured = C.cpu_seconds(lambda text: None, "x")
+    assert measured == pytest.approx(0.05), (
+        f"the reading was {measured:.4f}s from four 0.05 s runs and one 0.0 s "
+        "run: the cheap run became the reading, so the stat is a minimum, "
+        "not a median")
+
+
+def test_a_pattern_below_the_floor_passes_whatever_its_ratio():
+    """The floor's direction: a cost that never reaches the line is not a
+    growth measurement.
+
+    A literal answers a 4 kB and a 16 kB line without reading either, both in
+    tens of microseconds. Whatever ratio that produces on a loaded host, it
+    says nothing about whether the pattern backtracks -- and that is exactly
+    the verdict that flaked in CI (pattern[47], on an unrelated change).
+    """
+    literal = re.compile(r"\bGet-StoredCredential\b", re.IGNORECASE)
+    ratio, t_small, t_large = C.growth_ratio(
+        literal.search, " " + ";" * 4000, " " + ";" * 16000)
+    assert t_large < C.LINEAR_FLOOR_S, (
+        f"the literal cost {t_large:.6f}s on the LARGE line, at or above the "
+        f"floor of {C.LINEAR_FLOOR_S:.6f}s, so this case is not below it")
+    assert ratio == 0.0, (
+        f"a below-floor measurement reported a ratio of x{ratio:.1f} "
+        f"({t_small:.6f}s -> {t_large:.6f}s); that number is the host's noise")
+
+
+def test_the_floor_does_not_swallow_the_patterns_it_is_meant_to_measure():
+    """The floor must leave real growth measurable, or the suite is a no-op.
+
+    After the cheap patterns are passed over, what is left above the floor
+    must still be a set worth measuring: the deny tier as a whole, and the two
+    compiled alternations, reach it on the stress shapes. If that number
+    collapsed, the ratio tests above would pass about nothing.
+    """
+    measured = sum(
+        1 for pattern in _DEFAULT_BASH_DENY_PATTERNS
+        for make in _STRESS_SHAPES
+        if C.cpu_seconds(_search(pattern), make(4000)) >= C.LINEAR_FLOOR_S)
+    assert measured >= 8, (
+        f"only {measured} pattern/shape readings reach the "
+        f"{C.LINEAR_FLOOR_S:.0e}s floor, so the ratio tests measured almost "
+        "nothing")
+    for name, compiled in (("_LEAVING_BASH", _LEAVING_BASH),
+                           ("_BYPASS_HIGH_RISK_BASH", _BYPASS_HIGH_RISK_BASH)):
+        assert any(C.cpu_seconds(compiled.search, make(4000)) >= C.LINEAR_FLOOR_S
+                   for make in _STRESS_SHAPES), (
+            f"{name} never reaches the floor on any stress shape, so its "
+            "ratio test is measuring nothing")
 
 
 def test_the_shipped_pattern_is_not_the_catastrophic_one():
