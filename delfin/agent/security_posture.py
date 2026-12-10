@@ -273,10 +273,20 @@ def _audit_log() -> Layer:
         # so UNAVAILABLE refused every scheduled start. Degraded says what
         # is true -- written, not verified -- in the doctor, the settings
         # tab and `delfin-agent security posture`; a start is not refused.
-        return Layer("audit_log", "audit log", DEGRADED,
-                     f"{where} is writable; the chain is UNVERIFIED -- not "
-                     f"read ({size} bytes, over the {_CHAIN_SCAN_LIMIT}-byte "
-                     "posture limit -- `delfin-agent audit verify`)")
+        #
+        # A log this size is exactly what the writer's checkpoints are for
+        # (audit_log.CHECKPOINT_BYTES): the chain is verified from the last
+        # signed one to the end, which is bounded by construction, and the
+        # layer reports what that did and did not cover. The cap below is
+        # then only the answer for a log whose checkpoint is missing or not
+        # trusted -- and audit_log.verify says which, in a problem, so this
+        # branch is reached only for a log it could not start from.
+        bounded = _bounded_report(path)
+        if bounded is not None:
+            return _chain_layer(where, bounded, bounded=True)
+        # ``verify(bounded=True)`` itself could not run (it never raises, so
+        # this is the import or the interpreter): fall through to the full
+        # read, whose own failure is reported below.
     try:
         report = audit_log.verify(path)
     except Exception as exc:                     # noqa: BLE001
@@ -289,17 +299,61 @@ def _audit_log() -> Layer:
                      f"{where} is writable; the chain could not be read "
                      f"({type(exc).__name__}: {exc}) -- UNVERIFIED, "
                      "`delfin-agent audit verify`")
+    return _chain_layer(where, report, bounded=False)
+
+
+def _bounded_report(path: Path) -> Optional[dict]:
+    """``audit_log.verify(bounded=True)``, or None when it could not run.
+
+    One place decides that a start reads the chain the bounded way: the
+    probe below and nothing else. Never raises -- a verifier that raised
+    here would be reported by ``posture`` as an unread chain, which is the
+    same answer, but the reason would be lost.
+    """
+    try:
+        from . import audit_log
+        return audit_log.verify(path, bounded=True)
+    except Exception:                            # noqa: BLE001
+        # None (not {}) so the caller falls through to the full verify and
+        # whatever it says, rather than reading this as "verified, no
+        # problems" -- the full verify's own failure is UNAVAILABLE.
+        # best-effort: a start is refused there, so this cannot let one through.
+        return None
+
+
+def _chain_layer(where: str, report: dict, *, bounded: bool) -> Layer:
+    """The audit layer for a verify report, in the words the report supports.
+
+    A bounded report never yields ACTIVE-on-the-whole-chain: it says how far
+    back the check reached and leaves the rest to the sentence, so nobody
+    reads "chain intact" over bytes that were not read.
+    """
     problems = list(report.get("problems") or [])
     records = int(report.get("records") or 0)
+    since = int(report.get("verified_from") or 0)
     if problems:
         shown = "; ".join(
             f"line {p.get('line')}: {p.get('kind')}" for p in problems[:_PROBLEMS_SHOWN])
         more = (f" and {len(problems) - _PROBLEMS_SHOWN} more"
                 if len(problems) > _PROBLEMS_SHOWN else "")
+        if all(p.get("kind") == "checkpoint" for p in problems):
+            # Not a fault in the chain: the bounded check had nowhere
+            # trustworthy to start, so nothing was read. Saying "an edited
+            # line" here would accuse a log of a change nobody looked for.
+            return Layer("audit_log", "audit log", DEGRADED,
+                         f"{where} is writable; the chain is UNVERIFIED in "
+                         f"bounded time -- {problems[0].get('detail')}{more}"
+                         "\n`delfin-agent audit verify` reads it all")
         return Layer("audit_log", "audit log", DEGRADED,
                      f"{len(problems)} problem(s) in {records} record(s) at "
                      f"{where} ({shown}{more}) -- an edited, removed or "
                      "inserted line\n`delfin-agent audit verify`")
+    if bounded and since:
+        return Layer("audit_log", "audit log", DEGRADED,
+                     f"{where} is writable, verified since the checkpoint at "
+                     f"byte {since} ({records} record(s) after it); the bytes "
+                     "before it are covered by the checkpoint's signature, "
+                     "not re-read -- `delfin-agent audit verify` checks all")
     return Layer("audit_log", "audit log", ACTIVE,
                  f"{where} is writable, chain intact ({records} record(s))")
 

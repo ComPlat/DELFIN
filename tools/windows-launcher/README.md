@@ -15,10 +15,14 @@ All app text, terminal messages and instructions are in English.
 
 1. One Windows OpenSSH connection checks the launcher's two server scripts
    (`remote_bootstrap.sh`, `remote_launcher.py`) in
-   `~/.cache/delfin-launcher/<version>/` on the server and, when they are
-   there, runs the dashboard from them on that same connection. Only when they
-   are missing or differ (once per launcher version) does Windows `scp` copy
-   them there as plain files, and the dashboard connection opens once more.
+   `~/.delfin-launcher/<version>/` on the server and, when they are
+   there, runs the dashboard from them on that same connection. The first
+   start of a launcher version from this PC copies them first (its own `ssh`
+   login, the two files on its standard input, written into a fresh
+   owner-only folder), then starts; once the browser opens,
+   the PC notes that the server has them and later starts skip the copy. If a
+   start still finds them missing or changed, the app copies and connects once
+   more.
    Enter your password and OTP when the server requests them. The app does
    not store credentials or bypass MFA.
 2. DELFIN and its environment are discovered automatically. A verified existing
@@ -34,10 +38,11 @@ With **Remember login** (on by default) only the first connection to a server
 asks for the password; later connections log in with the remembered key.
 Without a key (first login, Remember login off, or a server that also requires
 a password/OTP for keys, such as a cluster with one-time codes), OpenSSH asks
-once per start. Only after a launcher update, when the server scripts are
-copied, does one start ask three times: the dashboard connection that finds
-no copy, the copy, and the dashboard connection again. The server can still request multiple
-authentication factors, retries or jump-host logins.
+once per start. Only the first start of a launcher version from this PC asks
+twice: the copy of the server scripts, then the dashboard connection. A
+one-time code works only once, so the second question needs the NEXT code.
+The SSH window comes to the front for these questions. The server can still
+request multiple authentication factors, retries or jump-host logins.
 Closing the browser does not close SSH or stop the dashboard.
 
 ## App, dashboard terminal and browser
@@ -190,10 +195,12 @@ passed explicitly into tmux for the dashboard and working shell.
 - Current DELFIN including the `--strict-port` option and a working dashboard.
 - An SSH server allowing TCP-to-Unix-socket forwarding (OpenSSH streamlocal forwarding).
 - Bash, `sha256sum` (GNU coreutils), and tmux for new persistent dashboards.
-- `scp` or the SFTP subsystem enabled in the SSH server (the usual default),
-  for copying the launcher's two scripts into `~/.cache/delfin-launcher/`.
-  Each launcher version uses its own folder (about 30 kB); old folders can be
-  deleted at any time.
+- `head`, `tail`, `mktemp` and `mv -T` (GNU coreutils), for writing the
+  launcher's two scripts into `~/.delfin-launcher/`. The home folder must be
+  the account's own and not writable by group or others (`chmod go-w ~`). Each launcher version uses its own
+  folder (about 40 kB); old folders can be deleted at any time, and so can a
+  `~/.cache/delfin-launcher/` left by an older launcher. `scp` or the SFTP
+  subsystem is needed only for **Update**, which downloads the app package.
 - A Python environment containing DELFIN and its dashboard dependencies.
 - Any explicitly selected working directory must exist.
 
@@ -544,9 +551,20 @@ covers every release signed with it.
   Agent/X11 forwarding, LocalCommand and connection multiplexing are disabled,
   for the script check and copy as for the dashboard connection.
 - The server scripts are plain files in an owner-only folder named after
-  their SHA-256 digests; before every start the app checks both full digests
-  on the server and copies them again if they differ. The SSH command line
-  carries only file paths and quoted data, no encoded code.
+  their SHA-256 digests, directly in the home folder: a folder such as
+  `~/.cache` may be writable by others, and whoever can rename entries in a
+  folder on the path could swap a script between check and start. A copy is
+  written into a fresh owner-only folder and takes the version's place only
+  once both digests match; no existing folder's mode is changed except the
+  launcher's own. The home folder must belong to the account and must not be
+  writable by its group or others (as sshd's StrictModes requires for key
+  logins); otherwise copy and start stop with a message and change nothing.
+  Before every start the app checks, on the server, that both
+  folders belong to the account and are owner-only, that both scripts are
+  plain files of the account that nobody else can write, and both full
+  digests; a failing step stops the start (nothing runs) and a missing or
+  changed copy is copied again. The SSH command line carries only file paths
+  and quoted data, no encoded code.
 - Dashboard and tunnel bind to loopback only. Mandatory dashboard token
   authentication remains enabled. Metadata ownership and private permissions
   are checked before handing off the token over authenticated SSH. A per-connection remote Unix

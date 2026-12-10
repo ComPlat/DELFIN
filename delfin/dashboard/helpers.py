@@ -7,6 +7,8 @@ import re
 
 import ipywidgets as widgets
 
+from delfin.common.units import HARTREE_TO_KCAL_MOL as _HARTREE_TO_KCAL_MOL
+
 from .constants import JOB_TIME_LIMITS
 
 
@@ -17,7 +19,6 @@ _NEB_TRAJECTORY_ROW_RE = re.compile(
     r'\s+([-+]?\d*\.?\d+(?:[eEdD][-+]?\d+)?)\s*$'
 )
 _BOHR_TO_ANGSTROM = 0.529177210903
-_HARTREE_TO_KCAL_MOL = 627.5094740631
 
 
 def js_string_literal(value):

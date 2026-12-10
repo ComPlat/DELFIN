@@ -217,6 +217,17 @@ class SlurmJobBackend(JobBackend):
             'DELFIN_NODE_MEM_MB': str(384 * 1024),
             'DELFIN_HIGHMEM_MB': str(2304 * 1024),
         },
+        # HAICORE@KIT: haicn1701-1712, 2 x 38 cores, 501600 MB, one partition
+        # (`normal`) and none for high memory, so a large job stays in it.
+        # The template's own defaults (cpu, highmem, 96 cores) are
+        # bwUniCluster's and name partitions HAICORE does not have.
+        'haicore': {
+            'DELFIN_PARTITION': 'normal',
+            'DELFIN_HIGHMEM_PARTITION': 'normal',
+            'DELFIN_NODE_CORES': '76',
+            'DELFIN_NODE_MEM_MB': '501600',
+            'DELFIN_HIGHMEM_MB': '501600',
+        },
     }
 
     # SLURM holds a job (state PENDING, reason "…requeued held") when the
@@ -484,7 +495,7 @@ class SlurmJobBackend(JobBackend):
 
     def _sbatch(self, job_dir, env_vars, time_limit, pal, mem_mb,
                 job_name, submit_script, *, gpu=None, partition=None,
-                array=None):
+                array=None, dependency=None):
         """Run sbatch with the given parameters.
 
         Parameters
@@ -498,6 +509,9 @@ class SlurmJobBackend(JobBackend):
         array : str or None
             SLURM job-array spec, e.g. ``"0-9"`` or ``"0-9%4"`` (max 4
             concurrent). Passed as ``--array=<array>`` when set.
+        dependency : str or None
+            A job id this job waits for: ``--dependency=afterok:<id>`` with
+            ``--kill-on-invalid-dep=yes``, so it is removed when that job fails.
         """
         try:
             time_limit = normalize_time_limit(time_limit)
@@ -610,6 +624,8 @@ class SlurmJobBackend(JobBackend):
             cmd.append(f'--partition={partition}')
         if array:
             cmd.append(f'--array={array}')
+        if dependency:
+            cmd += [f'--dependency=afterok:{dependency}', '--kill-on-invalid-dep=yes']
         cmd.append(str(submit_script))
         result = subprocess.run(
             cmd,
@@ -776,6 +792,11 @@ class SlurmJobBackend(JobBackend):
         env_vars = self._append_extra_env(env_vars, extra_env)
         env_vars = self._append_tool_exports(env_vars)
         submit_script = self.submit_templates_dir / 'submit_delfin.sh'
+        staged = self._submit_global_opt_stages(
+            job_dir, job_name, mode, override, env_vars, time_limit,
+            pal_used, mem_used, submit_script)
+        if staged is not None:
+            return staged
         gpu, partition, refusal = self._mlip_goat_gpu(
             job_dir, submit_script, time_limit, pal_used, mem_used)
         if refusal:
@@ -785,6 +806,72 @@ class SlurmJobBackend(JobBackend):
             job_name, submit_script, gpu=gpu, partition=partition,
         )
         return SubmitResult(result.returncode, result.stdout, result.stderr)
+
+    def _submit_global_opt_stages(self, job_dir, job_name, mode, override, env_vars,
+                                  time_limit, pal, mem_mb, submit_script):
+        """An MLIP GOAT run as a GPU job for GOAT and a CPU job for the rest; None otherwise.
+
+        delfin/workflows/gpu_stage.py: the GPU job runs the workflow up to
+        GOAT and records the result; the CPU job, ``--dependency=afterok`` on
+        it, keeps that structure and runs the rest with the same PAL, maxcore
+        and time limit on the CPU partitions. The GPU job gets
+        ``global_opt_time_limit`` when CONTROL sets one, else 30 minutes
+        (gpu_stage.DEFAULT_STAGE_TIME), which the short GPU partitions take. A recalc whose
+        start.txt is still GOAT's result for this CONTROL is one CPU job.
+        The CPU job's id is the last line of stdout, where every caller reads
+        the job id; the GPU job is named on the line before it.
+        """
+        from delfin.workflows import gpu_stage
+
+        try:
+            control = (Path(job_dir) / 'CONTROL.txt').read_text(
+                encoding='utf-8', errors='replace')
+        except OSError:
+            return None
+        method = gpu_stage.split_applies(control)
+        if not method:
+            return None
+        cpu_env = f'{env_vars},{gpu_stage.STAGE_ENV}={gpu_stage.AFTER_GLOBAL_OPT}'
+        is_recalc = str(mode).startswith('delfin-recalc') or bool(override)
+        if is_recalc and gpu_stage.reusable(control, job_dir):
+            result = self._sbatch(job_dir, cpu_env, time_limit, pal, mem_mb,
+                                  job_name, submit_script)
+            note = (f'GOAT stage: start.txt is still the GPU job\'s GOAT result '
+                    f'({gpu_stage.MARKER}); this recalc runs on CPUs only.\n')
+            return SubmitResult(result.returncode,
+                                note + (result.stdout or '') if result.returncode == 0
+                                else result.stdout, result.stderr)
+        gpu_time = gpu_stage.stage_time_limit(control, time_limit)
+        gpu, partition, refusal = self._mlip_goat_gpu(
+            job_dir, submit_script, gpu_time, pal, mem_mb)
+        if refusal:
+            return SubmitResult(1, '', refusal)
+        gpu_env = f'{env_vars},{gpu_stage.STAGE_ENV}={gpu_stage.GLOBAL_OPT}'
+        first = self._sbatch(job_dir, gpu_env, gpu_time, pal, mem_mb,
+                             f'{job_name}_goat', submit_script,
+                             gpu=gpu, partition=partition)
+        gpu_job = self._job_id_from_submit(first.stdout) if first.returncode == 0 else None
+        if not gpu_job:
+            return SubmitResult(first.returncode or 1, first.stdout, first.stderr)
+        second = self._sbatch(job_dir, cpu_env, time_limit, pal, mem_mb,
+                              job_name, submit_script, dependency=gpu_job)
+        if second.returncode != 0 or not self._job_id_from_submit(second.stdout):
+            # No CPU job to follow it: the GPU job would hold a GPU for nothing.
+            subprocess.run(['scancel', gpu_job], capture_output=True, text=True)
+            return SubmitResult(
+                second.returncode or 1, second.stdout,
+                (second.stderr or '') + f'\nThe GOAT job {gpu_job} on the GPU was '
+                'cancelled: the workflow job after it could not be submitted.')
+        kept = [line for line in (first.stdout or '').splitlines()
+                if line.strip() and not re.search(r'Submitted batch job', line)]
+        note = (f'GOAT stage: job {gpu_job} runs GOAT ({method}) on a GPU '
+                f'({partition}, {gpu_time}); the workflow job below starts on CPUs '
+                'when it has finished.')
+        if not gpu_stage.control_values(control).get(gpu_stage.TIME_KEY):
+            note += (f' {gpu_time} is the default GPU time; a GOAT that needs longer '
+                     f'needs {gpu_stage.TIME_KEY} in CONTROL.txt.')
+        return SubmitResult(0, '\n'.join(kept + [note, (second.stdout or '').strip()]) + '\n',
+                            second.stderr)
 
     def _mlip_goat_gpu(self, job_dir, submit_script, time_limit, pal, mem_mb):
         """``(gres, partitions, refusal)`` for a DELFIN job, all None but for an MLIP GOAT.
@@ -1308,14 +1395,44 @@ class SlurmJobBackend(JobBackend):
             'reason_code': reason_code, 'reason': reason,
         }
 
+    @staticmethod
+    def _goat_stage_of(job_id) -> str | None:
+        """The GPU job a waiting workflow job depends on for its GOAT, else None.
+
+        A run sent as a GPU job and a CPU job (``_submit_global_opt_stages``)
+        is shown and cancelled by the CPU job's id. Only a job named
+        ``<name>_goat`` that this job waits on with ``afterok`` counts, so a
+        dependency the person set up themselves is never touched.
+        """
+        def show(job):
+            try:
+                return subprocess.run(['scontrol', 'show', 'job', str(job)],
+                                      capture_output=True, text=True,
+                                      timeout=15).stdout or ''
+            except Exception:
+                return ''
+
+        own = show(job_id)
+        name = re.search(r'\bJobName=(\S+)', own)
+        dep = re.search(r'\bDependency=afterok:(\d+)', own)
+        if not (name and dep):
+            return None
+        if re.search(rf'\bJobName={re.escape(name.group(1))}_goat(\s|$)', show(dep.group(1))):
+            return dep.group(1)
+        return None
+
     def cancel_job(self, job_id) -> Tuple[bool, str]:
         try:
+            goat_job = self._goat_stage_of(job_id)
             result = subprocess.run(
-                ['scancel', str(job_id)],
+                ['scancel', str(job_id)] + ([goat_job] if goat_job else []),
                 capture_output=True, text=True,
             )
             if result.returncode == 0:
                 self._invalidate_jobs_cache()
+                if goat_job:
+                    return True, (f'Job {job_id} cancelled successfully, with the GOAT '
+                                  f'job {goat_job} on the GPU it was waiting for.')
                 return True, f'Job {job_id} cancelled successfully.'
             else:
                 return False, f'Error cancelling job {job_id}: {result.stderr or result.stdout}'

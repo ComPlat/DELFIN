@@ -32,11 +32,18 @@ from pathlib import Path
 import ipywidgets as widgets
 
 from delfin.cluster_bench.provenance import MODES, TOOLS, cbatch_effective_timeout
+from delfin.common.control_validator import SMILES_CONVERTER_MODES
 
 #: Dropdown label -> ``delfin cluster`` tool name, in the order of the editor's buttons.
-CB_TOOL_CHOICES = (("MANTA", "manta"), ("ARCHITECTOR", "architector"),
-                   ("MOLSIMPLIFY", "molsimplify"), ("MACE", "mace"), ("RXEMBED", "rxembed"),
-                   ("MOLASSEMBLER", "molassembler"), ("METALLOGEN", "metallogen"))
+#: Derived from the one converter list: every mode except QUICK and NORMAL --
+#: a constructor comparison, so the two plain builders are not in it -- and only
+#: the constructors the cluster batch has a worker for (delfin.cluster_bench.
+#: provenance.TOOLS).
+CB_TOOL_CHOICES = tuple(
+    (mode, mode.lower())
+    for mode in SMILES_CONVERTER_MODES
+    if mode not in ("QUICK", "NORMAL") and mode.lower() in TOOLS
+)
 CB_RUNS_SUBDIR = "construction_batch"
 
 
@@ -171,6 +178,8 @@ CB_MODE_HELP = {
     ("molassembler", "default"): "every stereoisomer, ten distance-geometry conformers each",
     ("metallogen", "common"): "every donor arrangement on the usual polyhedra, GFN2-xTB via ORCA",
     ("metallogen", "all"): "as common, on every geometry MetalloGen knows for the site count",
+    ("mecobi", "relax"): "every isomer MeCoBi builds, each relaxed with its own GFN2-xTB (as shipped)",
+    ("mecobi", "construction"): "as relax, without the relaxation (construction only)",
 }
 #: ``delfin cluster slurm`` defaults the panel shows instead of leaving them implicit.
 CB_DEFAULT_WALL = "72:00:00"
@@ -639,8 +648,7 @@ def create_construction_batch_panel(ctx, batch_text_widget) -> widgets.Accordion
         status_html, command, out,
     ])
     acc = widgets.Accordion(children=[body])
-    acc.set_title(0, "Construction batch (MANTA / ARCHITECTOR / MOLSIMPLIFY / MACE / RXEMBED / "
-                     "MOLASSEMBLER / METALLOGEN)")
+    acc.set_title(0, "Construction batch (" + " / ".join(label for label, _t in CB_TOOL_CHOICES) + ")")
     acc.selected_index = None
     acc.construction_batch_widgets = {
         "tool": tool, "mode": mode, "run_name": run_name, "list_path": list_path,

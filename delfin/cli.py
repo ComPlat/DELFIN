@@ -1686,6 +1686,7 @@ def main(argv: list[str] | None = None) -> int:
         return _chain_main(arg_list[1:])
 
     _load_full_cli_dependencies()
+    from delfin.workflows.gpu_stage import GlobalOptStageDone
 
     if arg_list and arg_list[0] == "cleanup":
         return _run_cleanup_subcommand(arg_list[1:])
@@ -2414,6 +2415,12 @@ def main(argv: list[str] | None = None) -> int:
         # still belong to the CONTROL recorded before it.
         if run_control_text is not None and (not RECALC_MODE or smart_recalc.smart_mode_enabled()):
             recalc_control.record_completed_run(workspace_root, run_control_text, run_geometry_text)
+        return _finalize(0)
+    except GlobalOptStageDone as done:
+        # The GPU job of an MLIP GOAT run ends here; the CPU job after it
+        # runs the rest (delfin/workflows/gpu_stage.py). Not a completed
+        # run: nothing is recorded for recalc_control.
+        logger.info("%s", done)
         return _finalize(0)
     except KeyboardInterrupt:
         logger.warning("Execution interrupted by user; shutting down...")

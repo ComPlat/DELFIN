@@ -686,6 +686,14 @@ def caps_room(provider: str, cfg: dict | None = None,
     return _room(cfg)
 
 
+#: The stage's hold markers, written as ``<root>/<run>/<tid>.<name>``: a member
+#: one of them stands against is held (endpoint-failed, no deliverable, dirty
+#: work, a start that failed twice), and a resume is the way out of every one
+#: (``resume``'s and ``_launch_resume``'s unlink). One tuple, so the two
+#: places that clear them and ``wave.status`` cannot disagree about the set.
+HOLD_MARKERS = ("endpoint_failed", "no_deliverable", "dirty", "start_failed")
+
+
 def _resume_queue_path() -> Path:
     return root() / "resume_queue.json"
 
@@ -913,7 +921,7 @@ def _launch_resume(run: str, tid: str, *, note: str = "", fresh: bool = False,
     # the drain's launch never removed the re-written marker: the member ran
     # on and stayed "held as endpoint-failed" to every later tick, invisible
     # to ask, real-run and final forever (2026-12-03 review, probe B).
-    for _hold in ("endpoint_failed", "no_deliverable", "dirty", "start_failed"):
+    for _hold in HOLD_MARKERS:
         try:
             (run_dir(run) / f"{tid}.{_hold}").unlink()
         except FileNotFoundError:
@@ -1913,7 +1921,7 @@ def resume(run: str, tid: str, note: str = "", *, fresh: bool = False,
     # the launch itself (2026-12-03 review, probe B: the marker the drain
     # left behind made the member "held as endpoint-failed" to every later
     # tick, invisible forever).
-    for _hold in ("endpoint_failed", "no_deliverable", "dirty", "start_failed"):
+    for _hold in HOLD_MARKERS:
         try:
             (run_dir(run) / f"{tid}.{_hold}").unlink()
         except FileNotFoundError:

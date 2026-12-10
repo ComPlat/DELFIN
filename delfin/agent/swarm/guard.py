@@ -627,6 +627,177 @@ _AFTER_A_HOST_STOP = (
     "left its load or memory envelope), not by a review of your work. Go on "
     "where you stopped.")
 
+_AFTER_A_REBOOT = (
+    "The host rebooted while your session was running, so it was ended by "
+    "the machine going down, not by a review of your work. Your worktree "
+    "and every commit on your branch are intact. Go on where you stopped.")
+
+
+def _boot_epoch() -> float | None:
+    """When this machine booted, from the product's one reader of it.
+
+    A seam, so a case can state the boot moment it is about instead of
+    measuring the host it runs on (``proc_identity.boot_epoch``).
+    """
+    from .. import proc_identity
+    return proc_identity.boot_epoch()
+
+
+def _launched_before_boot(a: dict, boot: float) -> bool:
+    """Whether the member's session was launched BEFORE the host booted.
+
+    A reboot can only cut a session that was running when the machine went
+    down, and that session began in the previous boot. A member launched in
+    THIS boot was not ended by it, however old its log reads: an old mtime
+    alone is not that evidence (a log can be backdated or copied, and on a
+    host booted minutes ago every log from before the boot is "older" than
+    it -- measured on a freshly started CI runner, where a member killed in
+    this boot was resumed as a reboot victim instead of being named ended).
+
+    ``started`` is the wall-clock moment ``wave._launch`` records. A record
+    without a readable one answers False, the direction that resumes nobody,
+    for the same reason as :func:`_log_stopped_before_boot`.
+    """
+    started = a.get("started")
+    if isinstance(started, bool) or not isinstance(started, (int, float)):
+        return False
+    return float(started) < boot
+
+
+def _log_stopped_before_boot(a: dict, boot: float) -> bool:
+    """Whether the member's log stopped growing before the host booted.
+
+    The evidence that separates an ending the reboot caused from one the
+    member chose: nothing was written after the machine came back, so nothing
+    ran after it. A log that cannot be stat'ed is NOT evidence of that -- it
+    answers False, and the member keeps whatever its stage would have done.
+
+    False is the answer that resumes NOBODY, and that is the point: this
+    decision spends a member's error-resume budget and starts work in its
+    worktree, so it needs positive evidence, never the absence of a reading.
+    A log that is gone, or a record that names no ``log`` at all, is not a
+    reading; answering True there would start a member on nothing.
+
+    The case ``test_a_member_whose_log_cannot_be_read_is_not_resumed`` pins
+    this direction at the tick: with the member's log deleted it must not be
+    resumed, so a mutant that flips this ``return`` is killed.
+    """
+    try:
+        log = Path(a["log"])
+        if log.stat().st_mtime >= boot:
+            return False               # the cheap reading first: no parse of a live-era log
+        if wave._last_result(log):
+            # The session wrote its closing result line: it ENDED, it was not
+            # cut. Its stage owns that ending; a resume here would give a
+            # finished member new work.
+            return False
+        return True
+    except (OSError, KeyError, TypeError):
+        return False
+
+
+def _resume_after_a_reboot(st: dict) -> list[dict]:
+    """Resume ONCE the members a host reboot ended, and say so per member.
+
+    The case (measured 2026-12-08): the host went down and seven members --
+    four integrators, a lander and two arms -- stood "ended" with no
+    ``<tid>.final``, so every stage waiting on them waited for ever, and
+    each was resumed by hand. The tick resumed members only after its OWN
+    emergency stop (``clear_stop``), and a reboot writes no stop mark at all:
+    the processes are simply gone.
+
+    A member counts when all five hold:
+      * its run is one this tick drives (``state["driven"]``) -- a root may
+        hold runs another tool started, whose members are not ours to resume;
+      * its process is gone (``wave.member_alive`` false);
+      * it was launched BEFORE this boot (``_launched_before_boot``): a
+        session started in this boot was not cut by it;
+      * its log stopped growing BEFORE this boot and holds no closing
+        ``result`` line -- the session was cut, not finished
+        (``_log_stopped_before_boot``);
+      * it is neither final nor held (a held member waits on a person, and a
+        hold marker is that person's business -- ``wave.HOLD_MARKERS``).
+
+    A member a person stopped is refused by ``wave.resume`` itself, which is
+    the one place that decides it; this function does not restate the rule,
+    it goes through the one resume path (``via_queue``, as ``clear_stop``
+    does) so the caps and the host's room decide when it launches.
+
+    ONCE is what ``st["resumed_after_boot"]`` keeps: one entry per member,
+    stamped with the boot it was resumed after, so a second tick in the same
+    boot does not resume it again, and a member that ended again after the
+    NEXT boot is new work for that boot. A member the boot did not end is not
+    in it at all. The record lives in the tick's own state, next to the
+    holds, so restarting the tick service does not lose it.
+
+    ``st`` is the pass's OWN state object, not a fresh ``_load``: the tick
+    reads it once, changes it through the pass and saves it at the end
+    (``_save(st)`` just before this call), and a second read here would be
+    the store-damage case F7 measured -- one pass writing over what another
+    reader had already quarantined.
+    """
+    boot = _boot_epoch()
+    if boot is None:
+        return []                      # no boot moment to judge by: nothing is claimed
+    done = dict(st.get("resumed_after_boot") or {})
+    out: list[dict] = []
+    changed = False
+    for run in wave.runs():
+        try:
+            state = wave.load_state(run)
+        except wave.WaveError:
+            continue
+        if state.get("driven") is not True:
+            continue                   # not this tick's run to resume
+        d = wave.run_dir(run)
+        for tid, a in state["agents"].items():
+            key = f"{run}/{tid}"
+            mark = done.get(key) or {}
+            if mark.get("boot") == boot:
+                # Resumed after THIS boot already -- whether it launched then
+                # or was queued and launched a tick later. The record is the
+                # once, so it is compared on the boot ALONE: the stamped time
+                # and the member's ``started`` cannot be compared (a queued
+                # entry is stamped before its launch, so ``started`` is always
+                # the newer of the two -- and the comparison then resumed a
+                # member it had just resumed, once a minute).
+                continue
+            if wave.member_alive(a) or (d / f"{tid}.final").exists():
+                continue               # running, or its stage is done with it
+            if any((d / f"{tid}.{h}").exists() for h in wave.HOLD_MARKERS):
+                continue               # held for a person, not for the tick
+            if not _launched_before_boot(a, boot):
+                continue               # launched in this boot: this boot cannot have cut it
+            if not _log_stopped_before_boot(a, boot):
+                continue               # it ended after the boot: not the reboot's doing
+            try:
+                got = wave.resume(run, tid, _AFTER_A_REBOOT, via_queue=True)
+            except (wave.WaveError, OSError) as exc:
+                out.append({"run": run, "id": tid, "resumed": False,
+                            "error": f"{type(exc).__name__}: {str(exc)[:160]}"})
+                continue
+            out.append(got)
+            if not (got.get("resumed") or got.get("queued")):
+                # Refused, and by the rules rather than by this tick: a member
+                # a person stopped (``wave.resume``'s decision, not restated
+                # here) or one that started meanwhile. Said, never recorded as
+                # this boot's resume -- the record is what makes it ONCE, and
+                # a refusal is not a resume.
+                continue
+            # Recorded even when ``resume`` only queued it (``resumed: False``,
+            # ``queued: True``): the request IS the once, and a second tick
+            # that asked again would put the same member on the queue twice.
+            done[key] = {"boot": boot, "at": _now(),
+                         "why": str(got.get("why") or "resumed")[:200]}
+            changed = True
+            wave.record(run, "resumed_after_reboot", tid,
+                        why=str(got.get("why") or "")[:200],
+                        boot=round(boot))
+    if changed:
+        st["resumed_after_boot"] = done
+        _save(st)
+    return out
+
 
 def _release_lost_holds() -> None:
     """Lift the lost-holds mark (``_lost_holds``) on a person's decision.
@@ -986,6 +1157,11 @@ def _tick(start_tasks: bool) -> dict:
     # holds live in the tick's state, so a restarted tick inherits them.
     did["model_holds"] = _holds(st, _now())
     _save(st)                    # the starter reads the holds from disk
+    # A host that went down under a member writes no stop mark: its processes
+    # are simply gone. Asked BEFORE the drain, so the resume it puts on the
+    # queue launches in this same pass and the stage waiting on that member
+    # waits one tick, not one tick per member. ONCE per member per boot.
+    did["reboot_resumes"] = _resume_after_a_reboot(st)
     # Queued resumes launch before and between the runs' start loops: a
     # resume waiting for room under the caps is the end of an existing
     # member's work and outranks a fresh start of a queued task for the
