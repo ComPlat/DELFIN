@@ -201,21 +201,28 @@ def test_a_lab_request_is_listed_with_its_own_kind(lab_home, monkeypatch, capsys
     assert listed[0].get("source_kind") == "lab", listed[0]
 
 
-def test_an_agent_session_still_cannot_grant(lab_home, monkeypatch):
-    """The person's click is the approval: inside an agent session the
-    grant refuses, through the same functions the dashboard calls."""
-    rec = _file_eln_write(lab_home.parent, monkeypatch)
-    monkeypatch.setenv("DELFIN_AGENT_SESSION", "sess-1")
-    from delfin.lab import eln_write
+def _a_session_facing_question(tmp_path, monkeypatch):
+    """Publish one real session-facing question -- the kind of row the model
+    already listed before this change.
 
-    with pytest.raises(eln_write.WriteRefused):
-        eln_write.grant(rec["id"])
+    Driven through ``terminal_confirm.publish_waiting``, the product's own
+    writer for a question a session parks in the room, so the record has the
+    shape its three readers agree on. The room is redirected because
+    ``_PENDING_DIR`` is fixed at import: setting HOME alone would leave the
+    record in the developer's real directory.
+    """
+    from delfin.agent import terminal_confirm as tc
+
+    room = tmp_path / "pending"
+    monkeypatch.setattr(tc, "_PENDING_DIR", room)
+    path = tc.publish_waiting(surface="terminal", kind="ask", tool="bash",
+                              command="ls -l", payload={"text": "allow ls?"})
+    assert path is not None, "the question must be published"
+    return tc.request_id_of(path)
 
 
-def test_the_control_row_is_still_listed(lab_home, monkeypatch, capsys):
-    """Control (passes on base too): a session-facing request -- the kind
-    of row the model already read before this change -- keeps the shape
-    it was rendered in before."""
+def _approval_rows(capsys, monkeypatch):
+    """Run the product verb and read the rows it printed, as a person does."""
     from delfin.agent import cli
 
     monkeypatch.setattr(sys, "argv", ["delfin-agent", "ops", "approvals"])
@@ -223,8 +230,87 @@ def test_the_control_row_is_still_listed(lab_home, monkeypatch, capsys):
         cli.main(["ops", "approvals"])
     except SystemExit:
         pass
-    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()
+    return [json.loads(line) for line in capsys.readouterr().out.splitlines()
             if line.strip().startswith("{")]
-    for row in rows:
-        assert "tool" in row and "summary" in row, (
-            f"the session-facing row shape changed: {row!r}")
+
+
+def test_a_job_request_is_offered_for_removal_and_never_granted_by_a_session(
+        lab_home, tmp_path, monkeypatch, capsys):
+    """RED on base: a job's request reaches the model, is offered the removal
+    click when its filer is gone, and the grant still refuses inside a
+    session -- the person's click is the approval.
+
+    Two halves in one test on purpose: the base lists no job row at all, so
+    the grant half cannot be reached there either. A test that only asserted
+    the refusal would pass on the base without ever exercising the change.
+    """
+    rec = _file_eln_write(lab_home.parent, monkeypatch)
+    from delfin.lab import eln_write, store
+
+    with store.state() as doc:
+        doc.setdefault("eln_writes", {})[rec["id"]].update(
+            {"pid": 999999999, "proc_start": "", "host": ""})
+    rows = _approval_rows(capsys, monkeypatch)
+    listed = [r for r in rows if r.get("id") == rec["id"]]
+    assert listed, (
+        f"the request {rec['id']} filed by a job is not in the model; "
+        f"rows={rows!r}")
+    assert listed[0].get("offer") == "remove", (
+        "a request whose filing process is provably gone is offered the "
+        "removal click, never granted automatically")
+
+    monkeypatch.setenv("DELFIN_AGENT_SESSION", "sess-1")
+    with pytest.raises(eln_write.WriteRefused):
+        eln_write.grant(rec["id"])
+
+
+def test_a_row_is_not_called_ended_when_the_question_cannot_be_answered(
+        lab_home, monkeypatch, capsys):
+    """RED on base: when the process check itself fails, the row is listed
+    and NOT offered for removal -- the mark fails closed.
+
+    ``_job_ended`` answers False wherever the question cannot be asked, and
+    that is the direction to keep: a check that raised and answered "ended"
+    would offer to remove a request whose job is still waiting on it.
+    """
+    rec = _file_eln_write(lab_home.parent, monkeypatch)
+    from delfin.agent import terminal_confirm as tc
+
+    def _cannot_say(_rec):
+        raise OSError("the kernel will not say")
+
+    monkeypatch.setattr(tc, "_asker_is_gone", _cannot_say)
+    rows = _approval_rows(capsys, monkeypatch)
+    listed = [r for r in rows if r.get("id") == rec["id"]]
+    assert listed, (f"the job's request {rec['id']} is not listed; "
+                    f"rows={rows!r}")
+    assert listed[0].get("job_ended") is False, (
+        "a check that could not answer must not call the job ended")
+    assert listed[0].get("offer") == "", (
+        "nothing may be offered for removal on a guess")
+
+
+def test_the_control_row_is_still_listed(lab_home, tmp_path, monkeypatch, capsys):
+    """Control, green on base too: a session-facing question -- the kind of
+    row the model already read before this change -- is still listed, with
+    its tool and summary, and is not offered the removal click.
+
+    It passes on both trees because it protects what must NOT change: the
+    two session-facing sources still feed the model, and the job-ended mark
+    is not widened onto a row whose filer is this live process. It would
+    fail the moment either source was dropped or every row were offered for
+    removal.
+    """
+    qid = _a_session_facing_question(tmp_path, monkeypatch)
+    _file_eln_write(lab_home.parent, monkeypatch, name="a-job-row")
+    rows = _approval_rows(capsys, monkeypatch)
+    listed = [r for r in rows if r.get("id") == qid]
+    assert listed, (f"the session-facing question {qid} is no longer listed; "
+                    f"rows={rows!r}")
+    row = listed[0]
+    assert row.get("tool") == "bash", row
+    assert row.get("summary") == "ls -l", row
+    assert row.get("offer", "") == "", (
+        "this process filed it and is still running: a live request is never "
+        "offered for removal -- a wrong 'ended' would remove a question the "
+        "session waits on")
