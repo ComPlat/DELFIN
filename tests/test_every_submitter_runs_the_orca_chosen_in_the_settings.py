@@ -44,6 +44,10 @@ def home(tmp_path, monkeypatch):
     for key in ("DELFIN_ORCA_BASE", "ORCA_BINARY", "ORCA_PATH", "DELFIN_ORCA_BINARY",
                 "ORCA_DIR"):
         monkeypatch.delenv(key, raising=False)
+    # The product also searches fixed system directories (/opt/orca, module
+    # trees); a host that has an ORCA there must not appear in the fixture.
+    monkeypatch.setattr("delfin.runtime_setup.discover_system_tool_candidates",
+                        lambda *a, **k: [])
     from delfin import qm_runtime
     if hasattr(qm_runtime, "clear_resolver_cache"):
         qm_runtime.clear_resolver_cache()
