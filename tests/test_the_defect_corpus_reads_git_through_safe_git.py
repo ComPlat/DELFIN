@@ -1,8 +1,8 @@
 """The defect corpus's own git read goes through safe_git.
 
-``review_defects.unresolved`` runs ``git cat-file`` against a checkout -- the
-repository ``module_corpus`` resolved, which on a person's machine is their
-own checkout. That is the case ``delfin/agent/safe_git.py`` exists for: git
+``review_defects.missing_commits`` runs ``git cat-file`` against a checkout --
+the repository ``rebuild_archive`` regenerates the shipped diffs from, which
+on a person's machine is their own checkout. That is the case ``delfin/agent/safe_git.py`` exists for: git
 run plainly executes whatever the repository's local configuration and
 attributes name (fsmonitor, hooks, clean/smudge filters, textconv, an ssh
 command, a credential helper) with the person's rights and outside every
@@ -11,7 +11,7 @@ cage. ``subprocess.run(["git", ...])`` is exactly the shape
 
 This file drives the FUNCTION, because that module-wide invariant cannot see
 a ``subprocess.run`` the corpus is never asked to execute. Both cases below
-run the real ``unresolved`` against a real temporary repository.
+run the real ``missing_commits`` against a real temporary repository.
 """
 import subprocess
 
@@ -37,10 +37,10 @@ def _repo_with_one_commit(tmp_path):
     return repo, git("rev-parse", "HEAD").stdout.strip()
 
 
-def test_unresolved_asks_safe_git_not_a_plain_subprocess(tmp_path, monkeypatch):
+def test_the_commit_check_asks_safe_git_not_a_plain_subprocess(tmp_path, monkeypatch):
     """Every commit check is a safe_git call, and none is a bare ``subprocess``.
 
-    Fails on the base: ``review_defects.unresolved`` called
+    Fails on the base: the commit check (then ``unresolved``) called
     ``subprocess.run(["git", "cat-file", "-e", ...])`` directly, so no
     safe_git call was recorded at all -- the repository's own configuration
     would have been honoured, including anything it names to run.
@@ -58,7 +58,7 @@ def test_unresolved_asks_safe_git_not_a_plain_subprocess(tmp_path, monkeypatch):
     monkeypatch.setattr(safe_git, "run", recording_run)
     monkeypatch.setattr(review_defects, "commits", lambda: [sha])
 
-    assert review_defects.unresolved(repo=repo) == []
+    assert review_defects.missing_commits(repo) == []
     assert asked == [(["cat-file", "-e", f"{sha}^{{commit}}"], str(repo))], asked
 
 
@@ -73,4 +73,4 @@ def test_a_commit_the_checkout_cannot_show_is_still_named(tmp_path, monkeypatch)
     missing = "0" * 40
     monkeypatch.setattr(review_defects, "commits", lambda: [sha, missing])
 
-    assert review_defects.unresolved(repo=repo) == [missing]
+    assert review_defects.missing_commits(repo) == [missing]

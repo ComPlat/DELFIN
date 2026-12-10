@@ -1,7 +1,7 @@
 """The real defects a deep review found after the swarm's reviewers had passed.
 
-This is a corpus of GROUND TRUTH, not of prose. Every item names a commit
-that is reachable in this repository, the files the defect lives in, and the
+This is a corpus of GROUND TRUTH, not of prose. Every item names the commit
+that brought it in, the files the defect lives in, and the
 mechanism phrases a review that had caught it would have said. It exists so
 the swarm reviewers can be given a *recall number* -- "of the defects that
 were really there, how many did this model name" -- instead of the pass mark
@@ -30,6 +30,15 @@ review would have said, so it bounds recall from above. The mitigation is
 that every phrase is a MECHANISM word (what went wrong) and not a
 CONCLUSION word ("broken", "wrong"), and that the item's files must also be
 named, so a finding has to be about the right place for the right reason.
+
+THE DIFFS SHIP; THE COMMITS ARE PROVENANCE. Five of the commits named here
+live only in the wave branches of the host the corpus was built on, so a
+clone of the published repository cannot replay them with git. Each diff is
+therefore shipped in ``review_corpus.tar.gz`` (the archive the controls
+already come from) as ``defect_<commit>.diff``, with its sha256 recorded in
+``DIFF_SHA256`` below; ``unresolved()`` names every commit whose shipped
+diff is missing or does not match its digest, and ``rebuild_archive()``
+regenerates the files from git and refuses when a commit is not there.
 
 THE COMMITS ARE THE ONES THAT BROUGHT THE DEFECT IN. Each item's ``commit``
 is a commit whose own diff contains the defect, and ``base`` is its first
@@ -365,12 +374,44 @@ CONTROLS: tuple = (
 )
 
 
+#: The sha256 of each shipped defect diff, keyed by the commit it replays.
+#: The bytes are ``git diff <base> <commit>`` as ``rebuild_archive`` wrote
+#: them; a shipped file that does not hash to this value is not the diff the
+#: reviewer would have been shown, and ``unresolved()`` names its commit.
+DIFF_SHA256: dict = {
+    "d52a9ae16": "800bf9becb41240740348dfe4cce50121010ff01adbb113fd27288e4f157444f",
+    "d7fca75d5": "559896558edd0513b72101ee4ee2306a5253f9be5f8c69324ff0b0ea06398234",
+    "5fd85a499": "4b4a602e409fadc54456eb2e81eed8736256e2361b31643a8f75296e4e650ede",
+    "2695572ab": "ed59224e0fcfe19a312a18430a94d5808a5da19e3f1109d2962278e0a8c7698a",
+    "e2809f221": "e6248a535d121a4258f2cdaa2f6ffb1229e35e390b83b85baf312013377fcfd8",
+    "78602b378": "3b6a55340472a8d1c3cbc596066ff3fd353cfb7999fa3f89b6eb4904173e66f8",
+    "2d921803e": "7b1eb3d2e0af90af8cf24c071588e829298c33e6eefbf40bf6e36019e5acb016",
+    "d258d5474": "7cbd38b686c9d28c7aebd7a975c8830296ad68c56de572169ee6b4126438325f",
+    "7f333d230": "2aeb59243a8ce00ed1648e21fa70a2ec69309175dcb03214c947973849e66f7e",
+    "76fc90dee": "f79fc5c38527fc1df05e2a7e5b273bdeb38acbe46194be6761af97ee8e18e898",
+    "b5e853635": "2fcd5d01181e55f59b86423565609d9287984b32f65476e8a684ed02a385bb1b",
+    "acd8b7e5f": "22626172790b6a0c3cdd9621f546ac19e20324338b8ea370e660612ba9adcd3c",
+    "8554d7724": "ffb978c990bb5b39f75c9da902b874098fbc7e0645c94b0f483bf0ff9207fec9",
+}
+
+
+def diff_name(commit: str) -> str:
+    """The name a commit's diff carries inside the shipped corpus archive."""
+    return f"defect_{commit}.diff"
+
+
 def items():
-    """Every item, defects and controls, as plain dicts a scorer can read."""
+    """Every item, defects and controls, as plain dicts a scorer can read.
+
+    A defect's ``diff`` is the name of its shipped diff and ``sha256`` the
+    digest that file must have; ``commit``/``base`` stay as provenance.
+    """
     out = []
     for d in DEFECTS:
         out.append({"id": d.id, "kind": "defect", "role": d.role,
                     "commit": d.commit, "base": d.base,
+                    "diff": diff_name(d.commit),
+                    "sha256": DIFF_SHA256.get(d.commit, ""),
                     "files": list(d.files), "mechanisms": list(d.mechanisms),
                     "truth": d.truth, "recognise": d.recognise})
     for c in CONTROLS:
@@ -403,11 +444,38 @@ def commits() -> list[str]:
 
 
 def unresolved(repo=None) -> list[str]:
-    """The commits this checkout cannot show, so the corpus can say so.
+    """The commits whose shipped diff is missing or altered, so the corpus can say so.
 
     A corpus that silently skipped an item it could not find would report a
     recall over a denominator nobody can see. The caller decides what to do
     with a shortfall; this function only names it.
+
+    What a measurement needs is the diff, not the commit, so the answer is
+    about the shipped file: a commit is named when ``review_corpus.tar.gz``
+    (or the configured ``agent.swarm.review_corpus`` directory) has no
+    ``defect_<commit>.diff``, when no digest is recorded for it, or when the
+    bytes do not hash to ``DIFF_SHA256``. ``repo`` is accepted for the corpus
+    module interface and not read: no git runs here, so the answer is the
+    same on every clone.
+    """
+    import hashlib
+
+    from delfin.agent.swarm import land
+
+    bad = []
+    for c in commits():
+        want = DIFF_SHA256.get(c, "")
+        try:
+            got = hashlib.sha256(land._corpus_read(diff_name(c))).hexdigest()
+        except (OSError, KeyError):
+            got = None
+        if not want or got != want:
+            bad.append(c)
+    return bad
+
+
+def missing_commits(repo) -> list[str]:
+    """The commits the checkout ``repo`` cannot show, for ``rebuild_archive``.
 
     The check is a git read against a repository DELFIN does not control, so
     it goes through ``safe_git`` like every other one: run plainly, git would
@@ -421,8 +489,99 @@ def unresolved(repo=None) -> list[str]:
 
     missing = []
     for c in commits():
-        r = safe_git.run(["cat-file", "-e", f"{c}^{{commit}}"],
-                         str(repo) if repo else ".")
+        r = safe_git.run(["cat-file", "-e", f"{c}^{{commit}}"], str(repo))
         if r.returncode != 0:
             missing.append(c)
     return missing
+
+
+def rebuild_archive(repo, archive=None) -> dict:
+    """Rewrite the defect diffs inside the corpus archive from ``repo``'s git.
+
+    Input: a checkout that holds every commit in ``commits()``, and the
+    archive to rewrite (default: the shipped ``review_corpus.tar.gz``).
+    Output: ``{commit: sha256}`` of the diffs written.
+
+    Refuses (ValueError, archive untouched) when a commit is missing, when a
+    ``git diff`` fails, or when a diff's digest differs from ``DIFF_SHA256``:
+    a changed instrument is a decision to record in this file, not a side
+    effect of regenerating. Every other member of the archive is kept as it
+    is; the output is deterministic (members sorted, fixed mtime, owner 0,
+    gzip header without a time), so an unchanged corpus rebuilds byte-equal.
+
+    Run as ``python -m delfin.agent.swarm.review_defects --rebuild [REPO]``.
+    """
+    import gzip
+    import hashlib
+    import io
+    import tarfile
+    from pathlib import Path
+
+    from delfin.agent.swarm import land
+
+    archive = Path(archive) if archive is not None else land._SHIPPED_CORPUS
+    missing = missing_commits(repo)
+    if missing:
+        raise ValueError(f"{repo} cannot show commit(s) {', '.join(missing)}; "
+                         f"the shipped diffs are left as they are")
+    base_of = {d.commit: d.base for d in DEFECTS}
+    written: dict = {}
+    for c in commits():
+        done = land.git(["diff", base_of[c], c], repo, text=False)
+        if done.returncode != 0:
+            raise ValueError(f"git diff {base_of[c]} {c} failed: "
+                             f"{done.stderr.decode('utf-8', 'replace')[:200].strip()}")
+        digest = hashlib.sha256(done.stdout).hexdigest()
+        if digest != DIFF_SHA256.get(c):
+            raise ValueError(f"the diff of {c} hashes to {digest}, not to the "
+                             f"recorded {DIFF_SHA256.get(c) or '(none)'}; "
+                             f"record the new digest in DIFF_SHA256 first")
+        written[c] = done.stdout
+    with tarfile.open(archive, "r:gz") as tar:
+        kept = [(m, tar.extractfile(m).read() if m.isfile() else None)
+                for m in tar.getmembers()
+                if not Path(m.name).name.startswith("defect_")]
+    stamp = next((m.mtime for m, _ in kept if m.isfile()), 0)
+    for c, data in written.items():
+        info = tarfile.TarInfo(f"./{diff_name(c)}")
+        info.size, info.mtime, info.mode = len(data), stamp, 0o644
+        kept.append((info, data))
+    kept.sort(key=lambda pair: pair[0].name)
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w", format=tarfile.GNU_FORMAT) as out:
+        for info, data in kept:
+            info.uid = info.gid = 0
+            info.uname = info.gname = ""
+            out.addfile(info, io.BytesIO(data) if data is not None else None)
+    packed = io.BytesIO()
+    with gzip.GzipFile(filename="", mode="wb", fileobj=packed, mtime=0) as gz:
+        gz.write(raw.getvalue())
+    archive.write_bytes(packed.getvalue())
+    land._corpus_cache.clear()
+    return {c: hashlib.sha256(data).hexdigest() for c, data in written.items()}
+
+
+def main(argv=None, out=print) -> int:
+    """``--rebuild [REPO]``: regenerate the shipped defect diffs from git."""
+    import sys
+
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if not argv or argv[0] != "--rebuild":
+        out("usage: --rebuild [REPO]  rewrite the defect diffs in "
+            "review_corpus.tar.gz from REPO's git (default: this checkout)")
+        return 2
+    from delfin.agent.swarm import review_recall
+
+    repo = argv[1] if len(argv) > 1 else str(review_recall.module_repo())
+    try:
+        digests = rebuild_archive(repo)
+    except (OSError, ValueError) as exc:
+        out(f"--rebuild refused: {exc}")
+        return 2
+    for c, digest in digests.items():
+        out(f"{diff_name(c)}  {digest}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

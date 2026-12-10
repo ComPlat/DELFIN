@@ -2624,7 +2624,7 @@ def case_diff(case: dict) -> str:
     name = case["diff"]
     if Path(name).is_absolute():
         return Path(name).read_text(errors="surrogateescape")
-    return _corpus_read(name).decode()
+    return _corpus_read(name).decode("utf-8", "surrogateescape")
 
 REVIEW_CALIBRATION = ROOT / "review_calibration.json"
 REVIEW_LOG = ROOT / "review_log.jsonl"

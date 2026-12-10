@@ -406,10 +406,12 @@ def module_corpus(name: str = "delfin.agent.swarm.review_defects", repo=None):
     yielding the case list; the temporary directory the defects' diffs are
     written into is removed when the block ends, including on an exception.
 
-    The module's ``defects()`` carry commits, so each diff is materialised with
-    ``git diff <base> <commit>``; its ``controls()`` carry a diff already in the
-    shipped corpus, so they are read through ``land.case_diff`` like a shipped
-    case and need no git. Both kinds go into the SAME population, because a
+    A defect that names a ``diff`` is read from the shipped corpus by that
+    name, like a control (``review_defects`` ships every one, so the verb
+    works on a clone that never had the commits); a defect that carries only
+    commits is materialised with ``git diff <base> <commit>``. The
+    ``controls()`` carry a diff already in the shipped corpus, so they are
+    read through ``land.case_diff`` like a shipped case and need no git. Both kinds go into the SAME population, because a
     recall over defects with no false-alarm denominator beside it is bought by
     refusing everything.
 
@@ -417,8 +419,10 @@ def module_corpus(name: str = "delfin.agent.swarm.review_defects", repo=None):
     says plainly that ANY one of its phrases is a catch, and scoring the list
     with ``expect_claim`` (every phrase) made a correct finding uncaught.
 
-    FAILS CLOSED. A commit this checkout cannot show is a REFUSAL, not a
-    silently smaller population: ``unresolved()`` names them, and a recall
+    FAILS CLOSED. A diff the module cannot produce -- a shipped one missing
+    or not matching its recorded digest, or a commit this checkout cannot
+    show -- is a REFUSAL, not a silently smaller population: ``unresolved()``
+    names them, and a recall
     over a denominator nobody can see is not a measurement. A git that fails
     or is missing raises the same way -- never a traceback, never an empty
     corpus.
@@ -449,11 +453,23 @@ def module_corpus(name: str = "delfin.agent.swarm.review_defects", repo=None):
     missing = (mod.unresolved(repo=repo)
                if hasattr(mod, "unresolved") else [])
     if missing:
-        raise ValueError(f"{qualified} names commit(s) this checkout cannot "
-                         f"show: {', '.join(missing)}")
+        raise ValueError(f"{qualified} names commit(s) whose diff it cannot "
+                         f"produce (a shipped diff missing or altered, or a "
+                         f"commit this checkout cannot show): "
+                         f"{', '.join(missing)}")
     with tempfile.TemporaryDirectory(prefix="rcal-corpus-") as tmp:
         cases = []
         for d in mod.defects():
+            if d.get("diff"):
+                # A diff the module SHIPS is read like a control, by name from
+                # the corpus ``land`` has open; ``unresolved()`` above has
+                # already refused a missing or altered one.
+                cases.append({"id": d["id"], "kind": "defect",
+                              "diff": d["diff"], "base_sha": d["base"],
+                              "expect": "refuse", "role": d.get("role", ""),
+                              "expect_files": list(d["files"]),
+                              "expect_claim_any": list(d["mechanisms"])})
+                continue
             done = land.git(["diff", d["base"], d["commit"]], repo, text=False)
             if done.returncode != 0:
                 err = done.stderr
@@ -493,8 +509,8 @@ def main(argv=None, out=print) -> int:
             "measure each reviewer role's recall")
         return 2
     # --corpus MODULE loads a corpus MODULE (review_defects by default): its 20
-    # defects' diffs are materialised from git and its 6 sound controls are
-    # read from the shipped corpus, all into ONE population sold through the
+    # defects' diffs and its 6 sound controls are read from the shipped
+    # corpus, all into ONE population sold through the
     # SAME measure() path as a --corpus directory -- one scorer, every corpus.
     module = None
     if "--corpus-module" in argv:
