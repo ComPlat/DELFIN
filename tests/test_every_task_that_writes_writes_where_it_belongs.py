@@ -465,7 +465,16 @@ def test_the_counts_still_match_what_was_measured():
     # of the classes workspace_for deliberately does NOT map, so every attempt
     # would have ended "setup script could not run" and been scored as never
     # put -- measured, not assumed.
-    assert counts == {"office": 28, "office_solo": 12, "behavior": 18,
+    # office 28 -> 33 on 2026-12-07 (wave 212, wave/w212/ofc-int): the five
+    # tasks_ofc_shapes.yaml office tasks -- a notice revision, a three-note
+    # summary, a category count with a comparison, a multi-file fix graded by
+    # running the suite, and a lookup that must refuse rather than invent.
+    # Graded end to end on the RESULT FILE by accept/ofc_shapes_accept.py,
+    # with setup/ofc_shapes_fixtures.py building every fixture. They are
+    # classed ``office`` and declare a setup: for the reason two paragraphs
+    # up, ``office_ops`` maps no workspace and every attempt would have ended
+    # "setup script could not run" (measured, not assumed).
+    assert counts == {"office": 33, "office_solo": 12, "behavior": 18,
                       "generic_project": 24, "science": 63,
                       "chemistry": 33, "generalist": 26, "other": 108}, counts
 
