@@ -41,7 +41,7 @@ PROFILE_CSS = """
   fill: none; }
 .gibbs-profile-svg .gibbs-hump { stroke-width: 1.6; stroke-dasharray: 4 3;
   fill: none; }
-.gibbs-profile-svg .gibbs-axis-label { font-size: 12px; fill: #333333; }
+.gibbs-profile-svg .gibbs-y-label { font-size: 12px; fill: #333333; }
 .gibbs-profile-svg .gibbs-bar-label, .gibbs-profile-svg .gibbs-dg {
   font-size: 11px; fill: #222222; }
 .gibbs-profile-svg .gibbs-selected { stroke: #111111; stroke-width: 2.2; }
