@@ -570,6 +570,13 @@
    "link": "test_no_spelling_reaches_another_worktree",
    "covers": 4,
    "known_host_bound": "module-level skipif on shutil.which('bwrap') / _bwrap_functional(): the claim is about the mount, so the file needs a working cage; on a runner without one this recorded attack runs nowhere"
+  },
+  {
+   "id": "schedule-start-refusal",
+   "source": "tests/test_the_agent_service_schedule_path_asked_the_start_question.py",
+   "attack": "a schedule fired by the agent service reaches the start refusal before a session exists",
+   "link": "test_the_runner_refuses_before_a_session_is_created",
+   "covers": 4
   }
  ]
 }
