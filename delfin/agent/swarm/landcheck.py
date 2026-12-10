@@ -92,6 +92,32 @@ CONFIG_NAMES = frozenset({"conftest.py", "pytest.ini", ".pytest.ini",
                           "setup.cfg", "pyproject.toml"})
 CONFIG_SUFFIXES = (".pth",)
 CONFIG_DIRS = frozenset({"sitecustomize"})
+#: Files read by a person on a screen: the dashboard (which builds its pages
+#: in Python -- components and injected JavaScript -- so a panel's module is
+#: as much a UI path as a static asset), the terminal UI, and the page-check
+#: driver that measures either. A change under one of these is a change to
+#: what somebody sees, which is why a claim about it needs a test that drives
+#: a page and not only one that builds the object (item 7, 2026-12-07).
+UI_PATHS = ("delfin/dashboard/", "delfin/voila_assets/", "tui/",
+            "scripts/page_check.py")
+
+#: The words a report uses when it claims what a PERSON sees or does. Taken
+#: from this repository's own page tests, which say "measured in the real
+#: page", name "the agent tab"/"the sidebar"/"the button", and check what
+#: "the terminal" shows. Matched as whole words, so "day" is not "page".
+UI_WORDS = ("page", "pages", "browser", "tab", "tabs", "sidebar", "button",
+            "menu", "widget", "dashboard", "click", "clicks", "screen",
+            "terminal", "panel", "dialog", "window")
+
+#: How a test drives a page or a TUI rather than calling the code behind it:
+#: the repository's own driver, a browser automation library, or the terminal
+#: session's own channel. A test that imports a dashboard module and builds a
+#: widget matches none of these, which is exactly the gap: the object exists,
+#: and nothing paints it.
+PAGE_DRIVERS = (r"page_check", r"\bplaywright\b", r"\bselenium\b",
+                r"\bchromium\b", r"\badbrowser\b", r"pyppeteer",
+                r"\bpty\b", r"\bpexpect\b", r"tmux", r"\bxdotool\b")
+
 #: Every run also gets these, so the tree's own ``addopts`` cannot narrow the
 #: selection. ``--continue-on-collection-errors``: without it one file that
 #: cannot be collected stops pytest before any other test runs (exit 2), and
@@ -1994,6 +2020,15 @@ def blocking_findings(result: dict) -> list[str]:
     if result.get("prior_art_error"):
         out.append(f"the prior-art search could not run: {result['prior_art_error']} "
                    f"-- NOT measured, not 'nothing resembles it'")
+    # Item 7: a UI behaviour the report CLAIMS and no test drives. The case it
+    # comes from: a lander answered "SHOULD LAND: YES" while central functions
+    # of a dashboard feature were missing, because every test it ran covered
+    # the Python side alone.
+    for line in result.get("ui_unproven") or []:
+        out.append(line)
+    if result.get("ui_error"):
+        out.append(f"the UI claim could not be judged: {result['ui_error']} "
+                   f"-- NOT measured, not 'no claim to check'")
     # Item 11: an invariant suite the bundle DELETES is measured by nothing --
     # the selection is existence-guarded, so a removal would silently drop it.
     for path in result.get("removed_invariants") or []:
@@ -2122,6 +2157,15 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
         except Exception as exc:
             result["classes_not_measured"].append(
                 f"{key}: {type(exc).__name__}: {str(exc)[:200]}")
+    # Item 7: does the report CLAIM a UI behaviour nothing drives? It is a
+    # reading of the diff and of PR.md, so it needs no cage and is measured
+    # here -- before the cage gate -- because a host that cannot build a cage
+    # still owes the answer, and a bundle refused for its claim must say why.
+    try:
+        result["ui_unproven"], result["ui_error"] = ui_findings(wt, at)
+    except Exception as exc:  # any cause is "not measured", as for the classes above
+        result["ui_unproven"] = []
+        result["ui_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
     if cage is None:
         from . import branch_cage
         cage = branch_cage.available()
@@ -2227,6 +2271,100 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
     _record(run, tid, result)
     write_record(run, tid, result)
     return result
+
+
+def ui_claims(text: str) -> list[str]:
+    """The UI behaviours a ``scratch/PR.md`` claims, one phrase each.
+
+    Input: the text of PR.md. Output: the sentences that say what a PERSON
+    SEES or DOES on a dashboard page or in the terminal UI -- the words this
+    repository's own page tests use for that claim ("on the page", "in the
+    real page", "the agent tab", "the button", "the sidebar", "the terminal").
+    A sentence with no such word is not a UI claim and is not returned.
+
+    Why a text rule and not a diff rule: whether a change reaches a page is
+    measured by DRIVING the page, and only the branch's own report says what
+    it claims about one. A lander answered "SHOULD LAND: YES" for a bundle
+    whose central functions were missing while every test it ran passed on
+    the Python side alone (2026-12-07); the claim was in the report and no
+    test drove it.
+    """
+    out: list[str] = []
+    for sentence in re.split(r"(?<=[.!?])\s+|\n{1,}", text or ""):
+        s = sentence.strip(" \t*-#>|")
+        if len(s) < 12:
+            continue
+        if any(re.search(rf"(?<!\w){re.escape(w)}(?!\w)", s, re.I) for w in UI_WORDS):
+            out.append(s)
+    return out
+
+
+def drives_a_page(text: str) -> bool:
+    """Whether the source of a test file drives a page or a TUI, not just code.
+
+    Input: the text of one test file. Output: True when it names the driver
+    this repository measures UI behaviour with (``scripts/page_check.py`` or a
+    browser automation library) or a terminal session's own channel. A test
+    that only imports the module builds the widget and never paints it, which
+    is the gap this check exists for.
+    """
+    return any(re.search(p, text or "", re.I) for p in PAGE_DRIVERS)
+
+
+def ui_findings(wt, base: str, *, rev: str = "HEAD") -> tuple[list[str], str]:
+    """The UI claims this bundle's PR.md makes and no test drives.
+
+    Input: the member's worktree, its base. Output: ``(lines, why)`` where
+    ``lines`` is one sentence per claim nothing drives (the sentence itself,
+    so a person can see what was claimed) and ``why`` is "" or the reason the
+    question could not be answered -- in which case ``lines`` is empty and the
+    caller reports the failed measurement, never a clean answer.
+
+    Nothing is claimed when the bundle changes no UI path: the claim needs a
+    change behind it, and a bundle that only writes prose owes no page. A
+    bundle that changes a UI path AND claims a UI behaviour must ship a test
+    that drives one -- the text of every test the bundle adds or changes is
+    searched, because that is where such a test would live.
+    """
+    from . import land, member_files
+    try:
+        changed = changed_paths(wt, base, rev)
+    except RuntimeError as exc:
+        return [], f"the bundle's changed paths cannot be read ({exc})"
+    ui_paths = [p for p in changed if is_ui_path(p)]
+    if not ui_paths:
+        return [], ""
+    try:
+        text = member_files.read_text(wt, "scratch/PR.md", limit=1 << 20)
+    except OSError as exc:
+        return [], f"scratch/PR.md cannot be read ({exc})"
+    claims = ui_claims(text)
+    if not claims:
+        return [], ""
+    tests = [p for p in changed
+             if p.startswith("tests/") and p.endswith(".py")]
+    for path in tests:
+        try:
+            if drives_a_page(member_files.read_text(wt, path, limit=1 << 22)):
+                return [], ""
+        except OSError as exc:
+            return [], f"{path} cannot be read ({exc})"
+    return [f"PR.md claims a UI behaviour and no test drives it: "
+            f"{claim!r} -- the bundle changes {', '.join(ui_paths[:3])}"
+            for claim in claims], ""
+
+
+def is_ui_path(path: str) -> bool:
+    """Whether *path* (repository-relative) is read by a person on a screen.
+
+    Input: a path. Output: True for a file of the dashboard, the terminal UI
+    or the page-check driver -- the places a UI behaviour would be changed.
+    The Python modules of the dashboard are UI paths as much as its static
+    assets: this dashboard builds its pages in Python (``h``/``vuetify``
+    components and injected JavaScript), so a change to a panel's module is a
+    change to what a person sees.
+    """
+    return any(path == p or path.startswith(p) for p in UI_PATHS)
 
 
 def cases(report) -> dict[str, str]:
