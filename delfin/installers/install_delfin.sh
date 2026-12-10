@@ -131,11 +131,18 @@ OPENMPI_PREFIX="${OPENMPI_PREFIX:-}"
 PYTHON_CHOICE="${DELFIN_PYTHON:-}"
 DELFIN_CALC_DIR="${DELFIN_CALC_DIR:-$HOME/calc}"
 DELFIN_ARCHIVE_DIR="${DELFIN_ARCHIVE_DIR:-$HOME/archive}"
-if [ -z "${MAKE_JOBS:-}" ]; then
+default_make_jobs() {
+  local n
+  # GNU nproc answers OMP_NUM_THREADS when it is set, and clusters set it to 1
+  # in every login shell, which made the OpenMPI build run one compile job.
+  # The cores a build may use are its CPU affinity, so ask without it.
+  n="$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc 2>/dev/null)" || n=4
+  case "$n" in ''|*[!0-9]*) n=4 ;; esac
   # A login node is shared with everybody else on it: eight compile jobs at most.
-  MAKE_JOBS="$(nproc 2>/dev/null || echo 4)"
-  if [ "$MAKE_JOBS" -gt 8 ]; then MAKE_JOBS=8; fi
-fi
+  if [ "$n" -gt 8 ]; then n=8; fi
+  printf '%s\n' "$n"
+}
+if [ -z "${MAKE_JOBS:-}" ]; then MAKE_JOBS="$(default_make_jobs)"; fi
 
 # Clusters load a compiler module into every login shell; on HAICORE that is
 # Intel oneAPI, with CC=icx, FC=ifx and CFLAGS=-O2 -xCORE-AVX2. What is built

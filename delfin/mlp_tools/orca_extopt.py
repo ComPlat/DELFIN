@@ -82,14 +82,15 @@ from typing import Callable, Optional, Sequence
 
 import numpy as np
 
+from delfin.common.units import HARTREE_TO_EV
 from delfin.mlp_tools.calculators import create_calculator  # noqa: E402
 
-#: Hartree per eV (CODATA 2018: 1 Eh = 27.211386245988 eV).
-EV_TO_EH: float = 1.0 / 27.211386245988
+#: Hartree per eV (CODATA 2018), from the one place the tree states it.
+EV_TO_EH: float = 1.0 / HARTREE_TO_EV
 
 #: Hartree/Bohr per eV/Angstrom: 1 Eh/Bohr = 1 Eh / (Bohr) = 27.211386245988 eV
 #: / 0.529177210903 A = 51.422067480645 eV/A, so eV/A -> Eh/Bohr DIVIDES by it.
-EV_PER_ANG_TO_EH_PER_BOHR: float = 27.211386245988 / 0.529177210903
+EV_PER_ANG_TO_EH_PER_BOHR: float = HARTREE_TO_EV / 0.529177210903
 
 #: CPU thread cap for MLP evaluation on shared hosts (machine rule:
 #: real MLP runs here only on CPU, <= 2 threads, no GPU).

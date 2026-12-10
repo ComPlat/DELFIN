@@ -236,6 +236,131 @@ def _is_test_path(path: str) -> bool:
                 and Path(path).name.startswith("test_"))
 
 
+def _gitlinks_in(tree: str, rev: str = "") -> set[str]:
+    """The paths ``git ls-tree -r -z`` recorded as gitlinks (mode ``160000``).
+
+    Input: the NUL-separated output of ``git ls-tree -r -z --full-tree``, and
+    the revision it was read from (for the refusal sentence only). Output: the
+    set of paths whose mode is ``160000``.
+
+    Raises ``RuntimeError`` on a record that is not ``<mode> SP <type> SP
+    <sha>``. git always writes three fields, so any other count is a record
+    that was cut short (a closed pipe, a truncated buffer) -- and skipping it
+    would answer "this tree carries no nested repository" about a tree that
+    was never read, when a gitlink cut before its mode is exactly what this
+    search exists to find. The caller turns the raise into "is NOT known".
+
+    Split out of ``_added_or_nested_refusal``'s closure so the parse can be
+    driven on its own: a closure inside a function is reachable only by making
+    git produce malformed output, and a fake git proves the fake, not the git
+    that a branch runs against.
+    """
+    found: set[str] = set()
+    for record in tree.split("\0"):
+        if not record.strip():
+            continue
+        meta, _, path = record.partition("\t")
+        try:
+            mode, _kind, _sha = meta.split(" ")
+        except ValueError:
+            raise RuntimeError(
+                f"git ls-tree {rev or '?'} returned a record that is not "
+                f"<mode> <type> <sha> ({meta.strip()[:60]!r})") from None
+        if mode == "160000" and path:
+            found.add(path)
+    return found
+
+
+def _added_or_nested_refusal(wt: Path, base: str) -> str:
+    """Why the branch ADDS a path `.gitignore` covers or a nested repository,
+    or "".
+
+    Input: the member's worktree and its base. Output: one refusal sentence
+    naming EVERY such path, or "".
+
+    Two field cases, one mechanism (2026-12-07). A member committed
+    ``scratch/PR.md`` and ``realrun.json`` although ``scratch/`` is in
+    ``.gitignore`` -- a force-add -- and another created full repository
+    copies inside its worktree (``baseref/``, ``baserepo/``), which arrive
+    either as a gitlink (``git add`` of a directory that holds a ``.git``)
+    or as an ordinary directory whose ``.git`` came along.
+
+    Asked of git, not of the paths: ``check-ignore --no-index`` answers what
+    the ignore rules say about a path that is ALREADY tracked (a plain
+    ``check-ignore`` answers nothing for one), so a force-added file is
+    still named. A gitlink is the ``160000`` mode in the raw diff -- the
+    entry git records for a nested repository -- and it is what the tree
+    carries whether the inner ``.git`` was committed or not.
+
+    Only ADDED paths: a file already on main is not this branch's to answer
+    for, and DELFIN's own tree has tracked files under ignored directories.
+    """
+    diff = git(["diff", "--name-only", "--diff-filter=A", "-z", f"{base}...HEAD"],
+               wt)
+    # A nested repository is a `160000` gitlink in the tree git records --
+    # read from `ls-tree`, NOT from a diff: `safe_git` appends
+    # `--ignore-submodules=all` to every `diff`, so a diff here shows neither
+    # the gitlink nor the path (measured on the base: the gitlink was absent
+    # from `git diff --name-only` while `ls-tree` listed
+    # `160000 commit <sha>\t<path>`). The two trees are compared instead of
+    # the diff, so a repository copy that was ALREADY on main is not this
+    # branch's to answer for.
+    def _links(rev: str) -> set[str]:
+        tree = git(["ls-tree", "-r", "-z", "--full-tree", rev], wt)
+        if tree.returncode != 0:
+            raise RuntimeError(
+                f"git ls-tree {rev} failed ({tree.returncode}: "
+                f"{(tree.stderr or '').strip()[:120]})")
+        return _gitlinks_in(tree.stdout or "", rev)
+
+    try:
+        links = _links("HEAD") - _links(base)
+    except RuntimeError as exc:
+        # Fail closed: a tree that cannot be read is not a tree without a
+        # nested repository.
+        return (f"{exc}, so whether the branch carries a nested repository "
+                "is NOT known")
+    if diff.returncode != 0:
+        # Fail closed: a list git could not give is not an empty list.
+        return (f"git diff {base}...HEAD could not list the added paths "
+                f"({diff.returncode}: {(diff.stderr or '').strip()[:120]}), so "
+                "whether the branch adds an ignored path is NOT known")
+    added = [p for p in (diff.stdout or "").split("\0") if p.strip()]
+    if added:
+        check = git(["check-ignore", "--no-index", "-z", "--stdin"], wt,
+                    input="\0".join(added) + "\0")
+        if check.returncode not in (0, 1):
+            # Fail closed: a git that cannot answer is not a tree with
+            # nothing to answer for. (1 is "none of them is ignored", git's
+            # own no.)
+            return (f"git check-ignore could not answer ({check.returncode}: "
+                    f"{(check.stderr or '').strip()[:120]}), so whether the "
+                    "branch adds an ignored path is NOT known")
+        # `-z` without `-v`: the answer is the ignored paths themselves, one
+        # per NUL. With `-v` it would be four NUL-separated fields per match,
+        # and a path containing a tab would be split by that parsing instead.
+        ignored = {p for p in (check.stdout or "").split("\0") if p.strip()}
+    else:
+        ignored = set()
+    named: list[str] = []
+    # A gitlink is invisible to the diff (see above), so the paths the TREE
+    # comparison found are judged beside the ones the diff lists.
+    for path in list(dict.fromkeys(added + sorted(links))):
+        why = []
+        if path in ignored:
+            why.append("is ignored by .gitignore")
+        if path in links:
+            why.append("is a nested repository (a gitlink, not its files)")
+        if why:
+            named.append(f"{path} ({', '.join(why)})")
+    if not named:
+        return ""
+    return ("adds paths that cannot be reviewed as ordinary files: "
+            + "; ".join(named)
+            + " -- un-ignore and commit the real files, or drop the copy; "
+            "a person lands a branch that changes .gitignore, not a member")
+
+
 def _hook_refusal(added: str) -> str:
     """Why the branch's ADDED lines plant a pytest hook, or "".
 
@@ -681,13 +806,17 @@ def _is_test_module(path: str) -> bool:
     return name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
 
 
-def git(args, cwd, timeout=1800, text=True):
+def git(args, cwd, timeout=1800, text=True, input=None):
     """git on a member's worktree, through ``safe_git``: the worktree is the
     member's to write, and a program its repository configuration named
     would run here, outside the member's cage, with the person's rights.
-    ``text=False`` returns bytes (a patch of a binary file is not UTF-8)."""
+    ``text=False`` returns bytes (a patch of a binary file is not UTF-8).
+    ``input`` feeds stdin -- it is how a path list reaches
+    ``git check-ignore --stdin``, which keeps a NUL-separated list from
+    becoming a command line whose length the branch decides."""
     from delfin.agent import safe_git
-    return safe_git.run(list(args), str(cwd), timeout=timeout, text=text)
+    return safe_git.run(list(args), str(cwd), timeout=timeout, text=text,
+                        input=input)
 
 
 def _published_text(args, cwd):
@@ -2311,6 +2440,11 @@ def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") 
     hit = [f for f in files if f.startswith(FORBIDDEN_PREFIXES)]
     if hit:
         return False, f"changes {hit[0]} (agent.swarm.land_forbidden_paths: an expert pass first)"
+    # A force-added ignored path and a nested repository: the branch would
+    # carry what a reviewer cannot read as a file (2026-12-07 field report).
+    smuggled = _added_or_nested_refusal(wt, base)
+    if smuggled:
+        return False, smuggled
     # THE GATE ITSELF. A branch that edits the cage, the reader, the push, the
     # review, or the suite that pins them is judged by the code it changed --
     # and the agent's own write gate refuses those paths for the same reason,

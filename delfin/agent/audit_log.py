@@ -101,6 +101,19 @@ _LOG_LOCK = threading.Lock()
 GENESIS = "0" * 64
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
+#: Every how many BYTES the writer records a checkpoint: the last line's hash
+#: and the log's size, signed, in the trust store beside the anchor.
+#: ``verify(bounded=True)`` then reads only the bytes after the last one,
+#: which is what lets a start verify a week-old 38 MB chain in bounded time
+#: (a full ``_scan`` of that log measures 0.9 s; a start cannot spend it).
+#:
+#: Bytes and not records, deliberately: the thing being bounded is TIME, and
+#: records are not a unit of it -- a record carrying a long command is a
+#: hundred times one carrying a path. Counting records to trigger would mean
+#: reading the file to find out whether it is time to, which is the work the
+#: checkpoint exists to avoid.
+CHECKPOINT_BYTES = 4_000_000
+
 
 def _default_log_path() -> Path:
     return Path.home() / ".delfin" / "audit.log"
@@ -246,6 +259,77 @@ def _read_anchor(path: Path) -> "tuple[Optional[dict], str]":
         return None, type(exc).__name__
 
 
+def _checkpoint_name(path: Path) -> str:
+    """The trust store's checkpoint record for ``path``.
+
+    A different record from the anchor, not a second field in it: the anchor
+    is rewritten on EVERY append (it says where the chain ends now), and a
+    checkpoint is a point the reader may start from later. Keeping it beside
+    the anchor rather than in the log keeps it out of the bytes it vouches
+    for -- a checkpoint inside the log would move the very offsets it names.
+    """
+    return _anchor_name(path).replace("audit-anchor-", "audit-checkpoint-", 1)
+
+
+def _checkpoint_bytes(path: Path, last: str, size: int) -> bytes:
+    return "\0".join(("checkpoint", os.path.realpath(str(path)), str(last),
+                      str(int(size)))).encode("utf-8", "surrogateescape")
+
+
+def _write_checkpoint(path: Path, last: str, size: int) -> bool:
+    """Record in the trust store a point ``verify(checkpoint=True)`` may
+    start from. Needs the key; False when there is none (the log is then
+    still written, and a start falls back to the full scan).
+
+    Refused -- not written unverified -- when the key is missing, for the
+    reason the anchor is: an unsigned checkpoint is an attacker's to write,
+    and a reader that trusted one would verify nothing at all.
+    """
+    from . import trust_store
+    tag = trust_store.mac(_PURPOSE, _checkpoint_bytes(path, last, size))
+    if not tag:
+        return False
+    return trust_store.write_record(_checkpoint_name(path), {
+        "path": os.path.realpath(str(path)), "last": last,
+        "size": int(size), "mac": tag})
+
+
+def _read_checkpoint(path: Path) -> "tuple[Optional[dict], str]":
+    """The store's checkpoint for ``path``, and why it could not be read.
+
+    Same two answers as ``_read_anchor``, and for the same reason:
+    ``(None, "")`` is "this log carries no checkpoint" (a log written before
+    checkpoints existed, or by a process without the key) and
+    ``(None, "<why>")`` is "the checkpoint exists but could not be used".
+    A caller must not treat the second as the first: it is the difference
+    between "verify everything" and "verify everything because the cheap
+    path is broken, and say so".
+    """
+    from .state_file import StateFileUnreadable
+    try:
+        from . import trust_store
+        return trust_store.read_record(_checkpoint_name(path), strict=True), ""
+    except StateFileUnreadable as exc:
+        return None, str(exc)
+    except Exception as exc:
+        return None, type(exc).__name__
+
+
+def _checkpointed_at(path: Path) -> int:
+    """The size the last checkpoint covers, or 0 when there is none yet.
+
+    Read per append rather than cached in the process: two processes append
+    to one log, and each must see the other's checkpoint or both write one.
+    The read is a few hundred bytes; ``_write_anchor`` beside it already
+    rewrites a record on every append, so this is the cheap half.
+    """
+    record, _why = _read_checkpoint(path)
+    try:
+        return int(record.get("size") or 0) if record else 0
+    except (TypeError, ValueError):
+        return 0
+
+
 def _sign_line(line: str, key: Optional[bytes]) -> str:
     """``line`` (one JSON object) with ``mac`` appended as its last field,
     or unchanged without a key."""
@@ -352,9 +436,17 @@ def _append_chained(path: Path, enriched: dict, now: datetime) -> str:
                 view = view[os.write(fd, view):]
             _write_head(path, _line_hash(line.encode("utf-8")),
                         size + len(data))
+            end = size + len(data)
             try:
-                _write_anchor(path, _line_hash(line.encode("utf-8")),
-                              size + len(data))
+                _write_anchor(path, _line_hash(line.encode("utf-8")), end)
+                done = _checkpointed_at(path)
+                # A checkpoint past the end names the log this path held
+                # before a rotation: start a fresh one, or the new log has
+                # nothing to start a bounded verify from until it outgrows
+                # the old one.
+                if done > end or end - done >= CHECKPOINT_BYTES:
+                    _write_checkpoint(path, _line_hash(line.encode("utf-8")),
+                                      end)
             except Exception:  # best-effort: the record itself is written, with its head file and signature; only the trust store's copy of its end marker is lost
                 pass
         finally:
@@ -481,19 +573,192 @@ def _predecessor(path: Path) -> Optional[Path]:
     return rotated[i - 1] if i > 0 else None
 
 
-def verify(log_path: Optional[Path] = None) -> dict:
+def verify(log_path: Optional[Path] = None, *, bounded: bool = False) -> dict:
     """Check one log's hash chain and head. Never raises.
 
-    Input: the path of an audit log. Output: the report ``_scan`` produces
-    (``{"path", "ok", "records", "chained", "legacy", "problems",
-    "notes"}``) -- see that function for the problem kinds. This is the
-    report alone; a reader that wants the records too calls ``_scan``, so
-    that what it returns and what was checked are the same bytes.
+    Input: the path of an audit log, and whether the check may stop at the
+    last checkpoint instead of reading every byte. Output: the report
+    ``_scan`` produces (``{"path", "ok", "records", "chained", "legacy",
+    "problems", "notes"}``) -- see that function for the problem kinds. This
+    is the report alone; a reader that wants the records too calls ``_scan``,
+    so that what it returns and what was checked are the same bytes.
+
+    ``bounded=True`` is for a caller with a time budget (a start, a posture
+    probe): it verifies from the last signed checkpoint to the end, which is
+    O(what was written since) instead of O(the log). What it cannot see is
+    named in the report rather than left to be assumed -- a caller must read
+    ``verified_from`` before repeating the verdict as "the chain is intact".
+    A full ``verify()`` stays the default and the only answer a person's
+    ``delfin-agent audit verify`` prints.
     """
-    return _scan(log_path)[1]
+    return _scan(log_path, bounded=bounded)[1]
 
 
-def _scan(log_path: Optional[Path] = None) -> tuple[list[dict], dict]:
+def _read_private_span(path: Path, offset: int) -> "tuple[bytes, int]":
+    """The bytes of ``path`` from ``offset``, and the file's total size.
+
+    The bounded reader's one read: it never touches the prefix before
+    ``offset``, which is the whole point -- reading a 38 MB log to verify
+    its last megabyte is the cost this exists to avoid. Private in the same
+    sense as ``_read_private`` (a link, a non-regular file or one owned by
+    another account is refused).
+    """
+    fd = _open_private(path, os.O_RDONLY)
+    try:
+        size = os.fstat(fd).st_size
+        offset = max(0, min(int(offset), size))
+        chunks = []
+        pos = offset
+        # Bounded by `size`, not only by the end-of-file read: a short read at
+        # EOF is the exit, and leaving that one condition to carry the whole
+        # loop means any defect in it (or in the arithmetic below) spins on a
+        # file that stopped growing. `size` is what `fstat` said a moment ago,
+        # so the loop cannot outlive the file it is reading.
+        while pos < size:
+            chunk = os.pread(fd, min(1 << 20, size - pos), pos) if pos else \
+                os.read(fd, min(1 << 20, size))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            pos += len(chunk)
+        return b"".join(chunks), size
+    finally:
+        os.close(fd)
+
+
+def _lines_before(path: Path, offset: int) -> int:
+    """How many lines end before ``offset`` in ``path`` (0 when unreadable).
+
+    Only a bounded verify that has FOUND a problem calls this: the line
+    numbers it reports must be the log's own, not positions in the tail it
+    happened to read, and the honest way to get them is to count. The
+    success path never pays for it, and this path costs what a full verify
+    of the same log costs -- once, to describe a fault already detected.
+    """
+    try:
+        fd = _open_private(path, os.O_RDONLY)
+    except OSError:
+        return 0
+    try:
+        seen, pos = 0, 0
+        while pos < offset:
+            chunk = os.pread(fd, min(1 << 20, offset - pos), pos)
+            if not chunk:
+                break
+            seen += chunk.count(b"\n")
+            pos += len(chunk)
+        return seen
+    except OSError:
+        return 0
+    finally:
+        os.close(fd)
+
+
+def _last_line_before(path: Path, offset: int) -> "tuple[Optional[bytes], str]":
+    """The last whole line ending at ``offset``, and why it could not be read.
+
+    The checkpoint's own cross-check needs it: the record names a SIZE and
+    the hash of the line that ends there, and a bounded verify that took the
+    hash on trust would never hash those bytes at all. Measured while
+    writing this (tests/test_a_large_chain_is_verified_in_bounded_time.py):
+    with the checkpoint at the very end of the log, an in-place edit of that
+    last line -- same length, same chain -- passed the bounded verify,
+    because the only bytes it hashed were the ones AFTER the checkpoint and
+    there were none. Reading this one line costs one seek, and makes the
+    checkpoint a claim the reader CHECKS rather than one it repeats.
+    """
+    if offset <= 0:
+        return None, "no line ends at the checkpoint's offset"
+    try:
+        fd = _open_private(path, os.O_RDONLY)
+    except OSError as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+    try:
+        return _last_line(fd, int(offset)), ""
+    except OSError as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+    finally:
+        os.close(fd)
+
+
+def _checkpoint_start(path: Path, size: int, key: Optional[bytes]
+                      ) -> "tuple[int, Optional[str], str, int]":
+    """Where a bounded verify may start, and why it may not start there.
+
+    Output ``(offset, hash, "", 0)`` when the trust store's checkpoint is one
+    this process can verify: the bytes before ``offset`` are covered by a
+    signature under the account key, ``hash`` is the last line's, and the
+    fourth item is that line's length -- recomputed and compared here, so the
+    report can count it among the bytes verified. Output ``(0, None, "<why>",
+    0)`` when it is not -- and that is a REFUSAL, not a fallback: the caller
+    asked what it could trust without reading the whole log, and an unsigned
+    checkpoint is one an attacker writes.
+
+    ``(0, None, "", 0)`` means "no checkpoint needed": a log no larger than
+    one checkpoint interval is read whole, which is bounded by construction.
+    """
+    if size <= CHECKPOINT_BYTES:
+        return 0, None, "", 0
+    record, why = _read_checkpoint(path)
+    if why:
+        return 0, None, (f"the trust store's checkpoint could not be read "
+                         f"({why}): the chain was not verified in bounded "
+                         "time"), 0
+    if record is None:
+        return 0, None, ("the log carries no checkpoint (written before "
+                         "checkpoints existed, or by a process without the "
+                         "account key): the chain was not verified in "
+                         "bounded time"), 0
+    a_last, a_size = record.get("last"), record.get("size")
+    try:
+        a_size = int(a_size or 0)
+    except (TypeError, ValueError):
+        return 0, None, "the checkpoint carries no usable size", 0
+    if key is None:
+        return 0, None, ("the account key is not available here, so the "
+                         "checkpoint's signature was not checked: the chain "
+                         "was not verified in bounded time"), 0
+    signed = hmac.compare_digest(
+        hmac.new(key, _checkpoint_bytes(path, a_last, a_size),
+                 hashlib.sha256).hexdigest(),
+        str(record.get("mac") or ""))
+    if not signed:
+        return 0, None, ("the trust store's checkpoint does not carry a valid "
+                         "signature: the chain was not verified in bounded "
+                         "time"), 0
+    if a_size > size:
+        return 0, None, (f"the checkpoint covers {a_size} bytes and the log "
+                         f"holds {size}: lines were cut off"), 0
+    line, why = _last_line_before(path, a_size)
+    if why or line is None:
+        return 0, None, ("the line the checkpoint ends at could not be read "
+                         f"({why or 'no line there'}): the chain was not "
+                         "verified in bounded time"), 0
+    if _line_hash(line) != str(a_last or ""):
+        return 0, None, ("the line at the checkpoint's offset is not the "
+                         "line it recorded: the log was changed at the "
+                         "checkpoint, and the bytes after it cannot be "
+                         "verified from there"), 0
+    # Start AFTER the checkpoint's line, and hand the reader that line's hash
+    # as the ``prev`` its first record must name -- which is what makes the
+    # tail a continuation of a chain rather than the start of one. The
+    # checkpoint's own line is not skipped: the hash comparison above just
+    # recomputed it, so it IS verified, and ``bytes_checked`` counts what is
+    # checked beyond it.
+    return a_size, str(a_last or ""), "", len(line)
+
+
+def _private_size(path: Path) -> int:
+    """The size of a private regular file of this account (refused otherwise)."""
+    fd = _open_private(path, os.O_RDONLY)
+    try:
+        return os.fstat(fd).st_size
+    finally:
+        os.close(fd)
+
+
+def _scan(log_path: Optional[Path] = None, *,
+          bounded: bool = False) -> tuple[list[dict], dict]:
     """Read one log once: its records and the verification of its bytes.
 
     Input: the path of an audit log. Output: ``(records, report)`` -- the
@@ -505,6 +770,12 @@ def _scan(log_path: Optional[Path] = None) -> tuple[list[dict], dict]:
     second parse of the file that could disagree with the first. It reads
     with ``_read_private``: a link, a non-regular file or one owned by
     another account is refused rather than followed.
+
+    ``bounded=True`` starts at the last signed checkpoint instead of at
+    offset 0, and reports that in ``verified_from`` (a byte offset, 0 when
+    the whole log was read) plus a note saying what lies before it. It is
+    the same reader and the same checks -- the only difference is which
+    bytes are handed to them.
 
     Problem kinds: ``unparseable`` (a torn or edited line), ``chain`` (a
     line's ``prev`` does not match the line before it: that line was
@@ -525,18 +796,72 @@ def _scan(log_path: Optional[Path] = None) -> tuple[list[dict], dict]:
     records: list[dict] = []
     rep: dict = {"path": str(path), "ok": True, "records": 0, "chained": 0,
                  "legacy": 0, "keyed": 0, "unkeyed": 0, "problems": [],
-                 "notes": []}
+                 "notes": [], "verified_from": 0, "bytes_checked": 0}
     try:
         from . import trust_store
         key = trust_store.derived_key(_PURPOSE, create=False)
     except Exception:
         key = None
 
+    base = 0                    # the offset the bytes read below start at
+    base_lines = 0              # how many lines end before ``base``
+    ckpt_bytes = 0              # the checkpoint's own line, hashed and compared
+    prev_hash: Optional[str] = None
+    started = False
+
+    def _count_before() -> int:
+        """``base_lines``, counted the first time a line number is needed."""
+        nonlocal base_lines
+        if base and not base_lines:
+            base_lines = _lines_before(path, base)
+        return base_lines
+
     def problem(line: int, kind: str, detail: str) -> None:
+        # ``line`` counts within the bytes read; a bounded read starts after
+        # the checkpoint, so the lines before it are added here -- only when
+        # a problem is reported, so a clean bounded verify never reads them.
+        if base and kind not in ("unreadable", "checkpoint"):
+            line += _count_before()
         rep["problems"].append({"line": line, "kind": kind, "detail": detail})
 
+    if bounded:
+        try:
+            size = _private_size(path)
+        except FileNotFoundError:
+            size = None
+        except OSError as exc:
+            problem(0, "unreadable", f"{type(exc).__name__}: {exc}")
+            rep["ok"] = False
+            return [], rep
+        if size is not None:
+            start, last_hash, why, ckpt_line = _checkpoint_start(
+                path, size, key)
+            if why:
+                # Fail closed, and say so: the caller asked for a bounded
+                # check and there is no checkpoint this process can trust.
+                # Reading the whole log instead would answer a different
+                # question than the one asked (and cost what a start cannot
+                # pay), and returning "ok" would certify bytes nobody read.
+                problem(0, "checkpoint", why)
+                rep["ok"] = False
+                return [], rep
+            if start:
+                base, prev_hash, started = start, last_hash, True
+                ckpt_bytes = ckpt_line + 1      # the line, and its newline
+                rep["verified_from"] = start
+                rep["notes"].append(
+                    f"verified from the signed checkpoint at byte {start}: "
+                    f"{size - start} of {size} bytes checked after it, and the "
+                    f"checkpoint's own line ({ckpt_line} bytes) checked "
+                    f"against its signed hash; the {start} before that only "
+                    "as far as the checkpoint's signature covers them "
+                    "(`delfin-agent audit verify` checks all)")
+
     try:
-        data = _read_private(path)
+        if base:
+            data, _size = _read_private_span(path, base)
+        else:
+            data = _read_private(path)
     except FileNotFoundError:
         if head_path(path).exists():
             problem(0, "head", "the log is missing but its head file exists")
@@ -548,11 +873,13 @@ def _scan(log_path: Optional[Path] = None) -> tuple[list[dict], dict]:
         problem(0, "unreadable", f"{type(exc).__name__}: {exc}")
         rep["ok"] = False
         return [], rep
+    # What the bounded read verified is the tail PLUS the checkpoint's own
+    # line (hashed and compared against the signed record): reporting only
+    # the tail said "0 bytes checked" for a log that ended on a checkpoint.
+    rep["bytes_checked"] = len(data) + ckpt_bytes
     lines = data.split(b"\n")
     if lines and lines[-1] == b"":
         lines.pop()
-    prev_hash: Optional[str] = None
-    started = False
     keyed_seen = False
     for i, raw in enumerate(lines, 1):
         try:
@@ -599,7 +926,8 @@ def _scan(log_path: Optional[Path] = None) -> tuple[list[dict], dict]:
         got = str(rec.get("prev") or "")
         if prev_hash is not None:
             if got != prev_hash:
-                problem(i, "chain", f"prev does not match line {i - 1}: that "
+                problem(i, "chain", "prev does not match line "
+                        f"{i - 1 + (_count_before() if base else 0)}: that "
                         "line was edited, or lines were removed or inserted")
         elif got != GENESIS:
             pred = _predecessor(path)
@@ -620,11 +948,12 @@ def _scan(log_path: Optional[Path] = None) -> tuple[list[dict], dict]:
                     "log did not end where the last write left it: "
                     + json.dumps(rec["chain_break"]))
         prev_hash = _line_hash(raw)
+    end_size = base + len(data)      # the log's size, not the tail's
     head = _read_head(path)
     if head is None:
         if started:
             rep["notes"].append("no head file: a cut tail cannot be shown")
-    elif _just_grew(head, data):
+    elif _just_grew(head, data, base=base, size=end_size):
         # ``_append_chained`` writes the line and then the head file, so an
         # append in flight leaves the log longer than the head for an
         # instant. Calling that tampering cried wolf on a log that is
@@ -635,11 +964,11 @@ def _scan(log_path: Optional[Path] = None) -> tuple[list[dict], dict]:
         # finding.
         rep["notes"].append(
             f"the log is longer than its head file ({head.get('size')} bytes "
-            f"then, {len(data)} now) and continues the chain from there: a "
+            f"then, {end_size} now) and continues the chain from there: a "
             "write was in flight when it was read")
-    elif head.get("last") != prev_hash or head.get("size") != len(data):
+    elif head.get("last") != prev_hash or head.get("size") != end_size:
         problem(len(lines), "head", "the log does not end where the last "
-                f"write left it ({head.get('size')} bytes then, {len(data)} "
+                f"write left it ({head.get('size')} bytes then, {end_size} "
                 "now): lines were cut off, or written outside DELFIN")
     anchor, anchor_error = _read_anchor(path)
     if anchor_error:
@@ -658,17 +987,18 @@ def _scan(log_path: Optional[Path] = None) -> tuple[list[dict], dict]:
         if not signed:
             problem(len(lines), "anchor", "the trust store's anchor for this "
                     "log does not carry a valid signature")
-        elif _just_grew({"last": a_last, "size": a_size}, data):
+        elif _just_grew({"last": a_last, "size": a_size}, data, base=base,
+                        size=end_size):
             # Same in-flight window as the head file: the anchor is written
             # after the line, from the same lock.
             rep["notes"].append(
                 f"the log is longer than its anchor ({a_size} bytes then, "
-                f"{len(data)} now) and continues the chain from there: a "
+                f"{end_size} now) and continues the chain from there: a "
                 "write was in flight when it was read")
-        elif a_last != prev_hash or a_size != len(data):
+        elif a_last != prev_hash or a_size != end_size:
             problem(len(lines), "anchor", "the log does not end where the "
                     f"trust store's anchor says ({a_size} bytes then, "
-                    f"{len(data)} now): it was rewritten, cut or extended "
+                    f"{end_size} now): it was rewritten, cut or extended "
                     "by a process without the account key")
     elif not anchor_error and rep["keyed"] and _is_active_log(path):
         rep["notes"].append("the trust store holds no anchor for this log: "
@@ -682,7 +1012,8 @@ def _scan(log_path: Optional[Path] = None) -> tuple[list[dict], dict]:
     return records, rep
 
 
-def _just_grew(end_marker: dict, data: bytes) -> bool:
+def _just_grew(end_marker: dict, data: bytes, *, base: int = 0,
+               size: Optional[int] = None) -> bool:
     """Whether ``data`` is its end marker's last line plus one linked line.
 
     The end marker is the head file or the trust-store anchor: the last
@@ -692,15 +1023,21 @@ def _just_grew(end_marker: dict, data: bytes) -> bool:
     bytes past the marker are exactly one parseable record whose ``prev``
     is the marker's hash -- otherwise the log grew for some other reason,
     and the caller reports it.
+
+    ``base`` is the offset ``data`` starts at and ``size`` the log's whole
+    length, for a bounded read that holds only the tail: the bytes past the
+    marker are ``data[size - base:]``, so the check costs the tail and not
+    a copy of the log.
     """
     try:
-        size = int(end_marker.get("size") or 0)
+        marker_size = int(end_marker.get("size") or 0)
         last = str(end_marker.get("last") or "")
     except (TypeError, ValueError):
         return False
-    if not last or size <= 0 or len(data) <= size:
+    total = len(data) if size is None else int(size)
+    if not last or marker_size <= 0 or total <= marker_size:
         return False
-    body = data[size:]
+    body = data[marker_size - base:]
     if not body.endswith(b"\n"):
         return False
     try:

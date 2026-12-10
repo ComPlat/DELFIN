@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from delfin.common.units import affine, ratio
+
 
 class UnitError(ValueError):
     """A unit that is missing, unknown, ambiguous or of the wrong dimension."""
@@ -106,8 +108,7 @@ def convert(value: float, from_unit: str, to_unit: str) -> float:
     if a.dimension != b.dimension:
         raise UnitError(f"{a.symbol} is a {a.dimension}, {b.symbol} is a "
                         f"{b.dimension}; they do not convert")
-    base = float(value) * a.factor + a.offset
-    return (base - b.offset) / b.factor
+    return affine(value, a.factor, a.offset, b.factor, b.offset)
 
 
 def convert_delta(delta: float, from_unit: str, to_unit: str) -> float:
@@ -115,7 +116,7 @@ def convert_delta(delta: float, from_unit: str, to_unit: str) -> float:
     a, b = _TABLE[canonical(from_unit)], _TABLE[canonical(to_unit)]
     if a.dimension != b.dimension:
         raise UnitError(f"{a.symbol} and {b.symbol} do not convert")
-    return float(delta) * a.factor / b.factor
+    return ratio(delta, a.factor, b.factor)
 
 
 def known() -> frozenset[str]:
