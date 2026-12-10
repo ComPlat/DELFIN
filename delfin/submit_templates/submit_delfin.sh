@@ -847,6 +847,11 @@ case "$MODE" in
         COPY_PROFILE="fresh"
         ;;
 esac
+# The CPU job after an MLIP GOAT's GPU job (delfin/workflows/gpu_stage.py)
+# starts from what that job left: start.txt, its marker and the GOAT folder.
+if [ "${DELFIN_WORKFLOW_STAGE:-}" = "after-global-opt" ]; then
+    COPY_PROFILE="full"
+fi
 
 if [ "$STAGE_IO" = "1" ] && [ -d "$RUN_DIR" ]; then
     copy_workspace_to_scratch "$COPY_PROFILE"
@@ -1267,6 +1272,22 @@ stop_background_tasks() {
     [ -n "${FINAL_BACKUP_PID:-}" ] && kill "$FINAL_BACKUP_PID" 2>/dev/null || true
 }
 
+# The GPU job of a run sent as a GPU job and a CPU job
+# (delfin/workflows/gpu_stage.py) ends at its time limit before GOAT
+# finished: no GLOBAL_OPT_STAGE.json, and the workflow job after it never
+# starts. Say why and what to change.
+report_unfinished_global_opt() {
+    [ "${DELFIN_WORKFLOW_STAGE:-}" = "global-opt" ] || return 0
+    [ -f "$RUN_DIR/GLOBAL_OPT_STAGE.json" ] && return 0
+    local limit
+    limit="$(scontrol show job "${SLURM_JOB_ID:-0}" 2>/dev/null | grep -oP '\bTimeLimit=\K\S+' | head -1)"
+    echo ""
+    echo "GOAT did not finish in this GPU job (time limit ${limit:-unknown}); the workflow job after it will not start."
+    echo "Set global_opt_time_limit in CONTROL.txt to a longer limit (for example 02:00:00) and submit again."
+    echo "Longer limits leave out the short GPU partitions and may wait longer for a GPU."
+    return 0
+}
+
 cleanup() {
     set +e
     local signal_name="${1:-UNKNOWN}"
@@ -1283,6 +1304,7 @@ cleanup() {
 
     cd "$RUN_DIR" 2>/dev/null && delfin --cleanup 2>/dev/null || true
     write_slurm_reason
+    report_unfinished_global_opt
 
     echo "Copying results back to $ORIGIN_DIR..."
     sync_results_back "signal-${signal_name}" "full"

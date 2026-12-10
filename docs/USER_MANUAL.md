@@ -376,6 +376,8 @@ Within OCCUPIER this is split once more: keys that only the stage frequency jobs
 | `global_opt_mlip_model` | (empty) | Model name for the orca-mlips plugin (`--model`); empty = its default |
 | `global_opt_mlip_device` | `cuda` | `cuda` or `cpu`; `cuda` without a visible GPU stops the GOAT step |
 | `global_opt_mlip_provider` | `auto` | ExtOpt provider: `auto` takes orca-external-tools (one model server per job) when it is installed with the backend, else orca-mlips; `oet` or `orca-mlips` forces one |
+| `global_opt_gpu_stage` | `yes` | An MLIP GOAT on `cuda` runs in a GPU job of its own and the rest of the workflow in a CPU job after it (docs/MLIP_GOAT_GPU.md); `no` keeps one GPU job |
+| `global_opt_time_limit` | (empty) | Time limit of that GPU job, e.g. `02:00:00`; empty = 30 min (the short GPU partitions start such a job soonest), or the workflow's limit when shorter. A GOAT that does not finish in it ends the GPU job, and the log says to raise it |
 | `goat_max_workers` | (empty) | GOAT workers of an MLIP GOAT, a multiple of 4; empty = DELFIN's measured choice (docs/MLIP_GOAT_GPU.md) |
 | `mlip_fast_client` | `auto` | orca-external-tools client: `auto` (measured default, the documented `oet_client`), `yes` (the same request sent with curl), `no` |
 | `refuse_noncommercial_weights` | `no` | `yes` refuses MLIP weights under a non-commercial licence (`mlip:mace`) |

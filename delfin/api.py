@@ -4228,7 +4228,11 @@ def submit_calculation(
     job_id = ""
     stdout = getattr(result, "stdout", "") or ""
     import re as _re
-    m = _re.search(r"\b(\d{6,})\b", stdout)
+    # The "Submitted batch job" line is the workflow's job; a run sent as a
+    # GPU job and a CPU job (delfin/workflows/gpu_stage.py) names the GPU
+    # job's id in a note before it.
+    m = (_re.search(r"Submitted batch job (\d+)", stdout)
+         or _re.search(r"\b(\d{6,})\b", stdout))
     if m:
         job_id = m.group(1)
     return SubmitOutcome(
