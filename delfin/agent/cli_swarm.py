@@ -308,6 +308,10 @@ def configure_parser(
                    default=None,
                    help="Populate the corpus from a Python module (e.g. "
                         "review_defects) instead of the shipped directory")
+    w.add_argument("--repeats", type=int, metavar="N", default=None,
+                   help="Measure each role N times and report the spread "
+                        "(default: one measurement, as before); routes to "
+                        "delfin/agent/swarm/review_repeats.py")
     w = wsub.add_parser("land-test",
                         help="Run the lander's test duty: the tests that consume "
                              "the change, branch and base, compared test by test")
@@ -435,6 +439,15 @@ def _cmd_wave(args: argparse.Namespace) -> int:
             return land.main(["--calibrate", *args.calibrate])
         return land.main([*args.runs, *(["--push"] if args.push else [])])
     if verb == "recall":
+        if args.repeats is not None:
+            # --repeats was asked for BY NAME, so the repeated measurement is
+            # what runs; without the flag the verb stays exactly what it was,
+            # and every existing caller sees the one-shot scorer it did before.
+            from .swarm import review_repeats
+            return review_repeats.main(
+                ["--models", *args.models, "--repeats", str(args.repeats),
+                 *(["--corpus-module", args.corpus_module]
+                   if args.corpus_module else [])])
         from .swarm import review_recall
         argv = [*([ "--check"] if args.check else []),
                 *(["--corpus-module", args.corpus_module] if args.corpus_module else []),
