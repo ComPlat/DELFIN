@@ -321,6 +321,14 @@ def analyse(profile: Profile) -> Profile:
     spans: List[Span] = []
     warnings: List[str] = list(profile.warnings)
     for pathway in profile.route.pathways:
+        # allow_missing left these states out of ``points``: no span runs
+        # through a state that has no number, and none is claimed for it.
+        absent = [name for name in pathway.states if name in profile.missing]
+        if absent:
+            warnings.append(
+                f"pathway {pathway.label!r}: {', '.join(absent)} missing "
+                f"(no energy read); no energetic span for this line")
+            continue
         computed = [profile.point(name) for name in pathway.states]
         humps = [point.state for point in computed
                  if point.kind is Kind.TS and point.dg_kcal is None]

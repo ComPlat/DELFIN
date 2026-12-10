@@ -375,6 +375,23 @@ def _check_temperatures(route: Route, used: Sequence[SpeciesRecord]) -> None:
                 f"belongs to the temperature it was computed at")
 
 
+def _check_programs(used: Sequence[SpeciesRecord]) -> None:
+    """Refuse a profile whose fragments come from different programs.
+
+    The rule of ``make_plot energy_profile`` (``delfin.agent.chat_plots``):
+    energies of two programs are not on one surface, and the gap between
+    them would read as a reaction step. An xtb record carries no method
+    words, so the mixed-level warning cannot see this mix.
+    """
+    programs = sorted({r.program for r in used
+                       if r.program and r.program != "unknown"})
+    if len(programs) > 1:
+        raise GibbsProfileError(
+            f"the records come from different programs "
+            f"({', '.join(programs)}): their energies are not on one "
+            f"surface -- every state must be computed the same way")
+
+
 def _level(record: SpeciesRecord) -> Tuple[str, str, str]:
     return (record.method, record.basis, record.solvation)
 
@@ -511,6 +528,7 @@ def build_profile(route: Route, records: Iterable[SpeciesRecord], *,
         for key in state.fragments:
             used.append(by_key[key])
     _check_temperatures(route, used)
+    _check_programs(used)
 
     scale = _unit_scale(route)
     reference_g = _state_g(reference, route, by_key)

@@ -108,13 +108,9 @@ NOT_APPLIED = "not applied (1 atm)"
 
 
 def _unit_factor(route: Route) -> float:
-    """kcal/mol -> the route's unit, for a number already in kcal/mol."""
-    if route.units == "kcal/mol":
-        return 1.0
-    if route.units == "kJ/mol":
-        return _units.KCAL_TO_KJ
-    raise GibbsProfileError(
-        f"route units {route.units!r} is not one of ('kcal/mol', 'kJ/mol')")
+    """kcal/mol -> the route's unit: the factor ``build_profile`` applied."""
+    from .energies import _unit_scale
+    return _unit_scale(route)
 
 
 def _unit_label(profile: Profile) -> str:
