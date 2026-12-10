@@ -11,6 +11,7 @@ from typing import Any, Dict, Iterable, Optional
 import json
 
 from delfin.common.logging import get_logger
+from delfin.orca_plot_menu import finish_script
 
 logger = get_logger(__name__)
 
@@ -2602,10 +2603,9 @@ def _create_mo_visualizations(project_dir: Path, mo_entries: list[Dict[str, Any]
             # 2 - Enter no of orbital -> abs_mo_number
             # 3 - Enter operator of orbital (0=alpha,1=beta)
             # 4 - Enter number of grid intervals -> 70
-            # 11 - Generate the plot
-            # 12 - exit
+            # then "Generate the plot" and "exit this program", whose numbers
+            # differ between ORCA versions (see delfin.orca_plot_menu).
             spin_op = 0 if spin in (None, "alpha") else 1
-            orca_input = f"1\n1\n2\n{abs_mo_number}\n3\n{spin_op}\n4\n70\n11\n12\n"
 
             # Run orca_plot in interactive mode from ESD directory
             orca_plot_exe = _orca_plot_binary()
@@ -2617,6 +2617,10 @@ def _create_mo_visualizations(project_dir: Path, mo_entries: list[Dict[str, Any]
             env["ORCA_SCRDIR"] = str(esd_dir)
             env["ORCA_TMPDIR"] = str(esd_dir)
             env.setdefault("TMPDIR", str(esd_dir))
+            orca_input = (
+                f"1\n1\n2\n{abs_mo_number}\n3\n{spin_op}\n4\n70\n"
+                + finish_script(orca_plot_exe, gbw_file, env)
+            )
             result = subprocess.run(
                 [orca_plot_exe, gbw_file.name, "-i"],
                 input=orca_input.encode(),

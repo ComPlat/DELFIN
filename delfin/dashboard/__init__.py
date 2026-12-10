@@ -31,12 +31,12 @@ warnings.filterwarnings("ignore", message="PySisiphus is not installed", module=
 # These imports are safe without ipywidgets and needed by module-level helpers
 from delfin.runtime_setup import (
     apply_runtime_environment,
+    chosen_orca_base,
     describe_installation_source,
     detect_local_runtime_limits,
     discover_orca_installations,
     get_packaged_submit_templates_dir,
     resolve_backend_choice,
-    resolve_orca_base,
     resolve_submit_templates_dir,
 )
 from delfin.dashboard import session as _session
@@ -251,16 +251,11 @@ def create_dashboard(backend='auto', calc_dir=None, orca_base=None, *,
             get_packaged_submit_templates_dir(),
         )
         orca_candidates = _find_orca_candidates(notebook_dir)
-        auto_orca_candidates = [str(path) for path in orca_candidates]
-        auto_orca_candidates.sort(
-            key=lambda value: ('6_1_1' not in Path(value).name, value)
-        )
-        orca_base = resolve_orca_base(
-            orca_base,
+        orca_base = chosen_orca_base(
             runtime_settings,
             'slurm',
-            auto_candidates=auto_orca_candidates,
-            local_default='',
+            explicit_orca_base=orca_base,
+            extra_roots=_orca_extra_roots(notebook_dir),
         )
         apply_runtime_environment(
             qm_tools_root=runtime_settings.get('qm_tools_root', ''),
@@ -284,12 +279,11 @@ def create_dashboard(backend='auto', calc_dir=None, orca_base=None, *,
         from .backend_local import LocalJobBackend
 
         detected_local_cores, detected_local_ram_mb = detect_local_runtime_limits()
-        orca_base = resolve_orca_base(
-            orca_base,
+        orca_base = chosen_orca_base(
             runtime_settings,
             'local',
-            auto_candidates=[],
-            local_default='',
+            explicit_orca_base=orca_base,
+            extra_roots=_orca_extra_roots(notebook_dir),
         )
         orca_candidates = []
         apply_runtime_environment(
@@ -1710,6 +1704,12 @@ def _compute_branch_options(repo_dir):
         return [(e.label, e.ref) for e in _bl.branch_entries(repo_dir, gh=None)]
     except Exception:
         return [('main', 'main')]
+
+
+def _orca_extra_roots(notebook_dir):
+    """The project's own ``software`` directory, where an ORCA may be unpacked."""
+    root_dir = _find_root_dir(notebook_dir)
+    return [root_dir / 'software'] if root_dir else []
 
 
 def _find_orca_candidates(notebook_dir):

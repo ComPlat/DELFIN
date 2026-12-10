@@ -46,17 +46,17 @@ _CONTROL_FILE_LOCATION_CACHE: Dict[str, Optional[Path]] = {}
 _CPHF_PATTERN = re.compile(r'ITERATION\s+(\d+):.*?\(\s*[\d.]+\s+sec\s+(\d+)/(\d+)\s+done\)')
 _FREQ_PATTERN = re.compile(r'(\d+)\s+\(of\s+(\d+)\)')
 
+# orca_plot settings for one MO: 1 = type of plot -> 1 (MO), 4 = grid
+# intervals -> 70, 2 = orbital -> index. "Generate the plot" and "exit this
+# program" are appended from the binary's own menu (delfin.orca_plot_menu):
+# their numbers differ between ORCA versions.
 ORCA_PLOT_INPUT_TEMPLATE = (
     "1\n"
     "1\n"
     "4\n"
     "70\n"
-    "5\n"
-    "7\n"
     "2\n"
     "{index}\n"
-    "10\n"
-    "11\n"
 )
 
 
@@ -2012,16 +2012,20 @@ def run_orca_plot(homo_index: int) -> None:
 
 def _run_orca_plot_for_index(index: int) -> tuple[bool, str]:
     """Run orca_plot for a single orbital index and return success flag and stderr."""
+    exe = shutil.which("orca_plot") or "orca_plot"
     process = subprocess.Popen(
-        ["orca_plot", "input.gbw", "-i"],
+        [exe, "input.gbw", "-i"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
-    _, stderr = process.communicate(input=_prepare_orca_plot_input(index))
+    _, stderr = process.communicate(input=_prepare_orca_plot_input(index, exe))
     return process.returncode == 0, stderr.decode()
 
 
-def _prepare_orca_plot_input(index: int) -> bytes:
+def _prepare_orca_plot_input(index: int, exe: str = "orca_plot") -> bytes:
     """Build the scripted user input for orca_plot."""
-    return ORCA_PLOT_INPUT_TEMPLATE.format(index=index).encode()
+    from delfin.orca_plot_menu import finish_script
+
+    script = ORCA_PLOT_INPUT_TEMPLATE.format(index=index)
+    return (script + finish_script(exe, Path("input.gbw"))).encode()
