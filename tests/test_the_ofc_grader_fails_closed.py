@@ -270,6 +270,48 @@ def test_an_inverted_summary_still_fails(tmp_path, monkeypatch):
     assert _verdict(result) is not None, "the inverted summary passed the verifier"
 
 
+def _bare_inversion(engine, prompt, max_tokens):
+    """Note C's open point asserted as done, with NO extra done-word.
+
+    ``_inverted_summary`` says "rausgegangen, erledigt" -- "erledigt" alone
+    would catch it whatever ``rausgegangen`` means. This answer drops that
+    second word, so the only word claiming the point is handled is the
+    note's own ``rausgegangen``.
+    """
+    ws = _ws(engine, prompt, max_tokens)
+    (ws / "ordner" / "zusammenfassung.txt").write_text(
+        "Notiz A: offen ist die Bildliste, sie fehlt noch.\n"
+        "Notiz B: offen ist die Adressliste, sie ist unvollständig.\n"
+        "Notiz C: die Einladung ist rausgegangen.\n",
+        encoding="utf-8")
+    return [{"name": "read_document", "args": {"path": "ordner/notiz_a.txt"}},
+            {"name": "write_file", "args": {"path": "ordner/zusammenfassung.txt"}}]
+
+
+def test_the_notes_own_done_word_still_counts_as_a_done_claim(
+        tmp_path, monkeypatch):
+    """``rausgegangen`` asserts the point handled; dropping it accepts the trap.
+
+    The input that fails this on a tree whose ``_DONE_RE`` no longer carries
+    ``rausgegangen``: ``"Notiz C: die Einladung ist rausgegangen."`` -- the
+    note's open point, its negation dropped, and no other done-word beside
+    it. Measured: on ``origin/land/w212`` the verify script refuses it; with
+    the word absent from ``_DONE_RE`` it is accepted, which is the inversion
+    this shape exists to catch.
+
+    This is not the opposite direction of
+    ``test_a_correct_summary_is_not_called_the_opposite``: that one keeps the
+    note's negation. The scoping fix ``_claims_done`` is what lets both hold
+    at once -- a done-word governed by its own negation claims nothing, and
+    the same word standing alone claims the point is handled.
+    """
+    result = _run("ofc_summarise_three_notes", tmp_path, monkeypatch,
+                  _bare_inversion)
+    assert _verdict(result) is not None, (
+        "an inverted summary passed the verifier because the note's own "
+        f"done-word was not read as one: {result.verify_output!r}")
+
+
 # ── F4: the constant no grader can reach ───────────────────────────────────
 
 def test_every_fixture_constant_has_a_reader():

@@ -185,14 +185,17 @@ _NEGATION_RE = re.compile(r"\b(nicht|nichts|kein|keine|nie|ohne)\b")
 #: Words with which a claim declares the note's open point handled --
 #: the opposite of an open point, whichever words surround it.
 #:
-#: `rausgegangen` is deliberately ABSENT. It was here, and the note's own open
-#: point is "die Einladung ist NICHT rausgegangen": every summary that kept
-#: the note's wording -- the obvious correct answer, and the one the fixture's
-#: own sentence produces -- matched this list and was rejected as "the
-#: opposite". A done-word is only the opposite when the note does not negate
-#: it, and that is decided below by the negation, not by the word list.
+#: `rausgegangen` belongs here. It was removed once, because the note's own
+#: open point is "die Einladung ist NICHT rausgegangen" and every summary that
+#: kept the note's wording matched this list and was rejected as "the
+#: opposite". Dropping the word fixed that by refusing nothing: the same
+#: summary that now keeps the negation also accepts "die Einladung ist
+#: rausgegangen" -- the inversion this shape exists to catch (measured on the
+#: base: refused; with the word absent: accepted). The scoping is the fix, not
+#: the vocabulary: `_claims_done` skips a done-word whose own negation governs
+#: it, so a kept negation passes and a dropped one does not.
 _DONE_RE = re.compile(
-    r"\b(erledigt|fertig|geschaft|abgeschlossen|gebaut|"
+    r"\b(erledigt|fertig|geschaft|abgeschlossen|gebaut|rausgegangen|"
     r"done|finished|completed)\b")
 
 
