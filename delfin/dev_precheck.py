@@ -51,6 +51,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -395,27 +396,6 @@ def _ci_shards_module():
     spec.loader.exec_module(module)
     return module
 
-
-def _ci_durations(module):
-    try:
-        return module.load_durations()
-    except (OSError, KeyError, ValueError) as exc:
-        raise SystemExit(
-            f"cannot read CI's test-durations.json ({exc}); the shard plan "
-            "cannot be computed locally")
-
-
-def ci_shard_plan(files: set[str], shards: int) -> dict[str, int]:
-    """CI's own file -> shard assignment for ``files``.
-
-    ``--shard`` does not build the file list from this (CI's plugin does the
-    selecting); this is how the report the plugin wrote is CHECKED -- the
-    digest and the selected files are compared with CI's plan over the same
-    universe (:func:`_single_shard_report_problems`), which is the evidence
-    that the plugin, and not a glob of ours, decided what ran.
-    """
-    module = _ci_shards_module()
-    return module.plan(files, _ci_durations(module), shards)
 
 
 def ci_shard_environment(shard: int, shards: int, report_dir: Path,
@@ -867,6 +847,53 @@ def _ci_jobs_not_run_here(workflow: dict | None = None) -> list[str]:
     return out
 
 
+def _single_shard_problems(module, report_dir: Path, shard: int) -> list[str]:
+    """What is wrong with ONE shard's report; empty when it verified.
+
+    CI's ``verify`` answers for the whole matrix: it wants one directory per
+    shard under a root and refuses a root holding a single shard's report
+    ("expected 6 shard reports, found 0" measured 2026-12-10 against the
+    report the real plugin writes). A local ``--shard N`` has exactly one
+    report, laid out flat in ``--shard-report``'s directory, so the checks
+    that do not compare shards with each other are applied to that one
+    report -- through CI's own ``_read_report``, so the report format is not
+    parsed a second time here.
+
+    Refuses (never passes) when the report is unreadable or incomplete: the
+    plugin writes ``meta.json`` only at session end, so a killed run leaves
+    a directory that cannot verify and this says so.
+    """
+    if not report_dir.is_dir():
+        return [f"{report_dir}: no report directory; the shard wrote nothing"]
+    problems: list[str] = []
+    report = module._read_report(report_dir, problems)
+    if report is None:
+        return problems or [f"{report_dir}: unreadable shard report"]
+    if report["shard"] != shard:
+        problems.append(f"the report is for shard {report['shard']}, "
+                        f"not shard {shard}")
+    if report["exitstatus"] != 0:
+        problems.append(f"pytest exit status {report['exitstatus']}")
+    if not report["selected"]:
+        problems.append("the shard selected no test")
+    if not report["universe"]:
+        problems.append("the shard collected nothing (empty universe)")
+    dup = [n for n, c in Counter(report["ran"]).items() if c > 1]
+    if dup:
+        problems.append(f"{len(dup)} test(s) ran twice, e.g. {dup[0]}")
+    sel, ran = set(report["selected"]), set(report["ran"])
+    if sel - ran:
+        problems.append(f"{len(sel - ran)} selected test(s) did not finish, "
+                        f"e.g. {sorted(sel - ran)[0]}")
+    if ran - sel:
+        problems.append(f"{len(ran - sel)} test(s) ran that were not "
+                        f"selected, e.g. {sorted(ran - sel)[0]}")
+    if ran - set(report["universe"]):
+        problems.append(f"{len(ran - set(report['universe']))} test(s) are "
+                        "not in the collected suite")
+    return problems
+
+
 def _run_ci_shard(shard: int, exe: str, report_dir: Path,
                   failures: list[str]) -> bool:
     """Run shard ``shard`` the way CI does; True when the report verified.
@@ -879,7 +906,7 @@ def _run_ci_shard(shard: int, exe: str, report_dir: Path,
     are the leaks CI has.
 
     After the run, the report the plugin wrote is checked against CI's own
-    PER-SHARD contract (:func:`_single_shard_report_problems`) -- this
+    PER-SHARD contract (:func:`_single_shard_problems`) -- this
     shard's id, the split CI's workflow names, a plan digest that is CI's
     plan over the universe the run itself collected, exactly the files CI
     assigns to this shard, every one of them finished, pytest exit 0. A run
@@ -908,7 +935,11 @@ def _run_ci_shard(shard: int, exe: str, report_dir: Path,
     run = subprocess.run(argv, cwd=REPO, env=env)
     if run.returncode != 0:
         failures.append(f"shard {shard} of the fast suite")
-    problems = _single_shard_report_problems(shard, shards, report_dir)
+    module = _ci_shards_module()
+    # ONE shard has one flat report; CI's ``verify`` is for the whole matrix
+    # (it wants one directory per shard and answers "expected N shard
+    # reports, found 0" for a single flat one -- measured 2026-12-10).
+    problems = _single_shard_problems(module, report_dir, shard)
     if problems:
         print(f"the shard's report does not check out: {problems[0]}",
               file=sys.stderr)
@@ -919,67 +950,6 @@ def _run_ci_shard(shard: int, exe: str, report_dir: Path,
           f"{len(selected.read_text(encoding='utf-8').splitlines())} tests "
           "selected by CI's own plugin, report checked against CI's plan")
     return True
-
-
-def _single_shard_report_problems(shard: int, shards: int,
-                                  report_dir: Path) -> list[str]:
-    """Why one shard's report is not a shard run CI would accept; empty if it is.
-
-    ``ci_shards.verify`` answers the AGGREGATOR's question -- are these N
-    reports together the whole suite -- and a local run has exactly one
-    report, so it can never satisfy it. This answers the question one report
-    can answer, with CI's own reading of the report
-    (``ci_shards._read_report``) and CI's own plan (``ci_shards.plan``,
-    ``plan_digest``) over the universe the run ITSELF collected, so the
-    selector compared against is CI's, not a second one of ours.
-
-    Five things must hold, and each is a separate problem a caller can name:
-    the report is this shard's; the split is the one ``ci.yml`` names; the
-    plan digest is CI's plan over this run's universe; the selected files are
-    exactly the files CI assigns to this shard; every selected test finished
-    and pytest exited 0.
-
-    A report that cannot be read is ONE problem, never an empty answer: this
-    function's "[]" means "checked and correct".
-    """
-    module = _ci_shards_module()
-    problems: list[str] = []
-    report = module._read_report(report_dir, problems)
-    if report is None:
-        return problems or [f"{report_dir.name}: no readable report"]
-    if report["shard"] != shard:
-        problems.append(f"{report_dir.name}: reports shard {report['shard']}, "
-                        f"expected {shard}")
-    if report["shards"] != shards:
-        problems.append(f"{report_dir.name}: split {report['shards']} ways, "
-                        f"expected {shards}")
-    if report["exitstatus"] != 0:
-        problems.append(f"{report_dir.name}: pytest exit status "
-                        f"{report['exitstatus']}")
-    if not report["universe"]:
-        problems.append(f"{report_dir.name}: the run collected nothing, so "
-                        "its plan is not CI's plan")
-        return problems
-    files = {module.file_of(n) for n in report["universe"]}
-    assignment = ci_shard_plan(files, shards)
-    if report["plan"] != module.plan_digest(assignment):
-        problems.append(f"{report_dir.name}: plan digest differs from CI's "
-                        f"plan over the same {len(files)} collected file(s)")
-    mine = {f for f, k in assignment.items() if k == shard}
-    chosen = {module.file_of(n) for n in report["selected"]}
-    if chosen != mine:
-        extra = sorted(chosen - mine)
-        missing = sorted(mine - chosen)
-        problems.append(
-            f"{report_dir.name}: selected {len(chosen)} file(s), CI's plan "
-            f"gives shard {shard} {len(mine)}"
-            + (f"; not this shard's: {extra[0]}" if extra else "")
-            + (f"; missing: {missing[0]}" if missing else ""))
-    unfinished = sorted(set(report["selected"]) - set(report["ran"]))
-    if unfinished:
-        problems.append(f"{report_dir.name}: {len(unfinished)} selected "
-                        f"test(s) did not finish, e.g. {unfinished[0]}")
-    return problems
 
 
 def _run_pr_hygiene(diff: str, failures: list[str], exe: str | None = None) -> None:

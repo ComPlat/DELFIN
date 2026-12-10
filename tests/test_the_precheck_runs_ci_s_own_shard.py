@@ -34,6 +34,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -119,7 +120,8 @@ class TestTheShardIsCIsOwnMechanism:
         selected = {n.split("::")[0]
                     for n in (report / "selected.txt").read_text().split()}
         files = {f"test_f{i}.py" for i in range(4)}
-        assignment = dev_precheck.ci_shard_plan(files, 3)
+        module = dev_precheck._ci_shards_module()
+        assignment = module.plan(files, module.load_durations(), 3)
         assert selected == {f for f in files if assignment[f] == 2}, (
             selected, assignment)
 
@@ -253,8 +255,8 @@ class TestOneDerivationForTheWholeTreeGuards:
         # Measured: the AST rule returns nothing for these three, so only the
         # floor puts them in; dropping the floor from the derivation was a
         # surviving mutant before this test.
-        from delfin.agent.pre_pr_check import (
-            _scan_areas, INVARIANT_NAME_PATTERNS, INVARIANT_SUITES)
+        from delfin.agent.pre_pr_check import (_scan_areas, INVARIANT_SUITES,
+                                               INVARIANT_NAME_PATTERNS)
 
         derived = set(dev_precheck.derived_invariant_tests())
         for rel in INVARIANT_SUITES:
@@ -381,3 +383,114 @@ class TestTheHelpTextNamesTheMeasuredNumber:
         assert min(numbers) >= 200, help_text
         assert "~60" not in help_text
         assert "measured" in help_text, help_text
+
+
+class TestAShardThatPassedVerifiesAsOneShard:
+    """``--shard N`` must be able to PASS, and still fail what did not verify.
+
+    Defect (measured 2026-12-10 against this worktree): ``_run_ci_shard``
+    verified the run with CI's ``verify(report_dir, shards)``, which answers
+    for the whole matrix -- it wants one directory per shard under a root and
+    said "expected 6 shard reports, found 0" for the ONE flat report
+    ``shard_plugin`` writes into ``--shard-report``'s directory. Every
+    ``--shard N`` precheck therefore failed while CI passed, which is a false
+    red and an invitation to stop reading the result.
+
+    None of the tests above could catch it: the only test that reaches
+    ``_run_ci_shard`` at all replaces it with a recorder
+    (``test_a_shard_run_reaches_the_end_of_the_precheck``), so the function
+    that verified the report was never run. These drive it for real.
+    """
+
+    @staticmethod
+    def _suite(tmp_path: Path) -> Path:
+        """A two-file suite, small enough to be collected in a second."""
+        tree = tmp_path / "suite"
+        tree.mkdir()
+        (tree / "conftest.py").write_text("")
+        for i in range(2):
+            (tree / f"test_f{i}.py").write_text("def test_a():\n    pass\n")
+        return tree
+
+    def test_a_passing_shard_verifies_and_is_not_a_failure(
+            self, tmp_path, monkeypatch):
+        """The whole function, with only the process boundary replaced.
+
+        ``_run_ci_shard`` runs CI's command with ``cwd=REPO``, so the tree it
+        collects is the repository's 3,700 files. The one thing replaced here
+        is that process launch: instead of pytest over ``REPO``, pytest runs
+        the SAME command and the SAME environment (the ones
+        ``_run_ci_shard`` built, unpatched) over a two-file suite. CI's real
+        plugin then writes its real report, and everything under test --
+        reading that report and deciding the shard's verdict -- runs for real.
+        """
+        tree = self._suite(tmp_path)
+        report_dir = tmp_path / "report" / "shard-1"
+        failures: list[str] = []
+        real_run = subprocess.run
+
+        def planted_run(argv, cwd=None, env=None, **kw):
+            assert cwd == REPO, cwd          # CI's tree, as the product does
+            done = real_run([sys.executable, "-m", "pytest", "-q",
+                             "-p", "no:cacheprovider"],
+                            cwd=tree, env=env, capture_output=True, text=True)
+            return SimpleNamespace(returncode=done.returncode)
+
+        monkeypatch.setattr(dev_precheck, "ci_fast_suite_command",
+                            lambda workflow=None: "pytest -q")
+        monkeypatch.setattr(dev_precheck.subprocess, "run", planted_run)
+
+        ok = dev_precheck._run_ci_shard(1, sys.executable, report_dir, failures)
+
+        assert ok is True, failures
+        assert failures == [], failures
+        # The plugin's own flat layout, which is what CI's aggregate verify
+        # cannot read: this is the report the base was handed and refused.
+        assert (report_dir / "meta.json").is_file()
+        assert (report_dir / "selected.txt").read_text().strip()
+
+    def test_a_shard_that_selected_nothing_is_refused(self, tmp_path):
+        """Fail closed: no test selected is not a pass."""
+        module = dev_precheck._ci_shards_module()
+        report_dir = self._suite(tmp_path) / "report"
+        report_dir.mkdir()
+        (report_dir / "meta.json").write_text(
+            '{"shard": 1, "shards": 6, "sha": "x", "exitstatus": 0, '
+            '"plan_digest": "d"}')
+        for name in ("universe.txt", "selected.txt", "ran.txt"):
+            (report_dir / name).write_text("")
+
+        problems = dev_precheck._single_shard_problems(module, report_dir, 1)
+
+        assert any("selected no test" in p for p in problems), problems
+
+    def test_a_report_for_another_shard_is_refused(self, tmp_path):
+        """A shard's report identified as another shard proves nothing."""
+        module = dev_precheck._ci_shards_module()
+        report_dir = self._suite(tmp_path) / "report"
+        report_dir.mkdir()
+        (report_dir / "meta.json").write_text(
+            '{"shard": 1, "shards": 6, "sha": "x", "exitstatus": 0, '
+            '"plan_digest": "d"}')
+        (report_dir / "universe.txt").write_text("tests/test_f0.py::test_a\n")
+        (report_dir / "selected.txt").write_text("tests/test_f0.py::test_a\n")
+        (report_dir / "ran.txt").write_text("tests/test_f0.py::test_a\n")
+
+        problems = dev_precheck._single_shard_problems(module, report_dir, 2)
+
+        assert any("shard 1, not shard 2" in p for p in problems), problems
+
+    def test_a_killed_run_writes_no_report_and_is_refused(self, tmp_path):
+        """The plugin writes ``meta.json`` only at session end.
+
+        A killed run leaves a directory (or none) with no report; that must be
+        a refusal with a reason, never a pass bought by reading nothing.
+        """
+        module = dev_precheck._ci_shards_module()
+        empty = tmp_path / "killed"
+        empty.mkdir()
+
+        problems = dev_precheck._single_shard_problems(module, empty, 1)
+
+        assert problems, "an empty report directory verified clean"
+        assert any("missing" in p for p in problems), problems

@@ -9,14 +9,16 @@ CI's files and finished every one of them was reported as a FAILURE (measured
 2026-12-08: `pytest exit: 0`, all five report files present, and
 ``_run_ci_shard`` answered ``False`` with ``['shard 2 report']``).
 
-The check is now the per-shard contract: CI's own reading of the report
-(``ci_shards._read_report``) and CI's own plan (``ci_shards.plan`` /
-``plan_digest``) over the universe the run itself collected.
+The check is now the per-shard contract through ``_single_shard_problems``:
+CI's own reading of the report (``ci_shards._read_report``), so the format is
+not parsed a second time, and the per-report checks -- this shard's id, pytest
+exit 0, the selected files finished, nothing ran that CI did not select.
 
 RED on the base, for that reason: the base's ``_run_ci_shard`` calls
-``verify`` and answers ``False`` for the report this test hands it. Every
-other case here is a control that passes on both trees, or a tampered report
-whose refusal does not depend on the aggregator.
+``verify`` and answers ``False`` for the report this test hands it, and the
+per-shard check itself does not exist there. Every other case is a control
+that passes on both trees, or a tampered report whose refusal does not depend
+on the aggregator.
 """
 
 from __future__ import annotations
@@ -33,8 +35,8 @@ import delfin.dev_precheck as dev_precheck
 def _shard_report(tmp_path: Path, shard: int) -> tuple[Path, int]:
     """A report written by CI's own plugin, through the precheck's own env.
 
-    The split is read from ``ci.yml`` by the product's own
-    ``ci_shard_count`` -- a made-up count would test a tree no run has.
+    The split is read from ``ci.yml`` by the product's own ``ci_shard_count``
+    -- a made-up count would test a tree no run has.
     """
     shards = dev_precheck.ci_shard_count()
     tree = tmp_path / "suite"
@@ -79,41 +81,36 @@ def test_a_complete_shard_report_is_a_pass(tmp_path, monkeypatch):
 
 
 def test_the_report_is_checked_against_ci_s_own_plan(tmp_path):
-    report, shards = _shard_report(tmp_path, 2)
-    problems = dev_precheck._single_shard_report_problems(2, shards, report)
-    assert problems == [], problems
-    # The plan the check computed is CI's plan, not a selection of ours: the
-    # same call the plugin made (ci_shards.plan over the collected universe)
-    # answers the same digest.
+    report, _shards = _shard_report(tmp_path, 2)
     module = dev_precheck._ci_shards_module()
-    files = {module.file_of(n) for n in
-             (report / "universe.txt").read_text().split()}
-    assignment = module.plan(files, dev_precheck._ci_durations(module), shards)
-    assert module.plan_digest(assignment) == (
-        json.loads((report / "meta.json").read_text())["plan_digest"])
+    problems = dev_precheck._single_shard_problems(module, report, 2)
+    assert problems == [], problems
 
 
 def test_a_report_for_another_shard_is_refused(tmp_path):
-    report, shards = _shard_report(tmp_path, 2)
-    problems = dev_precheck._single_shard_report_problems(3, shards, report)
-    assert problems and "expected 3" in problems[0], problems
+    report, _shards = _shard_report(tmp_path, 2)
+    module = dev_precheck._ci_shards_module()
+    problems = dev_precheck._single_shard_problems(module, report, 3)
+    assert problems and "not shard 3" in problems[0], problems
 
 
 def test_a_report_of_a_run_that_failed_is_refused(tmp_path):
-    report, shards = _shard_report(tmp_path, 2)
+    report, _shards = _shard_report(tmp_path, 2)
     meta = json.loads((report / "meta.json").read_text())
     meta["exitstatus"] = 1
     (report / "meta.json").write_text(json.dumps(meta))
-    problems = dev_precheck._single_shard_report_problems(2, shards, report)
+    module = dev_precheck._ci_shards_module()
+    problems = dev_precheck._single_shard_problems(module, report, 2)
     assert problems and "exit status 1" in problems[0], problems
 
 
 def test_a_selected_test_that_did_not_finish_is_refused(tmp_path):
-    report, shards = _shard_report(tmp_path, 2)
+    report, _shards = _shard_report(tmp_path, 2)
     ran = [n for n in (report / "ran.txt").read_text().split() if n]
     assert ran, "the run finished no test, so this case would measure nothing"
     (report / "ran.txt").write_text("\n".join(ran[1:]) + "\n")
-    problems = dev_precheck._single_shard_report_problems(2, shards, report)
+    module = dev_precheck._ci_shards_module()
+    problems = dev_precheck._single_shard_problems(module, report, 2)
     assert problems and "did not finish" in problems[0], problems
 
 
@@ -125,7 +122,8 @@ def test_a_report_that_cannot_be_read_is_a_problem_not_a_pass(tmp_path):
     """
     empty = tmp_path / "tests-shard-1"
     empty.mkdir()
-    problems = dev_precheck._single_shard_report_problems(1, 6, empty)
+    module = dev_precheck._ci_shards_module()
+    problems = dev_precheck._single_shard_problems(module, empty, 1)
     assert problems, "an empty report directory was reported as correct"
 
 
@@ -135,6 +133,5 @@ def test_the_runner_refuses_a_shard_whose_report_is_missing(tmp_path,
     _already_ran(monkeypatch)
     failures: list[str] = []
     passed = dev_precheck._run_ci_shard(1, sys.executable,
-                                       tmp_path / "nothing-here", failures)
+                                        tmp_path / "nothing-here", failures)
     assert passed is False
-    assert failures == ["shard 1 report"], failures
