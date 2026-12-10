@@ -50,7 +50,7 @@ clone-size	1213	delfin/workflows/engine/classic.py::_populate_classic_jobs|delfi
 clone-size	871	delfin/occupier.py::read_and_modify_file_OCCUPIER|delfin/occupier.py::run_OCCUPIER.read_and_modify_file_OCCUPIER
 clone-size	831	delfin/hyperpol.py::run_cli|delfin/tadf_xtb.py::run_cli
 clone-size	515	delfin/dashboard/tab_calculations_browser.py::create_tab.calc_on_upload_bridge_seq|delfin/dashboard/tab_calculations_browser.py::create_tab.calc_on_upload_trigger_click
-clone-size	403	delfin/dashboard/tab_calculations_browser.py::create_tab._rebuild_table_col_rows|delfin/dashboard/tab_remote_archive.py::create_tab._rebuild_table_col_rows
+clone-size	404	delfin/dashboard/tab_calculations_browser.py::create_tab._rebuild_table_col_rows|delfin/dashboard/tab_remote_archive.py::create_tab._rebuild_table_col_rows
 clone-size	391	delfin/dashboard/tab_calculations_browser.py::create_tab._extract_values|delfin/dashboard/tab_remote_archive.py::create_tab._extract_values
 clone-size	330	delfin/agent/api_client.py::_DocToolExecutor._execute_fill_docx_template|delfin/agent/api_client.py::_DocToolExecutor._execute_fill_pdf_form
 clone-size	300	delfin/cluster_bench/tool_workers/mace_convert.py::_free_valence_for_anchor|delfin/common/external_builders.py::_mace_ring_anchor
@@ -145,7 +145,6 @@ clone-size	74	delfin/tools/co2_coordinator_opi.py::_parse_scf_lines|delfin/tools
 clone-size	73	delfin/agent/quality.py::merge_base|delfin/agent/quality.py::resolve_commit
 clone-size	72	delfin/agent/longhorizon/runner.py::_decisions_to_metric|delfin/agent/longhorizon/runner.py::_facts_to_metric|delfin/agent/longhorizon/runner.py::_refusals_to_metric
 clone-size	72	delfin/agent/service/transcript.py::ProtocolTranscript._reasoning_delta|delfin/agent/service/transcript.py::ProtocolTranscript._text_delta
-clone-size	72	delfin/agent/swarm/autoscale.py::_member_index|delfin/agent/swarm/capacity.py::_index
 clone-size	72	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_generate_proper_axis_rotations|delfin/dashboard/tab_orca_builder.py::create_tab._orca_generate_proper_axis_rotations
 clone-size	71	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_parse_complex_mol|delfin/dashboard/tab_chemdarwin.py::_parse_complex_mol
 clone-size	70	delfin/agent/bug_report.py::upload_policy|delfin/agent/bug_watcher.py::send_policy
@@ -242,7 +241,6 @@ family	json_atomic_write	delfin/agent/kit_settings.py::_atomic_write_json
 family	json_atomic_write	delfin/agent/session_pause.py::pause
 family	json_atomic_write	delfin/agent/skill_share.py::export_bundle
 family	json_atomic_write	delfin/agent/stop_all.py::request
-family	json_atomic_write	delfin/agent/swarm/guard.py::_save
 family	json_atomic_write	delfin/agent/swarm/wave.py::_observe
 family	json_atomic_write	delfin/agent/swarm/wave.py::_queue_drop
 family	json_atomic_write	delfin/agent/swarm/wave.py::_queue_resume
