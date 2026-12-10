@@ -733,13 +733,16 @@ def _excluded(path: Path, exclude) -> bool:
     return any(fnmatch.fnmatch(name, pat) for pat in exclude)
 
 
-def _outputs(root: Path, exclude, skipped: list):
+def _outputs(root: Path, exclude, skipped: list, inside: Path = None):
     """Finished-output files under ``root``, exclusions applied.
 
     Directories named in ``DEFAULT_EXCLUDE`` are never descended into;
     every skipped path is appended to ``skipped`` as ``(path, reason)``.
+    A file whose real path lies outside *inside* (the discovery root) -- a
+    symbolic link out of the folder the caller admitted -- is skipped, so
+    a read gate on the root covers every file read.
     """
-    import fnmatch
+    fence = Path(inside or root).resolve()
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in sorted(dirnames)
                        if d.lower().strip("*") not in _EXCLUDE_DIRS]
@@ -755,6 +758,10 @@ def _outputs(root: Path, exclude, skipped: list):
             if path.suffix.lower() not in _OUTPUT_SUFFIXES:
                 skipped.append((str(path),
                                 f"not an output ({path.suffix or 'no suffix'})"))
+                continue
+            if not path.resolve().is_relative_to(fence):
+                skipped.append((str(path),
+                                "links outside the discovery root"))
                 continue
             yield path
 
@@ -799,10 +806,13 @@ def discover(root, *, include=None, exclude=DEFAULT_EXCLUDE,
     seen: dict = {}
     for sub in (include or [None]):
         base = root / sub if sub else root
+        if not base.resolve().is_relative_to(root.resolve()):
+            raise GibbsProfileError(
+                f"{sub}: include names a folder outside the root {root}")
         if not base.is_dir():
             raise GibbsProfileError(
                 f"{base}: include names a folder the root does not have")
-        for path in _outputs(base, exclude, skipped):
+        for path in _outputs(base, exclude, skipped, inside=root):
             record = read_record(path, root, temperature_k=temperature_k)
             fp = _fingerprint_of(record)
             earlier = next((one for one in seen.get(fp, ())
