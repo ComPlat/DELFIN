@@ -382,3 +382,21 @@ def test_the_cut_stall_is_attributed_to_the_endpoint_that_cut_it(swarm):  # noqa
 
     size = guard.tick()["autoscale"]
     assert size["by_provider"]["p1"]["stall"] == 1, size
+
+
+def test_a_cut_row_with_no_model_makes_no_phantom_model_row(swarm, monkeypatch):  # noqa: F811
+    """A ledger row filed under no model is still a stalled member for the
+    swarm's size, but the per-model report has no model to put it under: it
+    must not invent a row named ``""`` (the per-model walks skip model-less
+    rows)."""
+    from delfin.agent.swarm import friction
+    swarm["settings"](autoscale=dict(ON), capacity=dict(ON), model_caps={})
+    _live(swarm, 3)
+    now = swarm["clock"]["now"]
+    monkeypatch.setattr(friction, "read_ledger", lambda: [
+        {"kind": "no_first_byte", "t": now - 5, "run": "r1", "id": "h0",
+         "src": "member"},
+    ])
+    out = capacity.measure(now - 60, now, live=None)
+    assert "" not in out, out
+    assert "" in capacity.stall_witnesses(now - 60, now).values()
