@@ -246,6 +246,19 @@ _MULTIPLICITY = re.compile(
     r"Multiplicity\s+Mult\s+\.+\s*(\d+)", re.I)
 
 
+def _is_gzip(path: Path) -> bool:
+    return path.name.lower().endswith(".gz")
+
+
+def _output_text(path: Path) -> str:
+    """The output's text; a ``.out.gz`` is decompressed in memory."""
+    if _is_gzip(path):
+        import gzip
+        with gzip.open(path, "rt", encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
 def _sha256_of(path: Path) -> str:
     """sha256 of a file, read in chunks (outputs are tens of MB)."""
     digest = hashlib.sha256()
@@ -263,6 +276,8 @@ def _last_geometry_xyz(path: Path, text: str) -> str:
     the same rule ``orca_read`` keeps.
     """
     try:
+        if _is_gzip(path):
+            raise KeyError("the section index reads plain files only")
         lines = orca_out_section(path, "CARTESIAN COORDINATES (ANGSTROEM)",
                                 max_lines=500)
     except (KeyError, IndexError, OSError):
@@ -450,7 +465,10 @@ def _key_of(rel: Path | str) -> str:
     in ``final/`` read as the same state, which is what the duplicate
     rule needs.
     """
-    parts = [p for p in Path(rel).with_suffix("").parts
+    rel = Path(rel)
+    if rel.name.lower().endswith(".gz"):
+        rel = rel.with_suffix("")                 # x.out.gz -> x.out
+    parts = [p for p in rel.with_suffix("").parts
              if p != "final"]
     stem = parts[-1]
     for prefix in ("final_", "OptTS_", "Opt_"):
@@ -563,7 +581,7 @@ def read_record(path, root, temperature_k: Optional[float] = None) -> SpeciesRec
     """
     path = Path(path)
     root = Path(root)
-    text = path.read_text(encoding="utf-8", errors="replace")
+    text = _output_text(path)
     warnings: list[str] = []
 
     program = _program(text)
@@ -755,7 +773,8 @@ def _outputs(root: Path, exclude, skipped: list, inside: Path = None):
                 skipped.append((str(path),
                                 "matches DEFAULT_EXCLUDE (IRC/NEB/scan/scratch)"))
                 continue
-            if path.suffix.lower() not in _OUTPUT_SUFFIXES:
+            # by the name's ending: Path.suffix of "x.out.gz" is ".gz"
+            if not name.lower().endswith(_OUTPUT_SUFFIXES):
                 skipped.append((str(path),
                                 f"not an output ({path.suffix or 'no suffix'})"))
                 continue
