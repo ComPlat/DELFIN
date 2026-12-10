@@ -145,6 +145,10 @@ TOOLS: Tuple[Tool, ...] = (
          modules=("scine_molassembler",), aliases=("scine-molassembler",), own_env="molassembler"),
     Tool("metallogen", "ai", "MetalloGen", switch="INSTALL_METALLOGEN", modules=("MetalloGen",),
          own_env="metallogen"),
+    # MeCoBi (MIT, v0.1.1, pinned commit 1e6b047ec3db), in an environment of its own
+    # (micromamba); its GFN2-xTB relaxation needs xtb beside its interpreter.
+    Tool("mecobi", "ai", "MeCoBi", switch="INSTALL_MECOBI", modules=("mecobi",),
+         own_env="mecobi"),
     # orca-mlips, the ProgExt program of ORCA's ExtOpt (MLIP GOAT / Opt), in an
     # environment of its own (micromamba): a CUDA build of PyTorch and the
     # aimnet2 (MIT) and orb (Apache-2.0) plugins, whose pins DELFIN's own
