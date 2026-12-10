@@ -1,0 +1,301 @@
+# Duplicated mechanisms in delfin/, as the census measured them.
+#
+# Written by delfin/agent/dup_census.py and read by
+# tests/test_the_duplication_census_freezes_its_number.py. The rule it
+# serves (2026-12-05): every mechanism is built ONCE in the framework, and
+# the same or a similar mechanism in several places is a defect. This file
+# does not fix anything -- it FREEZES the number so a new duplicate cannot
+# arrive quietly, and it is the census the merge work is ranked from.
+#
+# Columns are TAB-separated. Every row is anchored by a QUALIFIED NAME
+# (file::function, file::Cls.method) and never by a line number: a line
+# number is wrong the moment anyone inserts a line above it, and this
+# repository measured 118 of 337 commits in one month touching the three
+# core files.
+#
+#   clone-size   <nodes>   <a>|<b>|...        one row per CLUSTER, every member
+#                                             joined by "|". Identical
+#                                             normalised AST (names and
+#                                             literals abstracted) or >= 0.90
+#                                             alike. The whole member set, not
+#                                             one row per member: two clusters
+#                                             of equal size written as separate
+#                                             groups read back as one.
+#   family       <family>  <name>            one row per MEMBER of a
+#                                             same-purpose mechanism family --
+#                                             different code, one job. REPORTED
+#                                             ONLY: a family is a guess from a
+#                                             predicate and does not fail CI.
+#   fork         <count>   <file>            branches on a provider name in
+#                                             that file. REPORTED ONLY.
+#
+# THE GATED NUMBER MAY ONLY GO DOWN, and the gate is the clone clusters. A new
+# clone cluster fails the test, which names every member; a cluster that was
+# merged away has to remove its row, because a fixture row that no longer
+# matches is a stale entry that would let the number drift back up.
+#
+# Family members and fork counts are RECORDED AND PRINTED, and never fail the
+# test. Their predicates were measured to admit functions that are not the
+# mechanism they name, and swarm/prior_art.py already answers "is this the same
+# mechanism" from the body's rare literals, mechanically and across revisions.
+# A row a reviewer cannot defend is a row they silence, and every silenced row
+# weakens the real findings beside it.
+#
+# Deliberately NOT recorded: the provider-fork count of a file that has none,
+# and any cluster below 60 normalised nodes. A two-line accessor built
+# twice is not a defect worth a row; measured at floor 60, going lower
+# added most of clusters that were one-line overrides.
+
+clone-size	1213	delfin/workflows/engine/classic.py::_populate_classic_jobs|delfin/workflows/engine/classic.py::_populate_manual_jobs
+clone-size	871	delfin/occupier.py::read_and_modify_file_OCCUPIER|delfin/occupier.py::run_OCCUPIER.read_and_modify_file_OCCUPIER
+clone-size	831	delfin/hyperpol.py::run_cli|delfin/tadf_xtb.py::run_cli
+clone-size	515	delfin/dashboard/tab_calculations_browser.py::create_tab.calc_on_upload_bridge_seq|delfin/dashboard/tab_calculations_browser.py::create_tab.calc_on_upload_trigger_click
+clone-size	404	delfin/dashboard/tab_calculations_browser.py::create_tab._rebuild_table_col_rows|delfin/dashboard/tab_remote_archive.py::create_tab._rebuild_table_col_rows
+clone-size	391	delfin/dashboard/tab_calculations_browser.py::create_tab._extract_values|delfin/dashboard/tab_remote_archive.py::create_tab._extract_values
+clone-size	330	delfin/agent/api_client.py::_DocToolExecutor._execute_fill_docx_template|delfin/agent/api_client.py::_DocToolExecutor._execute_fill_pdf_form
+clone-size	300	delfin/cluster_bench/tool_workers/mace_convert.py::_free_valence_for_anchor|delfin/common/external_builders.py::_mace_ring_anchor
+clone-size	291	delfin/workflows/engine/classic.py::execute_classic_workflows|delfin/workflows/engine/classic.py::execute_manually_workflows
+clone-size	265	delfin/xyz_io.py::read_and_modify_file|delfin/xyz_io.py::read_xyz_and_create_input3
+clone-size	254	delfin/tools/adapters/orca_opt_freq_opi.py::OrcaFreqOpiAdapter.execute|delfin/tools/adapters/orca_opt_freq_opi.py::OrcaOptFreqOpiAdapter.execute
+clone-size	254	delfin/tools/adapters/orca_relspin_opi.py::build_soc_tddft_input|delfin/tools/adapters/orca_relspin_opi.py::build_zfs_input
+clone-size	230	delfin/analysis_tools/conformer_shape_classification.py::diene_conformation|delfin/analysis_tools/conformer_shape_classification.py::double_bond_geometry
+clone-size	212	delfin/tools/adapters/orca_dlpno_opi.py::run_dlpno|delfin/tools/adapters/orca_eprnmr_opi.py::run_eprnmr|delfin/tools/adapters/orca_goat_opi.py::run_goat|delfin/tools/adapters/orca_sp_opi.py::run_sp_dft|delfin/tools/opi_chain.py::run_opi_job|delfin/tools/orca_opt_opi.py::run_irc|delfin/tools/orca_opt_opi.py::run_neb
+clone-size	203	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_element_assignment_for_rotation|delfin/dashboard/tab_orca_builder.py::create_tab._orca_element_assignment_for_rotation
+clone-size	195	delfin/reporting/occupier_reports.py::generate_summary_report_OCCUPIER._inp_candidates_for_index|delfin/reporting/occupier_reports.py::generate_summary_report_OCCUPIER_safe._inp_candidates_for_index
+clone-size	191	delfin/dashboard/tab_calculations_browser.py::create_tab._json_step|delfin/dashboard/tab_remote_archive.py::create_tab._json_step
+clone-size	167	delfin/esd_module.py::_populate_fluor_jobs|delfin/esd_module.py::_populate_phosp_jobs
+clone-size	164	delfin/dashboard/tab_calculations_browser.py::create_tab._json_split_path|delfin/dashboard/tab_remote_archive.py::create_tab._json_split_path
+clone-size	160	delfin/dashboard/tab_calculations_browser.py::create_tab._parse_calc_table_preset_text|delfin/dashboard/tab_remote_archive.py::create_tab._parse_table_preset_text
+clone-size	158	delfin/config.py::OCCUPIER_parser|delfin/config.py::read_control_file
+clone-size	151	delfin/agent/web_tools.py::_brave_search|delfin/agent/web_tools.py::_google_cse_search
+clone-size	151	delfin/dashboard/structure_editor.py::build._path_then_orca._work._watch|delfin/dashboard/structure_editor.py::build._saddle_from_here._work._watch
+clone-size	151	delfin/dashboard/tab_settings.py::create_tab._conda_install_tool|delfin/dashboard/tab_settings.py::create_tab._conda_update_tool
+clone-size	151	delfin/tools/adapters/xtb.py::XtbGoatAdapter.execute|delfin/tools/adapters/xtb.py::XtbOptAdapter.execute
+clone-size	143	delfin/workflows/engine/classic.py::_populate_classic_jobs._filtered_neutral_properties|delfin/workflows/engine/classic.py::_populate_manual_jobs._filtered_neutral_properties|delfin/workflows/engine/occupier.py::build_occupier_jobs._filtered_neutral_properties
+clone-size	141	delfin/agent/code_nav.py::find_definition|delfin/agent/code_nav.py::find_references
+clone-size	135	delfin/dashboard/climb.py::_read_turbomole_gradient|delfin/dashboard/gxtb_engrad.py::_read_turbomole_gradient
+clone-size	134	delfin/dashboard/tab_settings.py::create_tab._on_install_qm_tools|delfin/dashboard/tab_settings.py::create_tab._on_update_qm_tools
+clone-size	133	delfin/tools/adapters/orca_goat_opi.py::validate_goat|delfin/tools/adapters/orca_sp_opi.py::validate_method
+clone-size	128	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_update_chunk_dom|delfin/dashboard/tab_remote_archive.py::create_tab._update_chunk_dom
+clone-size	125	delfin/agent/mcp_client.py::MCPServer.list_prompts|delfin/agent/mcp_client.py::MCPServer.list_resources|delfin/agent/mcp_client.py::MCPServer.list_tools
+clone-size	125	delfin/tadf_xtb.py::_run_crest|delfin/tadf_xtb.py::_run_xtb_opt
+clone-size	121	delfin/dashboard/tab_calculations_browser.py::create_tab._json_parse_part|delfin/dashboard/tab_remote_archive.py::create_tab._json_parse_part
+clone-size	117	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_line_col_from_file_offset|delfin/dashboard/tab_remote_archive.py::create_tab._line_col_from_local_file_offset
+clone-size	117	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_update_chunk_controls|delfin/dashboard/tab_remote_archive.py::create_tab._update_chunk_controls
+clone-size	117	delfin/dashboard/tab_settings.py::create_tab._pip_install_tool|delfin/dashboard/tab_settings.py::create_tab._pip_update_tool
+clone-size	116	delfin/occupier.py::load_covalent_radii|delfin/occupier.py::run_OCCUPIER.load_covalent_radii|delfin/xyz_io.py::_load_covalent_radii
+clone-size	116	delfin/dashboard/tab_calculations_browser.py::create_tab._normalize_table_preset_col_defs|delfin/dashboard/tab_remote_archive.py::create_tab._normalize_table_preset_col_defs
+clone-size	116	delfin/reporting/occupier_reports.py::generate_summary_report_OCCUPIER._parse_method_from_inp|delfin/reporting/occupier_reports.py::generate_summary_report_OCCUPIER_safe._parse_method_from_inp
+clone-size	115	delfin/reporting/delfin_collector.py::parse_fluor_data|delfin/reporting/delfin_collector.py::parse_ic_data
+clone-size	115	delfin/reporting/delfin_docx_report.py::_create_dipole_moment_plot._autocrop_white|delfin/reporting/esp_report.py::_autocrop_white_pil
+clone-size	106	delfin/remote_archive.py::remote_mkdir|delfin/remote_archive.py::remote_rename
+clone-size	105	delfin/agent/credentials.py::_quarantine_store|delfin/agent/scheduler.py::Scheduler._quarantine_unreadable|delfin/agent/state_file.py::quarantine
+clone-size	104	delfin/cluster_bench/tool_workers/mace_convert.py::mace_donor_groups|delfin/common/external_builders.py::_mace_donor_groups
+clone-size	103	delfin/agent/bug_watcher.py::_default_engine_factory|delfin/agent/job_monitor.py::_default_engine_factory
+clone-size	102	delfin/agent/change_journal.py::_atomic_restore|delfin/agent/change_journal.py::_atomic_restore_bytes|delfin/agent/pending_changes.py::_atomic_write_workspace
+clone-size	102	delfin/dashboard/climb.py::pieces_in|delfin/dashboard/structure_editor.py::build._pieces_in
+clone-size	102	delfin/dashboard/tab_calculations_browser.py::create_tab._apply_table_preset_payload|delfin/dashboard/tab_remote_archive.py::create_tab._apply_table_preset_payload
+clone-size	102	delfin/esd_module.py::_populate_fluor_jobs.work|delfin/esd_module.py::_populate_phosp_jobs.work
+clone-size	101	delfin/agent/session_messages.py::_receipts_deliver|delfin/agent/session_messages.py::_receipts_dropped
+clone-size	101	delfin/analysis/results_overview.py::_parse_xyz|delfin/analysis/results_overview.py::_parse_xyz_file
+clone-size	101	delfin/dashboard/tab_calculations_browser.py::create_tab._json_parse_value|delfin/dashboard/tab_remote_archive.py::create_tab._json_parse_value
+clone-size	100	delfin/runtime_setup.py::run_ai_tools_installer|delfin/runtime_setup.py::run_analysis_tools_installer|delfin/runtime_setup.py::run_csp_tools_installer|delfin/runtime_setup.py::run_mlp_tools_installer
+clone-size	99	delfin/common/banners.py::BannerGenerator.create_compact_banner|delfin/common/banners.py::BannerGenerator.create_info_banner
+clone-size	99	delfin/tools/adapters/orca_selfheal_opi.py::_frequency_ladder|delfin/tools/adapters/orca_selfheal_opi.py::_scf_ladder
+clone-size	98	delfin/dashboard/backend_slurm.py::SlurmJobBackend.submit_hyperpol_xtb|delfin/dashboard/backend_slurm.py::SlurmJobBackend.submit_tadf_xtb
+clone-size	98	delfin/dashboard/tab_calculations_browser.py::create_tab._json_apply_selector|delfin/dashboard/tab_remote_archive.py::create_tab._json_apply_selector
+clone-size	96	delfin/agent/subagents.py::reap_dead_running|delfin/agent/subagents.py::reap_pending_reports
+clone-size	95	delfin/agent/change_journal.py::_read_journal|delfin/agent/pending_changes.py::_read_journal
+clone-size	93	delfin/dashboard/tab_settings.py::create_tab._on_install_csp_tools|delfin/dashboard/tab_settings.py::create_tab._on_install_mlp_tools|delfin/dashboard/tab_settings.py::create_tab._on_update_csp_tools|delfin/dashboard/tab_settings.py::create_tab._on_update_mlp_tools
+clone-size	93	delfin/agent/daily_quota.py::_FileLock.__enter__|delfin/agent/endpoint_gate.py::_FileLock.__enter__
+clone-size	92	delfin/occupier.py::_first_coordination_sphere_indices|delfin/occupier.py::run_OCCUPIER._first_coordination_sphere_indices
+clone-size	90	delfin/occupier.py::_parse_xyz_atoms_with_indices|delfin/occupier.py::run_OCCUPIER._parse_xyz_atoms_with_indices|delfin/xyz_io.py::_parse_xyz_atoms
+clone-size	90	delfin/occupier.py::find_FSPE|delfin/occupier.py::find_G
+clone-size	89	delfin/agent/scheduler.py::Scheduler.schedule_interval|delfin/agent/scheduler.py::Scheduler.schedule_once
+clone-size	88	delfin/agent/engine.py::AgentEngine._append_ambiguous_column_caveat|delfin/agent/engine.py::AgentEngine._append_functional_caveat
+clone-size	88	delfin/analysis_tools/multiwfn_wrapper.py::bond_order_analysis|delfin/analysis_tools/multiwfn_wrapper.py::population_analysis
+clone-size	88	delfin/ssh_transfer_jobs.py::build_rsync_download_command|delfin/ssh_transfer_jobs.py::build_rsync_verify_download_command
+clone-size	85	delfin/dashboard/tab_calculations_browser.py::create_tab._collect_table_col_values|delfin/dashboard/tab_remote_archive.py::create_tab._collect_table_col_values
+clone-size	85	delfin/reporting/delfin_docx_report.py::_orca_plot_binary|delfin/reporting/esp_report.py::_orca_plot_binary
+clone-size	85	delfin/reporting/occupier_reports.py::generate_summary_report_OCCUPIER.method_line_from_control|delfin/reporting/occupier_reports.py::generate_summary_report_OCCUPIER_safe.method_line_from_control
+clone-size	83	delfin/tools/orca_opt_opi.py::run_opt_freq|delfin/tools/orca_opt_opi.py::run_opt_only
+clone-size	82	delfin/agent/agent_metrics.py::read_turns|delfin/agent/failure_log.py::read_failures|delfin/agent/subagents.py::read_telemetry
+clone-size	82	delfin/tools/adapters/orca_relspin_opi.py::run_rel_sp|delfin/tools/adapters/orca_relspin_opi.py::run_soc_tddft|delfin/tools/adapters/orca_relspin_opi.py::run_zfs
+clone-size	82	delfin/agent/mcp_client.py::MCPRegistry.call|delfin/agent/mcp_client.py::MCPRegistry.get_prompt
+clone-size	81	delfin/agent/api_client.py::_is_automation_store_path|delfin/agent/api_client.py::_is_role_spec_path
+clone-size	81	delfin/dashboard/live_tab.py::build_live_tab.on_submit_channel|delfin/dashboard/tab_agent.py::create_tab._on_submit_channel
+clone-size	81	delfin/dashboard/tab_calculations_browser.py::create_tab._render_extract_table_html|delfin/dashboard/tab_remote_archive.py::create_tab._render_extract_table_html
+clone-size	81	delfin/dashboard/tab_calculations_browser.py::create_tab.calc_extract_orca_xyz_block|delfin/dashboard/tab_remote_archive.py::create_tab._extract_orca_xyz_block
+clone-size	80	delfin/agent/office.py::_is_counted_noun|delfin/agent/verify_guard.py::_is_countable_noun
+clone-size	80	delfin/dashboard/tab_calculations_browser.py::create_tab.calc_on_xyz_batch_build|delfin/dashboard/tab_calculations_browser.py::create_tab.calc_on_xyz_batch_copy
+clone-size	80	delfin/reporting/occupier_reports.py::generate_summary_report_OCCUPIER.file_for_index|delfin/reporting/occupier_reports.py::generate_summary_report_OCCUPIER_safe.file_for_index
+clone-size	79	delfin/cluster_bench/tool_workers/bench_worker.py::bench_write_archive|delfin/cluster_bench/tool_workers/mace_worker.py::mw_write_archive
+clone-size	79	delfin/dashboard/tab_calculations_browser.py::create_tab._json_item_matches_filter|delfin/dashboard/tab_remote_archive.py::create_tab._json_item_matches_filter
+clone-size	79	delfin/hyperpol.py::_run_xtb4stda|delfin/tadf_xtb.py::_run_xtb4stda
+clone-size	79	delfin/tools/adapters/uv_vis.py::IrParseAdapter.execute|delfin/tools/adapters/uv_vis.py::UvVisParseAdapter.execute
+clone-size	77	delfin/agent/verify_guard.py::_read_this_turn_clause|delfin/agent/verify_guard.py::verification_marker
+clone-size	77	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_mo_plot_parse_indices|delfin/dashboard/tab_calculations_browser.py::create_tab._calc_print_mode_parse_modes
+clone-size	77	delfin/dashboard/tab_settings.py::create_tab._on_install_analysis_tools|delfin/dashboard/tab_settings.py::create_tab._on_update_analysis_tools
+clone-size	77	delfin/tools/adapters/orca.py::_extract_energy|delfin/tools/adapters/orca.py::_extract_gibbs
+clone-size	76	delfin/agent/api_client.py::_DocToolExecutor._execute_web_fetch|delfin/agent/api_client.py::_DocToolExecutor._execute_web_search
+clone-size	76	delfin/tools/_application.py::_paramspec_to_dict|delfin/tools/manifest.py::_keyspec_to_dict
+clone-size	75	delfin/esd_results.py::_parse_fluor_output|delfin/esd_results.py::_parse_ic_output
+clone-size	74	delfin/dashboard/tab_calculations_browser.py::create_tab._json_extract_path_values|delfin/dashboard/tab_remote_archive.py::create_tab._json_extract_path_values
+clone-size	74	delfin/tools/co2_coordinator_opi.py::_parse_scf_lines|delfin/tools/occupier_opi.py::_parse_scf_lines
+clone-size	73	delfin/agent/quality.py::merge_base|delfin/agent/quality.py::resolve_commit
+clone-size	72	delfin/agent/longhorizon/runner.py::_decisions_to_metric|delfin/agent/longhorizon/runner.py::_facts_to_metric|delfin/agent/longhorizon/runner.py::_refusals_to_metric
+clone-size	72	delfin/agent/service/transcript.py::ProtocolTranscript._reasoning_delta|delfin/agent/service/transcript.py::ProtocolTranscript._text_delta
+clone-size	72	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_generate_proper_axis_rotations|delfin/dashboard/tab_orca_builder.py::create_tab._orca_generate_proper_axis_rotations
+clone-size	71	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_parse_complex_mol|delfin/dashboard/tab_chemdarwin.py::_parse_complex_mol
+clone-size	70	delfin/agent/bug_report.py::upload_policy|delfin/agent/bug_watcher.py::send_policy
+clone-size	70	delfin/api.py::extract_loewdin_charges|delfin/api.py::extract_mulliken_charges
+clone-size	69	delfin/agent/change_journal.py::_atomic_write|delfin/agent/change_journal.py::_atomic_write_bytes|delfin/agent/memory_store.py::_atomic_write|delfin/agent/pending_changes.py::_atomic_write|delfin/agent/session_store.py::_atomic_write_text
+clone-size	69	delfin/agent/bug_report.py::resolve_archive_dir|delfin/dashboard/editor_journal.py::resolve_archive_dir
+clone-size	69	delfin/agent/process_budget.py::_children|delfin/agent/service/subreaper.py::_children
+clone-size	69	delfin/dashboard/gfn_optimize.py::_dihedral.cross|delfin/dashboard/molecule_builder.py::_cross
+clone-size	68	delfin/agent/office.py::_header_index|delfin/agent/office.py::sum_column._column_index
+clone-size	68	delfin/agent/swarm/land.py::_archive_tree|delfin/agent/swarm/realrun.py::_archive
+clone-size	68	delfin/dashboard/tab_calculations_browser.py::create_tab._json_collect_key_values|delfin/dashboard/tab_remote_archive.py::create_tab._json_collect_key_values
+clone-size	67	delfin/agent/swarm/land.py::calibration_record|delfin/agent/swarm/land.py::pair_calibration_record
+clone-size	67	delfin/cluster_bench/tool_workers/mace_convert.py::_ring_of|delfin/common/external_builders.py::_mace_carbon_ring
+clone-size	67	delfin/common/control_validator.py::_as_aux_jk_rel|delfin/common/control_validator.py::_as_initial_guess
+clone-size	67	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_read_text_chunk|delfin/dashboard/tab_remote_archive.py::create_tab._read_local_text_chunk
+clone-size	66	delfin/agent/mcp_client.py::MCPRegistry.discover_prompts|delfin/agent/mcp_client.py::MCPRegistry.discover_resources
+clone-size	66	delfin/dashboard/tab_orca_builder.py::create_tab.on_mol_next|delfin/dashboard/tab_orca_builder.py::create_tab.on_mol_prev
+clone-size	65	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_set_requested_ratio_for_offset|delfin/dashboard/tab_remote_archive.py::create_tab._set_requested_ratio_for_offset
+clone-size	65	delfin/dashboard/tab_chemdarwin.py::check_forbidden_patterns|delfin/dashboard/tab_chemdarwin.py::check_protected_patterns
+clone-size	63	delfin/dashboard/structure_editor.py::build._structure_fingerprint|delfin/dashboard/tab_orca_builder.py::create_tab._input_structure_elements
+clone-size	62	delfin/agent/api_client.py::_DocToolExecutor._execute_history_get|delfin/agent/api_client.py::_DocToolExecutor._execute_history_search
+clone-size	62	delfin/agent/patch_targets.py::_targets_from_gnupatch|delfin/agent/patch_targets.py::_targets_from_patch
+clone-size	62	delfin/dashboard/tab_calculations_browser.py::create_tab._table_preset_payload_from_ui|delfin/dashboard/tab_remote_archive.py::create_tab._table_preset_payload_from_ui
+clone-size	61	delfin/reporting/delfin_collector.py::_extract_orca_input_job_text|delfin/reporting/delfin_collector.py::_extract_orca_output_job_text
+clone-size	60	delfin/agent/budget_ledger.py::BudgetLedger._run_budget_requests|delfin/agent/budget_ledger.py::BudgetLedger._run_budget_subagents|delfin/agent/budget_ledger.py::BudgetLedger._run_budget_turns
+clone-size	60	delfin/dashboard/tab_calculations_browser.py::create_tab.calc_next_match|delfin/dashboard/tab_remote_archive.py::create_tab._next_match
+clone-size	60	delfin/dashboard/tab_calculations_browser.py::create_tab.calc_prev_match|delfin/dashboard/tab_remote_archive.py::create_tab._prev_match
+family	credential_read	delfin/agent/api_client.py::APIClient.__init__
+family	credential_read	delfin/agent/api_client.py::OpenAIClient.__init__
+family	credential_read	delfin/agent/api_client.py::create_client
+family	credential_read	delfin/agent/credentials.py::adopt_from_environment
+family	credential_read	delfin/agent/credentials.py::held_secret_values
+family	credential_read	delfin/agent/credentials.py::load_credential
+family	credential_read	delfin/agent/doctor.py::_check_credentials
+family	credential_read	delfin/agent/forge_watch.py::poll
+family	credential_read	delfin/agent/honeytoken.py::value
+family	credential_read	delfin/agent/job_monitor.py::_default_fetch
+family	credential_read	delfin/agent/job_monitor.py::_resolve_provider_and_key
+family	credential_read	delfin/agent/model_setup.py::_key
+family	credential_read	delfin/agent/scholarly_sources.py::_credential
+family	credential_read	delfin/agent/scholarly_sources.py::_openalex_request
+family	credential_read	delfin/agent/scholarly_sources.py::default_sources
+family	credential_read	delfin/agent/scholarly_sources.py::search_semantic_scholar
+family	credential_read	delfin/agent/swarm/land.py::kit_key
+family	credential_read	delfin/agent/swarm/land.py::kit_reviewer_models
+family	credential_read	delfin/agent/swarm/realrun.py::known_secrets
+family	credential_read	delfin/agent/swarm/realrun.py::resolve_grants
+family	credential_read	delfin/agent/swarm/realrun.py::run
+family	credential_read	delfin/agent/swarm/wave.py::_launch
+family	credential_read	delfin/agent/web_tools.py::_brave_search
+family	credential_read	delfin/agent/web_tools.py::_credential
+family	credential_read	delfin/agent/web_tools.py::_google_cse_search
+family	credential_read	delfin/agent/web_tools.py::_known_secret_values
+family	credential_read	delfin/agent/web_tools.py::keyed_engines_configured
+family	credential_read	delfin/cli_voila.py::_launch_token
+family	credential_read	delfin/cli_voila.py::main
+family	credential_read	delfin/dashboard/__init__.py::create_dashboard
+family	credential_read	delfin/dashboard/local_runner.py::_delfin_version_string
+family	credential_read	delfin/dashboard/tab_agent.py::create_tab._on_refresh_models
+family	credential_read	delfin/doctor.py::_stored_key
+family	credential_read	delfin/doctor.py::check_kit_toolbox_key
+family	credential_read	delfin/lab/drivers/mqtt.py::_credential
+family	credential_read	delfin/lab/drivers/opcua_lads.py::OpcUaLadsDriver._connect_once
+family	credential_read	delfin/lab/drivers/opcua_lads.py::_credential
+family	credential_read	delfin/lab/drivers/shelly_tasmota.py::_auth_ref
+family	credential_read	delfin/lab/eln_tools.py::_credential
+family	credential_read	delfin/orca.py::_ensure_orca_scratch_dir
+family	heredoc_scan	delfin/agent/api_client.py::KitToolPermissions.matches_bash_auto_allow
+family	heredoc_scan	delfin/agent/api_client.py::_ShellDirWalk.enter
+family	heredoc_scan	delfin/agent/api_client.py::_bash_outside_reads._segment_reads
+family	heredoc_scan	delfin/agent/api_client.py::_bash_write_targets
+family	heredoc_scan	delfin/agent/api_client.py::_inline_payload_is_readable
+family	heredoc_scan	delfin/agent/api_client.py::_quoted_text_spans
+family	heredoc_scan	delfin/agent/api_client.py::_rewrite_segments_for_trailer
+family	heredoc_scan	delfin/agent/api_client.py::_shell_data_blanked
+family	heredoc_scan	delfin/agent/api_client.py::_shell_read_heredoc_bodies
+family	heredoc_scan	delfin/agent/calc_policy.py::_without_redirections
+family	heredoc_scan	delfin/agent/inline_payload.py::extract_stdin_payloads
+family	heredoc_scan	delfin/agent/irreversible.py::_segments
+family	heredoc_scan	delfin/agent/patch_targets.py::_drop_redirections
+family	heredoc_scan	delfin/agent/shell_words.py::_consume_heredoc
+family	heredoc_scan	delfin/agent/shell_words.py::_split_shell_segments
+family	heredoc_scan	delfin/agent/shell_words.py::_strip_heredoc_bodies
+family	heredoc_scan	delfin/hpc_io_check.py::_consume_gate_heredoc
+family	heredoc_scan	delfin/hpc_io_check.py::_heredoc_of_segment
+family	heredoc_scan	delfin/hpc_io_check.py::_herestring_of_segment
+family	heredoc_scan	delfin/hpc_io_check.py::_split_gate_segments
+family	heredoc_scan	delfin/hpc_io_check.py::_stdin_redirect_of_segment
+family	json_atomic_write	delfin/agent/attention.py::_write_events
+family	json_atomic_write	delfin/agent/change_requests.py::_write
+family	json_atomic_write	delfin/agent/honeytoken.py::_jsonl_write
+family	json_atomic_write	delfin/agent/job_monitor.py::save_watched
+family	json_atomic_write	delfin/agent/kit_settings.py::_atomic_write_json
+family	json_atomic_write	delfin/agent/session_pause.py::pause
+family	json_atomic_write	delfin/agent/skill_share.py::export_bundle
+family	json_atomic_write	delfin/agent/stop_all.py::request
+family	json_atomic_write	delfin/agent/swarm/wave.py::_observe
+family	json_atomic_write	delfin/agent/swarm/wave.py::_queue_drop
+family	json_atomic_write	delfin/agent/swarm/wave.py::_queue_resume
+family	json_atomic_write	delfin/agent/swarm/wave.py::_save_state
+family	json_atomic_write	delfin/agent/trust_store.py::write_record
+family	json_atomic_write	delfin/dashboard/reaction_graph.py::save
+family	json_atomic_write	delfin/dashboard/session.py::refresh_record
+family	json_atomic_write	delfin/dashboard/session.py::write_record
+family	json_atomic_write	delfin/lab/store.py::_write_atomic
+family	json_atomic_write	delfin/messenger/store.py::_write
+family	json_atomic_write	delfin/remote/jobs.py::_pending_locked
+family	json_atomic_write	delfin/remote/watch.py::_save
+family	json_atomic_write	delfin/tools/chain_index.py::_rewrite
+family	quote_state_scanner	delfin/agent/api_client.py::_blank_quoted
+family	quote_state_scanner	delfin/agent/api_client.py::_lang_line_segments
+family	quote_state_scanner	delfin/agent/api_client.py::_lang_scan_text
+family	quote_state_scanner	delfin/agent/api_client.py::_quoted_text_spans
+family	quote_state_scanner	delfin/agent/api_client.py::_rewrite_segments_for_trailer
+family	quote_state_scanner	delfin/agent/api_client.py::_shell_data_blanked
+family	quote_state_scanner	delfin/agent/api_client.py::_word_spans
+family	quote_state_scanner	delfin/agent/readonly_pipeline.py::_split_segments
+family	quote_state_scanner	delfin/agent/readonly_pipeline.py::_strip_quotes
+family	quote_state_scanner	delfin/agent/session_report.py::_extract_target
+family	quote_state_scanner	delfin/agent/shell_words.py::_split_shell_segments
+family	quote_state_scanner	delfin/agent/skills.py::_parse_frontmatter
+family	quote_state_scanner	delfin/agent/slash_commands.py::_parse_frontmatter
+family	quote_state_scanner	delfin/dashboard/tab_calculations_browser.py::create_tab._json_split_path
+family	quote_state_scanner	delfin/dashboard/tab_remote_archive.py::create_tab._json_split_path
+family	quote_state_scanner	delfin/hpc_io_check.py::_expand_ansi_c_quoting
+family	quote_state_scanner	delfin/hpc_io_check.py::_expansion_of_word
+family	quote_state_scanner	delfin/hpc_io_check.py::_shell_words_with_quoting
+family	quote_state_scanner	delfin/orca.py::_extract_base_label
+family	shell_segments	delfin/agent/calc_policy.py::_segment_words
+family	shell_segments	delfin/agent/irreversible.py::_segments
+family	shell_segments	delfin/agent/patch_targets.py::_split_segments
+family	shell_segments	delfin/agent/patch_targets.py::_targets_for_segment
+family	shell_segments	delfin/agent/permission_rules.py::_segments
+family	shell_segments	delfin/agent/sandbox.py::_check_segment
+family	shell_segments	delfin/agent/sandbox.py::_segments
+family	shell_segments	delfin/agent/sandbox.py::_split_pipeline
+family	shell_segments	delfin/agent/shared_checkout.py::_segments
+family	shell_segments	delfin/agent/tool_output_hygiene.py::_segments
+family	shell_segments	delfin/hpc_io_check.py::_cd_dir_of_segment
+family	shell_segments	delfin/hpc_io_check.py::_gate_sbatch_segment
+fork	14	delfin/agent/api_client.py
+fork	2	delfin/agent/backend_parity.py
+fork	1	delfin/agent/boundaries.py
+fork	1	delfin/agent/cli.py
+fork	1	delfin/agent/context_distiller.py
+fork	3	delfin/agent/engine.py
+fork	1	delfin/agent/job_monitor.py
+fork	5	delfin/agent/model_capabilities.py
+fork	7	delfin/agent/model_setup.py
+fork	2	delfin/agent/pricing.py
+fork	1	delfin/agent/service/choices.py
+fork	3	delfin/agent/swarm/realrun.py
+fork	1	delfin/dashboard/agent_sessions.py
+fork	24	delfin/dashboard/tab_agent.py
