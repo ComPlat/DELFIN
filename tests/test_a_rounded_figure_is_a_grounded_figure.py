@@ -24,6 +24,9 @@ from __future__ import annotations
 import random
 
 from delfin.agent import verify_guard as vg
+# The scanner looks the predicate up in the module that defines it; a patch on
+# the facade's re-export would leave the scan reading the strict one.
+from delfin.agent import verify_guard_quantities as _vg_quantities
 
 # What a script printing the relative energies returns, plus the
 # total energies a grep returns.
@@ -77,9 +80,9 @@ def test_three_decimals_keep_their_false_grounding_rate():
         for _ in range(3000))
     rng = random.Random(20261022)
     pool = [rng.uniform(-20, 20) for _ in range(60)]
-    strict = vg._claim_is_observed
+    strict = _vg_quantities._claim_is_observed
     try:
-        vg._claim_is_observed = lambda q, p: any(
+        _vg_quantities._claim_is_observed = lambda q, p: any(
             vg._grounded_in_observations(v, p)
             for v, _ in vg._claim_readings(q))
         before = sum(
@@ -87,5 +90,5 @@ def test_three_decimals_keep_their_false_grounding_rate():
                      pool) == []
             for _ in range(3000))
     finally:
-        vg._claim_is_observed = strict
+        _vg_quantities._claim_is_observed = strict
     assert grounded == before
