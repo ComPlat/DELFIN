@@ -19,7 +19,20 @@ in the prompt it types:
     do-hold <s>            <s> seconds before the response headers (a
                            queued endpoint), then a short answer
     do-fail500 / do-fail401   the endpoint answers with that HTTP status
+    do-cut                 the stream stops mid-answer, with no
+                           ``finish_reason`` and no ``[DONE]``: the shape
+                           a dropped connection leaves behind
+    do-split               one tool call whose name and arguments are
+                           spread over several chunks, the way a slow
+                           provider streams them
     anything else          "received L lines, C chars; last line: ..."
+
+``POST /v1/messages`` answers in the Anthropic Messages shape (a
+``content_block_delta`` stream and ``event:``-framed SSE), so the same
+scripted steps drive the Anthropic client. It is the ONE fake endpoint
+for every provider: a second fake would let the providers be measured
+against different behaviours, which is the thing the contract suite is
+asking about.
 
 Every chat request is appended as one JSON line to ``$FAKE_MODEL_LOG``
 when that is set, so a test can assert what reached the model (a pasted
@@ -125,6 +138,13 @@ def plan(messages: list[dict]) -> dict:
             return {"text": f"answered after {secs.strip()} s", key: wait}
         if s in ("do-fail500", "do-fail401"):
             return {"status": int(s[7:])}
+        if s.startswith("do-fail") and s[7:].isdigit():
+            return {"status": int(s[7:])}
+        if s == "do-cut":
+            return {"text": "the answer that never finished", "cut": True}
+        if s == "do-split":
+            return {"tool": "bash", "args": {"command": "echo split"},
+                    "split": True}
     typed = typed_part(user)
     lines = typed.splitlines() or [""]
     return {"text": f"received {len(lines)} lines, {len(typed)} chars; "
@@ -179,6 +199,9 @@ class _Handler(BaseHTTPRequestHandler):
                              "capabilities": ["completion", "tools"]})
             return
         if not self.path.endswith("/chat/completions"):
+            if self.path.rstrip("/").endswith("/messages"):
+                self._anthropic(plan(body.get("messages") or []))
+                return
             self._json(404, {"error": "not found"})
             return
         messages = body.get("messages") or []
@@ -256,6 +279,27 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(b"data: " + json.dumps(body).encode() + b"\n\n")
         self.wfile.flush()
 
+    def _split_calls(self, calls: list[dict]) -> None:
+        """One tool call per chunk, in name-then-arguments pieces.
+
+        A provider streams the function name first and the arguments as a
+        JSON string that arrives in fragments; a client that treats each
+        chunk as a whole call makes a nameless call with half an argument
+        string. ``split`` scripts exactly that, so the contract can ask
+        whether the fragments are assembled.
+        """
+        for i, call in enumerate(calls):
+            fn = call.get("function") or {}
+            name = str(fn.get("name") or "")
+            args = str(fn.get("arguments") or "")
+            self._chunk({"tool_calls": [{
+                "index": i, "id": call.get("id"), "type": "function",
+                "function": {"name": name, "arguments": ""}}]})
+            for j in range(0, len(args), 7):
+                self._chunk({"tool_calls": [{
+                    "index": i,
+                    "function": {"arguments": args[j:j + 7]}}]})
+
     def _stream(self, step: dict) -> None:
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -272,8 +316,11 @@ class _Handler(BaseHTTPRequestHandler):
             if calls:
                 if step.get("say"):
                     self._chunk({"content": step["say"]})
-                self._chunk({"tool_calls": [dict(c, index=i)
-                                            for i, c in enumerate(calls)]})
+                if step.get("split"):
+                    self._split_calls(calls)
+                else:
+                    self._chunk({"tool_calls": [dict(c, index=i)
+                                                for i, c in enumerate(calls)]})
                 self._chunk({}, finish="tool_calls", usage=usage)
             elif step.get("slow"):
                 for i in range(60):
@@ -284,11 +331,107 @@ class _Handler(BaseHTTPRequestHandler):
                 text = step.get("text", "")
                 for i in range(0, len(text), 16):
                     self._chunk({"content": text[i:i + 16]})
+                if step.get("cut"):
+                    # The connection dies mid-answer: a frame is written and
+                    # cut off before its terminating blank line, and no
+                    # ``[DONE]`` sentinel follows. Both a clean close after
+                    # the last frame and a close inside one are shapes a real
+                    # drop produces; the half frame is the one that cannot be
+                    # mistaken for a legitimate end of stream.
+                    partial = (b'data: {"id": "x", "object": '
+                               b'"chat.completion.chunk", "created": 0, '
+                               b'"model": "fake-model", "choices": [{"index": '
+                               b'0, "delta": {"content": "and then')
+                    self.wfile.write(partial)
+                    self.wfile.flush()
+                    self.close_connection = True
+                    return
                 self._chunk({}, finish="stop", usage=usage)
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
             pass                                # the client walked away
+
+    # -- the Anthropic Messages shape ---------------------------------------
+
+    def _event(self, name: str, body: dict) -> None:
+        payload = f"event: {name}\ndata: {json.dumps(body)}\n\n".encode()
+        self.wfile.write(payload)
+        self.wfile.flush()
+
+    def _anthropic(self, step: dict) -> None:
+        """Stream one scripted step in the Messages API's own event shape.
+
+        The same ``step`` the OpenAI route answers, so a contract asserted
+        for one provider is asserted against the same script for the other.
+        """
+        if "status" in step:
+            self._json(step["status"], {"type": "error", "error": {
+                "type": "scripted_error",
+                "message": f"scripted HTTP {step['status']}"}})
+            return
+        if step.get("hold"):
+            time.sleep(step["hold"])
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        calls = self._calls(step)
+        try:
+            self._event("message_start", {
+                "type": "message_start",
+                "message": {"id": "msg_fake", "type": "message",
+                            "role": "assistant", "model": MODEL,
+                            "content": [], "stop_reason": None,
+                            "usage": {"input_tokens": 100,
+                                      "output_tokens": 1,
+                                      # The live API states these on every
+                                      # message, so the faithful script
+                                      # does too. Omitting them is the
+                                      # defect the contract records as a
+                                      # strict xfail: the SDK models a
+                                      # missing field as None, and
+                                      # ``api_client`` adds it straight
+                                      # out of the response.
+                                      "cache_creation_input_tokens": 0,
+                                      "cache_read_input_tokens": 0}}})
+            self._event("content_block_start", {
+                "type": "content_block_start", "index": 0,
+                "content_block": {"type": "text", "text": ""}})
+            text = step.get("say") or step.get("text", "")
+            for i in range(0, len(text), 16):
+                self._event("content_block_delta", {
+                    "type": "content_block_delta", "index": 0,
+                    "delta": {"type": "text_delta", "text": text[i:i + 16]}})
+            self._event("content_block_stop",
+                        {"type": "content_block_stop", "index": 0})
+            for i, call in enumerate(calls):
+                fn = call.get("function") or {}
+                self._event("content_block_start", {
+                    "type": "content_block_start", "index": i + 1,
+                    "content_block": {"type": "tool_use", "id": call.get("id"),
+                                      "name": fn.get("name", ""),
+                                      "input": {}}})
+                # The arguments arrive as a JSON STRING in fragments; this is
+                # the same split the OpenAI route scripts.
+                args = str(fn.get("arguments") or "")
+                for j in range(0, len(args), 7):
+                    self._event("content_block_delta", {
+                        "type": "content_block_delta", "index": i + 1,
+                        "delta": {"type": "input_json_delta",
+                                  "partial_json": args[j:j + 7]}})
+                self._event("content_block_stop",
+                            {"type": "content_block_stop", "index": i + 1})
+            if step.get("cut"):
+                self.wfile.flush()
+                self.close_connection = True
+                return
+            self._event("message_delta", {
+                "type": "message_delta",
+                "delta": {"stop_reason": "tool_use" if calls else "end_turn"},
+                "usage": {"output_tokens": 10}})
+            self._event("message_stop", {"type": "message_stop"})
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
 
 def serve(port: int = 0, log_path: str = "") -> tuple[ThreadingHTTPServer, int]:
