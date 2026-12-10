@@ -324,7 +324,8 @@ def whole_tree_guard_tests(worktree: str = ".", *,
     where it applies (``dev_precheck.derived_invariant_tests``).
 
     Measured on 2026-12-07 over this tree: 3,708 tracked ``tests/*.py`` files,
-    252 selected.
+    252 selected; re-measured on the merged tree 2026-12-08: 3,824 tracked
+    files, 276 selected.
     """
     from pathlib import Path
 

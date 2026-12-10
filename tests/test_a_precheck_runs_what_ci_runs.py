@@ -422,18 +422,24 @@ class TestTheNamingConventionIsInTheOneDerivation:
 
     def test_a_guard_named_for_the_job_is_selected_without_an_inline_glob(
             self, tmp_path):
-        # The union rule: the name alone selects, no inline glob needed.
+        # The union rule: the name alone selects, no inline glob needed. The
+        # tuple is the derivation's own -- `dev_precheck` re-exported a copy
+        # until it was removed as a second name for one constant.
+        from delfin.agent.pre_pr_check import INVARIANT_NAME_PATTERNS
+
         name = "tests/test_a_guard_named_for_the_job.py"
-        assert "ledger" in dev_precheck._NAMED_INVARIANT_PATTERNS
+        assert "ledger" in INVARIANT_NAME_PATTERNS
         derived = dev_precheck.derived_invariant_tests()
         assert name in derived or any(
             "invariant" in r or "ledger" in r or "unmounted" in r
             for r in derived)
 
     def test_the_union_is_what_the_convention_names(self):
-        # The convention is the package's own list: the six words the
-        # invariant suites are named for, in one tuple, one place.
-        assert set(dev_precheck._NAMED_INVARIANT_PATTERNS) == {
+        # The convention is the package's own list: the words the invariant
+        # suites are named for, in one tuple, one place.
+        from delfin.agent.pre_pr_check import INVARIANT_NAME_PATTERNS
+
+        assert set(INVARIANT_NAME_PATTERNS) == {
             "invariant", "every_", "no_", "ledger", "unmounted", "personal",
             "docstring"}
 

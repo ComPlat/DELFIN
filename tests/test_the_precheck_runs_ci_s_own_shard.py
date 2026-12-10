@@ -57,8 +57,11 @@ class TestTheShardIsCIsOwnMechanism:
         assert command.split()[0].endswith("pytest")
         assert "tests/" not in command and "*.py" not in command
 
-    def test_the_environment_is_read_from_the_workflow(self):
-        report = Path("/tmp/pck-shard-report-test")
+    def test_the_environment_is_read_from_the_workflow(self, tmp_path):
+        # The report directory is a `tmp_path`, not a fixed name under /tmp: the
+        # assertion is about the value being carried into PYTEST_ADDOPTS, and a
+        # fixed system path only adds a host that might not have one.
+        report = tmp_path / "pck-shard-report-test"
         env = dev_precheck.ci_shard_environment(3, 6, report)
         addopts = env["PYTEST_ADDOPTS"]
         assert "-p shard_plugin" in addopts
@@ -67,7 +70,8 @@ class TestTheShardIsCIsOwnMechanism:
         # ``-p shard_plugin`` is only found if CI's directory is on the path.
         assert str(CI_DIR) in env["PYTHONPATH"].split(os.pathsep)
 
-    def test_an_expression_the_check_cannot_substitute_is_refused(self):
+    def test_an_expression_the_check_cannot_substitute_is_refused(self,
+                                                                  tmp_path):
         # Fail closed: a workflow value this check cannot interpret must not
         # be guessed, or the run measures a different shard than CI's.
         workflow = {"jobs": {"test-shard": {"steps": [{
@@ -78,15 +82,15 @@ class TestTheShardIsCIsOwnMechanism:
                                      "--shard-report=${{ steps.x.outputs.d }}"},
         }]}}}
         with pytest.raises(SystemExit):
-            dev_precheck.ci_shard_environment(1, 6, Path("/tmp/x"), workflow)
+            dev_precheck.ci_shard_environment(1, 6, tmp_path / "x", workflow)
 
-    def test_a_step_without_the_plugin_is_refused(self):
+    def test_a_step_without_the_plugin_is_refused(self, tmp_path):
         # A command with no ``--shard`` in its environment runs the WHOLE
         # suite under one shard's name; that is the defect, so refuse it.
         workflow = {"jobs": {"test-shard": {"steps": [
             {"run": "pytest -q", "env": {}}]}}}
         with pytest.raises(SystemExit):
-            dev_precheck.ci_shard_environment(1, 6, Path("/tmp/x"), workflow)
+            dev_precheck.ci_shard_environment(1, 6, tmp_path / "x", workflow)
 
     def test_the_plugin_and_ci_s_plan_select_the_same_files(self, tmp_path):
         """The real thing: CI's plugin, CI's plan, the same file set.
@@ -249,15 +253,15 @@ class TestOneDerivationForTheWholeTreeGuards:
         # Measured: the AST rule returns nothing for these three, so only the
         # floor puts them in; dropping the floor from the derivation was a
         # surviving mutant before this test.
-        from delfin.agent.pre_pr_check import _scan_areas, INVARIANT_SUITES
+        from delfin.agent.pre_pr_check import (
+            _scan_areas, INVARIANT_NAME_PATTERNS, INVARIANT_SUITES)
 
         derived = set(dev_precheck.derived_invariant_tests())
         for rel in INVARIANT_SUITES:
             source = (REPO / rel).read_text(encoding="utf-8")
             ast_only = (not _scan_areas(source, rel)
                         and not any(pat in Path(rel).name
-                                    for pat in
-                                    dev_precheck._NAMED_INVARIANT_PATTERNS))
+                                    for pat in INVARIANT_NAME_PATTERNS))
             if ast_only:
                 assert rel in derived, rel
 

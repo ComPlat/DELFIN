@@ -14,7 +14,11 @@ instead of copying them -- a list in this file that duplicates a list in
     test-order leaks between files included;
   - the shard plan (which test file runs in which shard) is CI's own
     ``.github/ci/ci_shards.plan()`` over ``test-durations.json``, and the
-    report the plugin writes is checked with ``ci_shards.verify``;
+    ONE report a local shard writes is checked against CI's own per-shard
+    contract -- the plan over the universe that run collected, its digest,
+    and the files CI assigns to that shard -- so a complete shard is a pass
+    (``ci_shards.verify`` is the ACROSS-shard aggregator and stays where CI
+    runs it);
   - the repo-wide invariant set comes from the ONE derivation,
     :func:`delfin.agent.pre_pr_check.whole_tree_guard_tests` -- the same
     function the swarm lander's test duty calls, so the two cannot select
@@ -404,10 +408,11 @@ def _ci_durations(module):
 def ci_shard_plan(files: set[str], shards: int) -> dict[str, int]:
     """CI's own file -> shard assignment for ``files``.
 
-    ``--shard`` no longer builds the file list from this (CI's plugin does the
-    selecting); this stays because it is how the local selection can be
-    compared with CI's plan -- the check that the plugin, and not a glob of
-    ours, decided what ran.
+    ``--shard`` does not build the file list from this (CI's plugin does the
+    selecting); this is how the report the plugin wrote is CHECKED -- the
+    digest and the selected files are compared with CI's plan over the same
+    universe (:func:`_single_shard_report_problems`), which is the evidence
+    that the plugin, and not a glob of ours, decided what ran.
     """
     module = _ci_shards_module()
     return module.plan(files, _ci_durations(module), shards)
@@ -470,14 +475,6 @@ def ci_shard_environment(shard: int, shards: int, report_dir: Path,
     return env
 
 
-#: The repository's naming convention for a whole-tree guard: a module whose
-#: name carries one of these is in the invariant set even when it reads the
-#: tree through a helper the AST rule cannot follow (measured 2026-12-06: 150
-#: of the named guards have no inline glob). Re-exported from the one
-#: derivation so there is no second copy of the tuple.
-_NAMED_INVARIANT_PATTERNS = _whole_tree_guards.INVARIANT_NAME_PATTERNS
-
-
 def derived_invariant_tests() -> list[str]:
     """The repo-wide invariant suites -- the ONE derivation, called here.
 
@@ -501,8 +498,9 @@ def derived_invariant_tests() -> list[str]:
     silent-empty-answer failure this check exists to prevent.
 
     Measured 2026-12-07 on this tree: 3,708 tracked ``tests/*.py`` files, 252
-    selected (the AST rule and the convention together selected 249; the
-    floor adds the three suites neither rule sees).
+    selected; re-measured on the merged tree 2026-12-08: 3,824 tracked
+    ``tests/*.py`` files, 276 selected (the AST rule and the convention
+    together select 273; the floor adds the three suites neither rule sees).
     """
     try:
         found = _whole_tree_guards.whole_tree_guard_tests(str(REPO))
@@ -694,8 +692,9 @@ def _ci_python_versions(workflow: dict | None = None) -> dict[str, str]:
 
 
 def interpreter_refusal(workflow: dict | None = None,
-                        version: tuple[int, int] | None = None) -> str:
-    """``""`` when this interpreter is CI's, else why the run is refused.
+                        version: tuple[int, int] | None = None,
+                        exe: str | None = None) -> str:
+    """``""`` when the measuring interpreter is CI's, else why it is refused.
 
     CI's required check (``test``) is only reached when every shard ran, and
     the shards run one interpreter: the version the ``test-shard`` job sets
@@ -703,19 +702,63 @@ def interpreter_refusal(workflow: dict | None = None,
     the package admits two (``pyproject.toml``), production runs one -- so a
     green run there would be read as a pass for a check it never touched.
     The version is read from the workflow, not from a constant here.
+
+    ``exe`` is the interpreter that MEASURES -- ``precheck --python`` or this
+    process -- and that is the version this refusal must judge: reading
+    ``sys.version_info`` made the message advise "rerun with --python" while
+    the rerun still read this process's own version, so the advice could not
+    clear its own refusal (measured 2026-12-08). A version that cannot be
+    read is REFUSED, not assumed to be CI's: an unknown interpreter is not
+    CI's on trust.
     """
     wanted = _ci_python_versions(workflow).get("test-shard", "")
     if not wanted:
         raise SystemExit(
             "ci.yml's test-shard job names no Python version; refusing to "
             "guess which interpreter CI's required check runs on")
-    have = version or sys.version_info[:2]
+    have = version
+    if have is None and exe:
+        have = interpreter_version(exe)
+        if have is None:
+            return (f"cannot read the Python version of {exe}, so it cannot "
+                    f"be shown to be the {wanted} CI's test-shard job runs; "
+                    "a suite result there is not a result for CI")
+    if have is None:
+        have = sys.version_info[:2]
     if f"{have[0]}.{have[1]}" != wanted:
         return (f"this precheck runs on Python {have[0]}.{have[1]} and CI's "
                 f"test-shard job runs {wanted}; a suite result here is not a "
                 f"result for CI -- rerun with --python pointing at a {wanted} "
                 "interpreter, or expect the shard's verdict to differ")
     return ""
+
+
+def interpreter_version(exe: str) -> tuple[int, int] | None:
+    """``(major, minor)`` of the interpreter ``exe``, or None when unreadable.
+
+    The probe is the shipped one,
+    :func:`delfin.agent.project_introspect._python_version`, reused rather
+    than written again: it is DELFIN's "which version is this interpreter"
+    call, and a second copy would drift from it. This process is answered
+    without starting a child.
+    """
+    import shutil
+
+    from delfin.agent import project_introspect as _introspect
+
+    path = shutil.which(exe) or exe
+    try:
+        if Path(path).resolve() == Path(sys.executable).resolve():
+            return sys.version_info[:2]
+    except OSError:
+        return None
+    parts = (_introspect._python_version(Path(path)) or "").split(".")
+    if len(parts) < 2:
+        return None
+    try:
+        return (int(parts[0]), int(parts[1]))
+    except ValueError:
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -835,12 +878,21 @@ def _run_ci_shard(shard: int, exe: str, report_dir: Path,
     time, so the files that DO run are CI's choice and the leaks between them
     are the leaks CI has.
 
-    After the run, the report the plugin wrote is checked with CI's own
-    ``ci_shards.verify`` -- one readable report, a plan that is the same in
-    every shard, and no test selected that did not finish. A run whose report
-    cannot be verified is a FAILURE, never a pass: the plugin writes
-    ``meta.json`` only at session end, so a killed run leaves nothing to
-    verify and says so.
+    After the run, the report the plugin wrote is checked against CI's own
+    PER-SHARD contract (:func:`_single_shard_report_problems`) -- this
+    shard's id, the split CI's workflow names, a plan digest that is CI's
+    plan over the universe the run itself collected, exactly the files CI
+    assigns to this shard, every one of them finished, pytest exit 0. A run
+    whose report cannot be checked is a FAILURE, never a pass: the plugin
+    writes ``meta.json`` only at session end, so a killed run leaves nothing
+    to check and says so.
+
+    ``ci_shards.verify`` is deliberately NOT used here: it is the
+    ACROSS-shard aggregator, it wants the N report directories CI downloads,
+    and it answers "expected N shard reports, found 0" for the one directory
+    a local shard writes (measured 2026-12-08 on this tree: a complete,
+    verified-by-contract report was reported as a failure, so every
+    ``--shard`` run failed after its shard had passed).
     """
     shards = ci_shard_count()
     if not 1 <= shard <= shards:
@@ -856,26 +908,81 @@ def _run_ci_shard(shard: int, exe: str, report_dir: Path,
     run = subprocess.run(argv, cwd=REPO, env=env)
     if run.returncode != 0:
         failures.append(f"shard {shard} of the fast suite")
-    module = _ci_shards_module()
-    problems, _summary = module.verify(report_dir, shards)
+    problems = _single_shard_report_problems(shard, shards, report_dir)
     if problems:
-        print(f"the shard's report does not verify: {problems[0]}",
+        print(f"the shard's report does not check out: {problems[0]}",
               file=sys.stderr)
         failures.append(f"shard {shard} report")
         return False
     selected = report_dir / "selected.txt"
-    if not selected.is_file():
-        print(f"the shard wrote no {selected}; refusing to report a shard "
-              "that selected nothing", file=sys.stderr)
-        failures.append(f"shard {shard} report")
-        return False
     print(f"shard {shard}/{shards}: "
           f"{len(selected.read_text(encoding='utf-8').splitlines())} tests "
-          "selected by CI's own plugin, report verified by ci_shards.verify")
+          "selected by CI's own plugin, report checked against CI's plan")
     return True
 
 
-def _run_pr_hygiene(diff: str, failures: list[str]) -> None:
+def _single_shard_report_problems(shard: int, shards: int,
+                                  report_dir: Path) -> list[str]:
+    """Why one shard's report is not a shard run CI would accept; empty if it is.
+
+    ``ci_shards.verify`` answers the AGGREGATOR's question -- are these N
+    reports together the whole suite -- and a local run has exactly one
+    report, so it can never satisfy it. This answers the question one report
+    can answer, with CI's own reading of the report
+    (``ci_shards._read_report``) and CI's own plan (``ci_shards.plan``,
+    ``plan_digest``) over the universe the run ITSELF collected, so the
+    selector compared against is CI's, not a second one of ours.
+
+    Five things must hold, and each is a separate problem a caller can name:
+    the report is this shard's; the split is the one ``ci.yml`` names; the
+    plan digest is CI's plan over this run's universe; the selected files are
+    exactly the files CI assigns to this shard; every selected test finished
+    and pytest exited 0.
+
+    A report that cannot be read is ONE problem, never an empty answer: this
+    function's "[]" means "checked and correct".
+    """
+    module = _ci_shards_module()
+    problems: list[str] = []
+    report = module._read_report(report_dir, problems)
+    if report is None:
+        return problems or [f"{report_dir.name}: no readable report"]
+    if report["shard"] != shard:
+        problems.append(f"{report_dir.name}: reports shard {report['shard']}, "
+                        f"expected {shard}")
+    if report["shards"] != shards:
+        problems.append(f"{report_dir.name}: split {report['shards']} ways, "
+                        f"expected {shards}")
+    if report["exitstatus"] != 0:
+        problems.append(f"{report_dir.name}: pytest exit status "
+                        f"{report['exitstatus']}")
+    if not report["universe"]:
+        problems.append(f"{report_dir.name}: the run collected nothing, so "
+                        "its plan is not CI's plan")
+        return problems
+    files = {module.file_of(n) for n in report["universe"]}
+    assignment = ci_shard_plan(files, shards)
+    if report["plan"] != module.plan_digest(assignment):
+        problems.append(f"{report_dir.name}: plan digest differs from CI's "
+                        f"plan over the same {len(files)} collected file(s)")
+    mine = {f for f, k in assignment.items() if k == shard}
+    chosen = {module.file_of(n) for n in report["selected"]}
+    if chosen != mine:
+        extra = sorted(chosen - mine)
+        missing = sorted(mine - chosen)
+        problems.append(
+            f"{report_dir.name}: selected {len(chosen)} file(s), CI's plan "
+            f"gives shard {shard} {len(mine)}"
+            + (f"; not this shard's: {extra[0]}" if extra else "")
+            + (f"; missing: {missing[0]}" if missing else ""))
+    unfinished = sorted(set(report["selected"]) - set(report["ran"]))
+    if unfinished:
+        problems.append(f"{report_dir.name}: {len(unfinished)} selected "
+                        f"test(s) did not finish, e.g. {unfinished[0]}")
+    return problems
+
+
+def _run_pr_hygiene(diff: str, failures: list[str], exe: str | None = None) -> None:
     """CI's ``pr_hygiene.py`` over this diff.
 
     CI runs it on the pull request's commits with the description in
@@ -884,12 +991,38 @@ def _run_pr_hygiene(diff: str, failures: list[str]) -> None:
     the verdict, exactly as in CI: this reads the script's own answer rather
     than re-implementing its rules, so a rule added there is enforced here the
     same day.
+
+    The child gets ``PR_BODY`` plus what it needs to FIND ``git``: the script
+    shells out to git, and handing it ``PR_BODY`` alone left ``PATH`` unset, so
+    the lookup fell to CPython's confstr fallback. That fallback HAPPENS to
+    work on this host (measured 2026-12-08: the pre-fix tree passed with
+    ``PATH`` removed from the caller too), which is not the same as being
+    right -- a child that cannot find ``git`` cannot run this check at all, and
+    whether it can is then a property of the interpreter rather than of the
+    environment the caller handed it. ``PATH`` (the caller's, or the standard
+    search path) and ``SYSTEMROOT`` (Windows needs it to start a process at
+    all) are the two kept besides the body.
+
+    The interpreter is the one this run measures with (``--python``), and an
+    unobtainable one is a NAMED failure rather than an exception out of the
+    entry point: with ``sys.executable`` empty the pre-fix tree raised
+    ``PermissionError: [Errno 13] Permission denied: ''`` out of this
+    function (measured 2026-12-08), which is a crash of the whole precheck
+    rather than a failure of its hygiene step.
     """
     script = REPO / ".github" / "ci" / "pr_hygiene.py"
+    interpreter = exe or sys.executable
+    if not interpreter or not Path(interpreter).exists():
+        print(f"cannot run CI's pr_hygiene.py: no interpreter at "
+              f"{interpreter!r}", file=sys.stderr)
+        failures.append("pull request hygiene (CI's pr_hygiene.py)")
+        return
+    kept = {k: v for k, v in os.environ.items()
+            if k in ("PR_BODY", "PATH", "SYSTEMROOT")}
+    kept.setdefault("PATH", os.defpath)
     run = subprocess.run(
-        [sys.executable, str(script), "--range", diff], cwd=REPO,
-        capture_output=True, text=True,
-        env={k: v for k, v in os.environ.items() if k == "PR_BODY"})
+        [interpreter, str(script), "--range", diff], cwd=REPO,
+        capture_output=True, text=True, env=kept)
     sys.stdout.write(run.stdout)
     sys.stderr.write(run.stderr)
     if run.returncode != 0:
@@ -942,8 +1075,8 @@ def _precheck_parser() -> "argparse.ArgumentParser":
     )
     parser.add_argument(
         "--skip-invariants", action="store_true",
-        help="skip the derived invariant suites (256 files, measured on "
-             "2026-12-07 -- the run prints the current count; CI runs them "
+        help="skip the derived invariant suites (276 files measured on "
+             "2026-12-08 -- the run prints the current count; CI runs them "
              "on every push)",
     )
     parser.add_argument(
@@ -978,8 +1111,10 @@ def precheck(argv: list[str]) -> int:
     exe = args.python or sys.executable
 
     # (0) Which interpreter. CI's required check runs one version, and the
-    # result of a run on another is not a result for that check.
-    refusal = interpreter_refusal()
+    # result of a run on another is not a result for that check. Judged on
+    # ``exe`` -- the interpreter every subprocess of this run uses -- so the
+    # advice "rerun with --python" is one the rerun can satisfy.
+    refusal = interpreter_refusal(exe=exe)
     if refusal:
         print(f"interpreter: {refusal}", file=sys.stderr)
         failures.append("interpreter")
@@ -1018,7 +1153,7 @@ def precheck(argv: list[str]) -> int:
         if _run_ci_shard(args.shard, exe, report_dir, failures):
             # CI's ``test`` job runs this beside the shards, so a verified
             # shard is where the local run reaches it too.
-            _run_pr_hygiene(args.diff, failures)
+            _run_pr_hygiene(args.diff, failures, exe)
 
     for line in _ci_jobs_not_run_here():
         print(f"ci job not run here: {line}")
