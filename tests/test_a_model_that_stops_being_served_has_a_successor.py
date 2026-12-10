@@ -187,22 +187,33 @@ def test_no_roster_offers_an_embedding_or_image_model():
 
 
 @pytest.mark.parametrize("served", [
-    {"kit.glm-5.3-flash"},          # exactly one, and it IS the primary
-    {"kit.deepseek-v4-flash"},      # exactly one, a different one
+    {"kit.glm-5.3-flash"},          # exactly one, and it IS the actor's
+    {"kit.deepseek-v4-flash"},      # exactly one, the actor's too
 ])
-def test_one_served_model_decides_alone(served):
-    """An allow needs two families only where two exist. With one, the
-    primary decides -- otherwise nothing could ever be allowed."""
+def test_an_actor_family_alone_is_no_judge(served):
+    """Superseded 2026-12-05: one served model decided alone, and when that
+    model was the ACTOR's own family the classifier judged the actions of the
+    very family it was watching (foundation gate S2). The judge is now never
+    the actor's model or family, so a roster holding only the actor's family
+    answers "no independent judge" and the gate asks the person. Everything
+    else in this file still degrades to "the one model decides"."""
     primary = mc.classifier_choice(
         served=served, session_model=next(iter(served)),
         cfg_model="kit.deepseek-v4-flash", cfg_explicit=False)
-    chain = mc.classifier_confirmation(
-        served=served, primary=primary, cfg_model="kit.deepseek-v4-flash")
 
-    assert primary, "there is still a classifier"
-    assert tuple(chain) == (), (
-        "a second family was asked for although only one model is served; "
-        "every allow would then wait for a verdict that cannot come")
+    assert primary == "", (
+        "the actor's own family was named as its own judge")
+
+
+def test_a_served_family_other_than_the_actors_is_still_a_judge():
+    """The control: exclusion is by family, not "any single model is refused".
+    One served model of another family is still resolved, so a roster with
+    one unrelated id keeps a classifier."""
+    primary = mc.classifier_choice(
+        served={"kit.glm-5.3-flash"}, session_model="kit.deepseek-v4-flash",
+        cfg_model="kit.deepseek-v4-flash", cfg_explicit=False)
+    assert primary == "kit.glm-5.3-flash", (
+        "a single served model of another family must still judge")
 
 
 @pytest.mark.parametrize("served", [None, set()])
