@@ -36,6 +36,10 @@ def test_recall_dispatch_passes_flags_through_to_review_recall(monkeypatch):
         handed["argv"] = argv
         return 0
 
+    # monkeypatch, not assignment: a plain ``review_recall.main = fake_main``
+    # outlives this test, and the next file that drove the real main() then
+    # called this two-argument stub instead -- a TypeError in an unrelated
+    # test whose red reason named nothing this file does.
     monkeypatch.setattr(review_recall, "main", fake_main)
     rc = cli_swarm.main(["wave", "recall", "--check",
                          "--corpus-module", "review_defects",
@@ -67,3 +71,20 @@ def test_recall_dispatch_without_flags_sends_only_models(monkeypatch):
     rc = cli_swarm.main(["wave", "recall", "--check", "alias-test-model"])
     assert handed["argv"] == ["--check", "alias-test-model"], handed
     assert rc == 2
+
+
+def test_a_module_that_is_not_a_corpus_is_refused_not_a_traceback(capsys):
+    """``--corpus-module NAME`` names a corpus, and anything importable is not one.
+
+    Red on the base: ``--corpus-module json`` imported fine, then raised
+    ``AttributeError: module 'json' has no attribute 'defects'`` out of the
+    verb -- a traceback where a refusal a script can read is owed, and the
+    model id beside it was never even looked at. The input that breaks it is
+    exactly a module without ``defects()``/``controls()``, which is why the
+    test uses one the standard library ships rather than a hand-made stand-in.
+    """
+    rc = cli_swarm.main(["wave", "recall", "--check", "--corpus-module", "json",
+                         "alias-test-model"])
+    assert rc == 2, "a module that is not a corpus must be refused, not raised"
+    captured = capsys.readouterr()
+    assert "not a corpus module" in captured.out + captured.err

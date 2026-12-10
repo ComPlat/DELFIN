@@ -432,6 +432,16 @@ def module_corpus(name: str = "delfin.agent.swarm.review_defects", repo=None):
         mod = importlib.import_module(name)
     except ImportError:
         mod = importlib.import_module(qualified)
+    # A CORPUS MODULE MUST CARRY ITS TWO LISTS. Anything importable satisfies
+    # ``import_module``, so ``--corpus-module json`` (or a module that renamed
+    # ``defects``) reached this line and raised ``AttributeError`` out of the
+    # verb -- a traceback where the module owes a refusal a script can read,
+    # and it happens before the first model call only by luck of the order.
+    # The refusal names the module and both attributes it is missing.
+    lacking = [a for a in ("defects", "controls") if not callable(getattr(mod, a, None))]
+    if lacking:
+        raise ValueError(f"{mod.__name__} is not a corpus module: it has no "
+                         f"{' and no '.join(lacking)}()")
     repo = Path(repo) if repo is not None else module_repo()
     # A module is not required to carry ``unresolved`` -- but when it does, its
     # answer is used, because it is the one place that knows which commits it

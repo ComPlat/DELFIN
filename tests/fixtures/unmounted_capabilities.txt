@@ -274,7 +274,8 @@ test-only	workflow_is	delfin/agent/pack/benchmark/accept/w20_common.py:15
 # list held the two ratchets ONCE instead of twice -- the union of both arms'
 # placements, which put two entries in twice and grew the file above this def,
 # then 3174 when the reviewer role-recall verb grew it, then 3203 once the
-# merged tree carried that and main's own growth with it); the row's tier is
+# merged tree carried that and main's own growth with it, then 3203 once the
+# recall scorer's case loop moved out of calibrate); the row's tier is
 # unchanged.
 test-only	calibration_record	delfin/agent/swarm/land.py:3203
 # ---------------------------------------------------------------------------

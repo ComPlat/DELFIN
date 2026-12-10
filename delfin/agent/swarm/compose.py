@@ -377,7 +377,7 @@ def reviewer_brief(key: str, *, run: str, land_ref: str, base: str) -> str:
 
     This is the reviewer's instruction, and it lives here so that there is
     exactly one of it: :func:`compose` hands it to the member that runs the
-    review, and the recall measurement (``swarm/recall.py``) hands the SAME
+    review, and the recall measurement (``swarm/review_recall.py``) hands the SAME
     text to a model answering a corpus case, so what it measures is the
     instruction the wave actually issues and not a description of it.
 
