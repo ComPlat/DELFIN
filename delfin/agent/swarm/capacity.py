@@ -1071,6 +1071,8 @@ def measure(since: float, until: float, live: list[dict] | None = None,
     # still see which signal moved the cap.
     zero_byte: dict = {}
     for _pair, filed_under in stall_witnesses(since, until).items():
+        if not filed_under:
+            continue    # no model to report it under; the size still counts it
         zero_byte.setdefault(filed_under, set()).add(_pair)
     for model, who in zero_byte.items():
         row(model)["zero_byte"] += len(who)
