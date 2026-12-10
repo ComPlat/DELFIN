@@ -23,7 +23,6 @@ from delfin.agent.swarm import stages
 def _repo_with_nested_worktree() -> tuple[Path, str]:
     """A repository with one commit, a nested linked worktree, and the
     ignore rules the w166 field case carries."""
-    import tempfile
     tmp = tempfile.mkdtemp()
     repo = Path(tmp) / "repo"
     repo.mkdir()
@@ -61,7 +60,6 @@ def test_a_nested_worktree_is_never_moved_as_a_tree_copy():
 
 def test_a_real_tree_copy_is_still_moved():
     """The control: the w166 shape (a plain copy, no .git) is still moved."""
-    import tempfile
     tmp = tempfile.mkdtemp()
     repo = Path(tmp) / "repo"
     repo.mkdir()
@@ -91,8 +89,7 @@ def test_a_real_tree_copy_is_still_moved():
     # point it at a throwaway root -- the move is the claim under test, not
     # the bookkeeping.
     import delfin.agent.swarm.wave as wave
-    import tempfile as _tf
-    root = _tf.mkdtemp()
+    root = tempfile.mkdtemp()
     (Path(root) / "r1").mkdir()
     wave.settings = lambda: {"waves_root": root}
     kept, moved = stages._move_tree_copies("r1", "p1-a1", repo,
