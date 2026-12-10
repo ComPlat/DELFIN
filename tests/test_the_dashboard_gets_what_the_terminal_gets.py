@@ -93,7 +93,8 @@ class _EngineWithTasks(_Engine):
 def test_a_fresh_start_names_the_open_task(monkeypatch):
     """``TaskState`` was constructed nowhere, so the fresh block carried
     no task on either surface. The engine's own store is rendered now."""
-    monkeypatch.setattr(repl, "_archive_cut_history", lambda e, h: None)
+    from delfin.agent import repl_fresh
+    monkeypatch.setattr(repl_fresh, "_archive_cut_history", lambda e, h: None)
     eng = _EngineWithTasks(40, 4_000, {
         "state": "open",
         "in_progress": [{"id": 2, "seq": 2, "subject": "Implement the fitness oracle"}],
@@ -108,7 +109,8 @@ def test_a_fresh_start_names_the_open_task(monkeypatch):
 
 
 def test_no_open_tasks_adds_no_block(monkeypatch):
-    monkeypatch.setattr(repl, "_archive_cut_history", lambda e, h: None)
+    from delfin.agent import repl_fresh
+    monkeypatch.setattr(repl_fresh, "_archive_cut_history", lambda e, h: None)
     eng = _EngineWithTasks(40, 4_000, {"state": "none", "in_progress": [],
                                        "pending": [], "blocked": []})
     out = repl.prepare_fresh_turn(eng, "next step")
@@ -116,7 +118,8 @@ def test_no_open_tasks_adds_no_block(monkeypatch):
 
 
 def test_a_task_store_that_cannot_be_read_costs_nothing(monkeypatch):
-    monkeypatch.setattr(repl, "_archive_cut_history", lambda e, h: None)
+    from delfin.agent import repl_fresh
+    monkeypatch.setattr(repl_fresh, "_archive_cut_history", lambda e, h: None)
     eng = _Engine(40, 4_000)
     class _Broken:
         def _open_task_state(self):
