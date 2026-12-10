@@ -44,7 +44,9 @@ from dataclasses import replace as _replace
 from pathlib import Path
 from typing import Optional, Sequence
 
-from delfin.agent.energy_profile import _ELECTRONIC_LINES, _FREE_LINES, _last
+from delfin.agent.energy_profile import (
+    _ELECTRONIC_LINES, _FREE_LINES, _last, last_frequency_block,
+)
 from delfin.gibbs_profile.orca_text import (
     input_echo, level_of_theory, normal_mode,
 )
@@ -54,8 +56,12 @@ from delfin.gibbs_profile.types import (
     Kind,
     SpeciesRecord,
 )
-from delfin.orca_read import read_thermochemistry
-from delfin.tools.orca_out_index import orca_out_index, orca_out_section
+from delfin.orca_knowledge.experience import _MULT
+from delfin.orca_read import (
+    _GEOMETRY_DONE_PATTERNS, _GEOMETRY_FAILED_PATTERNS, read_thermochemistry,
+)
+from delfin.smart_recalc import OK_MARKER
+from delfin.tools.orca_out_index import orca_out_section
 
 __all__ = [
     "DEFAULT_EXCLUDE",
@@ -180,14 +186,16 @@ def _imaginary_lines(text: str) -> tuple[tuple[int, float], ...]:
     animation is drawn from the column that belongs to THIS frequency rather
     than from whichever column came first.
     """
-    at = max((text.rfind(b) for b in _FREQ_TABLES),
-             default=-1)
-    if at < 0:
-        return ()
-    block = text[at:]
-    end = block.find(_MODES_TABLE)
-    if end > 0:
-        block = block[:end]
+    block = last_frequency_block(text)
+    if block is None:
+        # xtb's hessian prints only its projected table
+        at = text.rfind(_FREQ_TABLES[1])
+        if at < 0:
+            return ()
+        block = text[at:]
+        end = block.find(_MODES_TABLE)
+        if end > 0:
+            block = block[:end]
     found: list[tuple[int, float]] = []
     for line in block.splitlines():
         m = _FREQ_LINE.match(line)
@@ -202,7 +210,7 @@ def _imaginary_lines(text: str) -> tuple[tuple[int, float], ...]:
 #: ORCA banner that says the run finished. An output without it did not
 #: terminate normally: it was cut off, and nothing it printed after the last
 #: SCF cycle belongs to a geometry the optimiser accepted.
-_TERMINATED = "ORCA TERMINATED NORMALLY"
+_TERMINATED = OK_MARKER                  # delfin.smart_recalc's marker
 
 #: ``Final Gibbs free energy ... -76.3 Eh``. NOT matched here any more: the
 #: Gibbs line is read from ONE thermochemistry block by
@@ -220,30 +228,25 @@ _XTB_GIBBS_EH = _FREE_LINES
 #: ``delfin.agent.energy_profile._ELECTRONIC_LINES`` like the free energy.
 _XTB_E_EH = _ELECTRONIC_LINES
 
-#: ``OPTIMIZATION RUN DONE`` / ``OPTIMIZATION DID NOT CONVERGE`` -- the
-#: optimizer's own verdicts (the words ``delfin.tools.result_checks`` reads),
-#: plus ORCA 6's gave-up line. Read from the LAST verdict in the text: a
-#: restarted run prints one per pass, and the last one decides. ``THE
-#: OPTIMIZATION HAS CONVERGED`` -- the banner a converged Opt actually prints
-#: -- was missing from the old pattern, so every real record read ``None``.
+#: The optimiser's verdicts: the words :mod:`delfin.orca_read` reads
+#: (``_GEOMETRY_DONE_PATTERNS`` / ``_GEOMETRY_FAILED_PATTERNS``), plus ORCA 6's
+#: gave-up sentence, which only appears in mixed case. Read from the LAST
+#: verdict in the text: a restarted run prints one per pass, and the last one
+#: decides (``orca_read`` takes any done-word as converged).
+_GAVE_UP = "The optimization did not converge"
 _GEOM_CONVERGED = re.compile(
-    r"OPTIMIZATION RUN DONE|THE OPTIMIZATION HAS CONVERGED|"
-    r"OPTIMIZATION DID NOT CONVERGE|"
-    r"FAILED TO CONVERGE THE GEOMETRY OPTIMIZATION|"
-    r"The optimization did not converge",
+    "|".join(re.escape(p) for p in (*_GEOMETRY_DONE_PATTERNS,
+                                    *_GEOMETRY_FAILED_PATTERNS, _GAVE_UP)),
     re.IGNORECASE)
 
 #: The optimiser's verdicts, split into what counts as converged.
 _NOT_CONVERGED = ("DID NOT CONVERGE", "FAILED TO CONVERGE")
 
-#: ``Total Charge           Charge          ....    0`` -- read by
-#: :func:`delfin.agent.energy_profile.total_charge`, which is the one parser
-#: of that line in the tree (a local ``Total\\s+Charge\\s+\\.+`` pattern missed
-#: the two-column layout ORCA 6 prints, so every real charge stayed ``None``).
-#: ``Multiplicity          Mult            ....    1`` has no other reader yet;
-#: this is its one pattern, and the fixture writer prints that layout.
-_MULTIPLICITY = re.compile(
-    r"Multiplicity\s+Mult\s+\.+\s*(\d+)", re.I)
+#: ``Total Charge           Charge          ....    0`` is read by
+#: :func:`delfin.agent.energy_profile.total_charge`;
+#: ``Multiplicity          Mult            ....    1`` by the pattern
+#: :mod:`delfin.orca_knowledge.experience` reads it with.
+_MULTIPLICITY = _MULT
 
 
 def _is_gzip(path: Path) -> bool:
@@ -480,7 +483,8 @@ def _key_of(rel: Path | str) -> str:
 
 
 def _thermochemistry(path, program: str,
-                     temperature_k: Optional[float] = None):
+                     temperature_k: Optional[float] = None,
+                     text: Optional[str] = None):
     """The ONE thermochemistry block a record is priced from, and all T seen.
 
     Returns ``(reading, temperatures)``: the block whose G, T and entropy
@@ -504,7 +508,15 @@ def _thermochemistry(path, program: str,
     if program != "ORCA":
         return None, ()
     try:
-        readings = read_thermochemistry(path)
+        if _is_gzip(Path(path)) and text is not None:
+            # orca_read reads a plain file: hand it the decompressed text
+            import tempfile
+            with tempfile.TemporaryDirectory() as tmp:
+                plain = Path(tmp) / "output.out"
+                plain.write_text(text, encoding="utf-8")
+                readings = read_thermochemistry(plain)
+        else:
+            readings = read_thermochemistry(path)
     except Exception:                    # an unreadable block prices nothing
         return None, ()
     if not readings:
@@ -605,7 +617,8 @@ def read_record(path, root, temperature_k: Optional[float] = None) -> SpeciesRec
         warnings.append("xtb output did not end normally")
 
     # ---- G, T and the entropy treatment: ONE block ----
-    reading, temperatures = _thermochemistry(path, program, temperature_k)
+    reading, temperatures = _thermochemistry(path, program, temperature_k,
+                                             text=text)
     g_eh: Optional[float] = None
     temperature_out: Optional[float] = None
     entropy_model: Optional[str] = None

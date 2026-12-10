@@ -132,11 +132,12 @@ HARTREE = {"kcal/mol": HARTREE_TO_KCAL_MOL, "kj/mol": HARTREE_TO_KJ_MOL,
 _FREQ_BLOCK = "VIBRATIONAL FREQUENCIES"
 
 
-def imaginary_modes(text: str) -> int | None:
-    """Imaginary modes in the LAST frequency block, or ``None`` without one.
+def last_frequency_block(text: str) -> str | None:
+    """The LAST ``VIBRATIONAL FREQUENCIES`` block, up to ``NORMAL MODES``.
 
     Only the last block: a restarted or repeated frequency run prints one
-    block per pass, and counting the whole file counts a TS's mode twice.
+    block per pass, and reading the whole file counts a TS's mode twice.
+    ``None`` without a frequency block.
     """
     at = text.rfind(_FREQ_BLOCK)
     if at < 0:
@@ -145,6 +146,14 @@ def imaginary_modes(text: str) -> int | None:
     end = block.find("NORMAL MODES")
     if end > 0:
         block = block[:end]
+    return block
+
+
+def imaginary_modes(text: str) -> int | None:
+    """Imaginary modes in the LAST frequency block, or ``None`` without one."""
+    block = last_frequency_block(text)
+    if block is None:
+        return None
     return block.count("***imaginary mode***")
 
 
