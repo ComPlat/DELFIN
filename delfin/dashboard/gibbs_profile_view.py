@@ -460,10 +460,13 @@ def _svg_profile(profile: Profile, points: List[Dict[str, Any]],
     # y axis: the label with quantity, unit, standard state and temperature,
     # then the ticks inside the plot.
     # Centred on the plot's middle and hung from the left edge: a label
-    # that started at mid-height ran past the top of the canvas.
-    parts.append('<text class="gibbs-y-label" x="14" y="%.0f" '
-                 'text-anchor="middle" '
-                 'transform="rotate(-90 14 %.0f)">%s</text>'
+    # that started at mid-height ran past the top of the canvas. The
+    # hanging baseline puts the glyphs to the right of x=4 after the
+    # rotation, whatever the font's ascent: with an alphabetic baseline at
+    # x=14 a tall fallback font reached past the left edge.
+    parts.append('<text class="gibbs-y-label" x="4" y="%.0f" '
+                 'text-anchor="middle" dominant-baseline="hanging" '
+                 'transform="rotate(-90 4 %.0f)">%s</text>'
                  % ((PLOT_TOP + PLOT_BOTTOM) / 2.0,
                     (PLOT_TOP + PLOT_BOTTOM) / 2.0,
                     escape_text(_quantity_label(profile))))
