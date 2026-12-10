@@ -712,7 +712,7 @@ def propose_route(records: Iterable[SpeciesRecord], *, title: str = "") -> Route
         states=tuple(states),
         pathways=tuple(_pathways(states, by_key)),
         temperature_k=temperature,
-        standard_state="1atm",
+        standard_state="1M",
         energy=energy,
         single_points=single_points if energy == "composite" else {},
     )

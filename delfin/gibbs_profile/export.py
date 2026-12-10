@@ -77,7 +77,9 @@ from delfin.common import units as _units
 from delfin.common.spreadsheet_cells import as_text, neutralise_formula
 
 from .energies import state_composition
-from .types import GibbsProfileError, Profile, ProfilePoint, Route
+from .types import (
+    GibbsProfileError, Profile, ProfilePoint, Route, standard_state_shift_kcal,
+)
 
 __all__ = [
     "NOT_COMPUTED", "NOT_STATED", "NOT_APPLIED", "FORMATS",
@@ -293,6 +295,13 @@ def provenance(profile: Profile) -> Dict[str, Any]:
     standards = {"1atm": "1 atm", "1M": "1 M"}
     standard = standards.get(route.standard_state, route.standard_state)
     shift_applied = route.standard_state == "1M"
+    if shift_applied:
+        # value, temperature and direction of the correction, in the
+        # profile's unit, so the cell can be checked without the code
+        per_molecule = (standard_state_shift_kcal(route.temperature_k)
+                        * _unit_factor(route))
+        standard = (f"1 M (1 atm -> 1 M: {per_molecule:+.3f} {route.units} "
+                    f"per molecule at {route.temperature_k:g} K)")
     rows: List[Dict[str, Any]] = []
     for point in profile.points:
         records = _fragment_records(profile, point)

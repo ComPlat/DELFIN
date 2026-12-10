@@ -264,7 +264,10 @@ class Route:
         if d.get("schema") != SCHEMA:
             raise GibbsProfileError(
                 f"route schema {d.get('schema')!r}, expected {SCHEMA!r}")
-        if d.get("standard_state", "1M") not in STANDARD_STATES:
+        # 1 M is the default for free energies; an electronic route carries
+        # no standard-state term, so its default is 1atm (nothing applied).
+        default_standard = "1atm" if d.get("energy") == "electronic" else "1M"
+        if d.get("standard_state", default_standard) not in STANDARD_STATES:
             raise GibbsProfileError(
                 f"standard_state must be one of {STANDARD_STATES}, got "
                 f"{d.get('standard_state')!r}")
@@ -277,7 +280,8 @@ class Route:
                    pathways=tuple(Pathway.from_dict(p)
                                   for p in d["pathways"]),
                    temperature_k=float(d.get("temperature_k", 298.15)),
-                   standard_state=str(d.get("standard_state", "1M")),
+                   standard_state=str(d.get("standard_state",
+                                            default_standard)),
                    energy=str(d.get("energy", "gibbs")),
                    units=str(d.get("units", "kcal/mol")),
                    single_points={str(k): str(v) for k, v in
