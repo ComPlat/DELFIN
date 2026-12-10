@@ -148,3 +148,25 @@ def test_an_ignored_path_already_on_main_is_not_this_branchs(branch):
                   "def test_new():\n    assert True\n", force=False)
     ok, why = _check(branch)
     assert "scratch/landed.txt" not in why, why
+
+
+def test_a_list_of_added_paths_git_cannot_give_is_not_an_empty_list(
+        branch, monkeypatch):
+    """Fail closed: when ``git diff --diff-filter=A`` itself fails, the
+    branch's force-added ignored file must not pass as "nothing added".
+
+    Red before the fix: the diff's exit code was never read, so a failed
+    diff became an empty list and the ignored-path question was skipped.
+    """
+    branch["add"]("scratch/PR.md", "# report\n")
+    real = pr_bot.git
+
+    def failing_added_diff(args, cwd, *a, **kw):
+        if args[:1] == ["diff"] and "--diff-filter=A" in args:
+            return subprocess.CompletedProcess(args, 128, "", "fatal: broken")
+        return real(args, cwd, *a, **kw)
+
+    monkeypatch.setattr(pr_bot, "git", failing_added_diff)
+    why = pr_bot._added_or_nested_refusal(branch["wt"], "origin/main")
+    assert why, "a failed diff answered 'nothing added'"
+    assert "NOT known" in why, why

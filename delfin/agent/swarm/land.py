@@ -295,9 +295,8 @@ def _added_or_nested_refusal(wt: Path, base: str) -> str:
     Only ADDED paths: a file already on main is not this branch's to answer
     for, and DELFIN's own tree has tracked files under ignored directories.
     """
-    added = git(["diff", "--name-only", "--diff-filter=A", "-z", f"{base}...HEAD"],
-                wt).stdout.split("\0")
-    added = [p for p in added if p.strip()]
+    diff = git(["diff", "--name-only", "--diff-filter=A", "-z", f"{base}...HEAD"],
+               wt)
     # A nested repository is a `160000` gitlink in the tree git records --
     # read from `ls-tree`, NOT from a diff: `safe_git` appends
     # `--ignore-submodules=all` to every `diff`, so a diff here shows neither
@@ -321,6 +320,12 @@ def _added_or_nested_refusal(wt: Path, base: str) -> str:
         # nested repository.
         return (f"{exc}, so whether the branch carries a nested repository "
                 "is NOT known")
+    if diff.returncode != 0:
+        # Fail closed: a list git could not give is not an empty list.
+        return (f"git diff {base}...HEAD could not list the added paths "
+                f"({diff.returncode}: {(diff.stderr or '').strip()[:120]}), so "
+                "whether the branch adds an ignored path is NOT known")
+    added = [p for p in (diff.stdout or "").split("\0") if p.strip()]
     if added:
         check = git(["check-ignore", "--no-index", "-z", "--stdin"], wt,
                     input="\0".join(added) + "\0")
