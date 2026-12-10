@@ -267,6 +267,40 @@ def rename(worktree, rel_from, rel_to) -> None:
         os.rename(src.name, dst.name, src_dir_fd=src.dir_fd, dst_dir_fd=dst.dir_fd)
 
 
+def rename_dir(worktree, rel_from, rel_to) -> None:
+    """Rename the DIRECTORY ``rel_from`` below ``worktree`` to ``rel_to``
+    below the same worktree; a link at either name, a non-directory source,
+    or anything already at the destination refuses (``MemberPathRefused``).
+
+    :func:`rename` moves one regular file, which is all the harness needed
+    until a member's worktree could carry a copy of the whole tree beside
+    its own (a ``.green-1/`` made for a red/green comparison). Moving that
+    is the same operation on a directory, so it lives here with the same
+    discipline -- both components walked from the worktree root on
+    ``O_NOFOLLOW`` descriptors, the final one checked on the descriptor
+    rather than on a path checked a moment earlier -- instead of a second
+    walk in the stage that needs it.
+
+    A destination that exists is REFUSED rather than replaced: this is a
+    move that must never lose a file, and the caller picks a name nothing
+    is at yet. Renaming across filesystems fails the same way ``rename(2)``
+    does; the caller keeps the copy where it was and says so.
+    """
+    with _Walk(worktree, rel_from) as src, _Walk(worktree, rel_to) as dst:
+        st = os.stat(src.name, dir_fd=src.dir_fd, follow_symlinks=False)
+        if not stat.S_ISDIR(st.st_mode):
+            raise MemberPathRefused(f"{'/'.join(src.parts)} below {src.root} is not a "
+                                    "directory")
+        try:
+            os.stat(dst.name, dir_fd=dst.dir_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            raise MemberPathRefused(f"{'/'.join(dst.parts)} below {dst.root} already "
+                                    "exists")
+        os.rename(src.name, dst.name, src_dir_fd=src.dir_fd, dst_dir_fd=dst.dir_fd)
+
+
 def list_files(worktree, rel_dir, pattern: str = "*") -> list[str]:
     """The regular files (no link followed) directly in the directory
     ``rel_dir`` below ``worktree`` whose names match ``pattern``, as paths
