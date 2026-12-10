@@ -110,13 +110,18 @@ def check(route_path: Any) -> Dict[str, Any]:
     nothing is. A route file that cannot be read at all is refused with
     :class:`GibbsProfileError` (exit 2), not listed as a problem."""
     from .discover import discover
-    from .route import load_route, validate_route
+    from .route import load_route, unused_outputs, validate_route
 
     route = load_route(route_path)
     records = discover(route.root, temperature_k=route.temperature_k)
+    unused = unused_outputs(route, records)
     return {"route": str(route_path),
             "states": [s.name for s in route.states],
-            "problems": list(validate_route(route, records))}
+            "problems": list(validate_route(route, records)),
+            "unused": unused,
+            "warnings": ([f"{len(unused)} output(s) in the folder are not "
+                          f"used by any state: {', '.join(unused)}"]
+                         if unused else [])}
 
 
 # --------------------------------------------------------------------------
@@ -184,10 +189,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 print(f"wrote {path}")
             return 0
         result = check(args.route)
+        _print_warnings(result["warnings"])
         for problem in result["problems"]:
             print(f"problem: {problem}", file=sys.stderr)
         if result["problems"]:
             return 1
+        if result["unused"]:
+            print(f"route {result['route']} has no problems but leaves "
+                  f"{len(result['unused'])} output(s) unused -- check that "
+                  f"no step is missing ({len(result['states'])} states)")
+            return 0
         print(f"route {result['route']} is sound "
               f"({len(result['states'])} states)")
         return 0
