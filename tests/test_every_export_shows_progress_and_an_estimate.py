@@ -171,3 +171,46 @@ def test_the_pdf_export_drives_the_bar_before_pdflatex_decides(
     assert seen, "the PDF export never drew the bar"
     # One tick per page, then the build-dir write: the page phase is covered.
     assert any("page" in (stage or "") for _d, _t, stage in seen), seen
+
+
+def test_a_failed_compile_never_claims_a_hundred_percent(tmp_path, monkeypatch):
+    """The bar stops short when pdflatex fails, and the text names the cause.
+
+    A bar at 100 % next to a failure message would tell the user the export
+    finished when it did not. The compile path only ticks to the full total
+    inside the ``if pdf:`` branch (tab_results_overview.py:1647-1648), so a
+    failure must leave the last drawn bar short of its total.
+    """
+    import shutil
+    import subprocess
+
+    panel = _panel(tmp_path)
+    seen = []
+    monkeypatch.setattr(
+        panel, "_progress_html",
+        lambda done, total, filename, elapsed=0.0, stage="":
+        seen.append((done, total, stage)) or panel.__class__._progress_html(
+            panel, done, total, filename, elapsed=elapsed, stage=stage))
+    # pdflatex is present (so the run is attempted) but writes no PDF and no
+    # log -- the silent failure that used to read "binary missing". The
+    # candidate seam is stubbed too: the blanket subprocess.run stub below
+    # would otherwise make the kpsewhich probe useless, the seed would report
+    # a format problem, and the status would name the format instead of the
+    # compile failure this test is about.
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/pdflatex")
+    fmt_file = tmp_path / "pdflatex.fmt"
+    fmt_file.write_bytes(b"% dummy format for the seed\n")
+    monkeypatch.setattr(tab, "_pdflatex_format_candidates",
+                        lambda: [str(fmt_file)])
+    monkeypatch.setattr(subprocess, "run",
+                        lambda argv, cwd=None, **kw: subprocess.CompletedProcess(
+                            argv, 1, b"! LaTeX Error: something broke\n", b""))
+    panel._on_export_latex()
+
+    assert seen, "the PDF export never drew the bar"
+    done, total, _stage = seen[-1]
+    assert done < total, f"a failed compile claimed {done}/{total}: {seen}"
+    status = str(panel._export_status.value)
+    assert "100 %" not in status, status
+    assert "failed" in status.lower(), status
+    _assert_english(status)
