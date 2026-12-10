@@ -135,36 +135,55 @@ def last_modes_table(text: str) -> str:
     return text[at + len(MODES_TABLE):]
 
 
+def _integer_row(line: str) -> list:
+    """The integers of a row made only of integers, else ``[]``."""
+    cells = line.split()
+    if not cells or not all(c.lstrip("-").isdigit() for c in cells):
+        return []
+    return [int(c) for c in cells]
+
+
 def _blocks(table: str) -> Iterable[Tuple[list, list]]:
     """``([mode indices], [rows])`` for every column block of a table.
 
-    ORCA writes the table as, per block::
+    ORCA 6 writes the table as, per block::
 
-        This is a block of 6 vectors (columns):
-        <mode indices, wrapped over several lines if 3N is large>
-        <symmetry labels, same wrapping>
-        <3N rows of: atom index, then one float per mode in the block>
+        <one row of mode indices, up to 6 columns>
+        <3N rows of: Cartesian component index, then one float per mode>
+
+    The older layout this package's fixtures were first written in --
+    a ``This is a block of N vectors (columns):`` line, wrapped index rows
+    and a symmetry-label row before the floats -- is still read, so the
+    committed fixtures keep working. The table ends at the next dashed
+    ruler (``-----------`` above ``IR SPECTRUM``): an integer row after it
+    is not a block.
 
     The blocks are yielded lazily so a caller that only wants the mode
     indices never builds the displacement rows.
     """
     lines = table.splitlines()
     i = 0
+    seen_block = False
     while i < len(lines):
-        if not _MODES_BLOCK_HEADER.search(lines[i]):
+        stripped = lines[i].strip()
+        if seen_block and stripped and set(stripped) == {"-"}:
+            return
+        header = _MODES_BLOCK_HEADER.search(lines[i])
+        if header:
+            count = int(header.group("count"))
             i += 1
-            continue
-        count = int(_MODES_BLOCK_HEADER.search(lines[i]).group("count"))
-        i += 1
-        indices: list = []
-        # the index row, until it stops yielding integers
-        while i < len(lines) and len(indices) < count:
-            cells = lines[i].split()
-            if not cells or not all(c.lstrip("-").isdigit() for c in cells):
-                break
-            indices.extend(int(c) for c in cells)
+            indices: list = []
+            # the index row, until it stops yielding integers
+            while i < len(lines) and len(indices) < count:
+                row = _integer_row(lines[i])
+                if not row:
+                    break
+                indices.extend(row)
+                i += 1
+            indices = indices[:count]
+        else:
+            indices = _integer_row(lines[i])
             i += 1
-        indices = indices[:count]
         if not indices:
             continue
         # symmetry labels (may wrap), then the displacement rows
@@ -175,7 +194,9 @@ def _blocks(table: str) -> Iterable[Tuple[list, list]]:
             cells = lines[i].split()
             rows.append([float(c) for c in cells[1:1 + len(indices)]])
             i += 1
-        yield indices, rows
+        if rows:
+            seen_block = True
+            yield indices, rows
 
 
 def normal_mode(text: str, mode: int) -> Optional[Tuple[float, ...]]:
