@@ -267,7 +267,10 @@ def test_the_cli_verb_reaches_the_module(monkeypatch, capsys):
         called["argv"] = argv
         return 0
 
-    monkeypatch.setattr(review_recall, "main", fake_main)
+    # The module itself, not the lazy proxy: pytest 9.2 records a proxied
+    # attribute as absent and then deletes it on undo, which left fake_main
+    # in the module for every later test of the shard.
+    monkeypatch.setattr(review_recall._module(), "main", fake_main)
     # It sits beside `land` under `wave`, so the words after "swarm" are these.
     rc = cli_swarm.main(["wave", "recall", "--check", "alias-a", "alias-b"])
     assert rc == 0
