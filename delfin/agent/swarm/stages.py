@@ -376,8 +376,52 @@ copy of the tree counts as uncommitted work and holds you:
 """
 
 
-def _dirty_note(paths: list[str]) -> str:
-    return _COMMIT_YOUR_WORK.format(files=_listing(paths))
+#: Appended when one of the loose paths is a REPOSITORY the member made inside
+#: its worktree. The generic note says "git add the files, or discard them",
+#: and the field case it was written for is a member that made a copy of the
+#: repository (``baseref/``, ``baserepo/``) or a second worktree to compare
+#: against -- both of which ``git add`` would turn into a gitlink that carries
+#: NONE of the copy's files, so the note names the repair that applies: take
+#: the copy away, and read main the way the worktree already offers (``git
+#: show``, the base ref) instead. Measured on a worktree with an untracked
+#: clone in it: ``uncommitted`` lists ``baserepo/`` and nothing there says a
+#: repository is the reason.
+_NESTED_REPO = """
+One of them is a REPOSITORY inside your worktree: {repos}. Committing it
+records a pointer to a commit, not the files -- nobody can review it -- so the
+land stage refuses such a branch outright. Take the copy away (delete the
+directory, or move it outside the worktree), and read the base you meant to
+compare against with `git show <rev>:<path>` or the ref itself; do not clone
+the repository again inside your worktree.
+"""
+
+
+def _nested_repositories(wt, paths: list[str]) -> list[str]:
+    """The loose paths that are a repository of their own (a `.git` inside).
+
+    Input: the member's worktree and the paths ``uncommitted`` listed. Output:
+    those of them holding a ``.git`` -- a directory, or the file a linked
+    worktree or a submodule has. Only the listed paths are asked, so this
+    reads no more of the worktree than the hold already did, and a path that
+    disappeared between the two calls is simply not one.
+    """
+    found: list[str] = []
+    for rel in paths:
+        dot = Path(wt) / rel.rstrip("/") / ".git"
+        try:
+            if dot.is_dir() or dot.is_file():
+                found.append(rel)
+        except OSError:
+            continue
+    return found
+
+
+def _dirty_note(paths: list[str], wt=None) -> str:
+    note = _COMMIT_YOUR_WORK.format(files=_listing(paths))
+    repos = _nested_repositories(wt, paths) if wt is not None else []
+    if repos:
+        note += _NESTED_REPO.format(repos=", ".join(repos))
+    return note
 
 
 def _dirty(run: str, tid: str, paths: list[str], wt: Path) -> dict:
@@ -916,7 +960,7 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None,
                 _mark(run, tid, "dirty_resumed", "\n".join(loose) + "\n")
                 wave.record(run, "dirty_resume", tid, files=loose[:50], n=len(loose))
                 try:
-                    got = wave.resume(run, tid, _dirty_note(loose),
+                    got = wave.resume(run, tid, _dirty_note(loose, wt),
                                       wait_max_s=_stage_wait_s())
                 except wave.WaitTimeout:
                     # Without the resume the note never reached the member;
