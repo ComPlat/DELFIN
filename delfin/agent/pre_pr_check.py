@@ -18,6 +18,7 @@ subcommand, and the only subprocess it starts writes nothing to the tree.
 
 from __future__ import annotations
 
+import ast
 import re
 import subprocess
 from pathlib import Path
@@ -251,6 +252,118 @@ def _iter_test_files(worktree: str) -> list[str]:
     return [line for line in listing.splitlines() if line.endswith(".py")]
 
 
+#: The repository's naming convention for a whole-tree guard: a module whose
+#: name carries one of these is a whole-tree guard even when it reads the tree
+#: through a helper, which no AST of its own source can follow. Measured
+#: 2026-12-06: 150 of the named guards have no inline glob, so the AST rule
+#: alone leaves them out.
+INVARIANT_NAME_PATTERNS = (
+    "invariant", "every_", "no_", "ledger", "unmounted", "personal",
+    "docstring"
+)
+
+#: The repo-wide invariant suites a diff can break but no import can select:
+#: each one reads the WHOLE tree and imports nothing from any changed module.
+#: Field case (PR #969, 2026-12-01): a branch grew ``swarm/land.py`` by 187
+#: lines, a row of ``tests/fixtures/unmounted_capabilities.txt`` still anchored
+#: a definition at the old line, and CI -- not the lander -- found that
+#: ``tests/test_the_unmounted_ledger_points_at_live_code.py`` went red. These
+#: are a FLOOR under :func:`whole_tree_guard_tests`, not a second selection:
+#: the derivation misses them (the ledger row test imports no module of the
+#: change, and ``test_tool_schema_budget.py`` reads the catalogue through a
+#: helper), so they are unioned into the one derivation rather than kept as a
+#: list somewhere else.
+INVARIANT_SUITES = (
+    "tests/test_the_unmounted_ledger_points_at_live_code.py",  # ledger anchors
+    "tests/test_every_capability_has_a_caller.py",             # reachability
+    "tests/test_no_personal_data_is_committed.py",             # personal data
+    "tests/test_tool_schema_budget.py",                        # schema budget
+    "tests/test_the_tool_surface_is_exercised.py",             # tool inventory
+    "tests/test_every_file_has_a_licence_by_reuse.py",         # licence guard
+    "tests/test_license_guard.py",
+    # The two repo-wide ratchets the land stage once re-implemented as its own
+    # weaker selections; they read the whole tree, so no diff selects them.
+    "tests/test_no_silent_fail_open_in_a_security_module.py",  # fail-open census
+    "tests/test_a_test_is_bound_to_delfin_not_to_a_machine.py",  # host binding
+)
+
+
+def whole_tree_guard_tests(worktree: str = ".", *,
+                           listing: list[str] | None = None,
+                           read=None) -> list[str]:
+    """The test files that guard the tree as a whole, DERIVED from the tree.
+
+    One derivation, one place. Three rules answer the same question -- "does
+    this test go red for a change it does not import, because it reads the
+    tree itself?" -- and none of them is the set on its own:
+
+    * the AST rule (:func:`_scan_areas`): the file's own source globs or
+      enumerates ``tests/``, ``delfin/`` or the whole tracked tree;
+    * the repository's naming convention (:data:`INVARIANT_NAME_PATTERNS`):
+      the file is named for the job, which is how the guards that read the
+      tree through a helper are recognisable -- 150 of them have no inline
+      glob (measured 2026-12-06);
+    * :data:`INVARIANT_SUITES`: the hand-kept floor of suites neither of the
+      other two rules can see.
+
+    Only files the tree HAS are returned: a name in a constant is not a file,
+    and pytest aborts a whole selection on one missing path.
+
+    ``listing`` and ``read`` let a caller that must not shell out on the tree
+    (the swarm harness reads a member's worktree through
+    :mod:`delfin.agent.swarm.member_files`, never through a link) supply the
+    file list and the reader. With neither, the tree is listed with
+    ``git ls-files`` and read with :func:`open`.
+
+    An EMPTY LIST IS A REAL ANSWER for a tree of plain tests (a planted
+    fixture, a worktree of three modules): it says the tree has no whole-tree
+    guard, which a caller may report as zero. What is refused, above, is a
+    derivation that READ NOTHING -- no listing, or a file it could not read --
+    because that answer would be "0 invariants" bought by not looking. A
+    caller that runs the repository's own invariants adds the stricter rule
+    where it applies (``dev_precheck.derived_invariant_tests``).
+
+    Measured on 2026-12-07 over this tree: 3,708 tracked ``tests/*.py`` files,
+    252 selected; re-measured on the merged tree 2026-12-08: 3,824 tracked
+    files, 276 selected.
+    """
+    from pathlib import Path
+
+    root = Path(worktree)
+    names = list(listing) if listing is not None else _iter_test_files(worktree)
+    # A caller's listing is the whole tracked ``tests/`` tree (fixtures, data
+    # files, ``.inp`` inputs); only Python modules can carry a guard. Filtering
+    # here rather than at each caller is the difference between one derivation
+    # and two -- and an unfiltered listing made the lander's reading select a
+    # fixture input by name (measured 2026-12-07).
+    names = [n for n in names if n.endswith(".py")]
+    if not names:
+        raise RuntimeError(
+            f"{worktree} lists no test file; the whole-tree guard derivation "
+            "read nothing and cannot report a clean scan")
+    has = set(names)
+
+    def text_of(rel: str) -> str:
+        if read is not None:
+            return read(rel)
+        return (root / rel).read_text(encoding="utf-8", errors="replace")
+
+    found: list[str] = []
+    for rel in names:
+        try:
+            source = text_of(rel)
+        except OSError as exc:
+            raise RuntimeError(
+                f"cannot read {rel} ({exc}); the whole-tree guard derivation "
+                "cannot run and must not report clean")
+        base = rel.rsplit("/", 1)[-1]
+        if (_scan_areas(source, rel) or base in INVARIANT_SUITES
+                or any(pat in base for pat in INVARIANT_NAME_PATTERNS)):
+            found.append(rel)
+    return sorted(set(found) | {t for t in INVARIANT_SUITES
+                                if t in has or (root / t).is_file()})
+
+
 def private_strings(diff_text: str) -> list[str]:
     """Credential-shaped strings in a diff, reusing the shipped checks.
 
@@ -326,6 +439,175 @@ def _guard_covers(rel: str, path: str, tree: set[str], worktree: str) -> bool:
     return False
 
 
+#: Calls that enumerate an area of the tree.
+_SCAN_VERBS = frozenset({"glob", "rglob", "iterdir", "walk", "listdir",
+                         "scandir"})
+
+#: The parts of the tree the selection reasons about: a change under one of
+#: them is covered by a test that scans it.
+_SCANNED_ROOTS = frozenset({"delfin", "tests"})
+
+
+def _call_name(node: ast.AST) -> str:
+    """``glob``, ``rglob``, ... for a call node, else ``""``."""
+    func = getattr(node, "func", None)
+    return getattr(func, "attr", None) or getattr(func, "id", None) or ""
+
+
+def _mentions_file(root: ast.AST) -> bool:
+    """Does this expression derive from ``__file__`` (a path in the tree)?"""
+    return any(isinstance(n, ast.Name) and n.id == "__file__"
+               for n in ast.walk(root))
+
+
+def _up(path: str, levels: int) -> str:
+    """``path`` with ``levels`` trailing components removed (the tree root
+    is ``""``, and going above it stays ``""`` -- outside the tree is not
+    an area the selection reasons about)."""
+    parts = path.strip("/").split("/") if path.strip("/") else []
+    kept = parts[:max(len(parts) - levels, 0)]
+    return "/".join(kept)
+
+
+def _area_of(node: ast.AST, env: dict[str, str],
+             self_path: str = "") -> str | None:
+    """The repo-relative path an expression denotes, or None when unknown.
+
+    Only path arithmetic is followed: ``Path(__file__)`` (the test's own
+    ``self_path``), ``/ "lit"``, ``joinpath("lit")``, ``resolve()``, and
+    ``.parent`` / ``.parents[N]`` as REAL directory arithmetic -- ``.parent``
+    removes one component and ``.parents[N]`` removes ``N + 1``. Collapsing
+    every one of them to the tree root (what this did before) lost the
+    ``tests/`` prefix: ``FIXTURES = Path(__file__).parent / "fixtures"``
+    became ``fixtures`` and the fixture-host guard stopped being selected for
+    a fixture change (measured 2026-12-07, test_gh1_guard_selection). A
+    module-level name bound to one of those resolves too. Any other
+    expression is unknown -- and unknown must stay unknown, because guessing
+    is how a comment-only mention became a selection (73e6aaa6).
+    """
+    if isinstance(node, ast.Name):
+        return env.get(node.id)
+    if isinstance(node, ast.Call):
+        name = _call_name(node)
+        if name == "joinpath":
+            receiver = _area_of(node.func.value, env, self_path)
+            if receiver is None:
+                return None
+            parts = [receiver] + [
+                arg.value for arg in node.args
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str)
+            ]
+            return "/".join(part.strip("/") for part in parts if part)
+        if name in ("resolve", "absolute", "expanduser"):
+            return _area_of(node.func.value, env, self_path)
+        if name == "Path" and _mentions_file(node):
+            return self_path.strip("/")
+        return None
+    if isinstance(node, ast.Attribute):
+        base = _area_of(node.value, env, self_path)
+        if base is None:
+            return None
+        if node.attr == "parent":
+            return _up(base, 1)
+        if node.attr == "parents":
+            return base        # a bare .parents; [N] is the Subscript below
+        return None
+    if isinstance(node, ast.Subscript):
+        base = _area_of(node.value, env, self_path)
+        if base is None:
+            return None
+        index = node.slice
+        if isinstance(index, ast.Constant) and isinstance(index.value, int):
+            # Path("tests/test_x.py").parents[1] is the tree root: a file path
+            # is one component deeper than the directory it sits in.
+            return _up(base, index.value + 1)
+        return None
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        base = _area_of(node.left, env, self_path)
+        if base is None:
+            return None
+        if isinstance(node.right, ast.Constant) and isinstance(
+                node.right.value, str):
+            return "/".join(part for part in (
+                base.strip("/"), node.right.value.strip("/")) if part)
+        return None
+    return None
+
+
+def _scan_areas(source: str, self_path: str = "") -> frozenset[str]:
+    """The tree areas a test's own AST scans, as ``"delfin/"``, ``"tests/"``.
+
+    ``self_path`` is where this source lives in the tree; ``Path(__file__)``
+    resolves to it, so ``.parent``/``.parents[N]`` move up from there. With
+    no ``self_path`` the source is taken to sit at the tree root.
+    A test SCANS an area when its code enumerates it: a ``glob``/``rglob``/
+    ``walk`` whose receiver -- or whose walk argument -- is a path built from
+    ``__file__``. A source that only MENTIONS an area in a comment or a
+    literal does not scan it, and a glob whose pattern is a runtime value
+    names no sub-tree; both stay unselected (73e6aaa6: a licence guard's
+    ``REPO.glob(pattern)`` over ``REUSE.toml``'s own patterns used to drag
+    itself into every ``delfin/`` change). A test that enumerates the whole
+    tracked tree (``git ls-files``, ``git ls-tree``) scans everything, and
+    :data:`WHOLE_TREE` is in the set for it.
+
+    Why the AST and not the regex this replaced -- measured on this tree,
+    2026-12-06. The regex knew ``Path("delfin")`` and ``glob("delfin``, so a
+    guard written the usual way,
+    ``_REPO.joinpath("tests").glob("*.py")``, was invisible to it.
+    ``tests/test_a_child_process_writes_into_no_real_home.py`` scans
+    ``tests/`` in exactly that shape and is the repo-wide invariant a bundle
+    went to CI without running. This function is the ONE place the question
+    is answered; ``delfin-dev precheck`` calls it instead of deriving a
+    second answer of its own.
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return frozenset()
+    env: dict[str, str] = {}
+    # Two passes so ``_ROOT = _REPO / "delfin"`` resolves whatever order the
+    # module assigns its names in.
+    for _ in range(2):
+        for node in tree.body:
+            if not isinstance(node, ast.Assign):
+                continue
+            area = _area_of(node.value, env, self_path)
+            if area is None:
+                continue
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    env[target.id] = area
+    areas: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        literals = {
+            n.value for n in ast.walk(node)
+            if isinstance(n, ast.Constant) and isinstance(n.value, str)
+        }
+        if literals & {"ls-files", "ls-tree"}:
+            areas.add(WHOLE_TREE)
+            continue
+        if _call_name(node) not in _SCAN_VERBS:
+            continue
+        receiver = (node.func.value
+                    if isinstance(node.func, ast.Attribute) else None)
+        base = (_area_of(receiver, env, self_path)
+                if receiver is not None else None)
+        if base is None:
+            for arg in node.args:      # os.walk("tests") and its kin
+                if isinstance(arg, ast.Constant) and isinstance(
+                        arg.value, str):
+                    base = arg.value
+                    break
+        if not base:
+            continue
+        top = base.strip("/").split("/", 1)[0]
+        if top in _SCANNED_ROOTS:
+            areas.add(top + "/")
+    return frozenset(areas)
+
+
 def _guard_area(source: str, rel: str, guard_path: str = "") -> str:
     """The tree area a guard test scans, read from its own source.
 
@@ -351,15 +633,11 @@ def _guard_area(source: str, rel: str, guard_path: str = "") -> str:
     if re.search(r"[\"']ls-files[\"']", source) and re.search(
             r"subprocess|run\(", source):
         return WHOLE_TREE
-    if re.search(r"Path\([\"']delfin", source) or re.search(
-            r"(glob|rglob|walk|iterdir)\([\"']?delfin", source):
-        return "delfin/"
-    if guard_path:
-        guard_dir = guard_path.rsplit("/", 1)[0] if "/" in guard_path else ""
-        if guard_dir and re.search(
-                r"__file__\)?\s*\.\s*parent", source) and re.search(
-                r"\.(rglob|glob)\(", source):
-            return guard_dir + "/"
+    areas = _scan_areas(source, rel)
+    if WHOLE_TREE in areas:
+        return WHOLE_TREE
+    if len(areas) == 1:
+        return next(iter(areas))
     return ""
 
 

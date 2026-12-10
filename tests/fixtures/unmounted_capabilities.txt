@@ -276,9 +276,10 @@ test-only	workflow_is	delfin/agent/pack/benchmark/accept/w20_common.py:15
 # then 3303 when wave 242's land-gate checks met main's base resolution,
 # then 3308 when the added-path diff learned to fail closed, then 3337 once
 # the reviewer role-recall verb (whose recall scorer's case loop moved out of
-# calibrate) met both);
+# calibrate) met both, then 3331 once the precheck shard check lost its dead
+# plan helper);
 # the row's tier is unchanged.
-test-only	calibration_record	delfin/agent/swarm/land.py:3337
+test-only	calibration_record	delfin/agent/swarm/land.py:3331
 # ---------------------------------------------------------------------------
 # Rows added 2026-11-25 by the widening of the census to delfin/tools/.
 # Measured on the tree BEFORE that widening: delfin/tools/ held 591
