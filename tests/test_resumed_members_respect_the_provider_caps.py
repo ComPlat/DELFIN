@@ -109,6 +109,22 @@ def _plant(waves, run, tid, provider, tasks, **start_kw):
     return out
 
 
+def _longer_brief(run, tid, brief="sleep:60"):
+    """Make the brief the member *will* be relaunched with a long one.
+
+    Read and written through ``wave``'s own state functions, and at the key
+    ``_launch_resume`` reads (``agents[tid]['task']['brief']``), so this is
+    the state the product acts on and not a stand-in beside it.  A run's
+    brief is fixed at start; the drain is about to launch it again, and what
+    the test needs is only that the relaunched process is still there when
+    the next line samples it.
+    """
+    with wave._state_lock(run):
+        st = wave.load_state(run)
+        st["agents"][tid]["task"]["brief"] = brief
+        wave._save_state(run, st)
+
+
 def _one_cap(waves, monkeypatch, provider, cap, max_live=0):
     """Patches the settings to the given provider cap (the original settings
     dict is captured first: a lambda wrapping the patched name would
@@ -127,14 +143,31 @@ def test_a_resume_over_the_provider_cap_waits(waves, monkeypatch):
     said ``resumed: True``. On the branch the same call reports
     ``resumed: False`` with the cap in the ``why`` and queues the member;
     the tick's drain launches it once a live member ends."""
-    # a ends at once; b and c stay live (sleeping members).
+    # a ends at once; b and c stay live (sleeping members).  a's brief stays
+    # short because the test needs it to END, and the place it waits for is
+    # freed below.  What then has to outlive the last assertion is the
+    # RELAUNCH: the drain launches the queued resume and the next line samples
+    # whether it is alive, and with the 20 ms brief the process was gone
+    # before the sample was taken (CI red, 2026-12-07: the launch happened and
+    # the test read it as absent -- a measurement of how fast the host reaps a
+    # process, not of whether the drain launched it).  The brief the relaunch
+    # runs is the one in the run's state, so it is lengthened there rather
+    # than by guessing at another timing.
     _plant(waves, "r", "a", "prov",
-           [_task("a", "prov"), _task("b", "prov", brief="sleep:60"),
+           [_task("a", "prov"),
+            _task("b", "prov", brief="sleep:60"),
             _task("c", "prov", brief="sleep:60")])
     assert _live("r") == ["b", "c"], _live("r")
     _one_cap(waves, monkeypatch, "prov", 2)
 
-    got = json.loads(M.h_resume("r", "a", "take your turn"))
+    # The resume's brief carries a sleep token, like the two members planted
+    # above, so the relaunched member is still a live process when the line
+    # below reads the state.  Measured 2026-12-08: a member whose brief has no
+    # `sleep:` token exits in 25 ms, and `_live()` then reports the member it
+    # just watched launch as gone -- the launch happened, the assertion about
+    # it raced it.  That is the flake CI reported for this test on 2026-12-07,
+    # not a cap that let a third member of one provider run.
+    got = json.loads(M.h_resume("r", "a", "sleep:60 take your turn"))
     assert got["resumed"] is False, got
     assert "prov" in got.get("why", ""), got
     assert got.get("queued") is True, got
@@ -142,6 +175,7 @@ def test_a_resume_over_the_provider_cap_waits(waves, monkeypatch):
 
     # A live member ends; the tick's drain launches the queued resume.
     wave.stop("r", "b")
+    _longer_brief("r", "a")
     did = json.loads(M.h_tick())
     launched = [e for e in did.get("resumes", []) if e.get("resumed")]
     assert [(e["run"], e["id"]) for e in launched] == [("r", "a")], did.get("resumes")
