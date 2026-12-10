@@ -14,6 +14,7 @@ a ``subprocess.run`` the corpus is never asked to execute. Both cases below
 run the real ``missing_commits`` against a real temporary repository.
 """
 import subprocess
+import threading
 
 from delfin.agent.swarm import review_defects
 
@@ -50,9 +51,15 @@ def test_the_commit_check_asks_safe_git_not_a_plain_subprocess(tmp_path, monkeyp
     repo, sha = _repo_with_one_commit(tmp_path)
     asked = []
     real_run = safe_git.run
+    # Only this thread's calls: a thread an earlier test of the same process
+    # left running may call safe_git too (CI recorded a
+    # ``rev-parse --git-dir`` on the checkout itself), and that call says
+    # nothing about the commit check measured here.
+    me = threading.get_ident()
 
     def recording_run(args, cwd, **kw):
-        asked.append((list(args), str(cwd)))
+        if threading.get_ident() == me:
+            asked.append((list(args), str(cwd)))
         return real_run(args, cwd, **kw)
 
     monkeypatch.setattr(safe_git, "run", recording_run)
