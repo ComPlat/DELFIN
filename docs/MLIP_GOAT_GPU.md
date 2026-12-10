@@ -105,6 +105,19 @@ line in the ORCA output) and stops it with its parent ORCA process.
    DELFIN writes the **absolute** `<env>/bin/orca-mlips-<backend>` as
    `ProgExt` (`delfin.mlp_tools.orca_mlips.resolve_progext`), so the compute
    node needs nothing on its `PATH`.
+
+   Both paths can be set in DELFIN's settings instead (`runtime.tool_binaries`):
+   - the key `orca-mlips-uma` (or `-orb`, `-mace`, `-aimnet2`) sets that
+     plugin's command, which then becomes `ProgExt`;
+   - the key `xtb` sets the xtb that DELFIN uses everywhere. With a solvent,
+     DELFIN hands its xtb to the plugin as `--xtb-cmd`, so the solvent
+     correction does not depend on the compute node's `PATH`.
+
+   ```json
+   {"runtime": {"tool_binaries": {
+       "orca-mlips-uma": "/path/to/uma_env/bin/orca-mlips-uma",
+       "xtb": "/path/to/xtb/bin/xtb"}}}
+   ```
 2. **A clean weight licence.** The installer brings only the two plugins
    whose weights are licence-clean for any use:
    - `aimnet2` -- MIT
