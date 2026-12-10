@@ -70,7 +70,7 @@ def cageless(monkeypatch):
     monkeypatch.setattr(IP, "_layer", lambda: "")
     monkeypatch.setattr(audit_log.os, "access", lambda p, mode: True)
     monkeypatch.setattr(audit_log, "verify",
-                        lambda path=None: {"path": "", "ok": True,
+                        lambda path=None, **_kw: {"path": "", "ok": True,
                                            "records": 0, "chained": 0,
                                            "legacy": 0, "problems": [],
                                            "notes": []})

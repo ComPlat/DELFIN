@@ -439,7 +439,12 @@ def _append_chained(path: Path, enriched: dict, now: datetime) -> str:
             end = size + len(data)
             try:
                 _write_anchor(path, _line_hash(line.encode("utf-8")), end)
-                if end - _checkpointed_at(path) >= CHECKPOINT_BYTES:
+                done = _checkpointed_at(path)
+                # A checkpoint past the end names the log this path held
+                # before a rotation: start a fresh one, or the new log has
+                # nothing to start a bounded verify from until it outgrows
+                # the old one.
+                if done > end or end - done >= CHECKPOINT_BYTES:
                     _write_checkpoint(path, _line_hash(line.encode("utf-8")),
                                       end)
             except Exception:  # best-effort: the record itself is written, with its head file and signature; only the trust store's copy of its end marker is lost
@@ -812,6 +817,11 @@ def _scan(log_path: Optional[Path] = None, *,
         return base_lines
 
     def problem(line: int, kind: str, detail: str) -> None:
+        # ``line`` counts within the bytes read; a bounded read starts after
+        # the checkpoint, so the lines before it are added here -- only when
+        # a problem is reported, so a clean bounded verify never reads them.
+        if base and kind not in ("unreadable", "checkpoint"):
+            line += _count_before()
         rep["problems"].append({"line": line, "kind": kind, "detail": detail})
 
     if bounded:
@@ -872,8 +882,6 @@ def _scan(log_path: Optional[Path] = None, *,
         lines.pop()
     keyed_seen = False
     for i, raw in enumerate(lines, 1):
-        if base:
-            i += _count_before()
         try:
             rec = json.loads(raw.decode("utf-8"))
             if not isinstance(rec, dict):
@@ -918,7 +926,8 @@ def _scan(log_path: Optional[Path] = None, *,
         got = str(rec.get("prev") or "")
         if prev_hash is not None:
             if got != prev_hash:
-                problem(i, "chain", f"prev does not match line {i - 1}: that "
+                problem(i, "chain", "prev does not match line "
+                        f"{i - 1 + (_count_before() if base else 0)}: that "
                         "line was edited, or lines were removed or inserted")
         elif got != GENESIS:
             pred = _predecessor(path)
@@ -958,7 +967,7 @@ def _scan(log_path: Optional[Path] = None, *,
             f"then, {end_size} now) and continues the chain from there: a "
             "write was in flight when it was read")
     elif head.get("last") != prev_hash or head.get("size") != end_size:
-        problem(base + len(lines), "head", "the log does not end where the last "
+        problem(len(lines), "head", "the log does not end where the last "
                 f"write left it ({head.get('size')} bytes then, {end_size} "
                 "now): lines were cut off, or written outside DELFIN")
     anchor, anchor_error = _read_anchor(path)
@@ -966,7 +975,7 @@ def _scan(log_path: Optional[Path] = None, *,
         # The one check that shows a cut tail with an old head file put
         # back. It cannot run, so the log is not intact -- it is
         # unchecked, and the report names the error that stopped it.
-        problem(base + len(lines), "anchor",
+        problem(len(lines), "anchor",
                 "the live trust store's anchor could not be read "
                 f"({anchor_error}): whether the log was cut cannot be "
                 "checked")
@@ -976,7 +985,7 @@ def _scan(log_path: Optional[Path] = None, *,
             hmac.new(key, _anchor_bytes(path, a_last, a_size or 0),
                      hashlib.sha256).hexdigest(), str(anchor.get("mac") or "")))
         if not signed:
-            problem(base + len(lines), "anchor", "the trust store's anchor for this "
+            problem(len(lines), "anchor", "the trust store's anchor for this "
                     "log does not carry a valid signature")
         elif _just_grew({"last": a_last, "size": a_size}, data, base=base,
                         size=end_size):
@@ -987,7 +996,7 @@ def _scan(log_path: Optional[Path] = None, *,
                 f"{end_size} now) and continues the chain from there: a "
                 "write was in flight when it was read")
         elif a_last != prev_hash or a_size != end_size:
-            problem(base + len(lines), "anchor", "the log does not end where the "
+            problem(len(lines), "anchor", "the log does not end where the "
                     f"trust store's anchor says ({a_size} bytes then, "
                     f"{end_size} now): it was rewritten, cut or extended "
                     "by a process without the account key")

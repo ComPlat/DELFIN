@@ -215,7 +215,7 @@ class ScheduleRunner:
         ws = Path(str(entry["workspace"]))
         if not ws.is_dir():
             return "failed", f"the folder is gone: {ws}", 0.0, ""
-        refusal = scheduled_refusal(entry, settings)
+        refusal = await asyncio.to_thread(scheduled_refusal, entry, settings)
         if refusal:
             # A run nobody watches is refused BEFORE a session is created,
             # as `delfin-agent run` and `scheduler_daemon.run_entry` refuse

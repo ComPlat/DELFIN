@@ -469,3 +469,70 @@ def test_a_checkpoint_that_a_process_without_the_key_cannot_write(tmp_path,
         "an unsigned checkpoint was recorded")
     report = AL.verify(log, bounded=True)
     assert not report["ok"], "a checkpoint nobody could sign verified the chain"
+
+
+# ---------------------------------------------------------------------------
+# Review findings: the success path stays bounded, line numbers are the log's,
+# and a rotation does not leave the new log behind a stale checkpoint
+# ---------------------------------------------------------------------------
+
+def test_a_clean_bounded_verify_never_reads_the_prefix(tmp_path, monkeypatch):
+    """The prefix line count is for describing a fault, not for every line.
+
+    The failing input: the loop added the prefix's line count to every line
+    number up front, so a clean bounded verify still read every byte before
+    the checkpoint (to count its newlines) -- O(the log), not O(the tail).
+    """
+    log = _big_log(tmp_path, size=STRUCTURE)
+    calls = []
+    monkeypatch.setattr(AL, "_lines_before",
+                        lambda path, offset: calls.append(offset) or 0)
+    report = AL.verify(log, bounded=True)
+    assert report["ok"], report["problems"]
+    assert report["verified_from"] > 0, report
+    assert calls == [], f"a clean bounded verify counted the prefix: {calls}"
+
+
+def test_a_bounded_problem_names_the_logs_own_line_numbers(tmp_path):
+    """A cut tail and an edited record are reported at the log's line, not at
+    a byte offset or a position in the tail that was read."""
+    log = _big_log(tmp_path, size=STRUCTURE)
+    lines = _bytes(log)
+    _tamper(log, len(lines) - 1)
+    edited = AL.verify(log, bounded=True)
+    full = AL.verify(log)
+    assert {(p["line"], p["kind"]) for p in edited["problems"]} == {
+        (p["line"], p["kind"]) for p in full["problems"]}, (
+        edited["problems"], full["problems"])
+
+    kept = _bytes(log)[:-2]
+    log.write_bytes(b"\n".join(kept) + b"\n")
+    cut = AL.verify(log, bounded=True)
+    ends = {p["line"] for p in cut["problems"] if p["kind"] in ("head", "anchor")}
+    assert ends == {len(kept)}, (len(kept), cut["problems"])
+
+
+def test_a_rotated_log_is_not_judged_by_the_previous_logs_checkpoint(tmp_path):
+    """After a weekly rotation the active path starts again from zero bytes,
+    while the trust store still holds the old log's checkpoint under the same
+    name. The writer must start a fresh one, or the new log is UNVERIFIED in
+    bounded time until it outgrows the old one -- and reported as "cut off".
+    """
+    log = _big_log(tmp_path, size=2 * AL.CHECKPOINT_BYTES + 500_000)
+    old, _why = AL._read_checkpoint(log)
+    assert old is not None and int(old["size"]) > AL.CHECKPOINT_BYTES + 100_000
+    # What ``_rotate_if_needed`` does: the log and its head file move aside.
+    log.rename(log.with_name("audit-2000-W01.log"))
+    AL.head_path(log).rename(AL.head_path(log.with_name("audit-2000-W01.log")))
+    filler = "z" * 20_000
+    n = 0
+    while not log.exists() or log.stat().st_size <= AL.CHECKPOINT_BYTES + 100_000:
+        n += 1
+        assert n <= 1_000, "the new log stopped growing"
+        AL.append(AL.make_record(tool="bash", decision="auto",
+                                 command=f"echo new {n}",
+                                 extra={"output": filler}), log_path=log)
+    assert log.stat().st_size < int(old["size"]), "the new log outgrew the old"
+    report = AL.verify(log, bounded=True)
+    assert report["ok"], report["problems"]
+    assert report["verified_from"] > 0, report
