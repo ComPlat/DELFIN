@@ -11,6 +11,7 @@ from typing import Any, Dict, Iterable, Optional
 import json
 
 from delfin.common.logging import get_logger
+from delfin.orca_plot_densities import recorded_densities_available
 from delfin.orca_plot_menu import finish_script
 
 logger = get_logger(__name__)
@@ -2621,15 +2622,16 @@ def _create_mo_visualizations(project_dir: Path, mo_entries: list[Dict[str, Any]
                 f"1\n1\n2\n{abs_mo_number}\n3\n{spin_op}\n4\n70\n"
                 + finish_script(orca_plot_exe, gbw_file, env)
             )
-            result = subprocess.run(
-                [orca_plot_exe, gbw_file.name, "-i"],
-                input=orca_input.encode(),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                cwd=esd_dir,
-                env=env,
-                timeout=120
-            )
+            with recorded_densities_available(gbw_file):
+                result = subprocess.run(
+                    [orca_plot_exe, gbw_file.name, "-i"],
+                    input=orca_input.encode(),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    cwd=esd_dir,
+                    env=env,
+                    timeout=120
+                )
 
             if result.returncode != 0:
                 stderr_text = result.stderr.decode()

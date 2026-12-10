@@ -19,6 +19,7 @@ import time
 from typing import Optional, Sequence
 
 from delfin.common.logging import get_logger
+from delfin.orca_plot_densities import recorded_densities_available
 from delfin.orca_plot_menu import finish_script
 
 logger = get_logger(__name__)
@@ -115,14 +116,15 @@ def _orca_plot_run(gbw_path: Path, stdin: str) -> bool:
     logger.info("Running %s (cwd=%s)", " ".join(cmd), gbw_path.parent)
     try:
         start = time.time()
-        proc = subprocess.run(
-            cmd,
-            input=stdin,
-            text=True,
-            capture_output=True,
-            cwd=str(gbw_path.parent),
-            check=False,
-        )
+        with recorded_densities_available(gbw_path):
+            proc = subprocess.run(
+                cmd,
+                input=stdin,
+                text=True,
+                capture_output=True,
+                cwd=str(gbw_path.parent),
+                check=False,
+            )
         elapsed = time.time() - start
         if proc.returncode != 0:
             # A missing plot costs a picture in the report, not the result the
