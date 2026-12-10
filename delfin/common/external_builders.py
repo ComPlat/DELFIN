@@ -1,22 +1,26 @@
-"""Architector, molSimplify, epic-MACE, rxembed, Molassembler and MetalloGen as SMILES constructors.
+"""Architector, molSimplify, epic-MACE, rxembed, Molassembler, MetalloGen and MeCoBi as SMILES constructors.
 
 One definition per tool.  The dashboard (Submit Job and ORCA Builder, through
 the shared structure editor) and the CONTROL pipeline (``smiles_converter=
 ARCHITECTOR`` / ``MOLSIMPLIFY`` / ``MACE`` / ``RXEMBED`` / ``MOLASSEMBLER`` /
-``METALLOGEN``) all build through :func:`build_frames`, the same way the MANTA
+``METALLOGEN`` / ``MECOBI``) all build through :func:`build_frames`, the same way the MANTA
 entry points all build through :mod:`delfin.common.manta_build`.
 
-rxembed, Molassembler and MetalloGen run in environments of their own, too
+rxembed, Molassembler, MetalloGen and MeCoBi run in environments of their own
 (rxembed needs Python >= 3.12 and RDKit >= 2026.9.1, which DELFIN's RDKit is
 not); their builds are defined once in
 :mod:`delfin.cluster_bench.tool_workers.smiles_tools`, which the worker here
 and the cluster batch worker both import.  rxembed and Molassembler take the
-SMILES as written; MetalloGen takes DELFIN's split (cut here, like epic-MACE's)
-and only its ORCA calculator is used (GFN2-xTB through ORCA; its default
-calculator needs Gaussian).  ``python -m delfin.installer --install rxembed``
-(``molassembler``, ``metallogen``) builds the environment;
+SMILES as written; MetalloGen and MeCoBi take DELFIN's split (cut here, like
+epic-MACE's).  MetalloGen runs only its ORCA calculator (GFN2-xTB through
+ORCA; its default calculator needs Gaussian).  MeCoBi delivers its end product
+as shipped: the default build relaxes with its own GFN2-xTB
+(``relax=True``, ``xtb_bin`` beside its interpreter), ``relax=False`` is an
+option for construction-only comparisons.
+``python -m delfin.installer --install rxembed``
+(``molassembler``, ``metallogen``, ``mecobi``) builds the environment;
 ``DELFIN_RXEMBED_PYTHON`` / ``DELFIN_MOLASSEMBLER_PYTHON`` /
-``DELFIN_METALLOGEN_PYTHON`` point elsewhere.
+``DELFIN_METALLOGEN_PYTHON`` / ``DELFIN_MECOBI_PYTHON`` point elsewhere.
 
 epic-MACE (Chernyshov & Pidko, J. Chem. Theory Comput. 2024, 20, 2313;
 github.com/EPiCs-group/epic-mace, GPL-3.0) is called as an external program in
@@ -94,10 +98,12 @@ rdkit and the tool (and openbabel for Architector and molSimplify).
 from __future__ import annotations
 
 import json
+import multiprocessing
 import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 #: Tools this module knows, keyed by the name used everywhere in DELFIN.
@@ -163,6 +169,21 @@ TOOLS = {
         "timeout": 7200,
         "partial_frames": True,
     },
+    "mecobi": {
+        "display": "MeCoBi",
+        "module": "mecobi",
+        "python_env": "DELFIN_MECOBI_PYTHON",
+        # MIT, v0.1.1, pinned GitHub commit 1e6b047ec3db; xtb sits beside the
+        # interpreter (xtb_bin = <env>/bin/xtb) for its default GFN2 relaxation.
+        "managed_env": ".mamba_env/mecobi",
+        "install": "python -m delfin.installer --install mecobi",
+        "spec_in_caller": True,
+        "energy_unit": "Eh, GFN2-xTB (relax=True)",
+        # Every geometry is one build_complex call with its own GFN2 relaxation:
+        # minutes, not seconds.
+        "timeout": 7200,
+        "partial_frames": True,
+    },
 }
 
 #: Programs that live in an environment of their own the installer builds under
@@ -216,7 +237,7 @@ PROGRAMS = {
 }
 
 #: Tools whose build is defined in delfin.cluster_bench.tool_workers.smiles_tools.
-SMILES_TOOLS = ("rxembed", "molassembler", "metallogen")
+SMILES_TOOLS = ("rxembed", "molassembler", "metallogen", "mecobi")
 
 #: epic-MACE settings, the same for the dashboard and for CONTROL.
 MACE_DEFAULTS = {"geometries": "extended", "num_confs": 10, "max_attempts": 10}
@@ -755,32 +776,171 @@ def _run_architector(spec: dict, work: str, options: dict) -> tuple:
     return frames, {}
 
 
+def _molsimplify_child_runner(inputs: dict) -> None:
+    """startgen_pythonic of one molSimplify geometry, as the child sees it.
+
+    Module level (not a closure): a spawn child re-imports this module in a
+    fresh interpreter, and that import must not drag in anything beyond the
+    standard library -- see the module docstring.  A Python error that
+    startgen_pythonic raises is written to a small JSON file in the rundir
+    (``-errorjson``) before the exit, so the parent can record the exception
+    type and message instead of only "no structure written".
+    """
+    from molSimplify.Scripts.generator import startgen_pythonic
+    try:
+        startgen_pythonic(inputs, write=True)
+    except BaseException as exc:
+        path = inputs.get("-errorjson")
+        if path:
+            try:
+                with open(path, "w") as fh:
+                    json.dump({"type": type(exc).__name__, "message": str(exc)},
+                              fh)
+            except OSError:
+                pass
+        raise
+
+
+def _molsimplify_child_error(rundir: str):
+    """The (exception type, message) a failed child left in its rundir, else None."""
+    try:
+        data = json.loads((Path(rundir) / "delfin_error.json").read_text())
+    except (OSError, ValueError):
+        return None
+    t = data.get("type")
+    if not isinstance(t, str) or not t:
+        return None
+    m = data.get("message")
+    return (t, m if isinstance(m, str) else "")
+
+
+def _molsimplify_child(inputs: dict, timeout: float | None = None):
+    """One startgen_pythonic attempt in a fresh child; (exit_code, signal, timed_out).
+
+    A spawn context, not a fork: the child re-imports in a clean interpreter,
+    so nothing this process may hold (a Voila kernel, an old libstdc++)
+    reaches it, and a child that aborts can never take the caller down with it.
+    Each attempt is bounded by *timeout*, else DEFAULT_TIMEOUT
+    (DELFIN_EXTERNAL_BUILDER_TIMEOUT, like the other builder routes): a child
+    that hangs is terminated, killed if still alive, and reported as timed out,
+    with the exit code and signal left as None.  *timeout* lets a caller that
+    carries its own wall budget join each attempt with only what is left of it,
+    so the budget holds for the whole build, not per attempt.
+    """
+    ctx = multiprocessing.get_context("spawn")
+    proc = ctx.Process(target=_molsimplify_child_runner, args=(inputs,))
+    proc.start()
+    proc.join(timeout if timeout is not None else DEFAULT_TIMEOUT)
+    if proc.is_alive():
+        proc.terminate()
+        proc.join(5)
+        if proc.is_alive():
+            proc.kill()
+            proc.join(5)
+        return (None, None, True)
+    code = proc.exitcode
+    return (code, -code if isinstance(code, int) and code < 0 else None, False)
+
+
 def _run_molsimplify(spec: dict, work: str, options: dict) -> tuple:
     import glob
-    from molSimplify.Scripts.generator import startgen_pythonic
 
     frames, per_geo = [], {}
+    # The wall budget, when the caller gave one (build_frames gives molSimplify
+    # one by default, as it does Molassembler): every attempt joins with the
+    # smaller of DEFAULT_TIMEOUT and what is left of the budget, so the build
+    # cannot outgrow the interpreter limit and lose every geometry it built;
+    # a geometry the loop reaches after the deadline has already passed is
+    # skipped before its first attempt and recorded as 'not started: wall
+    # budget used' -- it is never attempted.
+    deadline = (time.time() + float(options["wall_s"])
+                if options.get("wall_s") else None)
     for geo, d in molsimplify_inputs(spec):
+        if deadline is not None and time.time() >= deadline:
+            per_geo[geo] = "not started: wall budget used"
+            continue
         rd = os.path.join(work, geo)
         name = f"delfin_{geo}"
-        d = dict(d, **{"-rundir": rd + "/", "-name": name})
-        try:
-            startgen_pythonic(d, write=True)
-        except (Exception, SystemExit) as exc:   # molSimplify also quit()s
-            # Its bond-length ANN (octahedral only) is a Keras 2.2 model that
-            # current Keras refuses to load; the build itself does not need it.
-            try:
-                import shutil
-                shutil.rmtree(rd, ignore_errors=True)
-                startgen_pythonic(dict(d, **{"-skipANN": "True"}), write=True)
-                per_geo[geo + "_ann"] = f"ANN skipped after {type(exc).__name__}"
-            except (Exception, SystemExit) as exc2:
-                per_geo[geo] = f"{type(exc2).__name__}: {str(exc2)[:160]}"
+        d = dict(d, **{"-rundir": rd + "/", "-name": name,
+                       "-errorjson": os.path.join(rd, "delfin_error.json")})
+
+        def attempt(dd):
+            """One child attempt: (exit_code, signal, timed_out, xyz files,
+            error text, join bound).  Bounded by DEFAULT_TIMEOUT, or by
+            whatever is left of the wall budget when there is one and less
+            than that; the bound the child actually joined with is returned
+            last, so a record can say the time that was really spent, not
+            just the per-attempt cap."""
+            if deadline is not None:
+                # min(DEFAULT_TIMEOUT, time left): the attempt never outlives
+                # the per-attempt cap, and never outlives the budget.
+                left = max(0.0, deadline - time.time())
+                bound = min(DEFAULT_TIMEOUT, left)
+                c, s, t = _molsimplify_child(dict(dd), bound)
+            else:
+                bound = DEFAULT_TIMEOUT
+                c, s, t = _molsimplify_child(dict(dd))
+            xs = sorted(glob.glob(os.path.join(rd, "**", name + ".xyz"),
+                                  recursive=True))
+            err = _molsimplify_child_error(rd)
+            return c, s, t, xs, err, bound
+
+        def timed_out_text(bound):
+            """The record for a hung attempt: the join bound it actually spent,
+            whole seconds (at least one), and '(wall budget)' when the budget,
+            not the per-attempt cap, set that bound."""
+            secs = max(1, round(bound))
+            text = f"{secs} s"
+            if deadline is not None and bound < DEFAULT_TIMEOUT:
+                text += " (wall budget)"
+            return text
+
+        code, sig, timed_out, xyzs, _first_err, bound = attempt(d)
+        if timed_out or sig is not None or code != 0 or not xyzs:
+            # A failed attempt, in every form the child can take: the
+            # bond-length ANN -- a Keras 2.2 model current Keras cannot
+            # load -- aborting it by signal with no exception to catch here,
+            # a Python error / quit() exiting it non-zero, or an exit (or a
+            # crash) that left no structure.  The build itself does not need
+            # the ANN, so retry it without.  A non-zero exit with a (partial)
+            # xyz is failed too: the xyz is discarded with the rundir.
+            per_geo[geo + "_ann"] = (f"ANN attempt timed out after {timed_out_text(bound)}"
+                                     if timed_out
+                                     else f"ANN attempt aborted by signal {sig}"
+                                     if sig is not None
+                                     else f"ANN attempt exited with code {code}"
+                                     if code != 0
+                                     else "ANN attempt wrote no structure")
+            import shutil
+            shutil.rmtree(rd, ignore_errors=True)
+            rcode, rsig, rtimeout, xyzs, rerr, rbound = attempt(dict(d, **{"-skipANN": "True"}))
+            if rtimeout or rsig is not None or rcode != 0 or not xyzs:
+                # The retry failed too.  Record its exit code / signal, and
+                # the exception it passed back through the rundir, if any;
+                # an attempt that ran out of time is recorded as timed out
+                # either way.  An exception passed back by a child that died
+                # by signal is recorded with that signal: the exception is
+                # what the child tried to say, the signal is how it ended.
+                if rtimeout:
+                    per_geo[geo] = f"timed out after {timed_out_text(rbound)}"
+                elif rerr is not None:
+                    # The exception the child left in its rundir, with how the
+                    # attempt ended: by signal, or with its exit code.  An
+                    # empty message is recorded without the colon, so no branch
+                    # can print a bare ": ".
+                    rtype, rmsg = rerr
+                    per_geo[geo] = ((f"{rtype}: {rmsg[:160]}"
+                                     if rmsg else f"{rtype}")
+                                    + (f" (aborted by signal {rsig})"
+                                       if rsig is not None
+                                       else f" (exit code {rcode})"))
+                elif rsig is not None:
+                    per_geo[geo] = f"aborted by signal {rsig}"
+                elif rcode != 0:
+                    per_geo[geo] = f"exited with code {rcode}"
+                else:
+                    per_geo[geo] = "no structure written"
                 continue
-        xyzs = sorted(glob.glob(os.path.join(rd, "**", name + ".xyz"), recursive=True))
-        if not xyzs:
-            per_geo[geo] = "no structure written"
-            continue
         per_geo[geo] = "ok"
         for f in xyzs:
             ln = Path(f).read_text().splitlines()
@@ -967,6 +1127,17 @@ def build_frames(tool: str, smiles: str, *, options=None, python=None,
     """
     key = tool_key(tool)
     info = TOOLS[key]
+    # The one input rule (delfin.common.constructor_inputs.input_for): the form this
+    # tool builds best from and the worker options it asks for (rxembed: the dative
+    # form, every polyhedron; Molassembler: charge-separated, every shape
+    # combination).  Every entry point builds through here, so the dashboard's
+    # buttons, CONTROL and the pipeline block hand the same input; an option the
+    # caller passes wins over the rule's.
+    from delfin.common.constructor_inputs import input_for
+    best = input_for(key, smiles)
+    smiles = best["smiles"]
+    if best["options"]:
+        options = dict(best["options"], **(options or {}))
     python = python or tool_python(key, environ)
     if python == sys.executable:
         import importlib.util
@@ -1020,6 +1191,12 @@ def build_frames(tool: str, smiles: str, *, options=None, python=None,
     run_options = dict(options or {})
     if info.get("partial_frames"):
         run_options.setdefault("partial_xyz", partial_path)
+    if key in ("molassembler", "molsimplify"):
+        # Each shape combination / each geometry gets its share of what is
+        # left before the limit: molSimplify may take two attempts per
+        # geometry, and the outer kill must not fire mid-retry and lose
+        # every geometry built so far.
+        run_options.setdefault("wall_s", max(30.0, timeout - 60.0))
     Path(request_path).write_text(json.dumps(
         {"smiles": str(smiles).strip(), "work": work, "options": run_options,
          "spec": spec}))
