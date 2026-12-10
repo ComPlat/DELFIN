@@ -17,6 +17,9 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import ipywidgets as widgets
 
+from matplotlib.colors import to_hex as _to_hex
+
+from delfin.agent import energy_profile as _ep
 from delfin.agent.energy_profile import Pathway as _LayoutPathway
 from delfin.agent.energy_profile import placed as _placed
 from delfin.dashboard import output_guard
@@ -51,10 +54,41 @@ MARGIN_LEFT, MARGIN_RIGHT = 64.0, 24.0
 #: span. Large enough that a hump (``HUMP_RISE``) still fits inside.
 PAD_FRACTION = 0.15
 #: An uncomputed TS rises this fraction of the plot height above the higher
-#: of its two neighbours.
-HUMP_RISE = 0.10
-#: One colour per pathway, in the order the route lists them.
-PATHWAY_COLOURS = ('#397ca3', '#8a6d3b', '#2e7d32', '#7b1fa2', '#c62828')
+#: of its two neighbours: the figure's own value (``energy_profile._HUMP``).
+HUMP_RISE = _ep._HUMP
+#: One colour per pathway, in the order the route lists them: the figure's
+#: tab10 cycle (``energy_profile._colours``), as SVG hex colours.
+PATHWAY_COLOURS = tuple(_to_hex(c) for c in _ep._colours(10))
+#: Labels of one column closer than this (SVG units) are moved apart.
+LABEL_GAP = 13.0
+
+
+def _number(value: float, digits: int = 2) -> str:
+    """A number as the figure writes it: real minus sign (U+2212), no -0."""
+    if digits == 2:
+        return _ep._value_text(value)
+    text = f"{value:.{digits}f}"
+    if float(text) == 0.0:
+        text = text.lstrip("-")
+    return text.replace("-", "\u2212")
+
+
+class _Slots:
+    """Vertical label positions taken per column: a label that would land
+    within :data:`LABEL_GAP` of one already placed in its column moves down
+    until it is clear. The figure (``energy_profile.draw``) moves a crowded
+    value label to the other side of its bar; the SVG has two labels per
+    bar, so it shifts instead."""
+
+    def __init__(self) -> None:
+        self._taken: Dict[Any, List[float]] = {}
+
+    def place(self, column: Any, y: float) -> float:
+        taken = self._taken.setdefault(column, [])
+        while any(abs(y - other) < LABEL_GAP for other in taken):
+            y += LABEL_GAP
+        taken.append(y)
+        return y
 
 
 def _quantity_label(profile: Profile) -> str:
@@ -477,10 +511,11 @@ def _svg_profile(profile: Profile, points: List[Dict[str, Any]],
                      'stroke-dasharray="2 4"/>'
                      % (MARGIN_LEFT - 6, ty, width - MARGIN_RIGHT, ty))
         parts.append('<text class="gibbs-tick-label" x="%.0f" y="%.2f">'
-                     '%.1f</text>'
-                     % (MARGIN_LEFT - 10, ty + 4, y_tick))
+                     '%s</text>'
+                     % (MARGIN_LEFT - 10, ty + 4, _number(y_tick, 1)))
     parts.extend(_connectors(profile, points, low, high, pathways=pathways))
     by_state = {pt['state']: pt for pt in points}
+    slots = _Slots()
     for index, pt in enumerate(points):
         x = pt['x']
         if pt['dg'] is None:
@@ -511,7 +546,8 @@ def _svg_profile(profile: Profile, points: List[Dict[str, Any]],
                             _attr(PATHWAY_COLOURS[
                                 index % len(PATHWAY_COLOURS)])))
             parts.append('<text class="gibbs-hump-label" x="%.2f" y="%.2f">%s'
-                         '</text>' % (x - BAR_HALF, top - 6,
+                         '</text>' % (x - BAR_HALF,
+                                      slots.place(pt['column'], top - 6),
                                       escape_text(pt['state'])))
         else:
             y = _y_for(pt['dg'], low, high)
@@ -524,11 +560,13 @@ def _svg_profile(profile: Profile, points: List[Dict[str, Any]],
                             _attr(PATHWAY_COLOURS[
                                 index % len(PATHWAY_COLOURS)])))
             parts.append('<text class="gibbs-bar-label" x="%.2f" y="%.2f">%s'
-                         '</text>' % (x - BAR_HALF, y - 8,
+                         '</text>' % (x - BAR_HALF,
+                                      slots.place(pt['column'], y - 8),
                                       escape_text(pt['state'])))
             parts.append('<text class="gibbs-dg" x="%.2f" y="%.2f">%s</text>'
-                         % (x - BAR_HALF, y + 20,
-                            '%.2f %s' % (pt['dg'], unit)))
+                         % (x - BAR_HALF,
+                            slots.place(pt['column'], y + 20),
+                            '%s %s' % (_number(pt['dg']), unit)))
     parts.append('</svg>')
     return ''.join(parts)
 
@@ -537,8 +575,10 @@ def imag_mode_frames(record_xyz: str, imag_mode: Tuple[float, ...],
                      amplitude: float = DEFAULT_AMPLITUDE,
                      frames: int = N_FRAMES) -> str:
     """Multi-frame XYZ for the animation: the geometry displaced along
-    ``imag_mode`` over one sine period. The scale is chosen so the LARGEST
-    atom moves ``amplitude`` Angstrom (spec: "about 0.3 Angstrom by default").
+    ``imag_mode`` over one sine period. ``imag_mode`` is ORCA's
+    mass-weighted, normalised column -- a dimensionless direction, so only
+    its shape is used: the scale is chosen so the LARGEST component moves
+    ``amplitude`` Angstrom (a fixed display amplitude, 0.3 by default).
     Each frame is a full XYZ block (count line, comment, atoms) so
     ``ts_goat_viewer_frames_js`` can play them with ``setFrame``."""
     import math
