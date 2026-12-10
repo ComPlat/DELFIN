@@ -46,6 +46,10 @@ HARTREE_TO_EV = 27.211386245988
 #: a geometry needs the two ends to agree.
 BOHR_TO_ANGSTROM = 0.529177210903
 
+#: Molar gas constant in kcal/(mol K).  CODATA 2018: R = 8.314 462 618
+#: J/(mol K) exactly (N_A k_B), over the thermochemical kilocalorie.
+GAS_CONSTANT_KCAL_MOL_K = 8.314462618 / 4184.0
+
 
 def hartree_to_kj_mol(value: float) -> float:
     """Energy in kJ/mol, from Hartree."""
