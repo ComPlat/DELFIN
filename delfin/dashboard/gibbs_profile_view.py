@@ -620,9 +620,11 @@ class ProfileView:
         if not isinstance(data, dict):
             return  # JSON that is not an object carries no gesture
         seq = data.get('seq')
-        if isinstance(seq, int) and seq <= self._seen.get(kind, 0):
+        if isinstance(seq, bool) or not isinstance(seq, int):
+            return  # the script always numbers its messages
+        if seq <= self._seen.get(kind, 0):
             return  # replay: the same message changes nothing
-        self._seen[kind] = seq if isinstance(seq, int) else 0
+        self._seen[kind] = seq
         if kind == 'order' and isinstance(data.get('order'), list):
             names = [str(n) for n in data['order']]
             self._apply_order(names)
@@ -737,7 +739,8 @@ class ProfileView:
     def _push_js(self) -> None:
         """Send the script that binds zoom/pan/drag/click handlers."""
         from delfin.dashboard.gibbs_profile_js import profile_js
-        self._run_js(profile_js(SYNC_CSS))
+        self._run_js(profile_js(
+            SYNC_CSS, start_seq=max(self._seen.values(), default=0)))
 
     # --- order / pathway buttons ------------------------------------------
 
