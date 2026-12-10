@@ -392,6 +392,19 @@ def _newest_by_path(journal: list[dict]) -> dict[str, dict]:
     return out
 
 
+def _workspace_of(session_id: str,
+                  workspace: "str | Path | None") -> Optional[Path]:
+    """The directory a restore is confined to: the caller's, else the one the
+    saved session record pins. None when neither exists."""
+    if workspace:
+        return Path(workspace)
+    try:
+        recorded = (_ss.load_session(session_id) or {}).get("workspace") or ""
+    except Exception:
+        recorded = ""
+    return Path(str(recorded)) if recorded else None
+
+
 def plan(session_id: str, target: str, *,
          root: "str | Path | None" = None,
          workspace: "str | Path | None" = None,
@@ -412,6 +425,7 @@ def plan(session_id: str, target: str, *,
     journal = _file_changes(_cj.list_changes(session_id))
     wanted = set(cp.seqs)
     records = [r for r in journal if int(r.get("seq") or 0) in wanted]
+    workspace = _workspace_of(session_id, workspace)
 
     for rec in records:
         if rec.get("truncated") or rec.get("dropped") or rec.get("undone"):
@@ -423,14 +437,27 @@ def plan(session_id: str, target: str, *,
             continue
         key = _path_of(rec)
         path = Path(key)
-        if workspace is not None:
-            try:
-                inside = path.resolve().is_relative_to(Path(workspace).resolve())
-            except OSError:
-                inside = False
-            if not inside:
-                out.uncaptured.append(rec)
-                continue
+        # A journal record is data on disk and can be tampered with: its
+        # path is only acted on when it resolves (``..`` and symlinks
+        # followed) inside the session's workspace. Anything else refuses
+        # the whole rewind, so nothing is half-restored.
+        if workspace is None:
+            out.conflicts.append({
+                "path": key,
+                "reason": "the session records no workspace to confine "
+                          "the restore to",
+            })
+            continue
+        try:
+            inside = path.resolve().is_relative_to(Path(workspace).resolve())
+        except (OSError, RuntimeError):
+            inside = False
+        if not inside:
+            out.conflicts.append({
+                "path": key,
+                "reason": "outside the session workspace",
+            })
+            continue
         # Baseline: the newest post-image the journal holds for the path. A
         # later AGENT edit is what this rewind undoes, so only a difference
         # from the newest record is somebody else's change.
@@ -490,7 +517,7 @@ def rewind(session_id: str, target: str, *,
     if not conversation_only and cp.seqs:
         reverted = _cj.revert(session_id, scope="turn",
                               turn_seqs=list(cp.seqs),
-                              workspace=Path(workspace) if workspace else None)
+                              workspace=_workspace_of(session_id, workspace))
         result["files"]["restored"] = reverted.get("reverted") or []
         result["files"]["skipped"] = reverted.get("skipped") or []
         result["files"]["refused"] = reverted.get("conflicts") or []

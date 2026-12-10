@@ -464,3 +464,64 @@ def test_a_turn_end_keeps_that_turn_and_cuts_the_ones_after_it(session, monkeypa
     assert kept[-1].get("role") == "assistant", f"last kept row: {kept[-1]!r}"
     assert "wrote a" in str(kept[-1].get("content")), (
         f"the last kept row is not turn 1's closing answer: {kept[-1]!r}")
+
+
+# -- containment: a checkpoint record is data on disk, and can be tampered ----
+
+def _tamper_path(session, new_path_for):
+    """Rewrite every journal record's path through ``new_path_for(old)``."""
+    import json
+    from delfin.agent import change_journal as cj
+    jp = cj._journal_path(session.saved()["session_id"])
+    rows = [json.loads(x) for x in jp.read_text().splitlines() if x.strip()]
+    for r in rows:
+        if r.get("tool") != "rewind":
+            r["path"] = new_path_for(str(r["path"]))
+    jp.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+@pytest.mark.parametrize("kind", ["absolute", "dotdot", "symlink"])
+def test_a_tampered_record_never_writes_outside_the_workspace(session, monkeypatch, kind):
+    _three_turns(session, monkeypatch)
+    sid = session.saved()["session_id"]
+    victim_dir = session.root / "outside"
+    victim_dir.mkdir()
+    victim = victim_dir / "a.txt"
+    before = b"precious\n"
+    victim.write_bytes(before)
+    from delfin.agent import change_journal as cj
+    # Make the journal believe the agent last wrote the victim, so only the
+    # containment check can stop the restore.
+    ws = session.workspace
+    if kind == "absolute":
+        fn = lambda old: str(victim)
+    elif kind == "dotdot":
+        fn = lambda old: str(ws / ".." / "outside" / Path(old).name)
+    else:
+        (ws / "link").symlink_to(victim_dir)
+        fn = lambda old: str(ws / "link" / Path(old).name)
+    _tamper_path(session, fn)
+    # post_hash of the tampered records must match the victim for a naive
+    # restore to proceed: make it so.
+    import json
+    jp = cj._journal_path(sid)
+    rows = [json.loads(x) for x in jp.read_text().splitlines() if x.strip()]
+    for r in rows:
+        if r.get("tool") != "rewind":
+            r["post_hash"] = cj.sha256_bytes(before)
+    jp.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+    rc, out, err = session.cli(["sessions", "rewind", sid, "--to", "T1.end"])
+    assert rc == 1, (out, err)
+    assert "outside the session workspace" in out
+    assert victim.read_bytes() == before
+    assert session.engine() == session.full_engine(), "conversation was cut"
+
+
+def test_the_json_index_prints(session, monkeypatch):
+    _two_turns(session, monkeypatch)
+    sid = session.saved()["session_id"]
+    rc, out, err = session.cli(["sessions", "checkpoints", sid, "--json"])
+    assert rc == 0, (out, err)
+    import json
+    assert json.loads(out)[0]["id"] == "T1.S1"

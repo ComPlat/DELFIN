@@ -74,8 +74,7 @@ def _cmd_checkpoints(args: argparse.Namespace) -> int:
     if getattr(args, "cp_json", False):
         print(json.dumps([
             {"id": c.id, "turn": c.turn, "step": c.step,
-             "files": c.paths, "restores_files": c.restores_files,
-             "placed_by_order": c.placed_by_order}
+             "files": c.paths, "restores_files": c.restores_files}
             for c in rows], indent=2))
         return 0
     if not rows:
