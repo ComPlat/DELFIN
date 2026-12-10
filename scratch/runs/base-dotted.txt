@@ -1,7 +1,0 @@
-$ cd scratch/basecopy && python3 -m pytest -q tests/test_a_dotted_parameter_is_still_a_case.py
-tests/test_a_dotted_parameter_is_still_a_case.py:49: AssertionError
-=========================== short test summary info ============================
-FAILED tests/test_a_dotted_parameter_is_still_a_case.py::test_a_dotted_parameter_is_still_found
-FAILED tests/test_a_dotted_parameter_is_still_a_case.py::test_a_dotted_path_parameter_is_still_found
-FAILED tests/test_a_dotted_parameter_is_still_a_case.py::test_a_failing_dotted_parameter_is_reported_as_failing
-3 failed, 2 passed in 0.98s

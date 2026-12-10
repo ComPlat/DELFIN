@@ -1,5 +1,0 @@
-$ python3 -m pytest -q tests/test_the_land_gate_cannot_be_final_without_a_clean_result.py tests/test_rt_39*.py tests/test_rt_40*.py
-tests/test_the_land_gate_cannot_be_final_without_a_clean_result.py:453: AssertionError
-=========================== short test summary info ============================
-FAILED tests/test_the_land_gate_cannot_be_final_without_a_clean_result.py::test_a_run_that_stops_before_its_report_is_a_finding_not_a_crash
-1 failed, 105 passed in 50.71s
