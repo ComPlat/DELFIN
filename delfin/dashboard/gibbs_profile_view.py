@@ -459,8 +459,11 @@ def _svg_profile(profile: Profile, points: List[Dict[str, Any]],
              'fill="none"/>' % (width, SVG_H)]
     # y axis: the label with quantity, unit, standard state and temperature,
     # then the ticks inside the plot.
-    parts.append('<text class="gibbs-y-label" x="4" y="%.0f" '
-                 'transform="rotate(-90 4 %.0f)">%s</text>'
+    # Centred on the plot's middle and hung from the left edge: a label
+    # that started at mid-height ran past the top of the canvas.
+    parts.append('<text class="gibbs-y-label" x="14" y="%.0f" '
+                 'text-anchor="middle" '
+                 'transform="rotate(-90 14 %.0f)">%s</text>'
                  % ((PLOT_TOP + PLOT_BOTTOM) / 2.0,
                     (PLOT_TOP + PLOT_BOTTOM) / 2.0,
                     escape_text(_quantity_label(profile))))
