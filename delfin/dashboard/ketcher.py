@@ -569,31 +569,13 @@ def _charge_separate_dative(mol: Any) -> int:
     hypervalent is read as dative too.  So this is the one conversion that
     turns what a chemist draws into what the rest of DELFIN reads.
 
-    Returns how many bonds were converted.
+    Returns how many bonds were converted.  The conversion itself is defined
+    once, in :func:`delfin.common.constructor_inputs.charge_separate_dative`,
+    which also writes Molassembler's input when a SMILES carries arrows.
     """
-    from rdkit import Chem
+    from delfin.common.constructor_inputs import charge_separate_dative
 
-    editable = Chem.RWMol(mol)
-    moved = 0
-    for bond in editable.GetBonds():
-        if bond.GetBondType() != Chem.BondType.DATIVE:
-            continue
-        # The arrow points from the donor to what accepts it.
-        donor = bond.GetBeginAtom()
-        acceptor = bond.GetEndAtom()
-        bond.SetBondType(Chem.BondType.SINGLE)
-        donor.SetFormalCharge(donor.GetFormalCharge() + 1)
-        acceptor.SetFormalCharge(acceptor.GetFormalCharge() - 1)
-        # The hydrogens the drawing showed are the hydrogens meant.  They have
-        # to be written down before the count is frozen, or an ammonia donor
-        # comes back as a bare nitrogen: [NH3]->[Pt] became [N+][Pt-].
-        donor.SetNumExplicitHs(donor.GetTotalNumHs())
-        donor.SetNoImplicit(True)
-        moved += 1
-    if not moved:
-        return 0
-    mol.__init__(editable.GetMol())
-    return moved
+    return charge_separate_dative(mol)
 
 
 def smiles_from_molfile(molfile: str) -> Dict[str, Any]:
