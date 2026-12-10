@@ -643,6 +643,27 @@ def _boot_epoch() -> float | None:
     return proc_identity.boot_epoch()
 
 
+def _launched_before_boot(a: dict, boot: float) -> bool:
+    """Whether the member's session was launched BEFORE the host booted.
+
+    A reboot can only cut a session that was running when the machine went
+    down, and that session began in the previous boot. A member launched in
+    THIS boot was not ended by it, however old its log reads: an old mtime
+    alone is not that evidence (a log can be backdated or copied, and on a
+    host booted minutes ago every log from before the boot is "older" than
+    it -- measured on a freshly started CI runner, where a member killed in
+    this boot was resumed as a reboot victim instead of being named ended).
+
+    ``started`` is the wall-clock moment ``wave._launch`` records. A record
+    without a readable one answers False, the direction that resumes nobody,
+    for the same reason as :func:`_log_stopped_before_boot`.
+    """
+    started = a.get("started")
+    if isinstance(started, bool) or not isinstance(started, (int, float)):
+        return False
+    return float(started) < boot
+
+
 def _log_stopped_before_boot(a: dict, boot: float) -> bool:
     """Whether the member's log stopped growing before the host booted.
 
@@ -685,10 +706,12 @@ def _resume_after_a_reboot(st: dict) -> list[dict]:
     emergency stop (``clear_stop``), and a reboot writes no stop mark at all:
     the processes are simply gone.
 
-    A member counts when all four hold:
+    A member counts when all five hold:
       * its run is one this tick drives (``state["driven"]``) -- a root may
         hold runs another tool started, whose members are not ours to resume;
       * its process is gone (``wave.member_alive`` false);
+      * it was launched BEFORE this boot (``_launched_before_boot``): a
+        session started in this boot was not cut by it;
       * its log stopped growing BEFORE this boot and holds no closing
         ``result`` line -- the session was cut, not finished
         (``_log_stopped_before_boot``);
@@ -743,6 +766,8 @@ def _resume_after_a_reboot(st: dict) -> list[dict]:
                 continue               # running, or its stage is done with it
             if any((d / f"{tid}.{h}").exists() for h in wave.HOLD_MARKERS):
                 continue               # held for a person, not for the tick
+            if not _launched_before_boot(a, boot):
+                continue               # launched in this boot: this boot cannot have cut it
             if not _log_stopped_before_boot(a, boot):
                 continue               # it ended after the boot: not the reboot's doing
             try:
