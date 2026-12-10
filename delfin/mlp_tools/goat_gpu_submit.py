@@ -17,8 +17,11 @@ import re
 from typing import Callable, Optional, Sequence, Tuple
 
 
-def _control_values(control_text: str) -> dict:
-    """``key=value`` lines of a CONTROL text, first occurrence per key."""
+def control_values(control_text: str) -> dict:
+    """``key=value`` lines of a CONTROL text, first occurrence per key, stripped.
+
+    The one reader of this shape; delfin/workflows/gpu_stage.py uses it too.
+    """
     values: dict = {}
     for raw in (control_text or "").splitlines():
         line = raw.strip()
@@ -45,7 +48,7 @@ def mlip_goat_method(control_text: str) -> str:
     )
     from delfin.config import _is_yes_token, _normalize_global_optimizer
 
-    values = _control_values(control_text)
+    values = control_values(control_text)
     try:
         method = _as_global_opt_method(values.get("global_opt_method"))
         device = _as_global_opt_mlip_device(values.get("global_opt_mlip_device"))

@@ -29,6 +29,8 @@ import os
 from pathlib import Path
 from typing import Mapping, Optional
 
+from delfin.mlp_tools.goat_gpu_submit import control_values, mlip_goat_method
+
 STAGE_ENV = "DELFIN_WORKFLOW_STAGE"
 GLOBAL_OPT = "global-opt"
 AFTER_GLOBAL_OPT = "after-global-opt"
@@ -65,20 +67,6 @@ def current_stage(env: Optional[Mapping[str, str]] = None) -> str:
     return value if value in (GLOBAL_OPT, AFTER_GLOBAL_OPT) else ""
 
 
-def control_values(control_text: str) -> dict:
-    """``key=value`` lines of a CONTROL text, first occurrence per key, stripped."""
-    values: dict = {}
-    for raw in (control_text or "").splitlines():
-        line = raw.strip()
-        if "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        key = key.strip()
-        if key and key not in values:
-            values[key] = value.strip()
-    return values
-
-
 def _input_name(values: Mapping[str, str]) -> str:
     return values.get("input_file") or "input.txt"
 
@@ -92,8 +80,6 @@ def split_applies(control_text: str) -> str:
     which runs GOATs of its own later in the workflow; not when the input
     file is ``start.txt``, the file GOAT writes its result to.
     """
-    from delfin.mlp_tools.goat_gpu_submit import mlip_goat_method
-
     method = mlip_goat_method(control_text)
     if not method:
         return ""
