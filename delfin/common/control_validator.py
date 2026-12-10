@@ -2089,6 +2089,7 @@ def _as_ap_method(value: Any) -> int | None:
 #: accepted because a CONTROL file written before the rename is still a valid
 #: CONTROL file, and the run it describes has not changed.
 _SMILES_CONVERTER_PLACEHOLDERS = (
+    "[QUICK|NORMAL|MANTA|ARCHITECTOR|MOLSIMPLIFY|MACE|RXEMBED|MOLASSEMBLER|METALLOGEN|MECOBI]",
     "[QUICK|NORMAL|MANTA|ARCHITECTOR|MOLSIMPLIFY|MACE|RXEMBED|MOLASSEMBLER|METALLOGEN]",
     "[QUICK|NORMAL|MANTA|ARCHITECTOR|MOLSIMPLIFY|MACE]",
     "[QUICK|NORMAL|MANTA|ARCHITECTOR|MOLSIMPLIFY]",
@@ -2100,10 +2101,23 @@ _SMILES_CONVERTER_PLACEHOLDERS = (
 #: different builder: since MANTA v1 the GUPPY path has called
 #: ``smiles_to_xyz_isomers`` -- MANTA's own entry point -- and added an energy
 #: ranking on top.  The rename says what it was already doing.
-_SMILES_CONVERTER_ALIASES = {"GUPPY": "MANTA"}
+#: One source of truth for the converter modes, shared by every place that
+#: offers a choice of builder: the CONTROL key, the Submit Job tab, the
+#: construction batch and the pipeline block.  ``GUPPY`` is not a mode on
+#: its own; it is an accepted spelling of ``MANTA`` (see the alias map).
+SMILES_CONVERTER_MODES = ("QUICK", "NORMAL", "MANTA", "ARCHITECTOR", "MOLSIMPLIFY", "MACE",
+                          "RXEMBED", "MOLASSEMBLER", "METALLOGEN", "MECOBI")
 
-_SMILES_CONVERTER_MODES = ("QUICK", "NORMAL", "MANTA", "ARCHITECTOR", "MOLSIMPLIFY", "MACE",
-                           "RXEMBED", "MOLASSEMBLER", "METALLOGEN")
+#: One source of truth for the accepted alias spellings of a mode.
+SMILES_CONVERTER_ALIASES = {"GUPPY": "MANTA"}
+
+# The private spellings stay as aliases; the validator and every CONTROL
+# reader below keep using them.
+_SMILES_CONVERTER_MODES = SMILES_CONVERTER_MODES
+_SMILES_CONVERTER_ALIASES = SMILES_CONVERTER_ALIASES
+
+#: The modes as one sentence for messages: "QUICK, NORMAL, ..., or MECOBI".
+SMILES_CONVERTER_CHOICES_TEXT = ", ".join(SMILES_CONVERTER_MODES[:-1]) + ", or " + SMILES_CONVERTER_MODES[-1]
 
 
 def _as_manta_quality(value: Any) -> str:
@@ -2285,6 +2299,17 @@ def _as_optional_positive_int(value: Any) -> Any:
 
 def _as_smiles_converter(value: Any) -> str:
     """Coerce smiles_converter into one of the supported modes."""
+    return normalize_smiles_converter_mode(value)
+
+
+def normalize_smiles_converter_mode(value: Any) -> str:
+    """Public normalisation of one converter spelling: '' passes through.
+
+    The one shared coercion for every reader of ``smiles_converter`` --
+    CONTROL validation, the Submit tab, the connectivity switch, the
+    pipeline dispatch and the adapter parameter all accept the same
+    spellings and reject the same wrong ones.
+    """
     text = str(value or "").strip()
     if not text:
         return ""
@@ -2293,8 +2318,7 @@ def _as_smiles_converter(value: Any) -> str:
 
     normalized = _SMILES_CONVERTER_ALIASES.get(text.upper(), text.upper())
     if normalized not in _SMILES_CONVERTER_MODES:
-        raise ValueError("must be QUICK, NORMAL, MANTA, ARCHITECTOR, MOLSIMPLIFY, MACE, "
-                         "RXEMBED, MOLASSEMBLER, or METALLOGEN")
+        raise ValueError("must be " + SMILES_CONVERTER_CHOICES_TEXT)
     return normalized
 
 
@@ -2317,8 +2341,11 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
              help="Memory per core in MB that each ORCA process gets.  Total memory is roughly PAL x maxcore, and the SLURM --mem line is derived from it.  Defaults follow the job type when empty: the manual table says 4500; Fukui-style CLI runs fall back to 3000, ESD input generation to 6000.  Keep below the node's per-core share so PAL x maxcore fits in the allocation.",
              allowed="positive integer, MB per core (e.g. 1000-6000; must satisfy PAL x maxcore <= node memory)"),
     FieldSpec("smiles_converter", _as_smiles_converter, default="",
-             help="How a SMILES input becomes 3D coordinates: QUICK (one embedding, fast), NORMAL (multi-seed embedding with force-field refinement), MANTA (isomer-conformer ensemble of a metal complex), or the external builders ARCHITECTOR, MOLSIMPLIFY, MACE. Required for a SMILES run.",
-             allowed="one of: QUICK, NORMAL, MANTA, ARCHITECTOR, MOLSIMPLIFY, MACE (empty = no SMILES input)"),
+             help="How a SMILES input becomes 3D coordinates: QUICK (one embedding, fast), NORMAL (multi-seed embedding with force-field refinement), MANTA (isomer-conformer ensemble of a metal complex), or the external constructors " + ", ".join(SMILES_CONVERTER_MODES[3:]) + ". Required for a SMILES run.",
+             allowed="one of: " + ", ".join(SMILES_CONVERTER_MODES) + " (empty = no SMILES input)"),
+    FieldSpec("MECOBI_RELAX", _as_yes_no, default="yes",
+             help="smiles_converter=MECOBI only: yes (default) delivers MeCoBi's end product as shipped, every structure relaxed with its own GFN2-xTB; no builds without that relaxation, for construction-only comparisons.",
+             allowed="yes or no"),
     # Legacy GUPPY keys.  Kept so an archived CONTROL file still validates --
     # 62 of the 126 archived GUPPY runs were configured through GUPPY=yes -- and
     # each is read as a fallback by its MANTA successor below.
@@ -2699,7 +2726,7 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("logK_exp", _as_str, default="",
              help="Experimental log K, for comparison against the computed value in the report."),
     FieldSpec("thdy_smiles_converter", _as_smiles_converter, default="NORMAL",
-             help="Converter that builds the structures of the thermodynamics workflow: QUICK, NORMAL, MANTA, ARCHITECTOR, MOLSIMPLIFY or MACE."),
+             help="Converter that builds the structures of the thermodynamics workflow: " + SMILES_CONVERTER_CHOICES_TEXT + "."),
     FieldSpec("thdy_preopt", _as_preopt_mode, default="xtb",
              help="Pre-optimisation for the thermodynamics structures: none, xtb (default), crest, or goat."),
 
@@ -3165,8 +3192,8 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
                     for text in _SMILES_CONVERTER_PLACEHOLDERS)
         ):
             errors.append(
-                "thermodynamics=yes requires thdy_smiles_converter to be set to QUICK, NORMAL, MANTA, "
-                "ARCHITECTOR, MOLSIMPLIFY, MACE, RXEMBED, MOLASSEMBLER, or METALLOGEN."
+                "thermodynamics=yes requires thdy_smiles_converter to be set to "
+                + SMILES_CONVERTER_CHOICES_TEXT + "."
             )
         if (
             "thdy_preopt" not in config
