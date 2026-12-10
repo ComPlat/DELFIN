@@ -98,6 +98,27 @@ def host() -> str:
         return ""
 
 
+def filer_identity() -> dict:
+    """The process filing a request, as the record that outlives it.
+
+    A request waits for a person after the process that filed it is gone,
+    and a reader later has to tell "still waiting to be answered" from
+    "its job ended". A pid alone cannot answer that -- the system hands
+    the number out again -- so the start moment goes with it, read from
+    the product's one reader of that fact (``proc_identity``). Empty
+    values where it cannot be asked: a reader then keeps the request
+    instead of guessing a job dead.
+    """
+    try:
+        from delfin.agent import proc_identity
+        pid = os.getpid()
+        return {"pid": pid,
+                "proc_start": proc_identity.process_start(pid),
+                "host": host()}
+    except Exception:
+        return {"pid": 0, "proc_start": "", "host": ""}
+
+
 def pid_alive(pid: int) -> bool:
     try:
         os.kill(int(pid), 0)

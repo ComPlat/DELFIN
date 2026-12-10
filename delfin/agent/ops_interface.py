@@ -293,6 +293,24 @@ def _open_sessions() -> list[dict]:
     return out
 
 
+def _job_ended(rec: dict) -> bool:
+    """True only when the filing process is provably gone.
+
+    This question is already answered, once, for a session's request:
+    :func:`terminal_confirm._asker_is_gone` decides it from pid +
+    proc_start + host through ``proc_identity.alive``, and answers False
+    wherever it cannot be asked (another machine, no pid, a kernel that
+    will not say). That refusal to guess is the direction to keep, so
+    this delegates instead of repeating the rule. Read-only: the mark
+    never grants or removes anything.
+    """
+    try:
+        from . import terminal_confirm
+        return terminal_confirm._asker_is_gone(rec)
+    except Exception:
+        return False
+
+
 def pending_approvals() -> list[dict]:
     """Every approval any session is waiting on, one row per id."""
     rows: dict[str, dict] = {}
@@ -310,6 +328,23 @@ def pending_approvals() -> list[dict]:
                 rows.setdefault(str(r["id"]), r)
     except Exception:
         pass
+    # The requests a JOB files outside this dashboard -- an ELN write a
+    # remote agent asks for, a lab device action -- wait on the same person.
+    # They were invisible here (2026-12-09: a remote job's approval sat in
+    # the ledger while no listing showed it and the job waited), so
+    # the two ledgers the person's grant already uses are read through the
+    # two ``pending()`` readers those grants are built on -- reading the raw
+    # ledger here would be a second copy of their filter, and a copy that
+    # forgot ``expires`` would list a request the grant already refuses as
+    # expired, which is a row the person cannot act on.
+    for ledger, kind in (("eln_write", "eln_write"), ("approvals", "lab")):
+        try:
+            module = __import__(f"delfin.lab.{ledger}", fromlist=["pending"])
+            for r in module.pending():
+                if r.get("id"):
+                    rows.setdefault(str(r["id"]), dict(r, kind=kind))
+        except Exception:
+            pass
     # A request names its session by id; report the name `ops` takes.
     names = {str(s.get("session_id") or ""): str(s.get("key") or "")
              for s in _open_sessions()} if rows else {}
@@ -321,10 +356,17 @@ def pending_approvals() -> list[dict]:
             "session": _bounded(r.get("session_key") or names.get(sid)
                                 or sid, 128),
             "session_id": _bounded(r.get("session_id") or "", 128),
+            "source_kind": _bounded(r.get("kind") or "", 40),
             "tool": _bounded(r.get("tool") or "", 80),
             "summary": _bounded(r.get("command") or r.get("path")
-                                or r.get("preview") or "", 300),
+                                or r.get("preview") or r.get("name")
+                                or r.get("element") or "", 300),
             "opened_at": _float_or_none(r.get("asked_at")) or 0.0,
+            "job_ended": _job_ended(r),
+            # A stale request is OFFERED for removal -- the person's
+            # click removes it (or grants it, if they recognise the
+            # work); nothing here removes or grants on its own.
+            "offer": "remove" if _job_ended(r) else "",
         })
     return sorted(out, key=lambda x: x["opened_at"])
 

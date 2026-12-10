@@ -72,6 +72,9 @@ def file_request(doc: dict, *, digest_: str, person: str, session: str,
            "device": device, "channel": channel, "value": value, "unit": unit,
            "created": now, "expires": now + TTL_S, "status": "pending",
            "approver": "", "mac": ""}
+    # Who filed it (see eln_write.file_request): outside the signed payload,
+    # so an older record without it keeps waiting rather than going stale.
+    rec.update(_store.filer_identity())
     doc["approvals"][rid] = rec
     return rec
 
