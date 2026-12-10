@@ -54,7 +54,7 @@ test-only	_disabled_keyring_factory	delfin/agent/credentials.py:395
 # the long-run metric -- which is its own change, not a line in an import.
 test-only	category_names	delfin/agent/compaction_quality.py:169
 test-only	for_files	delfin/agent/verify_recipe.py:327
-test-only	is_safe	delfin/agent/readonly_pipeline.py:391
+test-only	is_safe	delfin/agent/readonly_pipeline.py:374
 # _locator_value (cited_retrieval.py:218) DELETED 2026-11-22: zero callers
 # anywhere, including its own module -- check_answer_citations reads the
 # locator dicts from locator_for directly (cited_retrieval.py:287-291) and
@@ -344,6 +344,13 @@ test-only	validate_relspin	delfin/tools/adapters/orca_relspin_opi.py:220
 # process is long-lived. The suite needs it so a pause recorded by one test
 # does not silence the next one.
 test-only	forget_stackexchange_pause	delfin/agent/search_sources.py:1899
+
+# The three deny-half helpers (_git_call_text, _is_git_rule, _git_word_runs)
+# stood here as test-only, reached by an unapplied patch to api_client.py.
+# Rework round 3 of #1098 made the deny side work WITHOUT that patch -- the
+# rules in swarm/policy.SECOND_TREE_DENY_PATTERNS are asked of the views
+# matches_bash_deny already yields -- so the patch and the three helpers are
+# gone: no second copy of the shell parser, and nothing left without a caller.
 
 # names_private_material was a TEST ORACLE and is now gone from the product
 # (measured 2026-12-07, wave w227). The rework of #1099 required it to stop
