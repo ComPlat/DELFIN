@@ -318,3 +318,49 @@ def test_a_service_turn_yields_protocol_event_names(home, service):
     assert "turn.started" in seen, f"the turn never started: {seen}"
     assert sorted(set(seen) - PROTOCOL_EVENTS) == []
     assert "turn.ended" in seen, "the turn's own ending is among its events"
+
+
+def test_a_plan_mode_agent_writes_nothing_through_the_sdk(home, workspace):
+    """An SDK turn is gated by the mode it was given, as a CLI turn is.
+
+    The scripted turn announces ``write_file``; the SDK performs it through
+    the product's gate. A fixed permissive mode there would let a plan-mode
+    program write files that ``--permission-mode plan`` refuses.
+    """
+    agent = Agent(workspace, backend="fake", permission_mode="plan")
+    agent.run("show me tools", timeout_s=60)
+
+    assert not (workspace / "notes" / "plan.md").exists()
+
+
+def test_a_write_outside_the_workspace_is_refused_through_the_sdk(home, workspace, tmp_path):
+    """The gate's cage holds for an SDK turn: no file lands outside it."""
+    from delfin.agent.sdk import _inprocess
+
+    agent = Agent(workspace, backend="fake", permission_mode="acceptEdits")
+    gate = agent._ensure().driver._gate()
+    outside = tmp_path / "escaped.txt"
+    for target in (outside, workspace / ".." / "escaped.txt"):
+        gate("write_file", {"path": str(target), "content": "x"})
+    assert not outside.exists()
+    assert _inprocess  # the module under test is the one imported
+
+
+def test_a_session_is_saved_resumed_and_forked_through_the_product_store(home, workspace):
+    from delfin.agent import session_store
+
+    agent = Agent(workspace, backend="fake", permission_mode="acceptEdits")
+    agent.run("show me tools", timeout_s=60)
+    session = agent.session()
+    sid = session.save(title="sdk")
+
+    record = session_store.load_session(sid)
+    assert record and record["engine_messages"], "save wrote nothing"
+
+    again = type(session).resume(sid, workspace=workspace, backend="fake")
+    assert again.agent._driver.engine.messages == record["engine_messages"]
+
+    forked = again.fork()
+    assert forked.session_id != sid
+    assert session_store.load_session(forked.session_id)["engine_messages"] \
+        == record["engine_messages"]

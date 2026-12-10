@@ -142,7 +142,7 @@ class Agent:
     def __init__(self, workspace: Any, *, model: str = "", provider: str = "",
                  permission_mode: str = "default", mode: str = "solo",
                  effort: str = "", add_dirs: Any = (), read_dirs: Any = (),
-                 settings_home: Any = None, backend: str = "real") -> None:
+                 backend: str = "real") -> None:
         if backend not in BACKENDS:
             raise SDKError(f"unknown backend {backend!r}: one of {BACKENDS}")
         self.workspace = Path(workspace).expanduser()
@@ -155,20 +155,16 @@ class Agent:
             "effort": effort, "add_dirs": tuple(add_dirs or ()),
             "read_dirs": tuple(read_dirs or ()),
         }
-        #: Where this agent's own state lives. ``None`` means the user's
-        #: real ``~/.delfin``; a program (and every test) passes its own,
-        #: through the product's one redirect rather than a second one.
-        self.settings_home = Path(settings_home).expanduser() \
-            if settings_home else None
         self._backend: Any = None
 
     # -- the backend -------------------------------------------------------
     @property
     def _driver(self) -> Any:
-        if self._backend is None:
-            raise SDKError("this Agent is connected to the service; use "
-                           "run()/stream() on the object connect() returned")
-        return self._backend.driver
+        backend = self._ensure()
+        if not hasattr(backend, "driver"):
+            raise SDKError("this Agent is connected to the service; its "
+                           "session is the service's, not a local record")
+        return backend.driver
 
     def _make_backend(self) -> Any:
         if self.backend == "service":
@@ -245,6 +241,5 @@ def connect(socket: Any = None, **options: Any) -> Agent:
     agent.workspace = Path(options.get("workspace") or ".").expanduser()
     agent.backend = "service"
     agent.options = dict(options)
-    agent.settings_home = None
     agent._backend = OverService(socket=socket, **options)
     return agent

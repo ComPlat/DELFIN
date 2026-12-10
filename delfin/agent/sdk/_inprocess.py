@@ -129,7 +129,6 @@ class _Driver:
         self.workspace = workspace
         self.engine = engine
         self.broker: Any = None          # the running turn's broker, if any
-        self._executor: Callable[[str, dict], Any] | None = None
 
     # -- the turn ----------------------------------------------------------
     def run_turn(self, prompt: str, push: Callable[[Any], None], *,
@@ -283,23 +282,24 @@ class _Driver:
 
         The permissions object is the SDK's own, built for this workspace,
         so the sandbox, the deny list and the protected globs are the
-        product's. ``acceptEdits`` with no callback on purpose: the scripted
-        turn already asked through the ENGINE's confirm callback before it
-        announced the call, so a second question here would put the same
-        decision twice.
+        product's, in the permission mode the caller chose. No confirm
+        callback on purpose: the scripted turn already asked through the
+        ENGINE's confirm callback before it announced the call, so a second
+        question here would put the same decision twice.
         """
-        if self._executor is not None:
-            return self._executor
         from ..api_client import KitToolPermissions, _DocToolExecutor
 
-        perms = KitToolPermissions(workspace=self.workspace,
-                                   mode="acceptEdits", confirm_callback=None)
+        # The mode the caller chose, read from the engine each time it is
+        # built: a fixed "acceptEdits" let a plan-mode agent write files.
+        perms = KitToolPermissions(
+            workspace=self.workspace, confirm_callback=None,
+            mode=str(getattr(getattr(self.engine, "kit_permissions", None),
+                             "mode", "") or "default"))
         executor = _DocToolExecutor()
 
         def execute(name: str, args: dict) -> Any:
             return executor.execute(name, args, permissions=perms)
 
-        self._executor = execute
         return execute
 
     def _usage(self) -> tuple[int, int, float]:
@@ -335,6 +335,17 @@ def _broker(engine: Any, emit: Callable[..., None]) -> Any:
     return ProtocolBroker(emit, session_id=key, session_key=key)
 
 
+def _resolve_provider(provider: str, model: str) -> str:
+    """The CLI's own provider resolution (flag, settings file, model id)."""
+    import argparse
+
+    from .. import cli
+
+    return cli._resolve_provider(
+        argparse.Namespace(provider=provider, model=model,
+                           settings_defaults=True)) or "kit"
+
+
 def _make_engine(*, workspace: Path, backend: str, model: str, provider: str,
                  mode: str, permission_mode: str, effort: str,
                  add_dirs: tuple[str, ...], read_dirs: tuple[str, ...]) -> Any:
@@ -353,7 +364,7 @@ def _make_engine(*, workspace: Path, backend: str, model: str, provider: str,
     return AgentEngine(
         repo_dir=workspace,
         backend="api",
-        provider=provider or "kit",
+        provider=_resolve_provider(provider, model),
         model=model,
         mode=mode,
         permission_mode=permission_mode,

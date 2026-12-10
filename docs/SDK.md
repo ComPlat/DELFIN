@@ -34,7 +34,7 @@ credential and touches nothing outside the workspace.
 ```python
 Agent(workspace, *, model="", provider="", permission_mode="default",
       mode="solo", effort="", add_dirs=(), read_dirs=(),
-      settings_home=None, backend="real")
+      backend="real")
 ```
 
 | argument | meaning |
@@ -44,7 +44,6 @@ Agent(workspace, *, model="", provider="", permission_mode="default",
 | `permission_mode` | `"default"`, `"acceptEdits"`, `"plan"`, `"bypassPermissions"` |
 | `mode` | the agent mode (`"solo"`, `"dashboard"`, `"office"`, `"research"`) |
 | `add_dirs` / `read_dirs` | extra writable / readable roots, as `delfin-agent --add-dir` takes them |
-| `settings_home` | where this agent's own state lives; `None` is your real `~/.delfin` |
 
 Methods:
 
