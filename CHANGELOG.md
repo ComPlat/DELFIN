@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — a compiler module the login shell loads no longer reaches what the installer builds
+
+- **Beside a non-GNU compiler module, `install.sh` builds with the system's
+  GNU compilers.** HAICORE loads Intel oneAPI into every login shell
+  (`CC=icx`, `FC=ifx`, `CFLAGS=-O2 -xCORE-AVX2`). OpenMPI was built with icx,
+  needed `libimf`/`libsvml` and the module's `libhwloc`, and did not start
+  without the module (`libsvml.so: cannot open shared object file`); std2,
+  built with gcc by name, stopped on the inherited flag (`gcc: error: language
+  CORE-AVX2 not recognized`). Where `CC`/`CXX`/`FC`/`F77`/`F90` name a compiler
+  that is not GNU, or a flag holds an Intel `-x`/`-ax` option, the run uses
+  gcc/g++/gfortran without the shell's compile flags, OpenMPI brings its own
+  hwloc and libevent, and the tool builds (Genarris' mpi4py) use the
+  installer's OpenMPI instead of the module's `MPICC`. A shell with no
+  compiler set or a GNU one is left exactly as before;
+  `DELFIN_KEEP_COMPILER_ENV=1` keeps any shell as it is.
+- **The Settings tab's install buttons and the install a calculation starts
+  follow the same rule.** They run the family installers through
+  `delfin/installer.py`, not `install.sh`, so they still inherited the module:
+  std2 stopped on `-xCORE-AVX2` there. `installer.gnu_build_env` applies the
+  same detection and the same changes, and puts the OpenMPI
+  `~/.delfin_env.sh` names first for MPI builds; a run started by `install.sh`
+  arrives already clean and is left alone.
+- **The installer's own OpenMPI is reused only if it starts on its own.** An
+  icx build left by an earlier run is moved to `openmpi-<v>.unusable` and
+  built again. An OpenMPI of the site or named by `OPENMPI_PREFIX` is checked
+  as before.
+
 ### Fixed — a login shell's `OMP_NUM_THREADS=1` no longer serialises the installer's builds
 
 - **`install.sh` builds with up to eight jobs again where `OMP_NUM_THREADS` is
