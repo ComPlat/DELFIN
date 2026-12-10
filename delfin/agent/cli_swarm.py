@@ -293,6 +293,21 @@ def configure_parser(
                    help="Measure reviewers on the corpus (default: the KIT roster)")
     w.add_argument("--calibrate-pair", nargs="*", metavar="MODEL", default=None,
                    help="Score reviewer pairs from stored rows (default: every pair)")
+    w = wsub.add_parser("recall", help="Measure each reviewer ROLE's recall",
+                        description="delfin/agent/swarm/review_recall.py: score every "
+                                    "zz-rev-<role> against the corpus under the brief "
+                                    "the wave hands that role, with exact bounds.")
+    w.add_argument("models", nargs="*", metavar="MODEL",
+                   help="Model ids to measure (required: recall is a property of a "
+                        "model answering a role's brief)")
+    w.add_argument("--check", action="store_true",
+                   help="Check mode: refuse without a model id, print the cost "
+                        "estimate before any model call, score with the fake "
+                        "reviewer first (nothing is sent to any model)")
+    w.add_argument("--corpus-module", dest="corpus_module", metavar="MODULE",
+                   default=None,
+                   help="Populate the corpus from a Python module (e.g. "
+                        "review_defects) instead of the shipped directory")
     w = wsub.add_parser("land-test",
                         help="Run the lander's test duty: the tests that consume "
                              "the change, branch and base, compared test by test")
@@ -419,6 +434,12 @@ def _cmd_wave(args: argparse.Namespace) -> int:
         if args.calibrate is not None:
             return land.main(["--calibrate", *args.calibrate])
         return land.main([*args.runs, *(["--push"] if args.push else [])])
+    if verb == "recall":
+        from .swarm import review_recall
+        argv = [*([ "--check"] if args.check else []),
+                *(["--corpus-module", args.corpus_module] if args.corpus_module else []),
+                *args.models]
+        return review_recall.main(argv)
     if verb == "land-test":
         from .swarm import land
         return _cmd_land_test(args, land)

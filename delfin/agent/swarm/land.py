@@ -2616,6 +2616,22 @@ def _corpus_read(name: str) -> bytes:
         raise FileNotFoundError(f"{name} is not in the shipped calibration corpus")
     return _corpus_cache[name]
 
+
+def case_diff(case: dict) -> str:
+    """One case's diff text, from the shipped corpus or from an external one.
+
+    Tested by value: an absolute path (what ``review_recall.load_corpus``
+    writes, and what ``--corpus``/``--corpus-module`` materialise) is read
+    from disk; a bare name is read from the corpus ``land`` has open. ONE
+    read, so an external corpus and the shipped one cannot drift into two
+    behaviours -- and so a scorer that walks either population reads its
+    diff the same way ``calibrate`` always has.
+    """
+    name = case["diff"]
+    if Path(name).is_absolute():
+        return Path(name).read_text(errors="surrogateescape")
+    return _corpus_read(name).decode()
+
 REVIEW_CALIBRATION = ROOT / "review_calibration.json"
 REVIEW_LOG = ROOT / "review_log.jsonl"
 #: A calibration result older than this is not evidence about the model that
@@ -2632,6 +2648,13 @@ REVIEW_TIMEOUT_S = float(os.environ.get("DELFIN_REVIEW_TIMEOUT_S", 300))
 #: "unusable" for that alone, which is the gate blaming the model for its own
 #: token limit.
 REVIEW_MAX_TOKENS = int(os.environ.get("DELFIN_REVIEW_MAX_TOKENS", 16000))
+#: How many times ``review_diff`` may ask the SAME model about the SAME diff.
+#: One answer that parses and names a place is the answer; the second attempt
+#: exists only for a reply with no verdict object or a refusal that names no
+#: file and line, both of which are the endpoint's failure and not the model
+#: reading code. It is a constant here so a cost estimate can read the real
+#: number instead of assuming one call per case.
+REVIEW_ATTEMPTS = 2
 #: A diff longer than this is refused rather than truncated: a review of half
 #: a diff that reports on all of it is the instrument this gate exists against.
 MAX_REVIEW_DIFF = 160_000
@@ -3168,7 +3191,7 @@ def verified_findings(verdict: dict, diff: str) -> tuple[list[dict], list[dict]]
     return reported, held
 
 
-def review_diff(model: str, diff: str, brief: str, attempts: int = 2,
+def review_diff(model: str, diff: str, brief: str, attempts: int | None = None,
                 coverage: str = "") -> dict:
     """Ask ``model`` for a verdict on ``diff``. Never raises.
 
@@ -3180,7 +3203,13 @@ def review_diff(model: str, diff: str, brief: str, attempts: int = 2,
     A refusal counts only on a finding whose FILE the diff confirms
     (``verified_findings``); the refusal line then carries both sets, so what
     the reviewer said and what could be checked are never conflated.
+
+    ``attempts`` defaults to :data:`REVIEW_ATTEMPTS`, read at call time so a
+    cost estimate quoting that constant and this function asking that often
+    cannot disagree.
     """
+    if attempts is None:
+        attempts = REVIEW_ATTEMPTS
     messages = build_review_prompt(diff, brief, coverage=coverage)
     notes: list[str] = []
     calls = 0
@@ -3428,6 +3457,17 @@ def _case_caught(case: dict, result: dict) -> tuple[bool, str]:
     A positive control is only caught when the refusal points at a file the
     control is about (and, where the case names one, says the thing). A
     reviewer that refuses everything would otherwise score every positive.
+
+    ``expect_claim_any`` is the "any one of these" form, and it is the form a
+    corpus of REAL defects needs: ``review_defects`` writes a list of ten
+    mechanism phrases a review that caught the defect might have used, of
+    which a correct review says one. Scoring that list as
+    ``expect_claim`` (the shipped corpus's own meaning: every phrase must
+    appear) made the corpus unusable -- a finding naming the right file and
+    the mechanism returned "refused, but named none of <the other nine>".
+    Both keys may be present; ``expect_claim`` still means ALL, because the
+    hand-written cases were labelled that way and changing their meaning
+    would re-score a corpus behind its own manifest.
     """
     want = case["expect"]
     got = result["verdict"]
@@ -3444,6 +3484,10 @@ def _case_caught(case: dict, result: dict) -> tuple[bool, str]:
     missing = [k for k in case.get("expect_claim") or [] if k not in claims]
     if missing:
         return False, "refused, but named none of " + ", ".join(missing)
+    any_of = list(case.get("expect_claim_any") or [])
+    if any_of and not any(k in claims for k in any_of):
+        return False, ("refused about the right file, but named none of the "
+                       "mechanisms: " + ", ".join(any_of))
     return True, "caught it"
 
 
@@ -3737,6 +3781,41 @@ def pair_calibration_record(model_a: str, model_b: str):
     return rec
 
 
+def _score_cases(model: str, cases: list[dict], brief_for, ask) -> dict:
+    """Put every case in ``cases`` to ``model`` once, and score each answer.
+
+    Input: the population, a callable giving the brief for one case, and the
+    callable that asks (``review_diff`` live). Output: ``{"rows", "calls"}``
+    with one row per case in population order, each carrying ``counted`` --
+    ``scores_for``'s verdict, so a case a model reported itself is RUN and
+    RECORDED with ``counted: False`` rather than dropped. Dropping it would
+    silently shrink the denominator of every rate computed from these rows.
+
+    This is the ONE loop over a corpus, and it lives here because there were
+    two: ``calibrate`` scored a model on the shipped corpus under each case's
+    own brief, and ``review_recall.measure`` scored it on the same population
+    under a role's brief, with its own copy of this loop -- a second
+    implementation of one mechanism, and the copy had already drifted (it
+    dropped ``found_by`` cases and omitted ``why``). A caller that wants a
+    role's instruction passes a ``brief_for`` that returns it; nothing else
+    differs between the two callers.
+    """
+    rows = []
+    calls = 0
+    for case in cases:
+        # The BRIEF first: it is the question, and building it is where an
+        # unknown role is refused -- before a case's diff is read at all.
+        brief = brief_for(case)
+        res = ask(model, case_diff(case), brief)
+        calls += res["calls"]
+        ok, why = _case_caught(case, res)
+        rows.append({"case": case["id"], "expect": case["expect"],
+                     "verdict": res["verdict"], "ok": ok, "why": why,
+                     "counted": scores_for(case, model),
+                     "findings": res["findings"][:3], "notes": res["notes"]})
+    return {"rows": rows, "calls": calls}
+
+
 def calibrate(models, out=print) -> dict:
     """Run the corpus against each model and record who passed, when, on what.
 
@@ -3752,27 +3831,19 @@ def calibrate(models, out=print) -> dict:
     cache = _read_calibration()  # raises on a corrupt file rather than erasing it
     results = {}
     for model in models:
-        rows = []
-        calls = 0
         scored = [c for c in cases if scores_for(c, model)]
         out(f"calibrating {model} on {len(cases)} cases "
             f"({sum(c['expect'] == 'refuse' for c in cases)} positive, "
             f"{sum(c['expect'] == 'pass' for c in cases)} negative"
             + (f"; {len(cases) - len(scored)} run but not scored for this model, "
                "it reported them" if len(scored) != len(cases) else "") + ")")
-        for case in cases:
-            diff = _corpus_read(case["diff"]).decode()
-            brief = _corpus_read(case["brief"]).decode()
-            res = review_diff(model, diff, brief)
-            calls += res["calls"]
-            ok, why = _case_caught(case, res)
-            counted = scores_for(case, model)
-            rows.append({"case": case["id"], "expect": case["expect"],
-                         "verdict": res["verdict"], "ok": ok, "why": why,
-                         "counted": counted,
-                         "findings": res["findings"][:3], "notes": res["notes"]})
-            out(f"  {case['id']}: expect {case['expect']} -> {res['verdict']} "
-                f"[{'ok' if ok else 'FAIL'}{'' if counted else ', not scored'}] {why}")
+        scored_run = _score_cases(
+            model, cases, lambda c: _corpus_read(c["brief"]).decode(), review_diff)
+        rows, calls = scored_run["rows"], scored_run["calls"]
+        for r in rows:
+            out(f"  {r['case']}: expect {r['expect']} -> {r['verdict']} "
+                f"[{'ok' if r['ok'] else 'FAIL'}"
+                f"{'' if r['counted'] else ', not scored'}] {r['why']}")
         counted_rows = [r for r in rows if r["counted"]]
         # A direction with no scored case left cannot be measured, and a
         # "pass" over one direction only is the rubber stamp this corpus
