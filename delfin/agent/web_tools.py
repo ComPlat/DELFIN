@@ -916,9 +916,13 @@ def _wikipedia_search(query: str, max_results: int, timeout_s: int,
             continue
         if hits:
             return hits
-    if failed and accounting is not None:
+    # The title lookup is the last resort and always asked: a failed full-text
+    # search must not hide it. Only when it found nothing too is the failure
+    # of the full-text lookups the answer.
+    titles = _wikipedia_titles(query, max_results, timeout_s)
+    if failed and not titles and accounting is not None:
         return None
-    return _wikipedia_titles(query, max_results, timeout_s)
+    return titles
 
 
 #: Words a narrowed query leaves out: they find everything or nothing.
