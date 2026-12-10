@@ -5,8 +5,8 @@
   name (record paths are already relative to the root).
 * ``.out.gz`` was listed as an output suffix but never matched, because
   ``Path.suffix`` of ``x.out.gz`` is ``.gz``.
-* The CSV wrote G in Eh with 4 decimals (0.06 kcal/mol); it writes 8, and a
-  kJ/mol profile also carries a kcal/mol column.
+* The CSV wrote G in Eh with 4 decimals (0.06 kcal/mol); it writes 8, next
+  to dG in the route's unit (kcal/mol by default).
 * With three saddles at a branch point and one unpriced, the selectivity of
   the other two was given without a word about the missing channel.
 
@@ -21,7 +21,6 @@ import json
 import shutil
 from pathlib import Path
 
-import pytest
 
 from delfin.gibbs_profile.analysis import analyse
 from delfin.gibbs_profile.discover import discover
@@ -42,12 +41,12 @@ def _record(key, g, kind=Kind.MINIMUM):
                          imag_cm=(-300.0,) if kind is Kind.TS else ())
 
 
-def _profile(root=".", units="kcal/mol"):
+def _profile(root="."):
     route = Route(title="t", root=root, reference="A",
                   states=(State("A", ("a",), Kind.MINIMUM),
                           State("B", ("b",), Kind.MINIMUM)),
                   pathways=(Pathway("m", ("A", "B")),),
-                  standard_state="1atm", units=units)
+                  standard_state="1atm")
     return build_profile(route, [_record("a", -40.5),
                                  _record("b", -40.491234567)])
 
@@ -76,16 +75,6 @@ def test_the_csv_writes_g_in_hartree_to_eight_decimals(tmp_path):
     header = rows[0]
     total = header.index("G (Eh)")
     assert rows[2][total] == "-40.49123457"
-
-
-def test_a_kj_profile_also_carries_kcal(tmp_path):
-    path = to_csv(_profile(units="kJ/mol"), tmp_path / "p.csv")
-    rows = list(csv.reader(path.open(encoding="utf-8"), delimiter=";"))
-    header = rows[0]
-    assert "dG (kJ/mol)" in header and "dG (kcal/mol)" in header
-    kcal = float(rows[2][header.index("dG (kcal/mol)")])
-    assert kcal == pytest.approx((-40.491234567 + 40.5) * 627.5094740630558,
-                                 abs=1e-4)
 
 
 def test_selectivity_with_an_unpriced_saddle_is_warned():

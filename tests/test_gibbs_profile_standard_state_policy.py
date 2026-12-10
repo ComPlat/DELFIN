@@ -7,8 +7,8 @@
   ``RT ln 24.46``, a free-energy correction; on electronic energies it shifted
   dE by -1.894 kcal/mol per molecule lost. An electronic route read from YAML
   without a standard state gets ``1atm`` (no correction), not the refusal.
-* The export's provenance names the correction it applied: value, unit,
-  temperature and direction.
+* The export's provenance names the correction it applied: direction and
+  unit in the column header, the value per state, the temperature.
 
 Records are synthetic (invented energies, no ORCA output).
 """
@@ -26,6 +26,7 @@ from delfin.gibbs_profile.types import (
 
 
 def _record(key, g, kind=Kind.MINIMUM, e=None, formula="C1 H4"):
+    # keys carry the SM / PROD folder hints propose orders by
     return SpeciesRecord(key=key, path=f"{key}.out", program="ORCA",
                          calc="opt", g_eh=g, e_eh=e, formula=formula,
                          charge=0, multiplicity=1, kind=kind,
@@ -40,7 +41,7 @@ def _route(**kw):
 
 
 def test_propose_writes_the_default_standard_state():
-    records = [_record("a", -40.5), _record("b", -40.49)]
+    records = [_record("SM/a", -40.5), _record("PROD/b", -40.49)]
     route = propose_route(records)
     assert route.standard_state == "1M"
     assert Route.from_dict({**route.to_dict()}).standard_state == "1M"
@@ -66,10 +67,18 @@ def test_an_electronic_route_without_a_standard_state_applies_none():
 
 
 def test_the_provenance_names_value_temperature_and_direction():
-    records = [_record("a", -40.5), _record("b", -40.49)]
-    profile = build_profile(_route(standard_state="1M"), records)
-    cell = provenance(profile)["rows"][0]["values"]["standard_state"]
-    shift = standard_state_shift_kcal(298.15)
-    assert "1 atm -> 1 M" in cell
-    assert f"{shift:+.3f} kcal/mol" in cell
-    assert "298.15 K" in cell
+    # B has two fragments, the reference one: B carries one shift
+    records = [_record("a", -81.0, formula="C2 H8"), _record("b1", -40.5),
+               _record("b2", -40.49)]
+    route = Route(title="t", root=".", reference="A",
+                  states=(State("A", ("a",), Kind.MINIMUM),
+                          State("B", ("b1", "b2"), Kind.MINIMUM)),
+                  pathways=(Pathway("m", ("A", "B")),), standard_state="1M")
+    table = provenance(build_profile(route, records))
+    labels = {c["id"]: c["label"] for c in table["columns"]}
+    assert labels["shift"] == "1 atm -> 1 M shift (kcal/mol)"
+    row = {r["state"]: r["values"] for r in table["rows"]}["B"]
+    assert row["standard_state"] == "1 M"
+    assert row["shift"] == pytest.approx(standard_state_shift_kcal(298.15),
+                                         abs=1e-6)
+    assert row["temperature"] == pytest.approx(298.15)

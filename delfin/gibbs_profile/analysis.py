@@ -342,14 +342,18 @@ def analyse(profile: Profile) -> Profile:
         except GibbsProfileError as exc:
             warnings.append(f"pathway {pathway.label!r}: no energetic span "
                             f"({exc})")
-    values = _energies(profile)
-    for point, names in sorted(_branch_points(profile).items()):
-        unpriced = [name for name in names if values.get(name) is None]
-        if unpriced and len(names) - len(unpriced) >= 2:
+    # A saddle with no energy at a branch point that has a ratio: the ratio
+    # is only over the priced channels, and the missing one may compete.
+    branches = _branch_points(profile)
+    for point in profile.points:
+        if point.kind is not Kind.TS or point.dg_kcal is not None:
+            continue
+        at = _branch_point_of(profile, point.state)
+        if at in branches:
             warnings.append(
-                f"branch point {point!r}: {', '.join(unpriced)} has no energy; "
-                f"the selectivity compares only the priced saddles and leaves "
-                f"out a channel that may compete")
+                f"branch point {at!r}: {point.state} has no energy; the "
+                f"selectivity compares only {', '.join(branches[at])} and "
+                f"leaves out a channel that may compete")
     return replace(profile, spans=tuple(spans),
                    selectivities=tuple(selectivities(profile)),
                    warnings=tuple(dict.fromkeys(warnings)))
