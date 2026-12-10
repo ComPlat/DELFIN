@@ -13,6 +13,8 @@ import threading
 import time
 from pathlib import Path
 
+from delfin.common.control_validator import SMILES_CONVERTER_ALIASES, SMILES_CONVERTER_MODES
+
 import ipywidgets as widgets
 from IPython import get_ipython
 from IPython.display import clear_output
@@ -45,6 +47,7 @@ from . import goat_method as _goat_method
 from . import mopac_optimize as _mopac
 from . import solvents as _solvents
 from . import structure_editor as _structure_editor
+from . import constructor_preview as _constructor_preview
 from . import ketcher as _ketcher
 from . import separate_systems as _separate
 from .construction_batch import create_construction_batch_panel
@@ -90,7 +93,8 @@ def create_tab(ctx):
     Returns ``(tab_widget, refs_dict)``.
     """
     SUBMIT_MOL_HEIGHT = 650
-    SMILES_CONVERTER_PLACEHOLDERS = ('[QUICK|NORMAL|MANTA|ARCHITECTOR|MOLSIMPLIFY|MACE|RXEMBED|MOLASSEMBLER|METALLOGEN]',
+    SMILES_CONVERTER_PLACEHOLDERS = ('[QUICK|NORMAL|MANTA|ARCHITECTOR|MOLSIMPLIFY|MACE|RXEMBED|MOLASSEMBLER|METALLOGEN|MECOBI]',
+                                    '[QUICK|NORMAL|MANTA|ARCHITECTOR|MOLSIMPLIFY|MACE|RXEMBED|MOLASSEMBLER|METALLOGEN]',
                                     '[QUICK|NORMAL|MANTA|ARCHITECTOR|MOLSIMPLIFY|MACE]',
                                     '[QUICK|NORMAL|MANTA|ARCHITECTOR|MOLSIMPLIFY]',
                                     '[QUICK|NORMAL|MANTA|ARCHITECTOR]')
@@ -225,11 +229,26 @@ def create_tab(ctx):
         style=COMMON_STYLE, layout=widgets.Layout(width='220px'),
     )
     only_goat_smiles_converter = widgets.Dropdown(
-        options=['QUICK', 'NORMAL', 'MANTA', 'ARCHITECTOR', 'MOLSIMPLIFY', 'MACE',
-                 'RXEMBED', 'MOLASSEMBLER', 'METALLOGEN'],
+        options=list(SMILES_CONVERTER_MODES),
         value='QUICK', description='Converter:', style=COMMON_STYLE,
         layout=widgets.Layout(width='220px'),
     )
+
+    def _preview_from_converter(change=None):
+        """The chosen converter, shown as what it will receive (from input_for).
+
+        Recomputed when the converter changes and when the SMILES in the box
+        changes; an XYZ block or an empty box clears the line.
+        """
+        try:
+            label = _editor.constructor_preview_label
+        except NameError:      # a change while the tab is still being built
+            return
+        tool = _normalize_smiles_converter_value(only_goat_smiles_converter.value)
+        _constructor_preview.update_preview(label, tool.lower(), coords_widget.value)
+
+    only_goat_smiles_converter.observe(_preview_from_converter, names='value')
+    coords_widget.observe(_preview_from_converter, names='value')
     only_goat_pal = widgets.IntText(
         value=12, description='PAL:', style=COMMON_STYLE,
         layout=widgets.Layout(width='140px'),
@@ -391,6 +410,7 @@ def create_tab(ctx):
     rxembed_button = _editor.rxembed_button
     molassembler_button = _editor.molassembler_button
     metallogen_button = _editor.metallogen_button
+    mecobi_button = _editor.mecobi_button
     xyz_copy_btn = _editor.xyz_copy_btn
     xyz_copy_status = _editor.xyz_copy_status
     isomer_nav_row = _editor.isomer_nav_row
@@ -1025,8 +1045,8 @@ def create_tab(ctx):
         if not text or text in SMILES_CONVERTER_PLACEHOLDERS:
             return ''
         normalized = text.upper()
-        if normalized in {'QUICK', 'NORMAL', 'MANTA', 'GUPPY', 'ARCHITECTOR', 'MOLSIMPLIFY', 'MACE',
-                          'RXEMBED', 'MOLASSEMBLER', 'METALLOGEN'}:
+        # GUPPY, the old spelling of MANTA, is handed on as it always was.
+        if normalized in SMILES_CONVERTER_MODES or normalized in SMILES_CONVERTER_ALIASES:
             return normalized
         return ''
 
@@ -2136,7 +2156,11 @@ def create_tab(ctx):
     submit_left = widgets.VBox([
         job_name_widget, spacer,
         job_type_widget, custom_time_widget, spacer_large,
-        widgets.HTML('<b>Input (XYZ or SMILES):</b>'), coords_widget, spacer,
+        widgets.HTML('<b>Input (XYZ or SMILES):</b>'), coords_widget,
+        # One read-only line under the SMILES: what the chosen constructor
+        # will actually receive, from ``input_for`` -- computed on selection
+        # change, never a second copy of the rule here.
+        _editor.constructor_preview_label, spacer,
         # Drawing comes before converting, and the editor stands between them:
         # the order on screen is the order of the work -- draw it, hand it over
         # as a SMILES, then turn that into coordinates.  With the editor open,
@@ -2155,7 +2179,7 @@ def create_tab(ctx):
         # MANTA button sits directly UNDER its settings; the external
         # metal-complex constructors stand beside it as equals.
         widgets.HBox([manta_button, architector_button, molsimplify_button, mace_button,
-                      rxembed_button, molassembler_button, metallogen_button],
+                      rxembed_button, molassembler_button, metallogen_button, mecobi_button],
                      layout=widgets.Layout(gap='10px', flex_flow='row wrap')),
         spacer_large,
         widgets.HTML('<b>Batch SMILES/XYZ:</b>'),
@@ -2406,6 +2430,7 @@ def create_tab(ctx):
         'custom_time_widget': custom_time_widget,
         'handle_submit': handle_submit,
         'handle_validate_control': handle_validate_control,
+        'only_goat_smiles_converter': only_goat_smiles_converter,
         # Everything the editor is made of, under the names it uses.
         **_editor.exported,
         'submit_draw_open_btn': submit_draw_open_btn,

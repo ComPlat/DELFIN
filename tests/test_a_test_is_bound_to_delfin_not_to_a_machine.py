@@ -93,10 +93,25 @@ _BASELINE = frozenset({
 _HOST = re.compile(
     r"shutil\.which|\bwhich\(|os\.environ|\.exists\(\)|\.is_dir\(\)"
     r"|sys\.platform|available\(\)")
-_SKIPIF = re.compile(r"skipif\s*\(([^\n]{0,200})")
+#: And the two ways pytest lets a test say "only where this is installed".
+#:
+#: ``skipif(<condition>)`` is a decorator, so its condition is text this file
+#: could always read.  ``pytest.importorskip("name")`` is a call: it is the
+#: same skip with the same effect, and it was invisible here -- measured
+#: 2026-12-08, 586 of them in tests/ and this guard saw none of them, so a
+#: module guarded that way was counted as universal.
+_SKIPS_HOST = re.compile(
+    r"skipif\s*\(([^\n]{0,200})"
+    r"|(?<!\w)importorskip\s*\(([^\n]{0,200})")
 
 _TESTS = pathlib.Path(__file__).resolve().parent
 _SELF = pathlib.Path(__file__).name
+
+
+def _skips_the_host(text: str) -> int:
+    """How many skip conditions in *text* ask the host what it has."""
+    return sum(1 for m in _SKIPS_HOST.finditer(text)
+               if _HOST.search(m.group(1) or m.group(2) or ""))
 
 
 def _machine_bound() -> dict:
@@ -108,7 +123,7 @@ def _machine_bound() -> dict:
             text = path.read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
-        n = sum(1 for m in _SKIPIF.finditer(text) if _HOST.search(m.group(1)))
+        n = _skips_the_host(text)
         if n:
             out[path.name] = n
     return out
@@ -132,6 +147,35 @@ def test_the_baseline_only_shrinks():
     assert not stale, (
         "these are universal now and can leave the list: "
         + ", ".join(stale))
+
+
+def test_the_scan_sees_importorskip_and_skipif_alike():
+    """Two spellings of one skip, and only one of them used to be counted.
+
+    A ``skipif`` condition is a decorator argument and was always read; a
+    ``pytest.importorskip("name")`` is a call and was invisible, so a module
+    that gates on an installed package that way was counted here as universal
+    and the ratchet could not be triggered by writing it.  Measured
+    2026-12-08: 586 ``importorskip`` statements in tests/, none of them seen.
+
+    The two controls are what makes this a check rather than a claim: the
+    importorskip line asks the host and must be counted, and the same import
+    written with no host lookup must not be -- a scan that matched every
+    ``importorskip`` would flag the whole package's own imports and report
+    the rule as satisfied by nothing.
+    """
+    host = ('    mod = pytest.importorskip("xtb", '
+            'reason=shutil.which("xtb"))\n')
+    plain = '    mod = pytest.importorskip("rdkit")\n'
+    decorated = ('@pytest.mark.skipif(sys.platform == "darwin", '
+                 'reason="linux only")\n')
+    assert _skips_the_host(host) == 1, host
+    assert _skips_the_host(decorated) == 1, decorated
+    assert _skips_the_host(plain) == 0, plain
+    # And the name it is imported through does not matter: the host lookup,
+    # not the spelling of the import, is what is scored.
+    bare = '    importorskip("crest", reason=shutil.which("crest"))\n'
+    assert _skips_the_host(bare) == 1, bare
 
 
 def test_the_agent_is_told_the_rule_it_is_measured_by():

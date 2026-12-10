@@ -217,6 +217,17 @@ class SlurmJobBackend(JobBackend):
             'DELFIN_NODE_MEM_MB': str(384 * 1024),
             'DELFIN_HIGHMEM_MB': str(2304 * 1024),
         },
+        # HAICORE@KIT: haicn1701-1712, 2 x 38 cores, 501600 MB, one partition
+        # (`normal`) and none for high memory, so a large job stays in it.
+        # The template's own defaults (cpu, highmem, 96 cores) are
+        # bwUniCluster's and name partitions HAICORE does not have.
+        'haicore': {
+            'DELFIN_PARTITION': 'normal',
+            'DELFIN_HIGHMEM_PARTITION': 'normal',
+            'DELFIN_NODE_CORES': '76',
+            'DELFIN_NODE_MEM_MB': '501600',
+            'DELFIN_HIGHMEM_MB': '501600',
+        },
     }
 
     # SLURM holds a job (state PENDING, reason "…requeued held") when the

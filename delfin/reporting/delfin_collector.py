@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from delfin.common.logging import get_logger
+from delfin.common.units import HARTREE_TO_EV
 from delfin.uv_vis_spectrum import parse_absorption_spectrum
 from delfin.utils import get_git_commit_info
 from delfin.config import read_control_file, _parse_control_file, get_E_ref
@@ -32,7 +33,13 @@ from delfin.ir_spectrum import parse_ir_spectrum
 
 logger = get_logger(__name__)
 
-HARTREE_TO_EV = 27.211386245988
+#: Hartree -> eV, from ``delfin.common.units``.
+#:
+#: ``HARTREE_TO_KJ_MOL`` is NOT migrated with it: the literal this file held
+#: (2625.499639) is coarse -- it differs from the CODATA value in the tenth
+#: digit -- so switching it would move a published number by ~2e-10 relative.
+#: It waits in ``tests/fixtures/coarse_energy_factors.txt`` for a measured
+#: before/after instead.
 HARTREE_TO_KJ_MOL = 2625.499639
 _ORCA_JOB_MARKER_RE = re.compile(
     r"^\s*\$+\s+JOB\s+NUMBER\s+(\d+)\s+\$+\s*$",

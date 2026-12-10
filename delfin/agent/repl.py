@@ -10,6 +10,25 @@ Stream discipline: **stdout is the answer, stderr is everything else.**
 Tool lines, notices, thinking, the banner and the prompt all go to stderr,
 so ``delfin-agent -p "..." > answer.txt`` produces exactly the answer and
 nothing about how it was reached.
+
+What is left here is the controller: the turn, the leave stages and
+``TerminalAgent``. Three groups of definitions that were in this file now live
+in modules of their own, because the file had grown to 5269 lines around a
+3734-line class and the groups were what it was holding rather than what it
+was:
+
+* :mod:`delfin.agent.repl_transcript` -- ``RenderItem``, ``Transcript``,
+  ``TurnResult``: the types, which depend on nothing here;
+* :mod:`delfin.agent.repl_fresh` -- the over-budget fresh start
+  (``prepare_fresh_turn`` and the decisions behind it);
+* :mod:`delfin.agent.repl_shell` -- the ``!cmd`` escape and the multi-line
+  reader.
+
+Every one of them is re-exported below as the SAME object, so
+``repl.Transcript is repl_transcript.Transcript`` and every importer, patch
+target and ``isinstance`` check is unaffected. The direction is one-way on
+purpose: those modules import nothing from this one at import time, which is
+the property :mod:`delfin.agent.import_map` ratchets.
 """
 
 from __future__ import annotations
@@ -27,6 +46,35 @@ from typing import Any, Callable
 
 from . import repl_render as rr
 from .harness_rows import HarnessText
+# The three groups extracted from this module, imported for the re-export:
+# every name below is the same object the new module defines, so an importer
+# of `repl` and an importer of the new module share one class or function.
+# Nothing in them imports this module back.
+from .repl_fresh import (
+    _DEFAULT_FRESH_BUDGET,
+    _FRESH_CONTEXT_MARKER,
+    _SUMMARY_KINDS,
+    _OpenTasksBlock,
+    _archive_cut_history,
+    _compact_to_fit,
+    _context_tokens,
+    _resolve_fresh_budget,
+    _usage,
+    fresh_context_for_turn,
+    open_tasks_for_fresh_start,
+    prepare_fresh_turn,
+)
+from .repl_shell import (
+    _BLOCK_FENCE,
+    _fit_to_width,
+    _is_a_note,
+    _read_block_tail,
+    read_block,
+    read_block_wakeable,
+    shell_escape,
+    shell_escape_result,
+)
+from .repl_transcript import RenderItem, Transcript, TurnResult
 
 __all__ = [
     "RenderItem", "Transcript", "TurnResult", "run_turn", "TURN_KEYS",
@@ -57,7 +105,6 @@ _STAGE_SAY_AFTER_S = 1.0
 _STATUS_TICK_S = 0.25
 _SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
-
 # The keys `cli._run_once` returns, and therefore what --output-format json
 # promises. Named here so the two paths can be asserted equal instead of
 # drifting into two shapes of the same answer. The last four are
@@ -68,367 +115,6 @@ TURN_KEYS: frozenset[str] = frozenset({
     "schema_version", "stop_reason", "denials", "files_changed",
     "model_switches",
 })
-
-
-@dataclass(frozen=True)
-class RenderItem:
-    """One thing that happened, on its way from the worker to the screen."""
-
-    kind: str                      # text|thinking|tool_use|tool_result
-                                   # |notice|denied|error|done
-    text: str = ""
-    name: str = ""
-    data: dict | None = None
-    # Kept on a result because apply_patch returns only a success object;
-    # the actual diff lives in the matching call's input.  Carrying it
-    # here lets the renderer show what changed without reading the file a
-    # second time or guessing from the current worktree.
-    tool_input: dict | None = None
-
-
-class Transcript:
-    """Owns both streams and the cursor column.
-
-    The column tracking is not decoration. The model streams
-    ``"Let me check the tests"`` with no trailing newline and then calls a
-    tool; without closing the line first, the tool line is appended to the
-    middle of the sentence and the transcript stops being readable exactly
-    when it matters most.
-    """
-
-    def __init__(self, out=None, err=None, *, theme: rr.Theme | None = None,
-                 show_tools: bool = True, show_thinking: bool = False,
-                 width: int | None = None, color: str = "auto") -> None:
-        self.out = out if out is not None else sys.stdout
-        self.err = err if err is not None else sys.stderr
-        self.theme = theme if theme is not None else rr.theme_for(self.err)
-        self.show_tools = show_tools
-        self.show_thinking = show_thinking
-        # A fixed width or a live one. Read once, a terminal resized after
-        # launch went on truncating to the size it had at startup — every
-        # tool line and every status row cut at the wrong column for the
-        # rest of the session. The fixed form stays available because the
-        # tests need a stable width to assert against.
-        self._fixed_width = int(width) if width else 0
-        self._width_cache = self._fixed_width or rr.terminal_width()
-        # A SECOND colour decision, taken about stdout. The theme above
-        # is about stderr, where the chrome goes; the answer goes to
-        # stdout, and the two streams are redirected independently. Asking
-        # stderr about stdout is how `delfin-agent -p "..." > answer.txt`
-        # in a terminal would end up writing escape codes into the file.
-        self._answer_theme = rr.theme_for(self.out, color)
-        # A table is laid out against the width at the moment it is drawn.
-        self._markdown = rr.MarkdownStream(
-            self._answer_theme, width=lambda: self.width)
-        # stdout and stderr normally name the same terminal.  Remember
-        # that fact explicitly: while an answer is streaming the turn UI
-        # is painted on stderr, then the next answer delta continues on
-        # stdout.  A redirected stdout is a different surface and must
-        # never influence where the stderr cursor is restored.
-        self._shared_terminal = self._streams_share_terminal(
-            self.out, self.err)
-        self._screen_answer_open = False
-        self._screen_answer_column = 0
-        # Two flags, because one had to answer two different questions and
-        # got one of them wrong. `_out_open` is about the FILE: stdout ends
-        # mid-line and needs closing before the process exits.
-        # `_break_pending` is about the SCREEN: the next chrome line needs a
-        # visual break first, and only the first one does. Sharing a flag
-        # meant the first tool line cleared it and stdout was left without
-        # its final newline.
-        self._out_open = False
-        self._break_pending = False
-        # A transient line (the wait tick) is on screen and the next
-        # write must erase it first. `_transient_said` is the pipe case:
-        # with no cursor to move, the tick is said once and then dropped
-        # rather than repeated for every tick of the round.
-        self._transient_open = False
-        self._transient_said = False
-
-    @property
-    def width(self) -> int:
-        return self._fixed_width or self._width_cache
-
-    @width.setter
-    def width(self, value: int) -> None:
-        """Assigning a width PINS it, which is what assigning one meant
-        before this became a property. Callers that set it are saying
-        "this is the width", not "start following the terminal from
-        here", and a resize must not undo that."""
-        self._fixed_width = int(value or 0)
-
-    def refresh_width(self) -> int:
-        """Re-ask the terminal. Called from the resize handler."""
-        if not self._fixed_width:
-            self._width_cache = rr.terminal_width()
-        return self.width
-
-    # -- primitives ------------------------------------------------------
-    def answer(self, delta: str) -> None:
-        """Answer text. The only thing that ever reaches stdout.
-
-        The line-open flags follow the MODEL's text, never the styled
-        form: an SGR reset is not a newline, and a delta that ends in one
-        would otherwise be read as a closed line and let the status row
-        repaint over the sentence being written.
-        """
-        if not delta:
-            return
-        self._clear_transient()
-        rendered = self._markdown.feed(delta)
-        self.out.write(rendered)
-        self._flush(self.out)
-        self._track_screen_answer(rendered)
-        self._out_open = not delta.endswith("\n")
-        self._break_pending = self._out_open
-
-    def _release_held_answer(self) -> None:
-        """Write a table the markdown stream is still holding.
-
-        Called before anything else reaches the screen: a held table ends
-        the model's text, and a tool line written first would stand above
-        the table it came after."""
-        held = self._markdown.release()
-        if held:
-            self._clear_transient()
-            self.out.write(held)
-            self._flush(self.out)
-            self._track_screen_answer(held)
-
-    def _err_is_tty(self) -> bool:
-        try:
-            return bool(self.err.isatty())
-        except Exception:
-            return False
-
-    def _clear_transient(self) -> None:
-        """Erase the wait tick before anything else is written.
-
-        Left standing, the next chrome line or answer byte would start
-        halfway along "waiting for the model ... 240s"."""
-        if self._transient_open:
-            self.err.write("\r\x1b[K")
-            self._flush(self.err)
-            self._transient_open = False
-
-    def transient(self, line: str) -> None:
-        """A progress line that the next one replaces.
-
-        The wait tick: the endpoint has not sent a byte yet, and the
-        producer repeats the line every tenth of the request deadline
-        (capped at ten seconds), so a round stalling to the default 600 s
-        deadline produces sixty of them. As chrome that was sixty rows of
-        one sentence; here it is one row, rewritten.
-
-        Written to stderr like all chrome, for the same reason: a
-        redirected stdout must capture the model's bytes and nothing
-        else. With stderr redirected too there is no cursor to move, so
-        the tick is said once as ordinary chrome and the rest are
-        dropped -- a log needs to record that the endpoint went quiet,
-        not to record it sixty times.
-        """
-        if not line:
-            return
-        self._release_held_answer()
-        if not self._err_is_tty():
-            if not self._transient_said:
-                self._transient_said = True
-                self.chrome(line)
-            return
-        if self._break_pending:
-            self.err.write("\n")
-            self._break_pending = False
-            if self._shared_terminal:
-                self._screen_answer_open = False
-                self._screen_answer_column = 0
-        self.err.write("\r\x1b[K" + line)
-        self._flush(self.err)
-        self._transient_open = True
-        if self._shared_terminal:
-            self._screen_answer_open = False
-            self._screen_answer_column = 0
-
-    def chrome(self, line: str) -> None:
-        """Everything that is not the answer, on stderr, on its own line.
-
-        The break that closes a half-written answer line is written to
-        STDERR, not stdout. Both streams share one cursor when they share a
-        terminal, so the visual effect is identical — but a newline on
-        stdout would land inside the answer, and `delfin-agent -p "..." >
-        answer.txt` would capture a line break that the model never wrote.
-        Redirecting stderr alone costs the visual break and keeps the
-        answer exact, which is the right way round.
-        """
-        if not line:
-            return
-        self._clear_transient()
-        self._release_held_answer()
-        if self._break_pending:
-            self.err.write("\n")
-            self._break_pending = False
-            if self._shared_terminal:
-                self._screen_answer_open = False
-                self._screen_answer_column = 0
-        self.err.write(line + "\n")
-        self._flush(self.err)
-        if self._shared_terminal:
-            # Chrome always owns complete lines.  The logical stdout
-            # answer may still be open (and must stay exact in a pipe),
-            # but visually the next answer byte starts on a fresh row.
-            self._screen_answer_open = False
-            self._screen_answer_column = 0
-
-    def finish(self) -> None:
-        """Close the answer stream, so a redirected stdout ends in a newline."""
-        self._clear_transient()
-        tail = self._markdown.flush()
-        if tail:
-            # Held-back bytes and any style still open. Without this a
-            # two-character tail that looked like the start of a marker
-            # would never be printed at all.
-            self.out.write(tail)
-            self._flush(self.out)
-            self._track_screen_answer(tail)
-        if self._out_open:
-            self.out.write("\n")
-            self._flush(self.out)
-            self._track_screen_answer("\n")
-            self._out_open = False
-            self._break_pending = False
-
-    @property
-    def answer_open(self) -> bool:
-        """True while the logical stdout answer ends mid-line.
-
-        This is the file/output contract.  ``screen_answer_open`` is the
-        separate cursor contract used by the live terminal composer.
-        """
-        return self._out_open
-
-    @property
-    def screen_answer_open(self) -> bool:
-        """Whether the shared terminal cursor is after answer text.
-
-        This differs deliberately from :attr:`answer_open`.  A chrome
-        line may visually break a partial answer while stdout must remain
-        byte-for-byte contiguous for redirection.  The bottom composer
-        cares about the former; output correctness cares about the latter.
-        """
-        return self._shared_terminal and self._screen_answer_open
-
-    @property
-    def screen_answer_column(self) -> int:
-        return self._screen_answer_column if self.screen_answer_open else 0
-
-    @staticmethod
-    def _streams_share_terminal(out, err) -> bool:
-        try:
-            if not (out.isatty() and err.isatty()):
-                return False
-        except Exception:
-            return False
-        try:
-            import os
-            return os.fstat(out.fileno()).st_rdev == os.fstat(err.fileno()).st_rdev
-        except Exception:
-            # String-backed model terminals used by tests have no fd.  If
-            # both claim to be TTYs they model the ordinary shared screen.
-            return True
-
-    def _track_screen_answer(self, rendered: str) -> None:
-        """Track the physical column reached by styled answer bytes.
-
-        ANSI styling costs no columns; wide and combining characters do.
-        Only the column is needed: the live composer is drawn immediately
-        below the answer cursor and can therefore return with one relative
-        move, even if painting it made the terminal scroll.
-        """
-        if not self._shared_terminal or not rendered:
-            return
-        from .repl_box import char_width
-
-        width = max(2, int(self.width or 80))
-        clean = rr.strip_control(rendered)
-        for ch in clean:
-            if ch == "\n":
-                self._screen_answer_column = 0
-                self._screen_answer_open = False
-                continue
-            if ch == "\r":
-                self._screen_answer_column = 0
-                continue
-            if ch == "\t":
-                step = 8 - (self._screen_answer_column % 8)
-            else:
-                step = char_width(ch)
-            self._screen_answer_column = (
-                self._screen_answer_column + step) % width
-            self._screen_answer_open = True
-
-    @staticmethod
-    def _flush(stream) -> None:
-        try:
-            stream.flush()
-        except Exception:
-            pass
-
-    # -- dispatch --------------------------------------------------------
-    def render(self, item: RenderItem) -> None:
-        kind = item.kind
-        if kind == "text":
-            self.answer(item.text)
-        elif kind == "notice":
-            self.chrome(rr.notice_line(item.text, theme=self.theme))
-        elif kind == "wait":
-            # Progress, not a line of the record: the tick replaces the
-            # one before it instead of adding a row.
-            self.transient(rr.notice_line(item.text, theme=self.theme))
-        elif kind == "thinking":
-            if self.show_thinking:
-                self.chrome(rr.thinking_line(
-                    item.text, width=self.width, theme=self.theme))
-        elif kind == "tool_use":
-            if self.show_tools:
-                self.chrome(rr.tool_headline(
-                    item.name, item.text, width=self.width, theme=self.theme))
-        elif kind == "tool_result":
-            if self.show_tools:
-                self.chrome(rr.tool_result_line(
-                    item.name, item.text, meta=item.data,
-                    tool_input=item.tool_input,
-                    width=self.width, theme=self.theme))
-        elif kind == "denied":
-            self.chrome(rr.denied_line(item.name, theme=self.theme))
-        elif kind == "error":
-            self.chrome(self.theme.red(f"[error] {item.text}"))
-
-
-@dataclass
-class TurnResult:
-    text: str = ""
-    tool_calls: list[dict] = field(default_factory=list)
-    input_tokens: int = 0
-    output_tokens: int = 0
-    error: str = ""
-    schema_version: int = 1
-    stop_reason: str = "done"
-    denials: list[dict] = field(default_factory=list)
-    files_changed: list[str] = field(default_factory=list)
-    model_switches: list[dict] = field(default_factory=list)
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "text": self.text,
-            "tool_calls": self.tool_calls,
-            "input_tokens": self.input_tokens,
-            "output_tokens": self.output_tokens,
-            "error": self.error,
-            "schema_version": self.schema_version,
-            "stop_reason": self.stop_reason,
-            "denials": self.denials,
-            "files_changed": self.files_changed,
-            "model_switches": self.model_switches,
-        }
 
 
 def permission_mode(engine) -> str:
@@ -446,320 +132,6 @@ def permission_mode(engine) -> str:
     mode = getattr(perms, "mode", "") if perms is not None else ""
     return mode if isinstance(mode, str) else ""
 
-
-def _usage(engine) -> tuple[int, int]:
-    usage = getattr(engine, "token_usage", {}) or {}
-    return int(usage.get("input", 0) or 0), int(usage.get("output", 0) or 0)
-
-
-# Context-budget restart: a long session re-sends the whole history every
-# turn. Once the session's input-token usage is above the budget, the
-# terminal starts the next turn from a small fresh context instead.
-_FRESH_CONTEXT_MARKER = "[Fresh context — full history cut at the token budget]"
-
-
-def _context_tokens(engine) -> int:
-    """Size of the CURRENT/next request context, not the cumulative total.
-
-    The engine's ``_estimate_context_tokens`` counts the messages that are
-    about to be sent (plus the system prompt) — so it naturally shrinks after
-    a fresh restart, and a following turn is judged on its own (now tiny)
-    context, exactly what the budget must gate. Falling back to a char/4
-    estimate over ``engine.messages`` keeps the hook duck-typed for fake
-    engines that lack the estimate method.
-    """
-    # The current-context estimator appears under both a underscored and a
-    # public spelling across engines and the fakes that drive this hook;
-    # accept either so the budget is judged on the current context
-    # regardless of which the engine exposes.
-    for name in ("_estimate_context_tokens", "estimate_context_tokens"):
-        est = getattr(engine, name, None)
-        if callable(est):
-            try:
-                return int(est() or 0)
-            except Exception:
-                pass
-    total = 0
-    for m in getattr(engine, "messages", None) or []:
-        if not isinstance(m, dict):
-            continue
-        content = m.get("content", "")
-        total += len(content) if isinstance(content, str) else len(str(content))
-    return max(1, total // 4)
-
-
-class _OpenTasksBlock:
-    """The session's open tasks, rendered for a fresh start.
-
-    ``TaskState`` -- the object ``fresh_context_for_turn`` was written to
-    render -- is constructed nowhere in the product: the terminal reads
-    ``getattr(self, "_task_state", None)`` and gets None, and the dashboard
-    passes nothing. So a fresh start carried the working-state block and no
-    task at all, on both surfaces, while the engine kept a task store the
-    auto-continue already consults. This renders that store, bounded, and
-    is built where the fresh start is decided so both surfaces get it.
-    """
-
-    def __init__(self, summary: dict):
-        self._summary = summary or {}
-
-    def render(self) -> str:
-        parts = []
-        for status in ("in_progress", "pending", "blocked"):
-            rows = self._summary.get(status) or []
-            for row in rows[:6]:
-                subject = str((row or {}).get("subject") or "").strip()
-                if not subject:
-                    continue
-                reason = str((row or {}).get("blocked_reason") or "").strip()
-                line = f"- [{status}] {subject[:160]}"
-                if reason:
-                    line += f" (blocked: {reason[:120]})"
-                parts.append(line)
-        if not parts:
-            return ""
-        return "Open tasks when the context was cut:\n" + "\n".join(parts)
-
-
-def open_tasks_for_fresh_start(engine) -> "_OpenTasksBlock | None":
-    """What the engine knows about its open tasks, or None. Never raises."""
-    try:
-        client = getattr(engine, "client", None)
-        summary = client._open_task_state() if client is not None else None
-    except Exception:
-        return None
-    if not isinstance(summary, dict) or summary.get("state") != "open":
-        return None
-    return _OpenTasksBlock(summary)
-
-
-def fresh_context_for_turn(
-    engine,
-    task_state,
-    *,
-    token_budget: int,
-    working_state_block: str = "",
-) -> str:
-    """One fresh, small turn context when the current context is over budget.
-
-    Returns ``""`` while the CURRENT context is at or under ``token_budget``
-    (the caller keeps the full history). Above it, returns a bounded block
-    built from ``task_state.render()`` — which names the open phase — plus an
-    optional ``working_state_block``, prefixed with a marker so the model
-    knows history was deliberately cut. Deterministic, no model call, never
-    raises: a broken engine/state degrades to ``""`` and the full history.
-
-    The budget is judged on the current context (``engine._estimate_context_
-    tokens``, which counts the messages about to be sent) rather than the
-    session's cumulative input-token usage — a cumulative number never
-    shrinks, so once it passed the budget every following turn would restart
-    fresh and the session would lose its memory for good. The current-context
-    estimate drops back under the budget the moment the fresh start happens,
-    so turn N+1 resumes a normal small history.
-
-    ``task_state`` is duck-typed — anything with ``render()`` works, so the
-    test drives it with a fake engine and a real ``task_state.TaskState``.
-    """
-    if _context_tokens(engine) <= token_budget:
-        return ""
-    if task_state is None:
-        task_state = open_tasks_for_fresh_start(engine)
-    try:
-        core = task_state.render() if task_state is not None else ""
-    except Exception:
-        core = ""
-    parts = [_FRESH_CONTEXT_MARKER]
-    if working_state_block:
-        block = str(working_state_block).strip()
-        if block:
-            parts.append(block)
-    if core and core.strip():
-        parts.append(core.strip())
-    return "\n\n".join(parts)
-
-
-_DEFAULT_FRESH_BUDGET = 900_000  # the operator's stated threshold (in tokens)
-
-
-def _archive_cut_history(engine, history: list) -> None:
-    """Best-effort archive of the history a fresh start is about to drop.
-
-    The engine keeps the cut history so it can be reviewed later via
-    ``engine.cut_history()`` instead of being silently lost. Two engine
-    shapes are accepted: a setter ``cut_history(history)`` (preferred, the
-    operator's engine patch) and a getter ``cut_history()`` with a plain
-    ``_archived`` slot (the reviewer's fake engine). Never raises.
-    """
-    try:
-        engine.cut_history(history)
-        return
-    except (TypeError, AttributeError):
-        pass
-    except Exception:
-        return
-    try:
-        engine._archived = list(history)
-    except Exception:
-        pass
-
-
-def _resolve_fresh_budget(context_budget, engine) -> int:
-    """What the fresh-start budget is for this turn, or 0 to disable.
-
-    ``context_budget`` (from the terminal's options) wins when given; else
-    the engine's own ``context_budget``; else the operator's default. A 0
-    disables the fresh restart entirely (the caller keeps the history).
-    """
-    if context_budget is None:
-        context_budget = getattr(engine, "context_budget", None)
-    if context_budget is None:
-        # The operator's 900k is a CEILING, not the budget. It was taken
-        # from a session that re-sent >900k tokens per turn -- the sum
-        # over every round of a turn -- and is compared here against the
-        # CURRENT context, which a model's window bounds. GLM 5.3's window
-        # is 131,072: a 900k budget on it is 6.9x the whole window and can
-        # never fire, so the fresh start was dead for every KIT model while
-        # one session paid 20.5M input tokens over 22 turns (2026-10-08).
-        #
-        # The window itself, not a fraction of it: the sliding trim (0.70
-        # -> 0.50) and compaction (0.95) run first and keep a session
-        # under it. A fresh start is for the case they could not -- a
-        # context that is still over the window after both -- which is a
-        # harder reset than either, and should not pre-empt them.
-        window = int(getattr(engine, "context_window_tokens", 0) or 0)
-        if window > 0:
-            return min(_DEFAULT_FRESH_BUDGET, window)
-        return _DEFAULT_FRESH_BUDGET
-    return int(context_budget or 0)
-
-
-#: The compaction kinds that leave a summary of the compacted messages in
-#: the history. ``summary_unavailable`` (nothing could be summarised) and the
-#: trim-only kinds do not, and count as a compaction that did not happen.
-_SUMMARY_KINDS = ("summary", "deterministic_digest")
-
-
-def _compact_to_fit(engine, budget: int) -> bool:
-    """Try a forced compaction before a fresh start; True when it fits.
-
-    Input: an engine whose current context is over ``budget``. Output: True
-    when ``engine._compact_history(force=True)`` produced a summary and the
-    context is then at or under ``budget``; False when the engine has no
-    compaction, it raised, it summarised nothing, or the result is still
-    over (the kept recent messages alone can exceed a small window).
-
-    Semantics: a switch to a model with a smaller window put the history
-    over the budget, and the fresh start archived it wholesale -- the next
-    turn knew only the working-state block and the open tasks. A
-    compaction keeps a summary of the task in context and archives the
-    compacted messages the same way, so it is tried first; the fresh start
-    stays the fallback. A compaction that ran and does not fit is kept: the
-    fresh start then cuts the compacted history, whose older part is
-    already in the archive.
-
-    Cost: one summariser call (max_tokens 1500, input capped at 60k chars by
-    ``_llm_summarize_old_messages``), only on a turn whose context is over
-    the fresh-start budget; extractive and free on the CLI backend. Rejected:
-    compacting at the model switch itself -- the switch has no worker
-    thread of its own, and the first turn after it is where the window is
-    checked on both surfaces anyway.
-    """
-    compact = getattr(engine, "_compact_history", None)
-    if not callable(compact):
-        return False
-    before = getattr(engine, "last_compaction_info", None)
-    try:
-        compact(force=True)
-    except Exception:
-        return False
-    info = getattr(engine, "last_compaction_info", None)
-    if info is before or not isinstance(info, dict):
-        return False
-    if info.get("kind") not in _SUMMARY_KINDS:
-        return False
-    return _context_tokens(engine) <= budget
-
-
-def prepare_fresh_turn(engine, prompt: str, *, workspace=None,
-                       task_state=None, context_budget=None) -> str:
-    """The message to send for this turn, starting fresh when over budget.
-
-    The dashboard's entry to the same fresh restart the terminal's run_turn
-    performs: under the budget it returns ``prompt`` unchanged; over it, it
-    archives the history, arms the engine's one-shot ``start_fresh`` and
-    returns the fresh block fused with ``prompt``. Never raises.
-
-    Package B1: a session without its task stops and asks. When the
-    person gave no task (no unmarked user row in this session's history
-    and no prompt that is a person typing now), the ONE plain
-    instruction is fused in front of the prompt and a notice names it
-    for the person watching. Nothing is refused: the turn proceeds.
-    The check runs BEFORE the budget branch, so it fires on every
-    dashboard/cli turn, not only on fresh starts.
-
-    Task-state capture (cap1/g2): the FIRST real user message of the
-    session writes the persistent TaskState store here, so every
-    reduction path (compaction, fresh restart, in-turn compaction)
-    reads a task -- and a stated success criterion -- back verbatim.
-    Only the first message writes; a store that already holds a task
-    (a person's /state edit, a restored session) is never demoted.
-    """
-    try:
-        from .task_state_capture import capture_from_first_message
-        capture_from_first_message(
-            engine=engine, workspace=workspace, prompt=prompt)
-    except Exception:
-        pass
-    try:
-        from . import task_presence as _tp
-        _history = list(getattr(engine, "messages", None) or [])
-        _ws = workspace if workspace is not None else getattr(
-            getattr(engine, "kit_permissions", None), "workspace", None)
-        _status, _reason = _tp.assess(_history, workspace=_ws, prompt=prompt)
-        _note = _tp.instruction_for(_status)
-        if _note and not isinstance(prompt, HarnessText):
-            # A HarnessText wake never carries the instruction (PR #324
-            # hang: the fused "stop and ask" in front of a job-finished
-            # wake made the model ask — a question nobody answers in an
-            # unattended session). A wake is harness transport, not where
-            # a person gives a task. And a None prompt fuses the note
-            # alone instead of raising past the swallow-guard below.
-            was_harness = isinstance(prompt, HarnessText)
-            body = prompt if isinstance(prompt, str) else ""
-            prompt = _note + "\n\n" + body
-            if was_harness:
-                prompt = HarnessText(prompt)
-    except Exception:
-        pass
-    try:
-        budget = _resolve_fresh_budget(context_budget, engine)
-        if budget <= 0:
-            return prompt
-        if (_context_tokens(engine) > budget
-                and _compact_to_fit(engine, budget)):
-            return prompt
-        block = ""
-        try:
-            from .working_state import build_working_state_block
-            block = build_working_state_block(
-                list(getattr(engine, "messages", []) or []),
-                session_id=str(getattr(engine, "session_id", "") or ""),
-                workspace=workspace,
-                refusals=getattr(engine, "_refusal_entries", lambda: None)(),
-            )
-        except Exception:
-            block = ""
-        fresh = fresh_context_for_turn(engine, task_state, token_budget=budget,
-                                       working_state_block=block)
-        if not fresh:
-            return prompt
-        _archive_cut_history(engine, list(getattr(engine, "messages", None) or []))
-        engine.start_fresh = fresh
-        return fresh + "\n\n" + prompt
-    except Exception:
-        return prompt
-
-
 def _attribution_for(engine):
     """The turn's attribution scope, or a no-op when it cannot be had.
 
@@ -772,7 +144,6 @@ def _attribution_for(engine):
         return _attr.turn_scope(engine)
     except Exception:
         return contextlib.nullcontext()
-
 
 def run_turn(engine, prompt: str, *, sink: Callable[[RenderItem], None],
              max_tokens: int = 0, memory_context: str | None = None,
@@ -1066,87 +437,9 @@ def run_turn(engine, prompt: str, *, sink: Callable[[RenderItem], None],
     _emit(RenderItem("done"))
     return result
 
-
 # ---------------------------------------------------------------------------
 # The interactive loop
 # ---------------------------------------------------------------------------
-
-_BLOCK_FENCE = '"""'
-
-
-def _read_block_tail(read_line: Callable[[str], str], first: str, *,
-                     cont: str = "… ") -> str:
-    """What follows the first line of a read_block message.
-
-    Both read_block and read_block_wakeable share this so there is ONE
-    source of truth for the continuation grammar: a bare \"\"\" line opens
-    and closes a block, and a line ending in a backslash continues onto the
-    next. ``first`` is the line already read (by a blocking read for
-    read_block, or by the wake-aware first read for read_block_wakeable).
-    """
-    if first.strip() == _BLOCK_FENCE:
-        lines: list[str] = []
-        while True:
-            line = read_line(cont)
-            if line.strip() == _BLOCK_FENCE:
-                break
-            lines.append(line)
-        return "\n".join(lines)
-
-    parts = [first]
-    while parts[-1].endswith("\\"):
-        parts[-1] = parts[-1][:-1]
-        parts.append(read_line(cont))
-    return "".join(parts) if len(parts) > 1 else parts[0]
-
-
-def read_block(read_line: Callable[[str], str], *, prompt: str = "> ",
-               cont: str = "… ") -> str:
-    """One message, which may span several lines.
-
-    Two forms, both deterministic and both testable without a terminal: a
-    line ending in a backslash continues onto the next, and a line that is
-    exactly \"\"\" opens a block that ends at the next one.
-
-    Bracketed paste is the real fix for a multi-line paste becoming N
-    separate turns, and it needs raw mode — so it arrives with the key
-    layer, and the fence is what the help text points at until then.
-    """
-    return _read_block_tail(read_line, read_line(prompt), cont=cont)
-
-
-def read_block_wakeable(read_line: Callable[[str], str],
-                        wake: Callable[[], str], *,
-                        ready: Callable[[], bool],
-                        prompt: str = "> ", cont: str = "… ",
-                        tick: float = 0.25) -> tuple[str, bool]:
-    """Idle-capable read_block for the readline (non-raw terminal) path.
-
-    readline's read blocks on ``input()`` with no wake timer, so an idle
-    session on that path never saw an incoming session_message until a key
-    was pressed (wave-12 finding 3; the raw path already wakes via
-    read_boxed). This variant polls the terminal with ``ready`` (True when a
-    key is already waiting); while nothing is typed it calls ``wake`` — the
-    caller's throttled message check, e.g. repl._wake_text — and returns a
-    non-empty wake result as the NEXT PROMPT without ever blocking on a key.
-    Returns ``(text, from_wake)``; ``from_wake`` is True exactly when the
-    prompt came from ``wake`` rather than a typed first line. Only the FIRST
-    line is wake-aware; the continuation tail reads through ``read_line`` as
-    before. ``tick`` is the idle sleep between polls (tests pass 0).
-    """
-    import time as _time
-    while True:
-        try:
-            if ready():
-                first = read_line(prompt)
-                return _read_block_tail(read_line, first, cont=cont), False
-        except (EOFError, KeyboardInterrupt):
-            raise
-        woke = wake()
-        if woke:
-            return woke, True
-        _time.sleep(tick)
-
 
 @dataclass
 class ReplOptions:
@@ -1169,137 +462,6 @@ class ReplOptions:
     #: started fresh.
     context_budget: int | None = None
 
-
-def _is_a_note(text: str) -> bool:
-    """True when ``text`` is a "#" note rather than a pasted document.
-
-    The check used to be ``startswith("#")`` against the whole
-    submission, and a brief pasted into a terminal arrives as ONE
-    submission. A task beginning "# Gemeinsamer Teil" therefore went
-    into the memory store instead of to the model -- done to five
-    sessions at once on 2026-09-20, each of which printed a line about
-    remembering and then sat at an empty prompt with its assignment
-    gone.
-
-    A note is one line. A document has more than one, and that is the
-    whole distinction: "#" plus a few words is still a note, because
-    guessing otherwise would take the feature away from the people who
-    use it.
-    """
-    body = str(text or "")
-    if not body.startswith("#"):
-        return False
-    if not body[1:].strip():
-        return False                       # a lone "#" says nothing
-    return len([ln for ln in body.strip().splitlines() if ln.strip()]) == 1
-
-
-def _fit_to_width(text: str, width: int) -> str:
-    """*text* cut to *width* display columns, never folded.
-
-    Measured in columns rather than characters: the spinner and the
-    notices carry emoji, and one of those is two columns wide. Counting
-    characters let a line that "fit" wrap anyway, which is the fault this
-    exists to stop.
-    """
-    from .repl_box import string_width
-
-    if width <= 0:
-        return ""
-    # UI strings may carry trusted SGR colour.  It occupies no terminal
-    # columns; counting its bytes both shortens a line unnecessarily and
-    # can cut an escape sequence in half.  Keep styling when the visible
-    # text fits, and fall back to safe plain text when truncation is needed.
-    visible = rr.strip_control(text)
-    if string_width(visible) <= width:
-        return text
-    cut = visible
-    while cut and string_width(cut) > max(1, width - 1):
-        cut = cut[:-1]
-    return cut + "…"
-
-
-def shell_escape(engine, command: str) -> list[str]:
-    """`!cmd` for any surface: through the agent's gate, lines for a person.
-
-    Input: the engine and the command after the `!`. Output: the lines to
-    show. Semantics: identical to the terminal's `_shell_out` -- the same
-    deny-list, secret scan, auto-allow list and approval the model's own
-    bash calls go through, because a shell escape that skipped them would
-    let someone do from the agent's prompt exactly what the agent may not.
-
-    Extracted so the dashboard runs the same code: it had no `!` at all
-    (goal 5 of the 2026-10-08 brief), and a second implementation would be
-    a second place for the gate to be forgotten. Never raises.
-    """
-    command = str(command or "").strip()
-    if not command:
-        return []
-    executor = getattr(engine, "run_gated_bash", None)
-    if not callable(executor):
-        return ["! is not available on this backend — it runs through the "
-                "same gate the agent uses, and this one has none"]
-    try:
-        out = executor(command)
-    except Exception as exc:
-        return [f"[error] {exc}"]
-    return TerminalAgent._shell_lines(out)
-
-
-def shell_escape_result(engine, command: str) -> dict:
-    """`!cmd` through the agent's gate, as fields rather than lines.
-
-    Input: the engine and the command after the `!`. Output: a dict with
-    ``command``, ``stdout``, ``stderr`` (escape sequences and C0 controls
-    removed, tabs and newlines kept), ``exit_code`` (None when nothing
-    ran), ``refused`` (the gate's reason, "" when it let the command
-    through) and ``error`` ("" or why nothing could run). Never raises.
-
-    The same executor call as shell_escape, so the same gate. For a
-    surface that renders the streams itself -- the dashboard puts them
-    in preformatted blocks -- where shell_escape's lines would have to be
-    parsed back apart, and its 200-line cap is the terminal's choice.
-
-    stdout and stderr arrive on separate pipes, so their interleaving is
-    not recoverable here; each keeps its own order. Merging them with
-    2>&1 would change the command the user approved.
-    """
-    command = str(command or "").strip()
-    run = {"command": command, "stdout": "", "stderr": "",
-           "exit_code": None, "refused": "", "error": ""}
-    if not command:
-        return run
-    executor = getattr(engine, "run_gated_bash", None)
-    if not callable(executor):
-        run["error"] = ("! is not available on this backend — it runs "
-                        "through the same gate the agent uses, and this one "
-                        "has none")
-        return run
-    try:
-        out = executor(command)
-    except Exception as exc:
-        run["error"] = str(exc)
-        return run
-    import json
-
-    text = str(out or "")
-    try:
-        payload = json.loads(text)
-    except (TypeError, ValueError):
-        payload = None
-    if not isinstance(payload, dict):
-        run["stdout"] = rr.strip_control(text)
-        return run
-    if payload.get("error"):
-        run["refused"] = str(payload["error"])
-        return run
-    run["stdout"] = rr.strip_control(str(payload.get("stdout", "") or ""))
-    run["stderr"] = rr.strip_control(str(payload.get("stderr", "") or ""))
-    code = payload.get("exit_code")
-    run["exit_code"] = code if isinstance(code, int) else None
-    return run
-
-
 def _leave_stage_budget_s() -> float:
     """``agent.leave_stage_budget_s``, else ``_LEAVE_STAGE_BUDGET_S``."""
     try:
@@ -1309,7 +471,6 @@ def _leave_stage_budget_s() -> float:
     except Exception:
         return _LEAVE_STAGE_BUDGET_S
     return value if value >= 0 else _LEAVE_STAGE_BUDGET_S
-
 
 def _stage_budget_s(name: str) -> float:
     """A stage's own limit, from the timeout its work already has.
@@ -1327,7 +488,6 @@ def _stage_budget_s(name: str) -> float:
         except Exception:
             return _LEAVE_STAGE_BUDGET_S
     return _STAGE_DEFAULT_S
-
 
 class _LeaveStages:
     """``run_stage(name, fn)`` for ``cli._end_session`` on an attended leave.
@@ -1419,7 +579,6 @@ class _LeaveStages:
                 self._say(f"{name} did not finish within {budget:.0f} s; "
                           "left unfinished.")
                 return
-
 
 class TerminalAgent:
     """Reads, runs one turn, renders it, repeats.
@@ -5163,7 +4322,6 @@ class TerminalAgent:
 
 _BOX_HINT = "esc interrupt · shift+tab approval mode · /help"
 
-
 def _box_hint(posture: str) -> str:
     """The hint row, with the approval posture in front of it.
 
@@ -5179,7 +4337,6 @@ def _box_hint(posture: str) -> str:
 #: with … markers (repl_box.viewport): a 300-line paste into a 24-row
 #: window would otherwise push the frame off the top of the screen.
 _BOX_MAX_CONTENT_ROWS = 6
-
 
 class _BoxHistory:
     """History for the box, backed by the SAME store readline uses.
