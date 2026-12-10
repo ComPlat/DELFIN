@@ -111,6 +111,20 @@ def _cmd_rewind(args: argparse.Namespace) -> int:
         print(f"ERROR: {exc}")
         return 2
 
+    if not result["ok"]:
+        # A refused rewind did nothing: say what was refused and why, and
+        # do not describe a rewind that did not happen.
+        print(f"Refused rewind to {result['checkpoint']}; nothing was changed.")
+        for row in result["conflicts"]:
+            print(f"  CONFLICT: {_short(row['path'])} -- {row['reason']}; "
+                  "left exactly as it is")
+        for row in result["uncaptured"]:
+            print(f"  not restorable: {_short(row['path'])} ({row['reason']})")
+        print("Resolve the conflicts above first, or choose another "
+              "checkpoint (delfin-agent sessions checkpoints "
+              f"{session_id}).")
+        return 1
+
     label = "would rewind" if result["dry_run"] else "rewound"
     print(f"{label} to {result['checkpoint']}")
 
@@ -119,7 +133,8 @@ def _cmd_rewind(args: argparse.Namespace) -> int:
         print(f"  conversation: {result['conversation']['before']} -> "
               f"{result['conversation']['after']} messages")
     if files["restored"]:
-        print(f"  restored {len(files['restored'])} file(s): "
+        verb = "would restore" if result["dry_run"] else "restored"
+        print(f"  {verb} {len(files['restored'])} file(s): "
               f"{', '.join(_short(p) for p in files['restored'])}")
     elif not result["conversation"]["cut"]:
         print("  no file changes to restore")
@@ -130,12 +145,6 @@ def _cmd_rewind(args: argparse.Namespace) -> int:
         print(f"  CONFLICT: {_short(row['path'])} -- {row['reason']}; "
               "left exactly as it is")
 
-    if not result["ok"]:
-        print()
-        print("Nothing was changed. Resolve the conflicts above first, or "
-              "choose another checkpoint (delfin-agent sessions checkpoints "
-              f"{session_id}).")
-        return 1
     if result["dry_run"]:
         print()
         print("Dry run: nothing was changed. Drop --dry-run to do it.")
