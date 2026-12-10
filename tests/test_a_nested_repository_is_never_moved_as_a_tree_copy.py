@@ -35,13 +35,13 @@ def _repo_with_nested_worktree() -> tuple[Path, str]:
     (repo / "f.txt").write_text("x")
     (repo / "g.txt").write_text("y")
     subprocess.run(["git", "add", "."], cwd=repo, check=True)
-    subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.org", "commit", "-qm", "init"], cwd=repo, check=True)
     base = subprocess.run(["git", "rev-parse", "main"], cwd=repo,
                           capture_output=True, text=True).stdout.strip()
     git("worktree", "add", "-q", "-b", "nested-a1", ".worktree-a1")
     (repo / ".gitignore").write_text("scratch/\n.worktree-*/\n")
     subprocess.run(["git", "add", ".gitignore"], cwd=repo, check=True)
-    subprocess.run(["git", "commit", "-qm", "ignore"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.org", "commit", "-qm", "ignore"], cwd=repo, check=True)
     return repo, base
 
 
@@ -72,7 +72,7 @@ def test_a_real_tree_copy_is_still_moved(tmp_path, monkeypatch):
     (repo / "f.txt").write_text("x")
     (repo / "g.txt").write_text("y")
     subprocess.run(["git", "add", "."], cwd=repo, check=True)
-    subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.org", "commit", "-qm", "init"], cwd=repo, check=True)
     base = subprocess.run(["git", "rev-parse", "main"], cwd=repo,
                           capture_output=True, text=True).stdout.strip()
     # A plain copy of the tree: no .git, so no nested repository.
@@ -82,7 +82,7 @@ def test_a_real_tree_copy_is_still_moved(tmp_path, monkeypatch):
     (copy / "g.txt").write_text("y")
     (repo / ".gitignore").write_text("scratch/\n.worktree-*/\n.green-*/\n")
     subprocess.run(["git", "add", ".gitignore"], cwd=repo, check=True)
-    subprocess.run(["git", "commit", "-qm", "ignore"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.org", "commit", "-qm", "ignore"], cwd=repo, check=True)
 
     loose = ["f.txt", "g.txt"]
     # wave.record resolves the run dir through wave.settings()["waves_root"];
