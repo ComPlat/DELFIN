@@ -32,6 +32,7 @@ pytest.importorskip("termios")
 
 from agent_terminal_probes import fake_model            # noqa: E402
 from agent_terminal_probes.pty_chat import Chat, close_all  # noqa: E402
+from conftest import requires_a_working_sandbox          # noqa: E402
 
 DEFAULT = ("--permission-mode", "default")
 BYPASS = ("--permission-mode", "bypassPermissions", "--unattended")
@@ -149,6 +150,14 @@ def _result_rows(session: Chat) -> list[str]:
     return rows[start:]
 
 
+# These two drive a real command through the executor, so they need the cage
+# to be the cage: on a host where a caged command is refused the screen shows
+# the refusal and there is no shell result to read.  Measured 2026-12-08 on
+# this workstation (`sandbox_is_functional()` False: "seccomp filter: Device or
+# resource busy"), both failed for that reason and not for a defect -- the
+# guard is conftest's own, and DELFIN_EXPECT_ISOLATION=1 turns the skip into
+# the failure it should be on a machine that promises a working sandbox.
+@requires_a_working_sandbox
 def test_a_long_shell_result_shows_its_last_lines(chat):
     """seq 1 400: stdout (1.9 kB escaped) fits the 2000-character display
     slice, the envelope fields after it do not -- so the slice is no longer
@@ -162,6 +171,7 @@ def test_a_long_shell_result_shows_its_last_lines(chat):
         == ["398", "399", "400"], text
 
 
+@requires_a_working_sandbox
 def test_a_result_cut_for_display_says_so_and_shows_its_head(chat):
     session = chat(args=BYPASS)
     assert session.turn("do-bash seq 1 2000") == "idle"

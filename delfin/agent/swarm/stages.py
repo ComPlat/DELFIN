@@ -21,6 +21,13 @@ For each member of a run whose session has ended and that is not final:
   4. a member that ended without asking is resumed once with a note asking
      for them (``<tid>.asked``); ending a second time without asking makes
      it final, and says so;
+  4b. a member whose worktree carries a COPY OF THE TREE beside its own (a
+     ``.green-*/`` or ``.redbase-*/`` made for a red/green comparison) is not
+     counted dirty for it: the copy is moved, never deleted, under
+     ``scratch/moved-out-of-the-tree/``, one ``tree_copy_moved`` event is
+     recorded and ``scratch/MOVED.md`` says where it went. A member whose only
+     loose paths were copies then finishes normally, and one that also carries
+     real work is resumed with the note below about what is left;
   5. a member whose session ended ``empty`` or ``max_tokens`` -- a stop
      reason that submitted nothing -- while its role's deliverable file is
      missing is resumed ONCE with a note naming it (``<tid>.deliverable_asked``);
@@ -42,6 +49,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+from pathlib import PurePosixPath
 
 from . import landcheck, realrun, wave
 
@@ -215,6 +223,111 @@ def _listing(paths: list[str]) -> str:
                     if len(paths) > _DIRTY_SHOWN else "")
 
 
+#: Where a copy of the tree found in a member's worktree is put. Under
+#: ``scratch/`` because that is the one directory the stage never counts as
+#: uncommitted work (``uncommitted``) and that ``collect`` already carries to
+#: the integrator -- so a copy the stage moves out of the way stays readable
+#: by every member who inherits the package, and stops holding the member.
+_MOVED_DIR = "scratch/moved-out-of-the-tree"
+
+
+def _is_a_copy_of_the_tree(wt: Path, rel: str) -> bool:
+    """Whether the directory ``rel`` below the member's worktree carries the
+    repository's top-level names: the names ``git ls-tree`` lists for the
+    worktree's own HEAD.
+
+    The field case (backlog 31, 2026-12-06): a member made ``.green-1/`` and
+    ``.redbase-1/`` -- copies of the tree to run one suite on the fixed and on
+    the base code -- inside its own worktree, ended, and was then held as
+    dirty for hours with nobody told. The stage cannot read a member's mind
+    about what is "work", but it CAN recognise the one shape that is not: a
+    directory that carries the same top-level entries the repository itself
+    has.
+
+    Two names have to match, not one, so a directory holding a single
+    coincidentally-named file (``README``) is not mistaken for a tree: a
+    member's real work is not moved, and the cost of missing a copy is the
+    old behaviour (the resume note now says where such copies belong)
+    whereas the cost of moving real work would be a silently disarmed hold.
+
+    Answers False when git cannot list the tree: a check that cannot run must
+    not move anything.
+    """
+    try:
+        listing = wave._git(wt, "ls-tree", "--name-only", "HEAD", cwd=wt)
+    except (subprocess.CalledProcessError, OSError):
+        return False
+    top = {n for n in listing.splitlines() if n.strip() and "/" not in n}
+    if len(top) < 2:
+        # No HEAD (a repository whose first commit never happened), or a tree
+        # with nothing to compare against: nothing to recognise a copy BY.
+        return False
+    from . import member_files
+    entries = {PurePosixPath(p).name for p in member_files.list_dirs(wt, rel)}
+    entries |= {PurePosixPath(p).name for p in member_files.list_files(wt, rel)}
+    return len(top & entries) >= 2
+
+
+def _move_tree_copies(run: str, tid: str, wt: Path, paths: list[str]) -> tuple[list[str], list[str]]:
+    """Move every top-level copy of the tree in ``paths`` under
+    ``scratch/moved-out-of-the-tree/``, and return ``(kept, moved)``: the
+    paths still counted as work, and the paths that were moved.
+
+    Never deletes: a copy is a whole tree, and a member that made it may still
+    need it. The move keeps every file, records one ``tree_copy_moved`` event
+    naming what moved and where to, and leaves a note in
+    ``scratch/MOVED.md`` so the member reads where its copy went rather than
+    finding it gone. A copy that cannot be moved (a destination already
+    taken, a link, a cross-device rename) stays where it is and stays counted
+    as work: the hold then says what it always said, and nothing is lost.
+
+    Only a TOP-LEVEL directory that is a copy is moved -- ``.green-1/x`` is
+    not a candidate of its own, because its parent already answers for it.
+    ``git status --porcelain`` names an untracked directory with a trailing
+    slash (``?? .green-1/``, measured), so that slash is stripped before the
+    path is asked about, and the marker that carried it is accepted as well.
+    """
+    candidates = []
+    for p in paths:
+        rel = p[:-1] if p.endswith("/") else p
+        if "/" in rel:
+            continue
+        if _is_a_copy_of_the_tree(wt, rel):
+            candidates.append((p, rel))
+    if not candidates:
+        return paths, []
+    from . import member_files
+    moved: list[str] = []
+    moved_markers: set[str] = set()
+    for marker, rel in candidates:
+        dest = f"{_MOVED_DIR}/{rel}"
+        try:
+            member_files.mkdir(wt, _MOVED_DIR)
+            member_files.rename_dir(wt, rel, dest)
+        except (OSError, member_files.MemberPathRefused):
+            # Left where it is, and still counted: the caller's hold covers it.
+            continue
+        moved.append(rel)
+        moved_markers.add(marker)
+    if not moved:
+        return paths, []
+    wave.record(run, "tree_copy_moved", tid, moved=moved[:50], n=len(moved),
+                to=_MOVED_DIR)
+    body = ("# Copies of the tree moved out of the way\n\n"
+            "These directories were copies of this repository, not work to commit,\n"
+            "so the stage moved them under scratch/ instead of holding you for them:\n\n"
+            + "".join(f"- {m} -> {_MOVED_DIR}/{m}\n" for m in moved) + "\n"
+            "Nothing was deleted; every file is still there. Keep such copies under\n"
+            "`scratch/` next time, where they are ignored and cost you no hold.\n")
+    try:
+        member_files.write_text(wt, "scratch/MOVED.md", body, make_dirs=True)
+    except OSError:
+        # The move stands; only the note about it did not land. The event says
+        # the same thing where a person reads it.
+        pass
+    return [p for p in paths if p not in moved_markers], moved
+
+
 #: The note a member is started again with after its first start failed. It
 #: never reached a turn, so there is nothing of its own to read back.
 _START_AGAIN = ("Your first start ended before your first turn (a start-up "
@@ -247,8 +360,19 @@ Your worktree has uncommitted changes in {files}. Commit the work that
 belongs to your task (git add the files, git commit with a message that says
 what it does), or discard what does not belong (git checkout / rm), then end.
 Nothing of it survives otherwise: a member whose worktree is dirty when its
-session ends is held, and its files are named to the integrator instead of
-being handed on as work.
+session ends is held, its files are named to the integrator instead of being
+handed on as work, and a person is told it is waiting.
+
+Keep anything that is NOT your task's work out of the tracked tree, because a
+copy of the tree counts as uncommitted work and holds you:
+- working notes, logs and throwaway scripts go under `scratch/`, which is
+  ignored here and never counted;
+- a copy of the tree for a red/green or base comparison does NOT belong in
+  this worktree at all -- put it OUTSIDE it: `enter_worktree(base_ref="<the
+  base commit>")` gives you one, or `mkdir -p /tmp/<name>-base && git archive
+  <base commit> | tar -x -C /tmp/<name>-base` makes a plain copy there. Either
+  way it is outside the tree, so nothing you leave in it is your branch's
+  business.
 """
 
 
@@ -263,14 +387,39 @@ def _dirty(run: str, tid: str, paths: list[str], wt: Path) -> dict:
     event, writes ``scratch/UNCOMMITTED.md`` into the member's own worktree
     (so the existing ``collect`` path -- ``wave._copy_in`` reads
     ``scratch/`` -- carries the names into the integrator's
-    ``scratch/arms/<tid>/``), and returns the stage action. Nothing here
-    marks the member final: ``stages.advance`` skips a member carrying this
-    marker the way it skips a stopped one, ``wave.status`` reports it as
-    ``dirty``, and only a resume goes on from it. The worktree itself is
-    never touched beyond that file: the work stays where the member left it.
+    ``scratch/arms/<tid>/``), files ONE attention item naming the run, the
+    member and the paths, and returns the stage action. Nothing here marks the
+    member final: ``stages.advance`` skips a member carrying this marker the
+    way it skips a stopped one, ``wave.status`` reports it as ``dirty``, and
+    only a resume goes on from it. The worktree itself is never touched beyond
+    that file: the work stays where the member left it.
+
+    Why the attention item (backlog 31, 2026-12-06): the hold was visible in
+    ``wave status`` and in the run's event log, and nobody reads either on a
+    schedule -- a member held from 2026-12-06 stayed held for hours across two
+    waves and no person was told. The item goes through
+    ``guard._attention``, the one seam every other swarm alert of this tick
+    uses, and it is filed ONCE per hold: the caller has already tried the
+    resume, and this is the ending after it.
+
+    A filing that fails is not swallowed: it is recorded as
+    ``attention_undelivered`` in the run's own log, so a person reading the
+    run sees that the alert about this hold never went out. Silence would be
+    the defect the item exists to fix.
     """
     _mark(run, tid, "dirty", "\n".join(paths) + "\n")
     wave.record(run, "member_dirty", tid, files=paths[:50], n=len(paths))
+    title = f"Swarm {run}/{tid}: held as dirty ({len(paths)} path(s))"
+    detail = (f"{run}/{tid} ended twice with work its worktree still carried and "
+              f"its branch did not: {_listing(paths)}. It is held, not final; "
+              "nothing of it lands until a person resumes it. The work is in "
+              f"{wt}.")
+    try:
+        from . import guard                        # lazy: guard imports stages
+        guard._attention("session_state", title, detail)
+    except Exception as exc:                       # noqa: BLE001 - reported, not hidden
+        wave.record(run, "attention_undelivered", tid,
+                    what="dirty hold", error=f"{type(exc).__name__}: {str(exc)[:160]}")
     body = ("# Uncommitted work\n\n"
             f"This member ended twice with work its worktree still carried and its\n"
             f"branch did not: {_listing(paths)}\n\n"
@@ -749,6 +898,19 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None,
         deferred = (res.get("stop_reason") in _UNANSWERED_STOPS
                     and not wave._member_file(wt, _deliverable(tid)))
         loose = [] if deferred else uncommitted(wt)
+        if loose:
+            # A copy of the whole tree beside the member's own is not work to
+            # commit, and holding the member for one is the field case of
+            # backlog 31 (2026-12-06: `.green-*`/`.redbase-*` copies held a
+            # member for hours with nobody told). It is moved under scratch/
+            # -- never deleted -- before anything is decided about the ending,
+            # so a member whose only loose paths were copies finishes normally:
+            # the move empties ``loose`` and the block below is skipped for it.
+            loose, moved = _move_tree_copies(run, tid, wt, loose)
+            if moved:
+                done.append({"id": tid, "did": "tree copies moved",
+                             "why": f"{len(moved)} copy(ies) of the tree moved to "
+                                    f"{_MOVED_DIR}"})
         if loose:
             if not (d / f"{tid}.dirty_resumed").exists():
                 _mark(run, tid, "dirty_resumed", "\n".join(loose) + "\n")
