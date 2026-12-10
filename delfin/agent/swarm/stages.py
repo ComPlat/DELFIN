@@ -198,10 +198,15 @@ _NESTED_UNREADABLE_MARK = "\x00nested-scan-unreadable"
 _SCAN_MARKS = (_NESTED_BUDGET_MARK, _NESTED_UNREADABLE_MARK)
 
 
-def nested_repo_roots(wt) -> list[str]:
+def nested_repo_roots(wt, base: str | None = None) -> list[str]:
     """The directories BELOW the root of ``wt`` that are themselves a git
     repository: another worktree, a clone, a nested repository, a bare
     repository, a git directory ``GIT_DIR=`` pointed somewhere.
+
+    *base* is the commit the harness cut the member's branch from
+    (``task["base"]``). Given, it is the only thing the submodule exemption
+    reads; omitted, :func:`_base_commit` falls back to the branch reflog and
+    the walk holds every gitlink (see :func:`_committed_gitlinks`).
 
     The member's own ``.git`` is the root and is not one of these; a link is
     never followed (``member_files``' rule for every harness read of a member
@@ -299,7 +304,7 @@ def nested_repo_roots(wt) -> list[str]:
                 and member_files.entry_kind(wt, f"{rel}/refs") in ("dir", "link"))
 
     try:
-        committed = _committed_gitlinks(wt)
+        committed = _committed_gitlinks(wt, base)
 
         # A gitlink the worktree COMMITS under ``scratch/`` is not a report: it
         # is a repository the member added, and the walk below skips
@@ -416,11 +421,21 @@ def _base_commit(wt) -> str:
     for line in log.splitlines():
         sha, _, subject = line.partition(" ")
         if subject.startswith("branch: Created from") and sha:
+            # "Created from HEAD" names NO base: it is what `git checkout -b`
+            # writes, and the commit it carries is the member's own tip. Answer
+            # nothing rather than that commit -- a base equal to the tree the
+            # exemption is asked about exempts anything the member commits.
+            # Measured 2026-12-10: a member that committed its own submodule
+            # and then renamed its branch answered `uncommitted() == []`.
+            # `wave._launch` records the real ref ("Created from main", "from
+            # <sha>"), so only a base that was never recorded is lost here.
+            if subject.split()[-1] == "HEAD":
+                return ""
             return sha
     return ""
 
 
-def _committed_gitlinks(wt) -> set[str]:
+def _committed_gitlinks(wt, base: str | None = None) -> set[str]:
     """The paths the BASE commit already declares as submodules: a gitlink
     (mode 160000) in it **and** a ``path =`` entry for it in its
     ``.gitmodules``.
@@ -434,11 +449,29 @@ def _committed_gitlinks(wt) -> set[str]:
     ``uncommitted() == []`` with the clone the member made on disk.
 
     The question the hold asks is "did this member ADD a repository", so the
-    comparison has to be against the tree it started from: the fork point
-    between the worktree's ``HEAD`` and the commit its branch was cut from.
-    A submodule the base already carries is the task's own dependency and
-    stays exempt (holding it holds every task that legitimately uses one);
-    a gitlink the member's own commits introduced is held.
+    comparison has to be against the tree it started from. A submodule the
+    base already carries is the task's own dependency and stays exempt
+    (holding it holds every task that legitimately uses one); a gitlink the
+    member's own commits introduced is held.
+
+    *base* is the harness's own answer (``task["base"]``, resolved and
+    validated by ``_harness_base``), and it is what the product passes. The
+    reflog fallback is for a tree nobody launched, and it is NOT equally
+    trustworthy: the entry it reads is a ref the member can move.
+    ``git checkout -b`` writes a fresh reflog whose first line is ``branch:
+    Created from HEAD``, and ``_base_commit`` then answers the member's own
+    ``HEAD``. Measured 2026-12-10 on a throwaway repository: a member that
+    committed a submodule of its own and renamed its branch answered
+    ``uncommitted() == ['inner/']`` without the rename and ``[]`` with it --
+    the exemption comparing the member's tree with itself.
+
+    So the fallback does not grant an exemption at all: a base this function
+    read for itself is used only when it is an ANCESTOR of ``HEAD`` that is
+    not ``HEAD``. Anything else -- ``HEAD`` itself, a commit that is not an
+    ancestor (a member pointing its branch at another tree) -- answers the
+    empty set, and the caller holds. Failing closed here costs a member with
+    a legitimately declared submodule a second look; failing open ships a
+    repository nobody asked for.
 
     ``.gitmodules`` is read from the SAME commit as the gitlinks, and both
     halves are required: a gitlink with no entry there is a nested
@@ -448,11 +481,53 @@ def _committed_gitlinks(wt) -> set[str]:
     caller then holds such a tree, which is the direction that costs a member
     a second look rather than passing a repository nobody asked for.
     """
-    base = _base_commit(wt)
-    gitlinks = _gitlinks(wt, base)
+    if base is not None:
+        # The harness's own base: resolved and validated by `_harness_base`
+        # before it arrives here, so it is used as given.
+        trusted = base
+    else:
+        trusted = _base_commit(wt)
+        if trusted and not _is_strict_ancestor(wt, trusted):
+            trusted = ""             # a ref the member moved: no exemption
+    gitlinks = _gitlinks(wt, trusted)
     if not gitlinks:
         return set()
-    return gitlinks & _gitmodules_paths(wt, base)
+    return gitlinks & _gitmodules_paths(wt, trusted)
+
+
+def _is_strict_ancestor(wt, commit: str) -> bool:
+    """Whether *commit* is an ancestor of ``HEAD`` (``HEAD`` itself included).
+
+    The question :func:`_committed_gitlinks` asks before it trusts a base it
+    read from the branch reflog: a commit that is not an ancestor means the
+    branch was pointed at another tree, which is not a starting point.
+
+    ``HEAD`` itself is allowed here, because the ordinary case needs it -- a
+    member that has not committed yet has ``HEAD == base``, and the exemption
+    for a submodule the base declares must still hold there. The case that
+    must NOT be trusted is a different one, and it is caught where it belongs:
+    ``_base_commit`` answers "" when the reflog says the branch was created
+    from ``HEAD``, which is what ``git checkout -b`` writes.
+
+    A git that will not answer reads as "not an ancestor", the fail-closed
+    direction: no exemption is granted on a question nobody answered.
+    """
+    if not commit:
+        return False
+    try:
+        head = wave._git(Path(wt), "rev-parse", "HEAD", cwd=Path(wt)).strip()
+        if not head:
+            return False
+        if head == commit:
+            return True              # no commit yet: the base IS the tip
+        wave._git(Path(wt), "merge-base", "--is-ancestor", commit, head,
+                  cwd=Path(wt))
+    except (subprocess.CalledProcessError, OSError):
+        return False
+    # `merge-base --is-ancestor` says it with the EXIT CODE and prints nothing;
+    # a call that returned at all answered yes (a no raises above).
+    return True
+
 
 
 def _gitlinks(wt, rev: str) -> set[str]:
@@ -507,7 +582,7 @@ def _gitmodules_paths(wt, rev: str) -> set[str]:
     return paths
 
 
-def uncommitted(wt) -> list[str]:
+def uncommitted(wt, base: str | None = None) -> list[str]:
     """The tracked changes and untracked files in a member's worktree that
     git would commit, ``scratch/`` and everything git ignores excluded, PLUS
     any repository nested inside the tree (``nested_repo_roots``).
@@ -546,7 +621,7 @@ def uncommitted(wt) -> list[str]:
     add`` a name that does not exist, and is also never called clean on a tree
     nobody finished reading.
     """
-    roots = nested_repo_roots(wt)
+    roots = nested_repo_roots(wt, base)
     marks = [r for r in roots if r in _SCAN_MARKS]
     nested = [f"{rel}/" for rel in roots if rel not in _SCAN_MARKS]
     try:
@@ -796,7 +871,8 @@ def _scan_marks(paths: list[str]) -> list[str]:
     return [m for m in _SCAN_MARKS if m in present]
 
 
-def _paths_git_names_as_trees(paths: list[str], wt) -> list[str]:
+def _paths_git_names_as_trees(paths: list[str], wt,
+                              base: str | None = None) -> list[str]:
     """The paths among ``paths`` that are BOTH named as a directory by git (a
     trailing ``/``) and confirmed a repository by :func:`nested_repo_roots`.
 
@@ -820,12 +896,13 @@ def _paths_git_names_as_trees(paths: list[str], wt) -> list[str]:
     """
     if wt is None:
         return []
-    found = {r for r in nested_repo_roots(wt) if r not in _SCAN_MARKS}
+    found = {r for r in nested_repo_roots(wt, base)
+             if r not in _SCAN_MARKS}
     return [p for p in paths
             if p.endswith("/") and p.rstrip("/") in found]
 
 
-def _dirty_note(paths: list[str], wt=None) -> str:
+def _dirty_note(paths: list[str], wt=None, base: str | None = None) -> str:
     """The note a member is resumed with, one paragraph per kind of path in
     it: a second repository is moved out, anything else is committed, and a
     scan that could not finish (or could not look) says which.
@@ -840,7 +917,7 @@ def _dirty_note(paths: list[str], wt=None) -> str:
     repository (see :func:`_paths_git_names_as_trees`); it is required for
     that paragraph and for nothing else.
     """
-    trees = _paths_git_names_as_trees(paths, wt)
+    trees = _paths_git_names_as_trees(paths, wt, base)
     rest = [p for p in paths if p not in trees]
     marks = _scan_marks(paths)
     rest = [p for p in rest if p not in _SCAN_MARKS]
@@ -856,7 +933,8 @@ def _dirty_note(paths: list[str], wt=None) -> str:
     return "".join(parts)
 
 
-def _dirty(run: str, tid: str, paths: list[str], wt: Path) -> dict:
+def _dirty(run: str, tid: str, paths: list[str], wt: Path,
+           base: str | None = None) -> dict:
     """Hold a member that ended with its worktree dirty a SECOND time.
 
     Writes ``<tid>.dirty`` carrying the paths, records one ``member_dirty``
@@ -888,7 +966,7 @@ def _dirty(run: str, tid: str, paths: list[str], wt: Path) -> dict:
     # The worktree, so only a path the scan confirms is labelled `nested:`.
     # Without it an untracked folder of ordinary files was labelled a second
     # repository here as well as in the note (measured 2026-12-08).
-    trees = _paths_git_names_as_trees(paths, wt)
+    trees = _paths_git_names_as_trees(paths, wt, base)
     rest = [p for p in paths if p not in trees and p not in _SCAN_MARKS]
     marks = _scan_marks(paths)
     # Each mark is its own line here, and only its own line: the file is what
@@ -1393,9 +1471,14 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None,
         # away (its stand-in writes a file outside scratch/, as a member that
         # answered nothing could). A member that ends unanswered WITH its
         # report is a plain ending and is checked here like any other.
+        # The harness's own base, not a ref the member could move
+        # (``_committed_gitlinks``): a submodule the run's base declares stays
+        # exempt, one the member committed is held -- and a member that
+        # renamed its branch cannot exempt its own tree by doing it.
+        base = _harness_base(task, wt)
         deferred = (res.get("stop_reason") in _UNANSWERED_STOPS
                     and not wave._member_file(wt, _deliverable(tid)))
-        loose = [] if deferred else uncommitted(wt)
+        loose = [] if deferred else uncommitted(wt, base)
         if loose:
             # A copy of the whole tree beside the member's own is not work to
             # commit, and holding the member for one is the field case of
@@ -1414,7 +1497,7 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None,
                 _mark(run, tid, "dirty_resumed", "\n".join(loose) + "\n")
                 wave.record(run, "dirty_resume", tid, files=loose[:50], n=len(loose))
                 try:
-                    got = wave.resume(run, tid, _dirty_note(loose, wt),
+                    got = wave.resume(run, tid, _dirty_note(loose, wt, base),
                                       wait_max_s=_stage_wait_s())
                 except wave.WaitTimeout:
                     # Without the resume the note never reached the member;
@@ -1433,7 +1516,7 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None,
                 done.append({"id": tid, "did": "resumed: uncommitted work",
                              "why": f"{len(loose)} uncommitted path(s)"})
                 continue
-            done.append(_dirty(run, tid, loose, wt))
+            done.append(_dirty(run, tid, loose, wt, base))
             continue
         # A session that ended ``empty``/``max_tokens`` answered nothing.
         # If the member's deliverable (the report its role owes, mechanical

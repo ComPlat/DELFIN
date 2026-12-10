@@ -463,6 +463,6 @@ def test_a_git_that_cannot_answer_still_reports_the_tree(tmp_path, monkeypatch):
     assert "other-repo/" in got, got
     # A scan that could not finish is carried the same way.
     monkeypatch.setattr(stages, "nested_repo_roots",
-                        lambda wt: [stages._NESTED_BUDGET_MARK])
+                        lambda wt, base=None: [stages._NESTED_BUDGET_MARK])
     assert stages._NESTED_BUDGET_MARK in stages.uncommitted(tree)
 
