@@ -9,7 +9,7 @@ twice ("own file (see above)", for the Ir and Fe/Sc entries) applies to
 the next cost class: the three variants live here alone, so the slowest
 one no longer rides on the parent file's budget.
 
-The assertions are unchanged from the parent suite; only the budget
+The assertions are those of the parent suite (all five tests); only the budget
 context moved.  Nothing reads this machine: the converter is driven on
 in-memory SMILES, and no host facility is asked for.
 """
@@ -134,3 +134,30 @@ def test_determinism_across_runs(entry):
     assert len(r1) == len(r2), (
         f"{entry['name']!r}: count drift {len(r1)} vs {len(r2)}"
     )
+
+
+@pytest.mark.timeout(120)
+@pytest.mark.parametrize("entry", ENTRIES)
+def test_topology_invariants_for_every_output(entry):
+    """Every output XYZ must pass the graph-based topology gate.
+
+    The fifth test the parent suite ran on these entries; moving them out
+    without it would have dropped the one check on the built geometry.
+    """
+    from rdkit import Chem
+    from delfin.smiles_converter import (
+        _verify_topology_from_graph,
+        _normalize_metal_smiles,
+    )
+
+    smi = entry["smiles"]
+    norm = _normalize_metal_smiles(smi) or smi
+    mol = Chem.MolFromSmiles(norm)
+    if mol is None:
+        pytest.skip(f"{entry['name']!r}: SMILES failed to parse for template")
+    mol = Chem.AddHs(mol)
+
+    for xyz, lbl in _built(smi):
+        assert _verify_topology_from_graph(xyz, mol), (
+            f"{entry['name']!r}: output isomer {lbl!r} fails graph gate"
+        )
