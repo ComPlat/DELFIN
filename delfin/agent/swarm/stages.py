@@ -51,7 +51,7 @@ import time
 from pathlib import Path
 from pathlib import PurePosixPath
 
-from . import landcheck, realrun, wave
+from . import landcheck, proposal, realrun, wave
 
 MAX_PARALLEL_RUNS = 6
 #: A member whose session ended on an endpoint error (a 503, a quota, a
@@ -1308,6 +1308,17 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None,
         if wave.stopped_by_a_person(run, tid):
             done.append({"id": tid, "did": "held",
                          "why": "stopped by a person: not resumed and not marked final"})
+            continue
+        # A member that found it could not go on wrote a request instead of
+        # guessing (``proposal.REQUEST_REL``). The tick took it into the inbox
+        # and set this marker; the member waits for a person's answer -- it is
+        # neither ended nor final, and nothing here asks it for more work.
+        # ``proposal.decide`` is what clears the marker, on an answer.
+        if (d / f"{tid}.{proposal.HOLD_MARK}").exists():
+            done.append({"id": tid, "did": "held on a request",
+                         "why": "a person's decision is owed: `delfin-agent swarm "
+                                "wave decisions` lists it, `wave decide <id> yes` "
+                                "answers it"})
             continue
         wt = Path(a["worktree"])
         res = wave._last_result(Path(a["log"]))

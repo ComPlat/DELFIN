@@ -283,6 +283,28 @@ def configure_parser(
     w.add_argument("--every", type=int, default=1, help="Minutes between ticks")
     w.add_argument("--systemd", action="store_true",
                    help="As a systemd user service that survives a reboot")
+    wsub.add_parser(
+        "decisions",
+        help="The requests waiting for a person (one per line, oldest first)",
+        description=("The decision inbox (delfin/agent/swarm/proposal.py): what a "
+                     "member could not do and asked instead of guessing, and what "
+                     "the swarm proposed and did not do. Read-only. Answer one with "
+                     "`swarm wave decide <id> yes|no|<option> --by YOU`. A damaged "
+                     "store is refused by name, never reported as empty."))
+    w = wsub.add_parser(
+        "decide",
+        help="Answer one request: yes|no|<option>. The person's command",
+        description=("delfin/agent/swarm/proposal.py: records WHO answered and WHEN "
+                     "in the append-only store, then acts -- `yes` resumes the member "
+                     "with the answer as its note (or starts the proposed round once), "
+                     "`no` closes the request and leaves the member held. Only a person "
+                     "types this; no stage and no tick answers a request."))
+    w.add_argument("id", help="The request id, as `swarm wave decisions` prints it")
+    w.add_argument("answer", help="yes, no, or one of the request's own options")
+    w.add_argument("--by", required=True,
+                   help="Who decided (a person; recorded with the answer)")
+    w.add_argument("--note", default="",
+                   help="What to tell the member (its note on a resume)")
     w = wsub.add_parser("land", help="Check, review and (with --push) open members' PRs",
                         description="delfin/agent/swarm/land.py: --calibrate [MODEL ...] and "
                                     "--calibrate-pair [A B] measure the reviewers first.")
@@ -556,6 +578,34 @@ def _cmd_wave(args: argparse.Namespace) -> int:
     elif verb == "guard":
         out = (M.h_guard_install(args.every, args.systemd) if args.action == "install"
                else M.h_guard_remove())
+    elif verb == "decisions":
+        from .swarm import proposal
+        try:
+            rows = proposal.open_requests()
+        except proposal.StoreDamaged as exc:
+            print(json.dumps({"error": str(exc)}, indent=1))
+            return 1
+        if not rows:
+            print("no request is waiting for a person")
+            return 0
+        for r in rows:
+            print(f"{r.get('id')}  [{r.get('kind')}]  {r.get('run')}/{r.get('task')}")
+            print(f"    {r.get('question')}")
+            if r.get("options"):
+                print(f"    options: {', '.join(str(o) for o in r['options'])}")
+            if r.get("recommendation"):
+                print(f"    recommended: {r['recommendation']}")
+        return 0
+    elif verb == "decide":
+        from .swarm import proposal
+        try:
+            out = json.dumps(proposal.decide(args.id, args.answer, by=args.by,
+                                             note=args.note), indent=1)
+        except proposal.RequestRefused as exc:
+            print(json.dumps({"error": str(exc)}, indent=1))
+            return 1
+        print(out)
+        return 0
     else:
         print("delfin-agent swarm wave VERB -- see --help")
         return 2
