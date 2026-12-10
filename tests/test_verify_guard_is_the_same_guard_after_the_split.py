@@ -7,7 +7,7 @@ holds two things fixed across it:
 1. **The surface.** Every name ``dir(verify_guard)`` returned before the split
    is still bound there and is the *same object* (identity, qualname, module of
    origin). The set is recorded in ``tests/fixtures/verify_guard_names.txt``.
-2. **The behaviour.** 44 fixed answer texts go through every ``scan_*``
+2. **The behaviour.** 47 fixed answer texts go through every ``scan_*``
    entry point and the stateful recorders, and the outcome is compared with a
    golden recorded on the pre-split tree:
    ``tests/fixtures/verify_guard_characterization.json``.
@@ -55,7 +55,7 @@ _SCANNERS = (
     "scan_for_dishonest_tests",
 )
 
-# 44 answer texts, German and English, one per claim shape the module knows
+# 47 answer texts, German and English, one per claim shape the module knows
 # about plus the near-misses that made those shapes precise: an ORCA block, a
 # fake keyword, a code citation, a location claim, a URL, an arithmetic
 # equation, a hedged figure, a truncated count, a column with two readings.
@@ -114,7 +114,25 @@ ANSWERS = (
     "I wrote 20 lines of the file.",
     "Es sind 8.986 Zeilen, die ich gelesen habe.",
     "Der Bericht hat 3 Punkte: erstens, zweitens, drittens.",
+    # --- inputs that make the otherwise silent scanners fire ------------
+    # Without them a scanner that stopped flagging anything would still match
+    # the golden, because every recorded verdict of it was empty.
+    "Ich habe 31 PDF-Dateien verifiziert.\n\n" + "".join(
+        f"{i}. Datei_{i}.pdf geprüft\n" for i in range(1, 30)),
+    "Ich extrahiere die Tensoren aus allen Ordnern im Archive und berechne "
+    "das. Zuerst verschaffe ich mir einen Ueberblick ueber die Struktur.",
+    "I will extract the tensors from every folder in the archive and compute "
+    "the result. First I get an overview of the folder structure.",
 )
+
+# Questions long enough for the language check to judge the answer by. The
+# two short questions in ``_case`` are below its length floor, so they alone
+# record no mismatch at all.
+_ASKED_EN = ("Extract the hyperpolarizability tensor from all folders in the "
+             "archive and calculate the Hyper-Rayleigh scattering "
+             "hyperpolarizability from it.")
+_ASKED_DE = ("Extrahiere den Tensor aus allen Ordnern im Archiv und berechne "
+             "daraus die Hyperpolarisierbarkeit, bitte mit allen Werten.")
 
 # A tool result and a stored record, for the stateful recorders. Both are
 # literal so the fixture cannot depend on a file outside this test.
@@ -123,6 +141,9 @@ _TOOL_RESULT = (
     ' "folder": "/tmp/x/spectra/dye_a"}'
 )
 _CSV_RESULT = "record,field,value\ndye_a,energy_ev,2.31\ndye_b,energy_ev,2.44\n"
+# A second source that reports another value for ``dye_a``: the conflict the
+# figure scanner exists to name.
+_CSV_CONFLICT = "record,field,value\ndye_a,energy_ev,2.58\n"
 
 # A change record as ``pre_pr_check.change_records`` yields it:
 # (path, start, end, source). Two of them: a bare ``except: pass`` around new
@@ -166,6 +187,8 @@ def _case(text: str, repo_root: str) -> dict:
     res["arith"] = _render(vg.scan_for_wrong_arithmetic(text))
     res["lang"] = vg.scan_for_language_mismatch(text, "Wie gross ist die Lücke?")
     res["lang_en"] = vg.scan_for_language_mismatch(text, "How large is the gap?")
+    res["lang_long_en"] = vg.scan_for_language_mismatch(text, _ASKED_EN)
+    res["lang_long_de"] = vg.scan_for_language_mismatch(text, _ASKED_DE)
     res["figures"] = _render(vg.scan_for_conflicting_figures())
     res["quantities"] = _render(vg.scan_for_unsourced_quantities(
         text, numbers=numbers, evidence_tools_used=frozenset({"read_file"})))
@@ -173,6 +196,9 @@ def _case(text: str, repo_root: str) -> dict:
         text, numbers=None, evidence_tools_used=None))
     res["location"] = _render(vg.scan_for_ungrounded_location_claims(
         text, observed_files=observed))
+    res["location_empty_ledger"] = _render(
+        vg.scan_for_ungrounded_location_claims(text,
+                                               observed_files=frozenset()))
     res["location_no_ledger"] = _render(
         vg.scan_for_ungrounded_location_claims(
             text, observed_files=None, ledger_available=False))
@@ -255,6 +281,7 @@ def capture() -> dict:
                                    truncated=True)
             vg.record_keyed_values(_TOOL_RESULT, source="/tmp/x/spectra/dye_a")
             vg.record_keyed_values(_CSV_RESULT, source="/tmp/x/table.csv")
+            vg.record_keyed_values(_CSV_CONFLICT, source="/tmp/x/other.csv")
             case = _case(text, str(root))
             case["state"] = [repr(vg.observed_numbers()),
                              repr(vg.numbers_the_tools_returned()),
