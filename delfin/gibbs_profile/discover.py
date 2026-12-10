@@ -44,7 +44,7 @@ from dataclasses import replace as _replace
 from pathlib import Path
 from typing import Optional, Sequence
 
-from delfin.agent.energy_profile import _FREE_LINES, _last
+from delfin.agent.energy_profile import _ELECTRONIC_LINES, _FREE_LINES, _last
 from delfin.gibbs_profile.orca_text import (
     input_echo, level_of_theory, normal_mode,
 )
@@ -216,9 +216,9 @@ _TERMINATED = "ORCA TERMINATED NORMALLY"
 #: energy-profile path uses; no second copy here).
 _XTB_GIBBS_EH = _FREE_LINES
 
-#: ``TOTAL ENERGY   -12.5 Eh`` -- xtb's electronic energy line.
-_XTB_E_EH = re.compile(
-    r"TOTAL ENERGY\s+(-?\d+\.\d+)\s+Eh", re.I)
+#: ``TOTAL ENERGY   -12.5 Eh`` -- xtb's electronic energy line, read from
+#: ``delfin.agent.energy_profile._ELECTRONIC_LINES`` like the free energy.
+_XTB_E_EH = _ELECTRONIC_LINES
 
 #: ``OPTIMIZATION RUN DONE`` / ``OPTIMIZATION DID NOT CONVERGE`` -- the
 #: optimizer's own verdicts (the words ``delfin.tools.result_checks`` reads),
@@ -309,8 +309,7 @@ def _electronic_eh(text: str, program: str) -> Optional[float]:
         from delfin.energies import electronic_energy_in_text
         return electronic_energy_in_text(text, "")
     if program == "xtb":
-        m = _XTB_E_EH.findall(text)
-        return float(m[-1]) if m else None
+        return _last(_XTB_E_EH, text)
     return None
 
 

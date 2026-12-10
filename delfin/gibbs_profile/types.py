@@ -49,11 +49,8 @@ SCHEMA = "delfin-gibbs-profile/1"
 #: Hartree -> kcal/mol, from DELFIN's one table of conversion factors.
 HARTREE_TO_KCAL = _units.HARTREE_TO_KCAL_MOL
 
-#: Molar gas constant in kcal/(mol K) (CODATA 2018: 8.314462618 J/(mol K)).
-#: No canonical R exists to import: DELFIN spells it in five places, four
-#: agreeing and ``tools/adapters/crest_ensemble.py`` differing in the eighth
-#: digit. This is the one this package uses, and the one place to change.
-R_KCAL = 8.314462618 / 4184.0
+#: Molar gas constant in kcal/(mol K), from DELFIN's one table of constants.
+R_KCAL = _units.GAS_CONSTANT_KCAL_MOL_K
 
 #: Below this magnitude (cm^-1) an imaginary mode on a minimum is a warning,
 #: not a refusal. Measured case: an Rh2 carbene optimised as a minimum
