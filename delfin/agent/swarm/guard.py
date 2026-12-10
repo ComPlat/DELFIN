@@ -663,12 +663,14 @@ def _log_stopped_before_boot(a: dict, boot: float) -> bool:
     """
     try:
         log = Path(a["log"])
+        if log.stat().st_mtime >= boot:
+            return False               # the cheap reading first: no parse of a live-era log
         if wave._last_result(log):
             # The session wrote its closing result line: it ENDED, it was not
             # cut. Its stage owns that ending; a resume here would give a
             # finished member new work.
             return False
-        return log.stat().st_mtime < boot
+        return True
     except (OSError, KeyError, TypeError):
         return False
 
