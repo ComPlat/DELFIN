@@ -147,3 +147,25 @@ def test_a_message_without_a_seq_cannot_reopen_old_numbers():
     send(view, 'order', {'order': ['ref']})
     send(view, 'order', {'seq': 4, 'order': ['ref']})
     assert got == [['mid']], got
+
+
+def test_a_pathway_naming_states_the_profile_lacks_is_not_kept():
+    """Python owns the route: a browser pathway may only name its states.
+
+    RED before: ``pathway:`` was kept as sent, so a stale or forged page put
+    ``ghost`` into the pathway list the owner receives.
+    """
+    got = []
+    view = make_view(on_pathways=got.append)
+    send(view, 'pathway', {'seq': 1, 'label': 'A',
+                           'states': ['ref', 'ghost', 'mid']})
+    assert [p.states for p in got[-1]] == [('ref', 'mid')], got
+    send(view, 'pathway', {'seq': 2, 'label': 'B', 'states': ['ghost']})
+    assert [p.label for p in view._pathways] == ['A'], view._pathways
+
+
+def test_a_selection_of_a_state_the_profile_lacks_is_dropped():
+    got = []
+    view = make_view(on_select=got.append)
+    send(view, 'select', {'seq': 1, 'state': 'ghost'})
+    assert got == [] and view._selected is None, (got, view._selected)

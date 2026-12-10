@@ -625,20 +625,25 @@ class ProfileView:
         if seq <= self._seen.get(kind, 0):
             return  # replay: the same message changes nothing
         self._seen[kind] = seq
+        known = {p.state for p in (self.profile.points if self.profile else ())}
         if kind == 'order' and isinstance(data.get('order'), list):
             names = [str(n) for n in data['order']]
             self._apply_order(names)
             self._refresh()
             if self.on_order:
                 self.on_order(list(self._order or names))
-        elif kind == 'select' and data.get('state'):
+        elif kind == 'select' and str(data.get('state') or '') in known:
             self._selected = str(data['state'])
             if getattr(self, '_viewer_out', None) is not None:
                 self._render_state(self._selected)
             if self.on_select:
                 self.on_select(str(data['state']))
         elif kind == 'pathway' and isinstance(data.get('states'), list):
-            states = [str(s) for s in data['states']]
+            # Only states of this profile: a stale or forged page must not
+            # write a name into the route its owner receives.
+            states = [str(s) for s in data['states'] if str(s) in known]
+            if not states:
+                return
             label = str(data.get('label') or 'A')
             pathway = Pathway(label=label, states=tuple(states))
             self._pathways = [p for p in self._pathways if p.label != label]
