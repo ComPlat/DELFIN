@@ -59,7 +59,10 @@ _JS_HEAD = r"""
   if (!svg || svg.__delfinProfileBound) { return; }
   svg.__delfinProfileBound = true;
 
-  var seq = 0;
+  // Python sends the script again after every redraw; the counter goes on
+  // from the last seq it accepted, or the first gesture after a redraw
+  // would carry a number Python already saw and be dropped as a replay.
+  var seq = __START_SEQ__;
   var base = svg.getAttribute("viewBox");
   if (!base) {
     var w = parseFloat(svg.getAttribute("width")) || 800;
@@ -339,14 +342,18 @@ _JS_CLICK = r"""
 """
 
 
-def profile_js(sync_css: str = 'gibbs-profile-sync') -> str:
+def profile_js(sync_css: str = 'gibbs-profile-sync',
+               start_seq: int = 0) -> str:
     """The script ``ProfileView`` sends through ``run_js``.
 
     ``sync_css`` names the class of the hidden ``Text`` whose nested
-    ``<input>`` receives the payloads. Pure string assembly: the browser
-    is never contacted here, so the string can be asserted on any machine.
+    ``<input>`` receives the payloads. ``start_seq`` is the highest seq
+    Python has accepted: the script's first gesture carries the next one.
+    Pure string assembly: the browser is never contacted here, so the
+    string can be asserted on any machine.
     """
     return (_JS_HEAD.replace('__SYNC_CSS__', sync_css)
+            .replace('__START_SEQ__', str(max(0, int(start_seq))))
             + _JS_ZOOM + _JS_CLICK)
 
 

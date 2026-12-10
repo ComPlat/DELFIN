@@ -217,3 +217,51 @@ def test_insert_mode_reports_the_two_clicked_states_and_then_ends(page):
     page.mouse.click(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
     page.wait_for_timeout(150)
     assert _sync(page).startswith('select:'), _sync(page)
+
+
+def test_a_click_after_a_redraw_still_reaches_python():
+    """Every redraw sends the script again; its counter must not restart.
+
+    ``_refresh`` replaces the SVG and re-runs ``profile_js``. A script whose
+    ``seq`` restarted at 0 wrote ``select:{"seq": 1}`` after the redraw, which
+    Python had already seen and dropped as a replay: after the first drag
+    every click was silently ignored.
+    """
+    api = pytest.importorskip('playwright.sync_api')
+    scripts = []
+    selected = []
+    view = ProfileView(on_select=selected.append, run_js=scripts.append)
+    view.show(_profile())
+    with api.sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page(viewport={'width': 1200, 'height': 700})
+
+        def load():
+            page.set_content(
+                '<div class="gibbs-profile-host">%s</div>'
+                '<div class="gibbs-pathway-live"></div>'
+                '<div class="%s"><input type="text" value=""></div>'
+                % (view._svg.value, SYNC_CSS))
+            script = [s for s in scripts if 'gibbs-profile-svg' in s][-1]
+            page.add_script_tag(content=script)
+
+        def click(state):
+            box = _bar_box(page, state)
+            page.mouse.click(box['x'] + box['width'] / 2,
+                             box['y'] + box['height'] / 2)
+            page.wait_for_timeout(100)
+            view.sync.value = _sync(page)      # what the widget forwards
+
+        try:
+            load()
+            click('s1')
+            click('s2')
+            assert selected == ['s1', 's2'], selected
+            # a reorder Python accepts -> redraw -> the script is sent again
+            view.sync.value = 'order:' + json.dumps(
+                {'seq': 3, 'order': ['s1', 'ref', 's2', 's3']})
+            load()
+            click('s3')
+        finally:
+            browser.close()
+    assert selected[-1] == 's3', selected

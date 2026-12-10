@@ -113,3 +113,37 @@ def test_no_url_outside_dashboard_origin():
     svg = _svg_profile(profile, _points_layout(profile))
     assert 'http://' not in svg and 'https://' not in svg, svg
     assert 'cdn.jsdelivr' not in svg, svg
+
+
+def _start_seq(script):
+    import re
+    found = re.search(r'var seq = (\d+);', script)
+    assert found, 'the script declares no counter'
+    return int(found.group(1))
+
+
+def test_the_script_sent_after_a_redraw_continues_the_counter():
+    """A redraw re-sends the script; its first gesture must not be a replay.
+
+    RED before: the script always started at ``seq = 0``, so the first click
+    after a drag carried a seq Python had already seen and was dropped.
+    """
+    scripts, selected = [], []
+    view = ProfileView(on_select=selected.append, run_js=scripts.append)
+    view.show(make_profile())
+    send(view, 'select', {'seq': 1, 'state': 'mid'})
+    send(view, 'select', {'seq': 2, 'state': 'ref'})
+    send(view, 'order', {'seq': 3, 'order': ['mid', 'ref', 'TS-1-xyz']})
+    script = [s for s in scripts if 'gibbs-profile-svg' in s][-1]
+    send(view, 'select', {'seq': _start_seq(script) + 1, 'state': 'mid'})
+    assert selected == ['mid', 'ref', 'mid'], selected
+
+
+def test_a_message_without_a_seq_cannot_reopen_old_numbers():
+    """A seq-less message is dropped; it used to reset the replay guard."""
+    got = []
+    view = make_view(on_order=got.append)
+    send(view, 'order', {'seq': 5, 'order': ['mid']})
+    send(view, 'order', {'order': ['ref']})
+    send(view, 'order', {'seq': 4, 'order': ['ref']})
+    assert got == [['mid']], got
