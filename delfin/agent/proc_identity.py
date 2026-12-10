@@ -53,27 +53,49 @@ def start_ticks(pid) -> Optional[int]:
         return None
 
 
+def boot_epoch() -> Optional[float]:
+    """The moment this machine booted, in seconds since the epoch (None off
+    Linux, or when ``/proc/stat`` cannot be read).
+
+    The ONE reader of ``/proc/stat``'s ``btime`` -- the boot moment, whole
+    seconds -- so the two questions that need it cannot drift apart:
+    :func:`start_epoch` converts a process's start ticks into a date with it,
+    and the swarm tick asks whether a member's log stopped growing BEFORE it
+    (a member the host's reboot ended, not the member's own ending).
+    ``tests/test_one_reader_of_a_process_start_time.py`` refuses a second
+    place that turns ticks into a date; this is the same rule one level down,
+    and the file is named there.
+    """
+    try:
+        for line in Path("/proc/stat").read_text(encoding="utf-8").splitlines():
+            if line.startswith("btime "):
+                return float(int(line.split()[1]))
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
 def start_epoch(pid) -> float | None:
     """When *pid* began, in seconds since the epoch, or None off Linux.
 
     :func:`start_ticks` counted from the boot moment ``btime`` that
-    ``/proc/stat`` names. It is comparable with a ``time.time()`` written
-    down by whoever started the process, which :func:`start_ticks` alone is
-    not: a record that holds only the wall-clock moment of its launch can
-    still tell its own process from a later holder of the same pid. The
-    resolution is one clock tick plus the second ``btime`` is rounded to.
+    ``/proc/stat`` names, which :func:`boot_epoch` is the one reader of. It is
+    comparable with a ``time.time()`` written down by whoever started the
+    process, which :func:`start_ticks` alone is not: a record that holds only
+    the wall-clock moment of its launch can still tell its own process from a
+    later holder of the same pid. The resolution is one clock tick plus the
+    second ``btime`` is rounded to.
     """
     ticks = start_ticks(pid)
     if ticks is None:
         return None
-    try:
-        hz = os.sysconf("SC_CLK_TCK")
-        for line in Path("/proc/stat").read_text(encoding="utf-8").splitlines():
-            if line.startswith("btime "):
-                return int(line.split()[1]) + ticks / float(hz)
-    except (OSError, ValueError, IndexError):
+    boot = boot_epoch()
+    if boot is None:
         return None
-    return None
+    try:
+        return boot + ticks / float(os.sysconf("SC_CLK_TCK"))
+    except (OSError, ValueError):
+        return None
 
 
 def _registered_start_ticks(pid: int) -> Optional[int]:

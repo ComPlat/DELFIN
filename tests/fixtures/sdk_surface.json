@@ -1,0 +1,52 @@
+{
+ "version": "0.1",
+ "public_names": [
+  "Agent",
+  "Event",
+  "Result",
+  "SDKError",
+  "SDK_VERSION",
+  "Session",
+  "connect",
+  "tool_names"
+ ],
+ "result_fields": [
+  "text",
+  "tool_calls",
+  "denials",
+  "usage",
+  "session_id",
+  "error"
+ ],
+ "event_fields": [
+  "type",
+  "data"
+ ],
+ "event_names": [
+  "context",
+  "dashboard.chat",
+  "error",
+  "notice",
+  "permission.asked",
+  "permission.resolved",
+  "reasoning.delta",
+  "reasoning.ended",
+  "reasoning.started",
+  "session.ended",
+  "session.info",
+  "session.state",
+  "session.updated",
+  "text.delta",
+  "text.ended",
+  "text.started",
+  "tool.denied",
+  "tool.ended",
+  "tool.started",
+  "turn.ended",
+  "turn.started",
+  "usage",
+  "user.message",
+  "wait",
+  "worker.ready"
+ ]
+}

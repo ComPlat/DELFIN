@@ -966,6 +966,12 @@ USER_STATE_RESOLVERS: tuple[tuple[str, str, str], ...] = (
     # pass rate there is indistinguishable from a real one, and the store
     # is append-only, so nothing later removes it.
     ("delfin.agent.bench_history", "default_root", "bench_history"),
+    # The manual indexes a search downloaded, kept between agent processes.
+    # A run that fetched a fixture manual's index must not leave it where the
+    # next real search reads it instead of the manual's own -- and a stale
+    # fixture index made four search tests answer from the previous test's
+    # documents rather than the ones it installed (measured 2026-12-08).
+    ("delfin.agent.search_sources", "_index_cache_dir", "cache/manual_index"),
 )
 
 #: Constants that point into the user's real ``~/.delfin`` DELIBERATELY:
