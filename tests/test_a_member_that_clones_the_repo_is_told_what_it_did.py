@@ -63,10 +63,28 @@ def _advance() -> dict:
     return {r["id"]: r for r in stages.advance(RUN)}
 
 
+def _other_repo(repo):
+    """A repository whose top-level names are NOT the member's tree's.
+
+    A clone of the member's own repository is a copy of the tree, which the
+    stage now moves aside under scratch/ instead of holding the member
+    (``_move_tree_copies``); the note below is for every other repository the
+    member leaves in its worktree, which that move leaves counted as work.
+    """
+    other = repo.root / "other"
+    other.mkdir()
+    _git("init", "-q", "-b", "main", cwd=other)
+    (other / "notes.txt").write_text("not this repository's tree\n")
+    _git("add", "-A", cwd=other)
+    _git("commit", "-qm", "other", cwd=other)
+    return other
+
+
 def _clone_inside(repo) -> None:
-    """A copy of the repository inside the member's worktree, as the field case
-    made one -- not committed, which is how a member leaves it."""
-    subprocess.run(["git", "clone", "-q", str(repo.wt), str(repo.wt / "baserepo")],
+    """A repository inside the member's worktree, as the field case made one --
+    not committed, which is how a member leaves it."""
+    subprocess.run(["git", "clone", "-q", str(_other_repo(repo)),
+                    str(repo.wt / "baserepo")],
                    check=True, capture_output=True)
 
 
@@ -106,8 +124,9 @@ def test_a_second_worktree_counts_as_a_repository_too(repo, resumed):
     check reads both forms, because a bare ``.git`` directory test would miss
     the linked worktree -- the shape that carries the same review problem.
     """
+    other = _other_repo(repo)
     _git("worktree", "add", "-q", "--detach", str(repo.wt / "basecopy"),
-         "origin/main", cwd=repo.wt)
+         "HEAD", cwd=other)
     _advance()
     assert resumed, "the member was not resumed"
     assert "basecopy/" in resumed[0], resumed[0]
