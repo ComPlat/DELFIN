@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, Optional, Tuple
 
 from delfin.tools._spec import ParamSpec
+from delfin.common.control_validator import SMILES_CONVERTER_MODES
 
 
 @dataclass(frozen=True)
@@ -101,6 +102,11 @@ def _build() -> None:
                 enum_source="control_validator.ORCA_SOLVENTS"))
     add(KeySpec("solvent_model", "str", "Implicit solvation model",
                 default="CPCM", enum=("CPCM", "SMD")))
+
+    # --- structure construction ---
+    add(KeySpec("smiles_converter", "str", "Structure constructor that builds the 3D geometry",
+                enum=SMILES_CONVERTER_MODES,
+                enum_source="control_validator.SMILES_CONVERTER_MODES"))
 
 
 def _ensure() -> None:
