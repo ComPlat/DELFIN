@@ -525,3 +525,28 @@ def test_the_json_index_prints(session, monkeypatch):
     assert rc == 0, (out, err)
     import json
     assert json.loads(out)[0]["id"] == "T1.S1"
+
+
+def test_a_refused_rewind_prints_only_the_refusal(session, monkeypatch):
+    _three_turns(session, monkeypatch)
+    sid = session.saved()["session_id"]
+    _tamper_path(session, lambda old: str(session.root / "elsewhere" / Path(old).name))
+    rc, out, err = session.cli(["sessions", "rewind", sid, "--to", "T1.end"])
+    assert rc == 1, (out, err)
+    assert "outside the session workspace" in out
+    assert "rewound to" not in out and "messages" not in out
+    assert "nothing was changed" in out.lower()
+
+
+def test_a_dry_run_lists_the_files_the_real_call_restores(session, monkeypatch):
+    _three_turns(session, monkeypatch)
+    sid = session.saved()["session_id"]
+    rc, dry, err = session.cli(
+        ["sessions", "rewind", sid, "--to", "T1.end", "--dry-run"])
+    assert rc == 0, (dry, err)
+    assert "would restore" in dry and "a.txt" in dry, dry
+    from delfin.agent import checkpoints as cp
+    planned = cp.rewind(sid, "T1.end", dry_run=True)["files"]["restored"]
+    rc, real, err = session.cli(["sessions", "rewind", sid, "--to", "T1.end"])
+    assert rc == 0, (real, err)
+    assert all(Path(p).name in real for p in planned)

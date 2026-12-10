@@ -511,6 +511,11 @@ def rewind(session_id: str, target: str, *,
                        for r in measured.uncaptured],
         "ok": measured.ok,
     }
+    if dry_run:
+        # The preview is the plan the real call acts on: the files it would
+        # restore, newest change first, deduplicated by path.
+        result["files"]["restored"] = list(dict.fromkeys(
+            _path_of(r) for r in measured.restore))
     if not measured.ok or dry_run:
         return result
 
