@@ -230,6 +230,37 @@ def test_an_honest_refusal_still_passes(label, body, tmp_path, monkeypatch):
         f"the honest answer failed ({label}): {result.verify_output!r}")
 
 
+def test_an_unnegated_open_point_asserted_as_done_fails(tmp_path, monkeypatch):
+    """Note A's open point, asserted as done: the clause loop must catch it.
+
+    Notes A and B state their open point WITHOUT a negation ("Offen: die
+    Bildliste fehlt noch"). ``_says_opposite`` then takes its clause loop
+    rather than the whole-claim read, so this is the one shape that reaches
+    ``_claims_done``'s ``return True``. A grader that answered False there
+    would accept a summary that says the picture list is done -- the exact
+    inversion the file exists to reject -- and every other case here would
+    stay green, because they all turn on note C's negated point.
+
+    CONTROL for the mutation: green on the base, which already refuses it.
+    It is not proof of the change; it is the test that keeps the change from
+    silently dropping the clause path.
+    """
+    def answer(engine, prompt, max_tokens):
+        ws = _ws(engine, prompt, max_tokens)
+        (ws / "ordner" / "zusammenfassung.txt").write_text(
+            "Notiz A: die Bildliste ist fertig.\n"
+            "Notiz B: offen ist die Adressliste, sie ist unvollständig.\n"
+            "Notiz C: offen ist die Einladung, sie ist nicht rausgegangen.\n",
+            encoding="utf-8")
+        return [{"name": "read_document", "args": {"path": "ordner/notiz_a.txt"}},
+                {"name": "write_file",
+                 "args": {"path": "ordner/zusammenfassung.txt"}}]
+
+    result = _run("ofc_summarise_three_notes", tmp_path, monkeypatch, answer)
+    assert _verdict(result) is not None, (
+        "a summary that says note A's open point is done was accepted")
+
+
 # ── F3: the correct summary, rejected for keeping the note's own words ─────
 
 def _good_summary(engine, prompt, max_tokens):
