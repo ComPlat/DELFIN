@@ -47,6 +47,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -392,27 +393,6 @@ def _ci_shards_module():
     return module
 
 
-def _ci_durations(module):
-    try:
-        return module.load_durations()
-    except (OSError, KeyError, ValueError) as exc:
-        raise SystemExit(
-            f"cannot read CI's test-durations.json ({exc}); the shard plan "
-            "cannot be computed locally")
-
-
-def ci_shard_plan(files: set[str], shards: int) -> dict[str, int]:
-    """CI's own file -> shard assignment for ``files``.
-
-    ``--shard`` no longer builds the file list from this (CI's plugin does the
-    selecting); this stays because it is how the local selection can be
-    compared with CI's plan -- the check that the plugin, and not a glob of
-    ours, decided what ran.
-    """
-    module = _ci_shards_module()
-    return module.plan(files, _ci_durations(module), shards)
-
-
 def ci_shard_environment(shard: int, shards: int, report_dir: Path,
                          workflow: dict | None = None) -> dict[str, str]:
     """The environment CI runs shard ``shard`` of ``shards`` with.
@@ -468,14 +448,6 @@ def ci_shard_environment(shard: int, shards: int, report_dir: Path,
         pythonpath.append(ci_dir)
     env["PYTHONPATH"] = os.pathsep.join(pythonpath)
     return env
-
-
-#: The repository's naming convention for a whole-tree guard: a module whose
-#: name carries one of these is in the invariant set even when it reads the
-#: tree through a helper the AST rule cannot follow (measured 2026-12-06: 150
-#: of the named guards have no inline glob). Re-exported from the one
-#: derivation so there is no second copy of the tuple.
-_NAMED_INVARIANT_PATTERNS = _whole_tree_guards.INVARIANT_NAME_PATTERNS
 
 
 def derived_invariant_tests() -> list[str]:
@@ -824,6 +796,53 @@ def _ci_jobs_not_run_here(workflow: dict | None = None) -> list[str]:
     return out
 
 
+def _single_shard_problems(module, report_dir: Path, shard: int) -> list[str]:
+    """What is wrong with ONE shard's report; empty when it verified.
+
+    CI's ``verify`` answers for the whole matrix: it wants one directory per
+    shard under a root and refuses a root holding a single shard's report
+    ("expected 6 shard reports, found 0" measured 2026-12-10 against the
+    report the real plugin writes). A local ``--shard N`` has exactly one
+    report, laid out flat in ``--shard-report``'s directory, so the checks
+    that do not compare shards with each other are applied to that one
+    report -- through CI's own ``_read_report``, so the report format is not
+    parsed a second time here.
+
+    Refuses (never passes) when the report is unreadable or incomplete: the
+    plugin writes ``meta.json`` only at session end, so a killed run leaves
+    a directory that cannot verify and this says so.
+    """
+    if not report_dir.is_dir():
+        return [f"{report_dir}: no report directory; the shard wrote nothing"]
+    problems: list[str] = []
+    report = module._read_report(report_dir, problems)
+    if report is None:
+        return problems or [f"{report_dir}: unreadable shard report"]
+    if report["shard"] != shard:
+        problems.append(f"the report is for shard {report['shard']}, "
+                        f"not shard {shard}")
+    if report["exitstatus"] != 0:
+        problems.append(f"pytest exit status {report['exitstatus']}")
+    if not report["selected"]:
+        problems.append("the shard selected no test")
+    if not report["universe"]:
+        problems.append("the shard collected nothing (empty universe)")
+    dup = [n for n, c in Counter(report["ran"]).items() if c > 1]
+    if dup:
+        problems.append(f"{len(dup)} test(s) ran twice, e.g. {dup[0]}")
+    sel, ran = set(report["selected"]), set(report["ran"])
+    if sel - ran:
+        problems.append(f"{len(sel - ran)} selected test(s) did not finish, "
+                        f"e.g. {sorted(sel - ran)[0]}")
+    if ran - sel:
+        problems.append(f"{len(ran - sel)} test(s) ran that were not "
+                        f"selected, e.g. {sorted(ran - sel)[0]}")
+    if ran - set(report["universe"]):
+        problems.append(f"{len(ran - set(report['universe']))} test(s) are "
+                        "not in the collected suite")
+    return problems
+
+
 def _run_ci_shard(shard: int, exe: str, report_dir: Path,
                   failures: list[str]) -> bool:
     """Run shard ``shard`` the way CI does; True when the report verified.
@@ -857,7 +876,10 @@ def _run_ci_shard(shard: int, exe: str, report_dir: Path,
     if run.returncode != 0:
         failures.append(f"shard {shard} of the fast suite")
     module = _ci_shards_module()
-    problems, _summary = module.verify(report_dir, shards)
+    # ONE shard has one flat report; CI's ``verify`` is for the whole matrix
+    # (it wants one directory per shard and answers "expected N shard
+    # reports, found 0" for a single flat one -- measured 2026-12-10).
+    problems = _single_shard_problems(module, report_dir, shard)
     if problems:
         print(f"the shard's report does not verify: {problems[0]}",
               file=sys.stderr)

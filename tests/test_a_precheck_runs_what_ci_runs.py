@@ -290,10 +290,14 @@ class TestTheShardPlanIsCIs:
 
     def test_the_plan_is_CI_s_own_function(self):
         # CI's ci_shards.plan assigns longest-first to the least loaded
-        # shard. Two files, one shard: both land in shard 1.
-        plan = dev_precheck.ci_shard_plan(
+        # shard. Two files, one shard: both land in shard 1. Called through
+        # the loader the product uses, on CI's own module: the product no
+        # longer carries a wrapper no caller of it reached.
+        module = dev_precheck._ci_shards_module()
+        plan = module.plan(
             {"tests/test_a_child_process_writes_into_no_real_home.py",
-             "tests/test_xyz_io.py"}, 1)
+             "tests/test_xyz_io.py"},
+            module.load_durations(), 1)
         assert set(plan.values()) == {1}
 
     def test_the_fast_suite_command_is_read_from_the_workflow(self):
@@ -423,17 +427,21 @@ class TestTheNamingConventionIsInTheOneDerivation:
     def test_a_guard_named_for_the_job_is_selected_without_an_inline_glob(
             self, tmp_path):
         # The union rule: the name alone selects, no inline glob needed.
+        from delfin.agent.pre_pr_check import INVARIANT_NAME_PATTERNS
+
         name = "tests/test_a_guard_named_for_the_job.py"
-        assert "ledger" in dev_precheck._NAMED_INVARIANT_PATTERNS
+        assert "ledger" in INVARIANT_NAME_PATTERNS
         derived = dev_precheck.derived_invariant_tests()
         assert name in derived or any(
             "invariant" in r or "ledger" in r or "unmounted" in r
             for r in derived)
 
     def test_the_union_is_what_the_convention_names(self):
-        # The convention is the package's own list: the six words the
-        # invariant suites are named for, in one tuple, one place.
-        assert set(dev_precheck._NAMED_INVARIANT_PATTERNS) == {
+        # The convention is the package's own list: the words the invariant
+        # suites are named for, in one tuple, one place (the one derivation).
+        from delfin.agent.pre_pr_check import INVARIANT_NAME_PATTERNS
+
+        assert set(INVARIANT_NAME_PATTERNS) == {
             "invariant", "every_", "no_", "ledger", "unmounted", "personal",
             "docstring"}
 
