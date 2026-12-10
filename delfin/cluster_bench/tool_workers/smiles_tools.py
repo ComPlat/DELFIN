@@ -15,6 +15,9 @@ rxembed (github.com/aligfellow/rxembed, MIT; pinned commit 9c0ba5a6, version 0.2
     ``rx.embed(rx.isomers(smiles))`` exactly as its README's "Metal Complexes" section: every
     stereoisomer and every coordination arrangement on rxembed's default polyhedron of the
     coordination number, its default conformer count and seed.  Python >= 3.12, RDKit >= 2026.9.1.
+    With ``geometries='all'`` (what the dashboard and CONTROL ask for) every polyhedron of
+    rxembed's register for the site count is one ``rx.embed(rx.isomers(smiles, geometry=code))``;
+    ``'default'`` (the default here and the cluster batch's mode) is the single call above.
 
 Molassembler (Sobez & Reiher, JCIM 2020, 60, 3884; scine-molassembler 3.0.1, BSD-3)
     ``io.experimental.from_smiles_multiple``; the component that holds a metal (else the largest)
@@ -25,8 +28,11 @@ Molassembler (Sobez & Reiher, JCIM 2020, 60, 3884; scine-molassembler 3.0.1, BSD
     earlier isomer compares equal (meso forms once), at most ``max_isomers`` (1000) distinct ones
     and 50000 leaves -- the same enumeration as the paper benchmark's runner.  Each isomer gets
     ``dg.generate_ensemble(isomer, num_confs, seed + i, Configuration())``; coordinates come in Bohr
-    and are converted to Angstrom.  Molassembler picks one polyhedron per centre from its graph
-    model (Pt(II)/Pd(II) with four donors: tetrahedral).
+    and are converted to Angstrom.  With ``shapes='default'`` (the default here and the cluster
+    batch's mode) Molassembler picks one polyhedron per centre from its graph model (Pt(II)/Pd(II)
+    with four donors: tetrahedral); ``shapes='all'`` (what the dashboard and CONTROL ask for) runs
+    every shape combination per metal centre, the inferred one first, each in a child process of
+    its own with an equal share of the time left (the paper benchmark's v3 runner).
 
 MetalloGen (Lee, Park, Park & Kim, JCIM 2025, 65, 11878; github.com/kyunghoonlee777/MetalloGen,
 BSD-3; pinned commit fa26e2ad)
@@ -58,8 +64,9 @@ import tempfile
 BOHR_TO_ANGSTROM = 0.529177210903
 
 #: Defaults, the same for the dashboard, CONTROL and the cluster batch.
-RXEMBED_DEFAULTS = {"n": None, "seed": None}
-MOLASSEMBLER_DEFAULTS = {"num_confs": 10, "max_isomers": 1000, "seed": 42}
+RXEMBED_DEFAULTS = {"n": None, "seed": None, "geometries": "default", "as_drawn": None}
+MOLASSEMBLER_DEFAULTS = {"num_confs": 10, "max_isomers": 1000, "seed": 42, "shapes": "default",
+                         "wall_s": None}
 METALLOGEN_DEFAULTS = {"geometries": "common", "num_conformer": 10, "final_relax": 1,
                        "max_arrangements": 48, "calculator": "orca", "seed": 42}
 
@@ -115,31 +122,130 @@ def st_read_xyz_frames(path):
 # rxembed
 # ---------------------------------------------------------------------------
 
-def run_rxembed(smiles, work, options=None):
-    import rxembed as rx
+def rx_sites(smi):
+    """Per metal centre the coordination sites rxembed itself counts.
 
-    opts = dict(RXEMBED_DEFAULTS, **(options or {}))
-    kw = {k: opts[k] for k in ("n", "seed") if opts.get(k) is not None}
-    try:
-        species = rx.isomers(smiles)
-    except (ValueError, RuntimeError) as exc:
-        raise NotExpressible("rxembed cannot read the SMILES: %s" % str(exc)[:300])
-    res = rx.embed(species, **kw)
-    d = tempfile.mkdtemp(prefix="rxembed_", dir=work)
-    # EnsembleSet.dump: one multi-frame xyz per species, named "sp_<index>_<species name>".
-    paths = res.dump(os.path.join(d, "sp.xyz"))
+    Port of ``rx_v3_lib.rx_sites``: rxembed's canonical metal graph, donor bonds,
+    haptic faces collapsed to one centroid site.  -> list of ``{'metal', 'sym',
+    'q', 'sites', 'faces', 'geoms'}``; ``geoms`` is rxembed's own polyhedron
+    register for the site count, default first.
+    """
+    from rxembed import api
+    from rxembed.graph import metal_indices
+    from rxembed.metal.centres import chemical_graph, collapse_haptic
+    from rxembed.metal.polyhedra import geometries_for_cn
+    from rxembed.metal.sphere import LigandFacts
+
+    mol = api._mol_from_source(smi, "rx.isomers")
+    facts = LigandFacts(chemical_graph(mol))
+    out = []
+    for m in metal_indices(mol):
+        donors = [d for d, mm in facts.donor_bonds if mm == m]
+        col = collapse_haptic(facts.mol, donors)
+        n = len(col.sites)
+        atom = mol.GetAtomWithIdx(m)
+        out.append({"metal": m, "sym": atom.GetSymbol(),
+                    "q": atom.GetFormalCharge(), "sites": n,
+                    "faces": len(col.haptic),
+                    "geoms": [p.code for p in geometries_for_cn(n)]})
+    return out
+
+
+def geometry_choice(sites):
+    """The ``geometry=`` list for one system, or ``None`` for rxembed's default.
+
+    Port of ``rx_v3_lib.geometry_choice``: every polyhedron of rxembed's
+    register for the site count of its one metal centre; ``None`` when it is
+    not determinable (no metal, several metals, no register entry).
+    """
+    if not sites:
+        return None, "default:no_metal_read"
+    if len(sites) > 1:
+        return None, "default:multimetal(%d)" % len(sites)
+    s = sites[0]
+    if not s["geoms"]:
+        return None, "default:no_register_for_%d_sites" % s["sites"]
+    return list(s["geoms"]), "all_cn%d" % s["sites"]
+
+
+def _rx_frames(res, d, tag, geom=None):
+    """The frames of one ``rx.embed`` result (``EnsembleSet.dump``: one multi-frame xyz per species,
+    named ``sp_<index>_<species name>``); *geom* is added to the label when several polyhedra were
+    built."""
+    paths = res.dump(os.path.join(d, "%s.xyz" % tag))
     frames = []
     for p in (paths if isinstance(paths, (list, tuple)) else [paths]):
         if not os.path.exists(p) or not os.path.getsize(p):
             continue
         label = os.path.basename(p)[:-4]
-        label = label[3:] if label.startswith("sp_") else label
+        label = label[len(tag) + 1:] if label.startswith(tag + "_") else label
+        if geom is not None:
+            label = "%s-%s" % (geom, label)
         for j, (_c, syms, xyz) in enumerate(st_read_xyz_frames(p)):
             frames.append({"label": "%s-conf%d" % (label, j), "symbols": syms, "coords": xyz,
                            "energy": None})
-    errors = [str(e)[:200] for e in (getattr(res, "errors", ()) or ())]
-    return frames, {"n_species": len(species), "n_species_failed": len(errors),
-                    "species_errors": errors[:20]}
+    return frames
+
+
+def run_rxembed(smiles, work, options=None):
+    """rxembed's build of *smiles*.
+
+    ``geometries``: ``'default'`` (the default here, and the cluster batch's mode) is
+    ``rx.embed(rx.isomers(smiles))`` exactly as before, rxembed's own polyhedron; ``'all'`` is every
+    polyhedron of rxembed's register for the site count it reads (rx_sites / geometry_choice), each
+    one its own ``rx.embed(rx.isomers(smiles, geometry=code))`` so that a polyhedron rxembed refuses
+    does not take the others with it (the paper benchmark's v3 runner); a list names the codes.
+    Where the polyhedra are not determinable (no metal, several metals) ``'all'`` is the default.
+    ``as_drawn``: the SMILES as the user wrote it, built instead when rxembed cannot read
+    *smiles* (the dative form DELFIN wrote for it) -- the benchmark's input rule.
+    """
+    import rxembed as rx
+
+    opts = dict(RXEMBED_DEFAULTS, **(options or {}))
+    kw = {k: opts[k] for k in ("n", "seed") if opts.get(k) is not None}
+    used = "given"
+    try:
+        rx.isomers(smiles)
+    except (ValueError, RuntimeError) as exc:
+        if not opts.get("as_drawn") or opts["as_drawn"] == smiles:
+            raise NotExpressible("rxembed cannot read the SMILES: %s" % str(exc)[:300])
+        smiles, used = opts["as_drawn"], "as_drawn (rxembed cannot read the dative form: %s)" % str(exc)[:160]
+    wanted = opts.get("geometries") or "default"
+    geoms, note = None, "default"
+    if wanted != "default":
+        if isinstance(wanted, str):
+            geoms, note = geometry_choice(rx_sites(smiles))
+        else:
+            geoms, note = [str(g) for g in wanted], "given"
+    d = tempfile.mkdtemp(prefix="rxembed_", dir=work)
+    if not geoms:
+        try:
+            species = rx.isomers(smiles)
+        except (ValueError, RuntimeError) as exc:
+            raise NotExpressible("rxembed cannot read the SMILES: %s" % str(exc)[:300])
+        res = rx.embed(species, **kw)
+        errors = [str(e)[:200] for e in (getattr(res, "errors", ()) or ())]
+        return _rx_frames(res, d, "sp"), {"n_species": len(species), "n_species_failed": len(errors),
+                                          "species_errors": errors[:20], "input": used,
+                                          "geometries": note}
+    frames, per, errors, n_species = [], {}, [], 0
+    for i, code in enumerate(geoms):
+        try:
+            species = rx.isomers(smiles, geometry=code)
+            res = rx.embed(species, **kw)
+        except Exception as exc:  # noqa: BLE001 - each refused polyhedron is a result, named
+            per[code] = "%s: %s" % (type(exc).__name__, str(exc)[:160])
+            continue
+        got = _rx_frames(res, d, "g%d" % i, code)
+        n_species += len(species)
+        errors += [str(e)[:200] for e in (getattr(res, "errors", ()) or ())]
+        per[code] = "%d frames" % len(got)
+        frames.extend(got)
+        if opts.get("partial_xyz") and got:
+            _mg_append_partial(opts["partial_xyz"], got)
+    return frames, {"n_species": n_species, "n_species_failed": len(errors),
+                    "species_errors": errors[:20], "input": used, "geometries": note,
+                    "per_geometry": per}
 
 
 # ---------------------------------------------------------------------------
@@ -194,7 +300,149 @@ def _masm_enumerate(m, out, cap, seen=None, leaves=None):
             return
 
 
+#: Atoms whose shape is varied with ``shapes='all'``: the transition metals, lanthanides and
+#: actinides (the paper benchmark's v3 runner, mas_one_v3 CENTRE_METALS).
+MOLASSEMBLER_CENTRE_METALS = {
+    "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Y", "Zr", "Nb", "Mo", "Tc", "Ru",
+    "Rh", "Pd", "Ag", "Cd", "La", "Hf", "Ta", "W", "Re", "Os", "Ir", "Pt", "Au", "Hg", "Ce", "Pr",
+    "Nd", "Pm", "Sm", "Eu", "Gd", "Tb", "Dy", "Ho", "Er", "Tm", "Yb", "Lu", "Ac", "Th", "Pa", "U",
+    "Np", "Pu", "Am", "Rf", "Db", "Sg", "Bh", "Hs",
+}
+
+
+def masm_shape_combos(masm, m, mode):
+    """``[(label, {atom: shape})]``: the shape settings one build runs through.
+
+    Port of ``mas_one_v3.mas3_shape_combos``: for each metal centre Molassembler's own shapes of
+    its site count (a haptic group is one site), the inferred one first, then the others in
+    Molassembler's order; several centres: every combination, the inferred one first.  The
+    setting names only the centres whose shape differs from the inferred one.  ``mode='default'``
+    is the inferred shapes alone.
+    """
+    by_size = {}
+    for s in masm.shapes.Shape.__members__.values():
+        by_size.setdefault(masm.shapes.size(s), []).append(s)
+    centres = []
+    for i in range(m.graph.V):
+        if _masm_element(m, i) not in MOLASSEMBLER_CENTRE_METALS:
+            continue
+        p = m.stereopermutators.option(i)
+        if p is None:
+            continue
+        shapes = [p.shape] + [s for s in by_size.get(masm.shapes.size(p.shape), []) if s != p.shape]
+        centres.append((i, shapes if mode == "all" else [p.shape]))
+    if not centres:
+        return [("none", {})]
+    combos = []
+    for pick in itertools.product(*[o for _a, o in centres]):
+        label = "+".join(str(s).split(".")[-1] for s in pick).replace(" ", "_")
+        combos.append((label, {a: s for (a, o), s in zip(centres, pick) if s != o[0]}))
+    return combos
+
+
+def _masm_embed(masm, isomers, opts, iso0, label):
+    cfg = masm.dg.Configuration()
+    frames, n_err = [], 0
+    for i, iso in enumerate(isomers):
+        els = [_masm_element(iso, a) for a in range(iso.graph.V)]
+        ens = masm.dg.generate_ensemble(iso, int(opts["num_confs"]), int(opts["seed"]) + iso0 + i, cfg)
+        for j, pos in enumerate(ens):
+            if isinstance(pos, masm.dg.Error):
+                n_err += 1
+                continue
+            frames.append({"label": "%siso%d-conf%d" % (label, iso0 + i, j), "symbols": els,
+                           "coords": [[x * BOHR_TO_ANGSTROM, y * BOHR_TO_ANGSTROM,
+                                       z * BOHR_TO_ANGSTROM] for x, y, z in pos],
+                           "energy": None})
+    return frames, n_err
+
+
+def _masm_one_shape(masm, mol, setting, label, iso0, opts, out_path):
+    """In a forked child: one shape combination, enumerated and embedded -> *out_path* (JSON)."""
+    import json
+
+    res = {}
+    try:
+        m = copy.copy(mol)
+        for a, s in setting.items():
+            m.set_shape_at_atom(a, s)
+        cap = int(opts["max_isomers"])
+        isomers = []
+        _masm_enumerate(m, isomers, cap + 1)
+        capped = len(isomers) > cap
+        frames, n_err = _masm_embed(masm, isomers[:cap], opts, iso0, label + "-")
+        res = {"frames": frames, "n_isomers": min(len(isomers), cap), "capped": capped,
+               "n_dg_errors": n_err}
+    except Exception as exc:  # noqa: BLE001 - a failing shape is a result, never the others' end
+        res = {"error": "%s: %s" % (type(exc).__name__, str(exc)[:200])}
+    with open(out_path + ".part", "w") as fh:
+        json.dump(res, fh)
+    os.replace(out_path + ".part", out_path)
+
+
+def _masm_all_shapes(masm, mol, combos, work, opts):
+    """Every shape combination, each in a forked child with an equal share of the time left
+    (``wall_s``; unused time carries over), as the benchmark's v3 runner does: Molassembler's
+    distance geometry can run without end on some shapes, and one such shape must not cost the
+    others their frames."""
+    import json
+    import signal
+    import time
+
+    wall = opts.get("wall_s")
+    deadline = time.time() + float(wall) if wall else None
+    frames, per, n_iso, n_err = [], {}, 0, 0
+    for idx, (label, setting) in enumerate(combos):
+        out_path = os.path.join(work, "masm_shape%d.json" % idx)
+        share = (deadline - time.time()) / (len(combos) - idx) if deadline else None
+        pid = os.fork()
+        if pid == 0:
+            try:
+                _masm_one_shape(masm, mol, setting, label, n_iso, opts, out_path)
+            finally:
+                os._exit(0)
+        t_end = time.time() + share if share is not None else None
+        stopped = False
+        while True:
+            done, _status = os.waitpid(pid, os.WNOHANG)
+            if done:
+                break
+            if t_end is not None and time.time() > t_end:
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+                stopped = True
+                break
+            time.sleep(0.05)
+        if stopped:
+            per[label] = "time share of %.0f s exceeded" % share
+            continue
+        try:
+            with open(out_path) as fh:
+                res = json.load(fh)
+        except (OSError, ValueError):
+            res = {"error": "the shape process ended without a result"}
+        if "error" in res:
+            per[label] = res["error"]
+            continue
+        frames.extend(res["frames"])
+        n_iso += res["n_isomers"]
+        n_err += res["n_dg_errors"]
+        per[label] = "%d isomers%s, %d frames" % (res["n_isomers"], " (capped)" if res["capped"] else "",
+                                                 len(res["frames"]))
+        if opts.get("partial_xyz") and res["frames"]:
+            _mg_append_partial(opts["partial_xyz"], res["frames"])
+    return frames, {"n_isomers": n_iso, "n_dg_errors": n_err, "per_geometry": per,
+                    "shapes": [label for label, _s in combos]}
+
+
 def run_molassembler(smiles, work, options=None):
+    """Molassembler's build of *smiles*.
+
+    ``shapes``: ``'default'`` (the default here, and the cluster batch's mode) is the shape
+    Molassembler infers per centre, exactly as before; ``'all'`` is every shape combination per
+    metal centre (:func:`masm_shape_combos`), each enumerated and embedded on its own, at most
+    ``max_isomers`` isomers per shape (the first ones in enumeration order).
+    """
     if "->" in smiles or "<-" in smiles:
         raise NotExpressible("Molassembler's SMILES reader does not parse dative bonds (->); "
                              "write the complex charge-separated, e.g. [NH3+][Pt-2]([NH3+])(Cl)Cl")
@@ -211,24 +459,18 @@ def run_molassembler(smiles, work, options=None):
     with_metal = [m for m in mols
                   if any(_masm_element(m, i) in _ST_METALS for i in range(m.graph.V))]
     mol = max(with_metal or mols, key=lambda x: x.graph.V)
+    combos = masm_shape_combos(masm, mol, "all") if opts.get("shapes", "default") == "all" else []
+    if len(combos) > 1:
+        frames, extra = _masm_all_shapes(masm, mol, combos, work, opts)
+        extra["n_components"] = len(mols)
+        return frames, extra
+    # One shape only (no metal centre, or a site count with one shape): the build as before.
     cap = int(opts["max_isomers"])
     isomers = []
     _masm_enumerate(mol, isomers, cap + 1)
     if len(isomers) > cap:
         raise NotExpressible("more than %d stereoisomers" % cap)
-    cfg = masm.dg.Configuration()
-    frames, n_err = [], 0
-    for i, iso in enumerate(isomers):
-        els = [_masm_element(iso, a) for a in range(iso.graph.V)]
-        ens = masm.dg.generate_ensemble(iso, int(opts["num_confs"]), int(opts["seed"]) + i, cfg)
-        for j, pos in enumerate(ens):
-            if isinstance(pos, masm.dg.Error):
-                n_err += 1
-                continue
-            frames.append({"label": "iso%d-conf%d" % (i, j), "symbols": els,
-                           "coords": [[x * BOHR_TO_ANGSTROM, y * BOHR_TO_ANGSTROM,
-                                       z * BOHR_TO_ANGSTROM] for x, y, z in pos],
-                           "energy": None})
+    frames, n_err = _masm_embed(masm, isomers, opts, 0, "")
     return frames, {"n_isomers": len(isomers), "n_dg_errors": n_err,
                     "n_components": len(mols)}
 
@@ -577,7 +819,150 @@ def run_metallogen(spec, work, options=None):
                     "truncated_geometries": report.get("truncated_geometries", [])}
 
 
+# ---------------------------------------------------------------------------
+# MeCoBi
+# ---------------------------------------------------------------------------
+
+#: ``relax=True`` is MeCoBi as shipped (its own GFN2-xTB relaxation); ``relax=False`` is the construction-only comparison.
+#: Every other build_complex argument stays at MeCoBi's shipped default (600 s xtb per structure,
+#: its isomer cap), as its CLI calls it.
+MECOBI_DEFAULTS = {"relax": True}
+
+
+def mecobi_notation(spec):
+    """DELFIN's split -> MeCoBi's donor notation ``ligIdx(donorAtoms);...``.
+
+    ``ligIdx`` is the ligand's index in ``spec['ligands']`` (0-based, the order
+    MeCoBi reads); ``donorAtoms`` is that ligand's ``coordList``, joined with
+    commas.  The ``[geometry|]`` prefix is left off: it is ``build_complex``'s
+    argument, written per geometry by :func:`run_mecobi`, never part of the
+    notation itself.
+    """
+    parts = []
+    for i, lig in enumerate(spec["ligands"]):
+        donors = ",".join(str(c) for c in lig["coordList"])
+        parts.append("%d(%s)" % (i, donors))
+    return ";".join(parts)
+
+
+def mecobi_complex(spec):
+    """A ``mecobi.model.Complex`` from DELFIN's split spec.
+
+    The ligands are built exactly as ``inputs._make_ligand`` builds them, so a
+    ligand that looks like a counter-ion stays (``parse_csv`` would drop it and
+    shift the ``ligIdx`` of the notation).  Each built ligand is paired with its
+    entry in ``spec['ligands']`` and its ``donor_override`` set to that entry's
+    ``coordList``, so MeCoBi perceives the donors DELFIN's split found.
+    """
+    from mecobi import inputs
+    from mecobi.model import Complex, Metal
+    ligs = [inputs._make_ligand(l["smiles"]) for l in spec["ligands"]]
+    for lig, entry in zip(ligs, spec["ligands"]):
+        lig.donor_override = list(entry["coordList"])
+    metal = Metal(spec["metal"], int(spec["metal_ox"]))
+    return Complex(metal=metal, ligands=ligs, name=spec.get("name") or "delfin")
+
+
+def run_mecobi(spec, work, options=None):
+    """MeCoBi builds, exactly as its CLI ``mecobi build --all-isomers`` builds.
+
+    ``build_complex`` runs once per geometry (``relax`` from
+    ``MECOBI_DEFAULTS``, ``xtb_bin`` beside MeCoBi's interpreter, every other
+    argument at its shipped default); a geometry that returns no structure is
+    retried with ``all_isomers=False``, MeCoBi's default-isomer call (the CLI
+    without ``--all-isomers``).  Returns ``(frames, extra)`` like
+    :func:`run_metallogen`; ``extra`` carries the notation, the CN, ``relax``
+    and one ``per_geometry`` status per geometry.
+    """
+    opts = dict(MECOBI_DEFAULTS, **(options or {}))
+    from mecobi import geometry, inputs, pipeline, spin
+
+    relax = bool(opts.get("relax", True))
+    xtb_bin = os.path.join(os.path.dirname(sys.executable), "xtb")
+    if relax and not os.path.isfile(xtb_bin):
+        raise NotExpressible("MeCoBi's GFN2 relaxation needs xtb beside its interpreter (%s is "
+                              "missing); install its environment or set DELFIN_MECOBI_PYTHON" % xtb_bin)
+    spec = dict(spec, metal=inputs._resolve_symbol(spec["metal"]))
+    probe = mecobi_complex(spec)
+    notation = mecobi_notation(spec)
+    # MeCoBi's own coordination number: sites after its hapto collapse, perceived with the
+    # donors pinned to DELFIN's split (a Cp face is one site, as in the benchmark runner).
+    pipeline.resolve_perception(probe)
+    cn = probe.coordination_number
+    caps = sum(1 for l in probe.ligands for s in (l.pi_sites or []) if len(s) >= 3)
+    if caps == 2:
+        # Two eta caps: build_complex itself chooses the linear or bent metallocene, so
+        # this is one build without a geometry (mc_one_v3b).
+        geoms = [None]
+    else:
+        if not 2 <= cn <= 9:
+            raise NotExpressible("MeCoBi builds coordination numbers 2..9; it reads CN %d (%s)"
+                                 % (cn, notation))
+        try:
+            geoms = [g.value for g in geometry.geometries_for_cn(cn)]
+        except geometry.DenticityMismatchError as exc:
+            raise NotExpressible("MeCoBi has no geometry for CN %d: %s" % (cn, str(exc)[:160]))
+        # MeCoBi's own default geometry first, then its register in register order.
+        try:
+            d = geometry.propose_geometry(
+                cn, spin.d_count_or_none(probe.metal.symbol, probe.metal.oxidation_state),
+                denticities=[l.denticity for l in probe.ligands],
+                lone_pair=spin.has_stereo_active_lone_pair(
+                    probe.metal.symbol, probe.metal.oxidation_state)).value
+        except Exception:  # noqa: BLE001  (no default for this CN: keep the register)
+            d = None
+        if d and d in geoms:
+            geoms = [d] + [g for g in geoms if g != d]
+
+    frames, per = [], {}
+    for i, g in enumerate(geoms):
+        gname = str(g) if g is not None else "auto_metallocene"
+        tag = "%s-geom%d" % (gname, i)
+        complex_g = mecobi_complex(spec)
+        complex_g.isomer_spec = "%s|%s" % (g, notation) if g is not None else notation
+        try:
+            results = pipeline.build_complex(
+                complex_g, os.path.join(work, tag), all_isomers=True, relax=relax,
+                xtb_bin=xtb_bin, formats=("xyz",))
+            fallback = ""
+            if not results:
+                # MeCoBi's default-isomer call for this geometry (the CLI
+                # without --all-isomers): v0.1.1 returns no structure for some
+                # geometries; the fallback builds their default isomer.
+                complex_g = mecobi_complex(spec)
+                complex_g.isomer_spec = "%s|%s" % (g, notation) if g is not None else notation
+                results = pipeline.build_complex(
+                    complex_g, os.path.join(work, tag + "-default"), all_isomers=False,
+                    relax=relax, xtb_bin=xtb_bin, formats=("xyz",))
+                fallback = " fallback=default_isomer"
+            done = []
+            for r in results:
+                if not r.xyz_path or not os.path.isfile(r.xyz_path):
+                    continue
+                lines = open(r.xyz_path).read().splitlines()
+                n = int(lines[0])
+                symbols, coords = [], []
+                for row in lines[2:2 + n]:
+                    p = row.split()
+                    symbols.append(p[0])
+                    coords.append([float(p[1]), float(p[2]), float(p[3])])
+                label = (r.isomer_label or "default").replace(" ", "_")
+                done.append({"label": "%s-%s%s" % (tag, label, fallback.replace(" ", "-")),
+                             "symbols": symbols, "coords": coords, "energy": r.total_energy})
+            per[tag] = "%d frames%s" % (len(done), fallback)
+        except Exception as exc:  # noqa: BLE001  (each failed geometry is a result)
+            per[tag] = "%s: %s" % (type(exc).__name__, str(exc)[:160])
+            continue
+        frames.extend(done)
+        if opts.get("partial_xyz") and done:
+            # Each finished geometry is kept at once; a build stopped at its time limit keeps it.
+            _mg_append_partial(opts["partial_xyz"], done)
+
+    return frames, {"notation": notation, "cn": cn, "caps": caps, "relax": relax,
+                    "geometries": [g or "auto_metallocene" for g in geoms], "per_geometry": per}
+
+
 #: Which runner takes the SMILES as written and which takes DELFIN's split (a spec).
 RUNNERS = {"rxembed": run_rxembed, "molassembler": run_molassembler,
-           "metallogen": run_metallogen}
-TAKES_SPEC = {"metallogen"}
+           "metallogen": run_metallogen, "mecobi": run_mecobi}
+TAKES_SPEC = {"metallogen", "mecobi"}
