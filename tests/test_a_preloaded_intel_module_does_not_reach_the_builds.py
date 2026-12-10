@@ -194,6 +194,15 @@ def _icx_like_openmpi(root: Path) -> Path:
 MODULE_SHELL = {"PATH": "/usr/bin:/bin", "LD_LIBRARY_PATH": "/opt/intel/compiler/lib"}
 
 
+def _shell_without_a_matching_system_mpi(root: Path) -> dict:
+    """A host's own /usr/bin/mpirun of the same series would be taken instead of a rebuild."""
+    shadow = root / "shadow-bin"
+    shadow.mkdir(parents=True, exist_ok=True)
+    (shadow / "mpirun").write_text("#!/bin/sh\necho 'mpirun (Open MPI) 5.0.0'\n", encoding="utf-8")
+    (shadow / "mpirun").chmod(0o755)
+    return {**MODULE_SHELL, "PATH": f"{shadow}:{MODULE_SHELL['PATH']}"}
+
+
 def _ensure_openmpi(prefix_root: Path, env_extra: dict) -> subprocess.CompletedProcess:
     script = ("set -uo pipefail\n"
               "log() { printf 'LOG %s\\n' \"$*\"; }\nwarn() { printf 'WARN %s\\n' \"$*\"; }\n"
@@ -203,7 +212,7 @@ def _ensure_openmpi(prefix_root: Path, env_extra: dict) -> subprocess.CompletedP
               + f'PREFIX="{prefix_root}"\nWANT_OPENMPI=1\nORCA_FOUND=""\nDEFAULT_OPENMPI=4.1.8\n'
               + 'OPENMPI_PREFIX="${OPENMPI_PREFIX:-}"\nensure_openmpi\necho "FOUND=$OMPI_FOUND"\n')
     return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30,
-                          env={**MODULE_SHELL, **env_extra})
+                          env={**_shell_without_a_matching_system_mpi(prefix_root), **env_extra})
 
 
 def test_the_installers_own_icx_openmpi_is_set_aside_and_built_again(tmp_path):
@@ -280,3 +289,22 @@ def test_every_family_install_goes_through_the_toolchain_rule():
     family = source.split("def _install_family(", 1)[1].split("\ndef ", 1)[0]
     assert "gnu_build_env(run_env)" in family
     assert family.index("gnu_build_env(run_env)") < family.index("return _run(")
+
+
+def test_a_debian_style_gcc_is_gnu_in_both_routes(tmp_path):
+    # Debian and Ubuntu print "gcc (Ubuntu 13.3.0-...) 13.3.0": no "GCC" or "GNU" in it.
+    from delfin.installer import gnu_build_env
+
+    gnu = tmp_path / "gcc-13" / "bin"
+    gnu.mkdir(parents=True)
+    for name, line in (("gcc", "gcc (Ubuntu 13.3.0-6ubuntu2) 13.3.0"), ("g++", "g++ (Debian 12.2.0-14) 12.2.0"),
+                       ("gfortran", "GNU Fortran (Ubuntu 13.3.0-6ubuntu2) 13.3.0")):
+        (gnu / name).write_text(f"#!/bin/sh\necho '{line}'\n", encoding="utf-8")
+        (gnu / name).chmod(0o755)
+    shell = {"PATH": f"{gnu}:/usr/bin:/bin", "CC": str(gnu / "gcc"), "CXX": str(gnu / "g++"),
+             "FC": str(gnu / "gfortran"), "CFLAGS": "-O3 -march=native", "FFLAGS": "-O3"}
+    values, out = _after_toolchain(shell)
+    assert values["CC"] == shell["CC"] and values["CFLAGS"] == "-O3 -march=native"
+    assert "set aside" not in out
+    env, note = gnu_build_env(shell)
+    assert env is shell and note == ""

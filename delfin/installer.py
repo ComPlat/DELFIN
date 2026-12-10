@@ -396,6 +396,8 @@ def _core_constraints(root: Path) -> Optional[Path]:
 
 _COMPILER_VARS = (("CC", "gcc"), ("CXX", "g++"), ("FC", "gfortran"), ("F77", "gfortran"), ("F90", "gfortran"))
 _FLAG_VARS = ("CFLAGS", "CXXFLAGS", "FFLAGS", "FCFLAGS")
+# "gcc (GCC) 13", "GNU Fortran ...", and Debian/Ubuntu's "gcc (Ubuntu 13.3.0-...) 13.3.0".
+_GNU_BANNER = re.compile(r"GCC|GNU|^(gcc|g\+\+|cc|c\+\+) \(")
 _INTEL_FLAG = re.compile(r"(^|\s)-a?x[A-Z]")
 
 
@@ -405,7 +407,7 @@ def _compiler_is_gnu(command: str) -> bool:
     except (OSError, IndexError, subprocess.SubprocessError):
         return False
     first = (done.stdout or "").splitlines()[:1]
-    return bool(first) and ("GCC" in first[0] or "GNU" in first[0])
+    return bool(first) and bool(_GNU_BANNER.search(first[0]))
 
 
 def _has_foreign_toolchain(env: Dict[str, str]) -> bool:

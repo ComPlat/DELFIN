@@ -156,7 +156,7 @@ if [ -z "${MAKE_JOBS:-}" ]; then MAKE_JOBS="$(default_make_jobs)"; fi
 FOREIGN_TOOLCHAIN=0
 
 compiler_is_gnu() {
-  "${1%% *}" --version 2>/dev/null | head -n 1 | grep -q -E 'GCC|GNU'
+  "${1%% *}" --version 2>/dev/null | head -n 1 | grep -q -E 'GCC|GNU|^(gcc|g\+\+|cc|c\+\+) \('
 }
 
 shell_has_foreign_toolchain() {
