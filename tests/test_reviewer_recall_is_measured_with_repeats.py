@@ -262,29 +262,42 @@ def test_the_cost_is_printed_before_the_first_call(repeats, tmp_path, monkeypatc
     The input that breaks it: an estimate moved below the model loop, which is
     how a run is paid for before anyone learns what it costs.  The estimate is
     ``review_recall.corpus_cost``'s, multiplied by the repeats -- one estimator.
+
+    "Before" is measured, not inferred from line order: the wrapper records how
+    many calls had already happened at the moment each line was printed, so an
+    estimate printed after the model loop fails even though it is not the last
+    line.  ``assert estimate[0] < len(lines) - 1`` alone held for that mutation.
     """
     _isolated(monkeypatch, tmp_path)
     cases = _population(tmp_path)
     _as_module_corpus(monkeypatch, cases)
     lines: list[str] = []
     calls: list[int] = []
+    #: How many model calls had happened when the estimate line was printed.
+    at_estimate: list[int] = []
     inner = _Model([set()] * 2)
 
     def counted(model, diff, brief):
         calls.append(1)
         return inner(model, diff, brief)
 
-    rc = repeats.main(["--models", "alias-test", "--repeats", "2",
+    def out(line):
+        lines.append(line)
+        if "call(s) x 2 repeat(s)" in line:
+            at_estimate.append(len(calls))
+
+    rc = repeats.main(["--check", "--models", "alias-test", "--repeats", "2",
                        "--corpus-module", "review_defects"],
-                      out=lines.append, ask=counted)
+                      out=out, ask=counted)
     assert rc in (0, 1), lines
     estimate = [i for i, line in enumerate(lines) if "call(s) x 2 repeat(s)" in line]
     assert estimate, lines
     cost = review_recall.corpus_cost(cases)
     assert f"{cost['calls'] * 2} call(s)" in lines[estimate[0]]
-    # Nothing was asked before the price was printed: the line comes first, and
-    # the cost is the product's own, not a second estimate.
-    assert estimate[0] < len(lines) - 1
+    # Zero calls had happened when the price was printed: the line is not merely
+    # early among the output, it precedes every model call.
+    assert at_estimate == [0], (
+        f"{at_estimate} call(s) had happened when the estimate printed")
     # The fake is asked once per case per role per repeat -- ``REVIEW_ATTEMPTS``
     # retries happen inside ``land.review_diff``, which the estimate counts and
     # this seam does not see, so the two numbers are different BY CONSTRUCTION.
@@ -295,21 +308,39 @@ def test_the_cost_is_printed_before_the_first_call(repeats, tmp_path, monkeypatc
 def test_every_repeat_is_recorded_in_the_one_store(repeats, tmp_path, monkeypatch):
     """Records go through ``review_recall.record``: one store, not a second.
 
-    The input that breaks it: a module with a store of its own, or a run that
+    The inputs that break it: a module with a store of its own, a run that
     measures and records nothing -- which is how a measurement is lost when the
-    console scrolls.  The population is ``min_scored()`` defects so that a clean
-    sweep CAN meet the threshold and exit 0: over 20 defects every role fails
-    for the sample size alone, which is a different claim.
+    console scrolls -- and a run that records only at the END, which leaves
+    nothing behind when it is interrupted on repeat two.  The population is
+    ``min_scored()`` defects so that a clean sweep CAN meet the threshold and
+    exit 0: over 20 defects every role fails for the sample size alone, which is
+    a different claim.
+
+    The per-repeat write is pinned by counting the calls: the store keeps only
+    the LAST record under one key (``review_recall.record``'s contract), so the
+    final store content is identical whether each repeat wrote or only the last
+    one did -- the count is the only observable that tells them apart.
     """
     _isolated(monkeypatch, tmp_path)
     need = review_recall.min_scored()
     _as_module_corpus(monkeypatch, _population(tmp_path, defects=need))
-    rc = repeats.main(["--models", "alias-test", "--repeats", "2",
+    writes: list[int] = []
+    real_record = review_recall.record
+
+    def counted_record(result):
+        writes.append(1)
+        return real_record(result)
+
+    monkeypatch.setattr(review_recall, "record", counted_record)
+    rc = repeats.main(["--check", "--models", "alias-test", "--repeats", "2",
                        "--corpus-module", "review_defects"],
                       out=lambda *a: None,
                       ask=_Model([set()] * 2, roles_per_repeat=len(
                           review_recall.roles())))
     assert rc == 0
+    # One write per repeat, through the product's own record(): the store holds
+    # the last, and an interrupted run still holds the ones before it.
+    assert len(writes) == 2, f"recorded {len(writes)} time(s), not once per repeat"
     stored = land._read_calibration()
     assert review_recall.roles_key("alias-test") in stored
     rec = stored[review_recall.roles_key("alias-test")]
@@ -390,6 +421,34 @@ def test_the_corpus_module_flag_reads_its_name_only_when_one_follows(repeats,
     parsed, refusal = repeats._parse(argv)
     assert refusal is None, refusal
     assert parsed["module"] == expected, parsed
+
+
+def test_the_entry_point_is_refused_without_the_opt_in(repeats, tmp_path,
+                                                       monkeypatch):
+    """``main`` makes no live call unless ``--check`` was given: the gate.
+
+    The verb is one spelling of this act and ``python -m`` another; both pass
+    through ``main``.  Enforcing the opt-in HERE is what makes a text rule in
+    the dispatcher a convenience rather than the control -- a second route
+    added later cannot reach the live path without the same word.
+
+    The input that breaks it: ``--repeats`` honoured without ``--check``, red
+    before the fix, which is the bypass the review found.
+    """
+    _isolated(monkeypatch, tmp_path)
+    calls: list[str] = []
+
+    def counted(model, diff, brief):
+        calls.append(diff)
+        return {"verdict": "unusable", "findings": [], "notes": ["no answer"],
+                "calls": 1}
+
+    lines: list[str] = []
+    rc = repeats.main(["--models", "alias-test", "--repeats", "1"],
+                      out=lines.append, ask=counted)
+    assert rc == 2, lines
+    assert not calls, f"a model was asked without the opt-in: {len(calls)} call(s)"
+    assert any("--check" in line for line in lines), lines
 
 
 def test_a_repeat_count_that_is_not_a_whole_number_is_refused(repeats, tmp_path):

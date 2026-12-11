@@ -101,3 +101,47 @@ def test_a_refusal_from_the_repeated_measurement_reaches_the_caller(
     rc = cli_swarm.main(["wave", "recall", "--repeats", "1",
                          "alias-test-model"])
     assert rc == 2
+
+
+def test_the_repeats_route_requires_the_same_opt_in_as_the_one_shot_scorer(
+        monkeypatch, tmp_path):
+    """A live measurement is refused unless the person typed the opt-in.
+
+    The one-shot scorer is OPT-IN by construction: ``review_recall.main``
+    returns 2 without ``--check``, so a bare ``wave recall MODEL`` makes no
+    model call.  ``--repeats`` is the same live act, more expensive by the
+    repeat count, so it must be licensed by the same word -- and the verb must
+    pass that word on rather than accept it and drop it.
+
+    The first half drives the REAL dispatch and the REAL module (only the live
+    boundary is stubbed): the echo of a stubbed module proves nothing about who
+    refuses.  The second half pins the wire -- ``--check`` reaching the module's
+    argv -- because that is what makes the module's gate reachable from the verb
+    at all.
+    """
+    from delfin.agent.swarm import land, review_repeats
+
+    calls: list[str] = []
+
+    def fake_kit_chat(model, messages, timeout=None):
+        calls.append(model)
+        raise RuntimeError("probe: this test never reaches a live model")
+
+    monkeypatch.setattr(land, "kit_chat", fake_kit_chat)
+    monkeypatch.setattr(land, "REVIEW_CALIBRATION", tmp_path / "cal.json")
+    rc = cli_swarm.main(["wave", "recall", "--repeats", "2", "alias-test-model"])
+    assert rc == 2, "a live repeated measurement ran without the opt-in"
+    assert not calls, f"a model was called without the opt-in: {calls}"
+
+    called = []
+
+    def spy_main(argv, out=print):
+        called.append(list(argv))
+        return 0
+
+    monkeypatch.setattr(review_repeats, "main", spy_main)
+    rc = cli_swarm.main(["wave", "recall", "--check", "--repeats", "2",
+                         "alias-test-model"])
+    assert rc == 0, rc
+    assert called == [["--check", "--models", "alias-test-model",
+                       "--repeats", "2"]], called

@@ -311,7 +311,8 @@ def configure_parser(
     w.add_argument("--repeats", type=int, metavar="N", default=None,
                    help="Measure each role N times and report the spread "
                         "(default: one measurement, as before); routes to "
-                        "delfin/agent/swarm/review_repeats.py")
+                        "delfin/agent/swarm/review_repeats.py and needs "
+                        "--check, the same opt-in as the one-shot scorer")
     w = wsub.add_parser("land-test",
                         help="Run the lander's test duty: the tests that consume "
                              "the change, branch and base, compared test by test")
@@ -443,9 +444,13 @@ def _cmd_wave(args: argparse.Namespace) -> int:
             # --repeats was asked for BY NAME, so the repeated measurement is
             # what runs; without the flag the verb stays exactly what it was,
             # and every existing caller sees the one-shot scorer it did before.
+            # --check is FORWARDED, never judged here: it is the same opt-in the
+            # one-shot route needs, and review_repeats.main is the boundary that
+            # enforces it for every spelling of this act.
             from .swarm import review_repeats
             return review_repeats.main(
-                ["--models", *args.models, "--repeats", str(args.repeats),
+                [*(["--check"] if args.check else []),
+                 "--models", *args.models, "--repeats", str(args.repeats),
                  *(["--corpus-module", args.corpus_module]
                    if args.corpus_module else [])])
         from .swarm import review_recall

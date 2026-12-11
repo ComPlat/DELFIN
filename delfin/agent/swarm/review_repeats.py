@@ -57,7 +57,10 @@ never scored as caught.
 Entry point::
 
     python -m delfin.agent.swarm.review_repeats \\
-        --models MODEL [MODEL ...] --repeats 3 [--corpus-module review_defects]
+        --check --models MODEL [MODEL ...] --repeats 3 [--corpus-module review_defects]
+
+``--check`` is the same opt-in ``review_recall`` requires: this entry point
+calls models and writes the calibration store, so it refuses without it.
 
 It prints the corpus cost times the repeat count BEFORE the first model call,
 then one line per model and role.  Reaching it from
@@ -83,7 +86,14 @@ REPEATS_MAX = 20
 
 
 def _digest(text: str) -> str:
-    """A stable key for one diff, as the scoreboard groups and compares them."""
+    """A stable key for one diff's text, so a case can be followed across repeats.
+
+    ``surrogateescape`` is the encoding ``review_recall.population_digest`` uses
+    for the same diff bytes (``review_recall.py:193``), so the two keys are
+    built from the same spelling of a diff that does not decode.
+    ``change_journal.sha256_text`` is deliberately NOT reused: its
+    ``errors="replace"`` would map two byte-distinct diffs onto one key.
+    """
     return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()
 
 
@@ -307,8 +317,11 @@ def repeat_table(summary: dict) -> list[str]:
 
 
 def _parse(argv: list[str]):
-    """``({"models", "repeats", "module"}, None)`` or ``(None, refusal)``."""
+    """``({"models", "repeats", "module", "check"}, None)`` or ``(None, refusal)``."""
     argv = list(argv)
+    check = "--check" in argv
+    if check:
+        argv.remove("--check")
     if "--models" not in argv:
         return None, ("usage: --models MODEL [MODEL ...] [--repeats N] "
                       "[--corpus-module NAME]  measure each reviewer role's "
@@ -342,11 +355,19 @@ def _parse(argv: list[str]):
         module = "review_defects"
         if i + 1 < len(argv) and not argv[i + 1].startswith("-"):
             module = argv[i + 1]
-    return {"models": models, "repeats": repeats, "module": module}, None
+    return {"models": models, "repeats": repeats, "module": module,
+            "check": check}, None
 
 
 def main(argv=None, out=print, ask=None) -> int:
-    """``--models ... --repeats N``: measure, print the table, record, judge.
+    """``--check --models ... --repeats N``: measure, print, record, judge.
+
+    Live: it calls models and records into the calibration store, so it is
+    OPT-IN by construction with the same word the one-shot scorer requires
+    (``review_recall.main``).  The refusal lives here rather than in a caller
+    because the verb and ``python -m`` are two spellings of the same act and
+    this function is the one boundary both pass through: a later route cannot
+    reach the live path without the word.
 
     Exit 0 when every role met the threshold in every repeat, 1 when any role
     failed in any repeat (a script can gate on it without parsing prose), 2 for
@@ -356,6 +377,12 @@ def main(argv=None, out=print, ask=None) -> int:
     opts, refusal = _parse(list(sys.argv[1:] if argv is None else argv))
     if opts is None:
         out(refusal)
+        return 2
+    if not opts["check"]:
+        out("usage: --check --models MODEL [MODEL ...] [--repeats N]  "
+            "measure each reviewer role's recall over repeated runs; "
+            "--repeats calls models and records the result, so it is opt-in "
+            "with --check exactly as the one-shot scorer is")
         return 2
     with contextlib.ExitStack() as stack:
         population = None
