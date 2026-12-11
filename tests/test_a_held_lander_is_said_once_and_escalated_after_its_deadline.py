@@ -260,6 +260,15 @@ def test_a_held_lander_reaches_a_person_after_its_deadline(held):
     # or closing the run.
     assert item.get("options"), item
     assert len(item["options"]) >= 3, item
+    # The telling came from the attention path, not a failed attempt at one
+    # that does not exist: `proposal` is not a module on this base, so a
+    # spurious `land_hold_proposal_failed` is the record of a call the product
+    # can never make, and it would hide the real transport from a reader.
+    events = [json.loads(line) for line in
+              (held.root / RUN / "events.jsonl").read_text().splitlines()
+              if line.strip()]
+    failed = [e for e in events if e.get("kind") == "land_hold_proposal_failed"]
+    assert not failed, failed
 
 
 def test_the_person_is_told_only_after_the_deadline(held):
