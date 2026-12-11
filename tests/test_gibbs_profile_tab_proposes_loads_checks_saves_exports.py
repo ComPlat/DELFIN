@@ -94,7 +94,10 @@ def test_open_proposes_a_route_where_there_is_none_and_draws_it(panel, folder):
     route_path = folder / tab.ROUTE_NAME
     assert route_path.is_file(), _status(panel)
     assert "proposed one" in _status(panel)
-    assert panel.figure.value[:8] == b"\x89PNG\r\n\x1a\n"
+    assert panel._png[:8] == b"\x89PNG\r\n\x1a\n"
+    assert 'src="data:image/png;base64,' in panel.figure.value
+    assert "max-width:%dpx" % tab.FIGURE_MAX_PX in panel.figure.value
+    assert panel.figure.value.count('class="gibbs-spot') == 3
     assert panel.figure.layout.display == ""
     assert panel.table.value.count("<tr>") == 1 + 3, "header + three states"
     assert "dG (kcal/mol)" in panel.table.value
@@ -198,3 +201,15 @@ def test_a_path_outside_the_working_boundary_is_refused(tmp_path):
     p.folder.value = "/"
     assert "home directories" in _status(p)
     assert p.profile is None
+
+
+def test_a_click_on_a_bar_shows_that_state_and_marks_its_bar(panel):
+    panel.pick.value = "S1-product\t1"
+    assert panel.state_choice.value == "S1-product"
+    assert 'class="gibbs-spot chosen" data-state="S1-product"' \
+        in panel.figure.value
+    assert any("gibbs-tab-pick" in s for s in panel.ctx.scripts), \
+        "the click script is sent"
+    panel.pick.value = "nowhere\t2"
+    assert panel.state_choice.value == "S1-product"
+    assert "nowhere has no structure" in panel.figure_hint.value

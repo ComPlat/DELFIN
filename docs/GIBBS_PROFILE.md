@@ -247,7 +247,10 @@ The "Gibbs Profile" tab, registered through `tab_registry`. One flow:
 1. **Folder** of finished calculations, then Enter or **Open**. Without a
    `route.yaml` there, `cli.propose` writes one first (an existing file is
    never replaced); then `cli.load_profile` draws the profile.
-2. **Profile**: the figure of `export.figure` (below), the state table of
+2. **Profile**: the figure of `export.figure` (below; at most 760 px wide
+   on the page) with one transparent box per bar (`export.figure_spots`):
+   hovering names the state and its value, a click shows that state in
+   the 3D viewer and frames its bar. The state table of
    `export.table` (ΔG or ΔE in the route's unit, "no number" for a state
    without energy), the summary line (T, standard state, entropy model)
    and every warning. Below it a structure chooser with a 3D viewer; it
@@ -262,7 +265,9 @@ text (`label: A, TS1, B`), **Check** (`cli.check`), **Save and redraw**
 (`dump_route`), **Propose again** (replaces `route.yaml` only with the
 tick "my edits are lost", for that one press), export folder.
 
-Actions run in the kernel's message handler, not in a thread: output a
+The click reaches Python through a hidden `Text` (`PICK_CSS`) that one
+delegated document listener (`PICK_JS`) fills. Actions run in the
+kernel's message handler, not in a thread: output a
 thread writes (the viewer's `Output`, `run_js`) never reaches a Voila
 page, and that left the 3D viewer empty. Every path passes the session
 form's working boundary (`agent_sessions.working_boundary`) before it is

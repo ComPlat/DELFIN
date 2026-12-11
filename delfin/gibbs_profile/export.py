@@ -595,9 +595,46 @@ def figure(profile: Profile):
     return fig
 
 
-def figure_bytes(profile: Profile, fmt: str = "png", *, dpi: int = 150
-                 ) -> bytes:
-    """:func:`figure` as PNG or SVG bytes."""
+def figure_spots(profile: Profile, fig: Any = None) -> list:
+    """Where each state's bar sits in :func:`figure`, for a click on it.
+
+    One dict per drawn bar: ``state``, ``value`` (the label under the bar)
+    and ``left``, ``top``, ``width``, ``height`` as fractions of the figure
+    (origin top left, as a browser places an element). The box spans the
+    bar's column width and reaches from a little above the bar to below
+    its value label, so the number is clickable too. ``fig`` is the drawn
+    figure (``figure(profile)`` when not given); the positions come from
+    its own axes transform, not from a second layout.
+    """
+    from delfin.agent import energy_profile as ep
+
+    if fig is None:
+        fig = figure(profile)
+    ax = fig.axes[0]
+    width_px, height_px = fig.canvas.get_width_height()
+    to_px = ax.transData.transform
+    pt = fig.dpi / 72.0
+    spots, seen = [], set()
+    for pw in ep.placed(figure_pathways(profile)):
+        for pos, state, value in pw.points():
+            if state in seen:
+                continue
+            seen.add(state)
+            (x0, y), (x1, _) = to_px([(pos - ep.BAR_WIDTH / 2, value),
+                                      (pos + ep.BAR_WIDTH / 2, value)])
+            top_px, bottom_px = y + 8 * pt, y - 26 * pt   # y grows upwards
+            spots.append({
+                "state": state, "value": ep._value_text(value),
+                "left": x0 / width_px,
+                "top": 1.0 - top_px / height_px,
+                "width": (x1 - x0) / width_px,
+                "height": (top_px - bottom_px) / height_px})
+    return spots
+
+
+def figure_bytes(profile: Profile, fmt: str = "png", *, dpi: int = 150,
+                 fig: Any = None) -> bytes:
+    """:func:`figure` as PNG or SVG bytes (``fig``: one already drawn)."""
     import io
 
     from matplotlib import rc_context
@@ -606,7 +643,8 @@ def figure_bytes(profile: Profile, fmt: str = "png", *, dpi: int = 150
 
     if fmt not in ("png", "svg"):
         raise GibbsProfileError(f"a figure is png or svg, not {fmt!r}")
-    fig = figure(profile)
+    if fig is None:
+        fig = figure(profile)
     buf = io.BytesIO()
     with rc_context(dict(ep.RC, **{"svg.hashsalt": "delfin-gibbs-profile"})):
         fig.savefig(buf, format=fmt, dpi=dpi,

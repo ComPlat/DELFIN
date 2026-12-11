@@ -141,11 +141,15 @@ def server(tmp_path_factory):
 
 
 _DIAG = """() => {
-  const img = document.querySelector('.gibbs-tab-figure');
+  const img = document.querySelector('.gibbs-tab-figure img');
   const tbl = document.querySelector('table.gibbs-tab-table');
   const viewer = document.querySelector('.gibbs-tab-viewer');
   return {
     figure: img ? img.naturalWidth : null,
+    shown: img ? img.getBoundingClientRect().width : null,
+    spots: document.querySelectorAll('.gibbs-spot').length,
+    chosen: (document.querySelector('.gibbs-tab-structure select') || {})
+      .value,
     rows: tbl ? tbl.querySelectorAll('tbody tr').length : null,
     canvases: viewer ? viewer.querySelectorAll('canvas').length : null,
     lib: typeof window.$3Dmol,
@@ -186,8 +190,12 @@ def _expect(page, what: str, expression: str, timeout_ms: int = 120_000):
 
 def test_open_shows_the_figure_the_table_and_a_3d_viewer(page):
     _expect(page, "the figure never loaded",
-            "(document.querySelector('.gibbs-tab-figure') || {})"
+            "(document.querySelector('.gibbs-tab-figure img') || {})"
             ".naturalWidth > 100")
+    shown = page.evaluate("() => document.querySelector("
+                          "'.gibbs-tab-figure img').getBoundingClientRect()"
+                          ".width")
+    assert 200 < shown <= 760, f"the figure is {shown}px wide on the page"
     _expect(page, "the table has no state rows",
             "document.querySelectorAll('table.gibbs-tab-table tbody tr')"
             ".length === 6")
@@ -203,6 +211,24 @@ def test_choosing_another_state_redraws_the_viewer(page):
     before = page.evaluate(
         "() => document.querySelector('.gibbs-tab-viewer [id]').id")
     page.locator(".gibbs-tab-structure select").select_option("TS2")
+    _expect(page, "the viewer stayed on the first state",
+            "(document.querySelector('.gibbs-tab-viewer [id]') || {}).id"
+            " !== %r && document.querySelectorAll('.gibbs-tab-viewer "
+            "canvas').length > 0" % before)
+
+
+def test_a_click_on_a_bar_shows_that_structure(page):
+    _expect(page, "the 3D viewer drew nothing",
+            "document.querySelectorAll('.gibbs-tab-viewer canvas')"
+            ".length > 0")
+    _expect(page, "the figure has no click box per state",
+            "document.querySelectorAll('.gibbs-spot').length === 6")
+    before = page.evaluate(
+        "() => document.querySelector('.gibbs-tab-viewer [id]').id")
+    page.locator('.gibbs-spot[data-state="TS2-product"]').click()
+    _expect(page, "the click on the TS2-product bar chose nothing",
+            "(document.querySelector('.gibbs-tab-structure select') || {})"
+            ".value === 'TS2-product'")
     _expect(page, "the viewer stayed on the first state",
             "(document.querySelector('.gibbs-tab-viewer [id]') || {}).id"
             " !== %r && document.querySelectorAll('.gibbs-tab-viewer "

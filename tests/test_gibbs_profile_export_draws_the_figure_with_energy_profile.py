@@ -86,3 +86,27 @@ def test_nothing_to_draw_is_refused_with_a_reason():
     from delfin.gibbs_profile.types import GibbsProfileError
     with pytest.raises(GibbsProfileError, match="nothing to draw"):
         export.figure_bytes(_profile({"SM": 0.0, "P": None}))
+
+
+def test_each_bar_has_a_click_box_over_its_bar_and_its_value():
+    profile = _profile(CHAIN)
+    fig = export.figure(profile)
+    spots = export.figure_spots(profile, fig)
+    assert [s["state"] for s in spots] == list(CHAIN)
+    width, height = fig.canvas.get_width_height()
+    renderer = fig.canvas.get_renderer()
+    labels = {t.get_text(): t.get_window_extent(renderer)
+              for t in fig.axes[0].texts}
+    to_px = fig.axes[0].transData.transform
+    for spot in spots:
+        left, right = spot["left"] * width, \
+            (spot["left"] + spot["width"]) * width
+        top, bottom = (1 - spot["top"]) * height, \
+            (1 - spot["top"] - spot["height"]) * height
+        x, y = to_px((list(CHAIN).index(spot["state"]), CHAIN[spot["state"]]))
+        assert left < x < right and bottom < y < top, spot
+        box = labels[spot["value"]]
+        assert left <= box.x0 + 1 and box.x1 - 1 <= right, (spot, box)
+        assert bottom <= box.y0 + 1 and box.y1 - 1 <= top, (spot, box)
+    for a, b in zip(spots, spots[1:]):
+        assert a["left"] + a["width"] < b["left"], "columns never overlap"

@@ -19,13 +19,15 @@ Everything that changes the route sits behind a closed *Edit route* section:
 units, leaving out states without an energy, the reference, the state order,
 the pathways, *Check*, *Save and redraw*, and *Propose again*.
 
-Why no browser gestures: the first version put the interactive SVG of
-``gibbs_profile_view`` here and ran every action in a thread. Widget output
-written from a thread (the ``run_js`` scripts that bind the SVG and start the
-3D viewer, and the viewer's own ``Output``) never reached the page, so a bar
-could neither be dragged nor clicked (tests/test_gibbs_profile_tab_in_a_real_
-browser.py). The actions now run in the kernel's own message handler, the
-figure is an image, and the edits are plain widgets.
+The figure is the ``energy_profile`` image with one transparent box over
+each bar (:func:`delfin.gibbs_profile.export.figure_spots`): hovering names
+the state and its value, a click shows that state in the 3D viewer. The
+click reaches Python through a hidden ``Text`` (``PICK_CSS``) that a small
+script fills. The first version ran every action in a thread; widget output
+written from a thread (``run_js`` scripts, the viewer's ``Output``) never
+reaches a Voila page, so nothing in the browser could be clicked
+(tests/test_gibbs_profile_tab_in_a_real_browser.py). The actions now run in
+the kernel's own message handler.
 
 Nothing here computes an energy. Paths pass the working boundary of the
 session form (:func:`delfin.dashboard.agent_sessions.working_boundary`)
@@ -49,6 +51,52 @@ TAB_TITLE = "Gibbs Profile"
 ROUTE_NAME = "route.yaml"
 #: The folder *Export* writes into, next to the route file.
 EXPORT_DIR = "gibbs_profile"
+#: CSS class of the hidden Text a click on a bar is written into.
+PICK_CSS = "gibbs-tab-pick"
+#: The figure is never drawn wider than this on the page (CSS pixels).
+FIGURE_MAX_PX = 760
+#: The line under the figure.
+FIGURE_HINT = ("<span style='color:#666'>Click a bar to see its "
+               "structure below.</span>")
+#: PNG resolution of the on-page figure.
+FIGURE_DPI = 110
+
+#: Binds clicks on the bar boxes once per page: event delegation on the
+#: document, so a redrawn figure needs no new binding. Writes
+#: ``<state>\t<n>`` (n counts clicks, so the same bar twice still changes
+#: the value) into the pick Text and fires the events ipywidgets listens to.
+PICK_JS = r"""
+(function () {
+  if (window.__delfinGibbsPick) { return; }
+  window.__delfinGibbsPick = true;
+  var n = 0;
+  document.addEventListener("click", function (ev) {
+    var spot = ev.target.closest && ev.target.closest(".gibbs-spot");
+    if (!spot) { return; }
+    var input = document.querySelector(".%s input");
+    if (!input) { return; }
+    n += 1;
+    var text = spot.getAttribute("data-state") + "\t" + n;
+    var desc = Object.getOwnPropertyDescriptor(
+      Object.getPrototypeOf(input), "value");
+    if (desc && desc.set) { desc.set.call(input, text); }
+    else { input.value = text; }
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    document.querySelectorAll(".gibbs-spot.chosen").forEach(
+      function (e) { e.classList.remove("chosen"); });
+    spot.classList.add("chosen");
+  });
+})();
+""" % PICK_CSS
+
+_FIGURE_CSS = (
+    "<style>.gibbs-figure-box{position:relative;max-width:%dpx}"
+    ".gibbs-figure-box img{width:100%%;display:block}"
+    ".gibbs-spot{position:absolute;cursor:pointer;border-radius:4px}"
+    ".gibbs-spot:hover{background:rgba(31,119,180,.12)}"
+    ".gibbs-spot.chosen{outline:2px solid #1f77b4;"
+    "background:rgba(31,119,180,.08)}</style>" % FIGURE_MAX_PX)
 #: Export choices: the four tables of ``cli.DEFAULT_FORMATS`` and the figure.
 FORMATS = ("json", "csv", "xlsx", "latex", "png", "svg")
 #: Ticked at the start: the tables and the PNG figure.
@@ -141,6 +189,28 @@ def parse_pathways(text: str, known: Sequence[str]):
     return tuple(out)
 
 
+def figure_html(png: bytes, spots, chosen: Optional[str] = None) -> str:
+    """The figure as an ``<img>`` with one clickable box per bar.
+
+    ``spots`` as :func:`delfin.gibbs_profile.export.figure_spots` gives
+    them (fractions of the figure, so the boxes scale with the image)."""
+    import base64
+    boxes = []
+    for spot in spots:
+        state = spot["state"]
+        boxes.append(
+            '<div class="gibbs-spot%s" data-state="%s" title="%s: %s" '
+            'style="left:%.3f%%;top:%.3f%%;width:%.3f%%;height:%.3f%%">'
+            '</div>' % (" chosen" if state == chosen else "", _escape(state),
+                        _escape(state), _escape(spot["value"]),
+                        100 * spot["left"], 100 * spot["top"],
+                        100 * spot["width"], 100 * spot["height"]))
+    return ('%s<div class="gibbs-figure-box"><img alt="profile" '
+            'src="data:image/png;base64,%s">%s</div>'
+            % (_FIGURE_CSS, base64.b64encode(png).decode("ascii"),
+               "".join(boxes)))
+
+
 class GibbsProfilePanel:
     """The tab's widgets and the actions behind its buttons."""
 
@@ -169,10 +239,16 @@ class GibbsProfilePanel:
 
         # 2. profile
         self.status = widgets.HTML("")
-        self.figure = widgets.Image(format="png",
-                                    layout=widgets.Layout(max_width="100%",
-                                                          display="none"))
+        self.figure = widgets.HTML("", layout=widgets.Layout(display="none"))
         self.figure.add_class("gibbs-tab-figure")
+        self._png = b""
+        self._spots: List[dict] = []
+        self.pick = widgets.Text(value="",
+                                 layout=widgets.Layout(display="none"))
+        self.pick.add_class(PICK_CSS)
+        self.pick.observe(self._on_pick, names="value")
+        self.figure_hint = widgets.HTML(
+            FIGURE_HINT, layout=widgets.Layout(display="none"))
         self.table = widgets.HTML("")
         self.state_choice = widgets.Dropdown(options=[], description="Structure")
         self.play = widgets.Button(description="Play", icon="play",
@@ -257,7 +333,8 @@ class GibbsProfilePanel:
             step("1  Folder of finished calculations"),
             widgets.HBox([self.folder, self.open_button]),
             step("2  Profile"),
-            self.status, self.figure, self.table, self.structure_box,
+            self.status, self.figure, self.figure_hint, self.pick,
+            self.table, self.structure_box,
             step("3  Export"),
             widgets.HBox([self.export_button]
                          + [self.formats[n] for n in FORMATS]),
@@ -342,8 +419,14 @@ class GibbsProfilePanel:
         self.route_path = route_path
         self.route.value = str(route_path)
         self._saved = load_route(route_path)
-        self.figure.value = export.figure_bytes(profile, "png", dpi=110)
+        fig = export.figure(profile)
+        self._spots = export.figure_spots(profile, fig)
+        self._png = export.figure_bytes(profile, "png", dpi=FIGURE_DPI,
+                                        fig=fig)
+        self.figure.value = figure_html(self._png, self._spots)
         self.figure.layout.display = ""
+        self.figure_hint.layout.display = ""
+        self._run_js(PICK_JS)
         self.table.value = table_html(export.table(profile))
         self._fill_edit(profile.route)
         self._fill_structures(profile)
@@ -399,7 +482,21 @@ class GibbsProfilePanel:
             self.state_choice.value = chosen
 
     def _on_state(self, change) -> None:
-        self._act(lambda: self._show_state((change or {}).get("new")))
+        state = (change or {}).get("new")
+        if self._png:
+            self.figure.value = figure_html(self._png, self._spots, state)
+        self._act(lambda: self._show_state(state))
+
+    def _on_pick(self, change) -> None:
+        """A click on a bar (``<state>\t<n>`` from ``PICK_JS``)."""
+        state = ((change or {}).get("new") or "").split("\t")[0]
+        if state in self.state_choice.options:
+            self.figure_hint.value = FIGURE_HINT
+            self.state_choice.value = state
+        elif state:
+            self.figure_hint.value = (
+                "<span style='color:#8a6d00'>%s has no structure to show "
+                "(no output behind it).</span>" % _escape(state))
 
     def _show_state(self, state: Optional[str]) -> None:
         from delfin.dashboard.gibbs_profile_view import (
