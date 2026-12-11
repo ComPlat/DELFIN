@@ -23,11 +23,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from conftest import child_env
+from test_the_harness_runs_the_landers_self_check import Repo, _git  # noqa: F401
 
 from delfin.agent.swarm import landcheck
-
-from test_the_harness_runs_the_landers_self_check import (   # noqa: F401
-    Repo, _git)
 
 
 @pytest.fixture
@@ -83,7 +82,7 @@ def test_a_changed_helper_keeps_the_bases_bytes(repo):
         _drop(repo, dirs)
 
 
-def test_the_added_test_is_red_in_the_base_tree(repo):
+def test_the_added_test_is_red_in_the_base_tree(repo, tmp_path):
     """The measurement the gate makes, made here: red against main's helper."""
     _with_base_tests(repo)
     repo.change("tests/_helper.py", FIXED_HELPER)
@@ -94,7 +93,7 @@ def test_the_added_test_is_red_in_the_base_tree(repo):
         got = subprocess.run(
             [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
              "tests/test_lucky.py"], cwd=mix, capture_output=True, text=True,
-            timeout=120)
+            timeout=120, env=child_env(tmp_path))
         assert got.returncode == 1, got.stdout[-800:] + got.stderr[-800:]
         assert "1 failed" in got.stdout
     finally:
