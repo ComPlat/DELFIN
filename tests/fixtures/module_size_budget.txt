@@ -1,0 +1,69 @@
+# Size ceilings of the agent framework (delfin/agent/**), lines per file and
+# per function. Read by tests/test_no_agent_module_grows_past_its_budget.py.
+# Rule 2026-12-11: no large monoliths. A file over 1500 lines or a function over
+# 300 lines needs a row; every number may only go DOWN. Lower a row when its
+# item shrinks; never raise one -- extract code instead.
+# Columns are TAB-separated: kind, lines, name.
+module	40455	delfin/agent/api_client.py
+module	10576	delfin/agent/engine.py
+module	9176	delfin/agent/cli.py
+module	7408	delfin/agent/office.py
+module	6894	delfin/agent/subagents.py
+module	4500	delfin/agent/swarm/land.py
+module	4426	delfin/agent/repl.py
+module	4326	delfin/agent/benchmark.py
+module	3728	delfin/agent/prompt_loader.py
+module	2995	delfin/agent/swarm/landcheck.py
+module	2963	delfin/agent/service/supervisor.py
+module	2864	delfin/agent/tool_catalog.py
+module	2611	delfin/agent/bash_jobs.py
+module	2556	delfin/agent/repl_commands.py
+module	2440	delfin/agent/search_sources.py
+module	2391	delfin/agent/swarm/wave.py
+module	2386	delfin/agent/memory_store.py
+module	2317	delfin/agent/swarm/stages.py
+module	2306	delfin/agent/bench_ab.py
+module	2291	delfin/agent/session_store.py
+module	2154	delfin/agent/service/worker.py
+module	1920	delfin/agent/swarm/guard.py
+module	1901	delfin/agent/web_tools.py
+module	1836	delfin/agent/benchmark_runner.py
+module	1757	delfin/agent/audit_log.py
+module	1728	delfin/agent/mcp_client.py
+module	1723	delfin/agent/calc_policy.py
+module	1705	delfin/agent/service/bridge.py
+module	1678	delfin/agent/sandbox.py
+module	1677	delfin/agent/honeytoken.py
+module	1666	delfin/agent/doctor.py
+module	1608	delfin/agent/swarm/capacity.py
+module	1599	delfin/agent/dup_census.py
+module	1583	delfin/agent/swarm/branch_cage.py
+module	1512	delfin/agent/repl_render.py
+module	1511	delfin/agent/bench_gate.py
+module	1510	delfin/agent/model_capabilities.py
+function	3487	delfin/agent/api_client.py::OpenAIClient.stream_message
+function	2198	delfin/agent/cli.py::build_parser
+function	1793	delfin/agent/engine.py::AgentEngine.stream_response
+function	1372	delfin/agent/api_client.py::_DocToolExecutor._run_permission_gate
+function	729	delfin/agent/prompt_loader.py::PromptLoader.compose_sections
+function	717	delfin/agent/subagents.py::run_subagent
+function	560	delfin/agent/api_client.py::_DocToolExecutor._dispatch
+function	513	delfin/agent/service/worker.py::_agent_class
+function	463	delfin/agent/repl.py::TerminalAgent.read_boxed
+function	461	delfin/agent/api_client.py::_DocToolExecutor._execute_bash
+function	427	delfin/agent/api_client.py::_DocToolExecutor._classifier_second_opinion
+function	416	delfin/agent/swarm/stages.py::advance
+function	391	delfin/agent/cli.py::cmd_bench
+function	389	delfin/agent/api_client.py::_bash_isolation_argv
+function	385	delfin/agent/bench_ab.py::run
+function	384	delfin/agent/api_client.py::_DocToolExecutor._execute_pinned
+function	383	delfin/agent/api_client.py::_bash_write_targets
+function	377	delfin/agent/web_tools.py::web_search
+function	364	delfin/agent/cli.py::_run_once
+function	359	delfin/agent/engine.py::AgentEngine.__init__
+function	344	delfin/agent/cli_swarm.py::configure_parser
+function	342	delfin/agent/api_client.py::_DocToolExecutor._gate_write_path
+function	313	delfin/agent/ops_status.py::collect
+function	309	delfin/agent/office.py::sum_column
+function	308	delfin/agent/engine.py::AgentEngine._compact_history
+function	308	delfin/agent/office.py::compare_tables
