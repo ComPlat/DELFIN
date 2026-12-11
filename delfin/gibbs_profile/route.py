@@ -692,21 +692,72 @@ def _step_order(step: str) -> Tuple[int, str]:
     return (_index_of(step), step.lower())
 
 
-def _route_from_steps(steps: Dict[str, Dict[str, SpeciesRecord]]
-                      ) -> Tuple[List[State], List[Pathway]]:
-    """One pathway per step, ``<X>-educt -> <X> -> <X>-product``.
+def _step_role(record: SpeciesRecord) -> Optional[Tuple[str, str]]:
+    """``(step, role)`` of a file in the step layout, else ``None``."""
+    parts = _key_parts(record.key)
+    found = _STEP_FILE.match(parts[-1]) if parts else None
+    if not found:
+        return None
+    return found.group("step"), found.group("role").lower()
 
-    The transition-state output of a step is the step's TS state; a step
-    whose TS file is missing gets no invented hump (the person sees the
-    two minima and the missing file in the label). A TS file without an
-    imaginary mode stays a ``ts`` state with ``# CHECK`` in its label, so
-    ``check`` names it rather than the route silently making it a minimum.
+
+def _composition_of(state: State, records: Mapping[str, SpeciesRecord]
+                    ) -> Tuple:
+    return _composition_key([records[k] for k in state.fragments
+                             if k in records])
+
+
+def _route_from_steps(steps: Dict[str, Dict[str, SpeciesRecord]],
+                      everything: Sequence[SpeciesRecord] = ()
+                      ) -> Tuple[List[State], List[Pathway]]:
+    """The steps of a mechanism, one after another, as ONE pathway.
+
+    The group's step layout (``final_Opt_<X>_educt``, ``final_OptTS_<X>_TS``,
+    ``final_Opt_<X>_product``) holds the consecutive steps of one mechanism:
+    TS1, TS2, TS3 of a folder are educt -> TS1 -> intermediate -> TS2 -> ...,
+    the product of one step being the educt of the next. So the steps are
+    chained in their numeric order into one pathway:
+
+    * an educt that discovery found to be the SAME structure as the
+      previous step's product (``duplicate_of``) is that product: the
+      intermediate appears once;
+    * a different educt of the same composition (another conformer) follows
+      the previous product as its own minimum, joined by a dashed line;
+    * an educt whose composition differs from the previous product cannot
+      be joined by atom balance from the files of the step layout; it gets
+      ``# CHECK`` saying so, and its step stays in the chain for the
+      person to complete (``check`` names the imbalance).
+
+    Competing channels are the exception: a step whose educt is the same
+    structure as an EARLIER step's educt leaves from that state as a
+    branch -- its own pathway, sharing the chain up to that educt.
+
+    A step whose TS file is missing gets no invented hump; a TS file
+    without an imaginary mode stays a ``ts`` state with ``# CHECK``.
     """
+    by_key = {r.key: r for r in everything}
+    for roles in steps.values():
+        for record in roles.values():
+            by_key.setdefault(record.key, record)
+    # The duplicates candidates() dropped: (step, role) -> the key it copies.
+    copies: Dict[Tuple[str, str], str] = {}
+    for record in everything:
+        where = _step_role(record) if record.duplicate_of else None
+        if where is not None:
+            copies[(where[0], where[1])] = record.duplicate_of
+
     states: List[State] = []
-    pathways: List[Pathway] = []
+    state_of: Dict[str, str] = {}          # record key -> state name
+    chain: List[str] = []
+    branches: List[Pathway] = []
     for step in sorted(steps, key=_step_order):
         roles = steps[step]
         names: List[str] = []
+        start = None
+        if "educt" not in roles:
+            start = state_of.get(copies.get((step, "educt"), ""))
+        if start is not None:
+            names.append(start)
         for role in _STEP_ROLES:
             record = roles.get(role)
             if record is None:
@@ -719,14 +770,33 @@ def _route_from_steps(steps: Dict[str, Dict[str, SpeciesRecord]]
                 name, kind, label = f"{step}-{role}", Kind.MINIMUM, ""
                 if record.kind is Kind.TS:
                     label = f"# CHECK: the {role} output is a saddle"
-            states.append(State(name, (record.key,), kind, label))
+            state = State(name, (record.key,), kind, label)
+            if (role == "educt" and chain and _composition_of(
+                    state, by_key) != _composition_of(
+                    next(s for s in states if s.name == chain[-1]), by_key)):
+                state = State(name, state.fragments, kind,
+                              "# CHECK: composition differs from "
+                              f"{chain[-1]}; add the fragments that balance "
+                              "it, or start a separate route")
+            states.append(state)
+            state_of[record.key] = name
             names.append(name)
-        if "ts" not in roles:
-            states[-1] = State(states[-1].name, states[-1].fragments,
-                               states[-1].kind,
-                               f"# CHECK: step {step} has no TS output")
-        pathways.append(Pathway(step, tuple(names)))
-    return states, pathways
+        if "ts" not in roles and names:
+            last = next(i for i, s in enumerate(states)
+                        if s.name == names[-1])
+            states[last] = State(states[last].name, states[last].fragments,
+                                 states[last].kind,
+                                 f"# CHECK: step {step} has no TS output")
+        if start is not None and chain and start != chain[-1] \
+                and start in chain:
+            # Same educt as an earlier step: a competing channel.
+            branches.append(Pathway(
+                step, tuple(chain[:chain.index(start) + 1] + names[1:])))
+            continue
+        chain.extend(names[1:] if chain and names and names[0] == chain[-1]
+                     else names)
+    pathways = [Pathway("mechanism", tuple(chain))] if len(chain) >= 2 else []
+    return states, pathways + branches
 
 
 def propose_route(records: Iterable[SpeciesRecord], *, title: str = "") -> Route:
@@ -799,7 +869,7 @@ def propose_route(records: Iterable[SpeciesRecord], *, title: str = "") -> Route
 
 def _proposed_from_steps(steps, pool, everything, title) -> Route:
     """The route of a folder in the step layout (see :data:`_STEP_FILE`)."""
-    states, pathways = _route_from_steps(steps)
+    states, pathways = _route_from_steps(steps, everything)
     single_points = _single_points(pool, everything)
     energy = "composite" if all(
         any(key in single_points for key in state.fragments)

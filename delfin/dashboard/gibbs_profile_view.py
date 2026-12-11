@@ -607,6 +607,30 @@ def imag_mode_frames(record_xyz: str, imag_mode: Tuple[float, ...],
     return '\n'.join(blocks)
 
 
+def record_for(profile: Profile, state: str):
+    """The record a 3D viewer shows for *state* of *profile*.
+
+    A state is named by the route (``SM``, ``TS-1``) and priced from its
+    fragments, whose records are keyed by their output path
+    (``SM/cat/cat``): the lookup goes through the state's fragments, not
+    through its name. Of several fragments the one with an imaginary mode
+    is shown (the saddle's own motion), else the one with the most atoms.
+    A state without fragments (an uncomputed TS) has no structure.
+    """
+    if profile is None:
+        return None
+    by_key = {rec.key: rec for rec in profile.records}
+    point = next((p for p in profile.points if p.state == state), None)
+    keys = tuple(point.fragments) if point is not None else ()
+    found = [by_key[k] for k in keys if k in by_key and by_key[k].xyz]
+    if not found:
+        return by_key.get(state)
+    with_mode = [rec for rec in found if rec.imag_mode]
+    if with_mode:
+        return with_mode[0]
+    return max(found, key=lambda rec: len(rec.xyz.strip().splitlines()))
+
+
 class ProfileView:
     """The dashboard's interactive profile: SVG left, ONE 3D viewer right.
 
@@ -1035,26 +1059,8 @@ class ProfileView:
         return points[0].state
 
     def _record_for(self, state: str):
-        """The record the viewer shows for *state*.
-
-        A state is named by the route (``SM``, ``TS-1``) and priced from its
-        fragments, whose records are keyed by their output path
-        (``SM/cat/cat``): the lookup goes through the state's fragments, not
-        through its name. Of several fragments the one with an imaginary mode
-        is shown (the saddle's own motion), else the one with the most atoms.
-        A state without fragments (an uncomputed TS) has no structure.
-        """
-        by_key = {rec.key: rec for rec in self.profile.records}
-        point = next((p for p in self.profile.points if p.state == state),
-                     None)
-        keys = tuple(point.fragments) if point is not None else ()
-        found = [by_key[k] for k in keys if k in by_key and by_key[k].xyz]
-        if not found:
-            return by_key.get(state)
-        with_mode = [rec for rec in found if rec.imag_mode]
-        if with_mode:
-            return with_mode[0]
-        return max(found, key=lambda rec: len(rec.xyz.strip().splitlines()))
+        """The record the viewer shows for *state* (:func:`record_for`)."""
+        return record_for(self.profile, state)
 
     def _render_state(self, state: Optional[str]) -> None:
         """Render ONE state into the single 3D viewer, with animation

@@ -148,7 +148,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("-o", "--out-dir", default="gibbs_profile",
                    help="folder to write into (default: gibbs_profile/)")
     p.add_argument("--format", default=",".join(DEFAULT_FORMATS),
-                   help="comma-separated: json,csv,xlsx,latex (default: all)")
+                   help="comma-separated: json,csv,xlsx,latex,png,svg "
+                        "(default: json,csv,xlsx,latex)")
     p.add_argument("--units", choices=("kcal/mol", "kJ/mol"), default=None,
                    help="energy unit (default: the route's)")
     p.add_argument("--allow-missing", action="store_true",

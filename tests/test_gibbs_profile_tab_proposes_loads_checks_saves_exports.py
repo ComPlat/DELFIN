@@ -1,13 +1,14 @@
-"""The Gibbs Profile dashboard tab drives propose / load / check / save /
-export on a folder, through the buttons a person presses.
+"""The Gibbs Profile dashboard tab: Open a folder -> profile -> Export, and
+the closed 'Edit route' section behind it.
 
 Before this file the profile could only be reached from the command line
 or a notebook; the dashboard had no tab for it. The tab is a thin layer:
 each button calls the CLI's own function, so what is protected here is the
-wiring a person relies on -- a proposal never silently replaces an edited
-route.yaml, an export never describes edits the route file does not hold,
-a path outside the working boundary is refused before anything is read,
-and the table says "no number" rather than a zero.
+wiring a person relies on -- Open proposes a route only where there is none
+and never replaces an edited route.yaml, the figure and the table appear
+with the profile, an export never describes edits the route file does not
+hold, a path outside the working boundary is refused before anything is
+read, and the table says "no number" rather than a zero.
 
 The outputs are written into ``tmp_path`` by the package's synthetic ORCA 6
 writer: invented four-atom geometries and energies, no real calculation.
@@ -68,9 +69,9 @@ def folder(tmp_path):
 
 @pytest.fixture()
 def panel(folder, tmp_path):
-    p = tab.GibbsProfilePanel(_Ctx(folder), threaded=False,
+    p = tab.GibbsProfilePanel(_Ctx(folder),
                               boundary=lambda: Boundary(home=tmp_path))
-    p.folder.value = str(folder)
+    p.folder.value = str(folder)          # Enter in the box opens it
     return p
 
 
@@ -88,37 +89,45 @@ def test_the_tab_is_registered_and_builds_without_reading_anything(tmp_path):
     assert widget is not None and "gibbs_profile" in refs
 
 
-def test_propose_writes_route_yaml_and_never_replaces_it_unasked(panel, folder):
-    panel._run(panel.propose)
+def test_open_proposes_a_route_where_there_is_none_and_draws_it(panel, folder):
     route_path = folder / tab.ROUTE_NAME
     assert route_path.is_file(), _status(panel)
-    assert panel.route.value == str(route_path)
-    assert [s.name for s in load_route(route_path).states] == [
-        "S1-educt", "S1", "S1-product"]
+    assert "proposed one" in _status(panel)
+    assert panel.figure.value[:8] == b"\x89PNG\r\n\x1a\n"
+    assert panel.figure.layout.display == ""
+    assert panel.table.value.count("<tr>") == 1 + 3, "header + three states"
+    assert "dG (kcal/mol)" in panel.table.value
+    assert "298.15 K" in _status(panel)
+    assert panel.export_button.disabled is False
+    assert panel.edit.selected_index is None, "editing stays folded away"
 
+
+def test_open_loads_an_existing_route_and_never_replaces_it(panel, folder):
+    route_path = folder / tab.ROUTE_NAME
     route_path.write_text(route_path.read_text() + "# my edit\n")
-    panel._run(panel.propose)
+    panel._act(panel.open)
+    assert route_path.read_text().endswith("# my edit\n")
+    assert "proposed" not in _status(panel)
+
+    panel._act(panel.propose_again)
     assert "exists" in _status(panel)
     assert route_path.read_text().endswith("# my edit\n")
-
     panel.overwrite.value = True
-    panel._run(panel.propose)
+    panel._act(panel.propose_again)
     assert not route_path.read_text().endswith("# my edit\n")
     assert panel.overwrite.value is False, "the permission is for one press"
 
 
-def test_load_shows_the_profile_with_units_and_the_summary(panel):
-    panel._run(panel.propose)
-    panel._run(panel.load)
-    assert panel.view.profile is not None, _status(panel)
-    assert panel.view_box.children == (panel.view.widget,)
-    assert "dG (kcal/mol)" in panel.table.value
-    assert "S1-product" in panel.table.value
-    assert "298.15 K" in _status(panel)
-    assert panel.save_button.disabled is False
+def test_the_structure_viewer_starts_on_the_ts_and_can_play(panel):
+    assert panel.state_choice.value == "S1", "the TS with an imaginary mode"
+    assert panel.structure_box.layout.display == ""
+    assert panel._vid
+    assert panel.play.disabled is False
 
+
+def test_units_from_the_edit_section_redraw_the_table(panel):
     panel.units.value = "kJ/mol"
-    panel._run(panel.load)
+    panel._act(panel.open)
     assert "dG (kJ/mol)" in panel.table.value
 
 
@@ -128,60 +137,63 @@ def test_a_state_without_a_number_reads_no_number_not_zero():
                     {"id": "dg", "label": "dG (kcal/mol)"}],
         "rows": [{"values": {"state": "TS(a-b)", "dg": None}},
                  {"values": {"state": "SM", "dg": -1.5}}]})
-    assert "<td>no number</td>" in html
-    assert "<td>−1.50</td>" in html
+    assert "no number</td>" in html
+    assert "\u22121.50</td>" in html
 
 
 def test_check_reports_a_sound_route_then_an_unused_output(panel, folder):
-    panel._run(panel.propose)
-    panel._run(panel.check)
+    panel._act(panel.check)
     assert "is sound" in _status(panel), _status(panel)
-
     _write(folder, "S2_educt", -40.510, 0.02)
-    panel._run(panel.check)
+    panel._act(panel.check)
     assert "unused" in _status(panel)
     assert "Opt_S2_educt" in _status(panel)
 
 
-def test_save_writes_the_order_and_the_inserted_ts_of_the_view(panel, folder):
-    panel._run(panel.propose)
-    panel._run(panel.load)
-    view = panel.view
-    view._insert_ts_state("TS(S1-educt-S1)", "S1-educt", "S1")
-    view._apply_order(["S1-product", "S1-educt", "TS(S1-educt-S1)", "S1"])
-    panel._run(panel.save)
-
+def test_save_writes_order_reference_and_pathways_then_redraws(panel, folder):
+    panel.order.value = "S1-product"
+    panel._move(-1)
+    panel._move(-1)
+    panel.pathways.value = "main: S1-educt, S1, S1-product\nshort: S1-educt, S1-product"
+    panel.reference.value = "S1-product"
+    panel._act(panel.save)
     route = load_route(folder / tab.ROUTE_NAME)
-    assert [s.name for s in route.states] == [
-        "S1-product", "S1-educt", "TS(S1-educt-S1)", "S1"]
-    inserted = next(s for s in route.states if s.name == "TS(S1-educt-S1)")
-    assert inserted.fragments == () and inserted.label == "not computed"
-    assert "TS(S1-educt-S1)" in route.pathways[0].states
+    assert [s.name for s in route.states] == ["S1-product", "S1-educt", "S1"]
+    assert [p.label for p in route.pathways] == ["main", "short"]
+    assert route.reference == "S1-product"
     assert route.root == str(folder.resolve())
+    assert "Saved to" in _status(panel)
+
+
+def test_a_pathway_naming_an_unknown_state_is_refused(panel, folder):
+    before = (folder / tab.ROUTE_NAME).read_text()
+    panel.pathways.value = "main: S1-educt, nowhere"
+    panel._act(panel.save)
+    assert "no state named nowhere" in _status(panel)
+    assert (folder / tab.ROUTE_NAME).read_text() == before
 
 
 def test_export_refuses_unsaved_edits_and_writes_after_save(panel, folder):
-    panel._run(panel.propose)
-    panel._run(panel.load)
-    panel.view._apply_order(["S1", "S1-educt", "S1-product"])
-    panel._run(panel.export)
-    assert tab.UNSAVED.split(".")[0] in _status(panel)
+    panel.order.value = "S1"
+    panel._move(-1)
+    panel._act(panel.export)
+    assert "not saved" in _status(panel)
     assert not (folder / tab.EXPORT_DIR).exists()
 
-    panel._run(panel.save)
-    panel.formats["xlsx"].value = False
-    panel.formats["latex"].value = False
-    panel._run(panel.export)
+    panel._act(panel.save)
+    for name in ("xlsx", "latex"):
+        panel.formats[name].value = False
+    panel.formats["svg"].value = True
+    panel._act(panel.export)
     out = folder / tab.EXPORT_DIR
-    assert sorted(p.suffix for p in out.iterdir()) == [".csv", ".json"], \
-        _status(panel)
-    assert "Exported 2 file(s)" in _status(panel)
+    assert sorted(p.suffix for p in out.iterdir()) == [
+        ".csv", ".json", ".png", ".svg"], panel.export_note.value
+    assert "Exported 4 file(s)" in panel.export_note.value
 
 
-def test_a_path_outside_the_working_boundary_is_refused(panel):
-    panel.folder.value = "/"
-    panel._run(panel.propose)
-    assert "home directories" in _status(panel)
-    panel.route.value = "/route.yaml"
-    panel._run(panel.load)
-    assert panel.view.profile is None
+def test_a_path_outside_the_working_boundary_is_refused(tmp_path):
+    p = tab.GibbsProfilePanel(_Ctx(tmp_path),
+                              boundary=lambda: Boundary(home=tmp_path))
+    p.folder.value = "/"
+    assert "home directories" in _status(p)
+    assert p.profile is None

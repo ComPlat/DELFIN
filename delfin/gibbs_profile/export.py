@@ -7,7 +7,8 @@
     route.py      [SpeciesRecord]  -> Route
     energies.py   Route + records  -> Profile
     analysis.py   Profile          -> Profile (spans, selectivities)
-    export.py     Profile          -> table rows -> CSV / XLSX / LaTeX / JSON
+    export.py     Profile          -> table rows -> CSV / XLSX / LaTeX / JSON,
+                                      figure (energy_profile) -> PNG / SVG
 
 Two tables, because they answer two questions:
 
@@ -77,7 +78,7 @@ from delfin.common import units as _units
 from delfin.common.spreadsheet_cells import as_text, neutralise_formula
 
 from .energies import state_composition
-from .types import GibbsProfileError, Profile, ProfilePoint, Route
+from .types import GibbsProfileError, Kind, Profile, ProfilePoint, Route
 
 __all__ = [
     "NOT_COMPUTED", "NOT_STATED", "NOT_APPLIED", "FORMATS",
@@ -525,6 +526,102 @@ def to_json(profile: Profile, path: Any) -> Path:
     return path
 
 
+# --------------------------------------------------------------------------
+# figure -- the group's reaction energy diagram, drawn by energy_profile
+
+
+def figure_pathways(profile: Profile) -> list:
+    """The profile as :class:`delfin.agent.energy_profile.Pathway` s.
+
+    One per route pathway (all states in route order when the route names
+    none), each value the stored ``d{G,E}`` in the route's unit. A TS with
+    no number is ``None``, which ``energy_profile`` draws as a hump with no
+    value; a minimum with no number (left out with ``allow_missing``) is
+    dropped from the line rather than drawn as a hump. A pathway left with
+    fewer than two numbers cannot be drawn and is left out.
+    """
+    from delfin.agent import energy_profile as ep
+
+    by_state = {p.state: p for p in profile.points}
+    routes = [(p.label, tuple(p.states)) for p in profile.route.pathways] \
+        or [("", tuple(s.name for s in profile.route.states))]
+    out = []
+    for label, names in routes:
+        states, values = [], []
+        for name in names:
+            point = by_state.get(name)
+            if point is None:
+                continue
+            if point.dg_kcal is None and point.kind is not Kind.TS:
+                continue
+            states.append(name)
+            values.append(point.dg_kcal)
+        while values and values[0] is None:
+            states, values = states[1:], values[1:]
+        while values and values[-1] is None:
+            states, values = states[:-1], values[:-1]
+        cleaned_s, cleaned_v = [], []
+        for name, value in zip(states, values):
+            if value is None and cleaned_v and cleaned_v[-1] is None:
+                continue                     # two humps in a row: one
+            cleaned_s.append(name)
+            cleaned_v.append(value)
+        if sum(v is not None for v in cleaned_v) >= 2:
+            out.append(ep.Pathway(label, tuple(cleaned_s), tuple(cleaned_v)))
+    return out
+
+
+def figure(profile: Profile):
+    """The profile drawn by ``energy_profile.draw`` -- the layout
+    ``make_plot`` gives the group's diagrams -- as a matplotlib ``Figure``
+    (Agg canvas, drawn). The y axis names the quantity the route prices
+    (``ΔG`` or ``ΔE``) and the route's unit; the title is the route's."""
+    from matplotlib import rc_context
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+
+    from delfin.agent import energy_profile as ep
+
+    pathways = figure_pathways(profile)
+    if not pathways:
+        raise GibbsProfileError(
+            "nothing to draw: no pathway has two states with a number")
+    with rc_context(ep.RC):
+        fig = Figure(figsize=ep.figsize(pathways))
+        FigureCanvasAgg(fig)
+        ep.draw(fig, pathways, ylabel="Δ" + _quantity(profile),
+                units=_unit_label(profile), title=profile.route.title)
+        fig.canvas.draw()
+    return fig
+
+
+def figure_bytes(profile: Profile, fmt: str = "png", *, dpi: int = 150
+                 ) -> bytes:
+    """:func:`figure` as PNG or SVG bytes."""
+    import io
+
+    from matplotlib import rc_context
+
+    from delfin.agent import energy_profile as ep
+
+    if fmt not in ("png", "svg"):
+        raise GibbsProfileError(f"a figure is png or svg, not {fmt!r}")
+    fig = figure(profile)
+    buf = io.BytesIO()
+    with rc_context(dict(ep.RC, **{"svg.hashsalt": "delfin-gibbs-profile"})):
+        fig.savefig(buf, format=fmt, dpi=dpi,
+                    metadata={"Date": None} if fmt == "svg" else {})
+    return buf.getvalue()
+
+
+def to_png(profile: Profile, path: Any) -> Path:
+    return _write_bytes(Path(path), figure_bytes(profile, "png", dpi=300))
+
+
+def to_svg(profile: Profile, path: Any) -> Path:
+    return _write_bytes(Path(path), figure_bytes(profile, "svg"))
+
+
 def _root_name(root: str) -> str:
     """The discovery root as its folder name, never an absolute path."""
     name = Path(str(root)).name
@@ -533,7 +630,8 @@ def _root_name(root: str) -> str:
 
 #: What ``write_all`` writes, and the name each one gets.
 FORMATS = {"json": "gibbs_profile.json", "csv": "gibbs_profile.csv",
-           "xlsx": "gibbs_profile.xlsx", "latex": "gibbs_profile.tex"}
+           "xlsx": "gibbs_profile.xlsx", "latex": "gibbs_profile.tex",
+           "png": "gibbs_profile.png", "svg": "gibbs_profile.svg"}
 
 
 def write_all(profile: Profile, directory: Any, *,
@@ -554,6 +652,6 @@ def write_all(profile: Profile, directory: Any, *,
     folder = Path(directory)
     folder.mkdir(parents=True, exist_ok=True)
     writers = {"json": to_json, "csv": to_csv, "xlsx": to_xlsx,
-               "latex": to_latex}
+               "latex": to_latex, "png": to_png, "svg": to_svg}
     return {name: writers[name](profile, folder / FORMATS[name])
             for name in formats}
