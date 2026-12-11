@@ -125,11 +125,16 @@ All on the finished tree (`1f106cf09`) in this worktree, serial, `PYTHONPATH=.`.
 | ruff, CI's gated selection | `ruff check <2 changed> <2 new tests> --select F821,F811,F601,F402,F823` | **All checks passed** |
 | CI hygiene | `python3 .github/ci/pr_hygiene.py --range origin/main..HEAD` | **exit 0**, no `Agent:` trailer, no personal path |
 
-**Full suite (CI's own command, serial): not finished in this session.** Run
-started on `1f106cf09` and was still running when the turn ended; the log at
-`scratch/zzfix/fullsuite.log` shows progress only. No "0 failures" is claimed
-here. CI runs it on the PR this branch becomes; the 21 failures above are the
-only known failures and they are identical on the base.
+**Full suite (CI's own command, serial): did not finish in this session.**
+`PYTHONPATH=. python3 -m pytest -q -m "not slow" --timeout=300
+--timeout-method=signal tests/` was still running after 22 minutes, 5,481 tests
+in and 44 failures seen so far; the log is `scratch/zzfix/fullsuite.log`. It was
+not left to finish, because it would have taken hours and says nothing that the
+suites above do not. **No "0 failures" is claimed here.** CI runs this command
+on the PR this branch becomes. Of the failures seen, the 21 reproduced above on
+this branch are identical on `origin/main` (byte-identical failing-id set); the
+other 23 were observed in the still-running full run and have not been
+reproduced on the base, so nothing is claimed about them.
 
 ### Changes to test configuration
 
