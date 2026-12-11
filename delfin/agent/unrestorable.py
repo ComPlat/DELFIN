@@ -53,6 +53,7 @@ import glob
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 import time
 from datetime import datetime, timezone
@@ -445,53 +446,86 @@ def prepare_trash(root: Path) -> Path:
     day = _tp.day_dir(root)
     day.mkdir(mode=0o700, exist_ok=True)
     sweep(day.parent)
-    _age_out_legacy(Path(_tp.legacy_dir(root)))
+    _age_out_legacy(root)
     return day
 
 
-def _age_out_legacy(old: Path) -> None:
-    """The in-workspace trash of earlier versions: its expired days go
-    as they always did, and once nothing but the ignore file DELFIN wrote
-    is left, the directory is removed (recorded). Never raises."""
+def _age_out_legacy(root) -> None:
+    """The in-workspace trash of earlier versions (``root/.delfin-trash``):
+    its expired days go as they always did, and once nothing but the
+    ignore file DELFIN wrote is left, the directory is removed (recorded).
+
+    A command can write that directory, and this runs outside every cage:
+    no symbolic link is followed. The trash, its ``.undo`` and its
+    ``.layers`` are opened component by component without following a
+    link (``trash_paths.legacy_fds``) and everything is removed relative
+    to those descriptors; where one of the three is a link or no
+    directory, nothing below it is touched and the trash is kept. Never
+    raises."""
     try:
-        if old.is_symlink() or not old.is_dir():
-            return
-        sweep(old)
-        undo, layers = (old / s for s in _tp.LEGACY_STORES)
-        sweep(undo)
-        from .overlay_workspace import _sweep_layers
-        _sweep_layers(str(layers))
-        ignore = old / ".gitignore"
-        if {p.name for p in old.iterdir()} - {ignore.name, undo.name,
-                                             layers.name}:
-            return
-        for d in (undo, layers):
-            if d.is_dir() and not d.is_symlink():
-                d.rmdir()                      # only when empty
-        if ignore.is_file() and ignore.read_text(encoding="utf-8") == "*\n":
-            ignore.unlink()
-        old.rmdir()
+        with _tp.legacy_fds(root) as (top, old):
+            sweep(old)
+            for name in _tp.LEGACY_STORES:
+                try:
+                    fd = _tp.open_dir(name, old)
+                except FileNotFoundError:
+                    continue
+                try:
+                    sweep(fd)
+                    if name == _tp.LEGACY_STORES[1]:
+                        from .overlay_workspace import _sweep_layers
+                        _sweep_layers(f"/proc/self/fd/{fd}")
+                finally:
+                    os.close(fd)
+            ignore = ".gitignore"
+            left = set(os.listdir(old))
+            if left - {ignore, *_tp.LEGACY_STORES}:
+                return
+            if ignore in left:
+                fd = os.open(ignore, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=old)
+                try:
+                    if not stat.S_ISREG(os.fstat(fd).st_mode) \
+                            or os.read(fd, 8) != b"*\n":
+                        return
+                finally:
+                    os.close(fd)
+            for name in left - {ignore}:
+                os.rmdir(name, dir_fd=old)         # only when empty
+            if ignore in left:
+                os.unlink(ignore, dir_fd=old)
+            os.rmdir(_tp.LEGACY, dir_fd=top)
         from .api_client import _record_security_event
-        _record_security_event("legacy_trash_removed", "bash", str(old)[:200],
-                               blocked=False)
+        _record_security_event("legacy_trash_removed", "bash",
+                               _tp.legacy_dir(root)[:200], blocked=False)
     except Exception:
         pass
 
 
-def sweep(trash: Path, days: int = TRASH_DAYS) -> None:
-    """Remove the trash's day folders older than ``days``. Never raises."""
+def sweep(trash, days: int = TRASH_DAYS) -> None:
+    """Remove the day folders older than ``days`` of ``trash`` (a path,
+    or the descriptor of an open directory). The directory is opened
+    without following a link and its day folders are removed relative to
+    the descriptor, so a link put in its place is not walked. Known and
+    unchanged: a day folder is judged by its name, so one named for a past
+    day is removed whenever it was made. Never raises."""
+    fd = -1
     try:
+        fd = trash if isinstance(trash, int) else _tp.open_dir(str(trash))
         cutoff = datetime.now(timezone.utc).timestamp() - days * 86400
-        for child in trash.iterdir():
+        for name in os.listdir(fd):
             try:
-                stamp = datetime.strptime(child.name, "%Y-%m-%d").replace(
+                stamp = datetime.strptime(name, "%Y-%m-%d").replace(
                     tzinfo=timezone.utc).timestamp()
             except ValueError:
                 continue
-            if stamp + 86400 < cutoff and child.is_dir() and not child.is_symlink():
-                shutil.rmtree(child, ignore_errors=True)
+            if stamp + 86400 < cutoff and stat.S_ISDIR(os.stat(
+                    name, dir_fd=fd, follow_symlinks=False).st_mode):
+                shutil.rmtree(name, ignore_errors=True, dir_fd=fd)
     except Exception:
         pass
+    finally:
+        if fd >= 0 and not isinstance(trash, int):
+            os.close(fd)
 
 
 def refusal(cmd: str, cwd, perms, covered=None) -> Optional[str]:

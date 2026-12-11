@@ -13,11 +13,13 @@ directory S (``~/.delfin/workspace_state/<name>-<sha16>/``, outside R),
 (``unrestorable``) tells the agent to move a file into, writable;
 ``S/undo/<UTC date>/cmd-<id>/`` holds the originals a command replaced
 (the undo store) and ``S/layers/<id>/`` a running command's layers. Store
-and layers lie outside every writable directory of a cage, are bound
-read-only besides (``api_client._undo_store_binds``; Seatbelt denies
-writes there) and refused to every file tool
-(``api_client._undo_store_refusal``); DELFIN changes them itself, outside
-every cage. Nothing of this is written into R.
+and layers lie in no directory a cage lets a command write -- unless a
+session root contains ``~/.delfin`` itself, where the whole state root is
+bound read-only instead (``trash_paths.exposed``) -- are bound read-only
+besides (``api_client._undo_store_binds``; Seatbelt denies writes there)
+and refused to every file tool (``api_client._undo_store_refusal``);
+DELFIN changes them itself, outside every cage. Nothing of this is
+written into R.
 
 Mechanism, per command:
 
@@ -111,11 +113,14 @@ What the overlay does NOT see, and what holds there instead:
   run, the refusal is checked again and the command runs the old way.
 * hosts with Landlock or Seatbelt instead of bubblewrap, and the CLI
   backend's own shell (which DELFIN gates by its text, not by a cage):
-  no overlay. The undo store lies outside every root, so Landlock, which
+  no overlay. The undo store lies outside the roots, so Landlock, which
   grants writes per directory, does not grant it; Seatbelt denies writes
-  there by name. An in-workspace store of an earlier version
-  (``R/.delfin-trash/.undo``) is, under Landlock alone, guarded only by
-  the file-tool gate and the text checks until it has aged out.
+  there by name. Two cases are, under Landlock alone, guarded only by
+  the file-tool gate and the text checks, because Landlock cannot take a
+  subtree back out of a directory it granted: a session with a root that
+  contains ``~/.delfin`` (the store then lies in that root), and an
+  in-workspace store of an earlier version (``R/.delfin-trash/.undo``)
+  until it has aged out.
 * inside an overlaid root: hard links between files the command copied
   up are split; extended attributes and a directory's own mtime are not
   carried back; a change another process makes under the real root while
@@ -140,6 +145,7 @@ bytes twice, and the apply would no longer be atomic per path).
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import hashlib
 import itertools
@@ -802,6 +808,12 @@ def _remove_tree(path: str) -> None:
     writable. Never raises."""
     if not os.path.lexists(path):
         return
+    if os.path.islink(path):
+        # The link goes, never what it names: os.walk and chmod below
+        # would follow it.
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+        return
     for dirpath, dirs, _files in os.walk(path):
         for d in dirs:
             p = os.path.join(dirpath, d)
@@ -936,13 +948,11 @@ def undo_trash_dir(root: str, seq: int) -> str:
     """Where an undo puts what it replaces: the undo store, like a
     command. A root on another filesystem than its store (never overlaid
     now) that still holds the in-workspace store of an earlier version
-    keeps using that one: the undo of its records is a rename."""
+    keeps using that one: the undo of its records is a rename. Never
+    through a symbolic link (``trash_paths.legacy_undo_day``)."""
     day = _trash_day(root)
-    old = os.path.join(_tp.legacy_dir(root), _tp.LEGACY_STORES[0])
-    if os.path.isdir(old) and not os.path.islink(old) \
-            and os.stat(day).st_dev != os.stat(root).st_dev:
-        day = os.path.join(old, _tp.today())
-        os.makedirs(day, exist_ok=True)
+    if os.stat(day).st_dev != os.stat(root).st_dev:
+        day = _tp.legacy_undo_day(root) or day
     return os.path.join(str(day), f"undo-{time.strftime('%H%M%S')}-{seq}")
 
 

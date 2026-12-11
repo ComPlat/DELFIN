@@ -18903,17 +18903,17 @@ class _DocToolExecutor:
         roots left out are named once per session. Never raises."""
         try:
             roots, left = _overlay_roots(perms)
-            if not roots:
-                return None
             from . import overlay_workspace as _ow
-            plan = _ow.prepare(roots)
-            if plan is None:
-                return None
+            plan = _ow.prepare(roots) if roots else None
             sid = str(getattr(perms, "task_session_id", "") or "")
+            # With no overlay at all the notes go with this command's
+            # result (_journal_shell_changes) instead of with a plan.
+            notes = (plan.notes if plan is not None
+                     else _OVERLAY_UNSAID.setdefault(sid, []))
             for root, why in left.items():
                 if (sid, root) not in _OVERLAY_SAID:
                     _OVERLAY_SAID.add((sid, root))
-                    plan.notes.append(
+                    notes.append(
                         f"{root}: shell changes there are not run over the "
                         f"overlay ({why}); the change journal and the trash "
                         "rule hold there instead")
@@ -18992,7 +18992,8 @@ class _DocToolExecutor:
         the real roots), then the git config watch (a program entry the
         command added to the repository's config is undone), then the
         file journal of the roots no overlay held."""
-        notes: list[str] = []
+        notes: list[str] = _OVERLAY_UNSAID.pop(
+            str(getattr(perms, "task_session_id", "") or ""), [])
         plan = getattr(snap, "overlay", None)
         if plan is not None:
             snap.overlay = None             # applied once
@@ -32470,6 +32471,7 @@ class _GitWatchOnly:
 
 #: (session, root) whose "not overlaid" reason was already said.
 _OVERLAY_SAID: set = set()
+_OVERLAY_UNSAID: dict = {}     # session -> reasons not yet shown
 
 
 def _overlay_roots(perms) -> "tuple[list[str], dict]":
@@ -32901,13 +32903,9 @@ def _seatbelt_argv(plain: list[str], perms, extra_write=()) -> list[str]:
                                                    "HTTP_PROXY", "HTTPS_PROXY")]
         except Exception:
             mode = "none"
-    # The undo store and the overlay layers of each root, made or not yet.
-    try:
-        from . import overlay_workspace as _ow
-        undo_dirs = [p for r in perms.all_workspace_roots()
-                     for p in _ow.protected(Path(r).resolve())]
-    except Exception:
-        undo_dirs = []
+    # The undo store and the overlay layers of each root, made or not yet;
+    # a profile that could not name them is not built.
+    undo_dirs = _trash_paths.denied(perms)
     prof = _sb.profile(write_roots=roots + [tmp], hide=_home_secret_paths(),
                        allow_sockets=roots + [tmp], net_mode=mode, proxy_port=port,
                        write_deny=hook_dirs + undo_dirs)

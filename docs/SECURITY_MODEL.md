@@ -356,16 +356,29 @@ never overwritten: the command's version is placed beside it as
 never overwrites a path that no longer holds what the command left there,
 and moves what it replaces into the undo store too.
 
-The undo store and the layers are out of every writer's reach: they lie
+The undo store and the layers are out of a command's reach: they lie
 outside the roots and beside the trash, not in it, so no cage -- bubblewrap,
 Landlock or Seatbelt -- grants a write there. Every bubblewrap cage -- over
 the overlay or not, in every mode, foreground or background -- binds them
-read-only besides (`api_client._undo_store_binds`; a granted root may
-contain `~/.delfin`), the Seatbelt profile denies writes there, and the
-file tools and every shell write target the gate reads are refused there
-(`api_client._undo_store_refusal`, security event `undo_store_write`).
-The trash's day folders are writable, so the trash refusal's remedy
-works.
+read-only besides (`api_client._undo_store_binds`), the Seatbelt profile
+denies writes there (a profile or a cage that cannot name them is not
+built), and the file tools and every shell write target the gate reads are
+refused there (`api_client._undo_store_refusal`, security event
+`undo_store_write`). The trash's day folders are writable, so the trash
+refusal's remedy works. A trash counts to its root only while neither it
+nor its state directory is a symbolic link and it resolves to its own
+place.
+
+The exception is a session with a root that contains `~/.delfin` (such a
+root is accepted: sessions that administer the agent's own state work in
+it). Every state directory then lies in a directory the command may write.
+There the whole `~/.delfin/workspace_state` is bound read-only in every
+bubblewrap cage and denied in the Seatbelt profile, no trash is offered or
+counted to a root (the trash refusal's move is then refused and the file
+stays), and that root is not overlaid. Under Landlock alone (no
+bubblewrap) the store is in that case protected only by the gate's reading
+of paths and command text: Landlock cannot make a subtree of a granted
+directory read-only.
 
 A root that still holds the in-workspace trash of an earlier version
 (`<root>/.delfin-trash/` with `.undo` and `.layers`) keeps it: journal
@@ -375,6 +388,13 @@ the CLI backend's own shell, only by the gate's reading of paths and
 command text: Landlock cannot make a subtree of a writable root read-only
 without the root refusing new files), loses its days after seven like
 before, and is removed once empty (security event `legacy_trash_removed`).
+That aging runs outside every cage on a directory a command can write, so
+it follows no symbolic link: the trash and its two stores are opened
+component by component with `O_NOFOLLOW` and everything is removed
+relative to those descriptors; with a link in the way nothing below it is
+touched. Known and unchanged: a day folder is judged by its name, so a
+folder a command names for a past day inside a trash is removed at the
+next sweep.
 
 Disk: the undo store may hold a quarter of the space it could have (free
 space plus what it holds) and never leave the filesystem less than 1 GiB

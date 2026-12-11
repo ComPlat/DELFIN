@@ -4,7 +4,8 @@ The one definition of these paths; ``unrestorable``, ``overlay_workspace``,
 ``shell_changes``, ``irreversible`` and the cages in ``api_client`` import
 it. Input: a workspace root R. Output, under R's state directory
 S = ``state_paths.workspace_state_dir(R)``
-(``~/.delfin/workspace_state/<name>-<sha16>/``), outside R:
+(``~/.delfin/workspace_state/<name>-<sha16>/``), outside R unless a
+session root contains ``~/.delfin`` itself (:func:`exposed`):
 
 * ``S/trash/<UTC date>/`` -- the day folders the trash refusal
   (``unrestorable``) tells the agent to move a file into. The only one of
@@ -25,8 +26,23 @@ Decisions, each with the reason:
   directory (``S/trash``) then holds nothing that must stay read-only, so
   no cage has to carve a read-only subtree out of a writable one --
   which Landlock cannot do. Bubblewrap and Seatbelt still name the store
-  read-only (:func:`cage_binds`, :func:`protected`): a granted root may
-  contain ``~/.delfin``.
+  read-only (:func:`cage_binds`, :func:`denied`).
+* A session with a root that contains the state root (a granted
+  ``~/.delfin``; such a root is accepted, sessions that administer the
+  agent's own state work in it). Every S then lies in a directory the
+  command may write. Refusing such a root was rejected for that reason.
+  Instead (:func:`exposed`): the whole state root is bound read-only in
+  every bubblewrap cage and denied in the Seatbelt profile, no trash is
+  offered or counted to a root in that session (the refusal's move is
+  then refused, the file stays), and such a root is never overlaid.
+  Under Landlock alone, which cannot take a subtree back out of a
+  granted directory, store and layers are then guarded only by the
+  file-tool gate and the reading of the command's text.
+* No link is followed. S and S/trash are used only when neither is a
+  symbolic link and S/trash resolves to where it is expected
+  (:func:`_sound`); the in-workspace trash is only ever reached through
+  directory descriptors opened ``O_NOFOLLOW`` component by component
+  (:func:`open_dir`), because a command can plant links there.
 * One filesystem. The overlay apply and the undo are renames, so S must
   be on R's filesystem; ``overlay_workspace`` checks it per root and
   leaves a root on another filesystem to the change journal and the
@@ -44,6 +60,7 @@ after which the empty directory is removed.
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import os
 from datetime import datetime, timezone
@@ -87,8 +104,8 @@ def day_dir(root) -> Path:
 
 def make(root) -> None:
     """The three directories of ``root``, private to the user. A state
-    directory, or one of the three, that is a symbolic link is refused:
-    originals would be moved wherever it points."""
+    directory, or one of the three, that is a symbolic link or resolves
+    elsewhere is refused: originals would be moved wherever it points."""
     state = _state(root)
     for d in (state, trash_dir(root), undo_dir(root), layers_dir(root)):
         if os.path.islink(d):
@@ -96,6 +113,58 @@ def make(root) -> None:
         os.makedirs(d, mode=0o700, exist_ok=True)
         if d != state:
             os.chmod(d, 0o700)
+    if not _sound(root):
+        raise OSError(errno.ELOOP, f"{state} does not resolve to itself")
+
+
+def _sound(root) -> bool:
+    """S and S/trash of ``root`` are no symbolic links, and S/trash
+    resolves to ``<state root>/<key>/trash`` and nowhere else."""
+    state, trash = _state(root), trash_dir(root)
+    want = os.path.join(os.path.realpath(str(_sp.workspace_state_root())),
+                        os.path.basename(state), TRASH)
+    return (not os.path.islink(state) and not os.path.islink(trash)
+            and os.path.realpath(trash) == want)
+
+
+#: A directory opened for reading, never through a symbolic link.
+DIR_FLAGS = (os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+             | getattr(os, "O_CLOEXEC", 0))
+
+
+def open_dir(name, dir_fd=None) -> int:
+    """A descriptor of the directory ``name`` (beneath ``dir_fd``);
+    OSError when it is a symbolic link, missing or no directory."""
+    return os.open(name, DIR_FLAGS, dir_fd=dir_fd)
+
+
+@contextlib.contextmanager
+def legacy_fds(root, *names):
+    """Descriptors of ``root``, its in-workspace trash and then each of
+    ``names`` beneath that, every one opened without following a link;
+    OSError when one cannot be. Closed on exit."""
+    with contextlib.ExitStack() as stack:
+        fds = []
+        for name in (os.path.realpath(str(root)), LEGACY, *names):
+            fd = open_dir(name, fds[-1] if fds else None)
+            stack.callback(os.close, fd)
+            fds.append(fd)
+        yield fds
+
+
+def legacy_undo_day(root) -> str:
+    """Today's folder in the in-workspace undo store of ``root``, made;
+    "" when the root holds no such store or a component of the way there
+    is a symbolic link."""
+    try:
+        with legacy_fds(root, LEGACY_STORES[0]) as fds:
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(today(), 0o700, dir_fd=fds[-1])
+            os.close(open_dir(today(), fds[-1]))
+    except OSError:
+        return ""
+    return os.path.join(os.path.realpath(str(root)), LEGACY,
+                        LEGACY_STORES[0], today())
 
 
 def legacy_dir(root) -> str:
@@ -148,12 +217,27 @@ def _roots(perms) -> list[str]:
     return [str(Path(r).resolve()) for r in roots]
 
 
+def exposed(perms) -> str:
+    """The state root when one of the session's roots contains it, is it
+    or lies in it (every S is then inside a directory the command may
+    write), else ""."""
+    base = os.path.realpath(str(_sp.workspace_state_root()))
+    for r in _roots(perms):
+        if r == base or base.startswith(r.rstrip(os.sep) + os.sep) \
+                or r.startswith(base + os.sep):
+            return base
+    return ""
+
+
 def writable(perms) -> list[str]:
     """The trash directory of each of the session's roots, made: what a
     cage lets a command write besides the roots. A trash that cannot be
-    made is left out (the cage then refuses the move); never raises."""
+    made is left out (the cage then refuses the move), and none is
+    offered where the state root is :func:`exposed`; never raises."""
     out: list[str] = []
     try:
+        if exposed(perms):
+            return []
         for r in _roots(perms):
             try:
                 make(r)
@@ -170,11 +254,17 @@ def of(perms) -> list[Path]:
     the session's roots, resolved, made or not. The permission checks
     count it to the root it belongs to: a file is moved or written there
     under the rules of a workspace directory, in every mode, and a
-    deletion there is refused in bypass (``unrestorable``). Never raises."""
+    deletion there is refused in bypass (``unrestorable``). Only a trash
+    that is :func:`_sound`, and none where the state root is
+    :func:`exposed`: a link there would make its target a root. Never
+    raises."""
     try:
-        return [Path(os.path.realpath(trash_dir(r))) for r in _roots(perms)]
+        if exposed(perms):
+            return []
+        return [Path(os.path.realpath(trash_dir(r))) for r in _roots(perms)
+                if _sound(r)]
     except Exception:
-        return []
+        return []            # fail closed: no directory counts as a trash
 
 
 def is_own_trash(path, perms) -> bool:
@@ -188,15 +278,26 @@ def is_own_trash(path, perms) -> bool:
 
 def cage_binds(perms) -> list[str]:
     """bwrap options binding each root's undo store and layers read-only,
-    where they exist. An error is the caller's: a cage that could not
-    name the store is not built without it."""
-    out: list[str] = []
+    where they exist, and the whole state root where it is
+    :func:`exposed`. An error is the caller's: a cage that could not name
+    the store is not built without it."""
+    base = exposed(perms)
+    out: list[str] = ["--ro-bind-try", base, base] if base else []
     for r in _roots(perms):
         for p in protected(r):
             if os.path.isdir(p) and not os.path.islink(p) and \
                     not os.path.islink(os.path.dirname(p)):
                 out += ["--ro-bind-try", p, p]
     return out
+
+
+def denied(perms) -> list[str]:
+    """What a Seatbelt profile denies writes to: each root's undo store
+    and layers, made or not yet, and the state root where it is
+    :func:`exposed`. An error is the caller's, as for the binds."""
+    base = exposed(perms)
+    return ([base] if base else []) + [p for r in _roots(perms)
+                                       for p in protected(r)]
 
 
 def store_refusal(path) -> str:
@@ -211,4 +312,5 @@ def store_refusal(path) -> str:
 __all__ = ["TRASH", "UNDO", "LAYERS", "LEGACY", "LEGACY_STORES", "trash_dir",
            "undo_dir", "layers_dir", "day_dir", "today", "make",
            "legacy_dir", "protected", "is_protected", "in_trash", "of", "is_own_trash", "writable",
-           "cage_binds", "store_refusal"]
+           "cage_binds", "denied", "exposed", "open_dir", "legacy_fds",
+           "legacy_undo_day", "DIR_FLAGS", "store_refusal"]
