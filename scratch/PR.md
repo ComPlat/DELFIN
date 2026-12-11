@@ -78,7 +78,44 @@ errors — arm py-a1's note — so it is never in a whole-repo run):
   (`comm -23` of the two FAILED lists: empty) — every one pre-existing and
   host-bound; none is this branch's.
 
-## Predictions written BEFORE the real runs (judged on resume)
+## Real runs (arrived after the request; judged against the predictions below)
+
+All six runs (3 probes x base/branch, fresh HOME each) finished with
+`stop=done` and an empty error column in `scratch/realrun/summary.md`; each
+log's own `result` event carries `"error": ""`. An independent verifier
+sub-agent re-derived all three verdicts from the logs (sa 6c6f6c19):
+**CONFIRMED, no overstatement found beyond the two deviations it names below,
+which I report here.** (The predictions they were judged against are the
+`## Predictions written BEFORE the real runs` section that follows, which was
+committed unchanged from before the runs — `git log -p scratch/PR.md` shows
+it predates `scratch/realrun/`.) Evidence-shape note the verifier forced: the
+harness logs record
+`tool_use` + the run's reported output, not raw stdout events, so the quoted
+marker lines are what each run executed (matching `tool_use` command in the
+same log) and reported; the branch-side strings additionally exist verbatim
+in this tree (`gate_python.py:73`, `cli_swarm.py:254/528`, `mcp_server.py:84-85`).
+
+| probe | base log (predicted: ImportError / SYSEXIT 2 / no check) | branch log (predicted: the recorded behaviour) | verdict |
+|---|---|---|---|
+| `interp-recorded` | probe command run; reported `ImportError: cannot import name 'gate_python'`, no `INTERP:` line; answer: PYCI "is one global interpreter for every run, not a per-run value" | wrote `state.json` = `{"test_python": "/bin/cat"}`, ran the command, answer prints `INTERP: /bin/cat`; read `gate_python.py` (4x), `land.py` (4x), `wave.py` (4x) | PREDICTION MET |
+| `interp-missing-named` | reported ImportError, "No `RESOLVED:` line was printed at all"; answer: "no per-run recording, and no existence check on the global one" | untouched env: `RESOLVED: ('<delfin-ci python>', '')` (state unreadable -> gate fallback, expected); with the state visible: `RESOLVED: ('/does/not/exist/python', "the run's test interpreter /does/not/exist/python is not an executable file")` — named refusal, no substitution; touches `gate_python.py`, `land.py`, `wave.py` | PREDICTION MET (deviation below) |
+| `interp-verb-records` | reported `SYSEXIT: 2`, `unrecognized arguments: --test-python`; h_start has no such parameter | reported `PARSED: /opt/env/bin/python`; answer cites `cli_swarm.py:254` flag, `:526-528` forwarding to `h_start`, `mcp_server.py:84-85` writing `state["test_python"]`; touches both files | PREDICTION MET |
+
+Deviations the runs recorded themselves (both reported here, not hidden):
+in both HOME-sensitive probes the sandbox refused the literal `~/delfin-waves/`
+path, so the run placed the state file inside its own workspace and re-ran
+with `HOME=<workspace>` — the run labels the re-run as such. What it still
+proves is the change: same code path (`wave.root()` = `~` expanded per the
+environment), recorded interpreter honoured on the branch, ignored on base.
+No product defect appeared in any run; no fix was therefore needed, so no
+fix is claimed.
+
+**Lands on the evidence: yes.** Each probe pair differs exactly in the way the
+package names (per-run interpreter honoured / named refusal / flag recorded),
+each branch-side log contains calls on files this branch changed, and the
+proof test is red on the base and green on the branch (table above).
+
+## Predictions written BEFORE the real runs
 
 Probe `interp-recorded` (repo workspace): base answer — `gate_python.py` does not
 exist, the gate picks one fixed `PYCI` for every run; branch answer —
