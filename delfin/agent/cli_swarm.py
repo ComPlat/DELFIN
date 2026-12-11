@@ -1073,7 +1073,8 @@ def _cmd_land_pcov(args: argparse.Namespace) -> int:
     wt = Path(a["worktree"])
     started = time.monotonic()
     try:
-        block, why = patch_coverage.measure(wt, args.base, timeout=args.timeout)
+        block, why = patch_coverage.measure(wt, args.base, timeout=args.timeout,
+                                            run=args.run)
     except Exception as exc:
         print(f"ERROR: the coverage step did not run: {exc}", file=sys.stderr)
         return 1

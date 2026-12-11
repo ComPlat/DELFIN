@@ -316,3 +316,117 @@ def test_no_land_path_reads_the_gate_interpreter_directly():
     assert offenders == [], (
         "a land path reads the gate's own interpreter instead of the run's: "
         + "; ".join(offenders))
+
+
+# -- the land-pcov verb: a sixth call site the first pass left behind -------
+#
+# The package's own scan test reads the three land modules; the
+# ``swarm wave land-pcov`` VERB lives in cli_swarm.py and reaches the
+# measurement through ``patch_coverage.measure``. It had the run in hand
+# (``args.run`` for its state and its records) and still called ``measure``
+# without it -- so a run that recorded its own interpreter was measured for
+# coverage on the gate's. RED ON THE BASE for that named reason: with the
+# field recorded, the coverage argv carries land.PYCI.
+
+_PCOV_REPORT = {"files": {
+    "delfin/mod.py": {"missing_lines": [4]},
+    "tests/test_new.py": {"missing_lines": []}}}
+
+
+def _pcov_cage():
+    """A stand-in for the caged coverage run that records argv and answers.
+
+    The ``coverage json`` step (the one carrying ``-o``) writes a fixed
+    machine-readable report; every call's argv is kept. This measures
+    DELFIN's wiring -- WHO the gate asked -- never this host's cage.
+    """
+    seen: list[list[str]] = []
+
+    class Answered:
+        returncode, stdout, stderr = 0, "", ""
+
+    def fake(cmd, tree, *, env=None, timeout=1800, write=()):
+        cmd = [str(c) for c in cmd]
+        seen.append(cmd)
+        if "-o" in cmd:
+            Path(cmd[cmd.index("-o") + 1]).write_text(json.dumps(_PCOV_REPORT))
+        return Answered()
+
+    fake.seen = seen
+    return fake
+
+
+def _pcov_run(planted, interpreter: str | None) -> None:
+    """The run's state: a member worktree, and optionally the interpreter."""
+    (planted["root"] / RUN).mkdir(parents=True, exist_ok=True)
+    st = {"agents": {TID: {"worktree": str(planted["repo"]),
+                           "task": {"id": TID, "base": "origin/main"}}}}
+    if interpreter is not None:
+        st["test_python"] = str(interpreter)
+    (planted["root"] / RUN / "state.json").write_text(json.dumps(st))
+
+
+def _land_pcov(capsys, monkeypatch, planted):
+    """`delfin-agent swarm wave land-pcov RUN MEMBER` -- the product entry.
+
+    The default interpreter is resolved WITHOUT importing ``gate_python``:
+    on the base (no such module) the gate's own interpreter is ``land.PYCI``,
+    which is what the base calls. That way both tests below reach the verb's
+    actual behaviour on either tree -- the gap test fails for the argv it
+    names, the control passes on both -- instead of failing on an import.
+    """
+    fake = _pcov_cage()
+    monkeypatch.setattr(land, "run_branch_code", fake)
+    try:
+        from delfin.agent.swarm import gate_python
+        default = gate_python.for_run(RUN)
+    except ImportError:
+        default = str(land.PYCI)
+    args = build_parser().parse_args(["swarm", "wave", "land-pcov", RUN, TID])
+    code = cli_swarm.run_args(args)
+    out = capsys.readouterr().out
+    return {"code": code, "out": out, "seen": fake.seen,
+            "pytest_argv": [c for c in fake.seen
+                            if "pytest" in " ".join(c) or "coverage" in " ".join(c)],
+            "default": default}
+
+
+def test_the_land_pcov_verb_measures_on_the_runs_interpreter(planted, capsys,
+                                                             monkeypatch):
+    """RED ON THE BASE for its named reason: a run that recorded its own
+    interpreter was STILL measured for patch coverage on the gate's -- the
+    verb passed no ``run`` to ``patch_coverage.measure``.
+
+    Failing input (what the base does): the coverage argv carries
+    ``land.PYCI`` although the run's state names a different interpreter.
+    Green here: every caged coverage call carries the recorded one.
+    """
+    fake_py = _fake_interpreter(planted["root"] / "pcov-py")
+    _pcov_run(planted, str(fake_py))
+    _branch(planted)
+    got = _land_pcov(capsys, monkeypatch, planted)
+    assert got["pytest_argv"], f"no coverage call ran at all: {got['seen']}"
+    wrong = [c for c in got["pytest_argv"] if c[0] != str(fake_py)]
+    assert not wrong, (
+        f"the coverage step ran on {[c[0] for c in wrong]}, not on the run's "
+        f"interpreter {str(fake_py)!r} -- the verb dropped the run")
+
+
+def test_the_land_pcov_verb_without_the_field_keeps_the_gates_own(
+        planted, capsys, monkeypatch):
+    """CONTROL, green on both trees: a run that records no interpreter is
+    measured on ``land.PYCI`` exactly as before -- the default is unchanged.
+
+    Failing input: a verb that refused a field-less run, or one that wrote a
+    default into the state (making 'recorded' indistinguishable from 'the
+    gate's own'); the state carries no ``test_python`` here either way.
+    """
+    _pcov_run(planted, None)
+    _branch(planted)
+    got = _land_pcov(capsys, monkeypatch, planted)
+    assert got["pytest_argv"], f"no coverage call ran at all: {got['seen']}"
+    assert all(c[0] == got["default"] for c in got["pytest_argv"]), (
+        f"a field-less run measured on {sorted({c[0] for c in got['pytest_argv']})}, "
+        f"not on the gate's own {got['default']!r}")
+    st = json.loads((planted["root"] / RUN / "state.json").read_text())
+    assert "test_python" not in st, "the verb wrote a default into the state"
