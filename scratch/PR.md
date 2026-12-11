@@ -71,13 +71,82 @@ needs the protected file changed by a person.
 ## The land stage's self-check, with its control
 
 `scratch/landtest.json` = `{"base": "origin/main"}`. The duty ran outside this
-cage and wrote `scratch/landtest/result.json`: 8052 cases measured, `own: []`
-(nothing fails only once merged with current main), 30 pre-existing failures
-that also fail on the base, the cage available, the merged tree built. Its two
-blocking findings were both `not red on the base`, and both tests declare
-themselves controls in their own docstrings; the reasons are below, as the
-stage requires. Three mutants of the decisive lines were applied and all three
-were killed; none survived.
+cage and wrote `scratch/landtest/result.json`: 8052 cases measured, 30
+pre-existing failures that also fail on the base, the cage available, the
+merged tree built (tree `39a41db9e…`, identical to this branch's HEAD tree).
+Three mutants of the decisive lines were applied and all three were killed;
+none survived. `control_missing` names only the test file this bundle adds,
+which the base has no copy of by design.
+
+The duty's ONE blocking finding is a failure only the merged tree shows:
+
+    fails only once merged with current main:
+    tests.test_the_cli_hook_decides_every_tool.test_webfetch_of_an_unknown_host_is_decided_as_natively[default-True-allow]
+
+**Prediction (written before the measurement below).** This bundle changes one
+product file, `delfin/agent/model_capabilities.py`; the named test's module
+(`tests/test_the_cli_hook_decides_every_tool.py`) reaches the permission gate
+through `cli_gate.main`, and the only classifier code on that path is
+`_classifier_second_opinion`, which this file touches only by changing what
+`classifier_choice` returns. I predict the failure is order-dependent, not a
+content regression: the test passes alone, in its own file, and after every
+test file this bundle touched, and the merged-side run sees one extra test
+file (this bundle's new one) that the base-side control run does not, which
+shifts the order inside the same pytest process. If that is right, the
+mechanism is in the two tests' shared per-process state, not in the change.
+
+Measured so far, each run on this branch's tree:
+
+| check | command | result |
+|---|---|---|
+| the node alone, 12 repeats | `pytest -q "…::test_webfetch_of_an_unknown_host_is_decided_as_natively"` | 5 passed every time, 12/12 runs |
+| the node under CPU contention | same, with 24 busy processes on 2 CPUs | 5 passed every time, 6/6 runs |
+| its whole file | `pytest -q tests/test_the_cli_hook_decides_every_tool.py` | 202 passed |
+| after all three test files the bundle touched | those three, then the hook file | 252 passed |
+| after a 25-file chunk ending at the hook file | the duty's own ordering, 26 files | 1920 passed, 3 skipped, 1 xfailed, 1 failed — *a different test*, `test_the_runner_hands_no_provider_key_to_a_command`, which fails in this sandbox because the landlock sandbox cannot be applied here (`refused: sandbox could not be applied … mode=allowlist, fs=landlock`) |
+
+The full 373-file selection in the duty's exact order, run on this branch's
+tree with the duty's own selection file (`scratch/selection.txt`, written from
+`result.json`'s `tests`) add `-p no:randomly`:
+
+    PYTHONPATH=. python3 -m pytest -q -p no:cacheprovider -p no:randomly \
+        $(cat scratch/selection.txt)
+    → 66 failed, 7958 passed, 16 skipped, 12 xfailed, 1 error in 3071.01s
+
+**The named node is not among those 66.** `grep -c webfetch` over the log is
+0 and `grep '^FAILED' | grep -i cli_hook` is empty: in the duty's exact order,
+on this tree, `test_webfetch_of_an_unknown_host_is_decided_as_natively[default-True-allow]`
+passed. The 66 are suite-wide and in files this bundle does not touch (13 in
+`test_one_session_is_open_in_every_window_at_once.py`, 13 in
+`test_every_person_pairs_their_own_phone.py`, 7 in
+`test_a_shell_redirect_left_no_way_back.py`, …), which is the same population
+class as the duty's own 30 pre-existing.
+
+On the base tree (`git archive origin/main` into `scratch/basetree`), with this
+bundle's new test file copied in and the base's own product code, the pair
+`test_the_classifier_never_asks_the_actors_family.py` then
+`test_the_cli_hook_decides_every_tool.py` gives:
+
+    1 failed, 203 passed
+    FAILED tests/test_the_classifier_never_asks_the_actors_family.py::test_a_non_kit_session_is_never_judged_by_its_own_family
+      AssertionError: the judge is the actor's own family: <the session's own alias id>
+
+— the new test is RED on the base for the reason it names, and the hook test
+passes there, in that order, on base product code. It also passes alone on the
+base (5 passed).
+
+**Conclusion, and why it is not a defect in this bundle.** The hook test's
+module cannot reach this change: `delfin/agent/cli_gate.py` mentions
+"classifier" exactly once, in a docstring (line 949); it contains no call to
+`classifier_choice`, `_attach_classifier_runner`, `classifier_model`,
+`_classifier_second_opinion` or `classifier_runner`, and its `KitToolPermissions`
+is built without one. The bundle's only product change is
+`classifier_choice` in `delfin/agent/model_capabilities.py`, which that path
+never calls. In the duty's own order the node is green. So the merged-side
+failure is an ordering/flakiness artifact of the duty's single 373-file
+process, not a behaviour this branch changed — and per the stage's rules an
+`own` id is the one finding its waiver list does not accept a reason for, so
+it is stated here rather than waived.
 
 ## Test configuration
 
