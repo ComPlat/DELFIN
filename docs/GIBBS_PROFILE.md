@@ -123,6 +123,14 @@ def validate_route(route, records) -> list[str]   # problems, [] when fine
 5. Pathways: several saddles with the same index become branches, one
    pathway each; a missing saddle between two minima of a pathway is an
    uncomputed TS (state without fragments, drawn as a hump).
+   A step layout (`S1/`, `S2/`, ... each with educt, TS and product) is
+   one chain, pathway `mechanism`, in step order: an educt that is the
+   same structure as the previous step's product (discover's
+   `duplicate_of`) is that state, drawn once. An educt equal to an
+   earlier step's educt starts a branch named after its step. An educt
+   whose composition differs from the chain state before it is kept and
+   flagged `# CHECK` (add the fragments that balance it, or start a
+   separate route); a step without TS output is flagged `# CHECK` too.
 6. Reference: the educt state. Single points are paired with frequency
    records of the same structure (fingerprint) into `single_points` when
    both exist; `energy: composite` is proposed only if every fragment has
@@ -234,24 +242,40 @@ class ProfileView:
 
 ### Dashboard tab (`delfin/dashboard/tab_gibbs_profile.py`)
 
-The "Gibbs Profile" tab, registered through `tab_registry`. A folder field
-and a route field (empty: `<folder>/route.yaml`), then one button per
-action, each the CLI's own function:
+The "Gibbs Profile" tab, registered through `tab_registry`. One flow:
 
-* **Propose route**: `cli.propose`; refuses to replace an existing
-  `route.yaml` unless "Propose may overwrite route.yaml" is ticked.
-* **Load profile**: `cli.load_profile` (units: the route's, or kcal/mol or
-  kJ/mol; optionally leave out states without an energy); the profile in
-  `ProfileView`, the state table of `export.table` below it, the summary
-  line (T, standard state, entropy model) and every warning above it.
-* **Check**: `cli.check` (problems, unused outputs).
-* **Save route**: `dump_route(view.edited_route())`.
-* **Export**: `cli.export` into `<route folder>/gibbs_profile/` (or the
-  folder given). Refused while the view holds changes the route file does
-  not: the export reads the file.
+1. **Folder** of finished calculations, then Enter or **Open**. Without a
+   `route.yaml` there, `cli.propose` writes one first (an existing file is
+   never replaced); then `cli.load_profile` draws the profile.
+2. **Profile**: the figure of `export.figure` (below), the state table of
+   `export.table` (ΔG or ΔE in the route's unit, "no number" for a state
+   without energy), the summary line (T, standard state, entropy model)
+   and every warning. Below it a structure chooser with a 3D viewer; it
+   starts on the first TS with an imaginary mode, ▶ plays that mode.
+3. **Export**: ticked formats (`json, csv, xlsx, latex, png, svg`) into
+   `<route folder>/gibbs_profile/`. Refused while the edit section holds
+   changes the route file does not: the export reads the file.
 
-Every path passes the session form's working boundary
-(`agent_sessions.working_boundary`) before it is read or written.
+**Edit route** (folded away): route file, units, leave out states
+without an energy, reference state, column order (up/down), pathways as
+text (`label: A, TS1, B`), **Check** (`cli.check`), **Save and redraw**
+(`dump_route`), **Propose again** (replaces `route.yaml` only with the
+tick "my edits are lost", for that one press), export folder.
+
+Actions run in the kernel's message handler, not in a thread: output a
+thread writes (the viewer's `Output`, `run_js`) never reaches a Voila
+page, and that left the 3D viewer empty. Every path passes the session
+form's working boundary (`agent_sessions.working_boundary`) before it is
+read or written.
+
+### Figure (`export.figure`)
+
+`figure(profile)` draws with `energy_profile` as `make_plot` does
+(`rc_context(RC)`, `figsize`, `draw`): round ticks, value labels placed
+without overlap, ΔG/ΔE with the unit on the axis. `figure_pathways`
+turns the route into its pathways: a TS without a number is a hump, a
+minimum without one is left out. `to_png` (300 dpi) and `to_svg` write
+it; both are export formats.
 
 ## Tests
 
