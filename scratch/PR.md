@@ -1,19 +1,27 @@
 # Package py: the land gate runs each repository's tests with that repository's interpreter — LAND (arm py-a1 taken, arm py-a2 rejected, one gap closed by the integrator)
 
-Branch `wave/day-gate-python/py-int`, 2 commits over `origin/main` (`0b423a7fa`):
+Branch `wave/day-gate-python/py-int`, commits over `origin/main` (`0b423a7fa`):
 `8e26e175a` (squash of py-a1's `0447a9e60`+`e50ed427a`+`c45095960`),
-`45a0fb461` (pcov-verb gap + ledger re-pin). Proof test file:
+`45a0fb461` (pcov-verb gap + ledger re-pin), then this report. Proof test file:
 `tests/test_the_land_gate_runs_a_runs_tests_on_that_runs_interpreter.py`
 (9 tests; red on the base, green on the branch). Real-run probe names:
 `interp-recorded`, `interp-missing-named`, `interp-verb-records` (requested in
 `scratch/realrun.json`; predictions below, judged on resume).
 
-## Decision table
+## Proof table (one row per package; the land gate reads this table)
 
-| item | decision | commit | reason (one line) |
+| package | test | real run | decision |
+|---|---|---|---|
+| py | `tests/test_the_land_gate_runs_a_runs_tests_on_that_runs_interpreter.py` | `interp-recorded` | take: arm py-a1 squashed + integrator gap fix |
+| py | `tests/test_the_land_gate_runs_a_runs_tests_on_that_runs_interpreter.py` | `interp-missing-named` | take: unusable interpreter reported, never replaced |
+| py | `tests/test_the_land_gate_runs_a_runs_tests_on_that_runs_interpreter.py` | `interp-verb-records` | take: the start verb and MCP tool record the choice |
+
+## Item decisions (detail; the gate parses only the table above)
+
+| component | decision | commit | reason (one line) |
 |---|---|---|---|
 | py-a1: `gate_python.py` (`for_run`/`opi_for_run`/`refusal`/`resolved`/`require`) + rewiring of all 7 PYCI/PYOPI use sites + `h_start(test_python=…)` + `wave start --test-python` + `wave_start` MCP param + 7-test proof file | **take** (squashed) | 8e26e175a | better measured of the two: covers every PYCI **and** PYOPI site incl. OPI pairing, drives product entry points (CLI flag + MCP handler), and carries a scan test no land path reads `PYCI` directly; verified red/green myself (below) |
-| py-a2: `land_python.py` + rewiring + `record()` + task-field lookup + public-text-helper extraction | **reject** | — | same problem, competing second module; misses `proof_refusal`'s and `check`'s PYOPI pairing; its extras move personal-data helpers out of `land.py` — out of this package's scope, and a second copy of the same seam is exactly what one-helper forbids. Measured no better: 6F/1P red, 7P green — same as a1 |
+| py-a2: `land_python.py` + rewiring + `record()` + task-field lookup + public-text-helper extraction | **reject** | — | same problem, competing second module; misses `proof_refusal`'s and `check`'s PYOPI pairing; its extras move personal-data helpers out of `land.py` — out of scope here, and a second copy of the same seam is exactly what one-helper forbids. Measured no better: 6F/1P red, 7P green — same as a1 |
 | integrator gap: `land-pcov` verb called `patch_coverage.measure` without `run` | **take** (new fix + 2 tests) | 45a0fb461 | rule 8: the verb holds `args.run` and would still measure a recorded run on the gate's interpreter; the scan test only reads the three swarm modules, not `cli_swarm.py` |
 | ledger anchor `calibration_record` land.py:3333→3345 | **take** (re-pin) | 45a0fb461 | the squash hoisted duplicate in-function imports, the definition moved, and `tests/test_the_unmounted_ledger_points_at_live_code.py` (repo-wide invariant) failed ONLY on my tree — fixed, 14 passed after |
 | arms' scratch/PR.md commits (f359969bf, 8415b0ad7, f1bdf36a4) | reject | — | report text of the arms, superseded by this file |
