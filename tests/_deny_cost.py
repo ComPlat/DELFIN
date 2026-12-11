@@ -74,19 +74,18 @@ LINEAR_RATIO_MAX = 8.0
 #: one -- a factor of 47. 500 us sits under the slowest linear reading the
 #: tier actually produces (measured over all 48 patterns and both compiled
 #: alternations on all six stress shapes) and 140x under the quadratic one, so
-#: a pattern
+#: a pattern that backtracks is not excused by being fast enough to skip. A
+#: pattern BELOW the floor passes: its cost at 16 kB is not a function of the
+#: line in a way this instrument can see, which is exactly the case that flaked
+#: -- 30 us against 60 us read as x8.9 on a loaded host.
 #:
 #: The reach is host-calibrated, so it is quoted as a range and never pinned:
 #: the same sweep read 12, 14, 17, 18 and 19 of the 288 pattern/shape readings
 #: on the hosts measured so far (17 of 288 here, plus 8 of the 12 alternation
 #: readings, i.e. 25 of the fuller 300). What the tests depend on is only that
 #: the surviving set is not empty -- ``test_the_floor_does_not_swallow_the_
-#: patterns_it_is_meant_to_measure`` holds it to at least 8 -- so a slow host
-#: narrows the sweep without silently turning it into a no-op. A pattern
-#: that backtracks is not excused by being fast enough to skip. A pattern
-#: BELOW the floor passes: its cost at 16 kB is not a function of the line in
-#: a way this instrument can see, which is exactly the case that flaked -- 30
-#: us against 60 us read as x8.9 on a loaded host.
+#: patterns_it_is_meant_to_measure`` holds it to at least 4 -- so a slow host
+#: narrows the sweep without silently turning it into a no-op.
 LINEAR_FLOOR_S = 500e-6
 
 #: How many passes of both sides are taken before the measurement is reported.
