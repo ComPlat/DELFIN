@@ -33,8 +33,8 @@ Decisions, each with the reason:
   command may write. Refusing such a root was rejected for that reason.
   Instead (:func:`exposed`): the whole state root is bound read-only in
   every bubblewrap cage and denied in the Seatbelt profile, no trash is
-  offered or counted to a root in that session (the refusal's move is
-  then refused, the file stays), and such a root is never overlaid.
+  offered or counted to a root in that session (the refusal then names
+  another name beside the file), and such a root is never overlaid.
   Under Landlock alone, which cannot take a subtree back out of a
   granted directory, store and layers are then guarded only by the
   file-tool gate and the reading of the command's text.
@@ -63,6 +63,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import os
+import stat
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -78,7 +79,13 @@ LEGACY_STORES = (".undo", ".layers")
 
 
 def _state(root) -> str:
-    return str(_sp.workspace_state_dir(root))
+    """S of ``root``: the resolved state root and, beneath it, the key of
+    ``state_paths.workspace_state_dir``. Resolved, because a home or a
+    ``~/.delfin`` that is a symbolic link (cluster homes) is legitimate
+    and a cage binds by real path; the key itself is not resolved, so a
+    link in ITS place is seen (:func:`_sound`) instead of followed."""
+    return os.path.join(os.path.realpath(str(_sp.workspace_state_root())),
+                        _sp.workspace_state_dir(root).name)
 
 
 def trash_dir(root) -> str:
@@ -128,7 +135,7 @@ def _sound(root) -> bool:
 
 
 #: A directory opened for reading, never through a symbolic link.
-DIR_FLAGS = (os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+DIR_FLAGS = (os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK
              | getattr(os, "O_CLOEXEC", 0))
 
 
@@ -152,19 +159,67 @@ def legacy_fds(root, *names):
         yield fds
 
 
-def legacy_undo_day(root) -> str:
-    """Today's folder in the in-workspace undo store of ``root``, made;
-    "" when the root holds no such store or a component of the way there
-    is a symbolic link."""
+def make_day(parent: str, name: str, fresh: bool = False) -> str:
+    """The directory ``name`` in ``parent``, made, and its path. Never
+    through a link: made with mkdir beneath a descriptor of ``parent``
+    and looked at with lstat. Where ``name`` is taken by something that is
+    no directory (a link a command put there), ``fresh`` picks
+    ``name.1`` .. ``name.9`` instead; without it, or with all of them
+    taken, OSError."""
+    fd = open_dir(parent)
     try:
-        with legacy_fds(root, LEGACY_STORES[0]) as fds:
+        for cand in [name] + [f"{name}.{n}" for n in range(1, 10) if fresh]:
             with contextlib.suppress(FileExistsError):
-                os.mkdir(today(), 0o700, dir_fd=fds[-1])
-            os.close(open_dir(today(), fds[-1]))
-    except OSError:
-        return ""
-    return os.path.join(os.path.realpath(str(root)), LEGACY,
-                        LEGACY_STORES[0], today())
+                os.mkdir(cand, 0o700, dir_fd=fd)
+            if stat.S_ISDIR(os.stat(cand, dir_fd=fd,
+                                    follow_symlinks=False).st_mode):
+                return os.path.join(parent, cand)
+    finally:
+        os.close(fd)
+    raise OSError(errno.ELOOP, f"{parent}/{name} is not a directory")
+
+
+def remove_at(name: str, dir_fd: int) -> None:
+    """Remove ``name`` beneath the open directory ``dir_fd``, whatever it
+    is, without following a link at any depth: a link, a file, a FIFO is
+    unlinked; a directory is walked by descriptor (``O_NOFOLLOW``) and
+    removed. A directory that cannot be entered (the mode-000 entries the
+    kernel leaves in an overlay work directory) is made accessible first,
+    through a descriptor of the directory itself, never by its name.
+    OSError when something could not be removed."""
+    st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    if not stat.S_ISDIR(st.st_mode):
+        os.unlink(name, dir_fd=dir_fd)
+        return
+    try:
+        fd = open_dir(name, dir_fd)
+    except PermissionError:
+        _unlock(name, dir_fd)
+        fd = open_dir(name, dir_fd)
+    try:
+        if stat.S_IMODE(os.fstat(fd).st_mode) & 0o700 != 0o700:
+            os.fchmod(fd, 0o700)
+        for child in os.listdir(fd):
+            remove_at(child, fd)
+    finally:
+        os.close(fd)
+    os.rmdir(name, dir_fd=dir_fd)
+
+
+def _unlock(name: str, dir_fd: int) -> None:
+    """Mode 0700 for the directory ``name`` beneath ``dir_fd`` that
+    cannot be opened for reading: through an ``O_PATH`` descriptor of it
+    (Linux; the kernel's work entries exist only there), so a link put
+    under the name is not what gets the mode."""
+    flag = getattr(os, "O_PATH", None)
+    if flag is None:
+        raise PermissionError(errno.EACCES, f"{name} cannot be entered")
+    fd = os.open(name, flag | os.O_NOFOLLOW, dir_fd=dir_fd)
+    try:
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            os.chmod(f"/proc/self/fd/{fd}", 0o700)
+    finally:
+        os.close(fd)
 
 
 def legacy_dir(root) -> str:
@@ -313,4 +368,4 @@ __all__ = ["TRASH", "UNDO", "LAYERS", "LEGACY", "LEGACY_STORES", "trash_dir",
            "undo_dir", "layers_dir", "day_dir", "today", "make",
            "legacy_dir", "protected", "is_protected", "in_trash", "of", "is_own_trash", "writable",
            "cage_binds", "denied", "exposed", "open_dir", "legacy_fds",
-           "legacy_undo_day", "DIR_FLAGS", "store_refusal"]
+           "make_day", "remove_at", "DIR_FLAGS", "store_refusal"]

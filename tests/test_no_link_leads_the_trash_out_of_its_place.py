@@ -129,13 +129,8 @@ def test_an_old_link_among_the_layers_is_removed_not_followed(box, tmp_path):
         locked.chmod(0o700)
 
 
-def test_an_undo_into_the_in_workspace_store_goes_through_no_link(
-        box, tmp_path, monkeypatch):
-    """A root on another filesystem than its store still undoes into the
-    in-workspace store of an earlier version -- unless a component of the
-    way there is a link."""
-    ws, _home = box
-    victim, _backups = _victim(tmp_path)
+def _elsewhere(monkeypatch, ws):
+    """Make ``ws`` look as if it were on another filesystem than the rest."""
     real = os.stat
 
     class _Elsewhere:
@@ -149,22 +144,215 @@ def test_an_undo_into_the_in_workspace_store_goes_through_no_link(
     monkeypatch.setattr(OW.os, "stat", lambda p, *a, **k: (
         _Elsewhere(real(p, *a, **k)) if str(p) == str(ws)
         else real(p, *a, **k)))
-    store = ws / ".delfin-trash" / ".undo"
-    store.mkdir(parents=True)
+
+
+def test_an_undo_never_moves_into_the_in_workspace_store(
+        box, tmp_path, monkeypatch):
+    """A command can rebuild ``.delfin-trash`` whole, links included, and
+    the undo moves by path: with the folder names an undo would use
+    planted as links, what the undo replaces went wherever they pointed.
+    The in-workspace store is never where an undo puts anything, on a
+    root on another filesystem than its store either."""
+    ws, _home = box
+    victim, _backups = _victim(tmp_path)
+    _elsewhere(monkeypatch, ws)
+    day = ws / ".delfin-trash" / ".undo" / time.strftime("%Y-%m-%d",
+                                                         time.gmtime())
+    day.mkdir(parents=True)
     (ws / ".delfin-trash" / "kept.txt").write_text("kept")   # not aged out
-    day = time.strftime("%Y-%m-%d", time.gmtime())
-    # No link: the in-workspace store is used, so the undo is a rename.
-    assert OW.undo_trash_dir(str(ws), 1).startswith(str(store / day) + os.sep)
-    (store / day).rmdir()
-    (store / day).symlink_to(victim)
-    got = OW.undo_trash_dir(str(ws), 2)
+    now = time.time()
+    for ahead in range(0, 6):
+        stamp = time.strftime("%H%M%S", time.localtime(now + ahead))
+        (day / f"undo-{stamp}-7").symlink_to(victim)
+    got = OW.undo_trash_dir(str(ws), 7)
     assert not os.path.realpath(got).startswith(str(victim)), got
-    (store / day).unlink()
-    store.rmdir()
-    store.symlink_to(victim)
-    got = OW.undo_trash_dir(str(ws), 3)
-    assert not os.path.realpath(got).startswith(str(victim)), got
+    assert not got.startswith(str(ws) + os.sep), got
+
+
+def test_a_change_that_cannot_be_moved_aside_by_rename_is_a_conflict(
+        box, monkeypatch):
+    import errno
+    from delfin.agent import change_journal as CJ
+    ws, _home = box
+    perms = _perms(ws)
+    target = ws / "f.txt"
+    target.write_text("new")
+    original = ws / "original"
+    original.write_text("old")
+    entry, ph, sig, tree = OW.post_state(str(target))
+    assert CJ.record_overlay_changes(perms.task_session_id, [{
+        "tool": "bash", "path": str(target), "kind": "modified",
+        "entry": entry, "root": str(ws), "trash": str(original),
+        "post_hash": ph, "post_sig": sig, "post_tree": tree}])
+    real = os.rename
+
+    def rename(src, dst, *a, **k):
+        if str(src) == str(target):
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        return real(src, dst, *a, **k)
+
+    monkeypatch.setattr(CJ.os, "rename", rename)
+    res = CJ.revert(perms.task_session_id, scope="session", workspace=ws)
+    assert any("another filesystem" in c["reason"] for c in res["conflicts"]), res
+    assert target.read_text() == "new" and original.read_text() == "old"
+
+
+# ---------------------------------------------------------------------------
+# BL1: nothing in a command-writable directory is opened that could block
+# ---------------------------------------------------------------------------
+
+def test_a_fifo_under_the_ignore_files_name_blocks_nothing(box, monkeypatch):
+    import threading
+    ws, _home = box
+    plant = "mkdir -p .delfin-trash && mkfifo .delfin-trash/.gitignore"
+    if not _in_the_cage(plant, ws, _perms(ws), monkeypatch):
+        subprocess.run(plant, shell=True, cwd=ws, check=True)
+    fifo = ws / ".delfin-trash" / ".gitignore"
+    assert fifo.is_fifo()
+    worker = threading.Thread(target=U.prepare_trash, args=(ws,), daemon=True)
+    worker.start()
+    worker.join(10)
+    hung = worker.is_alive()
+    if hung:                      # let the reader go, whatever the verdict
+        os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        worker.join(10)
+    assert not hung, "prepare_trash waited on a FIFO a command had planted"
+    assert fifo.is_fifo()         # not DELFIN's ignore file: kept, with the trash
+
+
+# ---------------------------------------------------------------------------
+# BL2: a home, or a ~/.delfin, that is a symbolic link
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("linked", ["home", "delfin"])
+def test_a_linked_home_does_not_break_the_cage(tmp_path, monkeypatch, linked):
+    """Cluster homes are often links. The cage binds by real path: with
+    the store named through the link, bubblewrap could not make the mount
+    point and every shell command of the session failed."""
+    from delfin.agent import trash_paths as TP
+    real = tmp_path / "real_home"
+    (real / ".delfin").mkdir(parents=True)
+    if linked == "home":
+        home = tmp_path / "home"
+        home.symlink_to(real)
+    else:
+        home = real
+        (tmp_path / "state").mkdir()
+        (real / ".delfin").rmdir()
+        (real / ".delfin").symlink_to(tmp_path / "state")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setenv("DELFIN_CLASSIFIER", "off")
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    ws = Path(os.path.realpath(ws))
+    (ws / "big.dat").write_bytes(b"b" * 10)
+    perms = _perms(ws)
+    day = U.prepare_trash(ws)
+    (Path(TP.undo_dir(ws)) / "2026-12-01").mkdir(parents=True)
+    named = TP.cage_binds(perms)[1::3] + TP.writable(perms) + TP.denied(perms)
+    assert named and all(p == os.path.realpath(p) for p in named), named
+    assert perms.find_root_for(day / "x") is not None
+    from delfin.agent import egress_proxy as EP
+    monkeypatch.setattr(EP, "network_mode", lambda: "open")
+    argv = A._bash_isolation_argv(
+        f"echo ran && mv big.dat {day}/ && echo moved", ws, perms)
+    if argv[0] != "bwrap":
+        return
+    proc = subprocess.run(argv, cwd=ws, capture_output=True, text=True)
+    assert proc.stdout.split() == ["ran", "moved"], proc.stderr
+    assert (day / "big.dat").exists()
+
+
+# ---------------------------------------------------------------------------
+# SF1: the sweep does not depend on an interpreter feature
+# ---------------------------------------------------------------------------
+
+def test_expired_days_go_without_rmtrees_dir_fd(box, monkeypatch):
+    """``shutil.rmtree(dir_fd=)`` exists from Python 3.11; the package
+    supports 3.10, where the TypeError was swallowed and nothing aged."""
+    import shutil
+    from delfin.agent import trash_paths as TP
+    ws, _home = box
+    real = shutil.rmtree
+
+    def rmtree(path, *a, **k):
+        if "dir_fd" in k:
+            raise TypeError("rmtree() got an unexpected keyword argument "
+                            "'dir_fd'")
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(shutil, "rmtree", rmtree)
+    U.prepare_trash(ws)
+    trash = Path(TP.trash_dir(ws))
+    for name in ("2026-01-01", "2026-01-02.1"):
+        (trash / name / "sub").mkdir(parents=True)
+        (trash / name / "sub" / "f").write_text("f")
+    (trash / "2026-01-03.x").mkdir()
+    U.sweep(trash)
+    assert sorted(p.name for p in trash.iterdir()
+                  if p.name.startswith("2026-01")) == ["2026-01-03.x"]
+
+
+# ---------------------------------------------------------------------------
+# SF3: a link at a day folder fails neither the trash nor the undo store
+# ---------------------------------------------------------------------------
+
+def test_a_link_at_todays_trash_folder_gets_the_day_a_fresh_name(
+        box, tmp_path, monkeypatch):
+    from delfin.agent import trash_paths as TP
+    ws, _home = box
+    perms = _perms(ws)
+    victim, _backups = _victim(tmp_path)
+    U.prepare_trash(ws).rmdir()
+    trash, today = Path(TP.trash_dir(ws)), TP.today()
+    plant = (f"ln -s /nonexistent-{os.getpid()} {trash}/{today}; "
+             f"ln -s {victim} {trash}/{today}.1")
+    if not _in_the_cage(plant, ws, perms, monkeypatch):
+        subprocess.run(plant, shell=True, cwd=ws, check=True)
+    assert (trash / today).is_symlink() and (trash / f"{today}.1").is_symlink()
+    day = U.prepare_trash(ws)
+    assert day == trash / f"{today}.2" and day.is_dir()
+    assert not day.is_symlink()
+    # The undo store is made whatever the trash looks like.
+    OW._DAYS.clear()
+    assert OW._store_reason(str(ws)) == ""
+    assert os.path.isdir(OW.undo_trash_dir(str(ws), 1).rsplit(os.sep, 1)[0])
     assert sorted(p.name for p in victim.iterdir()) == ["project"]
+
+
+def test_a_link_at_todays_undo_folder_is_not_followed(box, tmp_path):
+    from delfin.agent import trash_paths as TP
+    ws, _home = box
+    victim, _backups = _victim(tmp_path)
+    TP.make(ws)
+    (Path(TP.undo_dir(ws)) / TP.today()).symlink_to(victim)
+    OW._DAYS.clear()
+    with pytest.raises(OSError):
+        OW.undo_trash_dir(str(ws), 1)
+    assert OW._store_reason(str(ws))
+    assert sorted(p.name for p in victim.iterdir()) == ["project"]
+
+
+# ---------------------------------------------------------------------------
+# SF4: a session without a trash is not told to use one
+# ---------------------------------------------------------------------------
+
+def test_a_session_without_a_trash_is_told_what_keeps_the_file(box):
+    from delfin.agent import shell_changes
+    ws, home = box
+    (ws / "big.dat").write_bytes(b"x" * (2 * shell_changes.MAX_PRE_IMAGE_BYTES))
+    perms = _perms(ws)
+    perms.add_extra_dir(home / ".delfin")
+    why = U.refusal("rm big.dat", ws, perms)
+    assert why and "no trash" in why
+    assert str(SP.workspace_state_root()) not in why
+    kept = why.split("mv ", 1)[1].split("  ", 1)[0].split()[-1]
+    assert kept.startswith(str(ws / "big.dat.kept-"))
+    assert U.refusal(f"mv big.dat {kept}", ws, perms) is None
+    # With a trash the day folder is named, as before.
+    assert str(SP.workspace_state_dir(ws)) in U.refusal(
+        "rm big.dat", ws, _perms(ws))
 
 
 # ---------------------------------------------------------------------------

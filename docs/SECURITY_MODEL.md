@@ -367,15 +367,20 @@ refused there (`api_client._undo_store_refusal`, security event
 `undo_store_write`). The trash's day folders are writable, so the trash
 refusal's remedy works. A trash counts to its root only while neither it
 nor its state directory is a symbolic link and it resolves to its own
-place.
+place. The state root itself is used by its real path, so a home or a
+`~/.delfin` that is a symbolic link works. Day folders are made with
+`mkdir` beneath a descriptor and checked with `lstat`: where a command put
+a link under today's name in its trash, the day gets a fresh name
+(`<day>.N`), and the undo store, which no command writes, refuses a link
+there instead of following it.
 
 The exception is a session with a root that contains `~/.delfin` (such a
 root is accepted: sessions that administer the agent's own state work in
 it). Every state directory then lies in a directory the command may write.
 There the whole `~/.delfin/workspace_state` is bound read-only in every
 bubblewrap cage and denied in the Seatbelt profile, no trash is offered or
-counted to a root (the trash refusal's move is then refused and the file
-stays), and that root is not overlaid. Under Landlock alone (no
+counted to a root (the trash refusal says so and names a move to another
+name beside the file instead), and that root is not overlaid. Under Landlock alone (no
 bubblewrap) the store is in that case protected only by the gate's reading
 of paths and command text: Landlock cannot make a subtree of a granted
 directory read-only.
@@ -391,8 +396,14 @@ before, and is removed once empty (security event `legacy_trash_removed`).
 That aging runs outside every cage on a directory a command can write, so
 it follows no symbolic link: the trash and its two stores are opened
 component by component with `O_NOFOLLOW` and everything is removed
-relative to those descriptors; with a link in the way nothing below it is
-touched. Known and unchanged: a day folder is judged by its name, so a
+relative to those descriptors by a walk of DELFIN's own
+(`trash_paths.remove_at`; no interpreter feature is needed for it); with a
+link in the way nothing below it is touched, and nothing there is opened
+that could block (a FIFO under the ignore file's name). An undo never
+moves anything into that in-workspace store; on a root on another
+filesystem than `~/.delfin` a replacing change of an older record can
+therefore not be undone and is reported as a conflict, while a deletion
+is still restored. Known and unchanged: a day folder is judged by its name, so a
 folder a command names for a past day inside a trash is removed at the
 next sweep.
 

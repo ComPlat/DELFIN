@@ -150,7 +150,6 @@ import errno
 import hashlib
 import itertools
 import os
-import shutil
 import stat
 import subprocess
 import sys
@@ -291,20 +290,21 @@ _DAYS: dict[tuple[str, str], str] = {}
 
 def _trash_day(root: str) -> str:
     """Today's folder of ``root``'s undo store (``S/undo/<UTC date>``),
-    made. ``unrestorable.prepare_trash`` runs once per root and day (it
-    makes the directories, refusing one that is a symbolic link, and
-    sweeps the trash's old days); the undo store's old days are swept the
-    same way."""
+    made, never through a link (``trash_paths.make_day``). Once per root
+    and day the store's old days are swept and ``unrestorable.
+    prepare_trash`` does the trash's housekeeping; what goes wrong with
+    the trash, which a command can write, does not fail the store."""
     today = _tp.today()
     with _LOCK:
         day = _DAYS.get((root, today))
-    if day and os.path.isdir(day):
+    if day and os.path.isdir(day) and not os.path.islink(day):
         return day
-    prepare_trash(Path(root))
+    _tp.make(root)
     store = _tp.undo_dir(root)
-    day = os.path.join(store, today)
-    os.makedirs(day, exist_ok=True)
-    sweep(Path(store))
+    day = _tp.make_day(store, today)
+    sweep(store)
+    with contextlib.suppress(OSError):
+        prepare_trash(Path(root))
     with _LOCK:
         _DAYS[(root, today)] = day
     return day
@@ -804,44 +804,43 @@ def apply(plan: Optional[Plan]) -> Outcome:
 # ---------------------------------------------------------------------------
 
 def _remove_tree(path: str) -> None:
-    """rmtree that first makes the kernel's mode-000 work entries
-    writable. Never raises."""
-    if not os.path.lexists(path):
-        return
-    if os.path.islink(path):
-        # The link goes, never what it names: os.walk and chmod below
-        # would follow it.
-        with contextlib.suppress(OSError):
-            os.unlink(path)
-        return
-    for dirpath, dirs, _files in os.walk(path):
-        for d in dirs:
-            p = os.path.join(dirpath, d)
-            try:
-                if not os.path.islink(p):
-                    os.chmod(p, 0o700)
-            except OSError:
-                pass
+    """Remove ``path`` and all beneath it, the kernel's mode-000 work
+    entries included, without following a link: by descriptor from its
+    parent directory (``trash_paths.remove_at``). Never raises."""
+    parent, name = os.path.split(path.rstrip(os.sep))
     try:
-        os.chmod(path, 0o700)
+        fd = _tp.open_dir(parent)
     except OSError:
-        pass
-    shutil.rmtree(path, ignore_errors=True)
-
-
-def _sweep_layers(layers_dir: str, days: int = TRASH_DAYS) -> None:
-    """Layers left by a run that ended before applying them are kept as
-    long as the trash keeps a file, then removed."""
-    cutoff = time.time() - days * 86400
+        return
     try:
-        for e in os.scandir(layers_dir):
+        _tp.remove_at(name, fd)
+    except (OSError, RecursionError):
+        pass
+    finally:
+        os.close(fd)
+
+
+def _sweep_layers(layers, days: int = TRASH_DAYS) -> None:
+    """Layers left by a run that ended before applying them are kept as
+    long as the trash keeps a file, then removed. ``layers``: a path or
+    the descriptor of an open directory; entries are judged and removed
+    relative to the descriptor, never through a link."""
+    cutoff = time.time() - days * 86400
+    fd = -1
+    try:
+        fd = layers if isinstance(layers, int) else _tp.open_dir(layers)
+        for name in os.listdir(fd):
             try:
-                if e.stat(follow_symlinks=False).st_mtime < cutoff:
-                    _remove_tree(e.path)
-            except OSError:
+                if os.stat(name, dir_fd=fd,
+                           follow_symlinks=False).st_mtime < cutoff:
+                    _tp.remove_at(name, fd)
+            except (OSError, RecursionError):
                 continue
     except OSError:
         pass
+    finally:
+        if fd >= 0 and not isinstance(layers, int):
+            os.close(fd)
 
 
 # ---------------------------------------------------------------------------
@@ -946,13 +945,12 @@ def keep_within_budget(root: str, keep: str = "") -> list[str]:
 
 def undo_trash_dir(root: str, seq: int) -> str:
     """Where an undo puts what it replaces: the undo store, like a
-    command. A root on another filesystem than its store (never overlaid
-    now) that still holds the in-workspace store of an earlier version
-    keeps using that one: the undo of its records is a rename. Never
-    through a symbolic link (``trash_paths.legacy_undo_day``)."""
+    command. Never the in-workspace store of an earlier version: a
+    command can rebuild that directory, links included, and the undo
+    moves by path. A root on another filesystem than its store therefore
+    cannot have a replacing change undone (``change_journal`` says so);
+    its deletions are still restored, by a rename inside the root."""
     day = _trash_day(root)
-    if os.stat(day).st_dev != os.stat(root).st_dev:
-        day = _tp.legacy_undo_day(root) or day
     return os.path.join(str(day), f"undo-{time.strftime('%H%M%S')}-{seq}")
 
 

@@ -52,7 +52,6 @@ from __future__ import annotations
 import glob
 import os
 import shlex
-import shutil
 import stat
 import subprocess
 import time
@@ -441,11 +440,15 @@ def _root_of(path: Path, perms) -> Path:
 def prepare_trash(root: Path) -> Path:
     """Today's day folder of ``root``'s trash (``trash_paths``), created,
     and the trash's expired days removed. Run by DELFIN, outside the
-    cage. Nothing is written into the root."""
+    cage. Nothing is written into the root.
+
+    A command can write the trash: where today's name is taken by a link
+    or a file, the day gets a fresh name (``trash_paths.make_day``)
+    instead of following or failing."""
     _tp.make(root)
-    day = _tp.day_dir(root)
-    day.mkdir(mode=0o700, exist_ok=True)
-    sweep(day.parent)
+    trash = _tp.trash_dir(root)
+    day = Path(_tp.make_day(trash, _tp.today(), fresh=True))
+    sweep(trash)
     _age_out_legacy(root)
     return day
 
@@ -460,8 +463,9 @@ def _age_out_legacy(root) -> None:
     ``.layers`` are opened component by component without following a
     link (``trash_paths.legacy_fds``) and everything is removed relative
     to those descriptors; where one of the three is a link or no
-    directory, nothing below it is touched and the trash is kept. Never
-    raises."""
+    directory, nothing below it is touched and the trash is kept. Nothing
+    there is opened that could block (a FIFO under the ignore file's
+    name). Never raises."""
     try:
         with _tp.legacy_fds(root) as (top, old):
             sweep(old)
@@ -474,21 +478,15 @@ def _age_out_legacy(root) -> None:
                     sweep(fd)
                     if name == _tp.LEGACY_STORES[1]:
                         from .overlay_workspace import _sweep_layers
-                        _sweep_layers(f"/proc/self/fd/{fd}")
+                        _sweep_layers(fd)
                 finally:
                     os.close(fd)
             ignore = ".gitignore"
             left = set(os.listdir(old))
             if left - {ignore, *_tp.LEGACY_STORES}:
                 return
-            if ignore in left:
-                fd = os.open(ignore, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=old)
-                try:
-                    if not stat.S_ISREG(os.fstat(fd).st_mode) \
-                            or os.read(fd, 8) != b"*\n":
-                        return
-                finally:
-                    os.close(fd)
+            if ignore in left and not _is_own_ignore(ignore, old):
+                return
             for name in left - {ignore}:
                 os.rmdir(name, dir_fd=old)         # only when empty
             if ignore in left:
@@ -501,27 +499,53 @@ def _age_out_legacy(root) -> None:
         pass
 
 
+def _is_own_ignore(name: str, dir_fd: int) -> bool:
+    """``name`` beneath ``dir_fd`` is the ignore file DELFIN wrote: a
+    regular file holding ``*``. Looked at before it is opened and opened
+    without blocking, so a FIFO or a device under that name is neither
+    waited on nor read."""
+    if not stat.S_ISREG(os.stat(name, dir_fd=dir_fd,
+                                follow_symlinks=False).st_mode):
+        return False
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                 dir_fd=dir_fd)
+    try:
+        return (stat.S_ISREG(os.fstat(fd).st_mode)
+                and os.read(fd, 8) == b"*\n")
+    finally:
+        os.close(fd)
+
+
 def sweep(trash, days: int = TRASH_DAYS) -> None:
     """Remove the day folders older than ``days`` of ``trash`` (a path,
-    or the descriptor of an open directory). The directory is opened
-    without following a link and its day folders are removed relative to
-    the descriptor, so a link put in its place is not walked. Known and
-    unchanged: a day folder is judged by its name, so one named for a past
-    day is removed whenever it was made. Never raises."""
+    or the descriptor of an open directory): the folders named for a UTC
+    day, and the fresh names ``prepare_trash`` gives a day (``<day>.N``).
+    The directory is opened without following a link and its day folders
+    are removed relative to the descriptor (``trash_paths.remove_at``),
+    so a link put in its place, or anywhere below, is not walked. Known
+    and unchanged: a day folder is judged by its name, so one named for a
+    past day is removed whenever it was made. A folder that cannot be
+    read or removed is left for the next sweep; nothing else is caught."""
     fd = -1
     try:
         fd = trash if isinstance(trash, int) else _tp.open_dir(str(trash))
         cutoff = datetime.now(timezone.utc).timestamp() - days * 86400
         for name in os.listdir(fd):
+            day, _, fresh = name.partition(".")
             try:
-                stamp = datetime.strptime(name, "%Y-%m-%d").replace(
+                stamp = datetime.strptime(day, "%Y-%m-%d").replace(
                     tzinfo=timezone.utc).timestamp()
             except ValueError:
                 continue
-            if stamp + 86400 < cutoff and stat.S_ISDIR(os.stat(
-                    name, dir_fd=fd, follow_symlinks=False).st_mode):
-                shutil.rmtree(name, ignore_errors=True, dir_fd=fd)
-    except Exception:
+            if fresh and not fresh.isdigit():
+                continue
+            try:
+                if stamp + 86400 < cutoff and stat.S_ISDIR(os.stat(
+                        name, dir_fd=fd, follow_symlinks=False).st_mode):
+                    _tp.remove_at(name, fd)
+            except (OSError, RecursionError):
+                continue
+    except OSError:
         pass
     finally:
         if fd >= 0 and not isinstance(trash, int):
@@ -542,10 +566,6 @@ def refusal(cmd: str, cwd, perms, covered=None) -> Optional[str]:
         return None
     verb, path, size = bad[0]
     root = _root_of(path, perms)
-    try:
-        day = prepare_trash(root)
-    except Exception:
-        day = _tp.day_dir(root)
     more = f" (and {len(bad) - 1} more)" if len(bad) > 1 else ""
     try:
         from .api_client import _record_security_event
@@ -553,14 +573,36 @@ def refusal(cmd: str, cwd, perms, covered=None) -> Optional[str]:
                                f"{verb} {path} ({size}){more}"[:200], blocked=True)
     except Exception:
         pass
-    return (f"refused in bypassPermissions: this command would {verb} "
+    head = (f"refused in bypassPermissions: this command would {verb} "
             f"'{path}' ({size}){more}, and nothing could restore it afterwards "
             "(too large for the undo journal, not identical to a commit in "
-            "git, not written by this session). Keep it instead: move it "
+            "git, not written by this session). Keep it instead: ")
+    if _no_trash(perms):
+        aside = f"{path}.kept-{_tp.today()}"
+        return (head + "this session has no trash (one of its directories "
+                "contains DELFIN's own state, which no command of it may "
+                "write), so give the file another name in its place with  "
+                f"mv {shlex.quote(str(path))} {shlex.quote(aside)}  and then "
+                "run the command; the person removes the kept copy. To "
+                "write a new version, give it a new name. Do not remove the "
+                "file another way.")
+    try:
+        day = prepare_trash(root)
+    except Exception:
+        day = _tp.day_dir(root)
+    return (head + "move it "
             f"aside with  mv {shlex.quote(str(path))} {shlex.quote(str(day))}/  "
             f"-- the trash keeps it {TRASH_DAYS} days, then DELFIN removes "
             "it -- and then run the command. To write a new version, give "
             "it a new name. Do not remove the file another way.")
+
+
+def _no_trash(perms) -> bool:
+    """The session is offered no trash (``trash_paths.exposed``)."""
+    try:
+        return bool(_tp.exposed(perms))
+    except (AttributeError, TypeError, OSError):
+        return False
 
 
 __all__ = ["refusal", "destroyed", "unrestorable", "prepare_trash", "sweep",
