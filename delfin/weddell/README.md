@@ -104,6 +104,44 @@ Each finding is `{type, where, detail, severity, atoms, sources, n_detectors_agr
 `n_hard` counts findings from the detectors that are calibrated to be silent on clean crystal
 structures; everything else is advisory.
 
+## In the dashboard and for the agent
+
+The same judge runs inside DELFIN without the command line. Both ways are read-only and
+reference-free: nothing is written, no crystal folder is read (`WEDDELL_CRYSTAL_DIR` is not
+passed on), and the judge runs in a child process
+([`delfin/common/weddell_judge.py`](../common/weddell_judge.py)), so a slow judge never blocks
+the caller and is stopped at its time limit.
+
+**Dashboard.** Under the MANTA row of the structure editor (Submit Job and ORCA Builder) sits
+**WEDDELL CHECK**. It judges the structure on screen -- built by MANTA or another constructor,
+loaded, or edited -- and shows, per frame, `realism_score`, `n_findings`, `n_hard` and the
+findings (hard or advisory, type, the atoms named as `<symbol><zero-based index>`, severity,
+detail). *Frames: All frames* judges every frame the isomer stepper walks. When the stepper
+holds an ensemble of this structure and a SMILES is known, the panel adds the coverage axis:
+the isomers built against the Pólya count, the gap and the verdict. The SMILES is the one
+typed beside the button, otherwise the one the structure was built from (used only when its
+heavy atoms match the structure). Without a SMILES the checks that need the molecular graph
+are skipped and the panel says so. *Judge: Paper 2026* applies
+[`configs/paper_2026.env`](configs/paper_2026.env) to the child; *Default* is the judge as
+installed, the same as `delfin weddell` in the same environment. A judge error is shown in the
+panel. The widget-free functions are in
+[`delfin/dashboard/weddell_check.py`](../dashboard/weddell_check.py).
+
+**Agent.** The `delfin-ops` server offers `weddell_judge` (chemistry tool group, read-only, so
+it is allowed in every permission mode):
+
+```
+weddell_judge(path="examples/manta_constructions/structures/ex_0001.xyz",
+              smiles="C1=CC2=CC=CC3=C2[N+](=C1)[Pd-2]1([Se]3)[Se]C2=C3C(=CC=C2)C=CC=[N+]31",
+              mode="full")
+```
+
+Give `path` (an `.xyz` file) or `xyz` (the text), not both. `mode="full"` judges the first
+frame and returns the compact record (`realism_score`, `gate_score`, `n_findings`, `n_hard`,
+`findings` with `atom_names`, hard first, at most `max_findings`); `mode="coverage"` judges the
+whole file as one ensemble (isomers built vs. the Pólya count). `config` is `default` or
+`paper_2026`. From Python the same is `delfin.api.weddell_judge(...)`.
+
 ## Without a CCDC licence
 
 Weddell runs **reference-free out of the box**: the core needs coordinates (and the SMILES for the
