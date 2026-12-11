@@ -13,7 +13,7 @@ module	4500	delfin/agent/swarm/land.py
 module	4426	delfin/agent/repl.py
 module	4326	delfin/agent/benchmark.py
 module	3728	delfin/agent/prompt_loader.py
-module	2995	delfin/agent/swarm/landcheck.py
+module	3020	delfin/agent/swarm/landcheck.py
 module	2963	delfin/agent/service/supervisor.py
 module	2864	delfin/agent/tool_catalog.py
 module	2611	delfin/agent/bash_jobs.py
