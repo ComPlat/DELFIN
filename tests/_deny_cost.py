@@ -171,8 +171,15 @@ def cpu_seconds(fn: Callable[[str], object], text: str) -> float:
 
     The median, not the minimum: a minimum is the run that was interrupted
     least -- a best case, not the cost -- and a ratio built from two best
-    cases is decided by whichever side got the luckier schedule. The median
-    of five moves for neither one spike nor one lucky run.
+    cases is decided by whichever side got the luckier schedule.
+
+    What this is pinned against is the FAST outlier, the one the flake took:
+    :func:`test_a_measured_sample_ignores_the_one_lucky_run` feeds one 0 s run
+    among four 50 ms ones and requires 50 ms. The slow direction is not pinned
+    and is deliberately not claimed: a five-run median tolerates a spike in
+    either direction, so a test for the slow case passes on the minimum of
+    three as well -- it would prove nothing about this measure and would pass
+    on an unfixed base.
     """
     times = []
     for _ in range(REPEATS):

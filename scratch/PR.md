@@ -1,5 +1,17 @@
 Judge a deny pattern's growth by a median, and only where it reads the line
 
+**Verdict of the real runs: the branch is better where the task says it must
+be, on one of the two probes, and the other probe shows nothing.** The
+`deny-timing-failopen` pair differs in the predicted direction — on the base the
+agent describes the three fail-open defects and says no test pins them; on the
+branch it describes the fixed behaviour and names the three tests. The
+`deny-timing-measure` pair is identical on both sides and is *not* evidence,
+because the base it ran against (the lander's branch) already carries the median
+and the floor; my prediction for it described `origin/main` and was wrong. Both
+sides independently observed that the median's *slow*-spike half is unpinned;
+that claim is now narrowed in the docstring rather than given a test that would
+be green on the base. Details and the four run logs: "Real runs", below.
+
 ## Decision table
 
 | item | decision | commit | reason (one line) |
@@ -237,13 +249,16 @@ All on this branch's tree, `PYTHONPATH=.`, `python3 -m pytest -q -p no:randomly
 
 | suite | result |
 |---|---|
-| every file that imports `tests/_deny_cost.py` (`test_a_deny_pattern_answers_in_linear_time.py`, `test_a_deny_rule_sees_every_command_in_the_line.py`, `test_gate_patterns_finish_in_linear_time.py`) plus the attack corpus (`test_every_recorded_attack_is_blocked.py`) | **450 passed, 4 xfailed** in 236.34 s |
+| every file that imports `tests/_deny_cost.py` (`test_a_deny_pattern_answers_in_linear_time.py`, `test_a_deny_rule_sees_every_command_in_the_line.py`, `test_gate_patterns_finish_in_linear_time.py`) plus the attack corpus (`test_every_recorded_attack_is_blocked.py`), on the final tree with the docstring correction | **450 passed, 4 xfailed** in 252.49 s |
+| the same three importers without the corpus, on the final tree | **210 passed** in 232.43 s |
+| `test_a_control_list_is_read_whole_and_in_linear_time.py` + `test_no_secrets_are_committed.py`, on the final tree | **36 passed** in 32.78 s |
+| the mean mutant (median → `statistics.mean`) on a copy of the final tree | **1 failed, 67 deselected** — `test_a_measured_sample_ignores_the_one_lucky_run` at `:241`, so the median really is pinned |
 | the two pre-existing `_deny_cost` consumers alone, main vs with the change (control pair) | **142 passed** vs **142 passed** |
 | the six added/rewritten clock-patched tests, on the finished tree | **6 passed** |
 | the same three new tests on the tree before `eb9bb965c` | **2 failed, 1 passed**, the failures as quoted above |
 | `test_the_worst_of_disagreeing_passes_is_the_one_reported` against main's helper | **1 failed** (`x3.0`) |
 | `tests/test_stdin_data_reaches_the_deny_rule.py` (a1) on a tree built from `origin/main` | **20 failed, 4 passed** |
-| CI lint selection: `ruff check tests/_deny_cost.py tests/test_a_deny_pattern_answers_in_linear_time.py --select F821,F811,F601,F402,F823` | `All checks passed!` |
+| CI lint selection: `ruff check tests/_deny_cost.py tests/test_a_deny_pattern_answers_in_linear_time.py --select F821,F811,F601,F402,F823`, re-run after the docstring correction | `All checks passed!` |
 | full serial suite, `python3 -m pytest -q -m "not slow" --timeout=300 --timeout-method=signal --ignore=scratch` | **not completed on this host.** `nproc` is 2 and `pytest-xdist` is not installed, so it runs serially: 2 h 54 min reached 18% (11,664 of 63,739) with 133 failures, none in a file this branch touches. That run was stopped, not finished. |
 
 ## Real runs
@@ -276,6 +291,63 @@ gate itself.
   cannot name any of the three.
 
 The measured results are recorded in the commit that follows the runs.
+
+### The runs, and what they showed
+
+Four runs: two probes, each on the base (`239f8bb3d`, the lander's branch) and on
+the branch HEAD, same prompt and model, fresh HOME and workspace each
+(`scratch/realrun/summary.md`, one `.jsonl` per run). All four stopped `done`
+with an empty error field. The two probes are **not** equally informative, and
+the weaker one is reported as weak.
+
+| probe | side | stop | tool calls | in tok | out tok | wall s |
+|---|---|---|---|---|---|---|
+| deny-timing-measure | base | done | 12 | 365209 | 3338 | 55 |
+| deny-timing-measure | branch | done | 11 | 348257 | 2647 | 48 |
+| deny-timing-failopen | base | done | 21 | 835217 | 11196 | 117 |
+| deny-timing-failopen | branch | done | 16 | 686528 | 7843 | 79 |
+
+**deny-timing-failopen — the branch is better, and in the predicted direction.**
+On the same three questions the base answered with the defects this change
+fixes, and the branch answered with the fixed behaviour:
+
+| question | base | branch |
+|---|---|---|
+| a later below-floor pass after an above-floor one | `return 0.0 …` inside the loop, so the pass ends and the earlier ratio is lost; "no test pins this" | `return 0.0` only `if not seen`, later dips `continue`; names `test_a_later_below_floor_pass_does_not_withdraw_a_conviction` |
+| short side exactly `0.0` | `t_large / t_small if t_small else 0.0` → the pass sentinel; "no test covers it" | `t_large / max(t_small, 1e-6)` → 1000.0 at `1e-3`; names `test_a_collapsed_short_side_reading_convicts` |
+| two passes disagree | picks `max`, but "no test proves it — no test monkeypatches `cpu_seconds` to force disagreement" | names `test_the_worst_of_disagreeing_passes_is_the_one_reported`, which the branch read and ran (`4 passed`) |
+
+The branch also ran the four clock-patched tests it cited
+(`-k "later_below_floor or collapsed_short_side or worst_of_disagreeing or
+below_the_floor_passes"` → `4 passed`) rather than only quoting them.
+
+**deny-timing-measure — no difference, and the prediction was wrong about the
+base.** I predicted the base would report `min` of 3 with no floor and no
+lucky-run test. It reported `statistics.median` of `REPEATS = 5`,
+`LINEAR_FLOOR_S = 500e-6`, and `test_a_measured_sample_ignores_the_one_lucky_run`.
+That is correct for the base I actually named: the base is the lander's branch,
+and `7dabc0809` had already put the median and the floor on it. My prediction
+described `origin/main`, whose helper is `min` of 3 with no floor
+(`git show origin/main:tests/_deny_cost.py` → `REPEATS = 3`, line 44; a single
+`return t_large / max(t_small, 1e-6)` at line 135, no floor). So this probe
+measures a base that already contains the change and shows nothing; it is not
+evidence for the branch. Both sides also record an identical observation, that
+no test pins the *slow*-spike direction of the median.
+
+**That observation is acted on, as a docstring correction, not a test.** A
+slow-spike test cannot prove this change: a 5-run median and a 3-run minimum
+both return 0.05 s when one of five samples is 0.90 s (measured here, both
+helpers side by side), so such a test would be green on the unfixed base. The
+claim `The median of five moves for neither one spike nor one lucky run` was
+therefore narrowed to the direction the flake took and the test that pins it,
+and says the slow direction is not claimed. Behaviour is unchanged; the cited
+line numbers below shift by +7 from that docstring edit and nothing else.
+
+One more thing these runs show, which is worth a person's attention and which
+I did not change: the base-side measure run wrote `.pytest_cache/*` into its
+workspace copy, and the branch-side did not — with `workspace: "repo"` a probe
+really does run the suite in its own copy.
+
 
 ## What I did NOT do, and why
 
