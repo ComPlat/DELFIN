@@ -70,6 +70,13 @@ errors — arm py-a1's note — so it is never in a whole-repo run):
   ratchet: **48 passed**.
 - **Lint**: `ruff check delfin/ tests/ --select F821,F811,F601,F402,F823` →
   All checks passed! (one pre-existing noqa-format warning, also on base).
+- **`delfin-dev precheck`** (project gate: changed files + pin tests + lint +
+  protocol pin) on the finished tree, `python -m delfin.dev_cli precheck`:
+  **53 failed, 6892 passed, 16 skipped, 11 xfailed** in 2405 s, plus the pin
+  set **9 passed** (`scratch/int/precheck.txt`). The 53 failure ids are
+  **set-identical** to the pristine-base control above
+  (`comm -23` of the two FAILED lists: empty) — every one pre-existing and
+  host-bound; none is this branch's.
 
 ## Predictions written BEFORE the real runs (judged on resume)
 
