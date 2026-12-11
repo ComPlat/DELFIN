@@ -19,6 +19,7 @@ invented four-atom geometries and energies, no real calculation.
 from __future__ import annotations
 
 import socket
+import shutil
 import subprocess
 import sys
 import time
@@ -99,6 +100,11 @@ def server(tmp_path_factory):
     _write_folder(folder)
     env.update({"PYTHONPATH": str(_REPO), "JUPYTER_TOKEN": _TOKEN,
                 "DELFIN_DASHBOARD_STAY_UP": "1"})
+    # The literature tab makes <checkout>/literature at startup (its root
+    # is pinned to the installed package, not the cwd): removed again
+    # below when this run made it.
+    literature = _REPO / "literature"
+    literature_was_there = literature.exists()
     port = _free_port()
     log = base / "voila.log"
     with open(log, "wb") as handle:
@@ -130,6 +136,8 @@ def server(tmp_path_factory):
             proc.wait(timeout=30)
         except Exception:
             proc.kill()
+        if not literature_was_there and literature.is_dir():
+            shutil.rmtree(literature, ignore_errors=True)
 
 
 _DIAG = """() => {

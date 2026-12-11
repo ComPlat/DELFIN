@@ -43,6 +43,7 @@ def _write(folder: Path, stem: str, g: float, shift: float) -> None:
         atoms=atoms,
         frequencies=(0.0,) * 6 + ((-412.0,) if saddle else (1500.0,)),
         imaginary_index=6 if saddle else None,
+        imag_mode=((0.0, 0.0, 0.1) * len(atoms)) if saddle else (),
         thermochemistry=[dict(temperature_k=298.15, e_el=g - 0.01, zpe=0.018,
                               enthalpy=g + 0.004, entropy_term=0.004,
                               gibbs=g, entropy_line=QRRHO)])
