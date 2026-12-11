@@ -424,10 +424,14 @@ def create_tab(ctx):
     # The preview stays the user's own job: the MLIP part is never written
     # into it.  What the MLIP step reads lives in the combined box below,
     # which is filled only while the checkbox is ticked and allowed.
+    # indent=False puts the label beside the box instead of in the 120px
+    # description column the dropdowns use, which cut it to 'MLIP pre-optim...'.
+    # Same width as Method / Job Type; the box itself is enlarged in orca_css.
     orca_mlip_preopt = widgets.Checkbox(
-        value=False, description='MLIP pre-optimisation',
-        layout=widgets.Layout(width='250px'), style=ws,
+        value=False, description='MLIP pre-optimisation', indent=False,
+        layout=widgets.Layout(width='250px'),
     )
+    orca_mlip_preopt.add_class('orca-mlip-preopt')
     orca_mlip_note = widgets.HTML(value='')
     orca_mlip_combined = widgets.Textarea(
         value='',
@@ -3213,6 +3217,18 @@ def create_tab(ctx):
         <style>
         .orca-split-root, .orca-split-root * {
             box-sizing: border-box;
+        }
+        .orca-mlip-preopt {
+            align-items: center;
+        }
+        .orca-mlip-preopt input[type="checkbox"] {
+            transform: scale(1.3);
+            margin: 0 8px 0 4px;
+        }
+        .orca-mlip-preopt label {
+            overflow: visible !important;
+            text-overflow: clip !important;
+            white-space: nowrap;
         }
         .orca-split-root {
             width: 100% !important;

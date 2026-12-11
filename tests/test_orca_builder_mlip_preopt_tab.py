@@ -57,6 +57,7 @@ def refs(tmp_path, monkeypatch):
     _tab, refs_tab = tab_orca_builder.create_tab(ctx)
     refs = dict(refs_tab)
     refs['mlip_submitted'] = submitted
+    refs['mlip_tab'] = _tab
     refs['orca_coords'].value = WATER
     refs['mlip_calc_dir'] = ctx.calc_dir
     return refs
@@ -184,3 +185,29 @@ def test_the_box_header_is_hidden_with_the_box(refs):
     assert refs['orca_mlip_header'].layout.display != 'none'
     refs['orca_mlip_preopt'].value = False
     assert refs['orca_mlip_header'].layout.display == 'none'
+
+
+def _all_widgets(widget):
+    yield widget
+    for child in getattr(widget, 'children', ()) or ():
+        yield from _all_widgets(child)
+
+
+def test_the_checkbox_label_is_not_cut_off(refs):
+    """The label sits beside the box, not in the 120px description column.
+
+    In that column 'MLIP pre-optimisation' showed as 'MLIP pre-optim...'.
+    """
+    box = refs['orca_mlip_preopt']
+    assert box.indent is False
+    assert box.layout.width == refs['orca_job_type'].layout.width
+    assert 'orca-mlip-preopt' in box._dom_classes
+
+
+def test_the_builder_css_enlarges_the_checkbox(refs):
+    css = ' '.join(
+        w.value for w in _all_widgets(refs['mlip_tab'])
+        if w.__class__.__name__ == 'HTML' and '<style' in (w.value or '')
+    )
+    assert '.orca-mlip-preopt input[type="checkbox"]' in css
+    assert 'scale(' in css
