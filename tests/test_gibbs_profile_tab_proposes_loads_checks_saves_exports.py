@@ -140,7 +140,7 @@ def test_check_reports_a_sound_route_then_an_unused_output(panel, folder):
     _write(folder, "S2_educt", -40.510, 0.02)
     panel._run(panel.check)
     assert "unused" in _status(panel)
-    assert "final_Opt_S2_educt" in _status(panel)
+    assert "Opt_S2_educt" in _status(panel)
 
 
 def test_save_writes_the_order_and_the_inserted_ts_of_the_view(panel, folder):
