@@ -164,6 +164,10 @@ FORBIDDEN_PATH_RE = re.compile(
     # reference set is an argument to delfin.agent.reference_oracle, so
     # it never needs to be in the tree at all.
     r"questdb|quest[-_]db|quest_db_|"
+    r"delfin/weddell/detectors/_[A-Za-z0-9_]+\.(tsv|json)$|"
+    r"delfin/weddell/.*\.csd\.(tsv|json|py|txt)$|"
+    r"delfin/weddell/calibration/(csd|local|private)/|"
+    r"delfin/weddell/.*_csd_(prior|bands|floor|landscape|tables?)|"
     r"\.(gbw|hess|engrad)$"          # ORCA binary/vector artifacts (EULA DATA)
     r")",
     re.IGNORECASE,
@@ -177,6 +181,33 @@ FORBIDDEN_PATH_RE = re.compile(
 ORCA_GENERATED_PATH_RE = re.compile(
     r"\.(?:finalensemble|globalminimum)(?:\.\d+)?\.xyz$",
     re.IGNORECASE,
+)
+
+# ---------------------------------------------------------------------------
+# Weddell calibration tables: provenance by CONTENT.  Every generated table
+# carries ``# source: <corpus>`` (TSV / Python) or a top-level ``"source"``
+# key (JSON).  A marker that names the CSD is refused, and so is a table in
+# the shipped calibration folder WITHOUT a marker (fail closed: a CSD prior
+# copied in under the shipped name has no marker and would otherwise be
+# indistinguishable).  Legacy headers of the private CSD tables are refused
+# as well (``clean_v2``, ``CCDC-derived`` and their German spelling).
+# ---------------------------------------------------------------------------
+CALIBRATION_DIR = "delfin/weddell/calibration/"
+CALIBRATION_DATA_RE = re.compile(r"^delfin/weddell/.*\.(tsv|json|csv)$|^delfin/weddell/.*/_[A-Za-z0-9_]+\.py$")
+CALIBRATION_MARKER_RE = re.compile(
+    r"""^\s*(#\s*source\s*:\s*(?P<src_c>.*)|\{?\s*"source"\s*:\s*"(?P<src_j>[^"]*)")""", re.IGNORECASE)
+CSD_SOURCE_RE = re.compile(r"\b(CSD|CCDC|Cambridge Structural Database)\b", re.IGNORECASE)
+LEGACY_CSD_HEADER_RE = re.compile(
+    r"(clean_v2|clean[- ]ccdc|ccdc[- ]?(derived|abgeleitet|calibrated)|abgeleitet aus|from (the )?CSD\b)",
+    re.IGNORECASE,
+)
+MARKER_SCAN_LINES = 60
+
+# Files that are explicitly NOT tables although they sit under the calibration
+# folder (documentation, checksums, the COD id lists).  A CSD refcode list is not shipped at all (the Weddell
+# public audit flags one as refcode_list; the CSD corpus is rebuilt with export_csd_corpus.py, checked by sha256).
+CALIBRATION_NON_TABLE_RE = re.compile(
+    r"^delfin/weddell/calibration/(README\.md|CHECKSUMS(\.tsv)?|__init__\.py|cod/.*)$"
 )
 
 ALLOW_COMMENT = "license-guard: allow"
@@ -319,6 +350,45 @@ def check_path(relpath: str) -> str | None:
     return None
 
 
+def is_calibration_table(relpath: str) -> bool:
+    """A Weddell data table whose provenance marker the guard reads."""
+    rel = relpath.replace(os.sep, "/")
+    if not rel.startswith("delfin/weddell/"):
+        return False
+    if CALIBRATION_NON_TABLE_RE.match(rel):
+        return False
+    return bool(CALIBRATION_DATA_RE.match(rel))
+
+
+def read_marker(text: str) -> str | None:
+    """The ``source`` provenance of a table (first MARKER_SCAN_LINES lines), or None."""
+    for ln in text.splitlines()[:MARKER_SCAN_LINES]:
+        m = CALIBRATION_MARKER_RE.match(ln)
+        if m:
+            return (m.group("src_c") or m.group("src_j") or "").strip().strip(",")
+    return None
+
+
+def check_calibration_table(relpath: str, text: str) -> str | None:
+    """Return a message if a Weddell data table is CSD-derived (by its provenance
+    marker or a legacy CSD header) or sits in the shipped calibration folder
+    without any provenance marker; else None."""
+    if not is_calibration_table(relpath):
+        return None
+    src = read_marker(text)
+    if src is not None and CSD_SOURCE_RE.search(src):
+        return f"calibration table derived from the CSD (marker 'source: {src}'): '{relpath}'"
+    in_shipped = relpath.startswith(CALIBRATION_DIR)
+    if in_shipped or not relpath.endswith(".py"):
+        head = "\n".join(text.splitlines()[:MARKER_SCAN_LINES])
+        hit = LEGACY_CSD_HEADER_RE.search(head)
+        if hit:
+            return f"calibration table with a CSD-derived header ('{hit.group(0)}'): '{relpath}'"
+    if in_shipped and src is None:
+        return f"calibration table without a provenance marker (fail closed): '{relpath}'"
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Git helpers
 # ---------------------------------------------------------------------------
@@ -436,6 +506,9 @@ def run_package() -> int:
             violations.append(f"{rel}:{lineno}: {msg}")
         for lineno, msg in advisory_hits[len(advisories):]:
             advisories.append(f"{rel}:{lineno}: {msg}")
+        cal_msg = check_calibration_table(rel, text)
+        if cal_msg:
+            violations.append(cal_msg)
     return _report(violations, advisories)
 
 
@@ -457,6 +530,9 @@ def run_staged() -> int:
                 violations.append(f"{rel}:{lineno}: {msg}")
             for lineno, msg in advisory_hits[len(advisories):]:
                 advisories.append(f"{rel}:{lineno}: {msg}")
+            cal_msg = check_calibration_table(rel, text)
+            if cal_msg:
+                violations.append(cal_msg)
     return _report(violations, advisories)
 
 
@@ -474,10 +550,14 @@ def run_paths(paths: list[str]) -> int:
             findings = _scan_one(rel, text, advisory_hits)
         else:
             findings = []
+            text = None
         for lineno, msg in findings:
             violations.append(f"{rel}:{lineno}: {msg}")
         for lineno, msg in advisory_hits[len(advisories):]:
             advisories.append(f"{rel}:{lineno}: {msg}")
+        cal_msg = check_calibration_table(rel, text) if text is not None else None
+        if cal_msg:
+            violations.append(cal_msg)
     return _report(violations, advisories)
 
 
