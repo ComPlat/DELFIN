@@ -1,0 +1,83 @@
+# Content checksums (sha256) of Weddell's calibration tables.
+#
+# A content checksum ignores every full-line comment of a TSV / Python table
+# (the provenance markers and the free-text header), the "source"/"generator"
+# keys of a JSON table (re-serialised canonically) and the row order inside a
+# baked band module, so a rebuild with another provenance label still verifies:
+#
+#   python -m delfin.weddell.tools.calibration.compare_tables verify CHECKSUMS <folder>
+#
+# Two sets. The SHIPPED set is what sits in this folder (COD-derived, CC0).
+# The CSD set records the checksums of the project's CSD-calibrated tables,
+# which are NOT in the repository and never will be; a CSD licensee rebuilds
+# them with tools/calibration/rebuild_tables.py (README.md) and compares.
+# The status column of the CSD set says how far the recorded generator and
+# inputs reproduce the project's file:
+#   exact      rebuilt from the corpus of tools/calibration/export_csd_corpus.py
+#              (its id list verified against the corpus line below) with the
+#              recorded parameters, content identical
+#   near       same generator and parameters; the corpus lost one structure
+#              since the project's run (307 370 -> 307 369: one file was taken
+#              out of the export folder after an anomaly check), so a few rows move
+#   subset     the project's run used a subset of the corpus (a refcode list
+#              that was not archived) -- the rebuild from the whole corpus is
+#              a valid table of the same kind, not a byte-identical one
+#   dump       reproduces exactly only from an intermediate dump of the project's run;
+#              the classifier changed since, so a corpus rebuild differs
+#   none       no generator in the tree
+#
+# ---- SHIPPED (COD 2026-05-21, delfin/weddell/calibration) ------------------
+8c26cc040fab5d52e2d831873578f7d3d2b7a148c1e42752154717c6821f7bab  _ml_prior.json
+5d2585e119230063ab0e7b6dacb47619afd68099c3f966066afdc544950bd5bf  _ml_multiple_bond_bands.tsv
+f906c63c71a1e9e19d92d2dbd8e1b26abf067509cdf8d32c7a3db8cbec51db88  _hydride_prior.json
+f1b8e299d07d0531a4bb12109bf874085742c21a89d69a05823190a63a3d70bc  _org_bond_prior.json
+6bd0e5579ecf676c8608ce00177230c2e9f35a140e97d55f072e04913fbd281e  _donor_hyb_bands.tsv
+89af2382720d9c1089d0873314189dded7915664a09fe029cfcbaaf0c7b65ea9  _metal_overlap_floor.json
+09fbef31a5f56672175010cd381f0310814e52a3b5466ea6af1505a693d5ebfc  _torsion_landscape.json
+3975dc86d0f0432104cdce8579dd75f4e21ccacba18688883ca3a7b183d2d29f  _core_p999_bands.py
+41c6769782508514520c6ab1291b428f0f3fc1b3d1af3a22139f0c59db612996  _bond_sig_bands.py
+a3ac157cf74bf94dda5f893b306de7814e055a8775d66bf2543c71a816ac0bd2  _pyramid_env_ceilings.py
+88648dd3116764488e8d9fc161454dbdaba2e6b91547a6381b5a543dbe85b229  _torsion_l1.tsv
+a00d2d5177f61ff6a0a552b527bc6c9554113a1c51732c203e70292e9060cb23  _torsion_bands.tsv
+6162b4c9476bd7a9d1fd4110f34382283ba6a51c965ed50ffbe6248903e69fd2  _torsion_sigbands.tsv
+5e7ae20d7b540a16f47a272b392a10762dc87ba250d0f6596abe78a0f860387f  _cshm_bands.json
+#
+# ---- CSD (the project's tables; not shipped) -- status --------------------
+# file                                  status   rebuild input
+# _ml_prior.json                        subset   30 735 refcodes of the corpus that also have a SMILES in the project's pool (list not archived); --cap 100000
+# _ml_multiple_bond_bands.tsv           exact    from the project's _ml_prior.json (n >= 50)
+# _hydride_prior.json                   subset   351 refcodes whose SMILES declares a hydride/borohydride (find_hydride_donor rids; list not archived)
+# _org_bond_prior.json                  subset   first 3000 organic refcodes with a SMILES (--cap 3000; list not archived)
+# _donor_hyb_bands.tsv                  subset   first 60 000 files of the corpus listing of 2026-08-03 (58 770 with donors; today 55 599)
+# _metal_overlap_floor.json             exact    whole corpus, nmin 200
+# _torsion_landscape.json               subset   21 981 refcodes (list not archived); --cap 100000, floor 0.004
+# _core_p999_bands.py                   near     --sample 40000 --seed 0 over the corpus listing (one file fewer today)
+# _bond_sig_bands.py                    near     whole corpus, n >= 200 (431 of 17 826 rows move, 10 bands change)
+# _pyramid_env_ceilings.py              dump     re-baked with --from-jsonl from the project's Walsh dump of 2026-07-15 (kept in the project's workspace, not in the repository): exact; from the whole corpus with today's bond classifier 1028 instead of 929 environments (n >= 100, floor 8, p99.9 method lower)
+# _torsion_bands.tsv                    near     tools/calibration/torsion_band_tables.py, whole corpus, min_n 200: 855 shared bins, all quantiles equal in 718-845 of them (small n shifts)
+# _torsion_sigbands.tsv                 subset   same generator; the first table came from a shell pipeline whose signature set is not reconstructible (180 878 vs 228 116 torsions) and copied p1 into p0.1
+# _torsion_l1.tsv                       near     same generator: every L1 value reproduces (84 of 84 pairs); only the row layout differs
+#
+# ---- CSD corpus (written by tools/calibration/export_csd_corpus.py; not shipped) --
+# The project's export: CSD 2026.1 (database 6.01 of Nov 2025 with the data
+# update of Feb 2026), run on 2026-06-09, 1 436 119 entries read.  No refcode
+# is distributed; the line below is the sha256 of the sorted id list corpus.ids
+# (one refcode per line, LF, trailing newline), which --verify compares with.
+# corpus.ids count: 307370
+39e1bc0ac43ba41f5d4fda0ee9e273eb9ed8739a8d69759e780431af62fc851b  corpus/corpus.ids
+#
+# CSD content checksums (as data lines, prefixed with "csd/" so that verify
+# against this folder does not expect them here):
+82fda228dc12fecc7a1732807e36f2a3c1f626289fb90368e7ae1f553a8c1349  csd/_ml_prior.json
+f0544cc86ff8ecd3be6f081c15d1804603f025611bb2756819dce9de83b1fde1  csd/_ml_multiple_bond_bands.tsv
+1137a55a2c67e3f24062d0430647beacd0e6ef87e967d3dbca1fa913debdf972  csd/_hydride_prior.json
+66b91a6389b2fa65015363ffab165b4e5ea521eca9778ec0e8ab02445dd134c7  csd/_org_bond_prior.json
+f19194dffd723906e5877739b239292bbe80398b4fb716a1b08e984a686b87c1  csd/_donor_hyb_bands.tsv
+955017df0de85821581dc28795f93d70d6843b2c4bfdbadaf4bd2eb106883c7a  csd/_metal_overlap_floor.json
+fe6f17af26b659b27edc8e1b1d0209a516e317df21c4c5b20896157577d993da  csd/_torsion_landscape.json
+565c5b4c72f7fd88d2edb5494cf726c0bbe7b5bfb8fa589144be80e4cfb7f3c1  csd/_core_p999_bands.py
+c13035cc875ce67a81865772eefb9688d304e9f458888e3da82f0c68ff0b471b  csd/_bond_sig_bands.py
+35900a20ca19ef2ab780655c3f2bc64ba4991a8abd2a0163a0354552b42cc82a  csd/_pyramid_env_ceilings.py
+2e47c93ef01f227fc0d71baeead1bf650cb0f26f9287777fdbf9897f2d5a854b  csd/_torsion_bands.tsv
+37317a0af16f3982d3110e1cf9966ebaee758b25f98b4b0d89322f4f6e36c79a  csd/_torsion_sigbands.tsv
+1832509e0c5c6270873e119167df25e2abe10de2757f754bfab0a88d965535e5  csd/_torsion_l1.tsv
