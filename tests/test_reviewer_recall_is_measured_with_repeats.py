@@ -348,6 +348,83 @@ def test_a_repeat_count_outside_the_range_is_refused_by_the_function_too(repeats
                             cases=cases, ask=_Model([set()]))
 
 
+def test_the_parser_accepts_both_ends_and_refuses_a_flag_with_no_value(repeats):
+    """Each boundary the parser sits on, with the input that would break it.
+
+    A one-inside-an-inclusive-range test is the commonest way a range check
+    becomes ``1 < n < MAX``: it refuses the two run sizes a person most often
+    asks for.  And ``--repeats`` with nothing after it must be a REFUSAL, not
+    an ``IndexError`` raised out of the verb -- a traceback where a script
+    expects a refusal it can read (``review_recall``'s corpus-module comment
+    records the same defect one module over).
+
+    The inputs that break it: ``1`` or ``REPEATS_MAX`` refused (an exclusive
+    bound), and a bare ``--repeats`` indexing past the end of ``argv``.
+    """
+    lo, _ = repeats._parse(["--models", "m", "--repeats", "1"])
+    assert lo is not None and lo["repeats"] == 1, lo
+
+    hi, _ = repeats._parse(["--models", "m", "--repeats", str(repeats.REPEATS_MAX)])
+    assert hi is not None and hi["repeats"] == repeats.REPEATS_MAX, hi
+
+    parsed, refusal = repeats._parse(["--models", "m", "--repeats"])
+    assert parsed is None
+    assert refusal == "--repeats needs a number", refusal
+
+
+@pytest.mark.parametrize("argv,expected", [
+    (["--models", "m", "--corpus-module", "mymod"], "mymod"),
+    (["--models", "m", "--corpus-module"], "review_defects"),
+    (["--models", "m", "--corpus-module", "-x"], "review_defects"),
+])
+def test_the_corpus_module_flag_reads_its_name_only_when_one_follows(repeats,
+                                                                    argv, expected):
+    """A named module is used; a flag with no name falls back to the default.
+
+    The fallback is the sibling's: ``review_recall`` reads ``--corpus-module``
+    the same way (a flag followed by no name selects ``review_defects``), so a
+    caller who writes it twice gets one meaning rather than two.  The input
+    that breaks it: an ``i + 1 < len(argv)`` check off by one, which either
+    reads the next flag as a module name or indexes past the end.
+    """
+    parsed, refusal = repeats._parse(argv)
+    assert refusal is None, refusal
+    assert parsed["module"] == expected, parsed
+
+
+def test_a_repeat_count_that_is_not_a_whole_number_is_refused(repeats, tmp_path):
+    """``many`` is refused by the function, not passed through as a rate.
+
+    The input that breaks it: an ``int()`` whose exception is swallowed, which
+    returns ``None`` from a function whose contract is a summary dict -- and
+    the caller then reports on a measurement that never happened.
+    """
+    cases = _population(tmp_path, defects=1, controls=1)
+    with pytest.raises(ValueError):
+        repeats.run_repeats("alias-test", repeats="many", cases=cases,
+                            ask=_Model([set()]))
+
+
+def test_the_function_accepts_the_two_ends_of_the_range(repeats, tmp_path,
+                                                       monkeypatch):
+    """``run_repeats`` accepts 1 and ``REPEATS_MAX``, not only the middle.
+
+    The range check exists twice -- once in ``_parse`` for the verb and once in
+    ``run_repeats`` for a Python caller -- and an exclusive bound written in
+    only one of them is the defect this pins.  One repeat is a point
+    measurement, which is exactly what a caller comparing against the old
+    single-shot scorer asks for; refusing it silently removes that comparison.
+
+    The input that breaks it: ``1 < repeats < MAX``, which refuses both ends.
+    """
+    _isolated(monkeypatch, tmp_path)
+    cases = _population(tmp_path, defects=1, controls=1)
+    for n in (1, repeats.REPEATS_MAX):
+        summary = repeats.run_repeats("alias-test", repeats=n, cases=cases,
+                                      ask=_Model([set()]))
+        assert summary["repeats"] == n, (n, summary)
+
+
 def test_no_home_path_in_what_this_adds(repeats):
     """The module carries no home path and no site data (repo invariant)."""
     text = open(repeats.__file__, encoding="utf-8").read()
