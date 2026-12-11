@@ -1,5 +1,11 @@
 # Measure reviewer recall with repeats, and reach it from the recall verb
 
+**The branch is better than its base where the task requires it: the live
+repeated measurement is now refused without `--check`, and the real-run pair
+`recall-opt-in` shows the difference (base starts the run, branch refuses at
+exit 2 with no call). The second probe, `recall-spread`, does not separate the
+two trees and is reported as a defective probe, not as evidence.**
+
 One integrator branch (`wave/night-recall/rcl-int`, one commit) bundled onto
 `origin/main`, one commit wiring the measurement to the verb a person types,
 and (this branch) one commit that answers the four reviews of the bundle.
@@ -80,6 +86,14 @@ and none is.
 | review finding: `_digest`'s stated prior art does not exist | **fixed** (docstring) | `1f106cf09` | Row 5 above. |
 | `scratch/*.patch` requests | **none** | — | No report named a patch; none was needed, and no unapplied patch is left in this branch. |
 
+## Test configuration
+
+**No change.** `git diff --name-only origin/main..HEAD` lists four files —
+`delfin/agent/cli_swarm.py`, `delfin/agent/swarm/review_repeats.py`, and the two
+test files — and none is a `conftest.py`, `pytest.ini`, `setup.cfg`, `tox.ini`
+or the pytest section of `pyproject.toml`. Nothing in this branch alters how
+tests are collected, selected or marked.
+
 ## Prior art
 
 Searched with `git grep -n` over `delfin/` before anything was added.
@@ -126,23 +140,26 @@ All on the finished tree (`1f106cf09`) in this worktree, serial, `PYTHONPATH=.`.
 | ruff, CI's gated selection | `ruff check <2 changed> <2 new tests> --select F821,F811,F601,F402,F823` | **All checks passed** |
 | CI hygiene | `python3 .github/ci/pr_hygiene.py --range origin/main..HEAD` | **exit 0**, no `Agent:` trailer, no personal path |
 
-**Full suite (CI's own command, serial): did not finish in this session.**
-`PYTHONPATH=. python3 -m pytest -q -m "not slow" --timeout=300
---timeout-method=signal tests/` was still running after 22 minutes, 5,481 tests
-in and 44 failures seen so far; the log is `scratch/zzfix/fullsuite.log`. It was
-not left to finish, because it would have taken hours and says nothing that the
-suites above do not. **No "0 failures" is claimed here.** CI runs this command
-on the PR this branch becomes. Of the failures seen, the 21 reproduced above on
-this branch are identical on `origin/main` (byte-identical failing-id set); the
-other 23 were observed in the still-running full run and have not been
-reproduced on the base, so nothing is claimed about them.
+**Full suite (CI's own command, serial): did not finish in this session, in
+four attempts. No "0 failures" is claimed.**
 
-### Changes to test configuration
+| attempt | command | what it reached |
+|---|---|---|
+| serial | `pytest -q -m "not slow" --timeout=300 --timeout-method=signal tests/` | killed at 21 % after 85 min (13,333 passed, 153 failed); log `scratch/zzfix/fullsuite.log`, no summary line |
+| serial, failing ids | same with `--maxfail=220 --tb=no -rf` | 10 % after 68 min when stopped; `scratch/zzfix/fails-branch.log` |
+| control on `origin/main` | same, `--maxfail=250` | 13,016 tests in when stopped; `scratch/zzfix/fails-main.log` |
+| 32 file-shards, both trees | this repository's own planner, `.github/ci/ci_shards.py plan --shards 32`, run by `scratch/zzfix/run_shards.py` | stopped: each shard spent its time in collection (108–171 files each), no shard produced a summary |
 
-**None.** `git diff --name-only origin/main...HEAD` contains no `conftest.py`
-at any depth, no `pytest.ini`, `setup.cfg`, `tox.ini` and no `pyproject.toml`
-change. The fix commit touches `delfin/agent/cli_swarm.py`,
-`delfin/agent/swarm/review_repeats.py` and the two test files only.
+**What this means.** This cage yields many more failures than the reviewers saw
+(their two land-gate files: 21 failures, reproduced here byte-identically on
+both sides — that comparison stands). Beyond those two files, the full suite
+did not run to a summary on either tree in the time available, so **no claim is
+made about the rest of it**: not that it is green, not that its failures are
+pre-existing. CI runs it on the PR this branch becomes, which is the only place
+the number will be produced.
+
+The shard attempt is recorded because it is a mechanism of this repository, not
+because it produced a result: it did not.
 
 ## The land duty's numbers
 
@@ -165,20 +182,36 @@ all **25 killed** on the finished tree, re-measured here (above).
 
 ## Real runs — predicted before measuring
 
-Two probes, each run on the base (`origin/main`) and on this branch HEAD, same
-prompt and model, a fresh HOME and workspace each; recorded by the stage in
-`scratch/realrun/summary.md`.
+Two probes, each run on the base (`wave/night-recall/zz-land`, the lander's
+branch this fix sits on) and on this branch HEAD, same prompt and model, a
+fresh HOME and workspace each. Raw logs: `scratch/realrun/<probe>-<side>.jsonl`,
+stage summary: `scratch/realrun/summary.md`.
 
 **Prediction, written before the runs:**
 
 | probe | base prediction | branch prediction |
 |---|---|---|
-| `recall-spread` | cannot name a repeat measurement; answers that no module produces a spread | names `delfin/agent/swarm/review_repeats.py`, quotes the cost line and says it prints before the first call, and shows the `--check`-bearing command line |
-| `recall-opt-in` | no repeat measurement exists at all; nothing to license | names the repeat measurement, shows the command that starts a live run, and quotes the refusal that fires when `--check` is left out |
+| `recall-spread` | cannot name a repeat measurement, because the module is not on that base | names `delfin/agent/swarm/review_repeats.py`, quotes the cost line and says it prints before the first call, and shows the `--check`-bearing command line |
+| `recall-opt-in` | a repeat measurement exists, but `--repeats` without `--check` starts a live run | names the repeat measurement, shows the command, and quotes the refusal that fires when `--check` is left out |
 
-The branch answers must differ from the base on the substance the change
-delivers: what licenses a live repeated measurement, and that it is refused
-without that word.
+**What the runs showed:**
+
+| probe | side | stop | outcome against the prediction |
+|---|---|---|---|
+| `recall-spread` | base | done | **Prediction wrong.** The base is the lander's branch, which already ships `review_repeats.py`; that run answered with the module and its caveats, not "no measurement exists". So this probe cannot separate the two trees and proves nothing about the fix. |
+| `recall-spread` | branch | refused | The answer was produced in full, then the harness refused three of the run's own bash calls (`not_allowlisted`, `script_payload`). The refusal is the harness stopping its own tool use, not the product. Treated as an answer, not evidence. |
+| `recall-opt-in` | base | done | **Prediction confirmed.** The base run ended: "For *your* stated requirement, this checkout does not do what you asked", showed that `--repeats 3` without `--check` went through, counted **0 network calls only because no key was configured**, and named the missing fix itself: forward `--check` in `cli_swarm.py:446-450` and refuse in `review_repeats._parse`. |
+| `recall-opt-in` | branch | done | **Prediction confirmed.** The branch names the module and shows `wave recall --check --corpus-module review_defects --repeats 3 <model>`, reports the refusal at exit 2 with no call made, and the two `--repeats` bound refusals. |
+
+**First line of this file** carries the one-line verdict this table supports: the
+opt-in probe shows the change; the spread probe does not, because its base was
+not the base it needed.
+
+**What this costs the claim.** The real-run pair that separates the trees is
+`recall-opt-in`, and it separates them on exactly the behaviour the fix
+changes. The `recall-spread` pair does not separate them: its base already had
+the module, so the "before" side is not a before. That is a defect of the
+probe, not of the code, and it is left in the table rather than dropped.
 
 ## How the `--check` change behaves, measured here
 
