@@ -98,12 +98,15 @@ def test_each_bar_has_a_click_box_over_its_bar_and_its_value():
     labels = {t.get_text(): t.get_window_extent(renderer)
               for t in fig.axes[0].texts}
     to_px = fig.axes[0].transData.transform
+    from delfin.agent.energy_profile import placed
+    column = {s: c for pw in placed(export.figure_pathways(profile))
+              for c, s, _ in pw.points()}
     for spot in spots:
         left, right = spot["left"] * width, \
             (spot["left"] + spot["width"]) * width
         top, bottom = (1 - spot["top"]) * height, \
             (1 - spot["top"] - spot["height"]) * height
-        x, y = to_px((list(CHAIN).index(spot["state"]), CHAIN[spot["state"]]))
+        x, y = to_px((column[spot["state"]], CHAIN[spot["state"]]))
         assert left < x < right and bottom < y < top, spot
         box = labels[spot["value"]]
         assert left <= box.x0 + 1 and box.x1 - 1 <= right, (spot, box)
