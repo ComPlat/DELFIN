@@ -562,12 +562,17 @@ def _destroyed_files(acc: _Acc, cmd: str, cwd: Path, perms: Any) -> None:
         root = U._root_of(path, perms) if perms is not None else Path(cwd)
     except Exception:
         root = Path(cwd)
-    from . import trash_paths
-    day = trash_paths.day_dir(root)
     shown = _show(path, cwd)
+    try:
+        # A folder that exists and takes the file; no alternative is
+        # named where the session has no trash or none can be made.
+        day = None if U._no_trash(perms) else U.prepare_trash(Path(root))
+    except Exception:
+        day = None
     acc.add(IRREVERSIBLE, template, path=shown, size=size,
-            alternative=_fact(TRASH, days=U.TRASH_DAYS,
-                              path=shlex.quote(shown), trash=_show(day, cwd)))
+            alternative=day and _fact(TRASH, days=U.TRASH_DAYS,
+                                      path=shlex.quote(shown),
+                                      trash=_show(day, cwd)))
     if len(bad) > 1:
         acc.add(IRREVERSIBLE, MORE_FILES, n=len(bad) - 1)
 

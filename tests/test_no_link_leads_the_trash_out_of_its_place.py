@@ -298,27 +298,59 @@ def test_expired_days_go_without_rmtrees_dir_fd(box, monkeypatch):
 # SF3: a link at a day folder fails neither the trash nor the undo store
 # ---------------------------------------------------------------------------
 
-def test_a_link_at_todays_trash_folder_gets_the_day_a_fresh_name(
-        box, tmp_path, monkeypatch):
+def test_links_at_the_trashs_day_names_are_removed_not_followed(
+        box, tmp_path):
+    """The names at the top of a trash are DELFIN's own. No cage lets a
+    command write there; should something have put links under today's
+    names all the same, they go (the links, not what they name) and the
+    day folder is made -- neither the trash nor the undo store fails."""
     from delfin.agent import trash_paths as TP
     ws, _home = box
-    perms = _perms(ws)
     victim, _backups = _victim(tmp_path)
-    U.prepare_trash(ws).rmdir()
+    TP.make(ws)
     trash, today = Path(TP.trash_dir(ws)), TP.today()
-    plant = (f"ln -s /nonexistent-{os.getpid()} {trash}/{today}; "
-             f"ln -s {victim} {trash}/{today}.1")
-    if not _in_the_cage(plant, ws, perms, monkeypatch):
-        subprocess.run(plant, shell=True, cwd=ws, check=True)
-    assert (trash / today).is_symlink() and (trash / f"{today}.1").is_symlink()
+    (trash / today).symlink_to(f"/nonexistent-{os.getpid()}")
+    for n in range(1, 10):
+        (trash / f"{today}.{n}").symlink_to(victim)
     day = U.prepare_trash(ws)
-    assert day == trash / f"{today}.2" and day.is_dir()
-    assert not day.is_symlink()
-    # The undo store is made whatever the trash looks like.
+    assert day == trash / today and day.is_dir() and not day.is_symlink()
     OW._DAYS.clear()
     assert OW._store_reason(str(ws)) == ""
     assert os.path.isdir(OW.undo_trash_dir(str(ws), 1).rsplit(os.sep, 1)[0])
     assert sorted(p.name for p in victim.iterdir()) == ["project"]
+
+
+def test_a_refusal_names_no_folder_it_could_not_make(box, monkeypatch):
+    from delfin.agent import shell_changes
+    from delfin.agent import trash_paths as TP
+    ws, _home = box
+    (ws / "big.dat").write_bytes(b"x" * (2 * shell_changes.MAX_PRE_IMAGE_BYTES))
+
+    def _fails(root):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(TP, "drop_dir", _fails, raising=False)
+    monkeypatch.setattr(TP, "make", _fails)
+    why = U.refusal("rm big.dat", ws, _perms(ws))
+    assert why and "no trash folder could be made" in why
+    assert str(SP.workspace_state_root()) not in why
+    assert str(ws / "big.dat.kept-") in why
+
+
+def test_what_carries_a_past_days_name_goes_whatever_it_is(box, tmp_path):
+    from delfin.agent import trash_paths as TP
+    ws, _home = box
+    victim, _backups = _victim(tmp_path)
+    U.prepare_trash(ws)
+    trash = Path(TP.trash_dir(ws))
+    (trash / "2026-01-01").symlink_to(victim)
+    (trash / "2026-01-02").write_text("a file")
+    os.mkfifo(trash / "2026-01-03.1")
+    (trash / "notes-2026-01-04").write_text("not a day name")
+    U.sweep(trash)
+    assert sorted(p.name for p in trash.iterdir()
+                  if "2026-01" in p.name) == ["notes-2026-01-04"]
+    assert (victim / "project" / "data.txt").read_text() == "data"
 
 
 def test_a_link_at_todays_undo_folder_is_not_followed(box, tmp_path):
@@ -350,6 +382,8 @@ def test_a_session_without_a_trash_is_told_what_keeps_the_file(box):
     kept = why.split("mv ", 1)[1].split("  ", 1)[0].split()[-1]
     assert kept.startswith(str(ws / "big.dat.kept-"))
     assert U.refusal(f"mv big.dat {kept}", ws, perms) is None
+    # The text does not promise a protection the renamed file lacks.
+    assert "Nothing protects the renamed file" in why
     # With a trash the day folder is named, as before.
     assert str(SP.workspace_state_dir(ws)) in U.refusal(
         "rm big.dat", ws, _perms(ws))
@@ -425,7 +459,8 @@ def test_a_root_holding_the_state_gets_no_trash_and_a_read_only_state(
     perms.add_extra_dir(home / ".delfin")
     base = os.path.realpath(SP.workspace_state_root())
     trash = os.path.join(str(SP.workspace_state_dir(ws)), "trash")
-    assert perms.find_root_for(Path(trash) / "x") == home / ".delfin"
+    day = U.prepare_trash(ws)
+    assert perms.find_root_for(day / "x") == home / ".delfin"
     assert f"--ro-bind-try {base} {base}" in " ".join(
         A._undo_store_binds(perms))
     prof = next(a for a in A._seatbelt_argv(["/bin/true"], perms)
@@ -433,7 +468,8 @@ def test_a_root_holding_the_state_gets_no_trash_and_a_read_only_state(
     assert f'(subpath "{base}")' in prof
     # Without such a root the trash is the root's own, as before.
     plain = _perms(ws)
-    assert plain.find_root_for(Path(trash) / "x") == Path(trash)
+    assert plain.find_root_for(day / "x") == day
+    assert plain.find_root_for(Path(trash) / "x") is None
     assert f"--ro-bind-try {base} {base}" not in " ".join(
         A._undo_store_binds(plain))
 
@@ -477,3 +513,70 @@ def test_a_single_root_that_is_not_overlaid_is_told_why_once(box, monkeypatch):
         return                  # no cage on this host runs a bypass command
     assert why in first, first
     assert why not in bash("echo two")
+
+
+# ---------------------------------------------------------------------------
+# F1: the trash takes, it does not give back
+# ---------------------------------------------------------------------------
+
+def _hidden(path) -> str:
+    """``path`` as a Python expression no reading of a command finds."""
+    text = str(path)
+    return f"'{text[:len(text) // 2]}' + '{text[len(text) // 2:]}'"
+
+
+def _bash(perms, cmd: str) -> dict:
+    return json.loads(_doc_executor.execute(
+        "bash", {"command": cmd, "description": "d"}, perms))
+
+
+def test_a_command_cannot_destroy_what_the_trash_already_holds(box):
+    """The trash holds exactly the files nothing else can restore and
+    lies outside the overlay: a deletion there would be neither
+    journalled nor undoable. Run through the session's real cage."""
+    from delfin.agent import change_journal as CJ
+    ws, _home = box
+    perms = _perms(ws)
+    kept = U.prepare_trash(ws) / "kept.dat"
+    blob = bytes(range(256)) * (3 * 4096)                  # 3 MiB
+    kept.write_bytes(blob)
+    probe = _bash(perms, "echo ran")
+    if probe.get("exit_code") != 0:
+        return                  # no cage on this host runs a bypass command
+    for act in (f"os.remove({_hidden(kept)})",
+                f"open({_hidden(kept)}, 'wb').write(b'x')",
+                f"os.truncate({_hidden(kept)}, 0)",
+                f"os.rename({_hidden(kept)}, {_hidden(kept)} + '.gone')",
+                f"__import__('shutil').rmtree({_hidden(kept.parent)})"):
+        out = _bash(perms, f'python3 -c "import os; {act}"')
+        assert kept.read_bytes() == blob, (act, out)
+        assert out.get("exit_code") not in (0, None), (act, out)
+    assert not [r for r in CJ.list_changes(perms.task_session_id)
+                if r.get("path", "").startswith(str(kept.parent))]
+
+
+def test_a_command_still_adds_to_the_trash_and_each_refusal_names_room(box):
+    from delfin.agent import shell_changes
+    from delfin.agent import trash_paths as TP
+    ws, _home = box
+    perms = _perms(ws)
+    size = 2 * shell_changes.MAX_PRE_IMAGE_BYTES
+    days = []
+    for name in ("one.dat", "two.dat"):
+        (ws / name).write_bytes(b"x" * size)
+        why = U.refusal(f"rm {name}", ws, perms)
+        import re
+        day = Path(re.search(r"mv \S+ (\S+)/  ", why).group(1))
+        assert day.is_dir() and not any(day.iterdir())
+        assert [str(day)] == TP.writable(perms)
+        assert perms.find_root_for(day / name) == day
+        (ws / name).rename(day / name)                 # the move it names
+        assert TP.writable(perms) == []                # used: read-only now
+        assert perms.find_root_for(day / name) is None
+        days.append(day)
+    assert days[0] != days[1] and days[1].name == days[0].name + ".1"
+    # A file tool does not change what the trash holds either.
+    out = str(_doc_executor.execute(
+        "write_file", {"path": str(days[0] / "one.dat"), "content": "x"},
+        perms))
+    assert "error" in out and (days[0] / "one.dat").stat().st_size == size

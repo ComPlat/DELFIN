@@ -108,7 +108,8 @@ def test_the_store_lies_in_no_directory_a_cage_may_write(ws):
         return
     granted = [str(r) for r in perms.all_workspace_roots()]
     granted += TP.writable(perms)
-    assert str(ws.day.parent) in granted
+    assert str(ws.day) in granted          # an empty day folder, nothing else
+    assert str(ws.day.parent) not in granted
     for d in (ws.undo, ws.layers):
         assert not any(str(d) == g or str(d).startswith(g + os.sep)
                        or g.startswith(str(d) + os.sep) for g in granted)

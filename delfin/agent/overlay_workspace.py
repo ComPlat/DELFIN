@@ -10,7 +10,8 @@ changed path, which the executor journals (``change_journal``,
 Layout (``trash_paths``, the one definition): under a root R's state
 directory S (``~/.delfin/workspace_state/<name>-<sha16>/``, outside R),
 ``S/trash/<UTC date>/`` are the day folders the trash refusal
-(``unrestorable``) tells the agent to move a file into, writable;
+(``unrestorable``) tells the agent to move a file into, writable while
+empty (``trash_paths.writable``);
 ``S/undo/<UTC date>/cmd-<id>/`` holds the originals a command replaced
 (the undo store) and ``S/layers/<id>/`` a running command's layers. Store
 and layers lie in no directory a cage lets a command write -- unless a

@@ -7,10 +7,10 @@ S = ``state_paths.workspace_state_dir(R)``
 (``~/.delfin/workspace_state/<name>-<sha16>/``), outside R unless a
 session root contains ``~/.delfin`` itself (:func:`exposed`):
 
-* ``S/trash/<UTC date>/`` -- the day folders the trash refusal
-  (``unrestorable``) tells the agent to move a file into. The only one of
-  the three a command may write: every cage gets ``S/trash`` as a
-  writable directory (:func:`writable`).
+* ``S/trash/<UTC date>[.N]/`` -- the day folders the trash refusal
+  (``unrestorable``) tells the agent to move a file into. A command may
+  write only the day folders that are empty when it starts
+  (:func:`writable`, :func:`drop_dir`); see below.
 * ``S/undo/<UTC date>/cmd-<id>/`` -- the originals a command replaced
   (the undo store, ``overlay_workspace``).
 * ``S/layers/<id>/{u,w}`` -- a running command's overlay layers.
@@ -43,6 +43,22 @@ Decisions, each with the reason:
   (:func:`_sound`); the in-workspace trash is only ever reached through
   directory descriptors opened ``O_NOFOLLOW`` component by component
   (:func:`open_dir`), because a command can plant links there.
+* The trash takes, it does not give back. It holds exactly the files
+  nothing else could restore, and it lies outside the overlay, so a
+  deletion there would be neither journalled nor undoable. A cage
+  therefore gets, as writable, only the day folders that are EMPTY when
+  the command starts; ``S/trash`` itself and every folder that holds
+  something stay read-only (bubblewrap binds "/" read-only, Landlock and
+  Seatbelt are not granted them). The refusal names an empty folder,
+  making the next one (``<day>.1``, ``<day>.2``, ...) once the last is
+  used: a command adds to the trash and can neither delete, replace nor
+  truncate what an earlier command put there. Rejected: overlaying the
+  trash like a root -- that journals only where an overlay runs
+  (foreground bypass over bubblewrap), leaves background commands and
+  the other cages with a trash they can empty, and needs the undo to map
+  a trash path back to its root. Not covered, said rather than implied:
+  two commands running at once that were both given the same empty
+  folder; what one adds, the other can still remove.
 * One filesystem. The overlay apply and the undo are renames, so S must
   be on R's filesystem; ``overlay_workspace`` checks it per root and
   leaves a root on another filesystem to the change journal and the
@@ -63,6 +79,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import os
+import re
 import stat
 from datetime import datetime, timezone
 from pathlib import Path
@@ -159,24 +176,88 @@ def legacy_fds(root, *names):
         yield fds
 
 
-def make_day(parent: str, name: str, fresh: bool = False) -> str:
+def make_day(parent: str, name: str) -> str:
     """The directory ``name`` in ``parent``, made, and its path. Never
     through a link: made with mkdir beneath a descriptor of ``parent``
-    and looked at with lstat. Where ``name`` is taken by something that is
-    no directory (a link a command put there), ``fresh`` picks
-    ``name.1`` .. ``name.9`` instead; without it, or with all of them
-    taken, OSError."""
+    and looked at with lstat; OSError where the name is taken by
+    something that is no directory."""
     fd = open_dir(parent)
     try:
-        for cand in [name] + [f"{name}.{n}" for n in range(1, 10) if fresh]:
-            with contextlib.suppress(FileExistsError):
-                os.mkdir(cand, 0o700, dir_fd=fd)
-            if stat.S_ISDIR(os.stat(cand, dir_fd=fd,
-                                    follow_symlinks=False).st_mode):
-                return os.path.join(parent, cand)
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(name, 0o700, dir_fd=fd)
+        if stat.S_ISDIR(os.stat(name, dir_fd=fd,
+                                follow_symlinks=False).st_mode):
+            return os.path.join(parent, name)
     finally:
         os.close(fd)
     raise OSError(errno.ELOOP, f"{parent}/{name} is not a directory")
+
+
+#: A day folder's name: a UTC day, or a later folder of that day.
+DAY_NAME = re.compile(r"\d{4}-\d{2}-\d{2}(\.\d+)?\Z")
+#: How many folders one day may get (one per refusal that found the last
+#: one used).
+MAX_DAY_FOLDERS = 1000
+
+
+def _empty_dir(name: str, dir_fd: int) -> bool:
+    """``name`` beneath ``dir_fd`` is a directory, no link, and empty."""
+    try:
+        fd = open_dir(name, dir_fd)
+    except OSError:
+        return False
+    try:
+        return not os.listdir(fd)
+    finally:
+        os.close(fd)
+
+
+def drop_dir(root) -> str:
+    """The folder of ``root``'s trash a file may be moved into now, made:
+    the first of ``<today>``, ``<today>.1``, ... that is an empty
+    directory, the next free name where none is. What sits under one of
+    these names without being a directory (a link, a file) is unlinked,
+    never followed: the names at the top of the trash are DELFIN's own.
+    OSError when the trash or the folder cannot be made."""
+    make(root)
+    trash = trash_dir(root)
+    fd = open_dir(trash)
+    try:
+        for n in range(MAX_DAY_FOLDERS):
+            name = today() if not n else f"{today()}.{n}"
+            try:
+                kind = os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
+            except FileNotFoundError:
+                kind = None
+            if kind is not None and not stat.S_ISDIR(kind):
+                os.unlink(name, dir_fd=fd)
+                kind = None
+            if kind is None:
+                os.mkdir(name, 0o700, dir_fd=fd)
+                return os.path.join(trash, name)
+            if _empty_dir(name, fd):
+                return os.path.join(trash, name)
+    finally:
+        os.close(fd)
+    raise OSError(errno.ENOSPC, f"{trash} has no free folder left for today")
+
+
+def drops(root) -> list[str]:
+    """The day folders of ``root``'s trash that are empty directories
+    now (none is made): what a command starting now may write. [] where
+    the trash is not :func:`_sound` or cannot be read."""
+    trash = trash_dir(root)
+    try:
+        if not _sound(root):
+            return []
+        fd = open_dir(trash)
+    except OSError:
+        return []
+    try:
+        return [os.path.join(trash, name) for name in sorted(os.listdir(fd))
+                if DAY_NAME.match(name) and _empty_dir(name, fd)]
+    finally:
+        os.close(fd)
 
 
 def remove_at(name: str, dir_fd: int) -> None:
@@ -285,31 +366,30 @@ def exposed(perms) -> str:
 
 
 def writable(perms) -> list[str]:
-    """The trash directory of each of the session's roots, made: what a
-    cage lets a command write besides the roots. A trash that cannot be
-    made is left out (the cage then refuses the move), and none is
-    offered where the state root is :func:`exposed`; never raises."""
-    out: list[str] = []
+    """What a cage lets a command write besides the roots: the day
+    folders of each root's trash that are empty now (:func:`drops`).
+    Nothing that already holds a file, and not the trash directory
+    itself. None where the state root is :func:`exposed`; never raises."""
     try:
         if exposed(perms):
             return []
-        for r in _roots(perms):
-            try:
-                make(r)
-            except OSError:
-                continue
-            out.append(trash_dir(r))
+        return [d for r in _roots(perms) for d in drops(r)]
     except Exception:
         return []            # fail closed: nothing beyond the roots
-    return out
+
+
+def drop_roots(perms) -> list[Path]:
+    """:func:`writable` as the permission checks read it: the folders
+    counted to a root for WRITING. Never raises."""
+    return [Path(d) for d in writable(perms)]
 
 
 def of(perms) -> list[Path]:
     """The trash directory (the day folders, not the store) of each of
     the session's roots, resolved, made or not. The permission checks
-    count it to the root it belongs to: a file is moved or written there
-    under the rules of a workspace directory, in every mode, and a
-    deletion there is refused in bypass (``unrestorable``). Only a trash
+    count it to the root it belongs to for READING (a file is copied
+    back out of it like out of a workspace directory); for writing only
+    :func:`drop_roots` counts. Only a trash
     that is :func:`_sound`, and none where the state root is
     :func:`exposed`: a link there would make its target a root. Never
     raises."""
@@ -368,4 +448,5 @@ __all__ = ["TRASH", "UNDO", "LAYERS", "LEGACY", "LEGACY_STORES", "trash_dir",
            "undo_dir", "layers_dir", "day_dir", "today", "make",
            "legacy_dir", "protected", "is_protected", "in_trash", "of", "is_own_trash", "writable",
            "cage_binds", "denied", "exposed", "open_dir", "legacy_fds",
-           "make_day", "remove_at", "DIR_FLAGS", "store_refusal"]
+           "make_day", "remove_at", "drop_dir", "drops", "drop_roots",
+           "DAY_NAME", "DIR_FLAGS", "store_refusal"]

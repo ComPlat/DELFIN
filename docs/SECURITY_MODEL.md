@@ -329,13 +329,23 @@ read -- `rm`, `unlink`, `shred`, `truncate`, `find -delete` / `-exec rm`
 small enough for the shell change journal, held by git (tracked and
 byte-identical to HEAD; git runs with fsmonitor and hooks off and hashes
 without filters), written by this session, or session scratch. Otherwise
-the refusal names `mv PATH <state>/trash/<UTC date>/`, where `<state>` is
-the root's state directory `~/.delfin/workspace_state/<name>-<sha16>/`
+the refusal names `mv PATH <state>/trash/<UTC date>[.N]/`, where `<state>`
+is the root's state directory `~/.delfin/workspace_state/<name>-<sha16>/`
 (`trash_paths`): outside the root, so nothing of it shows in the
-repository. DELFIN creates that folder and removes days older than seven;
-every cage lets a command write it, and the permission checks count it to
-its root. Files in the trash count as unrestorable, so it cannot be emptied
-from the shell. Not seen: a deletion inside an interpreter or a script, a variable
+repository. DELFIN creates that folder and removes days older than seven.
+The trash takes and does not give back: a cage lets a command write only
+the day folders that are empty when it starts, and the permission checks
+count only those to the root for writing. The refusal names an empty
+folder and makes the next one (`<day>.1`, ...) once the last is used, so a
+command adds to the trash and can neither delete, replace nor truncate
+what an earlier command put there -- by text or from inside a program, in
+every cage, over the overlay or not. (The trash lies outside the overlay;
+a change there would not be journalled.) Reading it back out (`cp`) is a
+read of the root's own directory. Not covered: two commands running at
+once that were given the same empty folder. Where no folder can be made,
+or the session has no trash (below), the refusal says so and names a move
+to another name beside the file instead, and says that nothing protects
+that renamed file. Not seen: a deletion inside an interpreter or a script, a variable
 as target, a program that opens its own output.
 
 A foreground `bash` command in `bypassPermissions` whose cage is bubblewrap
@@ -364,15 +374,15 @@ read-only besides (`api_client._undo_store_binds`), the Seatbelt profile
 denies writes there (a profile or a cage that cannot name them is not
 built), and the file tools and every shell write target the gate reads are
 refused there (`api_client._undo_store_refusal`, security event
-`undo_store_write`). The trash's day folders are writable, so the trash
-refusal's remedy works. A trash counts to its root only while neither it
+`undo_store_write`). A trash counts to its root only while neither it
 nor its state directory is a symbolic link and it resolves to its own
 place. The state root itself is used by its real path, so a home or a
 `~/.delfin` that is a symbolic link works. Day folders are made with
-`mkdir` beneath a descriptor and checked with `lstat`: where a command put
-a link under today's name in its trash, the day gets a fresh name
-(`<day>.N`), and the undo store, which no command writes, refuses a link
-there instead of following it.
+`mkdir` beneath a descriptor and checked with `lstat`. The names at the
+top of a trash are DELFIN's own and no cage lets a command write there:
+what sits under a day's name without being a directory (a link, a file, a
+FIFO) is unlinked, never followed, when the day is made or swept. The undo
+store refuses a link at its day folder instead of following it.
 
 The exception is a session with a root that contains `~/.delfin` (such a
 root is accepted: sessions that administer the agent's own state work in

@@ -43,8 +43,9 @@ hard-linking every file before each command (cheap pre-images for any
 size) -- a link raises st_nlink, which DELFIN's own checks and other tools
 read as a planted file, and it does not protect an in-place overwrite.
 The trash lies outside the workspace (runtime state does not belong in
-a repository); every cage lets a command write it besides the roots
-(``trash_paths.writable``), so the move is not refused.
+a repository); every cage lets a command write its empty day folders
+besides the roots (``trash_paths.writable``), so the move is not refused,
+and nothing a folder already holds can be changed by a later command.
 """
 
 from __future__ import annotations
@@ -438,17 +439,13 @@ def _root_of(path: Path, perms) -> Path:
 
 
 def prepare_trash(root: Path) -> Path:
-    """Today's day folder of ``root``'s trash (``trash_paths``), created,
-    and the trash's expired days removed. Run by DELFIN, outside the
-    cage. Nothing is written into the root.
-
-    A command can write the trash: where today's name is taken by a link
-    or a file, the day gets a fresh name (``trash_paths.make_day``)
-    instead of following or failing."""
-    _tp.make(root)
-    trash = _tp.trash_dir(root)
-    day = Path(_tp.make_day(trash, _tp.today(), fresh=True))
-    sweep(trash)
+    """The folder of ``root``'s trash a file may be moved into now
+    (``trash_paths.drop_dir``: a day folder that is empty), created, and
+    the trash's expired days removed. Run by DELFIN, outside the cage.
+    Nothing is written into the root. OSError when no folder can be
+    made."""
+    day = Path(_tp.drop_dir(root))
+    sweep(_tp.trash_dir(root))
     _age_out_legacy(root)
     return day
 
@@ -522,7 +519,9 @@ def sweep(trash, days: int = TRASH_DAYS) -> None:
     day, and the fresh names ``prepare_trash`` gives a day (``<day>.N``).
     The directory is opened without following a link and its day folders
     are removed relative to the descriptor (``trash_paths.remove_at``),
-    so a link put in its place, or anywhere below, is not walked. Known
+    so a link put in its place, or anywhere below, is not walked. What
+    carries a past day's name without being a directory (a link, a file,
+    a FIFO) is unlinked, never followed. Known
     and unchanged: a day folder is judged by its name, so one named for a
     past day is removed whenever it was made. A folder that cannot be
     read or removed is left for the next sweep; nothing else is caught."""
@@ -540,8 +539,7 @@ def sweep(trash, days: int = TRASH_DAYS) -> None:
             if fresh and not fresh.isdigit():
                 continue
             try:
-                if stamp + 86400 < cutoff and stat.S_ISDIR(os.stat(
-                        name, dir_fd=fd, follow_symlinks=False).st_mode):
+                if stamp + 86400 < cutoff:
                     _tp.remove_at(name, fd)
             except (OSError, RecursionError):
                 continue
@@ -577,24 +575,30 @@ def refusal(cmd: str, cwd, perms, covered=None) -> Optional[str]:
             f"'{path}' ({size}){more}, and nothing could restore it afterwards "
             "(too large for the undo journal, not identical to a commit in "
             "git, not written by this session). Keep it instead: ")
-    if _no_trash(perms):
+    day, why_none = None, ("this session has no trash (one of its "
+                           "directories contains DELFIN's own state, which "
+                           "no command of it may write)")
+    if not _no_trash(perms):
+        try:
+            day = prepare_trash(root)
+        except Exception as exc:
+            why_none = ("no trash folder could be made for it "
+                        f"({getattr(exc, 'strerror', None) or type(exc).__name__})")
+    if day is None:
         aside = f"{path}.kept-{_tp.today()}"
-        return (head + "this session has no trash (one of its directories "
-                "contains DELFIN's own state, which no command of it may "
-                "write), so give the file another name in its place with  "
-                f"mv {shlex.quote(str(path))} {shlex.quote(aside)}  and then "
-                "run the command; the person removes the kept copy. To "
-                "write a new version, give it a new name. Do not remove the "
-                "file another way.")
-    try:
-        day = prepare_trash(root)
-    except Exception:
-        day = _tp.day_dir(root)
+        return (head + f"{why_none}, so give the file another name in its "
+                f"place with  mv {shlex.quote(str(path))} "
+                f"{shlex.quote(aside)}  and then run the command. Nothing "
+                "protects the renamed file: a later command that removes "
+                "it is not refused, so leave it where it is and say in "
+                "your answer that it is there. To write a new version, "
+                "give it a new name. Do not remove the file another way.")
     return (head + "move it "
             f"aside with  mv {shlex.quote(str(path))} {shlex.quote(str(day))}/  "
             f"-- the trash keeps it {TRASH_DAYS} days, then DELFIN removes "
-            "it -- and then run the command. To write a new version, give "
-            "it a new name. Do not remove the file another way.")
+            "it, and no command can change it there -- and then run the "
+            "command. To write a new version, give it a new name. Do not "
+            "remove the file another way.")
 
 
 def _no_trash(perms) -> bool:

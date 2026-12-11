@@ -12564,7 +12564,7 @@ class KitToolPermissions:
 
     def find_root_for(self, resolved: Path) -> Optional[Path]:
         """Return the WRITABLE workspace root (or root's trash) holding ``resolved``, or None."""
-        for root in (*self.all_workspace_roots(), *_trash_paths.of(self)):
+        for root in (*self.all_workspace_roots(), *_trash_paths.drop_roots(self)):
             try:
                 resolved.relative_to(root)
                 return root
