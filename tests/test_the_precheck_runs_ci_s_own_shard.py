@@ -46,6 +46,9 @@ CI_DIR = REPO / ".github" / "ci"
 #: The invariant whose absence from a hand list cost a bundle a CI round: it
 #: scans ``tests/`` and imports nothing of what it guards.
 AST_ONLY_GUARD = "tests/test_a_child_process_writes_into_no_real_home.py"
+# A commit on main that changes exactly one test file (a git identity for a
+# test's commit); the selection below needs a real, small diff.
+ONE_FILE_COMMIT = "5d9f0f5ed"
 
 
 class TestTheShardIsCIsOwnMechanism:
@@ -231,8 +234,12 @@ class TestOneDerivationForTheWholeTreeGuards:
         assert AST_ONLY_GUARD in derived
         guards = pre_pr_check.whole_tree_guard_tests(str(REPO))
         assert AST_ONLY_GUARD in guards
-        # ... and the lander's own selection reaches it too.
-        selected, why = land.consuming_tests(REPO, "HEAD~1")
+        # ... and the lander's own selection reaches it too.  The diff is a
+        # fixed one-file commit on main, not HEAD~1: on a pull request's CI
+        # merge commit HEAD~1 is the whole PR, and the needle scan then took
+        # longer than the per-test timeout for a large PR (#1128, 490 s).
+        selected, why = land.consuming_tests(
+            REPO, f"{ONE_FILE_COMMIT}^", rev=ONE_FILE_COMMIT)
         assert why == ""
         assert AST_ONLY_GUARD in selected
 
