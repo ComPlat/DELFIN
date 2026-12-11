@@ -1,0 +1,52 @@
+{
+"source": "COD 2026-05-21 (Crystallography Open Database, CC0; snapshot of the COD ids downloaded 2026-05-21, cleaned to one complete molecule per entry: 117427 metal-complex structures, 54216 organic structures)",
+"generator": "delfin/weddell/tools/calibration/cshm_bands.py --n 15000 (seed 0; measured 2026-05-21 with the development version of the generator)",
+"CN4:SP-4 square planar": {
+"n": 2656,
+"p1": 0.005,
+"p5": 0.023,
+"p50": 0.455,
+"p95": 24.658,
+"p99": 33.779
+},
+"CN4:T-4 tetrahedron": {
+"n": 2256,
+"p1": 0.01,
+"p5": 0.066,
+"p50": 2.31,
+"p95": 10.159,
+"p99": 19.768
+},
+"CN5:SPY-5 square pyramid": {
+"n": 2196,
+"p1": 0.251,
+"p5": 0.439,
+"p50": 2.008,
+"p95": 26.546,
+"p99": 30.9
+},
+"CN5:TBP-5 trigonal bipyramid": {
+"n": 866,
+"p1": 0.083,
+"p5": 0.327,
+"p50": 2.237,
+"p95": 22.067,
+"p99": 29.163
+},
+"CN6:OC-6 octahedron": {
+"n": 3369,
+"p1": 0.03,
+"p5": 0.095,
+"p50": 0.953,
+"p95": 5.891,
+"p99": 24.54
+},
+"CN6:TPR-6 trigonal prism": {
+"n": 690,
+"p1": 0.844,
+"p5": 2.473,
+"p50": 13.855,
+"p95": 33.453,
+"p99": 35.9
+}
+}
