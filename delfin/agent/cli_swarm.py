@@ -38,6 +38,31 @@ def main(argv: list[str] | None = None) -> int:
     return run_args(parser.parse_args(argv))
 
 
+def _add_recall_parser(wsub) -> None:
+    """The ``wave recall`` verb: one subparser, kept out of configure_parser
+    so the parser table stays inside its size budget."""
+    w = wsub.add_parser("recall", help="Measure each reviewer ROLE's recall",
+                        description="delfin/agent/swarm/review_recall.py: score every "
+                                    "zz-rev-<role> against the corpus under the brief "
+                                    "the wave hands that role, with exact bounds.")
+    w.add_argument("models", nargs="*", metavar="MODEL",
+                   help="Model ids to measure (required: recall is a property of a "
+                        "model answering a role's brief)")
+    w.add_argument("--check", action="store_true",
+                   help="Measure live: refuse without a model id, print the cost "
+                        "estimate, then call each named model on every case and "
+                        "record the result in the calibration store")
+    w.add_argument("--corpus-module", dest="corpus_module", metavar="MODULE",
+                   default=None,
+                   help="Populate the corpus from a Python module (e.g. "
+                        "review_defects) instead of the shipped directory")
+    w.add_argument("--repeats", type=int, metavar="N", default=None,
+                   help="Measure each role N times and report the spread "
+                        "(default: one measurement, as before); routes to "
+                        "delfin/agent/swarm/review_repeats.py and needs "
+                        "--check, the same opt-in as the one-shot scorer")
+
+
 def configure_parser(
         parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     """Give *parser* the swarm subcommands and route it to :func:`run_args`.
@@ -293,26 +318,7 @@ def configure_parser(
                    help="Measure reviewers on the corpus (default: the KIT roster)")
     w.add_argument("--calibrate-pair", nargs="*", metavar="MODEL", default=None,
                    help="Score reviewer pairs from stored rows (default: every pair)")
-    w = wsub.add_parser("recall", help="Measure each reviewer ROLE's recall",
-                        description="delfin/agent/swarm/review_recall.py: score every "
-                                    "zz-rev-<role> against the corpus under the brief "
-                                    "the wave hands that role, with exact bounds.")
-    w.add_argument("models", nargs="*", metavar="MODEL",
-                   help="Model ids to measure (required: recall is a property of a "
-                        "model answering a role's brief)")
-    w.add_argument("--check", action="store_true",
-                   help="Measure live: refuse without a model id, print the cost "
-                        "estimate, then call each named model on every case and "
-                        "record the result in the calibration store")
-    w.add_argument("--corpus-module", dest="corpus_module", metavar="MODULE",
-                   default=None,
-                   help="Populate the corpus from a Python module (e.g. "
-                        "review_defects) instead of the shipped directory")
-    w.add_argument("--repeats", type=int, metavar="N", default=None,
-                   help="Measure each role N times and report the spread "
-                        "(default: one measurement, as before); routes to "
-                        "delfin/agent/swarm/review_repeats.py and needs "
-                        "--check, the same opt-in as the one-shot scorer")
+    _add_recall_parser(wsub)
     w = wsub.add_parser("land-test",
                         help="Run the lander's test duty: the tests that consume "
                              "the change, branch and base, compared test by test")
