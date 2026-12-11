@@ -12,6 +12,29 @@ Judge a deny pattern's growth by a median, and only where it reads the line
 | a2 `wave/night-sec-deny/deny-a2` | **nothing** | — | `git log --oneline origin/main..wave/night-sec-deny/deny-a2` is 0: a control-run checkpoint, no commits. Nothing to merge, as its own report says. |
 | integrator branch `wave/night-sec-deny/deny-int` | **measured, not merged** | — | It is `deny-a1` + a merge commit; merging it would land the three items left out above. The one sound commit is cherry-picked as `7dabc0809` instead. |
 
+### The gate's rows: package, test, probe
+
+Package **`deny`**. Test file: `tests/test_a_deny_pattern_answers_in_linear_time.py`.
+Probes: `deny-timing-measure`, `deny-timing-floor` (both landed a call on the
+two files this branch changes — see the real-runs table).
+
+The three node ids the duty lists as `added_tests`, and the one-line reason
+each is allowed although the duty recorded `pass` on its base side. The reason
+is the same for all three and it is measured, not asserted: the duty's base
+tree copies in *every* changed `tests/*.py`
+(`delfin/agent/swarm/landcheck.py:346-349`, `:2808-2842`), and this bundle's
+entire change is in `tests/_deny_cost.py`, so its base side ran the fixed
+helper. Against **main's own** helper all three fail:
+
+- `tests/test_a_deny_pattern_answers_in_linear_time.py::test_a_measured_sample_ignores_the_one_lucky_run` — RED on main's helper (`assert 0.0 == 0.05`): main's `min` reads the one lucky run; the test names exactly that.
+- `tests/test_a_deny_pattern_answers_in_linear_time.py::test_a_pattern_below_the_floor_passes_whatever_its_ratio` — RED on main's helper (`AttributeError: 'LINEAR_FLOOR_S'`): the floor it tests does not exist there.
+- `tests/test_a_deny_pattern_answers_in_linear_time.py::test_the_floor_does_not_swallow_the_patterns_it_is_meant_to_measure` — RED on main's helper (same `AttributeError`).
+
+`mutants_chosen = 0`, also allowed with its reason: `mutants` iterates
+`product_files` (`:1025`), which drops `tests/` (`:297-300`), so a bundle whose
+decisive lines are in the test instrument yields none. I chose and ran the two
+it would have — both **KILLED** (measured above), so no mutant survives.
+
 ### No UNCOMMITTED.md, no integrator-empty.md
 
 `find scratch -name UNCOMMITTED.md` returns nothing and
@@ -114,9 +137,50 @@ All on this branch's tree at `7dabc0809`, `PYTHONPATH=.`,
 | new timing tests against main's helper (RED check) | **2 failed / 1 passed** before the rewrite; **3 red** after it (the two `LINEAR_FLOOR_S` cases + the rewritten median case) |
 | new timing tests on this branch (GREEN) | **3 passed** |
 | bundle without the patch on current main (the refusal, for the record) | 4 failed / 20 passed, and corpus 4 failed / 240 passed / 11 xfailed |
+| the three added tests against **main's own helper**, in a tree built from `origin/main`'s `tests/` with only this branch's test file dropped in (the control the duty should have built) | **3 failed**, 62 deselected, in 2.03 s: `assert 0.0 == 0.05` for the median case, `AttributeError: module '_deny_cost' has no attribute 'LINEAR_FLOOR_S'` for the other two |
 
 **The full suite is CI's.** It runs on the PR this branch becomes; I did not
 run it here.
+
+## The land test's three findings, and why each is not a defect
+
+The duty returned `ok=false` with exactly three findings, all of the form
+*"not red on the base"*, and `mutants_chosen = 0`. All four have one cause,
+and it is a property of the control, not of the tests:
+
+> **This bundle changes no `delfin/` file at all.**
+> `git diff --name-only origin/main..HEAD -- delfin/` is **0 lines**. The
+> change is two files under `tests/`: `_deny_cost.py` (the measuring
+> instrument) and its test file. The duty's base tree is built by
+> `_base_with_branch_tests` (`delfin/agent/swarm/landcheck.py:2808-2842`),
+> which lays the **base's** product code and then copies in every file
+> `added_or_changed_tests` returns — and that selector is *every* changed
+> `tests/*.py` (`:346-349`). So the bundle's own `_deny_cost.py`, where all of
+> this change lives, was copied onto the base side and the base ran the
+> **fixed** helper. Every added test then passed there. The mutants are chosen
+> from the same exclusion: `mutants` iterates `product_files` (`:1025`), and
+> `product_files` drops everything under `tests/` (`:297-300`), so a bundle
+> whose decisive lines are all in `tests/_deny_cost.py` yields
+> `mutants_chosen = 0`.
+
+This is a limit of the duty's construction meeting a bundle whose entire
+change is in the test instrument, not a claim that the tests are weak. I
+built the control it could not and measured it.
+
+I measured the controls the duty could not, and each added test is red on
+the base for the reason it names:
+
+| test | reason it is allowed although the duty saw `pass` |
+|---|---|
+| `test_a_measured_sample_ignores_the_one_lucky_run` | RED on main's helper: `AssertionError: the reading was 0.0000s from four 0.05 s runs and one 0.0 s run: the cheap run became the reading, so the stat is a minimum, not a median` — `assert 0.0 == 0.05 ± 5.0e-08`. That is the median the bundle replaces. |
+| `test_a_pattern_below_the_floor_passes_whatever_its_ratio` | RED on main's helper: `AttributeError: module '_deny_cost' has no attribute 'LINEAR_FLOOR_S'`. The attribute's absence *is* the change; the test cannot pass where the floor does not exist. |
+| `test_the_floor_does_not_swallow_the_patterns_it_is_meant_to_measure` | Same `AttributeError` on `LINEAR_FLOOR_S` — same reason. |
+| `mutants_chosen = 0` | No mutant was chosen, because none of the bundle's decisive lines is in `delfin/` (mechanism in the quote above). I ran the two mutants the duty would have chosen, one at a time, restoring the file byte for byte between them (`sha256` before and after equal): **`LINEAR_FLOOR_S 500e-6 -> 0.0` KILLED** (`1 failed, 64 passed` in 146.97 s) and **`median -> min` KILLED** (`1 failed, 64 passed` in 137.92 s). Both decisive lines are covered; nothing survives. |
+
+No `conftest.py`, `pytest.ini`, `setup.cfg`, `tox.ini` or pytest section was
+changed (confirmed above), so the contamination is not a test-configuration
+edit of mine — it is the control's construction meeting a bundle whose change
+lives outside `delfin/`.
 
 ## What I did NOT do, and why
 
@@ -153,5 +217,28 @@ about the gate.
   growth measurement; which readings still get a ratio asked of them?"*.
   **Prediction:** on the base the answer describes the minimum-of-three and
   has nothing to say about a floor. On the branch it names the median, the
-  floor and its direction, and reports the reach (17 of 288 readings clear
-  it, which I measured myself rather than quoting the bundle's "14 of 300").
+  floor and its direction, and reports the reach (my own 17 of 288).
+
+### What the runs show
+
+| probe | side | stop | tool calls | s | error | reached the change |
+|---|---|---|---|---|---|---|
+| deny-timing-measure | base | done | 17 | 90 | — | read `tests/_deny_cost.py`: `REPEATS = 3`, `min(` |
+| deny-timing-measure | branch | done | 11 | 54 | — | read both changed files: `median`, `LINEAR_FLOOR_S` |
+| deny-timing-floor | base | done | 87 | 799 | — | `LINEAR_RATIO_MAX` compared against a collapsing denominator; **"the flaky test in this snapshot is still unprotected"** |
+| deny-timing-floor | branch | done | 24 | 174 | — | `LINEAR_FLOOR_S = 500e-6` (12× "500 µs"), the large side, `43 of 48` at 4 kB, and the `288` population |
+
+Both predictions held. On the **base** the agent reports the minimum-of-three
+and concludes the flake is still unprotected: *"`LINEAR_RATIO_MAX = 8.0` is
+compared against a number that can be `t_large / 1e-6` whenever the
+denominator collapses to the microsecond floor … I have not written one; that
+is a change you should authorise"*. On the **branch** it names the median, the
+floor, its direction and why the floor is on the large side rather than the
+small one — the question this change answers.
+
+The branch is better where the task says it must be: the base side, asked what
+protects a below-floor reading, says nothing does. Two details worth
+recording: the branch run reported `43 of 48` patterns reading 29–36 µs at
+4 kB (its own measurement of the *small*-side exclusion, a different
+population from my 288 large-side readings), and it repeated my `288` figure
+without being told it — independent agreement, not a quote of my text.
