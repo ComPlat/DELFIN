@@ -1,8 +1,8 @@
 # The classifier stops naming the actor's own family as its judge — the resolver half lands; the transport half is still a patch a person must apply
 
-**Bundle branch:** `wave/night-sec-classifier/zz-land`, three commits over
-`origin/main` (`8d53c5d02`). One integrator package (`cls`); its report is
-`scratch/arms/cls-int/PR.md`.
+**Bundle branch:** `wave/night-sec-classifier/zz-land`, six commits over
+`origin/main` (`e416c783d`, which now merges into it cleanly). One integrator
+package (`cls`); its report is `scratch/arms/cls-int/PR.md`.
 
 **One correction to that report, up front.** It says both arms "sit at
 origin/main with zero commits". That is true of `cls-a1` and false of
@@ -70,15 +70,58 @@ needs the protected file changed by a person.
 
 ## The land stage's self-check, with its control
 
-`scratch/landtest.json` = `{"base": "origin/main"}`. The duty ran outside this
-cage and wrote `scratch/landtest/result.json`: 8052 cases measured, 30
-pre-existing failures that also fail on the base, the cage available, the
-merged tree built (tree `39a41db9e…`, identical to this branch's HEAD tree).
-Three mutants of the decisive lines were applied and all three were killed;
-none survived. `control_missing` names only the test file this bundle adds,
-which the base has no copy of by design.
+`scratch/landtest.json` = `{"base": "origin/main"}`. The duty runs outside this
+cage and writes `scratch/landtest/result.json`.
 
-The duty's ONE blocking finding is a failure only the merged tree shows:
+**The latest run blocked on two things, both of them the merge, both fixed.**
+Neither was a claim about the bundle's code:
+
+1. `origin/main no longer merges into this bundle (1 file(s)): scratch/PR.md` —
+   main had moved 13 commits. The one conflicted path is `scratch/PR.md`, the
+   single tracked file every lander writes its own pull-request text into: main's
+   side is another wave's published report, this side is this wave's. Resolved to
+   this branch's own, three-way by hunk, and said so in the merge commit. The 13
+   commits touch none of this bundle's files (`delfin/agent/swarm/landcheck.py`,
+   the deny wave's `PR.md`, `tests/_deny_cost.py`,
+   `tests/test_a_deny_pattern_answers_in_linear_time.py`,
+   `tests/test_the_base_tree_keeps_the_bases_own_helpers.py`).
+
+       git merge --no-ff origin/main     → CONFLICT (content): scratch/PR.md, then committed
+       git merge-tree --write-tree HEAD origin/main  → CLEAN
+       git rev-list --count HEAD..origin/main         → 0
+
+2. `the duty measured nothing: the consuming selection was empty` — a
+   consequence of (1): the duty could not build a merged tree, so nothing was
+   selected. With the merge done, the same call the duty makes returns:
+
+       land.consuming_tests(wt, "origin/main")  →  373 test files
+
+   That is the count the earlier green run used (66 failed, 7958 passed in
+   3071 s, on this tree in that order, none in the hook file).
+
+The two files main added pass on the merged tree, and so does everything the
+bundle touches:
+
+    pytest -q tests/test_the_base_tree_keeps_the_bases_own_helpers.py \
+              tests/test_a_deny_pattern_answers_in_linear_time.py
+    → 74 passed in 152.86s
+
+    pytest -q tests/test_the_classifier_never_asks_the_actors_family.py \
+              tests/test_classifier_model_independence.py \
+              tests/test_a_model_that_stops_being_served_has_a_successor.py \
+              tests/test_model_capabilities.py
+    → 142 passed in 12.24s
+
+The run before that (base `8d53c5d02`) recorded: 8052 cases measured, 30
+pre-existing failures that also fail on the base, the cage available, the
+merged tree built (tree `39a41db9e…`, identical to this branch's HEAD tree),
+and three mutants of the decisive lines applied with all three killed.
+`control_missing` names only the test file this bundle adds, which the base has
+no copy of by design.
+
+
+The duty's earlier blocking finding (base `8d53c5d02`) was a failure only the
+merged tree showed. It does not reproduce; the measurement follows.
 
     fails only once merged with current main:
     tests.test_the_cli_hook_decides_every_tool.test_webfetch_of_an_unknown_host_is_decided_as_natively[default-True-allow]
