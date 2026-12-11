@@ -160,9 +160,11 @@ def test_orca_mlips_installed_after_a_miss_is_found_on_the_next_tick(
 
 
 def _with_dcm(refs):
-    refs['orca_solvation_type'].value = 'CPCM'
-    refs['orca_solvent'].value = 'dichloromethane'
     refs['orca_job_name'].value = 'mlip-water'
+    refs['orca_preview'].value = (
+        '! PBE0 def2-SVP Opt CPCM(dichloromethane)\n* xyz 0 1\n'
+        'O 0.000 0.000 0.117\nH 0.000 0.757 -0.467\n'
+        'H 0.000 -0.757 -0.467\n*\n')
 
 
 def test_without_xtb_the_tick_runs_gas_phase_and_says_so(refs, monkeypatch):
