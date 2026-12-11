@@ -109,8 +109,15 @@ def test_a_truncation_twice_gives_up_rather_than_asking_again():
 
 
 def test_a_session_off_the_kit_proxy_asks_its_own_model():
-    """The swap is what exposes the reasoning channel: the configured
-    classifier model lives on KIT, so a session elsewhere asks its own."""
+    """SUPERSEDED 2026-12-05 (foundation gate S2): this pinned the swap.
+
+    A session off the KIT proxy used to answer the reasoning-channel problem
+    by putting its OWN model on the wire when the configured judge was a
+    ``kit.*`` id. That is the actor judging itself, and an allow then stood on
+    one family's vote. The judge is now never the actor's model or family; a
+    judge this session cannot reach is an outage the gate asks about, so the
+    wire keeps the id it was handed and no substitution happens.
+    """
     client = _Client([_choice("allow", "stop")])
     sess = _session(client)
     asked: list[str] = []
@@ -122,7 +129,9 @@ def test_a_session_off_the_kit_proxy_asks_its_own_model():
 
     client._create = spy
     sess._classifier_complete("p", "kit.glm-5.3-flash")
-    assert asked == ["deepseek-v4.1-flash-at-hzdr"], asked
+    assert asked == ["kit.glm-5.3-flash"], asked
+    assert sess.model not in asked, (
+        "the session's own model judged its own action")
 
 
 def test_an_error_is_not_turned_into_a_retry():
