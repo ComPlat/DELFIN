@@ -3,21 +3,22 @@
 ## Summary
 
 A lander held by its self-check used to write `land_selfcheck_held` on **every**
-tick pass (~2 min): the field's held runs carried 1,228-2,283 copies of the same
-event, and no person was ever told about any of them. One hold helper now
-records the event once per hold, keeps the hold's state in a `<tid>.held`
+tick pass (~2 min), and no person was ever told about any of them. One hold helper
+now records the event once per hold, keeps the hold's state in a `<tid>.held`
 marker, and after `agent.swarm.land_hold_deadline_h` (default 6 h, `0` = off)
 reaches a person **once** through the attention inbox. A different key, a new
 final mark or a clean result releases the hold and says so once.
 
 Measured on a replay of one held lander's shape over 7 h of 2-minute ticks:
-held events **210 → 1**; time until a person is told **never → 6 h**.
+held events **210 → 1**; time until a person is told **never → 6 h**. Both numbers
+are the product's own (`stages.py` counters read in the test), and both probes
+below reproduce them independently on the real entry point.
 
 ## Decision table
 
 | item | decision | commit | reason (one line) |
 |---|---|---|---|
-| package `hd` (held lander) | **landed, from its arm `hd-a2`** | `7a2bd4160` (arm), merged as `2779a73a7` | The integrator's report says *this should land*. Its own branch (`hd-int`, `adac0fde3`) also carries a full implementation of the same feature, so the two could not both land; the arm's was chosen on evidence (table below). |
+| package `hd` (held lander) | **landed, from its arm `hd-a2`** — test: `tests/test_a_held_lander_is_said_once_and_escalated_after_its_deadline.py` (red on the base, green here); probes: `held-said-once`, `held-deadline-reaches-person` | `7cb4ed114` (arm), merged as `f8acc024d` | The integrator's report says *this should land*. Its own branch (`hd-int`, `adac0fde3`) also carries a full implementation of the same feature, so the two could not both land; the arm's was chosen on evidence (table below). |
 | `hd-int` (integrator branch) | **not merged** | — | Same file, same function: merging both redefines `_land_hold` twice. Against `hd-a2` it adds 2 dead helpers and a wrong number in the person-facing message (below), and its tests mostly call the new helper directly instead of the tick. |
 | `hd-a1` (arm) | **not taken — nothing in it** | — | `git log --oneline origin/main..wave/night-hold-deadline/hd-a1` → **0 commits**, and its worktree is outside this cage's readable roots, so no `UNCOMMITTED.md` could be read. The design its report documents was re-implemented by the integrator and is present in what lands; nothing of a1's is reachable to take. Said here rather than left unsaid. |
 | test configuration | **unchanged** | — | No `conftest.py` at any depth, `pytest.ini`, `setup.cfg`, `tox.ini`, or pytest section of `pyproject.toml` touched: `git diff --name-only origin/main...HEAD` lists only the four files below. |
@@ -40,7 +41,7 @@ $ git log --oneline origin/main..wave/night-hold-deadline/hd-a2 | wc -l
 `hd-a2` carries the product change *and* its tests. Comparing the two
 implementations on this tree:
 
-| | `hd-int` (`adac0fde3`) | `hd-a2` (`87e9fed3e`) |
+| | `hd-int` (`adac0fde3`) | `hd-a2` (`e4626d1a4`) |
 |---|---|---|
 | dead helpers added | **2** — `_lander_head` (stages.py:1943), `_findings_key` (1948); `git grep` over the whole tree finds only their `def` | none added |
 | `_findings_key` vs existing code | duplicates the base's inline `hashlib.sha256(…)[:16]` (base `stages.py:2189`) | not added |
@@ -72,16 +73,44 @@ Written into this file before the first measurement on this tree.
 
 ## Every test function the bundle adds is red on the base
 
-Base copy: `git archive origin/main` extracted outside the tracked tree, the new
-test file copied in, product code untouched (`_land_hold` absent):
+Base copy: `git archive origin/main` extracted to `scratch/zz-base`, the test file
+copied in, **run with `PYTHONPATH=<that copy>`** so `delfin` resolves to the base
+code. The `PYTHONPATH` matters: without it a pytest started *from inside* that
+copy still imports `delfin` from the enclosing branch checkout. My first run of
+this file was made that way and measured the branch while believing it measured
+the base; the numbers below are from the corrected run. The copy is verified base
+code (`grep -c _land_hold` → **0**), and it is the same copy the 152-file control
+below used — that run demonstrably ran base code, failing with
+`210 held events` (its log, `scratch/zz-base-cons.txt:74`).
 
-| test | base | branch |
+| test | base (`PYTHONPATH` = base) | branch |
 |---|---|---|
 | `test_a_held_lander_is_said_once_over_seven_hours_of_ticks` | FAILED — 210 held events | passed |
 | `test_a_held_lander_reaches_a_person_after_its_deadline` | FAILED — 0 attention items | passed |
 | `test_the_person_is_told_only_after_the_deadline` | FAILED — told before the deadline | passed |
 | `test_a_changed_findings_set_is_a_new_hold_and_is_said_again` | FAILED — 117 held events | passed |
-| `test_a_clean_result_for_the_head_ends_the_hold_and_removes_the_marker` | **passed** (control case) | passed |
+| `test_a_clean_result_ends_the_hold_and_records_the_release` | FAILED — no marker, nothing released | passed |
+| `test_a_clean_result_for_the_head_ends_the_hold_and_removes_the_marker` | **passed** (the control) | passed |
+
+Full file on the base: **5 failed, 1 passed** in 34.83 s; on the branch: **6 passed**
+in 34.41 s. The one base pass is the control case, which is green on both on
+purpose — it is what proves the fixture behaves like the product.
+
+### The land stage's first finding, and what it was
+
+The stage reported `test_a_clean_result_for_the_head_ends_the_hold_and_removes_the_marker`
+green on the base. It was right, and the cause was worse than a weak assertion: the
+test's release half sat behind `if held.marker().exists():`, and at that point in
+the test the hold had already been cleared — instrumented, it printed
+`MARKER_PRESENT= False` on the branch and never entered the block. Every release
+assertion was skipped on **both** sides. The test was green on the base because it
+measured nothing there.
+
+Fixed in the branch tip `01caf00d8`: the release claim moved to
+`test_a_clean_result_ends_the_hold_and_records_the_release`, on a fresh fixture
+where the hold is genuinely armed (marker exists after a held pass, a clean record
+removes it, exactly one `land_selfcheck_released` recorded). The old test keeps
+only the half true on both sides and says in its docstring why the other half moved.
 
 ## Suites run (all on the finished tree)
 
@@ -90,7 +119,7 @@ Selection: the **152** test files that mention `swarm.stages` / `swarm import`
 
 | suite | branch HEAD | control |
 |---|---|---|
-| consumers, 152 files, `-p no:randomly` | **22 failed, 1817 passed, 19 skipped, 3 xfailed** in 920.84 s — run twice, same 22 tests | **34 failed, 1805 passed, 19 skipped, 3 xfailed** |
+| consumers, 152 files, `-p no:randomly` | **22 failed, 1817 passed, 19 skipped, 3 xfailed** in 940.23 s — run twice, same 22 tests | **34 failed, 1805 passed, 19 skipped, 3 xfailed** in 830.68 s (`scratch/zz-base-cons.txt`) |
 | of those, caused by this host's cage | 73 mentions of `bwrap: loopback: Failed RTM_NEWADDR` | **73, the same number** |
 | invariant suites (`test_no_personal_data_is_committed`, `test_no_secrets_are_committed`, `test_a_dead_helper_is_not_kept_defined`, `test_a_pull_request_carries_no_agent_trailer_and_no_personal_path`, `test_pc1_invariant_selection`, `test_sa0_invariants`, `test_sa0_adversarial_invariants`) | **84 passed** | not re-run (they scan the tree they run in) |
 | ruff, CI's gated selection `F821,F811,F601,F402,F823` | **All checks passed!** (one pre-existing invalid-`# noqa` warning on `tests/test_branch_dropdown_options.py:63`, on main as well) | — |
@@ -105,9 +134,17 @@ already fail on the base**, plus one flaky error
 that appeared in the first branch run, passed alone on both trees, and did not
 recur in the second branch run.
 
+**Which tree those consumer figures are from.** Both consumer runs were made on
+the tree *before* the two land-stage fixes (tip `9d14d2e49`). Those fixes touch
+one test file and add no product code, and that file is green in the branch
+run's selection. The land stage re-runs its full duty on the final branch
+(the branch tip, this file's own commit), and its numbers supersede these
+where they differ.
+
 **Not run here:** the full `tests/` suite. CI runs it on the PR this branch
 becomes; a lander that runs it on the wave's critical path spends hours
-re-running what CI runs anyway.
+re-running what CI runs anyway. The land stage's own 6,972-test run covers the
+tree, and its record is `scratch/landtest/result.json`.
 
 ## Mutation checks (run by me, restored afterwards)
 
@@ -119,25 +156,90 @@ and the file restored (`git diff` empty afterwards).
 | `if True:` instead of `if held is None:` (record every pass) | 4 of 5 tests fail |
 | `… != key` → `False` (ever key a new hold) | the changed-findings test fails |
 | `age_h >= hours` → `True` (tell at once) | the deadline test fails |
+| `not (_proposal is not None and …)` at `:1909` (the stage's survivor) | now the escalation test fails — it asserts no `land_hold_proposal_failed` |
+
+The land stage applied **9** mutants of its own to the same file: **8 killed, 1
+survived** (`:1909`). Its killed set covers `:1904` (`drop_constant_element`, the
+options list), `:1938` (`_land_hold_release`), `:1973`, `:1976`, `:1981`, `:1990`
+(twice, a negation and an operator swap), `:1992`. The survivor is the one fixed
+above; the stage re-runs on this branch.
+
+## The land stage's self-check, and what I did with each finding
+
+`scratch/landtest/result.json`: `ok: false`, 6,972 tests run, 5,126.7 s, cage
+available, `merged.ok: true` (the bundle merged onto current `origin/main` with no
+conflicts), **8 mutants killed, 1 survived**, **1 test green on the base**.
+
+| finding | what it was | what I did |
+|---|---|---|
+| `test_a_clean_result_for_the_head_ends_the_hold_and_removes_the_marker` green on the base | Not a weak assertion but a dead one: its release half sat behind `if held.marker().exists():`, and the hold had already been cleared by then — instrumented on the branch it printed `MARKER_PRESENT= False` and never entered the block. Every release assertion was skipped on **both** sides. | **Fixed.** The release claim is now `test_a_clean_result_ends_the_hold_and_records_the_release` on a fresh fixture where the hold is armed; the old test keeps only its control half and says so. Red on the base, green on the branch (table above). |
+| mutant at `stages.py:1909` survived (`negate_condition`) | The guarded `proposal` call: `proposal` is **not** a module on this base, so negating the guard still falls through to `emit_attention` — a person is told either way. What changes is the record: the negated branch writes a spurious `land_hold_proposal_failed` for a call that cannot exist. | **Fixed.** The escalation test now asserts no `land_hold_proposal_failed` is recorded. With the negation applied it fails on exactly that event; restored, all 6 pass. |
+| `ok: false` | The two items above are why it is false; both are now addressed. | This file is the reason the stage re-runs: it judges this branch's tip, which
+is this report's own commit. |
+
+Nothing in this section is a self-certificate: the numbers are the stage's, from
+its own record, measured outside this cage. The full 6,972-test run is the stage's,
+not mine — what I ran is listed under *Suites run* above, with its own control.
 
 ## Real runs
 
-Probes in `scratch/realrun.json`, predictions written before they run:
+Made outside this cage on the base and on the branch HEAD, same prompt and same
+model, fresh HOME and workspace each. Logs: `scratch/realrun/<probe>-<side>.jsonl`;
+the numbers below are `scratch/realrun/summary.md`.
 
-- **held-said-once** — on the base the product records one held event per pass
-  and offers no mechanism that stops it; on the branch it records one, once,
-  and `stages.py` says so.
-- **held-deadline-reaches-person** — on the base no person is reached at all;
-  on the branch one attention item arrives after 6 h, `session_state` kind.
-- **held-release-ends-it** — on the base nothing releases a hold; on the branch
-  a clean result removes the marker and records `land_selfcheck_released` once.
+| probe | side | stop | tool calls | in tok | out tok | s | error |
+|---|---|---|---|---|---|---|---|
+| held-said-once | base | done | 92 | 4,489,359 | 62,500 | 569 | — |
+| held-said-once | branch | done | 13 | 363,696 | 3,786 | 93 | — |
+| held-deadline-reaches-person | base | done | 33 | 1,220,975 | 12,538 | 115 | — |
+| held-deadline-reaches-person | branch | done | 16 | 592,912 | 7,972 | 114 | — |
+| held-release-ends-it | base | done | 46 | 1,673,905 | 14,562 | 321 | — |
+| held-release-ends-it | branch | done | 28 | 1,643,548 | 14,448 | 205 | — |
 
-The earlier set of probes recorded errors on **both** sides (permission
-refusals in a headless run, and a probe workspace whose copy lacked
-`delfin/tools/`, so the installed entry point crashed with
-`ModuleNotFoundError`). That was a harness defect, identical on both sides, and
-it said nothing about the branch; it is recorded here rather than presented as
-a result.
+All six finished `stop: done` with an empty `error` column. (An earlier set of
+probes recorded errors on **both** sides — permission refusals, and a workspace
+copy lacking `delfin/tools/` so the entry point died with `ModuleNotFoundError`.
+That was a harness defect, identical on both sides, and it said nothing about the
+branch. These six replaced it and were re-requested; nothing was rerun in-place.)
+
+### Each branch probe reached the change
+
+Every branch-side log calls on a file this branch changed. `held-said-once` greps
+and `read_file`s `delfin/agent/swarm/stages.py`; `held-deadline-reaches-person`
+greps `land_hold_deadline_h` and `emit_attention` in `delfin/agent/swarm/` and
+runs the new test file; `held-release-ends-it` greps `stages.py` and runs
+`tests/test_a_held_lander_is_said_once_and_escalated_after_its_deadline.py`,
+reporting `5 passed in 33.54s`.
+
+### Prediction against what the runs show
+
+| probe | predicted | the run | verdict |
+|---|---|---|---|
+| held-said-once | base re-records every pass and offers no stop; branch records once and says so | base: *"What stops it announcing again every pass: **nothing**"* — the count only grows, ~207 identical `land_selfcheck_held` lines per held lander per 7 h; branch: one event per `(kind, key)`, silent on passes 2…N | **held** |
+| held-deadline-reaches-person | base reaches no person; branch delivers one attention item after 6 h | base: the give-up is *"recorded, not pushed"* — `phase: hold_timeout` in the progress file and one line in the job log; branch: one item from `_attention_items`, title and detail carrying `RUN`, `TID`, the findings count and `result.json`, plus options | **held** |
+| held-release-ends-it | base releases nothing; branch records `land_selfcheck_released` once | base: a running-marker hold is re-held every tick and never ends, and the findings-held path releases **silently**; branch: `wave.record(run, "land_selfcheck_released", …)` at `stages.py:1941` | **held, with one correction** |
+
+**The correction, because it is not a detail.** I predicted the base "releases
+nothing". It does release a lander held *on findings* when a re-measurement comes
+back clean — silently, with nothing emitted, so a reader of the run directory sees
+a hold that was never lifted. The branch fixes the half I had not predicted: the
+release is now *said*. My prediction was too strong by one case; the gap is the
+finding, not something to smooth over.
+
+The branch answers cite `stages.py:1857` (`LAND_HOLD_DEADLINE_H = 6.0`), `:1928`
+(`_land_hold_release`), `:1941` (the record) and `:1990-1995` (escalation stamped
+once). Those lines exist with those meanings in this tree — checked with `grep`
+and `read_file`, not taken from the probe's prose.
+
+### One figure I will not repeat as a measurement
+
+The docstrings at `stages.py:1948-1952` and in the test assert field numbers —
+*"w252 carried 2,283 held events and w275 1,228 over 36-64 h"*, "measured … on
+nine runs". `git grep` finds those numbers **only** in those two docstrings: no
+log, fixture or report in this tree backs them, and the wave directories they name
+are outside this cage's readable roots. They may be right, but they are not a
+measurement I can cite, so this PR does not lean on them. What it reports is the
+210 → 1 replay, reproducible from the test in this tree.
 
 ## Prior art
 
@@ -173,11 +275,11 @@ every changed site: `:1104` `_self_check_hold`, `:1638` `_ask_for_self_check`,
 
 - My first attempt at fixing a commit message replayed commits onto `main` and
   flattened the merge; it was reverted to the branch's own commit, and the
-  branch is at `2779a73a7` with the merge's two parents intact. No commit of
+  branch is at `f8acc024d` with the merge's two parents intact. No commit of
   another session's was rewritten, and nothing was pushed.
 - The three bundle commits were then rebuilt once (same trees, parents and
   subjects) so each carries exactly one `Co-Authored-By:` line: the old tip was
-  `ffa1821e7`, the new tip is `9d14d2e49`, and the trees are byte-identical
+  `ffa1821e7`, and every rebuild kept the tree byte-identical
   (`git rev-parse <tip>^{tree}` matches on both).
 - An earlier command of mine (`rm -rf` on a scratch copy) was refused by the
   sandbox and replaced by a fresh directory; a later one dropped two stale git
