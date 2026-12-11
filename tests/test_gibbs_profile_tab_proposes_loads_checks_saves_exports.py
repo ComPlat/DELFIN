@@ -69,7 +69,7 @@ def folder(tmp_path):
 
 @pytest.fixture()
 def panel(folder, tmp_path):
-    p = tab.GibbsProfilePanel(_Ctx(folder),
+    p = tab.GibbsProfilePanel(_Ctx(tmp_path),
                               boundary=lambda: Boundary(home=tmp_path))
     p.folder.value = str(folder)          # Enter in the box opens it
     return p

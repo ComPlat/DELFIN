@@ -105,7 +105,7 @@ def server(tmp_path_factory):
         proc = subprocess.Popen(
             [sys.executable, "-m", "delfin.cli_voila", "--port", str(port),
              "--ip", "127.0.0.1", "--token", _TOKEN, "--no-browser"],
-            cwd=str(_REPO), env=env, stdout=handle,
+            cwd=str(base), env=env, stdout=handle,
             stderr=subprocess.STDOUT)
     root = f"http://127.0.0.1:{port}"
     deadline = time.time() + 300
