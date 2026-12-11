@@ -58,6 +58,7 @@ route.py      [SpeciesRecord]      -> Route   (proposed; edited in YAML)
 energies.py   Route + records      -> Profile (dG per state, warnings, missing)
 analysis.py   Profile              -> Profile with spans and selectivities
 dashboard     gibbs_profile_view.py (interactive view of a Profile)
+dashboard     tab_gibbs_profile.py  (the 'Gibbs Profile' tab around it)
 ```
 
 ### `discover.py`
@@ -205,6 +206,7 @@ class ProfileView:
     def __init__(self, *, on_order=None, on_pathways=None, on_select=None): ...
     widget: ipywidgets.Widget
     def show(self, profile: Profile) -> None
+    def edited_route(self) -> Route  # order, pathways, inserted TSs
 ```
 
 * The profile drawn in the browser as SVG in the group's layout (bars,
@@ -229,6 +231,27 @@ class ProfileView:
 * Browser -> Python through the hidden-`Text` sync pattern; Python is the
   owner of the route: the browser only reports gestures.
 * No foreign script, no network access, works in Voila.
+
+### Dashboard tab (`delfin/dashboard/tab_gibbs_profile.py`)
+
+The "Gibbs Profile" tab, registered through `tab_registry`. A folder field
+and a route field (empty: `<folder>/route.yaml`), then one button per
+action, each the CLI's own function:
+
+* **Propose route**: `cli.propose`; refuses to replace an existing
+  `route.yaml` unless "Propose may overwrite route.yaml" is ticked.
+* **Load profile**: `cli.load_profile` (units: the route's, or kcal/mol or
+  kJ/mol; optionally leave out states without an energy); the profile in
+  `ProfileView`, the state table of `export.table` below it, the summary
+  line (T, standard state, entropy model) and every warning above it.
+* **Check**: `cli.check` (problems, unused outputs).
+* **Save route**: `dump_route(view.edited_route())`.
+* **Export**: `cli.export` into `<route folder>/gibbs_profile/` (or the
+  folder given). Refused while the view holds changes the route file does
+  not: the export reads the file.
+
+Every path passes the session form's working boundary
+(`agent_sessions.working_boundary`) before it is read or written.
 
 ## Tests
 

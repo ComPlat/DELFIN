@@ -907,6 +907,31 @@ class ProfileView:
         from delfin.dashboard.gibbs_profile_js import reset_js
         self._run_js(reset_js())
 
+    # --- the route the view now shows --------------------------------------
+
+    def edited_route(self):
+        """The route as the view now shows it, for its owner to save.
+
+        The states in the column order the user dragged them into, the
+        uncomputed TSs inserted here (no fragments, label ``not computed``),
+        and the pathways of the editor. ``None`` before a profile is shown.
+        Everything else -- reference, temperature, standard state, units --
+        is the route's own; the view never changes it.
+        """
+        if self.profile is None:
+            return None
+        route = self.profile.route
+        states = list(route.states)
+        if self._order:
+            rank = {name: i for i, name in enumerate(self._order)}
+            # Stable: a state the order does not name keeps its place
+            # behind the ordered ones instead of vanishing.
+            states.sort(key=lambda s: rank.get(s.name, len(rank)))
+        return replace(route, states=tuple(states),
+                       pathways=tuple(Pathway(label=p.label,
+                                              states=tuple(p.states))
+                                      for p in self._pathways))
+
     # --- assembly --------------------------------------------------------
 
     def show(self, profile: Profile) -> None:
