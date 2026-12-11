@@ -1,0 +1,209 @@
+"""Where a workspace root's trash, undo store and overlay layers live.
+
+The one definition of these paths; ``unrestorable``, ``overlay_workspace``,
+``shell_changes``, ``irreversible`` and the cages in ``api_client`` import
+it. Input: a workspace root R. Output, under R's state directory
+S = ``state_paths.workspace_state_dir(R)``
+(``~/.delfin/workspace_state/<name>-<sha16>/``), outside R:
+
+* ``S/trash/<UTC date>/`` -- the day folders the trash refusal
+  (``unrestorable``) tells the agent to move a file into. The only one of
+  the three a command may write: every cage gets ``S/trash`` as a
+  writable directory (:func:`writable`).
+* ``S/undo/<UTC date>/cmd-<id>/`` -- the originals a command replaced
+  (the undo store, ``overlay_workspace``).
+* ``S/layers/<id>/{u,w}`` -- a running command's overlay layers.
+
+Decisions, each with the reason:
+
+* Outside the root. DELFIN's runtime state does not belong in a
+  repository: inside R the trash was an untracked directory of the
+  worktree, needed an entry in ``.git/info/exclude`` and a ``.gitignore``
+  of its own to stay out of ``git add -A``, and a repository a command
+  deleted lay in the undo store as a second repository inside the first.
+* Store and layers are siblings of the trash, not children. The writable
+  directory (``S/trash``) then holds nothing that must stay read-only, so
+  no cage has to carve a read-only subtree out of a writable one --
+  which Landlock cannot do. Bubblewrap and Seatbelt still name the store
+  read-only (:func:`cage_binds`, :func:`protected`): a granted root may
+  contain ``~/.delfin``.
+* One filesystem. The overlay apply and the undo are renames, so S must
+  be on R's filesystem; ``overlay_workspace`` checks it per root and
+  leaves a root on another filesystem to the change journal and the
+  trash refusal, with the reason said. The move into a day folder is a
+  plain ``mv`` and works across filesystems.
+
+The in-workspace location used before (``R/.delfin-trash`` with ``.undo``
+and ``.layers`` beneath, :data:`LEGACY`) is never written again. What it
+holds is not moved: journal records name the originals by absolute path,
+so they stay where an undo finds them, stay read-only to every command
+and tool (:func:`protected`, :func:`is_protected`), and age out under
+the retention they were stored with (``unrestorable.prepare_trash``),
+after which the empty directory is removed.
+"""
+
+from __future__ import annotations
+
+import errno
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+
+from . import state_paths as _sp
+
+TRASH = "trash"
+UNDO = "undo"
+LAYERS = "layers"
+#: The trash directory inside a root, as written before the state moved
+#: out of the workspace, and its two protected subdirectories.
+LEGACY = ".delfin-trash"
+LEGACY_STORES = (".undo", ".layers")
+
+
+def _state(root) -> str:
+    return str(_sp.workspace_state_dir(root))
+
+
+def trash_dir(root) -> str:
+    return os.path.join(_state(root), TRASH)
+
+
+def undo_dir(root) -> str:
+    return os.path.join(_state(root), UNDO)
+
+
+def layers_dir(root) -> str:
+    return os.path.join(_state(root), LAYERS)
+
+
+def today() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def day_dir(root) -> Path:
+    """Today's day folder of ``root``'s trash (not made)."""
+    return Path(trash_dir(root)) / today()
+
+
+def make(root) -> None:
+    """The three directories of ``root``, private to the user. A state
+    directory, or one of the three, that is a symbolic link is refused:
+    originals would be moved wherever it points."""
+    state = _state(root)
+    for d in (state, trash_dir(root), undo_dir(root), layers_dir(root)):
+        if os.path.islink(d):
+            raise OSError(errno.ELOOP, f"{d} is a symbolic link")
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        if d != state:
+            os.chmod(d, 0o700)
+
+
+def legacy_dir(root) -> str:
+    return os.path.join(str(root), LEGACY)
+
+
+def protected(root) -> list[str]:
+    """The undo store and the layers of ``root``, and those of the
+    in-workspace trash it may still hold: read-only in every cage,
+    refused to every file tool."""
+    return [undo_dir(root), layers_dir(root),
+            *(os.path.join(legacy_dir(root), s) for s in LEGACY_STORES)]
+
+
+def _kind(path) -> str:
+    """``trash``, ``undo`` or ``layers`` for a path in some workspace's
+    state directory, the same for the in-workspace trash, else ""."""
+    text = os.path.realpath(str(path))
+    base = os.path.realpath(str(_sp.workspace_state_root()))
+    if text.startswith(base + os.sep):
+        parts = text[len(base) + 1:].split(os.sep)
+        if len(parts) > 1 and parts[1] in (TRASH, UNDO, LAYERS):
+            return parts[1]
+    parts = Path(text).parts
+    for i, name in enumerate(parts):
+        if name == LEGACY:
+            nxt = parts[i + 1] if i + 1 < len(parts) else ""
+            return (UNDO if nxt == LEGACY_STORES[0]
+                    else LAYERS if nxt == LEGACY_STORES[1] else TRASH)
+    return ""
+
+
+def in_trash(path) -> bool:
+    """``path`` lies in a trash, an undo store or the layers."""
+    return bool(_kind(path))
+
+
+def is_protected(path) -> bool:
+    """``path`` lies in an undo store or in the layers."""
+    return _kind(path) in (UNDO, LAYERS)
+
+
+def _roots(perms) -> list[str]:
+    try:
+        return [str(Path(r).resolve()) for r in perms.all_workspace_roots()]
+    except Exception:
+        return []
+
+
+def writable(perms) -> list[str]:
+    """The trash directory of each of the session's roots, made: what a
+    cage lets a command write besides the roots. Never raises."""
+    out: list[str] = []
+    for r in _roots(perms):
+        try:
+            make(r)
+            out.append(trash_dir(r))
+        except Exception:
+            continue
+    return out
+
+
+def of(perms) -> list[Path]:
+    """The trash directory (the day folders, not the store) of each of
+    the session's roots, resolved, made or not. The permission checks
+    count it to the root it belongs to: a file is moved or written there
+    under the rules of a workspace directory, in every mode, and a
+    deletion there is refused in bypass (``unrestorable``). Never raises."""
+    try:
+        return [Path(os.path.realpath(trash_dir(r))) for r in _roots(perms)]
+    except Exception:
+        return []
+
+
+def is_own_trash(path, perms) -> bool:
+    """``path`` is, or lies in, the trash of one of the session's roots."""
+    try:
+        text = Path(os.path.realpath(os.path.expanduser(str(path))))
+        return any(t == text or t in text.parents for t in of(perms))
+    except Exception:
+        return False
+
+
+def cage_binds(perms) -> list[str]:
+    """bwrap options binding each root's undo store and layers read-only,
+    where they exist. Never raises."""
+    out: list[str] = []
+    for r in _roots(perms):
+        try:
+            for p in protected(r):
+                if os.path.isdir(p) and not os.path.islink(p) and \
+                        not os.path.islink(os.path.dirname(p)):
+                    out += ["--ro-bind-try", p, p]
+        except Exception:
+            continue
+    return out
+
+
+def store_refusal(path) -> str:
+    """What a write tool is told about a path in a store or the layers."""
+    return ("error: the undo store and the overlay layers hold what "
+            "undo_changes restores from; no tool writes there "
+            f"({path}). To take a change back, call undo_changes. To put "
+            "a file aside, move it into the trash's day folder with the "
+            "shell (the refusal of a deletion names it).")
+
+
+__all__ = ["TRASH", "UNDO", "LAYERS", "LEGACY", "LEGACY_STORES", "trash_dir",
+           "undo_dir", "layers_dir", "day_dir", "today", "make",
+           "legacy_dir", "protected", "is_protected", "in_trash", "of", "is_own_trash", "writable",
+           "cage_binds", "store_refusal"]

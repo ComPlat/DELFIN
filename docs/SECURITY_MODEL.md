@@ -329,19 +329,22 @@ read -- `rm`, `unlink`, `shred`, `truncate`, `find -delete` / `-exec rm`
 small enough for the shell change journal, held by git (tracked and
 byte-identical to HEAD; git runs with fsmonitor and hooks off and hashes
 without filters), written by this session, or session scratch. Otherwise
-the refusal names `mv PATH <root>/.delfin-trash/<UTC date>/`; DELFIN
-creates that folder, keeps it out of git and removes days older than seven.
-Files in the trash count as unrestorable, so it cannot be emptied from the
-shell. Not seen: a deletion inside an interpreter or a script, a variable
+the refusal names `mv PATH <state>/trash/<UTC date>/`, where `<state>` is
+the root's state directory `~/.delfin/workspace_state/<name>-<sha16>/`
+(`trash_paths`): outside the root, so nothing of it shows in the
+repository. DELFIN creates that folder and removes days older than seven;
+every cage lets a command write it, and the permission checks count it to
+its root. Files in the trash count as unrestorable, so it cannot be emptied
+from the shell. Not seen: a deletion inside an interpreter or a script, a variable
 as target, a program that opens its own output.
 
 A foreground `bash` command in `bypassPermissions` whose cage is bubblewrap
 runs over an overlay of the workspace roots instead
 (`overlay_workspace`, helper `overlay_exec`): the command writes into an
-upper layer under `<root>/.delfin-trash/.layers/<id>/`, and after it ends
+upper layer under `<state>/layers/<id>/`, and after it ends
 DELFIN applies that layer -- new paths renamed in, and every original the
 command replaced or deleted renamed first into the undo store,
-`<root>/.delfin-trash/.undo/<UTC date>/cmd-<id>/`. Every change is
+`<state>/undo/<UTC date>/cmd-<id>/`. Every change is
 journalled (`change_journal.record_overlay_changes`), and `undo_changes`
 renames the original back, whatever its size and however the command made
 the change (an interpreter, a script, `rm -r`, a directory removed and
@@ -353,17 +356,25 @@ never overwritten: the command's version is placed beside it as
 never overwrites a path that no longer holds what the command left there,
 and moves what it replaces into the undo store too.
 
-The undo store and the layers are out of every writer's reach: every
-bubblewrap cage -- over the overlay or not, in every mode, foreground or
-background -- binds them read-only (`api_client._undo_store_binds`), the
-Seatbelt profile denies writes there, and the file tools and every shell
-write target the gate reads are refused there
+The undo store and the layers are out of every writer's reach: they lie
+outside the roots and beside the trash, not in it, so no cage -- bubblewrap,
+Landlock or Seatbelt -- grants a write there. Every bubblewrap cage -- over
+the overlay or not, in every mode, foreground or background -- binds them
+read-only besides (`api_client._undo_store_binds`; a granted root may
+contain `~/.delfin`), the Seatbelt profile denies writes there, and the
+file tools and every shell write target the gate reads are refused there
 (`api_client._undo_store_refusal`, security event `undo_store_write`).
-The trash's day folders stay writable, so the trash refusal's remedy
-works. Under Landlock alone (no bubblewrap) and in the CLI backend's own
-shell only the gate's reading of paths and command text protects the
-store: Landlock cannot make a subtree of a writable root read-only without
-the root refusing new files.
+The trash's day folders are writable, so the trash refusal's remedy
+works.
+
+A root that still holds the in-workspace trash of an earlier version
+(`<root>/.delfin-trash/` with `.undo` and `.layers`) keeps it: journal
+records name its originals by path, so nothing is moved. It is never
+written again, stays read-only the same way (under Landlock alone, and in
+the CLI backend's own shell, only by the gate's reading of paths and
+command text: Landlock cannot make a subtree of a writable root read-only
+without the root refusing new files), loses its days after seven like
+before, and is removed once empty (security event `legacy_trash_removed`).
 
 Disk: the undo store may hold a quarter of the space it could have (free
 space plus what it holds) and never leave the filesystem less than 1 GiB
@@ -378,7 +389,9 @@ ZFS).
 Not overlaid, each keeping the change journal and the trash refusal:
 background commands, every mode other than bypass, read-only and calc
 roots, the session scratch, a git directory outside the roots, a root with
-another filesystem mounted beneath it, a root below the free-space floor,
+another filesystem mounted beneath it, a root on another filesystem than
+`~/.delfin` (the apply and the undo are renames), a root that contains its
+own state directory, a root below the free-space floor,
 a filesystem where the overlay probe fails (no unprivileged user
 namespaces, no user xattrs), and every host without bubblewrap. A mount
 that fails at run time is noticed from a status file the helper writes

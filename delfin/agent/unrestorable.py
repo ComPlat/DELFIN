@@ -3,8 +3,9 @@
 Input: a shell command, the directory it runs in and the session's
 permissions. Output: ``refusal(cmd, cwd, perms)`` -- None, or the text that
 refuses the command and names the way that keeps the file: move it into the
-workspace's trash (``.delfin-trash/<UTC date>/``), which DELFIN empties after
-``TRASH_DAYS`` days.
+workspace's trash (``trash_paths``: a day folder in the workspace's state
+directory under ``~/.delfin/workspace_state/``, outside the workspace),
+which DELFIN empties after ``TRASH_DAYS`` days.
 
 Semantics. Bypass asks nothing, so a command that deletes or overwrites a
 file is undone only by what kept a copy. A file counts as restorable when:
@@ -41,8 +42,9 @@ user's rule is that safety must not stop unattended work. Rejected:
 hard-linking every file before each command (cheap pre-images for any
 size) -- a link raises st_nlink, which DELFIN's own checks and other tools
 read as a planted file, and it does not protect an in-place overwrite.
-Rejected: a trash outside the workspace -- the cage lets the agent write
-only inside its roots, so the move would itself be refused.
+The trash lies outside the workspace (runtime state does not belong in
+a repository); every cage lets a command write it besides the roots
+(``trash_paths.writable``), so the move is not refused.
 """
 
 from __future__ import annotations
@@ -57,8 +59,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Optional
 
-#: The workspace's trash directory, relative to a root.
-TRASH = ".delfin-trash"
+from . import trash_paths as _tp
+
 #: Days a trashed file is kept before DELFIN removes it.
 TRASH_DAYS = 7
 #: A directory target is walked up to this many entries / seconds; beyond,
@@ -371,7 +373,7 @@ def unrestorable(found: list[tuple[str, Path, bool]], perms,
     held = 0
     bad: list[tuple[str, Path, str]] = []
     for verb, path, recursive in found:
-        if covered is not None and TRASH not in path.parts:
+        if covered is not None and not _tp.in_trash(path):
             try:
                 if covered(path):
                     continue
@@ -402,13 +404,14 @@ def unrestorable(found: list[tuple[str, Path, bool]], perms,
             in_git_dir = ".git" in f.parts
             if in_git_dir and f.name.endswith(".lock"):
                 continue
-            if size == 0 or _scratch(f, perms):
+            trashed = _tp.in_trash(f)
+            if size == 0 or (not trashed and _scratch(f, perms)):
                 continue
-            if not in_git_dir and TRASH not in f.parts and size <= per_file \
+            if not in_git_dir and not trashed and size <= per_file \
                     and held + size <= budget:
                 held += size
                 continue
-            if TRASH not in f.parts and (_git_holds(f) or _own_output(f, perms)):
+            if not trashed and (_git_holds(f) or _own_output(f, perms)):
                 continue
             bad.append((verb, f, _size_text(size)))
     return bad
@@ -435,35 +438,44 @@ def _root_of(path: Path, perms) -> Path:
 
 
 def prepare_trash(root: Path) -> Path:
-    """``root/.delfin-trash/<UTC date>``, created, kept out of git, and the
-    trash's expired days removed. Run by DELFIN, outside the cage."""
-    trash = root / TRASH
-    day = trash / datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    day.mkdir(parents=True, exist_ok=True)
-    # Ignored wherever the root sits in a repository: the exclude entry
-    # below is anchored at the repository's top, and a root that is a
-    # subdirectory of it would otherwise show its trash to `git add -A`.
+    """Today's day folder of ``root``'s trash (``trash_paths``), created,
+    and the trash's expired days removed. Run by DELFIN, outside the
+    cage. Nothing is written into the root."""
+    _tp.make(root)
+    day = _tp.day_dir(root)
+    day.mkdir(mode=0o700, exist_ok=True)
+    sweep(day.parent)
+    _age_out_legacy(Path(_tp.legacy_dir(root)))
+    return day
+
+
+def _age_out_legacy(old: Path) -> None:
+    """The in-workspace trash of earlier versions: its expired days go
+    as they always did, and once nothing but the ignore file DELFIN wrote
+    is left, the directory is removed (recorded). Never raises."""
     try:
-        ignore = trash / ".gitignore"
-        if not ignore.exists():
-            ignore.write_text("*\n", encoding="utf-8")
-    except OSError:
-        pass
-    try:
-        info = _git(["rev-parse", "--git-path", "info/exclude"], root)
-        if info.returncode == 0:
-            exclude = Path(info.stdout.strip())
-            if not exclude.is_absolute():
-                exclude = root / exclude
-            text = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
-            if f"/{TRASH}/" not in text.splitlines():
-                exclude.parent.mkdir(parents=True, exist_ok=True)
-                with exclude.open("a", encoding="utf-8") as fh:
-                    fh.write(("" if text.endswith("\n") or not text else "\n") + f"/{TRASH}/\n")
+        if old.is_symlink() or not old.is_dir():
+            return
+        sweep(old)
+        undo, layers = (old / s for s in _tp.LEGACY_STORES)
+        sweep(undo)
+        from .overlay_workspace import _sweep_layers
+        _sweep_layers(str(layers))
+        ignore = old / ".gitignore"
+        if {p.name for p in old.iterdir()} - {ignore.name, undo.name,
+                                             layers.name}:
+            return
+        for d in (undo, layers):
+            if d.is_dir() and not d.is_symlink():
+                d.rmdir()                      # only when empty
+        if ignore.is_file() and ignore.read_text(encoding="utf-8") == "*\n":
+            ignore.unlink()
+        old.rmdir()
+        from .api_client import _record_security_event
+        _record_security_event("legacy_trash_removed", "bash", str(old)[:200],
+                               blocked=False)
     except Exception:
         pass
-    sweep(trash)
-    return day
 
 
 def sweep(trash: Path, days: int = TRASH_DAYS) -> None:
@@ -499,7 +511,7 @@ def refusal(cmd: str, cwd, perms, covered=None) -> Optional[str]:
     try:
         day = prepare_trash(root)
     except Exception:
-        day = root / TRASH / datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        day = _tp.day_dir(root)
     more = f" (and {len(bad) - 1} more)" if len(bad) > 1 else ""
     try:
         from .api_client import _record_security_event
@@ -518,4 +530,4 @@ def refusal(cmd: str, cwd, perms, covered=None) -> Optional[str]:
 
 
 __all__ = ["refusal", "destroyed", "unrestorable", "prepare_trash", "sweep",
-           "TRASH", "TRASH_DAYS"]
+           "TRASH_DAYS"]

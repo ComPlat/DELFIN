@@ -7,32 +7,33 @@ what it wrote into the real roots and returns one :class:`Applied` per
 changed path, which the executor journals (``change_journal``,
 ``overlay: True`` records) so ``undo_changes`` restores it.
 
-Layout of a root R's trash: ``R/.delfin-trash/<UTC date>/`` are the day
-folders the trash refusal (``unrestorable``) tells the agent to move a
-file into, writable; ``R/.delfin-trash/.undo/<UTC date>/cmd-<id>/`` holds
-the originals a command replaced (the undo store) and
-``R/.delfin-trash/.layers/<id>/`` a running command's layers. Store and
-layers are read-only to every command (every bubblewrap cage binds them
-so, ``api_client._undo_store_binds``; Seatbelt denies writes there) and
-refused to every file tool (``api_client._undo_store_refusal``); DELFIN
-changes them itself, outside every cage.
+Layout (``trash_paths``, the one definition): under a root R's state
+directory S (``~/.delfin/workspace_state/<name>-<sha16>/``, outside R),
+``S/trash/<UTC date>/`` are the day folders the trash refusal
+(``unrestorable``) tells the agent to move a file into, writable;
+``S/undo/<UTC date>/cmd-<id>/`` holds the originals a command replaced
+(the undo store) and ``S/layers/<id>/`` a running command's layers. Store
+and layers lie outside every writable directory of a cage, are bound
+read-only besides (``api_client._undo_store_binds``; Seatbelt denies
+writes there) and refused to every file tool
+(``api_client._undo_store_refusal``); DELFIN changes them itself, outside
+every cage. Nothing of this is written into R.
 
 Mechanism, per command:
 
-1. :func:`prepare` creates ``R/.delfin-trash/.layers/<id>/{u,w}`` (upper
-   and work directory, on R's own filesystem) and records the start time.
+1. :func:`prepare` creates ``S/layers/<id>/{u,w}`` (upper and work
+   directory, on R's own filesystem) and records the start time.
 2. :func:`wrap` puts ``overlay_exec`` in front of the bubblewrap argv: in
    a user and mount namespace of its own it mounts
    ``overlay(userxattr, lowerdir=R, upperdir=u, workdir=w)`` over R
-   itself, binds the real undo store read-only over the merged view, covers
-   the layers with an empty read-only tmpfs, and execs bubblewrap, whose
-   binds of R now resolve through the overlay. R is not written while the
+   itself and execs bubblewrap, whose binds of R now resolve through the
+   overlay. R is not written while the
    command runs: every create, change, rename and delete lands in u.
 3. :func:`apply`, once the command has ended (and with it the namespace
    and the mount), walks u. A new path is renamed into R. A changed or
    deleted one -- a whiteout, or an entry missing from a directory the
    kernel marked opaque (``user.overlay.opaque``: removed and made again)
-   -- has its original renamed into ``.undo/<date>/cmd-<id>/<relative
+   -- has its original renamed into ``S/undo/<date>/cmd-<id>/<relative
    path>`` first, then the new version renamed in. Every move is a rename
    on one filesystem: no byte of a file is copied, a 50 MiB file costs
    what a 5-byte one does. A whole new or deleted directory is one rename
@@ -98,7 +99,11 @@ What the overlay does NOT see, and what holds there instead:
 * a git directory outside the roots (a worktree's common dir): written
   directly; git's own history.
 * a root with another filesystem mounted beneath it (an overlay does not
-  cross mounts), a root whose path the mount option string cannot carry,
+  cross mounts), a root on another filesystem than its state directory
+  (the apply and the undo are renames; a workspace on a scratch disk
+  with the home elsewhere), a root that contains its own state directory
+  (a granted ``~/.delfin``), a root whose path the mount option string
+  cannot carry,
   a root below the free-space floor, and a filesystem where the probe
   fails (no unprivileged user namespaces, no user xattrs, e.g. NFS): that
   root keeps the change journal and the trash refusal. A mount that fails
@@ -106,10 +111,11 @@ What the overlay does NOT see, and what holds there instead:
   run, the refusal is checked again and the command runs the old way.
 * hosts with Landlock or Seatbelt instead of bubblewrap, and the CLI
   backend's own shell (which DELFIN gates by its text, not by a cage):
-  no overlay. Seatbelt denies writes to the undo store; under Landlock
-  alone it is guarded only by the file-tool gate and the text checks,
-  since Landlock cannot carve a read-only subtree out of a writable root
-  without the root refusing new files.
+  no overlay. The undo store lies outside every root, so Landlock, which
+  grants writes per directory, does not grant it; Seatbelt denies writes
+  there by name. An in-workspace store of an earlier version
+  (``R/.delfin-trash/.undo``) is, under Landlock alone, guarded only by
+  the file-tool gate and the text checks until it has aged out.
 * inside an overlaid root: hard links between files the command copied
   up are split; extended attributes and a directory's own mtime are not
   carried back; a change another process makes under the real root while
@@ -124,10 +130,12 @@ hard-link copies of the tree (ZFS has no reflink here; a hard link does
 not protect an in-place write); bubblewrap's own ``--overlay`` (0.11+;
 this server has 0.9, and the upper layer must be on the root's
 filesystem for the apply to be a rename); keeping the upper layer for
-the whole turn (see above); putting the layers outside the root (only the
-root's filesystem gives a rename, and the session has no other writable
-place on it); a read-only bind of the whole trash (it would break the
-trash refusal's remedy, a move into a day folder).
+the whole turn (see above); keeping trash, store and layers inside the
+root (runtime state in the person's repository: an untracked directory,
+an entry in ``.git/info/exclude``, and a deleted clone kept as a
+repository inside the repository); copying instead of renaming where the
+state directory is on another filesystem (a 50 MiB file would cost its
+bytes twice, and the apply would no longer be atomic per path).
 """
 
 from __future__ import annotations
@@ -148,14 +156,10 @@ from pathlib import Path
 from typing import Optional
 
 from . import overlay_exec as _ox
-from .unrestorable import TRASH, TRASH_DAYS, prepare_trash, sweep
+from . import trash_paths as _tp
+from .trash_paths import LAYERS, UNDO, is_protected, protected
+from .unrestorable import TRASH_DAYS, prepare_trash, sweep
 
-LAYERS = ".layers"
-#: Where the originals a command replaced are kept, per UTC day and command:
-#: ``R/.delfin-trash/.undo/<date>/cmd-<id>/``. Apart from the trash's day
-#: folders (where the trash refusal tells the agent to move a file), so
-#: every cage can bind it read-only and leave the day folders writable.
-UNDO = ".undo"
 #: The trash's share of the space it could have: the undo store may hold at
 #: most this fraction of (free space + what it holds now).
 TRASH_SHARE = 0.25
@@ -180,10 +184,10 @@ _COUNTER = itertools.count(1)
 @dataclass
 class Layer:
     root: str
-    base: str            # R/.delfin-trash/.layers/<id>
+    base: str            # S/layers/<id> (trash_paths)
     upper: str
     work: str
-    trash: str           # R/.delfin-trash/<date>/cmd-<id> (made on demand)
+    trash: str           # S/undo/<date>/cmd-<id> (made on demand)
 
 
 @dataclass
@@ -256,7 +260,7 @@ def _probe(root: str) -> str:
         if dev in _PROBED:
             return _PROBED[dev]
     reason = ""
-    base = os.path.join(root, TRASH, LAYERS, f"probe-{os.getpid()}")
+    base = os.path.join(_tp.layers_dir(root), f"probe-{os.getpid()}")
     try:
         _trash_day(root)
         os.makedirs(base, exist_ok=True)
@@ -280,45 +284,45 @@ _DAYS: dict[tuple[str, str], str] = {}
 
 
 def _trash_day(root: str) -> str:
-    """``R/.delfin-trash/.undo/<UTC date>``, made. ``unrestorable.
-    prepare_trash`` runs once per root and day (it starts a version-control
-    process to keep the trash out of the index, and sweeps old days), and
-    the undo store's old days are swept the same way. A trash that is a
-    symbolic link is refused: originals would be moved wherever it
-    points."""
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    """Today's folder of ``root``'s undo store (``S/undo/<UTC date>``),
+    made. ``unrestorable.prepare_trash`` runs once per root and day (it
+    makes the directories, refusing one that is a symbolic link, and
+    sweeps the trash's old days); the undo store's old days are swept the
+    same way."""
+    today = _tp.today()
     with _LOCK:
         day = _DAYS.get((root, today))
     if day and os.path.isdir(day):
         return day
-    trash = os.path.join(root, TRASH)
-    if os.path.islink(trash) or os.path.islink(os.path.join(trash, UNDO)):
-        raise OSError(errno.ELOOP, f"{trash} is a symbolic link")
     prepare_trash(Path(root))
-    day = os.path.join(trash, UNDO, today)
+    store = _tp.undo_dir(root)
+    day = os.path.join(store, today)
     os.makedirs(day, exist_ok=True)
-    os.makedirs(os.path.join(trash, LAYERS), exist_ok=True)
-    for d in (os.path.join(trash, UNDO), os.path.join(trash, LAYERS)):
-        os.chmod(d, 0o700)
-    sweep(Path(trash) / UNDO)
+    sweep(Path(store))
     with _LOCK:
         _DAYS[(root, today)] = day
     return day
 
 
-def protected(root) -> list[str]:
-    """The undo store and the layers of ``root``: every cage binds these
-    read-only, the file tools refuse them."""
-    trash = os.path.join(str(root), TRASH)
-    return [os.path.join(trash, UNDO), os.path.join(trash, LAYERS)]
-
-
-def is_protected(path) -> bool:
-    """``path`` lies in some root's undo store or layers (by name: a
-    ``.delfin-trash`` directory followed by ``.undo`` or ``.layers``)."""
-    parts = Path(str(path)).parts
-    return any(parts[i] == TRASH and parts[i + 1] in (UNDO, LAYERS)
-               for i in range(len(parts) - 1))
+def _store_reason(root: str) -> str:
+    """"" when ``root``'s store and layers can serve an overlay of it,
+    else why not: they must lie outside the root and on its filesystem
+    (every move of the apply and of an undo is a rename)."""
+    layers = _tp.layers_dir(root)
+    try:
+        _trash_day(root)
+        if any(_under(os.path.realpath(d), root)
+               for d in (layers, _tp.undo_dir(root))):
+            return f"its own undo store ({layers}) lies inside it"
+        if any(c in layers for c in _ox.UNSAFE):
+            return ("the path of its undo store holds a character the "
+                    "overlay mount cannot carry")
+        if os.stat(layers).st_dev != os.stat(root).st_dev:
+            return (f"its undo store ({os.path.dirname(layers)}) is on "
+                    "another filesystem, and a change is moved by rename")
+    except OSError as exc:
+        return f"its undo store cannot be made ({exc.strerror or exc})"
+    return ""
 
 
 def _root_reason(root: str, mounts: list[str]) -> str:
@@ -327,7 +331,7 @@ def _root_reason(root: str, mounts: list[str]) -> str:
         return "its path holds a character the overlay mount cannot carry"
     for m in mounts:
         if m != root and _under(m, root) and not _under(
-                m, os.path.join(root, TRASH)):
+                m, _tp.legacy_dir(root)):
             return (f"another filesystem is mounted beneath it ({m}); an "
                     "overlay does not reach into it")
     free, total = _free(root)
@@ -337,7 +341,7 @@ def _root_reason(root: str, mounts: list[str]) -> str:
         if _low(free, total):
             return (f"too little free disk for the trash ({free >> 20} MiB "
                     "free)")
-    return _probe(root)
+    return _store_reason(root) or _probe(root)
 
 
 def _free(root: str) -> tuple[int, int]:
@@ -404,12 +408,11 @@ def prepare(roots: list[str]) -> Optional[Plan]:
     for root in roots:
         try:
             day = _trash_day(root)
-            base = os.path.join(root, TRASH, LAYERS, cmd_id)
+            base = os.path.join(_tp.layers_dir(root), cmd_id)
             upper, work = os.path.join(base, "u"), os.path.join(base, "w")
             os.makedirs(upper)
             os.makedirs(work)
-            os.chmod(os.path.join(root, TRASH, LAYERS), 0o700)
-            _sweep_layers(os.path.join(root, TRASH, LAYERS))
+            _sweep_layers(_tp.layers_dir(root))
             plan.layers.append(Layer(root=root, base=base, upper=upper,
                                      work=work,
                                      trash=os.path.join(str(day),
@@ -613,13 +616,12 @@ class _Applier:
 
     @staticmethod
     def kept(rel: str, name: str) -> bool:
-        """Never the command's to change, whatever its layer says: the undo
-        store and the layers (bound read-only in its cage anyway), and the
+        """Never the command's to change, whatever its layer says: the
+        store and the layers of an in-workspace trash an earlier version
+        left in the root (bound read-only in its cage anyway), and that
         trash directory itself as a whole -- only what lies in its day
         folders is applied like any other path."""
-        if rel == TRASH:
-            return name in (UNDO, LAYERS)
-        return False
+        return rel == _tp.LEGACY and name in _tp.LEGACY_STORES
 
     def newer(self, st) -> bool:
         return st is not None and st.st_ctime_ns > self.plan.start_ns
@@ -710,8 +712,8 @@ class _Applier:
         ust, lst = _lstat(src), _lstat(real)
         if ust is None:
             return
-        if r == TRASH and not stat.S_ISDIR(ust.st_mode):
-            return          # the trash is never replaced or removed whole
+        if r == _tp.LEGACY and not stat.S_ISDIR(ust.st_mode):
+            return          # that trash is never replaced or removed whole
         if _is_whiteout(ust):
             self.remove(real, r, lst)
             return
@@ -857,7 +859,7 @@ def _usage(root: str) -> int:
     with _LOCK:
         if root in _USAGE:
             return _USAGE[root]
-    used = _tree_bytes(os.path.join(root, TRASH, UNDO))
+    used = _tree_bytes(_tp.undo_dir(root))
     with _LOCK:
         _USAGE[root] = used
     return used
@@ -896,7 +898,7 @@ def keep_within_budget(root: str, keep: str = "") -> list[str]:
         budget = _budget_bytes(root, used)
         if used <= budget:
             return []
-        store = os.path.join(root, TRASH, UNDO)
+        store = _tp.undo_dir(root)
         folders = []
         for day in sorted(os.listdir(store)):
             dpath = os.path.join(store, day)
@@ -931,8 +933,16 @@ def keep_within_budget(root: str, keep: str = "") -> list[str]:
 
 
 def undo_trash_dir(root: str, seq: int) -> str:
-    """Where an undo puts what it replaces: the trash, like a command."""
+    """Where an undo puts what it replaces: the undo store, like a
+    command. A root on another filesystem than its store (never overlaid
+    now) that still holds the in-workspace store of an earlier version
+    keeps using that one: the undo of its records is a rename."""
     day = _trash_day(root)
+    old = os.path.join(_tp.legacy_dir(root), _tp.LEGACY_STORES[0])
+    if os.path.isdir(old) and not os.path.islink(old) \
+            and os.stat(day).st_dev != os.stat(root).st_dev:
+        day = os.path.join(old, _tp.today())
+        os.makedirs(day, exist_ok=True)
     return os.path.join(str(day), f"undo-{time.strftime('%H%M%S')}-{seq}")
 
 

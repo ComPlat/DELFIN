@@ -33,6 +33,7 @@ from . import text_files as _text_files
 from . import edit_engine as _edit_engine
 from . import tool_args as _tool_args
 from . import tool_output_hygiene as _hygiene
+from . import trash_paths as _trash_paths
 from .harness_rows import (
     HarnessRow as _HarnessRow, HarnessText as _HarnessText,
     harness_row as _harness_row, is_harness_row as _is_harness_row,
@@ -12562,8 +12563,8 @@ class KitToolPermissions:
             return False
 
     def find_root_for(self, resolved: Path) -> Optional[Path]:
-        """Return the WRITABLE workspace root that contains ``resolved``, or None."""
-        for root in self.all_workspace_roots():
+        """Return the WRITABLE workspace root (or root's trash) holding ``resolved``, or None."""
+        for root in (*self.all_workspace_roots(), *_trash_paths.of(self)):
             try:
                 resolved.relative_to(root)
                 return root
@@ -12602,7 +12603,7 @@ class KitToolPermissions:
 
     def find_readable_root_for(self, resolved: Path) -> Optional[Path]:
         """Return any reachable (readable) root containing ``resolved``, or None."""
-        for root in self.all_readable_roots():
+        for root in (*self.all_readable_roots(), *_trash_paths.of(self)):
             try:
                 resolved.relative_to(root)
                 return root
@@ -27173,7 +27174,8 @@ class _DocToolExecutor:
                         "path looks local but does not stay local. This "
                         "session works only inside that folder."
                     )})
-                strays = _bash_paths_outside(scan, perms.workspace)
+                strays = [s for s in _bash_paths_outside(scan, perms.workspace)
+                          if not _trash_paths.is_own_trash(s, perms)]
                 if strays:
                     _record_security_event(
                         "locked_scope_bash", "bash", cmd[:80], blocked=True)
@@ -33300,19 +33302,9 @@ def _undo_store_binds(perms) -> list[str]:
     """bwrap options binding each root's undo store and overlay layers
     (``overlay_workspace.protected``) read-only, where they exist: what
     ``undo_changes`` restores from is out of reach of every command, run
-    over the overlay or not. The trash's day folders stay writable (the
-    trash refusal tells the agent to move a file there). Never raises."""
-    out: list[str] = []
-    try:
-        from . import overlay_workspace as _ow
-        for r in perms.all_workspace_roots():
-            for p in _ow.protected(Path(r).resolve()):
-                if os.path.isdir(p) and not os.path.islink(p) and \
-                        not os.path.islink(os.path.dirname(p)):
-                    out += ["--ro-bind-try", p, p]
-    except Exception:
-        pass
-    return out
+    over the overlay or not. The trash's day folders are writable
+    (``trash_paths.writable``). Never raises."""
+    return _trash_paths.cage_binds(perms)
 
 
 def _undo_store_refusal(resolved, tool: str) -> Optional[str]:
@@ -33320,18 +33312,11 @@ def _undo_store_refusal(resolved, tool: str) -> Optional[str]:
     root's undo store or overlay layers; None elsewhere. In every mode:
     the originals there are what undo_changes renames back, and DELFIN
     changes them itself, outside every cage."""
-    try:
-        from . import overlay_workspace as _ow
-        if not _ow.is_protected(resolved):
-            return None
-    except Exception:
+    if not _trash_paths.is_protected(resolved):
         return None
     _record_security_event("undo_store_write", tool, str(resolved)[:160],
                            blocked=True)
-    return ("error: '.delfin-trash/.undo' and '.delfin-trash/.layers' hold "
-            "what undo_changes restores from; no tool writes there. To take "
-            "a change back, call undo_changes. To put a file aside, move it "
-            "into the trash's day folder (.delfin-trash/<UTC date>/).")
+    return _trash_paths.store_refusal(resolved)
 
 
 def _in_process_cage(argv: list[str], run_cwd, perms=None) -> list[str]:
@@ -34159,6 +34144,7 @@ def _bash_isolation_argv(
     cmd = _commit_trailer_rewrite(cmd)
     plain = ["/bin/bash", "-c", cmd]
     _announce_child_network()
+    extra_write = (*extra_write, *_trash_paths.writable(perms))  # outside the roots
     # The --isolate override (set once per process by `delfin-agent
     # --isolate`) comes before the settings file on purpose: a
     # session-scoped choice must not have to write a setting that outlives

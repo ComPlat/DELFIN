@@ -59,7 +59,6 @@ import string
 import threading
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -563,7 +562,8 @@ def _destroyed_files(acc: _Acc, cmd: str, cwd: Path, perms: Any) -> None:
         root = U._root_of(path, perms) if perms is not None else Path(cwd)
     except Exception:
         root = Path(cwd)
-    day = Path(root) / U.TRASH / datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    from . import trash_paths
+    day = trash_paths.day_dir(root)
     shown = _show(path, cwd)
     acc.add(IRREVERSIBLE, template, path=shown, size=size,
             alternative=_fact(TRASH, days=U.TRASH_DAYS,
