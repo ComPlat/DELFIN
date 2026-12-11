@@ -43,9 +43,12 @@ class _Budget(Exception):
     pass
 
 
-def iso_mapping(G1, G2, label="el"):
+def iso_mapping(G1, G2, label="el", mono=False):
     """Mapping {G1 node -> G2 node} of a label-preserving isomorphism (node attribute `label` equal), or None.
-    Switch off: plain VF2 (GraphMatcher(G1, G2, node_match=label equality).is_isomorphic(), GM.mapping)."""
+    Switch off: plain VF2 (GraphMatcher(G1, G2, node_match=label equality).is_isomorphic(), GM.mapping).
+    mono=True (WEDDELL2 K13): a label-preserving MONOMORPHISM of G2 into G1 over all nodes (every G2 edge present in
+    G1, extra G1 edges allowed; GraphMatcher.subgraph_is_monomorphic), same step budget; budget exhausted -> VF2++
+    isomorphism when the edge counts are equal, else None (counted).  mono=False is the historical function."""
     from networkx.algorithms import isomorphism
 
     def _nm(a, b):
@@ -53,17 +56,24 @@ def iso_mapping(G1, G2, label="el"):
 
     if not iso_budget_on():
         GM = isomorphism.GraphMatcher(G1, G2, node_match=_nm)
+        if mono:
+            ok = G1.order() == G2.order() and GM.subgraph_is_monomorphic()
+            return dict(GM.mapping) if ok else None
         return dict(GM.mapping) if GM.is_isomorphic() else None
 
     import networkx as nx
     STATS["calls"] += 1
-    if G1.order() != G2.order() or G1.number_of_edges() != G2.number_of_edges():
-        return None
-    if sorted(d for _, d in G1.degree()) != sorted(d for _, d in G2.degree()):
-        return None
-    if nx.weisfeiler_lehman_graph_hash(G1, node_attr=label) != nx.weisfeiler_lehman_graph_hash(G2, node_attr=label):
-        STATS["wl_reject"] += 1
-        return None
+    if mono:
+        if G1.order() != G2.order() or G1.number_of_edges() < G2.number_of_edges():
+            return None
+    else:
+        if G1.order() != G2.order() or G1.number_of_edges() != G2.number_of_edges():
+            return None
+        if sorted(d for _, d in G1.degree()) != sorted(d for _, d in G2.degree()):
+            return None
+        if nx.weisfeiler_lehman_graph_hash(G1, node_attr=label) != nx.weisfeiler_lehman_graph_hash(G2, node_attr=label):
+            STATS["wl_reject"] += 1
+            return None
 
     budget = _steps_budget()
     count = [0]
@@ -77,7 +87,7 @@ def iso_mapping(G1, G2, label="el"):
 
     GM = _GM(G1, G2, node_match=_nm)
     try:
-        ok = GM.is_isomorphic()
+        ok = GM.subgraph_is_monomorphic() if mono else GM.is_isomorphic()
         STATS["max_steps"] = max(STATS["max_steps"], count[0])
         if os.environ.get("EYE_ISO_TRACE", "0") == "1":      # calibrating the budget (diagnostic only)
             print(f"[iso_guard] steps={count[0]} n={G1.order()} iso={ok}", file=sys.stderr, flush=True)
@@ -85,6 +95,10 @@ def iso_mapping(G1, G2, label="el"):
     except _Budget:
         pass
     STATS["vf2_budget_hit"] += 1
+    if mono and G1.number_of_edges() != G2.number_of_edges():
+        STATS["mono_budget_none"] = STATS.get("mono_budget_none", 0) + 1
+        print(f"[iso_guard] monomorphism > {budget} steps ({G1.order()} nodes) -> no map", file=sys.stderr, flush=True)
+        return None
     m = nx.vf2pp_isomorphism(G1, G2, node_label=label)
     STATS["vf2pp_iso" if m is not None else "vf2pp_noniso"] += 1
     print(f"[iso_guard] VF2 > {budget} steps ({G1.order()} nodes) -> VF2++: "

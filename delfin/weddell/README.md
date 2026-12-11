@@ -217,6 +217,20 @@ neither is distributed. With the shipped COD tables every field that reads a
 calibration table may differ from the paper readings, and without a crystal
 folder the crystal-anchored fields report `no-reference`.
 
+## Optional checks after the paper (off by default)
+
+Each switch below is off by default; off, every verdict is byte-identical to
+the eye of the paper (the tests compare against `tests/fixtures/weddell2_base`).
+Turn one on with `export NAME=1`.
+
+| Switch | What it does |
+|--------|--------------|
+| `WEDDELL2_SHORT_BOND` | A bond of the SMILES graph shorter than the low edge of its calibrated band (padded by 0.10 A) is a hard finding; an M-L shell that is short as a whole is flagged as a systematic centre. On 2066 crystal structures it adds 0.5 % false alarms and finds 97.6 % of organic and 55.4 % of M-L bonds shortened by 0.35 A. |
+| `WEDDELL_METHYL_BY_GRAPH` | Methyl groups for the methyl-angle check come from the SMILES graph instead of the geometry, so a CH2 with a displaced H is no longer judged as a methyl. On 2067 crystal structures the false alarms stay the same (24 -> 24). |
+| `WEDDELL2_CORR_SEEDED`, `WEDDELL2_HKI_PRINCIPAL_STARTS` | The build-to-crystal atom correspondence starts from the best alignment, also from the principal axes of both molecules, so it does not depend on a rigid motion of the frame. |
+| `WEDDELL2_POLY_INVARIANT_STARTS`, `WEDDELL2_ML_ANCHOR_VIA_STRUCTURE_MAP` | The high-CN polyhedron search and the M-L anchor do not depend on the frame or the atom order; at a remaining tie the canonically smallest coordination-isomer fingerprint is taken. |
+| `WEDDELL2_SPEC_ORDER_FREE` | The isomer specification maps the SMILES onto a build by one route for every atom order. |
+
 ## Data inputs of the eye
 
 | Input | Where it comes from | Default without it |
