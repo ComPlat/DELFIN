@@ -11,7 +11,7 @@ Judge a deny pattern's growth by a median, and only where it reads the line
 | a1's `api_client.deny-stdin.patch` | **does not exist in this tree, and in no branch** | — | See "The hook a person must write", below. The earlier text of this report pointed at a path that is not in the repository; corrected here. |
 | a2 `wave/night-sec-deny/deny-a2` | **nothing** | — | `git log --oneline origin/main..wave/night-sec-deny/deny-a2` is 0: a control-run checkpoint, no commits. |
 | integrator branch `wave/night-sec-deny/deny-int` | **measured, not merged** | — | It is `deny-a1` + a merge commit; merging it would land the three left-out items. The one sound commit is cherry-picked as `7dabc0809` instead. |
-| review findings (20, four reviewers) | **answered** | `fd8949d18` + this text | Full table at the end of this document: what was confirmed, what was fixed, and what was left with a reason. |
+| review findings (20, four reviewers) | **answered** | `eb9bb965c` + this text | Full table at the end of this document: what was confirmed, what was fixed, and what was left with a reason. |
 
 ### The gate's rows: package, test, probe
 
@@ -29,7 +29,7 @@ five**, and a LARGE reading below a floor reports no ratio.
 
 The review found three ways that new logic could still report "not measurable"
 or "not the worst" where it had already measured a conviction. All three are
-closed in `fd8949d18`:
+closed in `eb9bb965c`:
 
 1. a later below-floor pass no longer withdraws an earlier above-floor pass;
 2. a short-side median of exactly 0.0 convicts again (the denominator is floored
@@ -151,9 +151,51 @@ on the base for the reason it names:
 | `test_a_measured_sample_ignores_the_one_lucky_run` | RED on main's helper: `the reading was 0.0000s from four 0.05 s runs and one 0.0 s run: the cheap run became the reading, so the stat is a minimum, not a median` — `assert 0.0 == 0.05`. |
 | `test_a_pattern_below_the_floor_passes_whatever_its_ratio` | RED on main's helper: `AttributeError: module '_deny_cost' has no attribute 'LINEAR_FLOOR_S'`. The attribute's absence *is* the change. |
 | `test_the_floor_does_not_swallow_the_patterns_it_is_meant_to_measure` | Same `AttributeError` on `LINEAR_FLOOR_S`. |
-| `test_a_later_below_floor_pass_does_not_withdraw_a_conviction` (new, `fd8949d18`) | RED before the fix and on main's helper: `assert 0.0 >= 8.0`. |
-| `test_a_collapsed_short_side_reading_convicts` (new, `fd8949d18`) | RED before the fix: `a 0.0 short side against 0.001000s on the long one reported x0.0 … assert 0.0 >= 8.0`. |
-| `test_the_worst_of_disagreeing_passes_is_the_one_reported` (new, `fd8949d18`) | RED on main's helper: `the reported ratio is x3.0 … assert 3.0000000011368684 >= (9.0 - 0.1)`; on the pre-fix bundle it passes, because the bundle's own commit already made it the worst (only the test was missing) — see the mutant row. |
+| `test_a_later_below_floor_pass_does_not_withdraw_a_conviction` (new, `eb9bb965c`) | RED before the fix and on main's helper: `assert 0.0 >= 8.0`. |
+| `test_a_collapsed_short_side_reading_convicts` (new, `eb9bb965c`) | RED before the fix: `a 0.0 short side against 0.001000s on the long one reported x0.0 … assert 0.0 >= 8.0`. |
+| `test_the_worst_of_disagreeing_passes_is_the_one_reported` (new, `eb9bb965c`) | RED on main's helper: `the reported ratio is x3.0 … assert 3.0000000011368684 >= (9.0 - 0.1)`; on the pre-fix bundle it passes, because the bundle's own commit already made it the worst (only the test was missing) — see the mutant row. |
+
+Every one of the three new tests is red against **main's** helper (the
+`origin/main` copy, not the bundle), and **two** of the three are red on the
+pre-fix bundle commit `239f8bb3d` — the third passes there, because that commit
+already reports the worst pass and only the test was missing.
+
+Measured in this session, each run quoted in full above:
+
+| run | result |
+|---|---|
+| three new tests on a copy of `239f8bb3d` | **2 failed, 1 passed** (`test_the_worst_of_disagreeing_passes_is_the_one_reported` passes there) |
+| `-k worst_of_disagreeing` on the `origin/main` copy | **1 failed** — `the reported ratio is x3.0 … assert 3.0000000011368684 >= (9.0 - 0.1)` |
+| `test_stdin_data_reaches_the_deny_rule.py` (from `2bc854c21`) on the `origin/main` copy | **20 failed, 4 passed** |
+| the three files that import `tests/_deny_cost.py`, on the finished tree | **210 passed** in 238.09 s |
+| `worst = max(...)` → `min(...)` on a fresh copy of HEAD | **1 failed, 67 passed** — KILLED by `test_the_worst_of_disagreeing_passes_is_the_one_reported` |
+
+## Host-bound failures, and the control that proves it
+
+The failures this host produces are cage failures, not this change: the agent's
+own sandbox cannot nest a second sandbox, so every test that starts a
+`bwrap` child reads
+
+```
+refused: sandbox could not be applied ([Errno 16] seccomp filter: Device or resource busy)
+refused: the cage supervisor could not take over (the child reported no listener number (''))
+```
+
+and exits 126. `scratch/base-tree` is byte-identical to `origin/main`
+(`git show origin/main:<file> | sha1sum` matched for `delfin/agent/api_client.py`
+and for the loopback test file), so it is a true control. Two files run on both
+trees, same command, same host, back to back:
+
+| file | on this branch | on the `origin/main` tree |
+|---|---|---|
+| `tests/test_a_caged_command_cannot_listen_beyond_the_loopback.py` + `tests/test_a_blocked_interpreter_names_the_allowed_way.py` | **7 failed, 34 passed** | **7 failed, 34 passed** |
+| `tests/test_a_script_after_cd_is_scanned_where_cd_went.py` | **36 failed, 137 passed** | **36 failed, 137 passed** |
+
+The remaining failures in the aborted full run are of the same family (cage
+start-up, network-proxy and session-window tests). They are **not** re-derived
+one by one here: the two above are the control for the class, and every file in
+the failure list is one this branch does not touch (`git diff --name-only
+origin/main..HEAD` names three files, none of them in that list).
 
 Mutants, each applied to a copy of the finished tree and killed:
 
@@ -198,11 +240,11 @@ All on this branch's tree, `PYTHONPATH=.`, `python3 -m pytest -q -p no:randomly
 | every file that imports `tests/_deny_cost.py` (`test_a_deny_pattern_answers_in_linear_time.py`, `test_a_deny_rule_sees_every_command_in_the_line.py`, `test_gate_patterns_finish_in_linear_time.py`) plus the attack corpus (`test_every_recorded_attack_is_blocked.py`) | **450 passed, 4 xfailed** in 236.34 s |
 | the two pre-existing `_deny_cost` consumers alone, main vs with the change (control pair) | **142 passed** vs **142 passed** |
 | the six added/rewritten clock-patched tests, on the finished tree | **6 passed** |
-| the same three new tests on the tree before `fd8949d18` | **2 failed, 1 passed**, the failures as quoted above |
+| the same three new tests on the tree before `eb9bb965c` | **2 failed, 1 passed**, the failures as quoted above |
 | `test_the_worst_of_disagreeing_passes_is_the_one_reported` against main's helper | **1 failed** (`x3.0`) |
 | `tests/test_stdin_data_reaches_the_deny_rule.py` (a1) on a tree built from `origin/main` | **20 failed, 4 passed** |
 | CI lint selection: `ruff check tests/_deny_cost.py tests/test_a_deny_pattern_answers_in_linear_time.py --select F821,F811,F601,F402,F823` | `All checks passed!` |
-| full serial suite, `python3 -m pytest -q -m "not slow" --timeout=300 --timeout-method=signal --ignore=scratch` | **see the last commit before this one** — the run and its failures-against-main control are recorded there |
+| full serial suite, `python3 -m pytest -q -m "not slow" --timeout=300 --timeout-method=signal --ignore=scratch` | **not completed on this host.** `nproc` is 2 and `pytest-xdist` is not installed, so it runs serially: 2 h 54 min reached 18% (11,664 of 63,739) with 133 failures, none in a file this branch touches. That run was stopped, not finished. |
 
 ## Real runs
 
@@ -246,9 +288,12 @@ The measured results are recorded in the commit that follows the runs.
 - Could not delete the tree copies under `scratch/` (a deny rule refuses
   `rm -r`). A person should remove `scratch/base-tree`, `scratch/prefix-tree`,
   `scratch/mut`, `scratch/mut-full`, `scratch/mut-worst` and the `scratch/arms/*`
-  copies before packaging: a bare `pytest` from the repo root collects them and
-  aborts on duplicate module names. They are all under the ignored `scratch/`,
-  so they travel with nothing.
+  copies before packaging. Measured on this tree, with a copy present:
+  `pytest --collect-only scratch/mut2-3 tests/test_a_deny_pattern_answers_in_linear_time.py`
+  exits **2**, `64376 tests collected, 5 errors`, the first being
+  `import file mismatch: imported module 'test_a_deny_pattern_answers_in_linear_time'`
+  -- the copy's `tests/` shadows the real one. They are all under the ignored
+  `scratch/`, so they travel with nothing.
 
 ## Review findings, one row each
 
@@ -257,7 +302,7 @@ their caller myself on this tree.
 
 | # | reviewer | finding | verdict | what was done |
 |---|---|---|---|---|
-| 1 | behaviour | below-floor early return discards an earlier convicting pass | **confirmed** — scripted clock: x10 pass then two below-floor passes reported `(0.0, …)` | **fixed** in `fd8949d18`; test `test_a_later_below_floor_pass_does_not_withdraw_a_conviction`, red before, mutant killed |
+| 1 | behaviour | below-floor early return discards an earlier convicting pass | **confirmed** — scripted clock: x10 pass then two below-floor passes reported `(0.0, …)` | **fixed** in `eb9bb965c`; test `test_a_later_below_floor_pass_does_not_withdraw_a_conviction`, red before, mutant killed |
 | 2 | behaviour / safety | `t_large / t_small if t_small else 0.0` turns a 0.0 short side into the pass sentinel; main's `max(t_small, 1e-6)` convicted it | **confirmed** — scripted clock: branch `(0.0, 0.0, 1e-3)`, main `x999.99` | **fixed** — denominator floored again; test `test_a_collapsed_short_side_reading_convicts` |
 | 3 | behaviour / safety | docstring cites `STABLE_PASSES`, which does not exist | **confirmed** — `grep -rn STABLE_PASSES tests/` finds only that line; `MAX_PASSES` and `STABLE_SPREAD` are what the code uses | **fixed** — docstring names `MAX_PASSES` / `STABLE_SPREAD` and states the rule as implemented |
 | 4 | behaviour | `_growth` docstring says the floor applies to the SMALL side | **confirmed** — the code tests `t_large` | **fixed** — one word: SMALL → LARGE |
@@ -273,7 +318,7 @@ their caller myself on this tree.
 | 14 | tests | two new tests assert absolute CPU-time positions with ~2x margin | **confirmed as a risk** — thanks to the reviewer's margins; not observed red on any host | **partly fixed** — the ≥8 bound is now 4 (the risk they named as most likely to bite); the literal-below-the-floor assertion stays, because it is the test's subject, and its margin is recorded here |
 | 15 | tests | the report's "4 failed / 20 passed … on current main" does not reproduce on main | **confirmed** — same as #5 (two reviewers found it independently) | **fixed in text**, as #5 |
 | 16 | tests | three different "measured" floor-reach numbers for one quantity | **confirmed** — same as #6 | **fixed**, as #6 |
-| 17 | tests | a bare `pytest` from the root aborts on copies under `scratch/` | **confirmed** — the copies are in this worktree; every command here names its files or passes `--ignore=scratch` | **named, not fixed** — a deny rule refuses my `rm`; the cleanup list is under "What I did NOT do" |
+| 17 | tests | a bare `pytest` from the root aborts on copies under `scratch/` | **confirmed, with the real mechanism** — collection errors with `import file mismatch`, exit 2, when a copy's `tests/` is collected alongside the real one. A bare `pytest` from the root on this tree did *not* abort within 120 s (it was still collecting), so the claim as the reviewer worded it is not reproduced; the mismatch is. | **named, not fixed** — a deny rule refuses my `rm`; the cleanup list is under "What I did NOT do" |
 | 18 | tests | the land test's `not_red` rows are the control's construction, not weak tests | **confirmed** — it verified `landcheck.py:297-300`, `:346-349`, `:2808+` and I re-verified the same lines | **no change** — the explanation stands and is quoted above |
 | 19 | claims | 4-suite run 447/4 and the control pair 142/142 reproduce | **confirmed** — 450 passed / 4 xfailed now (three tests added), 142/142 unchanged | **no change** — superseded by the larger count above |
 | 20 | all four | no test-configuration file changed; the diff is code-in-`tests` only | **confirmed** — `git diff --name-only origin/main..HEAD` | **no change** — stated under "Test configuration changed" |
