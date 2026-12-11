@@ -33303,7 +33303,7 @@ def _undo_store_binds(perms) -> list[str]:
     (``overlay_workspace.protected``) read-only, where they exist: what
     ``undo_changes`` restores from is out of reach of every command, run
     over the overlay or not. The trash's day folders are writable
-    (``trash_paths.writable``). Never raises."""
+    (``trash_paths.writable``). An error fails the cage's construction."""
     return _trash_paths.cage_binds(perms)
 
 

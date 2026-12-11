@@ -139,22 +139,29 @@ def is_protected(path) -> bool:
 
 
 def _roots(perms) -> list[str]:
+    """The session's roots, resolved; of a permission object without a
+    root list, its workspace (as the cages read it)."""
     try:
-        return [str(Path(r).resolve()) for r in perms.all_workspace_roots()]
-    except Exception:
-        return []
+        roots = perms.all_workspace_roots()
+    except (AttributeError, TypeError):
+        roots = [getattr(perms, "workspace", ".")]
+    return [str(Path(r).resolve()) for r in roots]
 
 
 def writable(perms) -> list[str]:
     """The trash directory of each of the session's roots, made: what a
-    cage lets a command write besides the roots. Never raises."""
+    cage lets a command write besides the roots. A trash that cannot be
+    made is left out (the cage then refuses the move); never raises."""
     out: list[str] = []
-    for r in _roots(perms):
-        try:
-            make(r)
+    try:
+        for r in _roots(perms):
+            try:
+                make(r)
+            except OSError:
+                continue
             out.append(trash_dir(r))
-        except Exception:
-            continue
+    except Exception:
+        return []            # fail closed: nothing beyond the roots
     return out
 
 
@@ -181,16 +188,14 @@ def is_own_trash(path, perms) -> bool:
 
 def cage_binds(perms) -> list[str]:
     """bwrap options binding each root's undo store and layers read-only,
-    where they exist. Never raises."""
+    where they exist. An error is the caller's: a cage that could not
+    name the store is not built without it."""
     out: list[str] = []
     for r in _roots(perms):
-        try:
-            for p in protected(r):
-                if os.path.isdir(p) and not os.path.islink(p) and \
-                        not os.path.islink(os.path.dirname(p)):
-                    out += ["--ro-bind-try", p, p]
-        except Exception:
-            continue
+        for p in protected(r):
+            if os.path.isdir(p) and not os.path.islink(p) and \
+                    not os.path.islink(os.path.dirname(p)):
+                out += ["--ro-bind-try", p, p]
     return out
 
 
