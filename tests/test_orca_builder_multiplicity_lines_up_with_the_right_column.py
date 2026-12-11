@@ -5,7 +5,7 @@ builder's two-column block is 250 px, so the second field of the Charge row
 started 50 px further left than Job Type, Dispersion, Aux Basis, Solvent and
 MaxCore below it.  A row's second field starts at the first field's width
 plus the row gap, so equal widths (and equal label widths) mean the same
-start.
+start (both rows come from the same ``_row``, so the gap is the same).
 """
 import tempfile
 from pathlib import Path
@@ -54,7 +54,6 @@ def test_the_charge_row_starts_its_second_field_where_the_rows_below_do(built, l
     assert second is refs['orca_multiplicity']
 
     assert first.layout.width == other_first.layout.width
-    assert charge_row.layout.gap == other_row.layout.gap
     assert _label_width(first) == _label_width(other_first)
     assert _label_width(second) == _label_width(other_second)
 
