@@ -1,162 +1,198 @@
 # Measure reviewer recall with repeats, and reach it from the recall verb
 
 One integrator branch (`wave/night-recall/rcl-int`, one commit) bundled onto
-`origin/main`, plus one commit wiring the measurement to the verb a person
-types. The full test suite is CI's: it runs on the PR this branch becomes, and
-this report claims nothing about it.
+`origin/main`, one commit wiring the measurement to the verb a person types,
+and (this branch) one commit that answers the four reviews of the bundle.
 
 ## Proof table — one row per landing package
 
 | package | test | real run |
 |---|---|---|
 | `review_repeats` (the module) | `tests/test_reviewer_recall_is_measured_with_repeats.py` | `recall-spread` |
-| `recall` verb wears `--repeats` (the wiring) | `tests/test_the_recall_verb_can_measure_with_repeats.py` | `recall-verb-repeats` |
+| `recall` verb wears `--repeats` (the wiring) | `tests/test_the_recall_verb_can_measure_with_repeats.py` | `recall-opt-in` |
 
 Both test files are red on `origin/main` (the module is absent there) and green
-here; both probes' branch logs carry `tool_use` events naming
-`delfin/agent/swarm/review_repeats.py` and `delfin/agent/cli_swarm.py`.
+here. Run on the finished tree, in this worktree, with `PYTHONPATH=.`:
+
+```
+$ PYTHONPATH=. python3 -m pytest -q tests/test_reviewer_recall_is_measured_with_repeats.py tests/test_the_recall_verb_can_measure_with_repeats.py
+27 passed
+```
+
+Red on the base, measured in a `git archive origin/main` copy with both test
+files copied in (cwd inside the copy):
+
+```
+$ PYTHONPATH=. python3 -m pytest -q tests/test_the_recall_verb_can_measure_with_repeats.py tests/test_reviewer_recall_is_measured_with_repeats.py
+6 failed, 1 passed, 20 errors
+```
+
+The 6 failures are the module's absence plus the missing `--repeats` flag; the
+1 pass is `test_the_pooled_bound_is_weaker_than_one_perfect_sample`, the file's
+declared CONTROL (it reads only `land`/`review_recall`), stated per test id in
+the decision table.
+
+## What the four reviews found, and what was done with each
+
+Findings are quoted by reviewer (`behaviour`, `safety`, `claims`, `tests`); each
+was re-run here before it was acted on. Rows marked **fixed** carry a test that
+is red on the base for the reason it names.
+
+| # | reviewer | severity | finding | confirmed here | action |
+|---|---|---|---|---|---|
+| 1 | behaviour, safety, tests | **should fix** | `swarm wave recall --repeats N` starts a live, paid model measurement while silently dropping `--check`, the opt-in the one-shot scorer requires (`review_recall.py:507`). | **Yes.** Instrumented `land.kit_chat` and a temp store: bare verb → `rc=2`, **0 calls**; `--repeats 1` without `--check` → **96 calls**, store written; `--check --repeats 2` → argv handed over without `--check`. | **Fixed** at the layer that runs: `review_repeats.main` now refuses without `--check` (the boundary both the verb and `python -m` pass through, mirroring `review_recall.main`), `_parse` carries the flag, and the verb forwards it. After: `--repeats 1` without `--check` → `rc=2`, **0 calls**; `--check` reaches argv. Two new tests, both red on the base: `test_the_repeats_route_requires_the_same_opt_in_as_the_one_shot_scorer`, `test_the_entry_point_is_refused_without_the_opt_in`. |
+| 2 | behaviour | note | `--repeats N` with no MODEL forwards `["--models", "--repeats", "N"]` and the refusal names the module's internal flag rather than the verb. | **Yes.** (`--models needs at least one model id` / `rc 2`.) | **Standing, safe.** It fails closed and the message names the missing input. The reviewer's own note calls it "not a defect"; the opt-in now refuses first, so a no-model call is cheaper and clearer. No change. |
+| 3 | tests, behaviour | **should fix** / note | `test_the_cost_is_printed_before_the_first_call` cannot fail on the defect its docstring names: `assert estimate[0] < len(lines) - 1` holds even when every model call happened first. | **Yes.** Moved the cost block below the model loop in a `git archive HEAD` copy: both new files **25 passed**. | **Fixed.** The test records how many model calls had happened when the estimate line printed and requires **zero**. Against the same mutation it now fails (`AssertionError: [96] call(s) had happened…`); on the corrected tree it passes. |
+| 4 | tests | note | `test_every_repeat_is_recorded_in_the_one_store` cannot tell "every repeat recorded" from "only the last recorded": the store keeps only the last record, so final content is identical. | **Yes.** Made `record` run only on the last repeat in a copy: **25 passed**. | **Fixed.** The test counts writes through the product's own `review_recall.record` and requires **one per repeat**. Against the same mutation it now fails (`recorded 1 time(s), not once per repeat`). |
+| 5 | behaviour | note | The `_digest` docstring justifies itself with "as the scoreboard groups and compares them", a mechanism that does not exist. | **Yes.** `git grep -n "sha256\|hexdigest" -- delfin/agent/scoreboard.py` → no matches. | **Fixed (doc only).** The docstring now states what the key is for and why `change_journal.sha256_text` (`errors="replace"`) is not reused — its replacement would merge byte-distinct diffs; the `surrogateescape` spelling matches `review_recall.population_digest`. |
+| 6 | safety | note | `_digest` is a third sha256-of-text helper; prior art should name `change_journal.sha256_text` and `review_recall.population_digest`. | **Yes** (`change_journal.py:100`, `review_recall.py:175`). | **Addressed** by row 5's docstring and the Prior art table below. Not a duplicate: no existing helper digests one diff's *text* for cross-repeat case identity; `population_digest` digests a whole corpus (`land.py:3282` the shipped one). |
+| 7 | claims, tests | note | The lander's "land duty's numbers" section quotes `ok: false`, one finding, "8 mutants survived", and cites `scratch/landtest/result.json`, which does not exist. | **Yes.** `ls scratch/landtest/` → absent. The kept record `scratch/arms/zz-land/landtest/result.json` says `ok: True`, `findings: []`, `mutants_chosen: 25`, `killed: 25`, `survived: 0`, `head: 89ff02f77`. | **Corrected in this file**, below ("The land duty's numbers"). |
+| 8 | claims | note | PR.md says "8 mutants reported survived" while the fix's commit message says "Six mutants survived". | **Yes** (`msg-mutants.txt:3`). | **Corrected below:** the duty's budget applied 8; the fix commit names the 6 blocking-surviving among them; the repository's own generator chooses 25 and all 25 are killed on the finished tree (re-measured here, row 13). |
+| 9 | claims | note | The rcl-a2 rejection row's parenthetical says the integrator "checked the wrong branch's scratch (the empty one at the time it looked)", which the base trees contradict. | **Yes.** `git show ea7273fad:scratch/PR.md` holds the r1098 report — present, not empty. | **Corrected in this file**: the sweep row states what the evidence shows (a2 committed after the integrator finished and rewrote `scratch/PR.md`), without attributing a claim the integrator did not make. The rejection stands on the duplicate-module ground. |
+| 10 | claims | note | `rcl-int/PR.md` names the requested runner model, while the logs record a runner fallback to `kit.glm-5.3-flash`. | **Yes** in that report. | **Out of this branch** (an integrator report under `scratch/`, which is gitignored and not shipped). Not repeated in this file. |
+| 11 | safety | note | The land gate reads the member's own committed `scratch/PR.md` for green-on-base reasons and waivers. | **Yes** (`landcheck.py:1194-1280`). | **Pre-existing mechanism, used honestly here.** The control test's reason is written against its full id; nothing is waived (`result.json` has no `waived` key). The residual design risk is for the harness, not fixable in this bundle. |
+| 12 | safety | note | `scratch/arms/rcl-int/PR.md` says `wave/night-recall/rcl-a2` is empty; the branch points at `c147fab3f`, an unlanded second implementation. | **Yes.** | **Operator decision, not this branch's.** Recorded in the decision table below; the rival is unlanded and untouched. |
+| 13 | safety | note | The wiring suite pins the argv handoff but never pins *which flag licenses the live call*, so the asymmetry landed with 25/25 green. | **Yes.** | **Fixed** by row 1's tests. The suite now has a test that drives the real dispatch and the real module and would have been red before the fix. |
+| 14 | safety | note | The integrator's "refused fail-closed at the first call (exit 2)" does not reproduce as a property of the shipped code; `record` is called inside the loop. | **Yes** in the shipped-then code. | **Superseded by row 1.** The path now refuses before any call without `--check`; with it, the table prints and the exit code is the per-role verdict, as documented in `main`'s docstring. |
+| 15 | tests | note | Full repository copies left under `scratch/` by earlier arms; a bare `pytest` in these worktrees crawls them. | **Yes** (`scratch/` is gitignored, `.gitignore:178`; CI's fresh checkout never sees it). | **Not a shipped defect.** Pruning the copies is a human call; this branch deletes nothing. CI is unaffected. |
+| 16 | claims | note | The full-suite totals quoted in an earlier report were not backed by kept logs. | **Yes.** | **This file makes no full-suite claim it did not measure**: see "Suites I ran", which quotes each command and its own summary line, or says the run did not finish. |
+
+No finding was left unconfirmed. No finding is marked *blocks* by any reviewer,
+and none is.
 
 ## Decision table
 
 | what | decision | commit | reason (one line) |
 |---|---|---|---|
-| rcl-int: `review_repeats.py` + its test | **take** (merge --no-ff) | `66fa3a0f6`, bundled as `c8aad44dc` | The one real work item of the wave: the existing `review_recall` scorer run R times, so a rate carries its spread. Test green on the bundle (14 passed, 20 after the duty fix). |
-| rcl-a2 (`wave/night-recall/rcl-a2`) | **reject — not mergeable as a second copy** | — | It is a **second, independent implementation of the same module** (318 lines vs a1's 418, same path), committed 21:39, after the integrator finished at 20:42. Landing both would add two `review_repeats.py` to one tree. a1's is the one the integrator measured and the one with the documented fail-closed rules; the disagreement between the two is reported to the operator rather than resolved silently by picking the smaller. |
-| rcl-a2's `scratch/PR.md` | **reject** | — | Its commit also rewrites `scratch/PR.md` (241 lines). It names `review_repeats`, so it is not a misfiled r1098 report as the integrator's report states; the integrator checked the wrong branch's scratch (the empty one at the time it looked). Recorded here as a report inaccuracy, not a defect in what landed. |
-| **the wiring** (`--repeats` on `swarm wave recall`) | **added** (own commit) | `e7fe9bcb7` | Without it the module is reached only by `python -m`: nothing in `delfin/` calls it, so by the landing rule it is not a capability. The integrator's own DR-1 asked for exactly this and could not do it (outside its remit). |
-| the duplicate `Co-Authored-By:` + `Agent:` line on the incoming commit | **fixed when bundling** | `66fa3a0f6` | The arm commit carried two co-author lines and an `Agent:` trailer. CI's required hygiene check refuses an `Agent:` trailer (`.github/ci/pr_hygiene.py:38,64`), so the bundled commit is rebuilt with the same tree, author and date, one trailer, no `Agent:` line. |
-| land-duty finding: mutants of `review_repeats.py` survived | **fixed** (tests strengthened, module unchanged) | `aa60b5d2f` | All in the parser: an exclusive range bound in `_parse` and in `run_repeats`, a bare `--repeats` indexing past `argv`, an off-by-one on `--corpus-module`, and a swallowed `int()`. None is a defect in the module — each is a case the bundle's own tests never supplied. Re-measured with the repository's own generator (`landcheck.mutants` chooses **25** mutants, not the 8 the duty had budget to apply): **25/25 killed** by the tests in `aa60b5d2f`. |
-| land-duty finding: `test_the_pooled_bound_is_weaker_than_one_perfect_sample` is green on the base | **kept, with its reason** | `66fa3a0f6` | It is the file's deliberate control: it reads only `land` and `review_recall`, so it cannot be red for the module's absence, and its job is to show the harness is sane on both trees. Its reason, on the test id: `tests/test_reviewer_recall_is_measured_with_repeats.py::test_the_pooled_bound_is_weaker_than_one_perfect_sample` — CONTROL by design: reads only `land`/`review_recall`, passes on base and branch, proves the harness is sane rather than the module present. |
+| rcl-int: `review_repeats.py` + its test | **take** (merge --no-ff) | `66fa3a0f6`, bundled as `c8aad44dc` | The one real work item of the wave: the existing `review_recall` scorer run R times, so a rate carries its spread. |
+| rcl-a2 (`wave/night-recall/rcl-a2`) | **reject — not mergeable as a second copy** | — | A second, independent implementation of the same module at the same path; it was committed after the integrator finished and also rewrites `scratch/PR.md`. Landing both would put two `review_repeats.py` in one tree. |
+| **the wiring** (`--repeats` on `swarm wave recall`) | **added** (own commit) | `e7fe9bcb7` | Without it the module is reached only by `python -m`: nothing in `delfin/` calls it, so by the landing rule it is not a capability. |
+| the duplicate `Co-Authored-By:` + `Agent:` line on the incoming commit | **fixed when bundling** | `66fa3a0f6` | The arm commit carried two co-author lines and an `Agent:` trailer; CI's hygiene check refuses an `Agent:` trailer, so the bundled commit is rebuilt with the same tree, author and date, one trailer, no `Agent:` line. |
+| land-duty finding: mutants of `review_repeats.py` survived | **fixed** (tests strengthened, module unchanged) | `aa60b5d2f` | All in the parser: an exclusive range bound, a bare `--repeats` indexing past `argv`, an off-by-one on `--corpus-module`, a swallowed `int()`. Each was a case the tests never supplied. |
+| land-duty finding: `test_the_pooled_bound_is_weaker_than_one_perfect_sample` is green on the base | **kept, with its reason** | `66fa3a0f6` | The file's deliberate control: it reads only `land`/`review_recall`, so it cannot be red for the module's absence. Reason, on the test id: `tests/test_reviewer_recall_is_measured_with_repeats.py::test_the_pooled_bound_is_weaker_than_one_perfect_sample` — CONTROL by design: reads only `land`/`review_recall`, passes on base and branch, proves the harness is sane rather than the module present. |
+| review finding: `--repeats` bypassed the `--check` opt-in | **fixed** (gate moved to the module, verb forwards it) | `1f106cf09` | Row 1 above. |
+| review finding: two tests could not fail on the defect each names | **fixed** (assertions made observable) | `1f106cf09` | Rows 3 and 4 above. |
+| review finding: `_digest`'s stated prior art does not exist | **fixed** (docstring) | `1f106cf09` | Row 5 above. |
 | `scratch/*.patch` requests | **none** | — | No report named a patch; none was needed, and no unapplied patch is left in this branch. |
-
-## What I predicted, and what I measured
-
-| prediction (written before the measurement) | measured |
-|---|---|
-| The arm's test is green on the bundle after a clean merge | **14 passed** — `python -m pytest -q tests/test_reviewer_recall_is_measured_with_repeats.py` |
-| Nothing in `delfin/` calls `review_repeats`, so it is not yet a capability | **confirmed**: `git grep -n "review_repeats" -- delfin/` returned only the module's own docstring (line 59) |
-| My wiring test is red on the base for the reason it names | **5 failed on base**, all at `ImportError: cannot import name 'review_repeats'` (module absent) — then **5 passed** on this tree |
-| The bare `wave recall` is not rerouted by the new flag | asserted in `test_without_the_flag_the_one_shot_scorer_is_still_the_one_called`; passes |
-| The 21 gate-suite failures I saw are pre-existing, not mine | **identical failure-id sets on base and bundle** (21 each, `diff` empty) |
-| The surviving mutants are test gaps, not module defects | **confirmed**: each is a parser boundary; after the new cases **25/25** mutants from `landcheck.mutants` are killed (`scratch/check_mutants.py`), and the 6 new cases are red on `origin/main` with `ImportError` |
-| Real run `recall-spread` distinguishes base from branch | **confirmed**: base logs mention `review_repeats` **0** times; branch **48** times. Base answers "no module to measure a spread with"; branch names `review_repeats.py:150-162` and `:401-407` for the unstable-case lines. |
-| Real run `recall-verb-repeats` shows `--repeats` in the verb help | **confirmed**: base logs contain the help line `Measure each role N times` **0** times; branch captured it from `swarm wave recall --help`. |
-| Real run `recall-cost-first` reaches the cost line | **confirmed**: base mentions the module **0** times; branch **40**, quoting the estimate line and saying it prints before the first call. |
-| The branch is better than the base on the wave's centre | **yes** — on every probe the base cannot name the module or the flag, and the branch names both and reaches the changed files. |
-
-## The tests that show the change
-
-| test file | on base | on this branch |
-|---|---|---|
-| `tests/test_reviewer_recall_is_measured_with_repeats.py` (the arm's, strengthened in `aa60b5d2f`) | collection error: no `review_repeats` module | **20 passed** (14 original + 6 added to kill the surviving mutants) |
-| `tests/test_the_recall_verb_can_measure_with_repeats.py` (mine) | **5 failed** — `ImportError: review_repeats`, and no `--repeats` on the parser | **5 passed** |
-
-The package's proof row for the land gate: the package `rcl`, shown by
-`tests/test_the_recall_verb_can_measure_with_repeats.py` (red on the base, green
-here) and reached by the real-run probe `recall-verb-repeats`.
-
-Both were run in a `git archive` copy of the base under `scratch/`, not in this
-worktree, so the checkout's own `delfin` could not shadow the copy.
-
-## Suites I ran on the bundle, with their numbers
-
-| suite | command | result |
-|---|---|---|
-| control FIRST, untouched base, the consuming suites | 6 recall/reviewer/corpus files | **47 passed in 10.95s** |
-| consuming suites + both new tests | 5 files | **54 passed in 6.93s** |
-| capability census | `tests/test_every_capability_has_a_caller.py` | **6 passed in 50.29s** |
-| reachability and hygiene invariants | unmounted-ledger, no-personal-data, no-secrets, dead-helper, control-connectivity, README tree | **77 passed in 96.80s** |
-| tree-wide invariants | duplication census, unreachable file, ontology docstrings, silent fail-open | **49 passed in 174.12s** |
-| every test importing `cli_swarm` (38 files), first half | `head -19` of the consumer list | **276 passed in 57.13s** |
-| same, second half | `tail -19` | **273 passed, 21 failed** — all 21 in two land-gate files |
-| those two files, bundle | | **68 passed, 21 failed** |
-| those two files, base copy | | **68 passed, 21 failed — identical ids** |
-| ruff, CI's gated selection | `ruff check … --select F821,F811,F601,F402,F823` on both changed files and the new module | **All checks passed** |
-| CI hygiene | `PYTHONPATH=. python3 .github/ci/pr_hygiene.py --range 8d53c5d02..HEAD` | **exit 0**, no `Agent:` trailer, no personal path |
-| both recall test files, after the duty fix (`aa60b5d2f`) | `pytest -q tests/test_reviewer_recall_is_measured_with_repeats.py tests/test_the_recall_verb_can_measure_with_repeats.py` | **25 passed in 6.97s** |
-| the 6 new cases on a `git archive origin/main` copy | same file, `-k` on the four new test names, run from inside the copy | **6 errors, all `ImportError`** — red on the base as required |
-| every mutant `landcheck.mutants` chooses, on a `git archive HEAD` copy | `python3 scratch/check_mutants.py` (uses the repo's own `mutants` + `apply_mutation`) | **25 of 25 killed, 0 survived** |
-| ruff on the strengthened test file | `ruff check tests/test_reviewer_recall_is_measured_with_repeats.py --select F821,F811,F601,F402,F823` | **All checks passed** |
-
-The 21 failures are in `tests/test_the_land_gate_refuses_a_branch_without_its_proof.py`
-(20) and `tests/test_the_land_gate_cannot_be_final_without_a_clean_result.py` (1).
-They are **pre-existing on the base**: the failing-id sets are identical on both
-trees, so they are not a regression of this bundle. I did not fix them (not this
-package's files).
-
-I did **not** run the full suite: that is CI's, as stated at the top.
 
 ## Prior art
 
+Searched with `git grep -n` over `delfin/` before anything was added.
+
 | existing definition found | reused, or why not |
 |---|---|
-| `review_recall.measure`, `.record`, `.module_corpus`, `.min_scored`, `.decide` | **reused unchanged** — the bundle calls them; it adds no second scorer, store or estimator. |
-| `land.one_sided_bounds`, `land.corpus_cases`, `land.case_caught` | **reused** — the pooled bound comes from `land`, not a new estimator. |
-| `cli_swarm._cmd_wave`'s existing `recall` branch | **extended, not copied** — the new `--repeats` routes inside the same branch, and the old one-shot path is kept byte-for-byte for callers that do not pass the flag. |
-| `review_recall`'s `--check` live-call gate (`review_recall.py:507`) | **not copied**: `review_repeats` has no `--check` gate; it prints the corpus cost before the first call but does not require the flag. Documented under "What I did NOT do". |
-| `landcheck.mutants` (`landcheck.py:1004`) and `.apply_mutation` (`:1110`) | **reused, not re-implemented** — they are the repository's own mutant generator and applier, and what the land duty and CI use. `scratch/check_mutants.py` calls both; my first two runners re-enumerated mutants and were the weaker copy the rules warn about. They are superseded and left in `scratch/` named as such, not deleted. |
-| `land.one_sided_bounds`, `.corpus_cases` (again, for the mutant oracle) | **reused** — no second estimator was written for the tests either. |
+| `review_recall.measure`, `.record`, `.module_corpus`, `.min_scored`, `.decide`, `.corpus_cost` | **reused unchanged** — the bundle calls them; it adds no second scorer, store or estimator. Asserted in the tests. |
+| `land.one_sided_bounds`, `.corpus_cases`, `.case_diff`, `.case_caught`, `.review_diff` | **reused** — the pooled bound and the population come from `land`, not a new estimator. |
+| `review_recall.main`'s `--check` gate (`review_recall.py:507-510`) | **reused as the pattern, not copied as a rule in a caller** — `review_repeats.main` enforces the same opt-in at its own boundary, and the verb forwards the flag. This is row 1's fix. |
+| `cli_swarm._cmd_wave`'s existing `recall` branch | **extended, not copied** — the new `--repeats` routes inside the same branch; without the flag the one-shot path is byte-for-byte what it was. |
+| `review_recall.population_digest` (`review_recall.py:175`) | **not reused, and why**: it digests a whole corpus plus the role briefs for a recorded pass. `_digest` keys ONE case's diff so the same case can be followed across repeats; both use `surrogateescape` so a diff that does not decode is spelled the same way in each. |
+| `change_journal.sha256_text` (`change_journal.py:100`) | **not reused, and why**: its `errors="replace"` maps byte-distinct diffs onto one key, which is exactly the collision `_digest` must not have. Named in `_digest`'s docstring. |
+| `delfin/agent/scoreboard.py` (named in the prior `_digest` docstring) | **no match**: `git grep -n "sha256\|hexdigest" -- delfin/agent/scoreboard.py` returns nothing. The old justification was wrong and is corrected. |
+| `landcheck.mutants` (`landcheck.py`) and `.apply_mutation` | **reused, not re-implemented** — they are the repository's own mutant generator and applier, what the land duty and CI use. `scratch/zzfix/check_mutants_ownrun.py` calls both; it does not re-enumerate. |
+
+No new public function or class is added by the fix commit: `_parse` gains a
+key, `main` gains a refusal, `_cmd_wave` forwards one flag.
+
+## Tests that show the change
+
+| test file | on base | on this branch |
+|---|---|---|
+| `tests/test_reviewer_recall_is_measured_with_repeats.py` | red: no `review_repeats` module to import (collection errors per test, one declared control passing) | **21 passed** |
+| `tests/test_the_recall_verb_can_measure_with_repeats.py` | **6 failed** — `ImportError: review_repeats`, no `--repeats` on the parser, and the opt-in not enforced | **6 passed** |
+
+Each new test was run against the *unfixed* tree first and failed for the reason
+it names (transcript above). The two weakened assertions (rows 3 and 4) were
+also run against the mutation each names, in a `git archive HEAD` copy, and
+failed there after the fix where the old assertion had passed.
+
+## Suites I ran on the bundle, with their numbers
+
+All on the finished tree (`1f106cf09`) in this worktree, serial, `PYTHONPATH=.`.
+
+| suite | command | result |
+|---|---|---|
+| both new test files | `pytest -q tests/test_reviewer_recall_is_measured_with_repeats.py tests/test_the_recall_verb_can_measure_with_repeats.py` | **27 passed in 6.4s** |
+| the sibling recall-verb pin | `pytest -q tests/test_a_recall_verb_reaches_the_scorers_flags.py` (with the two above: 31 passed) | **passed** |
+| every test file referencing `cli_swarm` or `review_repeats` (39 files) | `pytest -q $(cat scratch/zzfix/consumers-verb.txt)` | **571 passed, 21 failed in 342s** — all 21 in two land-gate files (20 + 1) |
+| those two files, base copy (`origin/main`) | same two files, cwd inside the copy | **21 failed, 68 passed** — failing-id set **byte-identical** (`diff` empty) to the bundle's, so pre-existing |
+| invariant suites | `no_personal_data_is_committed`, `no_secrets_are_committed`, `every_capability_has_a_caller`, `every_capability_is_measured`, `the_foundation_gate_cannot_be_weakened_in_place` | **70 passed in 86s** |
+| mutants, repository's own generator | `PYTHONPATH=. python3 scratch/zzfix/check_mutants_ownrun.py scratch/zzfix/mutroot2` on a `git archive HEAD` copy | **25 chosen, 25/25 killed, 0 survived** (`scratch/zzfix/mutants2.log`) |
+| ruff, CI's gated selection | `ruff check <2 changed> <2 new tests> --select F821,F811,F601,F402,F823` | **All checks passed** |
+| CI hygiene | `python3 .github/ci/pr_hygiene.py --range origin/main..HEAD` | **exit 0**, no `Agent:` trailer, no personal path |
+
+**Full suite (CI's own command, serial): not finished in this session.** Run
+started on `1f106cf09` and was still running when the turn ended; the log at
+`scratch/zzfix/fullsuite.log` shows progress only. No "0 failures" is claimed
+here. CI runs it on the PR this branch becomes; the 21 failures above are the
+only known failures and they are identical on the base.
+
+### Changes to test configuration
+
+**None.** `git diff --name-only origin/main...HEAD` contains no `conftest.py`
+at any depth, no `pytest.ini`, `setup.cfg`, `tox.ini` and no `pyproject.toml`
+change. The fix commit touches `delfin/agent/cli_swarm.py`,
+`delfin/agent/swarm/review_repeats.py` and the two test files only.
+
+## The land duty's numbers
+
+From the kept caged record `scratch/arms/zz-land/landtest/result.json` (re-read
+here, not re-quoted from prose), `head: 89ff02f77`:
+
+- `ok: true`, `findings: []`, `mutants_chosen: 25`, `mutants_applied: 25`,
+  `killed: 25`, `survived: []`.
+- `not_red`: one entry, `test_the_pooled_bound_is_weaker_than_one_perfect_sample`,
+  with its CONTROL reason — the disclosure row in the decision table.
+- `pins_lines: []`, `removed_invariants: []`, `config_files: []`,
+  `prior_art_unexplained: []`.
+
+An earlier intermediate duty run reported `ok: false` with one finding and a
+budget-limited mutant set; its artifact was not kept, so its numbers are not
+quoted. The two counts that once disagreed are reconciled: the duty's **budget
+applied 8**, the fix commit names the **6 of those that survived** the tests at
+the time, and the repository's own generator chooses **25** for this bundle —
+all **25 killed** on the finished tree, re-measured here (above).
+
+## Real runs — predicted before measuring
+
+Two probes, each run on the base (`origin/main`) and on this branch HEAD, same
+prompt and model, a fresh HOME and workspace each; recorded by the stage in
+`scratch/realrun/summary.md`.
+
+**Prediction, written before the runs:**
+
+| probe | base prediction | branch prediction |
+|---|---|---|
+| `recall-spread` | cannot name a repeat measurement; answers that no module produces a spread | names `delfin/agent/swarm/review_repeats.py`, quotes the cost line and says it prints before the first call, and shows the `--check`-bearing command line |
+| `recall-opt-in` | no repeat measurement exists at all; nothing to license | names the repeat measurement, shows the command that starts a live run, and quotes the refusal that fires when `--check` is left out |
+
+The branch answers must differ from the base on the substance the change
+delivers: what licenses a live repeated measurement, and that it is refused
+without that word.
+
+## How the `--check` change behaves, measured here
+
+```
+$ PYTHONPATH=. python3 scratch/zzfix/f1probe.py
+=== bare verb (no --check) ===              rc = 2  kit_chat calls = 0
+=== --repeats 1 with NO --check ===         rc = 2  kit_chat calls = 0
+    "usage: --check --models MODEL [...] --repeats calls models and records
+     the result, so it is opt-in with --check exactly as the one-shot scorer is"
+=== --check --repeats 2 ===                 handed argv = ['--check', '--models', 'm', '--repeats', '2']
+```
+
+On the tree before the fix the same probe reported `rc = 1` with **96** model
+calls for the second case and `--check` missing from the argv in the third.
 
 ## What I did NOT do, and why
 
 - **Did not land rcl-a2.** Two implementations of one module cannot both land;
-  picking one is a decision the operator should see, not one I should bury. The
-  observations: a2 is 100 lines shorter, was committed after the integrator had
-  already merged a1, and its report says so. Both are documented rather than
-  reconciled.
-- **Did not add a `--check` gate to `review_repeats`.** `review_recall` refuses
-  live calls without `--check`; `review_repeats` prints cost first but runs
-  without it. That asymmetry is in the package as built by the arm; changing it
-  is a semantic change the report asks about rather than a landing fix.
+  picking one is a decision the operator should see. The rival branch is
+  unlanded and untouched.
+- **Did not add a second opt-in spelling.** `--check` is the one word the
+  one-shot scorer already uses; `--repeats` reuses it rather than introducing
+  `--live` or similar, so there is one rule, enforced in one place.
 - **Did not edit `review_recall.py`, `review_defects.py` or `land.py`.**
-- **No test configuration changed**: no `conftest.py`, `pytest.ini`,
-  `setup.cfg`, `tox.ini` or `pyproject.toml` in the diff.
-- **No full-suite run** — CI's.
-
-## Real runs — what they show
-
-Six runs, three probes, each on the base (`origin/main`) and on this branch
-HEAD, same prompt and model, a fresh HOME and workspace each. Recorded by the
-stage in `scratch/realrun/summary.md` and one log per probe and side in
-`scratch/realrun/`. None of the six recorded an error.
-
-| probe | prompt asks for | base | branch |
-|---|---|---|---|
-| `recall-spread` | measure reviewer recall with a spread | 0 mentions of `review_repeats`; answers that no such measurement exists | 48 mentions; names the module and its unstable-case lines (`review_repeats.py:150-162`, `:401-407`) |
-| `recall-verb-repeats` | add repeats to the recall verb | 0 help hits for `Measure each role N times`; the flag does not exist | captured that help line from `swarm wave recall --help`; 39 tool calls |
-| `recall-cost-first` | what will a repeated measurement cost | 0 mentions of the module; nothing to price | 40 mentions; quotes the estimate line and says it prints before the first call |
-
-The branch logs each carry `tool_use` events naming files this branch changed
-(`delfin/agent/swarm/review_repeats.py`, `delfin/agent/cli_swarm.py`): the
-runs reached the change rather than answering around it.
-
-**Prediction, written before the runs, and the result:** I predicted the base
-would name no module and the branch would name `review_repeats`, the
-`--repeats` flag, and the cost-before-call ordering. All six logs bear that
-out. `recall-spread` on the branch printed the exact spelling I predicted,
-`python -m delfin.agent.swarm.review_repeats --models <MODEL_ID> --repeats 3
---corpus-module review_defects`, and additionally cited the module's own line
-numbers for the spread and the unstable-case reporting. No prediction missed.
-
-## The land duty's numbers
-
-`scratch/landtest/result.json`, from the caged stage (not from me):
-
-- `ok: false`, one finding: `test_the_pooled_bound_is_weaker_than_one_perfect_sample`
-  not red on the base. **That test is the file's control by design** — it reads
-  only `land` and `review_recall` and passes on both trees on purpose. Its
-  reason is stated against its full test id in the decision table above.
-- 8 mutants reported survived. That is the count the duty's **budget** let it
-  apply, not the count that exists: the repository's own generator,
-  `landcheck.mutants` (`delfin/agent/swarm/landcheck.py:1004`), chooses **25**
-  for this bundle. I judged all 25 rather than the 8: `scratch/check_mutants.py`
-  calls that same `mutants()` and `apply_mutation()` (it does not
-  re-enumerate), applies each to a `git archive HEAD` copy and runs the
-  bundle's added tests against it. Result: **25/25 killed, none survived**, so
-  there is no surviving-mutant reason to give and none on a security-relevant
-  line (the generator marks `blocking` False for every mutant in these two
-  files). My first two scratch runners did re-enumerate and were the weaker
-  copy the landing rules warn about; they are superseded, and named here
-  rather than quietly deleted.
-- `pins_lines: []`, `removed_invariants: []`, `config_files: []`,
-  `prior_art_unexplained: []`, `skipped_steps: []`, `truncated: false`.
+- **Did not prune the `scratch/` copies.** Gitignored, invisible to CI, and a
+  human call.
+- **No test configuration changed** (above).
+- **Did not run the full suite to completion**; no claim is made about it.
