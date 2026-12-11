@@ -1,0 +1,318 @@
+"""The land gate runs each repository's tests with THAT repository's interpreter.
+
+Measured 2026-12-11 on a run of another repository (its tests import pyarrow
+and torch from its own environment): ``land.PYCI`` was one interpreter for every
+run, so its tests were collected on the gate's own -- pytest exited 4 at
+collection, and the gate reported ``notred: pytest exited 4``, ``mutant: pytest
+exited 4`` and "fails only once merged with current main" as findings about the
+branch. The same tests were green in the right environment (18 and 59 passed).
+
+The interpreter is now a property of the RUN: chosen once where the run is
+started (``mcp_server.h_start``, which ``wave start`` on the command line and
+the ``wave_start`` MCP tool both reach) and recorded as
+``state["test_python"]``; read by every land path through ``gate_python``. A run
+that records none keeps ``land.PYCI``, so a DELFIN run behaves exactly as before.
+
+None of these tests needs a cage, a network or a real pytest: the fake
+interpreter is a REAL executable script that records its own argv, and the gate
+paths are driven through the product entry points (``wave start`` on the command
+line, ``wave_start``'s handler, ``land.test_duty``).
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from delfin.agent import cli_swarm
+from delfin.agent.cli import build_parser
+from delfin.agent.swarm import land, mcp_server, wave
+
+RUN = "run-interp"
+TID = "tid-interp"
+BASE_PRODUCT = "LIMIT = 1\n\n\ndef doubled(value):\n    return value * 2\n"
+NEW_TEST = ("from delfin.mod import doubled\n\n\n"
+            "def test_the_new_module_doubles():\n    assert doubled(2) == 4\n")
+
+_JUNIT = ('<?xml version="1.0"?><testsuites><testsuite name="p" tests="1">'
+          '<testcase classname="tests.test_new" name="test_the_new_module_doubles"/>'
+          '</testsuite></testsuites>')
+
+
+def _fake_interpreter(path: Path) -> Path:
+    """A REAL executable that records its argv and answers as the gate's python.
+
+    ``-c "import pytest"`` exits 0 (so ``gate_python.refusal`` accepts it), and
+    any other call writes the JUnit report an ``--junitxml=`` argument names and
+    exits 0. Every argv is appended to ``<path>.argv.jsonl``, one JSON list per
+    line, so a test reads what the gate actually ran -- no mock stands in for
+    the interpreter, which is the claim under test.
+    """
+    log = _argv_log(path)
+    prog = (
+        "import sys, json, pathlib\n"
+        "args = sys.argv[1:]\n"
+        f"log = {str(log)!r}\n"
+        "with open(log, 'a') as fh:\n"
+        "    fh.write(json.dumps(args) + '\\n')\n"
+        "if args[:2] == ['-c', 'import pytest']:\n"
+        "    sys.exit(0)\n"
+        "for a in args:\n"
+        "    if a.startswith('--junitxml='):\n"
+        "        p = pathlib.Path(a.split('=', 1)[1])\n"
+        "        p.parent.mkdir(parents=True, exist_ok=True)\n"
+        f"        p.write_text({_JUNIT!r})\n"
+        "sys.exit(0)\n")
+    path.write_text(f"#!{sys.executable}\n{prog}", encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+def _argv_log(path: Path) -> Path:
+    return path.with_suffix(path.suffix + ".argv.jsonl")
+
+
+def _recorded(path: Path) -> list[list[str]]:
+    log = _argv_log(path)
+    if not log.exists():
+        return []
+    return [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
+
+
+def _git(repo: Path, *args) -> str:
+    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+@pytest.fixture
+def planted(tmp_path, monkeypatch):
+    """A wave root of the test's own and a planted repository to start a run in."""
+    env = {"GIT_AUTHOR_NAME": "person", "GIT_AUTHOR_EMAIL": "person@example.org",
+           "GIT_COMMITTER_NAME": "person", "GIT_COMMITTER_EMAIL": "person@example.org",
+           "GIT_CONFIG_GLOBAL": str(tmp_path / "gitconfig"), "HOME": str(tmp_path)}
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    root = tmp_path / "waves"
+    root.mkdir()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "delfin").mkdir()
+    (repo / "delfin" / "__init__.py").write_text("")
+    (repo / "delfin" / "mod.py").write_text(BASE_PRODUCT)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "base")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    cfg = dict(wave._DEFAULTS, waves_root=str(root), min_available_gb=0,
+               max_load_per_core=1e9)
+    monkeypatch.setattr(wave, "settings", lambda: dict(cfg))
+    monkeypatch.setattr(wave, "root", lambda: root)
+    monkeypatch.setattr(wave, "_state_path", lambda r: root / r / "state.json")
+    monkeypatch.setattr(wave, "alive", lambda pid: False)
+    monkeypatch.setattr(wave, "_refuse_on_a_login_node", lambda: None)
+    # The member sessions are not this file's question: ``h_start``'s own
+    # recording of the run's state is, and it runs before any member starts.
+    monkeypatch.setattr(wave, "start", lambda run, tasks, repo, **kw:
+                        {"started": [TID], "waiting": []})
+    return {"root": root, "repo": repo}
+
+
+def _state(root: Path) -> dict:
+    return json.loads((root / RUN / "state.json").read_text())
+
+
+def _branch(planted, *, change: bool = True) -> str:
+    """Commit the bundle's change in the planted repo; return its base SHA."""
+    repo = planted["repo"]
+    (repo / "tests").mkdir(exist_ok=True)
+    (repo / "tests" / "test_new.py").write_text(NEW_TEST)
+    if change:
+        (repo / "delfin" / "mod.py").write_text(
+            BASE_PRODUCT.replace("value * 2", "value + value"))
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "the bundle's change")
+    return _git(repo, "rev-parse", "origin/main")
+
+
+def _recorded_run(root: Path, interpreter: str) -> None:
+    (root / RUN).mkdir(parents=True, exist_ok=True)
+    (root / RUN / "state.json").write_text(
+        json.dumps({"test_python": interpreter, "agents": {}}))
+
+
+# -- where the run is started ---------------------------------------------------------
+
+def test_the_command_line_start_records_the_interpreter_the_run_was_given(planted):
+    """``wave start --test-python`` puts the choice in the run's own state.
+
+    Failing input: a start that names an interpreter and a state that does not
+    carry it -- the base's ``h_start`` has no such parameter and writes none.
+    """
+    fake = _fake_interpreter(planted["root"] / "py")
+    tasks = planted["root"] / "tasks.json"
+    tasks.write_text(json.dumps([{"id": TID, "brief": "do it"}]))
+    args = build_parser().parse_args(
+        ["swarm", "wave", "start", RUN, str(tasks), "--repo", str(planted["repo"]),
+         "--no-stages", "--test-python", str(fake)])
+    cli_swarm.run_args(args)
+    assert _state(planted["root"]).get("test_python") == str(fake), (
+        f"the run recorded {_state(planted['root']).get('test_python')!r}: the "
+        "interpreter it was started with is not the one its tests will run on")
+
+
+def test_a_run_started_without_the_field_keeps_the_gates_own(planted):
+    """The CONTROL case: a plain start records no choice. Passes on both trees.
+
+    What it protects on this branch: a start that writes a default into the
+    state anyway would make "the run recorded it" indistinguishable from "the
+    gate's own", and every run would look as if a person had chosen.
+    """
+    tasks = planted["root"] / "tasks.json"
+    tasks.write_text(json.dumps([{"id": TID, "brief": "do it"}]))
+    args = build_parser().parse_args(
+        ["swarm", "wave", "start", RUN, str(tasks), "--repo", str(planted["repo"]),
+         "--no-stages"])
+    cli_swarm.run_args(args)
+    assert "test_python" not in _state(planted["root"]), (
+        "a run started with no interpreter recorded one anyway")
+
+
+def test_the_wave_start_tool_accepts_the_interpreter_and_records_it(planted, capsys):
+    """The MCP ``wave_start`` tool and its handler carry the choice too.
+
+    Failing input: a ``wave_start`` tool whose schema has no such parameter --
+    an orchestrator would have no way to name a run's interpreter at all.
+    """
+    src = Path(mcp_server.__file__).read_text()
+    assert "def wave_start(run: str, tasks: list, repo: str, stages: bool = True," \
+           "\n                   parallel: int = 0, priority: int = 0, " \
+           "test_python: str = \"\")" in src, (
+        "the wave_start tool does not accept test_python: an orchestrator cannot "
+        "name the interpreter a run's tests need")
+    fake = _fake_interpreter(planted["root"] / "py")
+    mcp_server.h_start(RUN, [{"id": TID, "brief": "do it"}], str(planted["repo"]),
+                       False, 0, 0, str(fake))
+    capsys.readouterr()
+    assert _state(planted["root"]).get("test_python") == str(fake), (
+        "the tool's handler did not record the interpreter it was given")
+
+
+# -- where the run's tests are measured -----------------------------------------------
+
+def test_the_duty_calls_the_interpreter_the_run_recorded(planted, monkeypatch):
+    """``land.test_duty`` runs the selection with the RUN's interpreter.
+
+    Failing input: a run whose state names a different interpreter and a duty
+    that calls ``land.PYCI`` anyway -- the base does exactly that, which is the
+    measured defect (a collection failure laid at the branch's door).
+    """
+    fake = _fake_interpreter(planted["root"] / "py")
+    _recorded_run(planted["root"], str(fake))
+    sha = _branch(planted)
+
+    seen: list[list[str]] = []
+
+    def uncaged(cmd, tree, **kw):
+        """Run the argv the gate built, for real: the fake records and answers."""
+        seen.append(list(cmd))
+        return subprocess.run(cmd, cwd=str(tree), capture_output=True, text=True,
+                              timeout=60)
+
+    monkeypatch.setattr(land, "run_branch_code", uncaged)
+    land.test_duty(Path(planted["repo"]), "origin/main", run=RUN, tid=TID,
+                   resolved={"sha": sha, "why": ""})
+    pytest_args = [c for c in seen if c[1:3] == ["-m", "pytest"]]
+    assert pytest_args, f"the duty ran no pytest at all (argv seen: {seen})"
+    assert all(c[0] == str(fake) for c in pytest_args), (
+        f"the duty ran pytest on {sorted({c[0] for c in pytest_args})}, not on the "
+        f"run's interpreter {str(fake)!r}")
+    # ... and the interpreter really executed that argv: the fake logged it.
+    ran = [c for c in _recorded(fake) if c[:2] == ["-m", "pytest"]]
+    assert ran, (f"the run's interpreter never received the pytest argv: "
+                 f"{_recorded(fake)}")
+
+
+def test_a_missing_interpreter_is_reported_and_never_replaced(planted, monkeypatch):
+    """A run whose interpreter does not exist is NOT MEASURED, and it is named.
+
+    Failing input: a run recording a path that does not exist while
+    ``land.PYCI`` is a working interpreter. The base calls ``land.PYCI``; the
+    change must refuse rather than quietly measure on another interpreter.
+    """
+    missing = str(planted["root"] / "no-such-python")
+    _recorded_run(planted["root"], missing)
+    sha = _branch(planted)
+
+    class Answered:
+        returncode, stdout, stderr = 0, "", ""
+
+    called: list[list[str]] = []
+    monkeypatch.setattr(land, "run_branch_code",
+                        lambda cmd, tree, **kw: (called.append(list(cmd)), Answered())[1])
+    got = land.test_duty(Path(planted["repo"]), "origin/main", run=RUN, tid=TID,
+                         resolved={"sha": sha, "why": ""})
+    assert got["ok"] is False, f"a run with no interpreter was measured green: {got}"
+    assert missing in got["why"], (
+        f"the refusal does not name the missing interpreter {missing!r}: {got['why']!r}")
+    assert called == [], (
+        f"the duty ran something anyway ({called}): a missing interpreter was "
+        "replaced by another one instead of being reported")
+
+
+def test_an_interpreter_without_pytest_is_refused_too(planted, tmp_path):
+    """An interpreter that EXISTS but cannot import pytest is refused by name.
+
+    Failing input: a check that accepts any executable file -- ``/bin/true``
+    would then be a valid interpreter and every test would "pass" because
+    nothing ran. The stand-in is a shell script: no pytest, no cage, no network.
+    """
+    from delfin.agent.swarm import gate_python
+    no_pytest = tmp_path / "py-no-pytest"
+    no_pytest.write_text("#!/bin/sh\nexit 1\n")
+    no_pytest.chmod(0o755)
+    why = gate_python.refusal(str(no_pytest))
+    assert why, "an interpreter that cannot import pytest was accepted"
+    assert "pytest" in why and str(no_pytest) in why, why
+    # And the run's path refuses it rather than measuring on another one.
+    _recorded_run(planted["root"], str(no_pytest))
+    assert str(no_pytest) in gate_python.resolved(RUN)[1]
+
+
+def test_no_land_path_reads_the_gate_interpreter_directly():
+    """One helper, one place: every path asks ``gate_python``, none reads ``PYCI``.
+
+    The package names five call sites (``proof_refusal``, ``test_duty``,
+    ``check``, ``landcheck``'s caged pytest, ``patch_coverage``). A sixth one
+    added later that reads the module constant would be invisible to every test
+    above and would go on measuring a foreign repository on the gate's own
+    interpreter -- the measured defect, one path at a time.
+
+    Failing input: any of those five spelling ``PYCI``/``PYOPI`` instead of
+    asking ``gate_python`` -- which is what all five do on the base.
+    """
+    import ast
+    from pathlib import Path
+    root = Path(land.__file__).parent
+    offenders: list[str] = []
+    for name in ("land.py", "landcheck.py", "patch_coverage.py"):
+        src = (root / name).read_text()
+        tree = ast.parse(src)
+        # ``land.py`` DEFINES the constants; a use there is what is looked for,
+        # so the definition's own assignment is skipped by line, not by name.
+        defines = set()
+        for node in tree.body:
+            if isinstance(node, ast.Assign):
+                for t in node.targets:
+                    if isinstance(t, ast.Name) and t.id in {"PYCI", "PYOPI"}:
+                        defines.add(node.lineno)
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Name) and node.id in {"PYCI", "PYOPI"}
+                    and isinstance(node.ctx, ast.Load)
+                    and node.lineno not in defines):
+                offenders.append(f"{name}:{node.lineno} reads {node.id}")
+    assert offenders == [], (
+        "a land path reads the gate's own interpreter instead of the run's: "
+        + "; ".join(offenders))

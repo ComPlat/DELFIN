@@ -51,9 +51,11 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 from ..state_file import write_json_atomic
+from . import gate_python
 
 #: The request a member writes to ask the land stage for the duty. The whole
 #: content is one optional key: the selection is the stage's, not the member's.
@@ -2086,7 +2088,6 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
     call is handed that commit, so nothing a member's worktree configures or a
     sibling moves between two calls changes what "the base" is mid-duty.
     """
-    import time
     base = check_base(base)
     started = time.monotonic()
     cap = configured_budget() if budget_s is None else float(budget_s)
@@ -2206,7 +2207,7 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
         result["prior_art_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
     try:
         _measure(wt, base_sha, result, timeout=timeout, cap=cap, started=started,
-                 caged_pytest=caged_pytest)
+                 caged_pytest=caged_pytest, run=run)
     except Exception as exc:
         # Any exception from the measurement is a measurement NOT MADE -- the
         # reasoning below holds for every cause, not only the ``RuntimeError``
@@ -2602,12 +2603,11 @@ def _record(run: str, tid: str, result: dict) -> None:
 
 
 def _measure(wt, base: str, result: dict, *, timeout: int, cap: float,
-             started: float, caged_pytest=None) -> None:
+             started: float, caged_pytest=None, run: str = "") -> None:
     """Fill ``result`` in place; the temporary trees are removed by the caller.
 
     ``base`` is the base COMMIT :func:`run` resolved once, never a ref name.
     """
-    import time
     from . import land
     if caged_pytest is None:
         caged_pytest = run_caged
@@ -2647,7 +2647,7 @@ def _measure(wt, base: str, result: dict, *, timeout: int, cap: float,
         """
         if not tests:
             return {}
-        got = caged_pytest(land.PYCI, Path(tree), list(tests), tag=tag,
+        got = caged_pytest(gate_python.require(run), Path(tree), list(tests), tag=tag,
                            limit=limit)
         missing = [n for n in expect if not subtree_case(got, n)]
         if missing:

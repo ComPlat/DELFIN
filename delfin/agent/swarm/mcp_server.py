@@ -68,7 +68,7 @@ def h_status(run: str) -> str:
 
 
 def h_start(run: str, tasks: list, repo: str, stages_on: bool = True,
-            parallel: int = 0, priority: int = 0) -> str:
+            parallel: int = 0, priority: int = 0, test_python: str = "") -> str:
     def start():
         if guard._flag().exists():
             raise wave.WaveError("the swarm is stopped (EMERGENCY_STOPPED): clear the stop first")
@@ -77,6 +77,12 @@ def h_start(run: str, tasks: list, repo: str, stages_on: bool = True,
             st = wave.load_state(run)
             st["stages"] = bool(stages_on)
             st["driven"] = True
+            # The interpreter THIS run's tests run on, chosen once here and read
+            # by every land path (``gate_python``). Emptied of the key when the
+            # caller names none, so a run without the field keeps the gate's own.
+            st.pop("test_python", None)
+            if test_python:
+                st["test_python"] = str(test_python)
             try:
                 st["priority"] = int(priority)
             except (TypeError, ValueError):
@@ -312,14 +318,16 @@ def run_server(argv: list[str] | None = None) -> None:
 
     @mcp.tool()
     def wave_start(run: str, tasks: list, repo: str, stages: bool = True,
-                   parallel: int = 0, priority: int = 0) -> str:
+                   parallel: int = 0, priority: int = 0, test_python: str = "") -> str:
         """Start a wave: tasks = [{"id", "brief", "base"?, "provider"?, "model"?,
         "seconds"?, "turns"?, "after"?, "after_min"?, "after_wait_s"?, "collect"?,
         "attach"?, "hide"?, "no_realrun"?}], repo = the git repository. Starts what is
         ready now; the tick starts the rest as their dependencies end. With stages,
         every member that ends gets its real runs and a resume to read them. priority:
-        an integer (default 0); the tick starts the highest-priority ready run first."""
-        return h_start(run, tasks, repo, stages, parallel, priority)
+        an integer (default 0); the tick starts the highest-priority ready run first.
+        test_python: the interpreter THIS run's tests run on (empty: the gate's own),
+        read by every land path -- give it when the repository's tests need their own."""
+        return h_start(run, tasks, repo, stages, parallel, priority, test_python)
 
     @mcp.tool()
     def wave_priority(run: str, n: int) -> str:
