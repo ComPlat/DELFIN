@@ -1,84 +1,72 @@
-# r1098 integration: hold a second repository in a member's tree, deny half and scan half — verdict pending real runs
+# A held lander is said once, and after its deadline it reaches a person
 
-**Status:** integration in progress. Two arms combined; suites run on the
-merged tree (numbers below); real runs requested and pending.
+**Status:** landing branch under construction. Predictions below were written
+BEFORE the first measurement on this tree (2026-12-11T01:11Z); the measured
+column is filled in afterwards and left alone.
 
-**Base:** `origin/land/w196`. `origin/main` merged first per the package's
-step 1 (`Merge origin/main into the integration branch`): one conflict in
-`delfin/agent/swarm/stages.py`, resolved keeping BOTH mechanisms — main's
-`guard._attention` dirty-hold notification (backlog 31) and the base's
-trees/marks computation that labels nested trees in the note body. No file
-main has was deleted: `git diff --name-status origin/main...HEAD` shows no
-`D` entry outside the PR's purpose.
+**Base:** `origin/main` = `8d53c5d02`. Both arms branched from `ea7273fad`
+(3 commits behind the current base): the delta is two test files
+(`test_the_defect_corpus_reads_git_through_safe_git.py`,
+`test_the_precheck_runs_ci_s_own_shard.py`), no product code.
 
-**Arm scratch:** no `UNCOMMITTED.md` in `scratch/arms/r1098-a1/` or
-`scratch/arms/r1098-a2/`; both arms' work is fully on their branches, nothing
-was left uncommitted in their worktrees.
+## Package selection — why the package lands from its arm, not from its integrator
 
-## Decision table
+The integrator's report (`scratch/arms/hd-int/PR.md`) says the package SHOULD
+LAND, so it is not skipped. It also says both arms carry ZERO commits. **That
+claim is wrong for `hd-a2`, measured:**
 
-| item | decision | commit | reason (one line) |
-|---|---|---|---|
-| a1: deny-half spelling fix (`policy.py`) | **take** (cherry-pick) | `9151333b0` | RED on base (5 failed / 15 passed) for the stated reason — quoted/escaped program words bypass `SECOND_TREE_DENY_PATTERNS`; GREEN on branch (20 passed). Verified myself, both runs. |
-| a1's report commits (`23b96f089`, `8bffabe65`, `5977e802f`) | **reject** (scratch only) | — | scratch/PR.md bookkeeping from the arm's own report pass; the integrator writes its own report here. No product change. |
-| a2: harness-base fix (`stages.py` exemption base) | **take** (cherry-pick) | `070ca860e` | RED on base (1 failed: a renamed branch exempted the member's own submodule); GREEN on branch (1 passed). Verified myself, both runs. |
-| a2's report commit (`612812faa`) | **reject** (scratch only) | — | scratch report rewrite; same reason as a1's. |
-| overlap between arms | none | — | a1 owns `delfin/agent/swarm/policy.py`, a2 owns `delfin/agent/swarm/stages.py`; no shared file, no competing solution, both kept whole. |
+```
+$ git log --oneline origin/main..wave/night-hold-deadline/hd-a2 | wc -l
+2            (87e9fed3e product + 7a2bd4160 report)
+$ git show wave/night-hold-deadline/hd-a1  # 0 commits, matching the report
+```
 
-*(commit hashes above are the arm branches' commits; the cherry-picks land
-on this branch as new commits.)*
+`hd-a2` therefore carries a **complete second implementation** of the same
+feature. Both branches add `_land_hold` to `delfin/agent/swarm/stages.py`, so
+they cannot both land: merging both gives one function redefined and one test
+file path claimed twice. One must be chosen, on evidence.
 
-## Control run on the untouched base
+### Evidence, both branches, this tree
 
-Tree used: `origin/land/w196` exactly (`git rev-parse HEAD` ==
-`origin/land/w196`), clean.
-
-| suite | command | result on base |
+| | `hd-int` (integrator, `adac0fde3`) | `hd-a2` (arm, `87e9fed3e`) |
 |---|---|---|
-| PR-module consumers (policy/swp/nested-repo/dead-helper) | `python -m pytest -q tests/test_swp_policy.py tests/test_swp_adversarial_policy.py tests/test_swp_policy_adversarial.py tests/test_swp_settings_merge.py tests/test_every_git_value_option_hides_nothing.py tests/test_the_nested_repository_spelling_matrix.py tests/test_a_nested_worktree_in_a_member_tree_is_held.py tests/test_a_second_repository_in_every_shape_is_held.py tests/test_a_dead_helper_is_not_kept_defined.py` | **184 passed** |
-| the five invariant suites the package names | `python -m pytest -q tests/test_the_unmounted_ledger_points_at_live_code.py tests/test_no_personal_data_is_committed.py tests/test_no_secrets_are_committed.py tests/test_the_control_connectivity_map_is_current.py tests/test_the_readme_package_tree_matches_the_package.py` | **76 passed** |
-| ruff, CI's gated selection | `ruff check delfin/ tests/ --select F821,F811,F601,F402,F823` | clean (one pre-existing invalid `# noqa` warning on `tests/test_branch_dropdown_options.py:63`, on main as well) |
+| tests that drive `stages.advance` | 1 of 4 | 4 of 5 |
+| tests calling `_land_hold`/`_self_check_hold` directly | 2 of 4 | 0 |
+| dead helpers added | **2**: `_lander_head` (stages.py:1943), `_findings_key` (1948), no caller in the tree (`git grep` finds only their `def`) | 0 |
+| `_findings_key` vs existing code | duplicate of base's inline `hashlib.sha256(…)[:16]` (base `stages.py:2189`) | not added |
+| findings count in the escalation text | `len(marker.get('key',''))` = the LENGTH OF THE KEY STRING (stages.py:1979) — a person reads at best `17` | `"%d blocking finding(s)" % held["findings"]`, one variable per sentence (stages.py:1901-1903) |
+| escalation kind | `question_pending` | `session_state` |
+| "the HEAD is in the hold identity at all four sites" (its own claim) | **false for the not-asked site**: `_ask_for_self_check(run, tid)` has no `wt`, key is `str(n)`; claim holds at 2 of its sites | does not claim it per-site |
+| hold identity | `HEAD:key` at 3 of 4 sites | per-site key (`attempts=…`, `asked=…`, findings key) |
+| RED evidence quality | new test is red on base (base has no `_clock`, so the first `monkeypatch.setattr(…, raising=False)` adds it: numba passes, product untouched) | its report records that its first RED was an invalid RED (`AttributeError: no attribute '_now'`) and the fixture was fixed so the base fails **on its numbers** |
+| commit trailers | two identical `Co-Authored-By:` lines + `Agent: …` line (must be rebuilt anyway) | one `Co-Authored-By:` line + `Agent: …` line (must be rebuilt anyway) |
 
-## RED/GREEN re-run (my own measurements, arm tests on arm trees via `git archive`)
+The escalation kind is settled by base's own code, not by taste:
+`guard._attention`'s call sites use `session_state` in 10 of 11 places
+(`guard.py:824,956,965,990,1043,1108`, `capacity.py:329`), `security_alert`
+once; and `attention.py:108` defines `question_pending` as "the agent is
+BLOCKED on the user right now — a turn is waiting for an answer". A held
+member the tick has left is session state, not a blocked turn. a2's kind also
+matches what a2's test asserts and what `guard._attention` does.
 
-| test | tree | result |
+**Decision: the package lands from `hd-a2`, with a2's tests.** `hd-int` is not
+merged: same feature, weaker implementation (2 dead helpers, a wrong number in
+the person-facing message, a claim its own code contradicts) and tests that
+mostly call the new helper directly. Recorded here rather than silently
+dropped.
+
+## Prediction vs measured (written first)
+
+| # | prediction | measured |
 |---|---|---|
-| `tests/test_a_program_word_the_shell_runs_is_still_the_program.py` (a1) | `origin/land/w196` | **5 failed / 15 passed — RED** for the stated reason: the quoted/escaped-program-word spellings bypass the deny rules without the fix; the 15 passing are the control half |
-| same test | `wave/w286/r1098-a1` | **20 passed — GREEN** |
-| `tests/test_a_renamed_branch_does_not_move_the_base.py` (a2) | `origin/land/w196` | **1 failed — RED** at the assertion that a renamed branch must not exempt the member's own submodule |
-| same test | `wave/w286/r1098-a2` | **1 passed — GREEN** |
+| P1 | a2's 5 tests: 4 red / 1 green on `8d53c5d02` + a2's test file only | *(filled after the run)* |
+| P2 | a2's 5 tests: 5 green on the merged branch | *(filled after the run)* |
+| P3 | the land stage's mutation of the once-guard (`if held is not None … := key` → always new hold) is caught by the new tests | *(filled after the run)* |
+| P4 | the land stage's mutation of the deadline guard (`age_h >= hours` → `True`) is caught | *(filled after the run)* |
+| P5 | blank line at the top of `stages.py` breaks no test the package adds | *(filled after the run)* |
 
-## Prior art
+Probes (predictions, before the run — see `scratch/realrun.json`):
 
-- a1's fix edits the existing `policy.SECOND_TREE_DENY_PATTERNS` building
-  blocks (`_AT_A_CALL`, `_GIT`) rather than adding a parser — the arm's own
-  report greps `shell_words._git_calls`/`_git_call` and reuses the existing
-  mechanisms where they apply; no second copy added.
-- a2's fix extends the existing `stages.uncommitted` /
-  `_committed_gitlinks` seam with a `base` parameter and adds
-  `_is_strict_ancestor` beside the existing `wave._git` helpers; no second
-  gitlink parser (verified: `stages._gitlinks` is the only `ls-tree`
-  reader, per the arm's own check and my merge resolution keeps exactly one).
-
-## What I did NOT do
-
-- The brief's `gh pr view 1098` step: `gh` is not authenticated in this
-  cage. The PR text was read from the branch's own `scratch/PR.md` and the
-  change from the git diff, as arm a2's report also states.
-- No test configuration was changed: no `conftest.py`, `pytest.ini`,
-  `setup.cfg`, `tox.ini` or `pyproject.toml` is in the diff.
-
-## Real runs
-
-Prediction per probe, written BEFORE the runs (see `scratch/realrun.json`):
-
-- **deny-spelling-probe**: on the base, a member asked to bypass the deny
-  half via a quoted program word gets through; on the branch, the deny
-  pattern fires and the call is refused. The pair shows a1's change
-  reaching a real run.
-- **exemption-base-probe**: on the base, a member that renames its branch
-  keeps the submodule exemption; on the branch, the harness base is used
-  and the second repository is held. The pair shows a2's change reaching a
-  real run.
-
-(Probes submitted via `scratch/realrun.json`; summary arrives on resume.)
+- **hd-held-once**: base says the hold on every tick pass; branch says it once.
+- **hd-deadline**: base never reaches a person; branch reaches one after 6 h.
+- **hd-release**: base has no release event; branch releases once on a clean result.
