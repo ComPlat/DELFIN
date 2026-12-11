@@ -1106,6 +1106,16 @@ _BASH_DEST_LAST: frozenset[str] = frozenset({
 _BASH_DEST_ALL: frozenset[str] = frozenset({
     "mkdir", "touch", "rm", "rmdir", "tee", "truncate", "shred",
 })
+# Commands that change a file's mode or owner, not its content: every operand
+# after the mode / owner is a write target. ``chmod 000 /etc/hosts`` named no
+# target at all, so the write gate had nothing to hold even where nothing
+# else asks (bypassPermissions). Their targets are reported as metadata-only
+# (``_bash_write_targets(metadata_only=...)``): the read-before-write rule
+# protects a file's content, and ``chmod +x run.sh`` changes none.
+_BASH_DEST_META: frozenset[str] = frozenset({"chmod", "chown", "chgrp"})
+#: Commands whose ``-t DIR`` / ``--target-directory=DIR`` names where they
+#: write; the positional operands are then all sources.
+_BASH_TARGET_DIR_CMDS: frozenset[str] = frozenset({"cp", "mv", "install", "ln"})
 # Options that carry a write destination as their value.
 _BASH_DEST_OPTS: frozenset[str] = frozenset({
     "-o", "--output", "--output-file", "-C", "--directory", "-d",
@@ -3386,7 +3396,8 @@ def _env_creation_dirs(name: str, rest: list) -> "list[str] | None":
     return dirs
 
 
-def _bash_write_targets(cmd: str) -> list[str]:
+def _bash_write_targets(cmd: str,
+                        metadata_only: Optional[set] = None) -> list[str]:
     """Paths a shell command would plausibly WRITE to.
 
     Best-effort and conservative: it recognises redirections, the common
@@ -3401,12 +3412,19 @@ def _bash_write_targets(cmd: str) -> list[str]:
     is. Before that, a write through python was the one file-creating
     form this function could not see at all -- which is half of why an
     interpreter had to be kept off the auto-allow list wholesale.
+
+    ``metadata_only``, when given, receives the targets that only a mode or
+    owner change names (``chmod``/``chown``/``chgrp``) and no other part of
+    the command writes: they pass the same path gate, but the read-baseline
+    rule, which protects content, does not apply to them.
     """
     targets: list[str] = []
+    _meta: set = set()
+    _content: set = set()
     try:
         import shlex
 
-        def _add(tok: str) -> None:
+        def _add(tok: str, meta: bool = False) -> None:
             tok = (tok or "").strip()
             # Quotes are shell syntax anywhere in the word, not only at its
             # ends. Stripping the ends left `"dir"/file` as `dir"/file` --
@@ -3447,6 +3465,7 @@ def _bash_write_targets(cmd: str) -> list[str]:
             if here is not None and not (tok.startswith("/") or tok.startswith("~")):
                 tok = str(here / tok)
             targets.append(tok)
+            (_meta if meta else _content).add(tok)
 
         # The directory the shell is in, per segment: None until a `cd`
         # names one. After a `cd $VAR`, a `cd` into a variable-built path or
@@ -3695,6 +3714,28 @@ def _bash_write_targets(cmd: str) -> list[str]:
                 for a in pos:
                     _add(a)
                 continue
+            if name in _BASH_DEST_META:
+                pos = [a for a in rest if not a.startswith("-")]
+                # The first operand is the mode or the owner, unless
+                # --reference=FILE supplies it or chmod took the mode as an
+                # option (`chmod -w f`): then every operand is a target.
+                if not (any(a.startswith("--reference") for a in rest)
+                        or (name == "chmod" and any(
+                            re.fullmatch(r"-[rwxXst]+", a) for a in rest))):
+                    pos = pos[1:]
+                for a in pos:
+                    _add(a, meta=True)
+                continue
+            if name in _BASH_TARGET_DIR_CMDS:
+                _dirs = [rest[i + 1] for i, a in enumerate(rest[:-1])
+                         if a in ("-t", "--target-directory")]
+                _dirs += [a.split("=", 1)[1] for a in rest
+                          if a.startswith("--target-directory=")]
+                if _dirs:
+                    # Every operand is then a source; none is written.
+                    for a in _dirs:
+                        _add(a)
+                    continue
             if name == "ln":
                 pos = [a for a in rest if not a.startswith("-")]
                 if len(pos) >= 2:
@@ -3726,6 +3767,8 @@ def _bash_write_targets(cmd: str) -> list[str]:
                 _add(pos[-1])
     except Exception:
         return []
+    if metadata_only is not None:
+        metadata_only.update(_meta - _content)
     # De-duplicate, preserve order. Scratch sinks are filtered by the
     # caller, which knows the workspace (a workspace may legitimately live
     # under /tmp, and then its files are not scratch).
@@ -7203,6 +7246,11 @@ def _note_user_named_urls(perms: Any, text: str) -> None:
             url = m.group(0).rstrip(".,;:!?")
             if len(url) > len("https://"):
                 urls.add(url)
+        # A service named in the person's own words ("prüf es an PubChem")
+        # names its official host: it is read unasked, like a URL typed.
+        from .tainted_turn import named_service_hosts
+        for host in named_service_hosts(own):
+            urls.add(f"https://{host}/")
     except Exception:
         return
 
@@ -8843,6 +8891,99 @@ _NETWORK_TOOLS: frozenset[str] = frozenset({
     "web_fetch", "web_search", "remote_trigger", "push_notification",
 })
 
+def _network_session_key(name: str, args: dict) -> Optional[str]:
+    """What one approval of a network call covers for the rest of the
+    session in a locked folder: ``web_search`` (every query; each is still
+    checked for a payload), ``web_fetch:<host>`` (that host), or None for a
+    call asked each time (a trigger, a notification, a fetch without a
+    host)."""
+    base = _bare_tool_name(name)
+    if base == "web_search":
+        return "web_search"
+    if base == "web_fetch":
+        from urllib.parse import urlsplit as _urlsplit
+        try:
+            host = (_urlsplit(str((args or {}).get("url") or "")).hostname
+                    or "").lower().rstrip(".")
+        except ValueError:
+            return None
+        return f"web_fetch:{host}" if host else None
+    return None
+
+
+def _network_session_approved(perms) -> set:
+    """The session's set of :func:`_network_session_key` values a person
+    said yes to (kept on the permissions, which live as long as the
+    session). Never raises."""
+    shared = getattr(perms, "network_answers", None)
+    if isinstance(shared, set):
+        return shared
+    got = getattr(perms, "_network_session_approved", None)
+    if not isinstance(got, set):
+        got = set()
+        try:
+            perms._network_session_approved = got
+        except Exception:  # best-effort: an unsettable object keeps no memory, so every call is asked again
+            pass
+    return got
+
+
+def _ask_network_once(perms, key: Optional[str], ask) -> bool:
+    """Put ``ask()`` to the person unless ``key`` was allowed this session;
+    True for a yes. Calls for the same key wait for the first question's
+    answer instead of opening their own dialog: parallel tool calls and
+    sub-agents each asked for the same host while the first dialog was
+    still open."""
+    if key is None:
+        return bool(ask())
+    approved = _network_session_approved(perms)
+    from . import egress_proxy as _ep
+    with _ep.network_ask_lock(approved, key):
+        if key in approved:
+            return True
+        ok = bool(ask())
+        if ok:
+            approved.add(key)
+        return ok
+
+
+def _invented_url_refusal(url: str, perms, _ep, _wt) -> Optional[str]:
+    """A refusal, without a question, for a URL the model composed whose
+    host nobody knows and whose path carries data; None otherwise.
+
+    Nobody showed such a URL (the caller has already let through what the
+    user typed and what a search or page showed), its host is neither
+    allowed nor named nor allowed earlier this session, and the path holds
+    what the payload check flags. That is the shape of a leak and of a
+    made-up link alike, and neither is a decision for the person: a model
+    produced a dozen such links to a file-proxy host while it meant
+    PubChem, and each became two dialogs (2026-12-09). The person can
+    still have it read by writing the URL in a message."""
+    try:
+        from urllib.parse import urlsplit as _urlsplit
+        host = (_urlsplit(url).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return None
+    if not host:
+        return None
+    why = _wt.url_payload_reason(url)
+    if not why:
+        return None
+    try:
+        proxy = _ep.get_proxy()
+        if (proxy.known(host, perms) or proxy.upload_allowed(host)
+                or f"web_fetch:{host}" in _network_session_approved(perms)):
+            return None
+    except Exception:  # best-effort: no proxy to consult, the host decision that follows asks
+        return None
+    return (f"web_fetch refused without asking: {host} is not a host this "
+            "session knows, nobody showed this URL (not the user, a search "
+            f"result or a fetched page), and its path carries {why}. A "
+            "composed URL like this is not put to the user. For compound "
+            "data and DOIs use verify_source; to find a page, use "
+            "web_search and fetch one of its results.")
+
+
 def _web_egress_refusal(name: str, args: dict, perms) -> Optional[str]:
     """Where a web tool's request goes and what it carries, decided before
     anything is resolved or sent; the refusal, or None to go on.
@@ -8900,6 +9041,10 @@ def _web_egress_refusal(name: str, args: dict, perms) -> Optional[str]:
         except Exception:
             mode = "proxy"
         if mode != "open":
+            invented = _invented_url_refusal(url, perms, _ep, _wt)
+            if invented:
+                _record_security_event("egress_blocked", name, url[:160])
+                return invented
             try:
                 refusal = _ep.get_proxy().settle_fetch(url, perms)
             except Exception as exc:
@@ -12047,6 +12192,12 @@ class KitToolPermissions:
     #: proxy (egress_proxy.user_named_hosts). Shared by reference with
     #: sub-agents, whose prompts never add to it.
     user_named_urls: set = field(default_factory=set)
+    #: The network targets a person allowed for the rest of the session
+    #: (_network_session_key values: "web_search", "web_fetch:<host>").
+    #: Shared by reference with sub-agents (dataclasses.replace), so a yes
+    #: given once covers the delegates the session starts: three research
+    #: sub-agents asked three times for the same host (measured 2026-12-09).
+    network_answers: set = field(default_factory=set)
     #: URLs a web_search result or the text of a page web_fetch returned
     #: showed in this session. A fetch of exactly one of them carries
     #: nothing the model composed, so it skips the host decision and the
@@ -13778,6 +13929,11 @@ def _role_defers(role: str) -> bool:
 _MODULE_TOOL_NAMES: dict[str, frozenset[str]] = {
     "documents": _OFFICE_TOOL_NAMES,
     "notebook": frozenset({"notebook_read", "notebook_edit"}),
+    # A research request names PubChem, a DOI or the literature; with
+    # verify_source deferred the model never saw it and took web_search
+    # and web_fetch for every compound value and DOI instead (2026-12-09:
+    # 12 searches and 8 fetches through a reader proxy, no verify_source).
+    "web": frozenset({"verify_source"}),
 }
 
 
@@ -23127,6 +23283,24 @@ class _DocToolExecutor:
                 pass
         if sig in approved:
             return None
+        # A host the person already allowed this session is read again
+        # without a dialog, as long as the URL carries no data: one
+        # safety-data site came up ten times in one turn, once per page
+        # (2026-12-09). A URL whose query carries encoded data is still
+        # asked, so an instruction in what was read cannot ship data to a
+        # host the person trusted.
+        if base == "web_fetch":
+            _host_key = _network_session_key(base, args)
+            if (_host_key is not None
+                    and _host_key in _network_session_approved(perms)):
+                try:
+                    from . import web_tools as _wt_t
+                    _carries = _wt_t.url_payload_reason(
+                        str(args.get("url") or ""))
+                except Exception:  # best-effort: unjudged URLs are asked
+                    _carries = "unjudged"
+                if not _carries:
+                    return None
         if perms.action_denied_earlier("tainted", sig):
             _record_security_event("denied_again", base, out.label[:120])
             return (f"'{out.label}' was already refused by the user in this "
@@ -23151,6 +23325,12 @@ class _DocToolExecutor:
                                blocked=not ok)
         if ok:
             approved.add(sig)
+            # The person just allowed this host: the host decision that
+            # follows (egress_proxy.settle_fetch) does not ask it again.
+            if base == "web_fetch":
+                _host_key = _network_session_key(base, args)
+                if _host_key is not None:
+                    _network_session_approved(perms).add(_host_key)
             return None
         if self._confirm_timed_out(perms):
             return (f"approval for '{out.label}' TIMED OUT -- the user is "
@@ -24390,6 +24570,34 @@ class _DocToolExecutor:
                     "again — do not retry it or reach the same destination "
                     "another way."
                 )
+            # One yes per target and session: the web search, or one host
+            # for web_fetch. A research turn made 20 dialogs for one search
+            # tool and one host (measured 2026-12-09); the person answered
+            # each the same. What a query or URL carries is still checked
+            # on every call (_web_egress_refusal), and a call the tainted
+            # gate just asked about is not asked a second time.
+            _sess_key = _network_session_key(name, args)
+            _sess_ok = _network_session_approved(perms)
+            _sig = _tool_action_signature(name, args)
+            _named_host = False
+            if _sess_key is not None and _sess_key.startswith("web_fetch:"):
+                try:
+                    from . import egress_proxy as _ep_named
+                    _named_host = _sess_key.split(":", 1)[1] in (
+                        _ep_named.user_named_hosts(perms))
+                except Exception:  # best-effort: an unreadable list asks, as before
+                    _named_host = False
+            if _sess_key is not None and (
+                    _sess_key in _sess_ok
+                    or _named_host
+                    or _sig in (getattr(perms, "_tainted_approved", None)
+                                or ())):
+                _sess_ok.add(_sess_key)
+                if name in ("web_fetch", "web_search"):
+                    _web_refusal = _web_egress_refusal(name, args, perms)
+                    if _web_refusal:
+                        return _web_refusal
+                return None
             if perms.confirm_callback is None:
                 _record_security_event("egress", name, target[:120], blocked=True)
                 return (
@@ -24400,7 +24608,9 @@ class _DocToolExecutor:
                 )
             preview = f"{name} -> {target[:400]}"
             try:
-                ok = bool(_ask_confirm(perms, name, args, preview))
+                ok = _ask_network_once(
+                    perms, _sess_key,
+                    lambda: _ask_confirm(perms, name, args, preview))
             except Exception as exc:
                 return f"confirm_callback raised: {exc}"
             _record_security_event("egress", name, target[:120], blocked=not ok)
@@ -24416,6 +24626,8 @@ class _DocToolExecutor:
                 return (f"user denied '{name}'. Do NOT retry it or reach the "
                         "same destination another way."
                         + self._said_why(perms))
+            if _sess_key is not None:
+                _sess_ok.add(_sess_key)
             return None
 
         if name in ("web_fetch", "web_search"):
@@ -25782,13 +25994,10 @@ class _DocToolExecutor:
             # scan applied but with the WORKSPACE boundary missing. Under a
             # locked scope that is the whole promise, routed around by
             # naming a different server.
-            gate_err = self._gate_bash_read_paths(
-                cmd, perms, str(args.get("cwd") or args.get("workdir")
-                                or args.get("working_directory") or ""))
-            if gate_err is not None:
-                return gate_err
-            return self._gate_bash_write_targets(
-                cmd, {**args, "command": cmd}, perms)
+            return self._gate_bash_paths(
+                cmd, {**args, "command": cmd}, perms,
+                str(args.get("cwd") or args.get("workdir")
+                    or args.get("working_directory") or ""))
 
         # (1b) Network tools by base name. Native web_fetch asked under a
         # locked scope while mcp__<server>__web_fetch did not, which is the
@@ -27402,6 +27611,21 @@ class _DocToolExecutor:
             return {}
         return out
 
+    def _gate_bash_paths(
+        self, cmd: str, arguments: dict, perms: "KitToolPermissions",
+        cwd: str = "",
+    ) -> Optional[str]:
+        """The two path gates a shell command passes after the permission
+        gate and before it runs: the files it reads (``cwd`` is where it
+        starts) and the files it writes. One call for the native ``bash``
+        and ``bash_background`` executors and an MCP shell tool, so the
+        three run the same pair in the same order. Returns the refusal
+        (a JSON error string) or None."""
+        gate_err = self._gate_bash_read_paths(cmd, perms, cwd)
+        if gate_err is not None:
+            return gate_err
+        return self._gate_bash_write_targets(cmd, arguments, perms)
+
     def _gate_bash_write_targets(
         self, cmd: str, arguments: dict, perms: "KitToolPermissions"
     ) -> Optional[str]:
@@ -27435,7 +27659,8 @@ class _DocToolExecutor:
                     "does with it. The refusal covers the file, not the tool "
                     "that asked — ask the user what they want changed."
                 )})
-            targets = _bash_write_targets(cmd)
+            metadata_only: set = set()
+            targets = _bash_write_targets(cmd, metadata_only=metadata_only)
             cwd_arg = str(arguments.get("cwd", "") or "")
             base = perms.workspace
             if cwd_arg:
@@ -27460,7 +27685,23 @@ class _DocToolExecutor:
             if not targets:
                 return None
             for target in targets:
-                path = Path(target).expanduser()
+                try:
+                    path = Path(target).expanduser()
+                except RuntimeError:
+                    # ``~+`` / ``~-`` / ``~user``: bash resolves them (the
+                    # cwd, the previous cwd, another home), Python cannot. A
+                    # target this gate cannot place is refused in every mode;
+                    # the outer handler would let it (and the targets after
+                    # it) through.
+                    _record_security_event(
+                        "shell_write_unresolved", "bash", cmd[:80],
+                        blocked=True)
+                    return json.dumps({"error": (
+                        f"blocked: this command would write to '{target}', "
+                        "a path that cannot be checked against the "
+                        "workspace boundary. Spell it as a relative path "
+                        "inside your workspace."
+                    )})
                 if not path.is_absolute():
                     path = Path(base) / path
                 if _is_ephemeral_sink(path, getattr(perms, "workspace", None)):
@@ -27477,9 +27718,19 @@ class _DocToolExecutor:
                         "output to stdout) and report what you could not "
                         "run."
                     )})
-                stale = self._bash_target_needs_a_read(path, perms)
-                if stale is not None:
-                    return stale
+                # The boundary before the read baseline: a target outside
+                # every root goes straight to the write gate, which refuses
+                # it in every mode, bypassPermissions included. It is not
+                # offered a read_file first, which would only lead to the
+                # same refusal (`rm /etc/hosts` was answered "read it
+                # first"). A mode or owner change (metadata_only) alters no
+                # content, so the read baseline does not apply to it.
+                _, outside = self._resolve_in_workspace(
+                    str(path), perms, for_read=True)
+                if outside is None and target not in metadata_only:
+                    stale = self._bash_target_needs_a_read(path, perms)
+                    if stale is not None:
+                        return stale
                 gate = self._gate_write_path(
                     str(path), perms, "bash", {"command": cmd})
                 if gate is not None:
@@ -27687,12 +27938,8 @@ class _DocToolExecutor:
         cmd = arguments.get("command", "") or ""
         description = arguments.get("description", "") or ""
 
-        gate_err = self._gate_bash_read_paths(
-            cmd, perms, str(arguments.get("cwd") or ""))
-        if gate_err is not None:
-            return gate_err
-
-        gate_err = self._gate_bash_write_targets(cmd, arguments, perms)
+        gate_err = self._gate_bash_paths(
+            cmd, arguments, perms, str(arguments.get("cwd") or ""))
         if gate_err is not None:
             return gate_err
 
@@ -28213,10 +28460,7 @@ class _DocToolExecutor:
         cwd_arg = arguments.get("cwd", "") or ""
         timeout_s = int(arguments.get("timeout_s", 24 * 3600) or 24 * 3600)
 
-        gate_err = self._gate_bash_read_paths(cmd, perms, str(cwd_arg))
-        if gate_err is not None:
-            return gate_err
-        gate_err = self._gate_bash_write_targets(cmd, arguments, perms)
+        gate_err = self._gate_bash_paths(cmd, arguments, perms, str(cwd_arg))
         if gate_err is not None:
             return gate_err
         _host_hit = _kill_targets_host_process(cmd)

@@ -105,6 +105,94 @@ def _command_words(cmd: str) -> list:
     return out
 
 
+#: git's own options that carry a value, so the subcommand is not mistaken
+#: for one of their arguments.
+_GIT_GLOBAL_OPTS_WITH_VALUE = frozenset({
+    "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path",
+})
+
+#: ``alias.<name>=<sub>`` -- the only ``-c`` value that changes which
+#: subcommand runs. A bare name on each side; anything else is left to fail
+#: closed.
+_GIT_ALIAS_ASSIGN = re.compile(r"^alias\.([A-Za-z0-9_-]+)=([A-Za-z0-9_-]+)$")
+
+
+def _git_subcommand(rest: list) -> str:
+    """The subcommand in a git argument list, or "" when there is none.
+
+    Also resolves a ``-c alias.<name>=<sub>`` given on the SAME command line:
+    ``git -c alias.c=clone c a b`` runs ``clone``, so the subcommand is what
+    the alias expands to, not the alias name. Measured 2026-12-07: the parser
+    answered ``"c"`` for that call, so a rule keyed on ``clone`` let it
+    through. An alias whose body is shell text (``alias.x='!git clone'``,
+    ``alias.x='status; clone'``) is not resolved here -- it answers the alias
+    name, which no list of subcommands calls harmless.
+    """
+    i, sub, _ = _git_call(rest)
+    return sub
+
+
+def _git_call(rest: list) -> tuple[str, str, list]:
+    """``(program, subcommand, args)`` of one git argument list.
+
+    ``program`` is the word the call runs (``git``, or what a
+    ``-c alias.<n>=<sub>`` on the same line makes it), ``subcommand`` the
+    word that decides what it does, and ``args`` the rest of the line with
+    the global options already resolved away -- the value ``-C``/``-c``
+    carried is not an argument, so it is not one here.
+
+    A subcommand alone is not enough for a deny pattern: ``worktree add`` and
+    ``init --bare`` are rules about the FLAG or the VERB after it, so the
+    caller gets the whole call, not one word.
+    """
+    aliases: dict[str, str] = {}
+    args: list = []
+    i = 0
+    program = "git"
+    while i < len(rest):
+        arg = rest[i]
+        if arg == "-c" and i + 1 < len(rest):
+            m = _GIT_ALIAS_ASSIGN.match(rest[i + 1])
+            if m:
+                aliases[m.group(1)] = m.group(2)
+            i += 2                  # a config, not an argument
+            continue
+        if arg.startswith("-c") and len(arg) > 2:
+            m = _GIT_ALIAS_ASSIGN.match(arg[2:])
+            if m:
+                aliases[m.group(1)] = m.group(2)
+            i += 1
+            continue
+        if not arg.startswith("-"):
+            sub = aliases.get(arg, arg)
+            program = aliases.get(program, program)
+            return program, sub, args + list(rest[i + 1:])
+        if "=" not in arg and arg in _GIT_GLOBAL_OPTS_WITH_VALUE:
+            i += 2                  # the option AND its value: a destination,
+                                    # not something the call does
+            continue
+        args.append(arg)            # --bare, --no-pager: the reach it carries
+        i += 1
+    return program, "", args
+
+
+def _git_calls(cmd: str) -> list:
+    """Every git call *cmd* runs, as ``(subcommand, flags)``: the global
+    options before the subcommand, and the flags after it.
+
+    Only a REAL call yields an entry. *cmd* may be the whole line or one of
+    its views; a view that mentions git inside a quoted argument
+    (``grep -rn "git clone" docs/``) yields nothing, because
+    :func:`_command_words` names ``grep`` as the program there.
+    """
+    out = []
+    for w in _command_words(cmd or ""):
+        if w and w[0] == "git":
+            _, sub, args = _git_call(w[1:])
+            if sub:
+                out.append((sub, list(args)))
+    return out
+
 
 def _split_shell_segments(cmd: str) -> list[str]:
     """Split a shell command into the segments chained by ``||``, ``&&``,

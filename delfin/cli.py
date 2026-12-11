@@ -1682,6 +1682,7 @@ def main(argv: list[str] | None = None) -> int:
         return _chain_main(arg_list[1:])
 
     _load_full_cli_dependencies()
+    from delfin.workflows.gpu_stage import GlobalOptStageDone
 
     if arg_list and arg_list[0] == "cleanup":
         return _run_cleanup_subcommand(arg_list[1:])
@@ -1968,6 +1969,22 @@ def main(argv: list[str] | None = None) -> int:
     run_control_text, run_geometry_text = _run_inputs_as_read(control_file_path, config)
     if RECALC_MODE:
         _note_control_change(config, workspace_root, run_control_text, run_geometry_text)
+
+    # Write the run's provenance record NOW, before the pipeline starts.
+    # Everything it needs is on disk at this point (CONTROL, the geometry, the
+    # DELFIN commit), and everything it records is what the run is ABOUT to be
+    # made from. Until this call existed, the record was written only at the
+    # end of the run, so a crash or a wall-time kill left no record at all --
+    # exactly when a person needs to know what the crashed run was computing.
+    # The record is marked phase="running" and replaced by a phase="complete"
+    # one when the run finishes, which names it in resumed_from.
+    try:
+        from delfin.provenance_record import begin_record
+
+        begin_record(workspace_root)
+        logger.info("PROVENANCE.json started at %s (phase=running)", workspace_root)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Failed to start PROVENANCE.json: %s", exc, exc_info=True)
 
     # Populate optional flags with safe defaults so reduced CONTROL files remain usable
     try:
@@ -2363,11 +2380,13 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:  # noqa: BLE001
             logger.warning("Failed to generate DELFIN_Data.json: %s", exc, exc_info=True)
 
-        # Auto-write PROVENANCE.json alongside the run's DELFIN_Data.json
+        # Auto-write PROVENANCE.json alongside the run's DELFIN_Data.json.
+        # finish_record stamps phase="complete" and names the provisional
+        # record (written at the top of this function) in resumed_from.
         try:
-            from delfin.provenance_record import build_record, write_record
+            from delfin.provenance_record import finish_record
 
-            write_record(build_record(workspace_root), workspace_root)
+            finish_record(workspace_root)
             logger.info("PROVENANCE.json written to %s", workspace_root)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Failed to write PROVENANCE.json: %s", exc, exc_info=True)
@@ -2392,6 +2411,12 @@ def main(argv: list[str] | None = None) -> int:
         # still belong to the CONTROL recorded before it.
         if run_control_text is not None and (not RECALC_MODE or smart_recalc.smart_mode_enabled()):
             recalc_control.record_completed_run(workspace_root, run_control_text, run_geometry_text)
+        return _finalize(0)
+    except GlobalOptStageDone as done:
+        # The GPU job of an MLIP GOAT run ends here; the CPU job after it
+        # runs the rest (delfin/workflows/gpu_stage.py). Not a completed
+        # run: nothing is recorded for recalc_control.
+        logger.info("%s", done)
         return _finalize(0)
     except KeyboardInterrupt:
         logger.warning("Execution interrupted by user; shutting down...")

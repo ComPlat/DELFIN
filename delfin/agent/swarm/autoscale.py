@@ -16,7 +16,13 @@ cheap question and the members ask expensive ones.
 
 So the tick asks the members, once per ``interval_s``:
 
-  * stalls -- a turn whose first token never arrived within ``slow_s``;
+  * stalls -- a turn whose first token never arrived within ``slow_s``, OR a
+    request the endpoint cut before the model started (a ``no_first_byte`` row
+    in the friction ledger) and that the client then retried. Both are the
+    endpoint not answering; the second leaves no turn record because the turn
+    survived, so reading turn records alone read 0 on it. Which ledger rows
+    count is ``capacity.stall_witnesses``' decision, shared with the per-model
+    report so the size and the report cannot disagree about one member;
   * slow answers -- a turn whose FIRST TOKEN took ``slow_s`` or more. The
     whole turn's wall time is not the signal: it counts the member's own
     tool rounds, so a busy member on a healthy endpoint always exceeds it.
@@ -78,6 +84,43 @@ def _now() -> float:
     return time.time()
 
 
+def settings_block(cfg: dict | None, name: str, defaults: dict,
+               clamps: dict) -> dict | None:
+    """One ``agent.swarm`` settings block over its defaults, or ``None``.
+
+    The ONE reader for the two sizing blocks -- ``agent.swarm.autoscale`` and
+    ``agent.swarm.capacity`` -- because they were a copy of each other, and a
+    copy of a clamp is a clamp that drifts: the four numbers both blocks share
+    (``min``, ``max``, ``interval_s``, ``slow_s``) are clamped here, in one
+    place, so a person setting either block gets the same reading.
+
+    ``None`` means OFF, and off is the shipped state for both: the block is
+    absent, or it is not a dict. A dict -- even an empty one -- turns it on,
+    with ``defaults`` filled in for whatever it leaves out. A key the person
+    left out or set to ``None`` takes its default; every other value is passed
+    through the matching entry of ``clamps``, which raises on a value that is
+    not a number rather than reading it as 0 -- a typo must not set a size.
+
+    ``min`` is clamped before ``max`` is, and ``max`` is clamped UP to ``min``:
+    a ``max`` below ``min`` is a block a person mis-typed, and reading it
+    literally would decide a size below the floor.
+    """
+    own = (cfg if cfg is not None else wave.settings()).get(name)
+    if not isinstance(own, dict):
+        return None
+    out = dict(defaults)
+    for key in defaults:
+        if own.get(key) is not None:
+            out[key] = own[key]
+    out["min"] = max(1, int(out["min"]))
+    out["max"] = max(out["min"], int(out["max"]))
+    out["interval_s"] = max(10.0, float(out["interval_s"]))
+    out["slow_s"] = max(1.0, float(out["slow_s"]))
+    for key, floor in clamps.items():
+        out[key] = floor(out[key])
+    return out
+
+
 def config(cfg: dict | None = None) -> dict | None:
     """The autoscale settings, or ``None`` when it is off.
 
@@ -86,19 +129,8 @@ def config(cfg: dict | None = None) -> dict | None:
     A dict -- even an empty one -- turns it on, with the defaults above
     filled in for whatever it leaves out.
     """
-    own = (cfg if cfg is not None else wave.settings()).get("autoscale")
-    if not isinstance(own, dict):
-        return None
-    out = dict(_DEFAULTS)
-    for key in _DEFAULTS:
-        if own.get(key) is not None:
-            out[key] = own[key]
-    out["min"] = max(1, int(out["min"]))
-    out["max"] = max(out["min"], int(out["max"]))
-    out["interval_s"] = max(10.0, float(out["interval_s"]))
-    out["per_key"] = max(1, int(out["per_key"]))
-    out["slow_s"] = max(1.0, float(out["slow_s"]))
-    return out
+    return settings_block(cfg, "autoscale", _DEFAULTS,
+                      {"per_key": lambda v: max(1, int(v))})
 
 
 # -- where the decisions live ---------------------------------------------------------
@@ -172,23 +204,65 @@ def live_cap(cfg: dict | None = None) -> int:
 
 # -- the members' own records ---------------------------------------------------------
 
-def _member_index() -> dict:
-    """``{(run, member): {"provider", "key"}}`` over every run's state.
+def member_index(fields: tuple[str, ...] = ("provider", "key", "model")) -> dict:
+    """``{(run, member): {field: value}}`` over every run's state, read once.
 
     The turn records say which run and member they served but not which
-    credential that member ran on; the state does. Joined here rather than
-    passed, so a member that ended during the interval still resolves.
+    credential or model that member ran on; the state does. Joined here rather
+    than passed, so a member that ended during the interval still resolves.
+
+    ``provider`` and ``model`` are what the member's TASK was started with;
+    ``key`` is the credential its agent record was assigned (``wave._state``
+    writes it beside ``pid``, not inside ``task``). Each field is read from the
+    record that owns it: projecting every field from ``task`` silently blanked
+    the credential and emptied ``by_key`` (measured 2026-12-06).
+
+    ONE reader for every consumer: ``_tally`` needs the credential a refusal
+    charged, ``capacity.measure`` needs the model a member was STARTED with, and
+    both used to walk ``wave.runs()`` and ``wave.load_state`` themselves. On a
+    tick that had both settings on, that join was resolved four times (measured
+    2026-12-06); one walk hands the same dict to both decisions.
     """
     out: dict = {}
     for run in wave.runs():
         for tid, a in (wave.load_state(run).get("agents") or {}).items():
             task = a.get("task") if isinstance(a.get("task"), dict) else {}
-            out[(run, tid)] = {"provider": str(task.get("provider") or ""),
-                               "key": str(a.get("key") or "")}
+            out[(run, tid)] = {
+                f: str((a if f == "key" else task).get(f) or "") for f in fields}
     return out
 
 
-def member_records(since: float, until: float) -> list[dict]:
+def shared_index():
+    """A once-only reader of :func:`member_index`, for one tick's decisions.
+
+    The tick hands the SAME reader to both decisions -- the swarm-wide size and
+    the per-model caps -- so a tick where both decide walks every run's state
+    once. The walk happens on the first call, not when the reader is made: a
+    tick where both decisions answer ``waiting`` (most ticks, since the guard
+    ticks every 60 s and a decision acts once per ``interval_s``) walks it zero
+    times, as it did while each decision read the join for itself.
+
+    A walk that raises is not remembered: the exception reaches the decision
+    that asked, inside that decision's own ``try``, so an unreadable state file
+    costs that decision and never the tick.
+    """
+    memo: list = []
+
+    def once() -> dict:
+        if not memo:
+            memo.append(member_index())
+        return memo[0]
+    return once
+
+
+def resolve_index(index) -> dict:
+    """The member join a caller handed down: a dict, a reader, or nothing."""
+    if index is None:
+        return member_index()
+    return index() if callable(index) else index
+
+
+def member_records(since: float, until: float, index=None) -> list[dict]:
     """Every turn/request record a swarm member wrote in ``(since, until]``.
 
     A member's row names the run and the member it served, and only rows
@@ -211,7 +285,11 @@ def member_records(since: float, until: float) -> list[dict]:
     """
     from delfin.agent import turn_metrics as tm
     root = Path(getattr(tm, "_DIR"))
-    index = _member_index()
+    # The join is read here only when the caller did not pass one: the tick
+    # resolves it once for both decisions and hands the same dict down, so a
+    # tick with both settings on walks every run's state once, not four times
+    # (measured 2026-12-06).
+    index = resolve_index(index)
     _runs = {run for run, _tid in index}
     out: list[dict] = []
     #: (run, session) -> the members whose OWN rows that session's file holds.
@@ -346,7 +424,8 @@ def kind_of(entry: dict, slow_ms: float) -> str:
     return "slow" if ttft_ms >= slow_ms else ""
 
 
-def _tally(entries: list[dict], index: dict, slow_ms: float) -> tuple[dict, dict, dict]:
+def _tally(entries: list[dict], index: dict, slow_ms: float,
+           cut: dict) -> tuple[dict, dict, dict]:
     """Count the three signals overall, per provider and per key.
 
     A stall is counted once per MEMBER (:func:`member_key`), the unit
@@ -354,11 +433,39 @@ def _tally(entries: list[dict], index: dict, slow_ms: float) -> tuple[dict, dict
     two turns is one stall in both rows a person reads. Slow answers and
     refusals stay per record -- each is one request the endpoint answered late
     or refused.
+
+    ``cut`` is ``capacity.stall_witnesses``' answer -- the members a
+    ``no_first_byte`` ledger row makes stalled, as ``{(run, member): model}``.
+    A stalled member is therefore one stall for the size as well as for the
+    report, whatever the endpoint did to it: the turn records alone miss the
+    request that was cut before the first token and then retried, which is the
+    shape ``capacity``'s own stall rule was written for. WHICH rows count is
+    decided in that ONE function; this is that window's answer
+    (``capacity.stall_witnesses``, asked by :func:`step`), passed in rather than
+    asked for again -- the same answer, one window. These members stay
+    attributed to their own provider and key, because the endpoint that cut the
+    request is the endpoint to back off from.
     """
     counts = {"stall": 0, "slow": 0, "rate_limit": 0}
     by_provider: dict = {}
     by_key: dict = {}
     stalled: set = set()
+    # One stall per member, counted ONCE each: a member that stalled a turn AND
+    # had a request cut is one stalled member, not two (the union
+    # ``capacity.measure`` counts). Seeded first so that the turn-record loop
+    # below can only add members, never count one twice.
+    for pair in list(cut):
+        stalled.add(pair)
+    for pair in stalled:
+        who = index.get(pair, {})
+        provider = str(who.get("provider") or "unknown")
+        key = str(who.get("key") or "")
+        counts["stall"] += 1
+        for bucket, name in ((by_provider, provider), (by_key, key)):
+            if not name:
+                continue
+            slot = bucket.setdefault(name, {"stall": 0, "slow": 0, "rate_limit": 0})
+            slot["stall"] += 1
     for e in entries:
         kind = kind_of(e, slow_ms)
         if not kind:
@@ -429,13 +536,23 @@ def _step_size(n: int) -> int:
 
 
 def step(lim: dict, *, outside: str = "", live: list[dict] | None = None,
-         host: tuple | None = None, now: float | None = None) -> dict:
+         host: tuple | None = None, now: float | None = None,
+         index=None, cut: dict | None = None) -> dict:
     """One decision, at most every ``interval_s``; the tick's call.
 
     ``lim`` is the guard's limits (its envelope is the ceiling here too),
     ``outside`` what ``guard.outside_envelope()`` answered this tick, and
     ``live``/``host`` the member list and host readings it already took, so
     the decision and the guard read the same numbers in the same pass.
+    ``cut`` is ``capacity.stall_witnesses``' answer for this window: the ONE
+    definition of a stall taken from the friction ledger, which the per-model
+    report reads as well. A caller that already asked passes its answer, and
+    one that did not asks here -- the same function either way, so the size
+    and the report cannot classify the same member differently.
+    ``index`` is the member join (a dict, or the tick's
+    :func:`shared_index` reader) the guard hands to the per-model decision
+    beside this one too -- two consumers, one walk of every run's state, and
+    none on a tick where this decision only waits.
     """
     cfg = wave.settings()
     auto = config(cfg)
@@ -454,9 +571,16 @@ def step(lim: dict, *, outside: str = "", live: list[dict] | None = None,
     lo, top = int(auto["min"]), int(auto["max"])
     top = min(top, ceiling(cfg, live))
     since = last if last else now - every
-    entries = member_records(since, now)
+    from . import capacity
+    index = resolve_index(index)
+    entries = member_records(since, now, index)
     slow_ms = float(auto["slow_s"]) * 1000.0
-    counts, by_provider, by_key = _tally(entries, _member_index(), slow_ms)
+    # The one definition of a stall from the friction ledger, asked for this
+    # window unless the caller already asked: the swarm-sized tally and the
+    # per-model report both read it (`capacity.stall_witnesses`), so the two
+    # rows a person reads cannot disagree about what one stalled member is.
+    cut = capacity.stall_witnesses(since, now) if cut is None else cut
+    counts, by_provider, by_key = _tally(entries, index, slow_ms, cut=cut)
     bad = counts["stall"] + counts["slow"] + counts["rate_limit"]
     before = st.get("target")
     # The stored number is clamped here too: a person who lowered ``max``
@@ -548,4 +672,6 @@ def view(cfg: dict | None = None) -> dict:
 
 
 __all__ = ["audit_path", "ceiling", "config", "kind_of", "live_cap",
-           "member_records", "step", "target", "view"]
+           "member_index", "member_key", "member_of", "member_records",
+           "resolve_index", "settings_block", "shared_index",
+           "step", "target", "view"]

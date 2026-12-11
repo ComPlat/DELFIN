@@ -9,9 +9,17 @@ Input: a ``delfin.lab.run/1`` record (``delfin/lab/record.py``). Output:
 * ``request_sequence()`` the ordered HTTP requests an upload would send.
 * ``dry_run()``  writes the exact request bodies to a folder, sending
   nothing. A person can review them before any upload.
-* ``upload()``  POSTs the sequence to a Chemotion ELN through an injectable
-  transport. It refuses unless a token (supplied by reference, never
-  embedded) and an explicit confirmation are given.
+
+THIS MODULE SENDS NOTHING, AND HOLDS NO TRANSPORT. It used to carry
+``upload()`` beside the sequence -- a second HTTP sender with its own
+``urllib`` calls and a ``confirm=True`` flag for a gate. Nothing in the product
+reached it (the person's route is ``delfin-agent lab upload`` ->
+``delfin.lab.eln_upload`` -> ``eln_api.Client.send_approved``, and a review of
+the two sequences found the approved route refusing 17 of the 18 requests
+``upload()`` would have sent), so it was removed with its own transport.
+:func:`delfin.lab.eln_api._urlopen_send` is the ONE transport an ELN request
+travels on, and the route gate plus an approval digest decide whether it is
+sent at all.
 
 The endpoint facts are the CURRENT official API, read from source this
 session and cited in :data:`SOURCES`:
@@ -38,8 +46,8 @@ confirms it against the ELN version): the exact create-request body of the
 research-plan endpoint, how analyses nest into containers/datasets for a
 fresh sample, token expiry, and the request that maps uploaded attachment
 keys onto an element (modelled from the official client's
-``Attachments.save``). Nothing here contacts a real server; that is only
-``upload()``, and never from these tests.
+``Attachments.save``). Nothing here contacts a real server, in the product or
+in the tests: this module only says what WOULD be sent.
 """
 
 from __future__ import annotations
@@ -52,7 +60,7 @@ import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Optional
 
 
 def _iso(ts) -> Optional[str]:
@@ -104,10 +112,6 @@ UNVERIFIED = [
     "the request that maps uploaded attachment keys onto an element "
     "(modelled from the official client's Attachments.save)",
 ]
-
-
-class ChemotionError(RuntimeError):
-    """A refusal or failed upload; nothing leaves the process silently."""
 
 
 @dataclass
@@ -687,84 +691,3 @@ def _as_dict(req: HttpRequest) -> dict:
     return d
 
 
-def _multipart_body(req: HttpRequest, boundary: str) -> bytes:
-    parts = []
-    for f, fn, b in req.files:
-        parts.append(
-            f"--{boundary}\r\n"
-            f'Content-Disposition: form-data; name="{f}"; filename="{fn}"\r\n'
-            f"Content-Type: application/octet-stream\r\n\r\n".encode())
-        parts.append(b)
-        parts.append(b"\r\n")
-    for k, v in (req.data or {}).items():
-        parts.append(
-            f"--{boundary}\r\n"
-            f'Content-Disposition: form-data; name="{k}"\r\n\r\n'
-            f"{v}\r\n".encode())
-    parts.append(f"--{boundary}--\r\n".encode())
-    return b"".join(parts)
-
-
-def upload(model: dict, base_url: str, token: str, *,
-           collection_id: int = 1, confirm: bool = False,
-           transport: Optional[Callable] = None) -> list[dict]:
-    """POST ``model`` to the ELN at ``base_url``.
-
-    Refuses (``ChemotionError``) unless ``confirm`` is True and no request is
-    sent. ``token`` is a value supplied by reference by the caller (the CLI
-    reads it from an env var or a file, never embedded). ``transport`` is an
-    injectable ``(req, base_url, token, boundary) -> response`` for tests; the
-    default posts the requests over HTTP with ``urllib.request``.
-    """
-    if not isinstance(token, str) or not token:
-        raise ChemotionError("upload needs a token, supplied by reference")
-    if not confirm:
-        raise ChemotionError("upload refused: explicit confirmation required")
-    responses = []
-    for req in request_sequence(model, collection_id):
-        if transport is not None:
-            responses.append(transport(req, base_url, token))
-            continue
-        boundary = f"----delfin{uuid.uuid4().hex}"
-        if req.kind == "json":
-            body = json.dumps(req.data).encode("utf-8")
-            ctype = "application/json"
-            headers = {"Content-Type": ctype}
-        elif req.kind == "multipart":
-            body = _multipart_body(req, boundary)
-            headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
-        else:  # attach
-            body = json.dumps(req.data).encode("utf-8")
-            headers = {"Content-Type": "application/json"}
-        if req.auth:
-            headers["Authorization"] = f"Bearer {token}"
-        responses.append(_urlopen(req.method, base_url + req.path, body,
-                                  headers))
-    return responses
-
-
-def _urlopen(method: str, url: str, body: bytes, headers: dict) -> dict:
-    import urllib.request
-    req = urllib.request.Request(url, data=body, headers=headers, method=method)
-    try:
-        # A loopback target (a test fake server) must not be routed through the
-        # environment's HTTP proxy, which would intercept it. Remote ELN hosts
-        # keep the default opener so an http_proxy is honoured.
-        opener = urllib.request.build_opener(
-            urllib.request.ProxyHandler({})
-        ) if _is_loopback(url) else None
-        with (opener or urllib.request).open(req, timeout=30) as resp:
-            status = resp.status
-            payload = resp.read()
-    except urllib.error.HTTPError as exc:            # noqa: N818
-        raise ChemotionError(f"{method} {url}: HTTP {exc.code}") from exc
-    except OSError as exc:
-        raise ChemotionError(f"{method} {url}: {exc}") from exc
-    return {"status": status, "body": payload.decode("utf-8", "replace")}
-
-
-def _is_loopback(url: str) -> bool:
-    from urllib.parse import urlsplit
-    host = urlsplit(url).hostname or ""
-    host = host.lower().rstrip(".").split(":")[0]
-    return host in ("localhost", "127.0.0.1", "::1") or host.startswith("127.")

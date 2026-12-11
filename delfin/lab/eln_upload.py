@@ -4,10 +4,13 @@ Input: a finished run (``runs/<run_id>/record.json``) and the ELN's address.
 Output: that run's research plan, reaction and samples created on the server
 -- after a person approved THAT sequence, and not again on a second call.
 
-WHY THIS IS NOT ``chemotion.upload()``. That function is a second request
-shape built beside ``build_import`` (it walks ``request_sequence`` itself) and
-its gate is a bare ``confirm=True`` flag, which an agent can pass as easily as
-a person. This module builds no shape of its own: the model is
+WHY THE EXPORTER DOES NOT SEND. It used to carry ``chemotion.upload()``: a
+second request shape built beside ``build_import`` (it walked
+``request_sequence`` with its own ``urllib`` calls) whose gate was a bare
+``confirm=True`` flag, which an agent can pass as easily as a person. It had no
+caller in the product and was removed with that transport
+(``tests/test_one_eln_transport.py``). This module builds no shape of its own:
+the model is
 ``record.to_chemotion`` -- the SAME model ``write_import`` writes to
 ``chemotion_import.zip`` -- and the requests are
 ``chemotion.request_sequence``'s. What it adds is the route: each request is

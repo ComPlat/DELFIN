@@ -82,7 +82,7 @@ from pathlib import Path
 
 from ..state_file import write_json_atomic
 from ..state_paths import write_text_atomic
-from . import wave
+from . import autoscale, wave
 
 #: What a bare ``agent.swarm.capacity: {}`` means. The thresholds are the
 #: numbers the operator's script used after the 2026-12-04 measurements:
@@ -135,17 +135,9 @@ def config(cfg: dict | None = None) -> dict | None:
     own = (cfg if cfg is not None else wave.settings()).get("capacity")
     if not isinstance(own, dict):
         return None
-    out = dict(_DEFAULTS)
-    for key in _DEFAULTS:
-        if own.get(key) is not None:
-            out[key] = own[key]
-    out["min"] = max(1, int(out["min"]))
-    out["max"] = max(out["min"], int(out["max"]))
-    out["interval_s"] = max(10.0, float(out["interval_s"]))
-    out["slow_s"] = max(1.0, float(out["slow_s"]))
-    out["min_calls"] = max(1, int(out["min_calls"]))
-    out["trial_intervals"] = max(1, int(out["trial_intervals"]))
-    return out
+    return autoscale.settings_block(cfg, "capacity", _DEFAULTS,
+                                {"min_calls": lambda v: max(1, int(v)),
+                                 "trial_intervals": lambda v: max(1, int(v))})
 
 
 # -- the person's caps, and the siblings a full model may hand a start to --------
@@ -727,14 +719,13 @@ def _index() -> dict:
     The turn records name the run and the member they served and carry the
     model they asked for; the state is what says which model that member was
     STARTED with, so a record with no model of its own still resolves.
+
+    Delegates to :func:`autoscale.member_index` -- the one reader of this join.
+    This module used to walk ``wave.runs()`` / ``wave.load_state`` on its own,
+    so a tick with both settings on resolved the join four times (measured
+    2026-12-06) instead of once; see ``autoscale.member_index``.
     """
-    out: dict = {}
-    for run in wave.runs():
-        for tid, a in (wave.load_state(run).get("agents") or {}).items():
-            task = a.get("task") if isinstance(a.get("task"), dict) else {}
-            out[(run, tid)] = {"provider": str(task.get("provider") or ""),
-                               "model": str(task.get("model") or "")}
-    return out
+    return autoscale.member_index()
 
 
 def _finals(since: float, until: float, index: dict) -> dict:
@@ -795,8 +786,9 @@ def _ledger_count(since: float, until: float, kind: str,
     Rows, not members, because ``retries`` is the DENOMINATOR of a refused
     SHARE -- ``rate_limits / (requests + retries)`` -- and a member that
     retried twice was asked twice, so the arithmetic needs each line. Stalls
-    are the other question (how many members stalled) and go through
-    :func:`_ledger_members`.
+    are the other question (how many members stalled), and that one is
+    :func:`stall_witnesses`' -- the one definition both consumers read, which
+    does not go through this walk at all.
 
     Returns ``{model: n}``.
     """
@@ -809,9 +801,8 @@ def _ledger_rows(since: float, until: float, kind: str,
     """``{model: [(run, member), ...]}`` -- one entry PER LEDGER ROW.
 
     The pair is kept on each entry (repeats included) so a caller can count
-    either the rows or the distinct members; :func:`_ledger_members` and
-    :func:`_ledger_count` are the two readings of this one walk, so they
-    cannot drift apart.
+    the rows; :func:`_ledger_count` is the one reading of this walk, and with
+    it the only column that needs a per-ROW count.
 
     A real-run probe's rows (``realrun:*``) count only as the provider's
     statements (:data:`_PROBE_COUNTS`), and only when they are about the
@@ -882,20 +873,73 @@ def _probe_model(run: str, tid: str) -> str:
     return str(req.get("model") or task.get("model") or "")
 
 
-def _ledger_members(since: float, until: float, kind: str,
-                    code: str | None = None) -> dict:
-    """The DISTINCT ``(run, member)`` pairs behind the rows, per model.
+def stall_witnesses(since: float, until: float) -> dict:
+    """``{(run, member): model}`` -- the members a row the ledger files as
+    ``no_first_byte`` makes STALLED, and the model each was filed under. **The
+    one definition of a stall from the friction ledger**, read by both the
+    swarm's size (``autoscale._tally``) and the per-model cap (:func:`measure`).
 
-    ``{model: {(run, member), ...}}``. Distinct pairs, not rows, because one
-    request retried through a stall writes one ``no_first_byte`` row per RETRY
-    LINE: a member whose request was cut on attempt 1/7 and again on 2/7
-    produced two rows and ONE stalled member, and counting the rows made it
-    meet a rule of ``max(2, live // 3)`` on its own at ``live <= 8``
-    (2026-12-07 review of #1101, F1). The real ledger has this shape -- two
-    rows, one sweep.
+    Both consumers classify a RECORD through ``autoscale.kind_of``; neither
+    may classify a LEDGER ROW on its own, because a second copy of this rule is
+    the defect this function replaces: ``autoscale`` counted turn-record stalls
+    only and ``capacity`` added these rows, so the size and the report read two
+    different numbers for the same members and printed them side by side.
+
+    **A ``no_first_byte`` row is a stall.** ``api_client`` prints ``No byte
+    from the endpoint in N s (...): it cut the request before the model
+    started``, the client retries, and the TURN SURVIVES -- so ``turn_metrics``
+    writes an ordinary record with a first token in it and ``kind_of`` sees
+    nothing. The endpoint gave no byte for the whole budget; that is the stall,
+    and reading 0 for it is the defect #1101 fixed (``cb89e987b``). The rule
+    that can act on it -- ``stalls >= max(2, live // 3)`` (:func:`_bad`) -- was
+    written for exactly this shape. This is not a widening of what a stall is:
+    it is the one shape the size was blind to.
+
+    The keys are the definition; the values are the attribution, and the ledger
+    row's own ``model`` is the only statement of it (a pair the ledger files
+    under no model is still a stalled member, and is reported under ``""``).
+
+    Two readings are deliberately NOT witnesses:
+
+    * a **probe's** row (``src`` under ``friction._SRC_REALRUN``). A real-run
+      probe is a request the harness sent, not a member's work, so it says
+      nothing about how many members the model can carry -- the same rule
+      :data:`_PROBE_COUNTS` applies to the retries and give-ups that ARE kept
+      as the provider's own statement about itself;
+    * anything outside ``(since, until]``, or a pair the ledger cannot name.
+      A row with no ``t`` was written before the ledger carried one, and a
+      count over an unknown window is not a measurement (:func:`_ledger_rows`).
+
+    Per MEMBER, not per row: one request cut on attempt 1/7 and again on 2/7
+    writes two rows and is ONE stalled member (2026-12-07 review of #1101, F1;
+    pinned by ``tests/test_the_cap_counts_the_stalls_a_member_retried_through.py``).
+    A member already counted for a turn-record stall is the same member here:
+    both consumers count the UNION, one stall per member.
     """
-    return {model: set(entries)
-            for model, entries in _ledger_rows(since, until, kind, code).items()}
+    from . import friction
+    try:
+        rows = friction.read_ledger()
+    except Exception:
+        return {}
+
+    out: dict = {}
+    for r in rows:
+        if str(r.get("kind") or "") != "no_first_byte":
+            continue
+        if str(r.get("src") or "").startswith(friction._SRC_REALRUN):
+            continue
+        try:
+            t = float(r.get("t"))
+        except (TypeError, ValueError):
+            continue
+        if not (since < t <= until):
+            continue
+        pair = (str(r.get("run") or ""), str(r.get("id") or ""))
+        model = str(r.get("model") or "")
+        # One member, however many retry lines named it; the first row's model
+        # is kept, and the ledger writes the same one on every line of a run.
+        out.setdefault(pair, model)
+    return out
 
 
 
@@ -913,7 +957,7 @@ def score(r: dict) -> float:
 
 
 def measure(since: float, until: float, live: list[dict] | None = None,
-            cfg: dict | None = None) -> dict:
+            cfg: dict | None = None, index=None) -> dict:
     """``{model: {...}}``: what every model's members measured in the window.
 
     TWO kinds of record are written per member, and they answer different
@@ -949,7 +993,7 @@ def measure(since: float, until: float, live: list[dict] | None = None,
     cfg = cfg if cfg is not None else wave.settings()
     auto = config(cfg) or dict(_DEFAULTS)
     live = wave.live_members() if live is None else list(live)
-    index = _index()
+    index = _index() if index is None else autoscale.resolve_index(index)
     rows: dict = {}
 
     def row(model: str) -> dict:
@@ -978,7 +1022,7 @@ def measure(since: float, until: float, live: list[dict] | None = None,
     #: turns -- or its delegates' turns -- stalled and however many of its
     #: requests were cut.
     stalled: dict = {}
-    for e in autoscale.member_records(since, until):
+    for e in autoscale.member_records(since, until, index):
         member = autoscale.member_key(e)
         who = index.get(member, {})
         model = str(e.get("model") or who.get("model") or "")
@@ -1012,10 +1056,11 @@ def measure(since: float, until: float, live: list[dict] | None = None,
     # started. It is NOT a turn-record stall: the client retried and the turn
     # survived, so ``kind_of`` -- which reads turn records -- sees a normal
     # turn with a first token in it. ``friction`` files the line as
-    # ``no_first_byte`` and until now nothing consumed it, which left the
-    # operator's own stall rule reading 0 on the very shape it was written
-    # for. Counted as stalls AND named separately, so a reader can see which
-    # signal moved the cap.
+    # ``no_first_byte``, and WHICH of those rows is a stall is decided in ONE
+    # place, :func:`stall_witnesses`, which the swarm's own size reads as well:
+    # a second copy here is how the cap and the size came to report two
+    # different numbers for the same members. Counted as stalls AND named
+    # separately, so a reader can see which signal moved the cap.
     #
     # Counted per MEMBER, unioned with the turn-record stalls above: the
     # ledger writes one row per retry line, so a member whose request was cut
@@ -1024,7 +1069,12 @@ def measure(since: float, until: float, live: list[dict] | None = None,
     # ``max(2, live // 3)`` on its own at ``live <= 8`` (2026-12-07 review of
     # #1101, F1). ``zero_byte`` keeps the ledger's own count, so a reader can
     # still see which signal moved the cap.
-    for model, who in _ledger_members(since, until, "no_first_byte").items():
+    zero_byte: dict = {}
+    for _pair, filed_under in stall_witnesses(since, until).items():
+        if not filed_under:
+            continue    # no model to report it under; the size still counts it
+        zero_byte.setdefault(filed_under, set()).add(_pair)
+    for model, who in zero_byte.items():
         row(model)["zero_byte"] += len(who)
         stalled.setdefault(model, set()).update(who)
     for model, who in stalled.items():
@@ -1193,7 +1243,7 @@ def _binding(r: dict, cap: int) -> bool:
 
 
 def decide(*, live: list[dict] | None = None, now: float | None = None,
-           cfg: dict | None = None) -> dict:
+           cfg: dict | None = None, index=None) -> dict:
     """One pass: measure every model, then lower, raise or hold each.
 
     Called once per tick by the guard, next to the swarm-wide decision and
@@ -1255,7 +1305,7 @@ def decide(*, live: list[dict] | None = None, now: float | None = None,
     except Exception:
         pass
     live = wave.live_members() if live is None else list(live)
-    rows = measure(since, now, live, cfg)
+    rows = measure(since, now, live, cfg, index)
     lo, top = int(auto["min"]), int(auto["max"])
     models = st.get("models") if isinstance(st.get("models"), dict) else {}
     # A state that was unreadable and could not be rebuilt is UNKNOWN: every

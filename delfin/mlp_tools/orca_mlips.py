@@ -442,10 +442,58 @@ def mlips_backend_status(environ: Optional[Mapping[str, str]] = None) -> dict:
     return out
 
 
+def configured_progext(name: str,
+                       environ: Optional[Mapping[str, str]] = None) -> Optional[str]:
+    """The ``orca-mlips-<backend>`` command set in DELFIN's settings, or None.
+
+    ``runtime.tool_binaries`` with the key ``orca-mlips-uma`` (or ``-orb``,
+    ``-mace``, ``-aimnet2``) reaches this process and every job as
+    ``DELFIN_ORCA_MLIPS_<BACKEND>_BINARY`` (runtime_setup and the SLURM
+    backend export each tool_binaries entry that way).  A path that is not
+    an executable file is ignored, and the next source is used.
+    """
+    import os
+
+    from delfin.qm_runtime import binary_env_var_name
+
+    env = os.environ if environ is None else environ
+    value = (env.get(binary_env_var_name(name)) or "").strip()
+    if not value:
+        return None
+    path = Path(value).expanduser()
+    if path.is_file() and os.access(path, os.X_OK):
+        return str(path)
+    return None
+
+
+def xtb_command() -> Optional[str]:
+    """DELFIN's xtb as an absolute path for ``--xtb-cmd``, or None.
+
+    orca-mlips runs ``xtb`` for the implicit-solvent correction and, by
+    default, takes the one on the PATH of the process ORCA starts it from,
+    which on a compute node need not be the one DELFIN uses.  This is the
+    xtb DELFIN resolves (``runtime.tool_binaries`` ``xtb``, the qm_tools
+    root, the PATH; delfin.qm_runtime.resolve_tool).  ORCA hands
+    Ext_Params to the plugin split at blanks, so a path with a blank is not
+    passed and the plugin keeps its default.
+    """
+    from delfin.qm_runtime import find_tool_executable
+
+    try:
+        found = find_tool_executable("xtb")
+    except Exception:
+        return None
+    if not found or any(ch.isspace() for ch in str(found)):
+        return None
+    return str(Path(found).absolute())
+
+
 def resolve_progext(backend: str, environ: Optional[Mapping[str, str]] = None) -> str:
     """What ExtOpt's ``ProgExt`` names for an orca-mlips plugin.
 
-    The absolute ``orca-mlips-<backend>`` of the environment that holds the
+    The command set in DELFIN's settings (``runtime.tool_binaries``, key
+    ``orca-mlips-<backend>``; :func:`configured_progext`), else the absolute
+    ``orca-mlips-<backend>`` of the environment that holds the
     plugin's model stack (UMA's own, :data:`MLIPS_ENVS`), else that of the
     installed orca-mlips environment, else the command found on this
     ``PATH`` (absolute), else the bare name -- which ORCA then has to find
@@ -455,6 +503,9 @@ def resolve_progext(backend: str, environ: Optional[Mapping[str, str]] = None) -
     """
     (name,) = mlips_progext_names([backend])
     plugin = name[len("orca-mlips-"):]
+    configured = configured_progext(name, environ)
+    if configured:
+        return configured
     ready = mlips_backend_status(environ).get(plugin, {})
     mine = ready.get("by_provider", {}).get("orca-mlips")
     if mine and mine.get("command"):
@@ -476,12 +527,16 @@ def ext_params_for(
     solvent_model: str = "alpb",
     precision: Optional[str] = None,
     extra: Sequence[str] = (),
+    xtb_cmd: Optional[str] = None,
 ) -> str:
     """The ``Ext_Params`` argument string forwarded to the orca-mlips command.
 
     Options per OPTIONS.md (github.com/t-0hmura/orca-mlips): --model,
     --device auto|cpu|cuda, --solvent <name|none>, --solvent-model
     alpb|cpcmx, --dump-hessian <path>, --precision (ORB) / --dtype (MACE).
+    ``xtb_cmd`` becomes ``--xtb-cmd`` (orca-mlips runner_orca.py: the xTB
+    executable for the solvent correction, default ``xtb``) and is written
+    only with a solvent.
     """
     name = backend.strip().lower()
     if name not in _MLIPS_BACKENDS:
@@ -510,6 +565,8 @@ def ext_params_for(
     if solvent is not None:
         parts.append(f"--solvent {solvent}")
         parts.append(f"--solvent-model {solvent_model}")
+        if xtb_cmd and str(solvent).strip().lower() != "none":
+            parts.append(f"--xtb-cmd {xtb_cmd}")
     if precision:
         parts.append(f"--precision {precision}")
     parts.extend(extra)
@@ -750,6 +807,7 @@ def build_orca_mlips_input(
     ext_params = ext_params_text if ext_params_text is not None else ext_params_for(
         name, model=model, device=device, solvent=solvent,
         solvent_model=solvent_model, precision=precision, extra=extra_ext,
+        xtb_cmd=xtb_command() if solvent is not None else None,
     )
 
     geom_block: Optional[list[str]] = None

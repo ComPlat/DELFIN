@@ -8,6 +8,16 @@ from delfin.dashboard import tab_application as TA
 from delfin.dashboard import tab_registry as R
 
 
+@pytest.fixture(autouse=True)
+def _registry_is_restored():
+    """The registry is process-global: tabs registered here (a bare string
+    for a widget, order 1 or 9999) must not reach a later create_dashboard."""
+    saved = dict(R._REGISTRY)
+    yield
+    R._REGISTRY.clear()
+    R._REGISTRY.update(saved)
+
+
 # --- registry -------------------------------------------------------------
 
 

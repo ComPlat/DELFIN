@@ -32,6 +32,28 @@ _DURATION_WAIT = re.compile(
     r"\b(?:threading\.Event\(\)|[a-z_]+_ev\b|[a-z_]+_event\b)"
     r"\s*\.wait\(\s*\d+(?:\.\d+)?\s*\)")
 
+#: And the same mistake in its other spelling: an elapsed-time UPPER BOUND in
+#: an assertion -- ``time.monotonic() - started < 1.0``.  The thing measured
+#: is how fast the runner was, not whether the code hung.  Measured on
+#: 2026-12-08: 53 such assertions in tests/, 14 of them under two seconds
+#: and those are the ones a loaded runner crosses (the w247 audit found one at
+#: 1.8 s against a 1.0 s budget).  A bound at two seconds or above is a
+#: "did not hang" ceiling, which is the property and is left alone.
+_ELAPSED_BOUND = re.compile(
+    r"assert\s+[^\n]*?"
+    r"(?:time\.)?(?:monotonic|perf_counter|time)\(\)\s*-\s*\w+\s*<\s*"
+    r"(\d+(?:\.\d+)?)")
+
+#: Below this many seconds, an elapsed bound is measuring the machine.  At or
+#: above it, it is the "did not hang" ceiling the file wanted.
+TIGHT_BOUND_S = 2.0
+
+
+def _tight_elapsed_bounds(text: str) -> list:
+    """The sub-:data:`TIGHT_BOUND_S` elapsed bounds in *text*."""
+    return [float(m.group(1)) for m in _ELAPSED_BOUND.finditer(text)
+            if float(m.group(1)) < TIGHT_BOUND_S]
+
 
 def _listed_paths():
     rows = set()
@@ -52,10 +74,42 @@ def test_no_unlisted_timing_pattern():
         text = path.read_text(encoding="utf-8", errors="replace")
         if _DURATION_WAIT.search(text) and rel not in listed:
             offenders.append(rel)
+        # The other spelling, same registry: a sub-two-second elapsed bound in
+        # an assertion is the machine being measured.  This file is exempt
+        # because its own sensitivity check builds the pattern at runtime (and
+        # the exemption is named here rather than left to a clever regex).
+        if rel != pathlib.Path(__file__).name:
+            tight = _tight_elapsed_bounds(text)
+            if tight and rel not in listed:
+                offenders.append(f"{rel} (elapsed bound {min(tight)}s)")
     assert not offenders, (
-        "a fixed-duration wait that is not in "
+        "a timing pattern that is not in "
         f"{FIXTURE.name}: {offenders} -- list it with owner, "
         "reproduction and expiry, or wait on the real condition")
+
+
+def test_the_elapsed_bound_scan_is_not_vacuous():
+    """The bound scan matches the shape and not its neighbours.
+
+    Three inputs, because the rule's value is entirely in where it draws the
+    line: a tight bound is flagged, the same bound above the ceiling is not
+    (it is a "did not hang" ceiling, and the audit's own file keeps several),
+    and a deadline LOOP -- ``deadline = time.monotonic() + 30`` -- is not a
+    bound in an assertion at all and must not be flagged, or the 180 polling
+    loops in tests/ would all become offenders.
+    """
+    tight = "    assert time.monotonic() - started < 1.0\n"
+    assert _tight_elapsed_bounds(tight) == [1.0], tight
+
+    generous = "    assert time.monotonic() - started < 30\n"
+    assert _tight_elapsed_bounds(generous) == [], generous
+
+    loop = "    deadline = time.monotonic() + 30\n    while time.monotonic() < deadline:\n"
+    assert _tight_elapsed_bounds(loop) == [], loop
+
+    # And the shape in the wild: the CI-red budget this package replaced.
+    real = "    assert time.monotonic() - t0 < 1.0\n"
+    assert _tight_elapsed_bounds(real) == [1.0], real
 
 
 def test_fixture_rows_carry_owner_and_expiry():

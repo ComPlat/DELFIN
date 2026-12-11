@@ -28,6 +28,8 @@ from __future__ import annotations
 
 import re
 
+from .shell_words import _git_calls
+
 #: A plain relative path: no shell syntax, no home, variable or root anchor.
 _PLAIN_RELATIVE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./+-]*")
 
@@ -139,6 +141,26 @@ def _hint_script_write() -> str:
             "change with edit_file so the write scope holds.")
 
 
+def _hint_second_tree() -> str:
+    """A member makes no second checkout inside its own worktree.
+
+    The route it is for (a base copy, a file at another commit) is available
+    without one, so the note names it: a refusal that names nothing is what
+    makes a model invent a way around. ``git worktree remove`` is not offered
+    -- a member removes nothing, and the whole point is that the tree was
+    never made here.
+
+    ``$TMPDIR``, not ``/tmp``: in a member's sandbox ``/tmp`` is private per
+    command, so a copy made under it is gone by the next call, while
+    ``$TMPDIR`` is the directory the harness gives the member for this.
+    """
+    return ("Work in the one worktree you were started in. For a copy of the "
+            "base, `git archive <ref> | tar -x -C $TMPDIR/<you>-base` reads "
+            "only; for a file at another commit, `git show <ref>:<path>`. A "
+            "second checkout inside your tree is work the stage cannot tell "
+            "from yours.")
+
+
 def _hint_repeat_refusal() -> str:
     return ("A refused action is not retried in another spelling; ask the "
             "user how to proceed instead.")
@@ -169,6 +191,24 @@ def suggest(command: str, reason: str = "") -> str:
     # never on the command's shape -- the shape only refines the checkout
     # case, after the pattern named checkout at all.
     pattern_text = pattern.lower()
+    # A member's own worktree is the only tree it works in: a second one is
+    # what w166 left behind, so the note names the sanctioned ways to a base
+    # copy and to a file at another commit. Checked before the generic
+    # checkout rule, which would send the member to `git checkout <ref> -- .`
+    # and overwrite its own tree.
+    # The PATTERN is not a reliable place to read the command from: the
+    # shutdown rule's own text contains "init\\s+[06]", so a substring test for
+    # "init" sent a refusal about ending the machine to the second-tree note
+    # (measured 2026-12-07). Ask what the command actually runs instead, using
+    # the one parser, and fall back to the word only where the text is the
+    # only thing there is.
+    second_tree = {"clone", "worktree", "submodule", "init"}
+    try:
+        subs = {sub for sub, _flags in _git_calls(cmd)}
+    except Exception:          # fail closed: no route beats a wrong route
+        subs = set()
+    if subs & second_tree:
+        return _hint_second_tree()
     if "checkout" in pattern_text or "restore" in pattern_text:
         return _hint_checkout(cmd)
     if "amend" in pattern_text:

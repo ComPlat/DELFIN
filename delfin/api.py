@@ -4127,6 +4127,15 @@ class SubmitOutcome:
     error: str = ""
 
 
+def _runtime_settings() -> dict:
+    """The settings' ``runtime`` section, {} when there are none."""
+    try:
+        from delfin.user_settings import load_settings
+        return (load_settings() or {}).get("runtime", {}) or {}
+    except Exception:
+        return {}
+
+
 def _resolve_backend():
     """Pick the right backend (local vs slurm) for the running host."""
     import shutil as _sh
@@ -4137,17 +4146,16 @@ def _resolve_backend():
         # submit, cancel, recalc -- died on the import.
         from delfin.dashboard.backend_slurm import SlurmJobBackend
         from delfin.runtime_setup import (
-            get_packaged_submit_templates_dir, resolve_submit_templates_dir)
-        try:
-            from delfin.user_settings import load_settings
-            runtime = (load_settings() or {}).get("runtime", {}) or {}
-        except Exception:
-            runtime = {}
+            chosen_orca_base, get_packaged_submit_templates_dir,
+            resolve_submit_templates_dir)
+        runtime = _runtime_settings()
         slurm = runtime.get("slurm", {}) or {}
         return SlurmJobBackend(
             submit_templates_dir=resolve_submit_templates_dir(
                 runtime, get_packaged_submit_templates_dir()),
-            orca_base="",
+            # The ORCA chosen in the settings tab, as the dashboard's jobs
+            # get it; before, "" left the choice to the job script.
+            orca_base=chosen_orca_base(runtime, "slurm"),
             tool_binaries=runtime.get("tool_binaries", {}) or {},
             slurm_profile=slurm.get("profile", ""),
             partitions=slurm.get("partitions", ""),
@@ -4157,7 +4165,8 @@ def _resolve_backend():
     # function: list_active_calculations answered every call with an
     # ImportError until a model, asked where the tools hurt, said so.
     from delfin.dashboard.backend_local import LocalJobBackend
-    return LocalJobBackend(orca_base="")
+    from delfin.runtime_setup import chosen_orca_base
+    return LocalJobBackend(orca_base=chosen_orca_base(_runtime_settings(), "local"))
 
 
 def submit_calculation(
@@ -4219,7 +4228,11 @@ def submit_calculation(
     job_id = ""
     stdout = getattr(result, "stdout", "") or ""
     import re as _re
-    m = _re.search(r"\b(\d{6,})\b", stdout)
+    # The "Submitted batch job" line is the workflow's job; a run sent as a
+    # GPU job and a CPU job (delfin/workflows/gpu_stage.py) names the GPU
+    # job's id in a note before it.
+    m = (_re.search(r"Submitted batch job (\d+)", stdout)
+         or _re.search(r"\b(\d{6,})\b", stdout))
     if m:
         job_id = m.group(1)
     return SubmitOutcome(

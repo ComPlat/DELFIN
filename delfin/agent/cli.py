@@ -4042,7 +4042,7 @@ def _cmd_bench_ab(args: argparse.Namespace) -> int:
     if getattr(args, "gate", False):
         decision = report.decision
         if (report.base.commit and report.base.commit == report.head.commit
-                and not report.switch):
+                and not report.switch and not report.profile):
             print("\nbench ab refused: --gate needs a comparison between two "
                   "different commits; a same-commit run measures sampling "
                   "noise and cannot decide acceptance either way.",
@@ -7411,6 +7411,21 @@ def build_parser() -> argparse.ArgumentParser:
               "DELFIN_CONTEXT_WINDOW_CAP); the pair's own isolation (HOME, "
               "PYTHONPATH, PATH, XDG_*, the state roots) and any credential "
               "are refused"))
+    bench_ab.add_argument(
+        "--profile", default="", dest="ab_profile",
+        help=("Declared harness PROFILE: NAME=KEY=VALUE[,KEY=VALUE...]. The "
+              "same-commit pair runs this named set of agent settings on the "
+              "head side and none of them on the base side, so the sides "
+              "differ in the profile and in nothing else. Several settings "
+              "move together under ONE name, and the report credits the "
+              "difference to that name; --switch is the single-key form, and "
+              "the two cannot be combined. Every setting must be a behaviour "
+              "switch the agent reads (agent.compaction.candidate, "
+              "DELFIN_AUTO_VERIFY, DELFIN_VERIFY_NUDGE, DELFIN_CLASSIFIER, "
+              "DELFIN_CONTEXT_WINDOW_CAP); the pair's own isolation (HOME, "
+              "PYTHONPATH, PATH, XDG_*, the state roots) and any credential "
+              "are refused. Example: --profile "
+              "\"classifier-off=DELFIN_CLASSIFIER=off,DELFIN_VERIFY_NUDGE=off\""))
     bench_ab.add_argument("--json", action="store_true",
                           help=("Print ONLY the raw measurement as JSON on "
                                 "stdout: the human report is suppressed and the "
@@ -8326,6 +8341,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", dest="audit_json",
         help="Print the report as JSON instead of lines")
     sessions_p.set_defaults(func=cmd_sessions)
+
+    # checkpoints / rewind — the numbered points of a saved session, and the
+    # restore itself (package ckp). The body lives in cli_checkpoints.py,
+    # owned and tested there; this is the only hunk in cli.py (same pattern
+    # as the swarm subcommand). They hang under `sessions` because a
+    # checkpoint belongs to one saved session.
+    from .cli_checkpoints import configure_parser as _checkpoints_configure
+    _checkpoints_configure(sessions_p)
 
     # trace — one run read as a trace (OT1): text timeline from the
     # existing tool_trace / turn_metrics / session_store records, plus
