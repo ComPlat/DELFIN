@@ -34451,8 +34451,7 @@ def _bash_isolation_argv(
                 # workspace roots and the paths a program needs, nothing
                 # of other users or of the rest of the home directory.
                 fs_part = []
-                for r in roots + [str(Path(p).resolve()) for p in extra_write] \
-                        + ["/tmp"]:
+                for r in _write_binds + ["/tmp"]:
                     fs_part += ["--write", r]
                 for h in _home_secret_paths():
                     # The cage's /tmp is a fresh tmpfs: a host path under it
