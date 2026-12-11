@@ -4,6 +4,11 @@ One integrator branch (`wave/night-recall/rcl-int`, one commit) bundled onto
 `origin/main`, one commit wiring the measurement to the verb a person types,
 and (this branch) one commit that answers the four reviews of the bundle.
 
+The commit that carries the fixes was created as `1f106cf09`; its message
+was then rebuilt with `ab088f4a5` so it carries exactly one trailer (the
+repository's commit path appends a second `Co-Authored-By:` and an `Agent:`
+line, which the landing rule forbids). Tree, author and date are unchanged.
+
 ## Proof table — one row per landing package
 
 | package | test | real run |
