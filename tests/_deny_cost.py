@@ -73,8 +73,16 @@ LINEAR_RATIO_MAX = 8.0
 #: answer, and the same class before its repair reads 72 ms for a quadratic
 #: one -- a factor of 47. 500 us sits under the slowest linear reading the
 #: tier actually produces (measured over all 48 patterns and both compiled
-#: alternations on all six stress shapes: the slowest is 3.4 ms, and 19 of the
-#: 300 readings clear 500 us) and 140x under the quadratic one, so a pattern
+#: alternations on all six stress shapes) and 140x under the quadratic one, so
+#: a pattern
+#:
+#: The reach is host-calibrated, so it is quoted as a range and never pinned:
+#: the same sweep read 12, 14, 17, 18 and 19 of the 288 pattern/shape readings
+#: on the hosts measured so far (17 of 288 here, plus 8 of the 12 alternation
+#: readings, i.e. 25 of the fuller 300). What the tests depend on is only that
+#: the surviving set is not empty -- ``test_the_floor_does_not_swallow_the_
+#: patterns_it_is_meant_to_measure`` holds it to at least 8 -- so a slow host
+#: narrows the sweep without silently turning it into a no-op. A pattern
 #: that backtracks is not excused by being fast enough to skip. A pattern
 #: BELOW the floor passes: its cost at 16 kB is not a function of the line in
 #: a way this instrument can see, which is exactly the case that flaked -- 30
@@ -184,18 +192,25 @@ def growth_ratio(fn: Callable[[str], object], small: str,
     them is their length: a factor of four in length is a factor of four in
     cost for a linear pattern, and sixteen for a quadratic one.
 
-    One pass is not trusted. Both sides are measured again, and again when the
-    two passes disagree, until :data:`STABLE_PASSES` of them agree or
-    :data:`MAX_PASSES` is reached -- at which point the WORST ratio of the
-    passes is reported (fail closed: a genuinely quadratic pattern must not
-    escape by being inconsistent, and an inconsistent linear one is not
-    certified either).
+    One pass is not trusted. Both sides are measured again, and again while
+    :data:`MAX_PASSES` allows it, until two passes agree to within
+    :data:`STABLE_SPREAD` -- at which point the WORST ratio of the passes is
+    reported (fail closed: a genuinely quadratic pattern must not escape by
+    being inconsistent, and an inconsistent linear one is not certified
+    either).
 
-    A LARGE side below :data:`LINEAR_FLOOR_S` yields a ratio of 0.0: at 16 kB
-    the pattern is not reading the line in a way this instrument can see, so
-    there is no growth to report and no finding to make. That is the case that
-    flaked -- a literal, 30 us against 60 us -- and calling it a finding was
-    arithmetic on the clock.
+    The first pass whose LARGE side is below :data:`LINEAR_FLOOR_S` yields a
+    ratio of 0.0: at 16 kB the pattern is not reading the line in a way this
+    instrument can see, so there is no growth to report and no finding to
+    make. That is the case that flaked -- a literal, 30 us against 60 us --
+    and calling it a finding was arithmetic on the clock.
+
+    Only the FIRST such pass short-circuits. Once a pass has read the line
+    above the floor, a later one dipping under it does not withdraw what that
+    pass measured: the tier straddles the floor, and the worst pass is what is
+    reported here, so the low reading must not cancel a conviction -- that is
+    the fail-open direction, and it is the one a self-disagreeing quadratic
+    pattern would take.
     """
     if len(large) <= len(small):
         raise ValueError("growth_ratio needs a longer second line "
@@ -205,8 +220,17 @@ def growth_ratio(fn: Callable[[str], object], small: str,
         t_small = cpu_seconds(fn, small)
         t_large = cpu_seconds(fn, large)
         if t_large < LINEAR_FLOOR_S:
-            return 0.0, t_small, t_large
-        seen.append((t_large / t_small if t_small else 0.0, t_small, t_large))
+            if not seen:
+                return 0.0, t_small, t_large
+            # Later than a pass that read the line: the reading straddles the
+            # floor and the earlier one stands. Record nothing here -- a 0.0
+            # row would drag the worst-of choice in the fail-open direction.
+            continue
+        # max(, 1e-6), not a truth test on t_small: a collapsed denominator
+        # means the pattern did no measurable work on the short line while it
+        # did on the long one, which is the strongest growth there is. Dividing
+        # by the floor convicts it; returning 0.0 would pass it.
+        seen.append((t_large / max(t_small, 1e-6), t_small, t_large))
         ratios = [r for r, _s, _l in seen]
         if len(seen) >= 2 and max(ratios) - min(ratios) <= STABLE_SPREAD:
             break
