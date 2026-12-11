@@ -47,6 +47,7 @@ from __future__ import annotations
 import argparse
 import csv
 import math
+import os
 import sys
 import time
 from collections import Counter, defaultdict
@@ -182,15 +183,21 @@ def _atom_correspondence(
         return None
 
     # Use the iterated multi-seed result first to find the best rotation.
-    best = hungarian_kabsch_iter(csd_heavy, delfin_heavy)
+    # WEDDELL2_CORR_SEEDED=1 (WEDDELL2 K1): that rotation is the start of the
+    # ICP below.  Default 0 = the historical ICP from identity, which depends
+    # on the build's orientation: in the crystal's own frame the identity is by
+    # accident the right start, rigidly moved it can lock into a wrong pairing
+    # (identical geometry, different correspondence).
+    seeded = os.environ.get("WEDDELL2_CORR_SEEDED", "0").strip() == "1"
+    best = hungarian_kabsch_iter(csd_heavy, delfin_heavy, return_transform=seeded)
     if best is None:
         return None
 
     # Re-derive the correspondence + rotation deterministically using the
     # element-grouping technique mirrored from csd_rmsd_best_isomer (we need
-    # the actual indices, not just stats).  We rerun ICP from identity but
-    # with more iterations to converge robustly given we pre-have a good
-    # alignment.
+    # the actual indices, not just stats).  We rerun ICP from identity (or,
+    # seeded, from the best start's rotation) with more iterations to
+    # converge robustly.
     csd_full = np.array([p for _, p in csd_heavy])
     del_full = np.array([p for _, p in delfin_heavy])
     csd_centroid = csd_full.mean(axis=0)
@@ -201,7 +208,9 @@ def _atom_correspondence(
     csd_pts_c = {s: csd_pts[s] - csd_centroid for s in common_syms}
     del_pts_c = {s: del_pts[s] - del_centroid for s in common_syms}
 
-    R = np.eye(3)
+    # The rotation part of a rigid motion does not depend on the centre it is
+    # taken about, so the seed applies unchanged to these centroid frames.
+    R = np.array(best["rotation"], float) if seeded else np.eye(3)
     prev_rmsd = float("inf")
     pairs_per_sym: Dict[str, List[Tuple[int, int]]] = {}
     final_rmsd = float("inf")
