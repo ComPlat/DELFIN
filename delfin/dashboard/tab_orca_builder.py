@@ -37,7 +37,7 @@ from delfin.agent.state_file import write_json_atomic
 from .mlip_preopt import (
     build_inputs, check, preview_text as mlip_preview_text,
     provenance as mlip_provenance,
-    read_final_input, xtb_solvent,
+    mlip_solvent, read_final_input,
 )
 
 from .helpers import js_string_literal
@@ -940,15 +940,30 @@ def create_tab(ctx):
 
     # -- MLIP pre-optimisation -------------------------------------------
     # Path resolution is expensive -- resolve_progext may start a python --
-    # so both lookups run once, on the first tick or first check, and live
-    # in the tab state afterwards. Never on every keystroke.
-    def _mlip_paths():
-        if state.get('mlip_paths') is None:
-            state['mlip_paths'] = {
-                'progext': resolve_progext('aimnet2'),
-                'xtb_cmd': find_tool_executable('xtb'),
-            }
-        return state['mlip_paths']
+    # so a path that was FOUND lives in the tab state and is not looked up on
+    # every keystroke.  A path that was NOT found is never kept as an answer:
+    # every tick, CHECK INP and SAVE (fresh=True) looks again, so a tool the
+    # user installs while the dashboard runs is seen without a restart.
+    def _mlip_paths(fresh=False):
+        paths = state.get('mlip_paths') or {}
+        finders = {
+            'progext': lambda: resolve_progext('aimnet2'),
+            'xtb_cmd': lambda: find_tool_executable('xtb'),
+        }
+        usable = {
+            'progext': _mlip_progext_usable,
+            'xtb_cmd': lambda value: bool(value) and Path(value).exists(),
+        }
+        for key, find in finders.items():
+            if key not in paths or (fresh and not usable[key](paths[key])):
+                paths[key] = find()
+        state['mlip_paths'] = paths
+        return paths
+
+    def _mlip_check(parsed, paths):
+        """check() with the xtb this tab found, so a missing one is said."""
+        return check(parsed, _input_structure_elements(),
+                     xtb_cmd=paths.get('xtb_cmd'), xtb_known=True)
 
     def _mlip_progext_usable(progext):
         """Whether ProgExt names something that exists."""
@@ -995,13 +1010,15 @@ def create_tab(ctx):
         if not new_value:
             _mlip_show(None)
             return
-        paths = _mlip_paths()
+        paths = _mlip_paths(fresh=True)
         if not _mlip_progext_usable(paths['progext']):
-            orca_mlip_preopt.disabled = True
+            # Unticked but NOT disabled: ticking again looks again, so an
+            # orca-mlips installed meanwhile is found without a restart.
             orca_mlip_preopt.value = False
             _mlip_show(None)
             orca_mlip_note.value = _mlip_install_hint()
             return
+        verdict = _mlip_check(read_final_input(_mlip_final_text()), paths)
         try:
             inputs = _mlip_inputs()
         except ValueError as exc:
@@ -1015,9 +1032,11 @@ def create_tab(ctx):
             _mlip_show(None)
             orca_mlip_preopt.value = False
             return
+        orca_mlip_note.value = _mlip_note_text(
+            '', ' '.join(verdict.warnings))
         _mlip_show(mlip_preview_text(inputs))
 
-    def _mlip_refresh(_change_event=None):
+    def _mlip_refresh(_change_event=None, fresh=False):
         """Re-read the FINAL preview text and say whether the MLIP step runs.
 
         The preview is the user's own job and is never touched: this only
@@ -1025,14 +1044,14 @@ def create_tab(ctx):
         reasons are shown; allowed -> the box is enabled and stays unticked
         until the user ticks it.
         """
-        paths = _mlip_paths()
+        paths = _mlip_paths(fresh=fresh)
         if not _mlip_progext_usable(paths['progext']):
-            orca_mlip_preopt.disabled = True
+            # Not disabled: the next tick looks for orca-mlips again.
             orca_mlip_preopt.value = False
             orca_mlip_note.value = _mlip_install_hint()
             return
         parsed = read_final_input(_mlip_final_text())
-        verdict = check(parsed, _input_structure_elements())
+        verdict = _mlip_check(parsed, paths)
         if not verdict.allowed:
             orca_mlip_preopt.disabled = True
             orca_mlip_preopt.value = False
@@ -1063,10 +1082,10 @@ def create_tab(ctx):
     def _mlip_inputs():
         """The two inputs (MLIP, then the user's DFT), or None when refused."""
         parsed = read_final_input(_mlip_final_text())
-        verdict = check(parsed, _input_structure_elements())
+        paths = _mlip_paths()
+        verdict = _mlip_check(parsed, paths)
         if not verdict.allowed:
             return None
-        paths = _mlip_paths()
         basename = _mlip_safe_job_name()
         return build_inputs(
             _mlip_final_text(), basename=basename,
@@ -2300,6 +2319,13 @@ def create_tab(ctx):
         # MLIP part is never written into the preview itself.
         mlip_inputs = None
         if orca_mlip_preopt.value and not orca_mlip_preopt.disabled:
+            # Look again for what was missing: xtb installed after the tick
+            # must reach this job, not the next dashboard start.
+            _mlip_refresh(fresh=True)
+            if not orca_mlip_preopt.value:
+                print('Error: MLIP pre-optimisation is no longer possible: '
+                      + re.sub(r'<[^>]+>', '', orca_mlip_note.value))
+                return None
             try:
                 mlip_inputs = _mlip_inputs()
             except ValueError as exc:
@@ -2560,6 +2586,7 @@ def create_tab(ctx):
         # checked, and its geometry only exists after it has run. Say so
         # once, so the line in the output is not mistaken for a pass.
         if orca_mlip_preopt.value and not orca_mlip_preopt.disabled:
+            _mlip_refresh(fresh=True)
             print('Note: the MLIP pre-run itself ('
                   f'{_mlip_safe_job_name()}_mlip.inp) is not checked here.')
         return body, ''
@@ -2788,10 +2815,13 @@ def create_tab(ctx):
                 if orca_solvation_type.value != 'None':
                     print(f'Solvation: {orca_solvation_type.value}({orca_solvent.value})')
                 if orca_mlip_preopt.value and not orca_mlip_preopt.disabled:
-                    solvent = xtb_solvent(
-                        read_final_input(_mlip_final_text()).orca_solvent)
+                    plan = mlip_solvent(
+                        read_final_input(_mlip_final_text()),
+                        _mlip_paths().get('xtb_cmd'))
                     print('MLIP pre-optimisation: AIMNet2 (cpu), '
-                          f'solvent {solvent or "none"}')
+                          f'solvent {plan.alpb or "none (gas phase)"}')
+                    for warning in plan.warnings:
+                        print(f'  warning: {warning}')
                     print(f'runs first: {state.get("mlip_pre_inp") or ""}')
                 if saved_files:
                     print(f"Extra files: {', '.join(saved_files)}")

@@ -127,19 +127,127 @@ def test_submit_passes_the_mlip_input_as_the_pre_input(refs):
     assert refs['mlip_submitted']['inp_file'] == 'mlip-water.inp'
 
 
-def test_progext_not_found_disables_with_the_install_hint(refs,
-                                                          tmp_path,
-                                                          monkeypatch):
+def test_progext_not_found_unticks_with_the_install_hint(refs, monkeypatch):
     # resolve_progext falls back to the bare command name when nothing is
     # installed; the tab refuses a name no absolute file backs.
     monkeypatch.setattr(tab_orca_builder, 'resolve_progext',
                         lambda _backend: 'orca-mlips-aimnet2')
     refs['editor_state']['mlip_paths'] = None
     refs['orca_mlip_preopt'].value = True
-    assert refs['orca_mlip_preopt'].disabled is True
+    assert refs['orca_mlip_preopt'].value is False
+    # Not disabled: ticking again is how the user asks to look again.
+    assert refs['orca_mlip_preopt'].disabled is False
     assert 'orca-mlips not found' in refs['orca_mlip_note'].value
     assert 'python -m delfin.installer --install orca-mlips' in \
         refs['orca_mlip_note'].value
+
+
+def test_orca_mlips_installed_after_a_miss_is_found_on_the_next_tick(
+        refs, tmp_path, monkeypatch):
+    monkeypatch.setattr(tab_orca_builder, 'resolve_progext',
+                        lambda _backend: 'orca-mlips-aimnet2')
+    refs['editor_state']['mlip_paths'] = None
+    refs['orca_job_name'].value = 'mlip-water'
+    refs['orca_mlip_preopt'].value = True
+    assert refs['orca_mlip_preopt'].value is False
+    # The user installs it while the dashboard runs.
+    installed = _placeholder(tmp_path / 'later', 'orca-mlips-aimnet2')
+    monkeypatch.setattr(tab_orca_builder, 'resolve_progext',
+                        lambda _backend: installed)
+    refs['orca_mlip_preopt'].value = True
+    assert refs['orca_mlip_preopt'].value is True
+    assert installed in refs['orca_mlip_combined'].value
+
+
+def _with_dcm(refs):
+    refs['orca_solvation_type'].value = 'CPCM'
+    refs['orca_solvent'].value = 'dichloromethane'
+    refs['orca_job_name'].value = 'mlip-water'
+
+
+def test_without_xtb_the_tick_runs_gas_phase_and_says_so(refs, monkeypatch):
+    monkeypatch.setattr(tab_orca_builder, 'find_tool_executable',
+                        lambda _name: None)
+    refs['editor_state']['mlip_paths'] = None
+    _with_dcm(refs)
+    refs['orca_mlip_preopt'].value = True
+    # Not blocked: ticked, enabled, both inputs shown.
+    assert refs['orca_mlip_preopt'].value is True
+    assert refs['orca_mlip_preopt'].disabled is False
+    combined = refs['orca_mlip_combined'].value
+    assert '! Opt ExtOpt' in combined
+    assert '--solvent' not in combined
+    note = refs['orca_mlip_note'].value
+    assert 'xtb not found' in note
+    assert 'GAS PHASE' in note
+    assert 'dichloromethane' in note
+    assert 'Settings \u2192 qm_tools \u2192 install xtb' in note
+
+
+def test_without_xtb_save_records_the_gas_phase_in_the_provenance(
+        refs, monkeypatch):
+    monkeypatch.setattr(tab_orca_builder, 'find_tool_executable',
+                        lambda _name: None)
+    refs['editor_state']['mlip_paths'] = None
+    _with_dcm(refs)
+    refs['orca_mlip_preopt'].value = True
+    refs['orca_save_btn'].click()
+    job_dir = refs['mlip_calc_dir'] / 'mlip-water'
+    assert '--solvent' not in (job_dir / 'mlip-water_mlip.inp').read_text()
+    record = json.loads(
+        (job_dir / 'mlip_preopt_provenance.json').read_text())
+    assert record['solvent_model'] == 'none'
+    assert record['xtb_found'] is False
+    assert any('GAS PHASE' in w for w in record['warnings'])
+
+
+def test_xtb_installed_after_a_miss_is_found_on_the_next_tick(
+        refs, tmp_path, monkeypatch):
+    monkeypatch.setattr(tab_orca_builder, 'find_tool_executable',
+                        lambda _name: None)
+    refs['editor_state']['mlip_paths'] = None
+    _with_dcm(refs)
+    refs['orca_mlip_preopt'].value = True
+    assert 'xtb not found' in refs['orca_mlip_note'].value
+    refs['orca_mlip_preopt'].value = False
+    # The user installs xtb (Settings -> qm_tools) without restarting.
+    xtb = _placeholder(tmp_path / 'later', 'xtb')
+    monkeypatch.setattr(tab_orca_builder, 'find_tool_executable',
+                        lambda _name: xtb)
+    refs['orca_mlip_preopt'].value = True
+    assert 'xtb not found' not in refs['orca_mlip_note'].value
+    assert f'--xtb-cmd {xtb}' in refs['orca_mlip_combined'].value
+    assert '--solvent ch2cl2' in refs['orca_mlip_combined'].value
+
+
+def test_xtb_installed_after_the_tick_reaches_the_saved_job(
+        refs, tmp_path, monkeypatch):
+    monkeypatch.setattr(tab_orca_builder, 'find_tool_executable',
+                        lambda _name: None)
+    refs['editor_state']['mlip_paths'] = None
+    _with_dcm(refs)
+    refs['orca_mlip_preopt'].value = True
+    xtb = _placeholder(tmp_path / 'later', 'xtb')
+    monkeypatch.setattr(tab_orca_builder, 'find_tool_executable',
+                        lambda _name: xtb)
+    refs['orca_save_btn'].click()
+    job_dir = refs['mlip_calc_dir'] / 'mlip-water'
+    assert f'--xtb-cmd {xtb}' in (job_dir / 'mlip-water_mlip.inp').read_text()
+
+
+def test_a_dce_input_warns_that_ch2cl2_stands_in(refs):
+    refs['orca_job_name'].value = 'mlip-water'
+    refs['orca_preview'].value = (
+        '! PBE0 def2-SVP Opt CPCM(DCE)\n* xyz 0 1\n'
+        'O 0.000 0.000 0.117\nH 0.000 0.757 -0.467\n'
+        'H 0.000 -0.757 -0.467\n*\n')
+    refs['orca_mlip_preopt'].value = True
+    assert 'ALPB has no DCE' in refs['orca_mlip_note'].value
+    assert 'CH2Cl2 as an approximation' in refs['orca_mlip_note'].value
+    refs['orca_save_btn'].click()
+    record = json.loads((refs['mlip_calc_dir'] / 'mlip-water'
+                         / 'mlip_preopt_provenance.json').read_text())
+    assert 'CH2Cl2 as an approximation' in record['solvent_stand_in']
 
 
 def test_reset_unticks_and_hides_the_input_box(refs):

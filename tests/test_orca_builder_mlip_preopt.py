@@ -567,7 +567,74 @@ def test_the_dispatch_table_names_the_kinds_it_covers():
     assert set(mlip_preopt.GEOMETRY_KINDS) == {'opt', 'optts'}
 
 
+DCE_INPUT = '! PBE0 def2-SVP Opt CPCM(DCE)\n* xyzfile 0 1 start.xyz\n'
+
+
 @pytest.mark.parametrize('missing', [None, '', 'None'])
-def test_a_solvent_without_an_xtb_command_is_refused_not_written(missing):
-    with pytest.raises(ValueError, match='xtb'):
-        _build(OPT_INPUT, xtb_cmd=missing)
+def test_without_xtb_the_mlip_runs_in_the_gas_phase_instead_of_refusing(missing):
+    """No xtb is not a reason to refuse: the MLIP half runs without solvent."""
+    inputs = _build(OPT_INPUT, xtb_cmd=missing)
+    params = _ext_params(inputs.mlip_text)
+    assert '--solvent' not in params
+    assert '--xtb-cmd' not in params
+    # The DFT job keeps the user's solvent.
+    assert 'CPCM(dichloromethane)' in inputs.dft_text
+
+
+def test_a_missing_xtb_is_said_with_the_solvent_and_where_to_install_it():
+    parsed = mlip_preopt.read_final_input(OPT_INPUT)
+    verdict = mlip_preopt.check(parsed, ['C'], xtb_cmd=None, xtb_known=True)
+    assert verdict.allowed is True
+    said = ' '.join(verdict.warnings)
+    assert 'xtb not found' in said
+    assert 'dichloromethane' in said and 'CH2Cl2' in said
+    assert 'GAS PHASE' in said
+    assert 'Settings \u2192 qm_tools \u2192 install xtb' in said
+
+
+def test_with_xtb_found_there_is_no_xtb_warning():
+    parsed = mlip_preopt.read_final_input(OPT_INPUT)
+    verdict = mlip_preopt.check(parsed, ['C'], xtb_cmd=XTB, xtb_known=True)
+    assert not [w for w in verdict.warnings if 'xtb not found' in w]
+
+
+def test_provenance_records_the_gas_phase_run_when_xtb_is_missing():
+    record = mlip_preopt.provenance(
+        mlip_preopt.read_final_input(OPT_INPUT), backend='aimnet2',
+        model_version='1.0.0', progext=PROGEXT, xtb_cmd=None, device='cpu',
+        delfin_commit=None,
+    )
+    assert record['solvent_model'] == 'none'
+    assert record['xtb_solvent'] is None
+    assert record['xtb_found'] is False
+    assert record['xtb_solvent_wanted'] == 'ch2cl2'
+    assert any('GAS PHASE' in w for w in record['warnings'])
+    assert 'gas phase' in record['note']
+
+
+@pytest.mark.parametrize('name', ['DCE', 'dichloroethane', '1,2-dichloroethane'])
+def test_dce_run_as_ch2cl2_is_reported_as_a_stand_in(name):
+    text = f'! PBE0 def2-SVP Opt CPCM({name})\n* xyzfile 0 1 start.xyz\n'
+    parsed = mlip_preopt.read_final_input(text)
+    verdict = mlip_preopt.check(parsed, ['C'], xtb_cmd=XTB, xtb_known=True)
+    said = ' '.join(verdict.warnings)
+    assert f'ALPB has no {name}' in said
+    assert 'CH2Cl2 as an approximation' in said
+    assert '--solvent ch2cl2' in _ext_params(_build(text).mlip_text)
+    record = mlip_preopt.provenance(
+        parsed, backend='aimnet2', model_version=None, progext=PROGEXT,
+        xtb_cmd=XTB, device='cpu', delfin_commit=None,
+    )
+    assert 'CH2Cl2 as an approximation' in record['solvent_stand_in']
+    assert record['solvent_stand_in'] in record['warnings']
+
+
+@pytest.mark.parametrize('name', ['DCM', 'dichloromethane', 'CH2Cl2',
+                                  'chloroform', 'tetrahydrofuran', 'water'])
+def test_a_mere_spelling_of_an_alpb_liquid_is_no_stand_in(name):
+    text = f'! PBE0 def2-SVP Opt CPCM({name})\n* xyzfile 0 1 start.xyz\n'
+    parsed = mlip_preopt.read_final_input(text)
+    verdict = mlip_preopt.check(parsed, ['C'], xtb_cmd=XTB, xtb_known=True)
+    assert not [w for w in verdict.warnings if 'approximation' in w]
+    assert mlip_preopt.alpb_stand_in(name) is None
+

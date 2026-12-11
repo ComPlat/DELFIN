@@ -52,8 +52,9 @@ from delfin.mlp_tools.orca_mlips import ext_params_for
 
 __all__ = [
     'GEOMETRY_KINDS', 'ISSUE_METALS', 'FinalInput', 'PreoptInputs',
-    'Verdict', 'build_inputs', 'check', 'preview_text', 'provenance',
-    'read_final_input', 'xtb_solvent',
+    'MlipSolvent', 'Verdict', 'alpb_stand_in', 'build_inputs', 'check',
+    'mlip_solvent', 'preview_text', 'provenance', 'read_final_input',
+    'xtb_solvent',
 ]
 
 #: Where the uncovered-metal limitation is tracked, quoted in the reason a
@@ -95,9 +96,7 @@ _OPT_KINDS: dict[str, str] = {
 #: are matched directly -- this table is only what neither covers.
 _ORCA_SOLVENT_ALIASES: dict[str, str] = {
     'dcm': 'ch2cl2',
-    'dichloroethane': 'ch2cl2',
     'methylenechloride': 'ch2cl2',
-    'dce': 'ch2cl2',
     'chloroform': 'chcl3',
     'dimethylsulfoxide': 'dmso',
     'nndimethylformamide': 'dmf',
@@ -110,6 +109,17 @@ _ORCA_SOLVENT_ALIASES: dict[str, str] = {
     'carbondisulfide': 'cs2',
     'dimethylformamide': 'dmf',
     'furane': 'furane',
+}
+
+#: ORCA liquids ALPB has no parameters for, run with a similar liquid
+#: ALPB does have.  Unlike the table above these change the liquid, not
+#: only its spelling, so every use is reported: a warning in the builder
+#: and an entry in the provenance.  Values: (the liquid, the xtb stand-in).
+_ALPB_STAND_INS: dict[str, tuple[str, str]] = {
+    'dce': ('1,2-dichloroethane', 'ch2cl2'),
+    'dichloroethane': ('1,2-dichloroethane', 'ch2cl2'),
+    '1,2-dichloroethane': ('1,2-dichloroethane', 'ch2cl2'),
+    'ethylenedichloride': ('1,2-dichloroethane', 'ch2cl2'),
 }
 
 #: A coordinate specifier line, the moment ORCA's geometry input starts.
@@ -342,7 +352,102 @@ def _index_solvents() -> dict[str, str]:
                 _SOLVENT_INDEX.setdefault(label, xtb_name)
         for orca_name, xtb_name in _ORCA_SOLVENT_ALIASES.items():
             _SOLVENT_INDEX.setdefault(orca_name.strip().lower(), xtb_name)
+        for orca_name, (_liquid, xtb_name) in _ALPB_STAND_INS.items():
+            _SOLVENT_INDEX.setdefault(orca_name.strip().lower(), xtb_name)
     return _SOLVENT_INDEX
+
+
+def alpb_stand_in(orca_name: Optional[str]) -> Optional[tuple[str, str]]:
+    """``(liquid, xtb name)`` when ALPB runs *orca_name* as another liquid, else None.
+
+    None for every name ALPB has itself, in whatever spelling, and for names
+    it has nothing for at all (those run without solvent, see
+    :func:`xtb_solvent`).
+    """
+    squashed = _squash(orca_name or '')
+    if not squashed:
+        return None
+    for name, pair in _ALPB_STAND_INS.items():
+        if _squash(name) == squashed:
+            return pair
+    return None
+
+
+def _xtb_label(xtb_name: str) -> str:
+    """How the builder names an xtb liquid: ``CH2Cl2``, ``water``."""
+    return {'ch2cl2': 'CH2Cl2', 'chcl3': 'CHCl3', 'cs2': 'CS2'}.get(
+        xtb_name, xtb_name)
+
+
+def _xtb_usable(xtb_cmd: Optional[str]) -> bool:
+    """Whether *xtb_cmd* names a program, not nothing or the string 'none'."""
+    return bool(xtb_cmd) and str(xtb_cmd).strip().lower() != 'none'
+
+
+@dataclass(frozen=True)
+class MlipSolvent:
+    """Which solvent the MLIP step runs with, and what the user must be told.
+
+    ``alpb`` is what the MLIP job gets as ``--solvent`` (None: gas phase).
+    ``wanted`` is what ALPB would run with if xtb were there.  ``warnings``
+    are the texts the builder shows and the provenance records.
+    """
+
+    orca_solvent: Optional[str]
+    wanted: Optional[str]
+    alpb: Optional[str]
+    stand_in: Optional[str]
+    xtb_missing: bool
+    warnings: tuple
+
+
+def mlip_solvent(parsed: 'FinalInput', xtb_cmd: Optional[str] = None,
+                 *, xtb_known: bool = True) -> MlipSolvent:
+    """The MLIP step's solvent for *parsed*, with *xtb_cmd* as the xtb found.
+
+    ``xtb_known=False`` means nobody has looked for xtb yet: the solvent is
+    then planned as if xtb were there and no warning about it is given.
+    Without xtb the MLIP step runs in the gas phase rather than being
+    refused: the DFT job keeps its solvent either way, and the MLIP geometry
+    is only a starting point.
+    """
+    orca = parsed.orca_solvent or None
+    wanted = xtb_solvent(orca) if orca else None
+    warnings: list = []
+    stand_in_text = None
+    dft = f'{parsed.solvation}({orca})' if parsed.solvation and orca else orca
+    if orca and wanted is None:
+        warnings.append(
+            f'ORCA solvent {orca!r} has no xtb ALPB equivalent, so the MLIP '
+            f'part runs without solvent while the DFT job keeps {dft}. The '
+            f'geometry is then from the gas phase.'
+        )
+    missing = bool(wanted) and xtb_known and not _xtb_usable(xtb_cmd)
+    # A stand-in only where ALPB actually runs: in the gas phase there is
+    # no liquid to substitute.
+    pair = alpb_stand_in(orca) if wanted and not missing else None
+    if pair:
+        liquid, xtb_name = pair
+        stand_in_text = (
+            f'ALPB has no {orca} ({liquid}); the MLIP runs with '
+            f'{_xtb_label(xtb_name)} as an approximation. The DFT job keeps '
+            f'{dft}.'
+        )
+        warnings.append(stand_in_text)
+    if missing:
+        warnings.append(
+            f'xtb not found: the input\'s solvent {orca} needs ALPB('
+            f'{_xtb_label(wanted)}) from xtb, so the MLIP pre-optimisation '
+            f'runs in the GAS PHASE. The DFT job keeps {dft}. To run the MLIP '
+            f'in solvent: Settings \u2192 qm_tools \u2192 install xtb, then '
+            f'tick the box again.'
+        )
+    return MlipSolvent(
+        orca_solvent=orca, wanted=wanted,
+        alpb=None if missing else wanted,
+        stand_in=stand_in_text, xtb_missing=missing,
+        warnings=tuple(warnings),
+    )
 
 
 def _squash(name: str) -> str:
@@ -406,13 +511,18 @@ def check(
     parsed: FinalInput,
     elements: Optional[Sequence[str]] = None,
     backend: str = 'aimnet2',
+    *,
+    xtb_cmd: Optional[str] = None,
+    xtb_known: bool = False,
 ) -> Verdict:
     """Whether this input can be pre-optimised with *backend*.
 
     Refused when the ``!`` line names no geometry step (there is nothing to
     pre-optimise) or when the molecule holds an element the model was never
     trained on.  Everything else is a warning, because it is the user's
-    judgement: an open-shell system, a liquid xtb does not have, a missing
+    judgement: an open-shell system, a liquid xtb does not have, a liquid
+    ALPB runs as another one, xtb not found (only when ``xtb_known``: the
+    caller looked for it and passes what it found as ``xtb_cmd``), a missing
     charge or multiplicity.
     """
     reasons: list = []
@@ -455,15 +565,8 @@ def check(
             f'the geometry only, and the electronic structure is the DFT '
             f"job's."
         )
-    if parsed.orca_solvent:
-        mapped = xtb_solvent(parsed.orca_solvent)
-        if mapped is None:
-            warnings.append(
-                f'ORCA solvent {parsed.orca_solvent!r} has no xtb ALPB '
-                f'equivalent, so the MLIP part runs without solvent while '
-                f'the DFT job keeps {parsed.solvation}({parsed.orca_solvent}). '
-                f'The geometry is then from the gas phase.'
-            )
+    warnings.extend(
+        mlip_solvent(parsed, xtb_cmd, xtb_known=xtb_known).warnings)
     if parsed.charge is None or parsed.mult is None:
         warnings.append(
             'no charge/multiplicity read from the coordinate line; the MLIP '
@@ -831,16 +934,14 @@ def _mlip_job(
     lines.extend(_carried(head, for_mlip=True))
 
     extra: list = []
-    solvent = xtb_solvent(parsed.orca_solvent) if parsed.orca_solvent else None
+    # No xtb -> no --solvent: the MLIP runs in the gas phase (check() says
+    # so in the builder, provenance() in the record).  An input saying
+    # "--xtb-cmd None" would fail inside ORCA after the queue wait.
+    solvent = mlip_solvent(parsed, xtb_cmd).alpb
     if solvent:
         # --xtb-cmd only where a solvent is: --solvent is what makes
         # orca-mlips start xtb at all, and passing the command without one
         # would name a program the run never uses.
-        if not xtb_cmd or str(xtb_cmd).strip().lower() == 'none':
-            # Without it ALPB has no program to run, and an input saying
-            # "--xtb-cmd None" fails inside ORCA after the queue wait.
-            raise ValueError('a solvent for the MLIP needs the xtb command; '
-                             'none was found in the DELFIN settings')
         extra.append(f'--xtb-cmd {xtb_cmd}')
     if kind == 'optts':
         # The Hessian the MLIP dumps, under a name of its own: ORCA also
@@ -1048,9 +1149,13 @@ def provenance(
     point, and the only energies the calculation reports are the DFT job's --
     the MLIP's own energy is never written out and never compared with them.
     """
-    solvent = xtb_solvent(parsed.orca_solvent) if parsed.orca_solvent else None
+    plan = mlip_solvent(parsed, xtb_cmd)
+    solvent = plan.alpb
     if solvent:
         start = 'the MLIP step ran with ALPB'
+    elif plan.xtb_missing:
+        start = (f'xtb was not found, so the MLIP step ran in the gas phase '
+                 f'instead of ALPB({plan.wanted})')
     elif parsed.orca_solvent:
         start = (f'no xtb equivalent for {parsed.orca_solvent}, so the MLIP '
                  f'step ran without solvent')
@@ -1068,6 +1173,10 @@ def provenance(
         ),
         'progext': progext,
         'xtb_cmd': xtb_cmd if solvent else None,
+        'xtb_found': _xtb_usable(xtb_cmd),
+        'xtb_solvent_wanted': plan.wanted,
+        'solvent_stand_in': plan.stand_in,
+        'warnings': list(plan.warnings),
         'kind': parsed.kind,
         'charge': parsed.charge,
         'mult': parsed.mult,
