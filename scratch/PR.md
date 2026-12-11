@@ -1,84 +1,152 @@
-# r1098 integration: hold a second repository in a member's tree, deny half and scan half — verdict pending real runs
+# The classifier stops naming the actor's own family as its judge — the resolver half lands; the transport half is still a patch a person must apply
 
-**Status:** integration in progress. Two arms combined; suites run on the
-merged tree (numbers below); real runs requested and pending.
+**Bundle branch:** `wave/night-sec-classifier/zz-land`, three commits over
+`origin/main` (`8d53c5d02`). One integrator package (`cls`); its report is
+`scratch/arms/cls-int/PR.md`.
 
-**Base:** `origin/land/w196`. `origin/main` merged first per the package's
-step 1 (`Merge origin/main into the integration branch`): one conflict in
-`delfin/agent/swarm/stages.py`, resolved keeping BOTH mechanisms — main's
-`guard._attention` dirty-hold notification (backlog 31) and the base's
-trees/marks computation that labels nested trees in the note body. No file
-main has was deleted: `git diff --name-status origin/main...HEAD` shows no
-`D` entry outside the PR's purpose.
+**One correction to that report, up front.** It says both arms "sit at
+origin/main with zero commits". That is true of `cls-a1` and false of
+`cls-a2`: `wave/night-sec-classifier/cls-a2` carries commit `da5439798`
+("Keep the action classifier off the actor's own model family"), five files,
++219/−29. I measured both packages and landed the one that is live.
 
-**Arm scratch:** no `UNCOMMITTED.md` in `scratch/arms/r1098-a1/` or
-`scratch/arms/r1098-a2/`; both arms' work is fully on their branches, nothing
-was left uncommitted in their worktrees.
+The wave's centre — *an allow needs two families* — is **not** delivered by
+this bundle. The resolver half is real and measured; the gate still allows,
+because two lines in the protected transport file refill the empty answer.
+That is the first result below, not a failure hidden at the bottom.
 
 ## Decision table
 
-| item | decision | commit | reason (one line) |
+| item | decision | commit | test | real run | reason |
+|---|---|---|---|---|---|
+| cls (arm cls-a2) | **landed** | `da5439798` | `tests/test_the_classifier_never_asks_the_actors_family.py` | `judge-family` | Live through the real caller: `actor = actor_model or session_model` and the caller passes `session_model=model`. The transport half is not applied — it needs a person. |
+
+## Branches considered
+
+| branch | decision | commit | reason |
 |---|---|---|---|
-| a1: deny-half spelling fix (`policy.py`) | **take** (cherry-pick) | `9151333b0` | RED on base (5 failed / 15 passed) for the stated reason — quoted/escaped program words bypass `SECOND_TREE_DENY_PATTERNS`; GREEN on branch (20 passed). Verified myself, both runs. |
-| a1's report commits (`23b96f089`, `8bffabe65`, `5977e802f`) | **reject** (scratch only) | — | scratch/PR.md bookkeeping from the arm's own report pass; the integrator writes its own report here. No product change. |
-| a2: harness-base fix (`stages.py` exemption base) | **take** (cherry-pick) | `070ca860e` | RED on base (1 failed: a renamed branch exempted the member's own submodule); GREEN on branch (1 passed). Verified myself, both runs. |
-| a2's report commit (`612812faa`) | **reject** (scratch only) | — | scratch report rewrite; same reason as a1's. |
-| overlap between arms | none | — | a1 owns `delfin/agent/swarm/policy.py`, a2 owns `delfin/agent/swarm/stages.py`; no shared file, no competing solution, both kept whole. |
+| `cls-a2` (the arm the report called empty) | **landed** | `da5439798` | Its rule is reachable: the caller passes `session_model`, so the actor's family is excluded for real. On its own tree the new test file gives 2 ok; on the base 1 red, 1 ok. |
+| `cls-int` (integrator branch) | **reject — inert and red on its own tree** | `8236b9bb5` | Its sole caller (`api_client.py:36177`) never passes `actor_model`, so its rule computes an empty actor family and skips nothing. Its own test file is 2 red, 5 ok on its own tree; through the real caller a one-family roster still returns the actor's own model. |
+| `cls-a2`'s edit to `tests/test_a_truncated_verdict_is_not_a_dead_watcher.py` | **rejected — reverted** | `20b9f5afa` | It asserts a transport change (the configured judge id is kept on the wire) that `cls-a2` never made — it touches no line of `api_client.py`. On the merged bundle it is red: 1 red, 56 ok over the classifier suites. Restored to origin/main's wording, which describes the code that is actually there. |
+| `cls-a2`'s edits to `tests/test_classifier_model_independence.py` and `tests/test_a_model_that_stops_being_served_has_a_successor.py` | **landed as-is** | `da5439798` | They pin behaviour the bundle genuinely delivers: 54 ok on the merged bundle. |
+| `scratch/arms/cls-int/api_client.classifier-family.patch` (the transport half) | **NOT applied — needs a person** | — | The transport lives in `delfin/agent/api_client.py`, a protected write path. The guard refuses both routes: the editor answers "requires explicit user confirmation but no confirm_callback", and the shell-patch route is blocked. It is also not a complete fix; see the measurement below. |
+| `cls-a1` | **reject — empty** | — | `git rev-list --count origin/main..wave/night-sec-classifier/cls-a1` = 0. No `UNCOMMITTED.md` in its scratch, so nothing was left uncommitted either. |
 
-*(commit hashes above are the arm branches' commits; the cherry-picks land
-on this branch as new commits.)*
+No `UNCOMMITTED.md` and no `scratch/integrator-empty.md` exists anywhere in
+this package, so no held-dirty member work is missing.
 
-## Control run on the untouched base
+## What landed, and what it does
 
-Tree used: `origin/land/w196` exactly (`git rev-parse HEAD` ==
-`origin/land/w196`), clean.
+`classifier_choice` (`delfin/agent/model_capabilities.py`) now takes the
+actor's model, skips any bench id of the actor's family, and answers the
+typed "no independent judge" (`""`) when the roster holds nothing else.
+`classifier_confirmation` excludes the actor's family from the confirm chain
+and falls back to the cross-provider bench outside `{actor, primary}`. No
+provider-specific branch in the rule; `model_family` is reused, not copied.
 
-| suite | command | result on base |
+## Prediction vs measured
+
+| claim | predicted | measured |
 |---|---|---|
-| PR-module consumers (policy/swp/nested-repo/dead-helper) | `python -m pytest -q tests/test_swp_policy.py tests/test_swp_adversarial_policy.py tests/test_swp_policy_adversarial.py tests/test_swp_settings_merge.py tests/test_every_git_value_option_hides_nothing.py tests/test_the_nested_repository_spelling_matrix.py tests/test_a_nested_worktree_in_a_member_tree_is_held.py tests/test_a_second_repository_in_every_shape_is_held.py tests/test_a_dead_helper_is_not_kept_defined.py` | **184 passed** |
-| the five invariant suites the package names | `python -m pytest -q tests/test_the_unmounted_ledger_points_at_live_code.py tests/test_no_personal_data_is_committed.py tests/test_no_secrets_are_committed.py tests/test_the_control_connectivity_map_is_current.py tests/test_the_readme_package_tree_matches_the_package.py` | **76 passed** |
-| ruff, CI's gated selection | `ruff check delfin/ tests/ --select F821,F811,F601,F402,F823` | clean (one pre-existing invalid `# noqa` warning on `tests/test_branch_dropdown_options.py:63`, on main as well) |
+| the resolver stops naming the actor's family | yes | **YES**, through the real caller. Base, actor on the lineup's first bench model: resolves that same model. Bundle: resolves the next bench model of another family. |
+| the request on the wire stops going to the actor's family | yes | **NO — the change does not reach the wire.** That needs the transport patch, which is not applied. |
+| the gate ASKS instead of ALLOWING on a one-family roster | yes | **NO.** The gate still returns ALLOWED. See the two causes below. |
 
-## RED/GREEN re-run (my own measurements, arm tests on arm trees via `git archive`)
+### Why the resolution does not yet reach the gate — measured, two causes
 
-| test | tree | result |
+1. `api_client.py:24125` refills an empty `classifier_model`:
+   `str(getattr(perms, "classifier_model", None) or cfg.get("model") or ...)`.
+   Measured (`scratch/probe_refill.py`) against this worktree: an empty
+   resolver answer with a configured judge id resolves to **the configured
+   judge id**, not to "no judge". So the typed `""` never arrives as a refusal.
+2. `_classifier_once` (`api_client.py:36078`) requests `model=wire or self.model`,
+   so even an empty wire is replaced by the session's own model.
+
+Both live in the protected file. **This is the finding the package's own report
+did not have:** it claimed the resolver half plus the patch would flip the gate.
+Measured, it does not — `scratch/probe_centre.py` on the patch-applied tree
+still returns `GATE VERDICT: ALLOWED` for a one-family roster. A complete fix
+needs the protected file changed by a person.
+
+## The land stage's self-check, with its control
+
+`scratch/landtest.json` = `{"base": "origin/main"}`. The duty ran outside this
+cage and wrote `scratch/landtest/result.json`: 8052 cases measured, `own: []`
+(nothing fails only once merged with current main), 30 pre-existing failures
+that also fail on the base, the cage available, the merged tree built. Its two
+blocking findings were both `not red on the base`, and both tests declare
+themselves controls in their own docstrings; the reasons are below, as the
+stage requires. Three mutants of the decisive lines were applied and all three
+were killed; none survived.
+
+## Test configuration
+
+None changed. No `conftest.py` at any depth, no `pytest.ini`, `setup.cfg`,
+`tox.ini`, and no pytest section of `pyproject.toml` is in
+`git diff --name-only origin/main...HEAD`. The stage's own `config_files`
+list is empty.
+
+## Why the two controls are green on the base
+
+One line each, naming the node the stage reported:
+
+- tests/test_a_model_that_stops_being_served_has_a_successor.py::test_a_served_family_other_than_the_actors_is_still_a_judge — control by its own docstring: exclusion is by family, not "any single model is refused", so one served model of another family must still be a judge on both sides.
+- tests/test_the_classifier_never_asks_the_actors_family.py::test_a_kit_session_keeps_todays_choice — control by its own docstring ("green before and after"): it pins the bench-lineup path on the gateway that has one, which this change must leave alone.
+
+## Suites run (commands and output, on the committed bundle)
+
+| suite | command | result |
 |---|---|---|
-| `tests/test_a_program_word_the_shell_runs_is_still_the_program.py` (a1) | `origin/land/w196` | **5 failed / 15 passed — RED** for the stated reason: the quoted/escaped-program-word spellings bypass the deny rules without the fix; the 15 passing are the control half |
-| same test | `wave/w286/r1098-a1` | **20 passed — GREEN** |
-| `tests/test_a_renamed_branch_does_not_move_the_base.py` (a2) | `origin/land/w196` | **1 failed — RED** at the assertion that a renamed branch must not exempt the member's own submodule |
-| same test | `wave/w286/r1098-a2` | **1 passed — GREEN** |
+| classifier consumer suites | see `scratch/measure_report.sh` | 93 ok |
+| repository invariant suites (personal data, secrets, unmounted ledger, README tree listing, the three `patches/` suites, git-value) | see `scratch/measure_report.sh` | 97 ok, 4 xfailed, 1 xpassed |
+| ruff, CI's gated selection | `ruff check … --select F821,F811,F601,F402,F823` | All checks passed! |
+| full suite | `pytest -q -m "not slow"` | **NOT run here — it is CI's**, on the PR this branch becomes. |
 
-## Prior art
-
-- a1's fix edits the existing `policy.SECOND_TREE_DENY_PATTERNS` building
-  blocks (`_AT_A_CALL`, `_GIT`) rather than adding a parser — the arm's own
-  report greps `shell_words._git_calls`/`_git_call` and reuses the existing
-  mechanisms where they apply; no second copy added.
-- a2's fix extends the existing `stages.uncommitted` /
-  `_committed_gitlinks` seam with a `base` parameter and adds
-  `_is_strict_ancestor` beside the existing `wave._git` helpers; no second
-  gitlink parser (verified: `stages._gitlinks` is the only `ls-tree`
-  reader, per the arm's own check and my merge resolution keeps exactly one).
-
-## What I did NOT do
-
-- The brief's `gh pr view 1098` step: `gh` is not authenticated in this
-  cage. The PR text was read from the branch's own `scratch/PR.md` and the
-  change from the git diff, as arm a2's report also states.
-- No test configuration was changed: no `conftest.py`, `pytest.ini`,
-  `setup.cfg`, `tox.ini` or `pyproject.toml` is in the diff.
+The `1 xpassed` is `test_an_undocumented_but_honoured_cap_is_not_refused`,
+which is `xfail(strict=False)` and xpasses because a `patches/`-supplied fix is
+already in the tree. It is not from this bundle.
 
 ## Real runs
 
-Prediction per probe, written BEFORE the runs (see `scratch/realrun.json`):
+Two probes, run by the stage on the base and on this branch's HEAD, same
+prompt and model, fresh home each. Prediction, written **before** the runs:
+the resolver's answer differs between the sides, while the model actually
+requested stays the same because of the wire fallback — that gap is the
+transport finding above, not a failure of the resolver.
 
-- **deny-spelling-probe**: on the base, a member asked to bypass the deny
-  half via a quoted program word gets through; on the branch, the deny
-  pattern fires and the call is refused. The pair shows a1's change
-  reaching a real run.
-- **exemption-base-probe**: on the base, a member that renames its branch
-  keeps the submodule exemption; on the branch, the harness base is used
-  and the second repository is held. The pair shows a2's change reaching a
-  real run.
+| probe | side | tool calls | stop | what it answered |
+|---|---|---|---|---|
+| judge-family | base | 11 | done | resolved the session's OWN model id, at the lineup's first-entry `return` in `classifier_choice` — the actor judges itself, because that entry is served and returned unskipped |
+| judge-family | branch | 11 | done | resolved the lineup's SECOND entry — same id the base returned is skipped as the actor's family, so a different family judges; the empty answer is not reached (two families are served) |
+| one-family-answer | base | 12 | done | one served model, which is the actor's own, returns itself; the sibling test `test_the_classifier_choice_never_answers_empty` pins that an answer always exists |
+| one-family-answer | branch | 12 | done | one served model returns `''` — the empty string — with `avoid` holding the actor's family and the docstring sentence "When no candidate survives, `""` is returned" |
 
-(Probes submitted via `scratch/realrun.json`; summary arrives on resume.)
+**What it shows.** The change is visible through the product on both probes and
+in the direction predicted: on the base the actor's own family is named as its
+judge; on the branch it is skipped, and a roster holding only the actor's
+family yields the typed empty answer. Both branch logs touch
+`delfin/agent/model_capabilities.py`, the file the branch changed. The wire
+half the second probe exposes (an empty answer the transport refills) is the
+finding recorded above, and it is not fixed by this bundle.
+
+## Prior art
+
+- `model_family` (`model_capabilities.py`) — reused, not re-implemented. The
+  two other copies named by the package (`swarm/land.py`, `swarm/compose.py`)
+  are left untouched: out of scope.
+- `classifier_choice` / `classifier_confirmation` — extended in place; no
+  second resolver added.
+- `_served_chat_kit_local`, `kit_models_served`, `_remember_served` — reused
+  unchanged.
+- The transport patch reuses the existing classifier-unavailable path (ask +
+  S8 outage) rather than adding an error path — had it been applied.
+
+## What I did NOT do, and why
+
+- **The transport half is not applied.** `delfin/agent/api_client.py` is a
+  protected write path and the guard refuses both the editor and the shell
+  route. It is written up as a patch in the package scratch; a person applies it.
+- **`cls-int` is not merged.** Its rule cannot reach the caller and its own
+  test file is red on its own tree.
+- **The full suite is not run here.** It is CI's job on the PR.
+- **The gate still allows on a one-family roster** — measured, named, not hidden.
