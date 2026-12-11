@@ -14,6 +14,23 @@ held events **210 → 1**; time until a person is told **never → 6 h**. Both n
 are the product's own (`stages.py` counters read in the test), and both probes
 below reproduce them independently on the real entry point.
 
+**The land stage's remaining non-green item, and its reason.** Its record
+(`scratch/landtest/result.json`, latest, `head: c6e36b887`) is `ok: false` with one
+entry in `not_red`:
+`test_a_clean_result_for_the_head_ends_the_hold_and_removes_the_marker`. That id is
+the file's **control case** and is meant to be green on both sides — it proves the
+fixture behaves like the product (the base records no held event for a clean record
+either). Its docstring says so, and the release claim no longer lives in it: it is
+`test_a_clean_result_ends_the_hold_and_records_the_release`, a separate test on a
+fresh fixture where the hold is armed, and that one is red on the base and green on
+the branch. Everything else in the stage's record is clean: 6,973 tests,
+`duty_failures: 0`, `merged.ok: true`, and **9 of 9 mutants killed**.
+
+That record measured `c6e36b887`, where the product code and the test file are
+exactly what this commit leaves untouched: the only difference between that tree
+and this one is this report, so the stage's numbers hold for the code. Its next run
+judges the new tip and is the one a person reads.
+
 ## Decision table
 
 | item | decision | commit | reason (one line) |
@@ -158,24 +175,33 @@ and the file restored (`git diff` empty afterwards).
 | `age_h >= hours` → `True` (tell at once) | the deadline test fails |
 | `not (_proposal is not None and …)` at `:1909` (the stage's survivor) | now the escalation test fails — it asserts no `land_hold_proposal_failed` |
 
-The land stage applied **9** mutants of its own to the same file: **8 killed, 1
-survived** (`:1909`). Its killed set covers `:1904` (`drop_constant_element`, the
-options list), `:1938` (`_land_hold_release`), `:1973`, `:1976`, `:1981`, `:1990`
-(twice, a negation and an operator swap), `:1992`. The survivor is the one fixed
-above; the stage re-runs on this branch.
+The land stage applied **9** mutants of its own to the same file. In its latest
+record, measuring `c6e36b887` (`scratch/landtest/result.json`, `mutants_chosen: 9`,
+`killed: 9`, `survived: 0`), **all 9 are killed**. Its killed set covers `:1904`
+(`drop_constant_element`, the options list), `:1909` (`negate_condition` — the
+mutant that survived the earlier run, now killed by the assertion added for it),
+`:1938` (`_land_hold_release`), `:1973`, `:1976`, `:1981`, `:1990` (twice, a
+negation and an operator swap), and `:1992`.
 
 ## The land stage's self-check, and what I did with each finding
 
-`scratch/landtest/result.json`: `ok: false`, 6,972 tests run, 5,126.7 s, cage
+`scratch/landtest/result.json`, the stage's latest record — it measured
+`head: c6e36b887` against `base_sha: 8d53c5d02`, so these are the numbers for the
+tree this report is attached to: `ok: false`, **6,973 tests run**, 5,108.7 s, cage
 available, `merged.ok: true` (the bundle merged onto current `origin/main` with no
-conflicts), **8 mutants killed, 1 survived**, **1 test green on the base**.
+conflicts), `duty_failures: 0`, **9 mutants chosen and 9 killed, 0 survived**,
+**1 test green on the base** (`not_red`, 1 entry), 6 added test functions, 6
+real-run rows. `control_missing` names this bundle's own test file — the base has
+no such file, which is why its functions are red there.
+
+The first run reported 8 killed / 1 survived and 8 mutants chosen; the surviving
+mutant is the `stages.py:1909` one below, and it is killed in this record.
 
 | finding | what it was | what I did |
 |---|---|---|
-| `test_a_clean_result_for_the_head_ends_the_hold_and_removes_the_marker` green on the base | Not a weak assertion but a dead one: its release half sat behind `if held.marker().exists():`, and the hold had already been cleared by then — instrumented on the branch it printed `MARKER_PRESENT= False` and never entered the block. Every release assertion was skipped on **both** sides. | **Fixed.** The release claim is now `test_a_clean_result_ends_the_hold_and_records_the_release` on a fresh fixture where the hold is armed; the old test keeps only its control half and says so. Red on the base, green on the branch (table above). |
-| mutant at `stages.py:1909` survived (`negate_condition`) | The guarded `proposal` call: `proposal` is **not** a module on this base, so negating the guard still falls through to `emit_attention` — a person is told either way. What changes is the record: the negated branch writes a spurious `land_hold_proposal_failed` for a call that cannot exist. | **Fixed.** The escalation test now asserts no `land_hold_proposal_failed` is recorded. With the negation applied it fails on exactly that event; restored, all 6 pass. |
-| `ok: false` | The two items above are why it is false; both are now addressed. | This file is the reason the stage re-runs: it judges this branch's tip, which
-is this report's own commit. |
+| `test_a_clean_result_for_the_head_ends_the_hold_and_removes_the_marker` green on the base — **re-flagged by the stage's second run, and this is its reason** | Not a weak assertion but a dead one: its release half sat behind `if held.marker().exists():`, and the hold had already been cleared by then — instrumented on the branch it printed `MARKER_PRESENT= False` and never entered the block. Every release assertion was skipped on **both** sides. It is now, by design, **the control case**: the one test in the file that must be green on both sides, proving the fixture behaves like the product (the base records no held event for a clean record either). Its docstring says so in those words, and the release claim is no longer in it. | **Fixed, and the id stays green on purpose.** The release claim is now `test_a_clean_result_ends_the_hold_and_records_the_release`, on a fresh fixture where the hold is armed: **red on the base, green on the branch** (5 failed / 1 passed on the base; the 1 pass is this control). The green id the stage reports is the control, not the claim. |
+| mutant at `stages.py:1909` survived (`negate_condition`) | The guarded `proposal` call: `proposal` is **not** a module on this base (`find delfin -name proposal.py` → empty; `stages.py:1906-1907` sets `_proposal = None` on `ImportError`), so negating the guard still falls through to `emit_attention` — a person is told either way. What changes is the record: the negated branch writes a spurious `land_hold_proposal_failed` for a call that cannot exist. | **Fixed.** The escalation test now asserts no `land_hold_proposal_failed` is recorded. With the negation applied it fails on exactly that event; restored, all 6 pass. |
+| `ok: false` | The two items above are why it was false; both are now addressed, and the control id above carries its one-line reason. | The stage's next run judges this branch's tip, which is this report's own commit. |
 
 Nothing in this section is a self-certificate: the numbers are the stage's, from
 its own record, measured outside this cage. The full 6,972-test run is the stage's,
