@@ -8041,9 +8041,9 @@ _MCP_READONLY_TOOL_BASES: frozenset[str] = frozenset({
     "geometry_merge", "geometry_freeze", "geometry_constraints_block",
     "geometry_build_smiles", "geometry_write_orca_block",
     "geometry_renumber", "geometry_fix_hydrogens", "geometry_diff",
-    # trajectory_xyz (2026-11-03): ORCA output -> multi-frame xyz text;
-    # pure parse, no write.
-    "trajectory_xyz",
+    # trajectory_xyz (ORCA output -> multi-frame xyz text) and weddell_judge
+    # (xyz in, the WEDDELL verdict out, 2026-12-11): read, no write.
+    "trajectory_xyz", "weddell_judge",
     "extract_energy_table", "find_calculation_extreme",
     "extract_imaginary_frequencies", "extract_orbital_energies",
     "extract_excited_states", "extract_dipole",
