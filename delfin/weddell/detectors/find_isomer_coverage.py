@@ -391,41 +391,138 @@ def _kabsch_resid_for_perm(P: np.ndarray, Qp: np.ndarray) -> float:
     return float(((P @ R.T - Qp) ** 2).sum())
 
 
-def _kabsch_best_perm(P: np.ndarray, Q: np.ndarray) -> Tuple[Tuple[int, ...], float]:
+def _rotation_invariant_poly_starts(P: np.ndarray, Q: np.ndarray) -> List[np.ndarray]:
+    """Start rotations (P @ R.T ~ Q) for the high-CN vertex search that move WITH the donor cloud
+    (WEDDELL2 K1c).  The historical starts (identity + 7 seeded random rotations) sit in the lab
+    frame, so a rigidly moved copy of the same complex could settle in another vertex assignment
+    -- another coordination-isomer fingerprint for identical geometry.  Here: FIRST the anchor
+    starts that put donor 0 and the donor most perpendicular to it (smallest |cos|, lower index on a
+    tie) onto every ordered pair of distinct ideal vertices, in fixed (a, b) order; THEN the 4
+    principal-axis starts (csd_rmsd_best_isomer._principal_axis_starts, axes about the metal).  The
+    anchors come first because a near-regular polyhedron has a near-isotropic scatter matrix whose
+    principal axes are not stably defined, while an anchor start moves exactly with the cloud; the
+    search keeps the earliest start among residuals tied within _POLY_START_TIE_TOL.  No random
+    numbers; the order of the starts is fixed."""
+    from delfin.weddell.detectors.csd_rmsd_best_isomer import _principal_axis_starts
+
+    def _orthonormal_frame_from_pair(u, w):
+        e1 = u / np.linalg.norm(u)
+        w2 = w - (w @ e1) * e1
+        nw = np.linalg.norm(w2)
+        if nw < 1e-8:
+            return None
+        e2 = w2 / nw
+        return np.column_stack([e1, e2, np.cross(e1, e2)])
+
+    principal = list(_principal_axis_starts(np.asarray(Q, float), np.asarray(P, float)))
+    starts: List[np.ndarray] = []
+    n = len(P)
+    if n < 2:
+        return principal or [np.eye(3)]
+    u0 = P[0] / max(np.linalg.norm(P[0]), 1e-12)
+    cosv = [abs(float(u0 @ (P[k] / max(np.linalg.norm(P[k]), 1e-12)))) if k else 2.0 for k in range(n)]
+    j = min(range(1, n), key=lambda k: (round(cosv[k], 9), k))
+    Fp = _orthonormal_frame_from_pair(P[0], P[j])
+    if Fp is not None:
+        for a in range(len(Q)):
+            for b in range(len(Q)):
+                if a == b:
+                    continue
+                Fq = _orthonormal_frame_from_pair(Q[a], Q[b])
+                if Fq is not None:
+                    starts.append(Fq @ Fp.T)
+    starts.extend(principal)
+    return starts or [np.eye(3)]
+
+
+# WEDDELL2 K1c: residuals within this of the smallest one are a tie, won by the earliest start.  The
+# xyz files carry 6 decimals, so equivalent vertex assignments of one cloud differ by ~1e-7 in the
+# residual; a strict "<" would let that rounding noise pick the assignment.
+_POLY_START_TIE_TOL = 1e-6
+
+
+def _vertex_tie_set(cands) -> List[Tuple[float, Tuple[int, ...]]]:
+    """WEDDELL2 K1c3: the (resid, perm) candidates within _POLY_START_TIE_TOL of the smallest residual, in
+    candidate order, each permutation once."""
+    if not cands:
+        return []
+    r_min = min(r for r, _p in cands)
+    out, seen = [], set()
+    for r, p in cands:
+        if r <= r_min + _POLY_START_TIE_TOL and p not in seen:
+            seen.add(p)
+            out.append((r, p))
+    return out
+
+
+def _canonical_key_over_ties(ties, key_of_perm):
+    """WEDDELL2 K1c3: over the tied vertex assignments, the canonically smallest fingerprint key (the Python tuple
+    order the keys are already minimised in over the rotation group); equal keys -> smaller residual, then the
+    earlier assignment.  Keys that are None do not count.  Returns (key, resid) or None."""
+    best = None
+    for r, p in ties:
+        k = key_of_perm(p)
+        if k is None:
+            continue
+        if best is None or k < best[0] or (k == best[0] and r < best[1]):
+            best = (k, r)
+    return best
+
+
+def _tie_canonical_on() -> bool:
+    return os.environ.get("WEDDELL2_POLY_INVARIANT_STARTS", "0").strip() == "1"
+
+
+def _kabsch_best_perm(P: np.ndarray, Q: np.ndarray, return_ties: bool = False):
     """Best vertex permutation aligning donor units P onto ideal vertices Q by
     a PROPER rotation (no reflection).  Returns (perm, resid) where
     ``perm[i]`` = ideal-vertex index that donor i occupies.  Exhaustive over
     permutations for CN<=7; for CN>=8 uses deterministic Hungarian + iterative
     Kabsch refinement (the n! search is intractable there and high-CN donor
-    clouds are rare)."""
+    clouds are rare).  With return_ties (WEDDELL2 K1c3) returns (perm, resid, ties), ties = every candidate
+    assignment within _POLY_START_TIE_TOL of the smallest residual (_vertex_tie_set)."""
     n = len(Q)
     if n <= _EXHAUSTIVE_PERM_CN_MAX:
         best_resid = float("inf")
         best_perm: Tuple[int, ...] = tuple(range(n))
+        cands = [] if return_ties else None
         for perm in itertools.permutations(range(n)):
             resid = _kabsch_resid_for_perm(P, Q[list(perm)])
+            if cands is not None:
+                cands.append((resid, perm))
             if resid < best_resid:
                 best_resid = resid
                 best_perm = perm
+        if return_ties:
+            return best_perm, best_resid, _vertex_tie_set(cands)
         return best_perm, best_resid
     # High-CN: co-refine rotation + Hungarian assignment from several seeds.
     try:
         from scipy.optimize import linear_sum_assignment
     except Exception:
         # Fallback: identity-ish greedy (rare path).
-        return tuple(range(n)), _kabsch_resid_for_perm(P, Q)
-    rng = np.random.default_rng(0)
+        _r = _kabsch_resid_for_perm(P, Q)
+        return (tuple(range(n)), _r, [(_r, tuple(range(n)))]) if return_ties else (tuple(range(n)), _r)
+    invariant =os.environ.get("WEDDELL2_POLY_INVARIANT_STARTS", "0").strip() == "1"
+    if invariant:
+        starts = _rotation_invariant_poly_starts(P, Q)       # WEDDELL2 K1c
+    else:                                                  # historical: identity + 7 seeded random (lab frame)
+        rng = np.random.default_rng(0)
+        starts = []
+        for trial in range(8):
+            if trial == 0:
+                R0 = np.eye(3)
+            else:
+                A = rng.standard_normal((3, 3))
+                U, _, Vt = np.linalg.svd(A)
+                R0 = U @ Vt
+                if np.linalg.det(R0) < 0:
+                    R0[:, 0] *= -1
+            starts.append(R0)
     best_resid = float("inf")
     best_perm = tuple(range(n))
-    for trial in range(8):
-        if trial == 0:
-            R0 = np.eye(3)
-        else:
-            A = rng.standard_normal((3, 3))
-            U, _, Vt = np.linalg.svd(A)
-            R0 = U @ Vt
-            if np.linalg.det(R0) < 0:
-                R0[:, 0] *= -1
+    per_start: List[Tuple[float, Tuple[int, ...]]] = []
+    for R0 in starts:
         Pr = P @ R0.T
         perm = tuple(range(n))
         for _ in range(6):
@@ -439,9 +536,16 @@ def _kabsch_best_perm(P: np.ndarray, Q: np.ndarray) -> Tuple[Tuple[int, ...], fl
             R = Vt.T @ np.diag([1.0, 1.0, d]) @ U.T
             Pr = P @ R.T
         resid = _kabsch_resid_for_perm(P, Q[list(perm)])
+        per_start.append((resid, perm))
         if resid < best_resid:
             best_resid = resid
             best_perm = perm
+    if invariant and per_start:
+        # every start has run; the earliest start within the tie tolerance of the smallest residual wins
+        r_min = min(r for r, _p in per_start)
+        best_resid, best_perm = next((r, p) for r, p in per_start if r <= r_min + _POLY_START_TIE_TOL)
+    if return_ties:
+        return best_perm, best_resid, _vertex_tie_set(per_start)
     return best_perm, best_resid
 
 
@@ -949,25 +1053,32 @@ def _realized_fingerprint(atoms: List[tuple], mi: int, donors: List[int],
     norms = np.linalg.norm(du, axis=1, keepdims=True)
     norms[norms < 1e-9] = 1.0
     du = du / norms
+
+    def _k1c3_fp_of_vertex_perm(perm):
+        # perm[i] = ideal vertex occupied by donor i
+        vert_of_donor = {donors[i]: perm[i] for i in range(n)}
+        elem: List[Optional[str]] = [None] * n
+        chel_partner: List[Optional[int]] = [None] * n
+        _nh_on = nb is not None and os.environ.get("DELFIN_EYE_NH_STEREO", "0") == "1"
+        for d, vv in vert_of_donor.items():
+            _lab = (donor_label.get(d, atoms[d][0]) if donor_label else atoms[d][0])
+            if _nh_on:                                # append the N-H stereocentre sign (up/down fold)
+                _lab = _lab + _nh_sign(atoms, mi, d, nb)
+            elem[vv] = _lab
+        for g in groups:
+            gd = [d for d in g if d in vert_of_donor]
+            if len(gd) == 2:
+                a, b = vert_of_donor[gd[0]], vert_of_donor[gd[1]]
+                chel_partner[a] = b
+                chel_partner[b] = a
+        return _fingerprint(elem, chel_partner, group, V)
+
+    if _tie_canonical_on():                       # WEDDELL2 K1c3: canonically smallest fp over the tied assignments
+        _p0, _r0, _ties = _kabsch_best_perm(du, V, return_ties=True)
+        _best = _canonical_key_over_ties(_ties, _k1c3_fp_of_vertex_perm)
+        return _best if _best is not None else (_k1c3_fp_of_vertex_perm(_p0), _r0)
     perm, resid = _kabsch_best_perm(du, V)
-    # perm[i] = ideal vertex occupied by donor i
-    vert_of_donor = {donors[i]: perm[i] for i in range(n)}
-    elem: List[Optional[str]] = [None] * n
-    chel_partner: List[Optional[int]] = [None] * n
-    _nh_on = nb is not None and os.environ.get("DELFIN_EYE_NH_STEREO", "0") == "1"
-    for d, vv in vert_of_donor.items():
-        _lab = (donor_label.get(d, atoms[d][0]) if donor_label else atoms[d][0])
-        if _nh_on:                                # append the N-H stereocentre sign (up/down fold)
-            _lab = _lab + _nh_sign(atoms, mi, d, nb)
-        elem[vv] = _lab
-    for g in groups:
-        gd = [d for d in g if d in vert_of_donor]
-        if len(gd) == 2:
-            a, b = vert_of_donor[gd[0]], vert_of_donor[gd[1]]
-            chel_partner[a] = b
-            chel_partner[b] = a
-    fp = _fingerprint(elem, chel_partner, group, V)
-    return fp, resid
+    return _k1c3_fp_of_vertex_perm(perm), resid
 
 
 def _frame_geometry(atoms: List[tuple], mi: int, donors: List[int], cn: int) -> Optional[str]:
@@ -1126,7 +1237,89 @@ def _frame_content_key(atoms):
         return None
 
 
-def _graph_spec_from_smiles(smiles: str, frames: list):
+def _k13_order_free_spec_map(smiles, smi_sym, smi_edges, frames, perceived, ccdc_xyz=None) -> dict:
+    """WEDDELL2 K13 (WEDDELL2_SPEC_ORDER_FREE): SMILES index -> xyz index of the spec frame by a route that does not
+    depend on the build's atom order.  (1) The first frame whose perceived graph CONTAINS the SMILES graph (element-
+    labelled monomorphism over all nodes: every SMILES bond perceived, extra contacts allowed -- the order-free form of
+    the identity test; iso_guard.iso_mapping(mono=True) under its step budget), frame-graph nodes inserted in a
+    canonical order (element, perceived degree, distance to the metal to 1e-3 A, index).  (2) No such frame: per frame
+    the composed map SMILES -> crystal (graph, find_ml_bond_length) -> build (_atom_correspondence), a bijection onto
+    equal elements; the frame with the largest share of perceived SMILES bonds (earlier on a tie) is taken at >= 80 %
+    ("crystal_partialNN").  Returns {"mapping", "how", "frame"} or {"error": ...}."""
+    import networkx as nx
+    from delfin.weddell.detectors import iso_guard as _IG
+    n = len(smi_sym)
+    g_smi = nx.Graph()
+    for s in range(n):
+        g_smi.add_node(s, e=smi_sym[s])
+    g_smi.add_edges_from(smi_edges)
+    perceived_frames = []
+    for fi, (_h, atoms) in enumerate(frames):
+        heavy, syms, edges = perceived(atoms)
+        if len(heavy) != n:
+            return {"error": f"heavy_count_{n}_vs_{len(heavy)}"}
+        perceived_frames.append((heavy, syms, edges))
+        if sorted(syms) != sorted(smi_sym) or len(edges) < len(smi_edges):
+            continue
+        deg: Dict[int, int] = defaultdict(int)
+        for a, b in edges:
+            deg[a] += 1
+            deg[b] += 1
+        mi = _find_metal(atoms)
+        mpos = atoms[mi] if mi is not None else None
+        rkey = {k: (round(_dist(atoms[heavy[k]], mpos), 3) if mpos is not None else 0.0) for k in range(n)}
+        g = nx.Graph()
+        for k in sorted(range(n), key=lambda k: (syms[k], deg[k], rkey[k], k)):
+            g.add_node(k, e=syms[k])
+        g.add_edges_from(sorted(tuple(sorted(e)) for e in edges))
+        hit = _IG.iso_mapping(g, g_smi, "e", mono=True)        # frame node -> SMILES index
+        if hit is not None and len(hit) == n:
+            return {"mapping": {s: heavy[k] for k, s in hit.items()}, "how": "monomorphism", "frame": fi}
+    if ccdc_xyz is None:
+        return {"error": "no_isomorphic_frame"}
+    try:
+        import collections as _co
+        from pathlib import Path as _P
+        from delfin.weddell.detectors import csd_rmsd_best_isomer as _CR
+        from delfin.weddell.detectors import find_ml_bond_length as _FML
+        from delfin.weddell.detectors.find_csd_vs_delfin_diff import _atom_correspondence as _corr
+        f0h = [a[0] for a in frames[0][1] if a[0] != "H"]
+        crys = _CR.heavy_only(_CR.extract_metal_fragment(_CR.parse_xyz_single(_P(ccdc_xyz)),
+                                                         _co.Counter(f0h)))
+        cs, cp = [s for s, _ in crys], np.array([p for _, p in crys], float)
+        cmap = (_FML._full_graph_mapping(smiles, cs, cp)
+                or _FML._ligand_map_plus_metal(smiles, cs, cp, _FML.ml_bonds_from_smiles(smiles)))
+    except Exception:
+        return {"error": "no_isomorphic_frame"}
+    if not cmap or any(s not in cmap for s in range(n)):
+        return {"error": "no_isomorphic_frame"}
+    best = (-1.0, None, None)
+    for fi, ((_h, atoms), (heavy, syms, edges)) in enumerate(zip(frames, perceived_frames)):
+        fh = [(atoms[i][0], np.array([atoms[i][1], atoms[i][2], atoms[i][3]], float)) for i in heavy]
+        try:
+            c = _corr(crys, fh)
+        except Exception:
+            c = None
+        if not c or not c.get("pairs"):
+            continue
+        c2b = {int(ci): int(bi) for ci, bi in c["pairs"]}
+        comp = {s: c2b.get(int(cmap[s])) for s in range(n)}
+        if any(v is None for v in comp.values()) or len(set(comp.values())) != n \
+                or any(syms[comp[s]] != smi_sym[s] for s in range(n)):
+            continue
+        und = set(tuple(sorted(e)) for e in edges)
+        frac = sum(1 for p, q in smi_edges if tuple(sorted((comp[p], comp[q]))) in und) / max(1, len(smi_edges))
+        if frac > best[0]:
+            best = (frac, fi, comp)
+    if best[0] >= 0.80:
+        frac, fi, comp = best
+        heavy = perceived_frames[fi][0]
+        return {"mapping": {s: heavy[comp[s]] for s in range(n)}, "how": f"crystal_partial{int(round(100 * frac))}",
+                "frame": fi}
+    return {"error": "no_isomorphic_frame"}
+
+
+def _graph_spec_from_smiles(smiles: str, frames: list, ccdc_xyz=None):
     """Donors, CN and the non-metal bond graph of a build, read from its SMILES.
 
     WHY.  Three majority votes over the BUILT frames -- the CN, the polyhedron and the first
@@ -1207,7 +1400,13 @@ def _graph_spec_from_smiles(smiles: str, frames: list):
     how = None
     frame_used = None
     part_best = (-1.0, None, None)  # (fraction of SMILES bonds perceived, frame, heavy) under identity
-    for fi, (_h, atoms) in enumerate(frames):
+    _k13_on = os.environ.get("WEDDELL2_SPEC_ORDER_FREE", "0").strip() == "1"
+    if _k13_on:                    # WEDDELL2 K13: one route for every atom order (no identity / identity_partial)
+        _k13 = _k13_order_free_spec_map(smiles, smi_sym, smi_edges, frames, _perceived, ccdc_xyz)
+        if "error" in _k13:
+            return _k13
+        mapping, how, frame_used = _k13["mapping"], _k13["how"], _k13["frame"]
+    for fi, (_h, atoms) in enumerate([] if _k13_on else frames):
         heavy, syms, edges = _perceived(atoms)
         if len(heavy) != n_smi:
             return {"error": f"heavy_count_{n_smi}_vs_{len(heavy)}"}
@@ -1848,11 +2047,18 @@ def _realized_okey(atoms: List[tuple], mi: int, donors: List[int], geom_key: str
     norms = np.linalg.norm(du, axis=1, keepdims=True)
     norms[norms < 1e-9] = 1.0
     du = du / norms
-    perm, resid = _kabsch_best_perm(du, V)
-    vmap = {donors[i]: perm[i] for i in range(n)}
     signs = None
     if signs_nb is not None and os.environ.get("DELFIN_EYE_NH_STEREO", "0") == "1":
         signs = {d: _nh_sign(atoms, mi, d, signs_nb) for d in donors}
+    if _tie_canonical_on():                       # WEDDELL2 K1c3: canonically smallest key over the tied assignments
+        _p0, _r0, _ties = _kabsch_best_perm(du, V, return_ties=True)
+        _best = _canonical_key_over_ties(
+            _ties, lambda p: _okey(units, {donors[i]: p[i] for i in range(n)}, group, signs))
+        if _best is not None:
+            return _best
+        return _okey(units, {donors[i]: _p0[i] for i in range(n)}, group, signs), _r0
+    perm, resid = _kabsch_best_perm(du, V)
+    vmap = {donors[i]: perm[i] for i in range(n)}
     return _okey(units, vmap, group, signs), resid
 
 
@@ -2033,7 +2239,7 @@ def analyse_complex(xyz_path: Path, smiles: str = "",
     # when the SMILES cannot be mapped onto the build.  Default OFF -> byte-identical rows.
     _gspec = None
     if os.environ.get("DELFIN_EYE_SPEC_FROM_GRAPH", "0") == "1":
-        _gspec = _graph_spec_from_smiles(smiles, frames)
+        _gspec = _graph_spec_from_smiles(smiles, frames, ccdc_xyz=ccdc_xyz)   # crystal used only under K13
         if _gspec is not None and "error" in _gspec:
             rec["spec_fallback_reason"] = _gspec["error"]
             _gspec = None
@@ -2088,7 +2294,7 @@ def analyse_complex(xyz_path: Path, smiles: str = "",
             _seq_k = tuple(a[0] for a in atoms)
             if _seq_k not in _spec_by_seq:
                 try:
-                    _sp = _graph_spec_from_smiles(smiles, [frames[_fk]])
+                    _sp = _graph_spec_from_smiles(smiles, [frames[_fk]], ccdc_xyz=ccdc_xyz)
                 except Exception:
                     _sp = None
                 _spec_by_seq[_seq_k] = None if (_sp is None or "error" in _sp) else _sp
