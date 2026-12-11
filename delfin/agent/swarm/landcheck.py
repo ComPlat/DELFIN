@@ -2805,8 +2805,33 @@ def _skip(result: dict, step: str) -> None:
         steps.append(step)
 
 
+def _tests_for_the_base(wt, base: str) -> list[str]:
+    """The bundle's test files that go into the base tree of item 3.
+
+    Only two kinds: a file that holds an added test (the unit being asked
+    "red on the base?"), and a file the base does not have at all (a new
+    helper an added test imports). A file the base HAS and the bundle only
+    changes -- a measuring helper such as ``tests/_deny_cost.py``, a shared
+    fixture module -- keeps the base's bytes: copied in, the base side ran the
+    bundle's fixed instrument, every added test passed there, and the gate
+    reported "not red on the base" for tests that are red against main's own
+    helper (night-sec-deny, 2026-12-10). A run-configuration file
+    (:func:`is_config_path`: ``conftest.py`` and friends) is never copied,
+    new or changed: it decides what a run REPORTS, and the bundle's conftest
+    in the base tree made 20 of 57 held findings and hid 6 real reds (w258).
+    """
+    holding = {_file_of(n) for n in added_tests(Path(wt), base)}
+    new = _new_paths(wt, base)
+    return [rel for rel in added_or_changed_tests(wt, base)
+            if not is_config_path(rel) and (rel in holding or rel in new)]
+
+
 def _base_with_branch_tests(wt, base: str, dirs: list[str]) -> str:
-    """A tree of the BASE's product code with the BUNDLE's test files.
+    """A tree of the BASE's product code with the BUNDLE's added tests.
+
+    Which test files are carried over is :func:`_tests_for_the_base`'s answer:
+    the files holding added tests and the files the base lacks, never a
+    helper or a configuration file the base already has.
 
     This is the tree item 3's measurement needs: the new test must run against
     main's product, or it measures the branch again.
@@ -2821,7 +2846,7 @@ def _base_with_branch_tests(wt, base: str, dirs: list[str]) -> str:
     mix = mix_home / "wt"
     dirs.append(str(mix_home))
     worktree_of_ref(Path(wt), base, mix)
-    for rel in added_or_changed_tests(wt, base):
+    for rel in _tests_for_the_base(wt, base):
         add = _git(["ls-tree", "--name-only", "HEAD", "--", rel], wt)
         if add.returncode != 0 or not (add.stdout or "").strip():
             # The path the diff names is not IN the commit (a worktree-only

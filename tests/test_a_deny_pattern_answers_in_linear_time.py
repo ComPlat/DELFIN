@@ -35,6 +35,7 @@ really is quadratic, which is what makes the passing cases evidence.
 from __future__ import annotations
 
 import re
+import time
 
 import pytest
 
@@ -74,13 +75,56 @@ def _search(pattern: str):
     return lambda text: re.search(pattern, text, re.IGNORECASE)
 
 
+def _clock(deltas):
+    """A ``time.process_time`` whose successive RUNS take ``deltas`` seconds.
+
+    ``cpu_seconds`` reads the clock twice per run, once before and once after
+    the call, so each delta becomes one before/after pair. The absolute values
+    climb so no difference can come out negative whatever the plan.
+    """
+    readings = []
+    for index, delta in enumerate(deltas):
+        base = 1000.0 + index * 10.0
+        readings.append(base)
+        readings.append(base + delta)
+    pending = iter(readings)
+    return lambda: next(pending)
+
+
+def _clock_for(*passes):
+    """A clock for :func:`C.growth_ratio`, one ``(small, large)`` per pass.
+
+    Each pass costs :data:`C.REPEATS` runs on the short line and then
+    :data:`C.REPEATS` on the long one, in the order the helper asks them.
+    """
+    deltas = []
+    for small_s, large_s in passes:
+        deltas.extend([small_s] * C.REPEATS)
+        deltas.extend([large_s] * C.REPEATS)
+    return _clock(deltas)
+
+
 def _growth(fn, small: str, large: str, label: str) -> None:
-    """Fail unless ``fn`` costs like the line grows, not like its square."""
+    """Fail unless ``fn`` costs like the line grows, not like its square.
+
+    A pattern whose cost on the LARGE line is below :data:`C.LINEAR_FLOOR_S`
+    passes without a ratio being asked. At tens of microseconds a ratio is
+    the host's noise rather than the pattern's growth: pattern[47] is a
+    literal ('\\bGet-StoredCredential\\b') that costs the same at both
+    lengths, and a loaded CI host reported x8.9 for it on an unrelated
+    change. The other direction is held by
+    :func:`test_the_measure_convicts_a_quadratic_pattern`, which proves a
+    pattern above the floor that really backtracks is still convicted.
+    """
     try:
         ratio, t_small, t_large = C.growth_ratio(fn, small, large)
     except C.PatternHangs as exc:
         pytest.fail(f"{label}: {exc} -- a pattern that does not return has "
                     f"no cost to compare ({small[:50]!r})")
+    if ratio == 0.0:
+        # Below the floor. The ceiling test still holds this line to
+        # C.CPU_CEILING_S, so "fast, so not asked" is not "unmeasured".
+        return
     assert ratio < C.LINEAR_RATIO_MAX, (
         f"{label}: cost grew x{ratio:.1f} for a 4x longer line "
         f"({t_small:.6f}s -> {t_large:.6f}s) on {small[:50]!r}")
@@ -170,6 +214,161 @@ def test_the_measure_convicts_a_quadratic_pattern():
     assert ratio >= C.LINEAR_RATIO_MAX * 4, (
         f"the instrument did not convict a known exponential pattern: "
         f"n=12 {t_small:.6f}s -> n=18 {t_large:.6f}s (x{ratio:.1f})")
+
+
+def test_a_measured_sample_ignores_the_one_lucky_run():
+    """The stat is a median, so one FAST run cannot pull the reading down.
+
+    This is the flake made reproducible without a loaded host. The old measure
+    kept the CHEAPEST of three runs, so a single pass the scheduler favoured --
+    a cache-warm one, a quiet microsecond -- became the whole reading, and the
+    ratio built on it was the host's luck. That is the flake: a literal
+    pattern, costing the same at both lengths, reported x8.9 against the 8.0
+    bound on a loaded host.
+
+    Pin the direction the flake took: four of five runs slow (50 ms), one fast
+    (0 s). The median reports the slow ones; a minimum reports the fast one
+    and calls the pattern cheap. The clock is patched, so this is the same on
+    every machine.
+    """
+    from unittest import mock
+
+    # The first run is cold (0 s), the other four cost 50 ms each.
+    with mock.patch.object(
+            time, "process_time",
+            _clock([0.0] + [0.05] * (C.REPEATS - 1))):
+        measured = C.cpu_seconds(lambda text: None, "x")
+    assert measured == pytest.approx(0.05), (
+        f"the reading was {measured:.4f}s from four 0.05 s runs and one 0.0 s "
+        "run: the cheap run became the reading, so the stat is a minimum, "
+        "not a median")
+
+
+def test_a_pattern_below_the_floor_passes_whatever_its_ratio():
+    """The floor's direction: a cost that never reaches the line is not a
+    growth measurement.
+
+    A literal answers a 4 kB and a 16 kB line without reading either, both in
+    tens of microseconds. Whatever ratio that produces on a loaded host, it
+    says nothing about whether the pattern backtracks -- and that is exactly
+    the verdict that flaked in CI (pattern[47], on an unrelated change).
+    """
+    literal = re.compile(r"\bGet-StoredCredential\b", re.IGNORECASE)
+    ratio, t_small, t_large = C.growth_ratio(
+        literal.search, " " + ";" * 4000, " " + ";" * 16000)
+    assert t_large < C.LINEAR_FLOOR_S, (
+        f"the literal cost {t_large:.6f}s on the LARGE line, at or above the "
+        f"floor of {C.LINEAR_FLOOR_S:.6f}s, so this case is not below it")
+    assert ratio == 0.0, (
+        f"a below-floor measurement reported a ratio of x{ratio:.1f} "
+        f"({t_small:.6f}s -> {t_large:.6f}s); that number is the host's noise")
+
+
+def test_the_floor_does_not_swallow_the_patterns_it_is_meant_to_measure():
+    """The floor must leave real growth measurable, or the suite is a no-op.
+
+    After the cheap patterns are passed over, what is left above the floor
+    must still be a set worth measuring: the deny tier as a whole, and the two
+    compiled alternations, reach it on the stress shapes. If that number
+    collapsed, the ratio tests above would pass about nothing.
+
+    The bound is 4, not the 8 first written, because the count is a property
+    of the host as much as of the tier: the same sweep has read 12, 14, 17,
+    18 and 19 of 288 across the hosts measured, so a machine appreciably
+    faster than the fastest of those would drop an 8 bound with the
+    instrument working correctly. What the guard has to say is "not a
+    no-op", and 4 says that without depending on how quick the CPU is.
+    """
+    measured = sum(
+        1 for pattern in _DEFAULT_BASH_DENY_PATTERNS
+        for make in _STRESS_SHAPES
+        if C.cpu_seconds(_search(pattern), make(4000)) >= C.LINEAR_FLOOR_S)
+    assert measured >= 4, (
+        f"only {measured} pattern/shape readings reach the "
+        f"{C.LINEAR_FLOOR_S:.0e}s floor, so the ratio tests measured almost "
+        "nothing")
+    for name, compiled in (("_LEAVING_BASH", _LEAVING_BASH),
+                           ("_BYPASS_HIGH_RISK_BASH", _BYPASS_HIGH_RISK_BASH)):
+        assert any(C.cpu_seconds(compiled.search, make(4000)) >= C.LINEAR_FLOOR_S
+                   for make in _STRESS_SHAPES), (
+            f"{name} never reaches the floor on any stress shape, so its "
+            "ratio test is measuring nothing")
+
+
+def test_a_later_below_floor_pass_does_not_withdraw_a_conviction():
+    """A pass that DID read the line is not cancelled by a later cheap one.
+
+    The tier's cheap end straddles the floor, so on a loaded host the same
+    pattern can read 600 us on one pass and 404 us on the next. If the second
+    reading were allowed to return the pass sentinel, an instrument that had
+    just measured x10 would report "not measurable" and the caller would not
+    ask -- the fail-open direction, and the one a self-disagreeing quadratic
+    pattern would take.
+
+    The clock is patched, so this is the same on every machine: pass 1 costs
+    60 us / 600 us (above the floor, x10), passes 2 and 3 cost 60 us / 404 us
+    (below it).
+    """
+    from unittest import mock
+
+    with mock.patch.object(
+            time, "process_time",
+            _clock_for((60e-6, 600e-6), (60e-6, 404e-6), (60e-6, 404e-6))):
+        ratio, t_small, t_large = C.growth_ratio(
+            lambda text: None, "a" * 4000, "a" * 16000)
+    assert ratio >= C.LINEAR_RATIO_MAX, (
+        f"pass 1 read 60 us -> 600 us (x10) and reached the floor; passes 2 "
+        f"and 3 read 60 us -> 404 us and the reported ratio is x{ratio:.1f} "
+        f"({t_small:.6f}s -> {t_large:.6f}s): the later passes withdrew a "
+        "conviction the instrument already measured")
+
+
+def test_a_collapsed_short_side_reading_convicts():
+    """A short-side reading that never happened is the strongest growth there is.
+
+    A median of five can be exactly 0.0 where the clock's granularity is too
+    coarse to see a sub-microsecond call. Combined with a long-side reading
+    above the floor that is a pattern that does no work on the short line and
+    real work on the long one -- not a pattern to pass. The quotient's
+    denominator is floored instead, so the ratio is enormous and the caller
+    convicts.
+    """
+    from unittest import mock
+
+    with mock.patch.object(
+            time, "process_time",
+            _clock_for(*[(0.0, 1e-3)] * 3)):
+        ratio, t_small, t_large = C.growth_ratio(
+            lambda text: None, "a" * 4000, "a" * 16000)
+    assert t_small == 0.0, f"the short side read {t_small!r}s, not 0.0"
+    assert t_large >= C.LINEAR_FLOOR_S, (
+        f"the long side read {t_large:.6f}s, below the floor, so this case is "
+        "not the one under test")
+    assert ratio >= C.LINEAR_RATIO_MAX, (
+        f"a 0.0 short side against {t_large:.6f}s on the long one reported "
+        f"x{ratio:.1f}: the zero denominator became the "
+        "\"not measurable, pass it\" sentinel instead of a conviction")
+
+
+def test_the_worst_of_disagreeing_passes_is_the_one_reported():
+    """Passes that disagree report the worst, or the bound is a formality.
+
+    Two of three passes here read x9 and one reads x3 for the same pattern.
+    Reporting the cheapest -- or measuring a single pass and stopping -- lets
+    an inconsistent pattern through on its luckiest reading. The clock is
+    patched, so this is the same on every machine.
+    """
+    from unittest import mock
+
+    with mock.patch.object(
+            time, "process_time",
+            _clock_for((200e-6, 600e-6), (200e-6, 1.8e-3), (200e-6, 1.8e-3))):
+        ratio, t_small, t_large = C.growth_ratio(
+            lambda text: None, "a" * 4000, "a" * 16000)
+    assert ratio >= 9.0 - 0.1, (
+        f"one pass read x3.0 (200 us -> 600 us) and later passes read x9.0 "
+        f"(200 us -> 1.8 ms); the reported ratio is x{ratio:.1f}, so the "
+        "instrument reported a pass other than the worst one")
 
 
 def test_the_shipped_pattern_is_not_the_catastrophic_one():
