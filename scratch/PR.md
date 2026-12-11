@@ -17,7 +17,7 @@ held events **210 → 1**; time until a person is told **never → 6 h**.
 
 | item | decision | commit | reason (one line) |
 |---|---|---|---|
-| package `hd` (held lander) | **landed, from its arm `hd-a2`** | `7a2bd4160` (arm), merged as `1229bb606` | The integrator's report says *this should land*. Its own branch (`hd-int`, `adac0fde3`) also carries a full implementation of the same feature, so the two could not both land; the arm's was chosen on evidence (table below). |
+| package `hd` (held lander) | **landed, from its arm `hd-a2`** | `7a2bd4160` (arm), merged as `2779a73a7` | The integrator's report says *this should land*. Its own branch (`hd-int`, `adac0fde3`) also carries a full implementation of the same feature, so the two could not both land; the arm's was chosen on evidence (table below). |
 | `hd-int` (integrator branch) | **not merged** | — | Same file, same function: merging both redefines `_land_hold` twice. Against `hd-a2` it adds 2 dead helpers and a wrong number in the person-facing message (below), and its tests mostly call the new helper directly instead of the tick. |
 | `hd-a1` (arm) | **not taken — nothing in it** | — | `git log --oneline origin/main..wave/night-hold-deadline/hd-a1` → **0 commits**, and its worktree is outside this cage's readable roots, so no `UNCOMMITTED.md` could be read. The design its report documents was re-implemented by the integrator and is present in what lands; nothing of a1's is reachable to take. Said here rather than left unsaid. |
 | test configuration | **unchanged** | — | No `conftest.py` at any depth, `pytest.ini`, `setup.cfg`, `tox.ini`, or pytest section of `pyproject.toml` touched: `git diff --name-only origin/main...HEAD` lists only the four files below. |
@@ -173,8 +173,12 @@ every changed site: `:1104` `_self_check_hold`, `:1638` `_ask_for_self_check`,
 
 - My first attempt at fixing a commit message replayed commits onto `main` and
   flattened the merge; it was reverted to the branch's own commit, and the
-  branch is at `1229bb606` with the merge's two parents intact. No commit of
+  branch is at `2779a73a7` with the merge's two parents intact. No commit of
   another session's was rewritten, and nothing was pushed.
+- The three bundle commits were then rebuilt once (same trees, parents and
+  subjects) so each carries exactly one `Co-Authored-By:` line: the old tip was
+  `ffa1821e7`, the new tip is `9d14d2e49`, and the trees are byte-identical
+  (`git rev-parse <tip>^{tree}` matches on both).
 - An earlier command of mine (`rm -rf` on a scratch copy) was refused by the
   sandbox and replaced by a fresh directory; a later one dropped two stale git
   in-progress markers (`CHERRY_PICK_HEAD`, `REBASE_HEAD`) left by the botched

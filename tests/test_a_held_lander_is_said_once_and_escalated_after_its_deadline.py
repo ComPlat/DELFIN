@@ -299,15 +299,17 @@ def test_a_changed_findings_set_is_a_new_hold_and_is_said_again(held):
 
 
 def test_a_clean_result_for_the_head_ends_the_hold_and_removes_the_marker(held):
-    """CONTROL: the clean half is green on base and branch; the release is new.
+    """CONTROL: a clean record says nothing more -- true on base and branch.
 
-    Two claims, separated so the control is honest:
+    It is the case that proves the fixture behaves like the product: the base
+    records no held event for a clean record either, so this passes on both.
 
-    * a clean record for the HEAD says nothing more (green on BOTH: the base
-      records no held event for a clean record either, so this is the case that
-      proves the fixture behaves like the product);
-    * the marker a hold wrote is REMOVED when the result goes clean (branch
-      only -- the base writes no marker, so it has nothing to remove).
+    The release claim is NOT here. It used to sit below this assertion behind
+    ``if held.marker().exists():``, and by that point in the test the hold has
+    already been cleared, so the branch was false and every assertion inside
+    was skipped -- the test was green on the base while measuring nothing.
+    ``test_a_clean_result_ends_the_hold_and_records_the_release`` carries that
+    claim on a fresh fixture, where the hold is genuinely armed.
     """
     _tick(held, passes=30)
     held.write_record([])          # clean for this HEAD
@@ -316,15 +318,28 @@ def test_a_clean_result_for_the_head_ends_the_hold_and_removes_the_marker(held):
     assert len(_held_events(held)) == before, (
         "a clean, final lander says nothing more (true on the base too)")
 
-    # The branch's own half: a hold that was recorded leaves a marker, and a
-    # clean result ends it -- recorded once, so a person can see it ended.
-    _tick(held, passes=30)
-    if held.marker().exists():     # the branch wrote one; the base never does
-        held.write_record([])
-        _tick(held, passes=2)
-        assert not held.marker().exists(), "a clean result ends the hold"
-        released = [json.loads(line) for line in
-                    (held.root / RUN / "events.jsonl").read_text().splitlines()
-                    if line.strip()]
-        assert [e for e in released if e.get("kind") == "land_selfcheck_released"], \
-            "the end of a hold is recorded once, so a person can see it ended"
+
+def test_a_clean_result_ends_the_hold_and_records_the_release(held):
+    """RED on the base: the end of a hold is recorded nowhere.
+
+    The base has no marker to remove and records no ``land_selfcheck_released``
+    at all, so a reader of the run directory watches a hold that never lifts.
+    This is the branch's own half of the release claim, on a fresh fixture
+    where the hold is genuinely armed -- the control test above runs its clean
+    phase after the hold has already been cleared, so it cannot carry this.
+    """
+    _tick(held, passes=2)
+    assert held.marker().exists(), (
+        "a held lander leaves the marker its release has to remove")
+
+    held.write_record([])          # the harness now measures the same HEAD clean
+    _tick(held, passes=2)
+    assert not held.marker().exists(), "a clean result ends the hold"
+
+    events = [json.loads(line) for line in
+              (held.root / RUN / "events.jsonl").read_text().splitlines()
+              if line.strip()]
+    released = [e for e in events if e.get("kind") == "land_selfcheck_released"]
+    assert len(released) == 1, (
+        f"{len(released)} release events for one hold that ended; the end of a "
+        f"hold is recorded once, so a person can see it ended")
