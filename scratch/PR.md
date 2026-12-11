@@ -75,6 +75,24 @@ and `h_start` records nothing; branch — both exist and write `state["test_pyth
 Any probe whose branch-side log shows no call touching a file this branch changed is
 a refusal for this package, as the rules state.
 
+**Pre-verification of the probe commands themselves** (each prompt's embedded
+command run by me on the archive-base copy and on this branch, fresh `HOME`,
+before the request was filed — this sharpens the prediction, it does not replace
+the real runs, which go through DELFIN and the model):
+
+| probe | base copy output | branch output |
+|---|---|---|
+| `interp-recorded` | `ImportError: cannot import name 'gate_python'` | `INTERP: /bin/cat` (the recorded value) |
+| `interp-missing-named` | same ImportError | `RESOLVED: ('/does/not/exist/python', "the run's test interpreter /does/not/exist/python is not an executable file")` |
+| `interp-verb-records` | `SYSEXIT: 2` (`unrecognized arguments: --test-python`) | `PARSED: /opt/env/bin/python` |
+
+(The first draft of probe 3 passed a positional `/tmp/nope/repo` the parser has no
+slot for — it died at SystemExit 2 on BOTH trees and would have been a defective
+probe; caught by this pre-verification and fixed before filing. Prompts also each
+name the changed files to read — `gate_python.py`, `land.py`, `mcp_server.py`,
+`cli_swarm.py` — so a branch-side run that executes them leaves a log touch on
+files this branch changed.)
+
 ## Test-config changes
 
 None: no `conftest.py` (any depth), `pytest.ini`, `setup.cfg`, `tox.ini`, pytest
