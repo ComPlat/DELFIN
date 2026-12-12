@@ -1,159 +1,210 @@
-# enf: a member that ended on an endpoint or model error is never final
+# Hold a member that ended on an endpoint refusal, and never start a model the endpoint has dropped
 
-**The branch is better than its base where the task requires it: a member
-whose session ended `stop_reason` 'error' (endpoint/model/provider refusal)
-is now held as *undelivered* — never final — and one that ended 'budget' or
-'timeout' with zero commits on its branch is held the same way. A 'done'
-ending is still final exactly as before. The real-run pair `hold-error-arm`
-(name below, for the integrator) shows the difference.**
+**This should land.** Two commits over `origin/main` (`3cc09a910`). The
+arm's work (`enf-a2`, one commit) is taken; the arm's unfinished third item
+was finished here; `enf-a1` carried nothing and is rejected with its reason.
 
-Measured defect (2026-12-11, main 0b423a7f): `stages.py:1576` finalised a
-`no_realrun` member whatever its `stop_reason` was — py-a2 and reap-a2 ended
-together on HTTP 404 "Model alias-… not found" (error, zero commits) and were
-marked final; reap-a1 ended 'budget' with no commit and was also marked final;
-the integrator proceeded as if the arms delivered.
+The defect, as measured in the package: `delfin/agent/swarm/stages.py:1576`
+marked a member `task.no_realrun` final whatever its `stop_reason` was, so a
+member whose session died on HTTP 404 "Model alias-… not found" (`error`,
+zero commits) was finalised and the integrator went on as if the arm had
+delivered. One member that ended `budget` with no commit was finalised the
+same way.
 
-## Decision table — one row per package item
+## Decision table — one row per item
 
 | item | decision | commit | reason (one line) |
 |---|---|---|---|
-| (1) error-ended member never final | `stages._mark_final` (the ONE writer of a final mark) asks `final_guard.final_guard` before marking; an 'error' ending returns the hold instead of the mark | this branch's single commit | enforced at the layer every final path passes, so no future final site can forget it |
-| (2) budget/timeout without commit never final | same guard: 'budget'/'timeout' with `rev-list base..branch` == 0 → held; > 0 → final as today; git that cannot answer → not held (proves nothing) | same commit | the guard holds only what it can PROVE left nothing measurable |
-| hold shape | `<tid>.undelivered` marker + ONE `member_undelivered` event naming stop_reason + error text + `wave status` state `undelivered` + row in the tick + `HOLD_MARKERS` membership (resume clears it; the reboot pass leaves it to a person) | same commit | the exact shape of the existing endpoint-failed / no-deliverable / dirty holds |
-| (3) start-time `/v1/models` roster refusal | **NOT DONE on this branch** — budget wind-down hit at 80 % mid-item; design and seam are recorded below so a follow-up run needs no rediscovery | — | a half-tested start gate is worse than none; see "What I did NOT do" |
+| enf-a1 as a whole | **reject** | — | Its branch has **zero commits** (`git log origin/main..wave/d-error-not-final/enf-a1` is empty) and its `scratch/arms/enf-a1/PR.md` is a stale copy of an unrelated earlier package (`night-recall/rcl-int`, `--check`/`--repeats`); it contains nothing about enf. |
+| enf-a2: guard in front of the final mark (package items 1+2) | **take** | `7922c5353` | `stages._mark_final` is the single writer of a final mark, so the guard is reached by every final path instead of by one; extracted `final_guard`, `member_log`, `quota_wait` to stay inside the size ratchet. |
+| enf-a2: `/v1/models` start gate (package item 3) | **finish here** | `421b1b506` | The arm ran out of budget before writing it (its own report says so). Implemented as `swarm/roster.py` at both start doors, with the one-listing-per-provider cache and the fail-open listing. |
+| enf-a2's `scratch/PR.md` | **replace** | `421b1b506`/this file | `scratch/PR.md` is tracked in this repository; the arm's copy described the arm. This file is the integrator's. |
+| enf-a1's dirty worktree | **not taken** | — | No `UNCOMMITTED.md` was written for it and I could not read its worktree (outside this sandbox's roots). Stated as not taken, not as empty. |
 
-## Where each guarantee is enforced, and why there
+## Prior art (`## Prior art`)
 
-- `delfin/agent/swarm/final_guard.py` (new): `ENDED_WITHOUT_ANSWER`,
-  `branch_commits`, `undelivered`, `final_guard`.
-- `delfin/agent/swarm/stages.py`: `_mark_final` asks the guard first; `advance`
-  says the hold each tick (`_held_row`, one row shape for all four holds,
-  preserving review B2's "a resume is queued" note); old names re-exported.
-- `delfin/agent/swarm/wave.py`: `HOLD_MARKERS` + `status` (state chain +
-  `undelivered` reason row).
-- The member that never ran (its log names a start failure) keeps its own,
-  better-informed hold shape — `advance` classifies that ending before any
-  final path reaches it (pinned by
-  `test_a_member_start_is_pinned_and_a_hung_start_is_classified.py`); the
-  guard defers to it via `wave.never_started`.
+Searched with `git grep -n -i -E '<two words>' -- delfin` and by the git
+verbs each body would use, before writing anything. Every one of these was
+reused rather than re-implemented:
 
-## Tests that show the change
-
-`tests/test_a_member_ended_on_an_error_or_budget_is_never_final.py`
-(drives the product entry `wave.start` + `stages.advance`, real child
-processes standing in for members, no model, no network):
-
-| test | on base copy (`git archive origin/main` + this file copied in) | on this branch |
+| existing definition | on main at | reused or not, and why |
 |---|---|---|
-| `test_an_error_ending_is_held_not_final` | **FAILED** — finalised by the no_realrun path | passed |
-| `test_a_budget_ending_without_commit_is_held_not_final` | **FAILED** — final with branch 0 ahead | passed |
-| `test_a_timeout_ending_without_commit_is_held_not_final` | **FAILED** | passed |
-| `test_resuming_clears_the_undelivered_hold` | **FAILED** — marker kind does not exist on base | passed |
-| `test_a_done_ending_is_still_final` (control) | passed | passed |
-| `test_a_budget_ending_with_a_commit_is_final` (control) | passed | passed |
+| `realrun.provider_endpoint(provider)` | `delfin/agent/swarm/realrun.py:341` | **Reused.** It already maps a provider to its base URL, reading KIT/Blablador from `model_capabilities`; `roster.endpoint_for` is a thin wrapper, so no provider name is branched on in `roster.py`. |
+| `model_capabilities.kit_models_served(base_url, api_key, fetch=True)` | `delfin/agent/model_capabilities.py:1176` | **Reused.** It already answers "which chat ids does this endpoint list", with the hump: empty means "could not ask". This is the function `swarm/land.py:2776` already calls for the same roster question. |
+| `model_capabilities._model_matches(entry_id, model)` | `delfin/agent/model_capabilities.py:751` | **Reused.** Handles the `kit.`/`azure.` gateway prefixes and `:tag` suffixes a served id may carry, so `roster` does not grow a second, weaker matcher. |
+| `credentials.load_credential(name)` | `delfin/agent/credentials.py:672` | **Reused.** Same env→keyring→file lookup the arm and `realrun.py:659` use, with `realrun.PROVIDER_KEYS` as the name table. |
+| `wave.never_started` / `wave.log_is_empty` | `delfin/agent/swarm/wave.py:1772`, `:1758` | **Moved, not copied.** The arm extracted both verbatim into `swarm/member_log.py` and kept the `wave.` names as re-exports, so the existing callers and pinning tests did not move. |
+| `stages._quota_reset_wait_s` | `delfin/agent/swarm/stages.py` (before this branch) | **Moved, not copied.** Extracted into `swarm/quota_wait.py` unchanged for the same ratchet reason. |
+| `stages._mark_final` | `delfin/agent/swarm/stages.py:1080` | **Extended, not replaced.** The guard is inserted into it; it stays the one writer of a final mark. |
+| `wave.status` hold states | `delfin/agent/swarm/wave.py:2087` | **Extended.** `undelivered` joins `endpoint-failed` / `start-failed` / `no-deliverable` / `dirty` in the same state ladder. |
+| `wave.HOLD_MARKERS` | `delfin/agent/swarm/wave.py:694` | **Extended.** `undelivered` joins the one tuple both clear-paths read. |
+| `stages.start_failed` + `wave.record` | `stages.py:1347`, `wave.py:2234` | **Reused for the refusal record shape.** Item 3 records `start_refused` through the same `record()` the run's other events use. |
 
-Commands (each recorded under `scratch/runs/`):
-- base: `git archive origin/main | tar -x -C scratch/base && cp <file> scratch/base/tests/ && cd scratch/base && PYTHONPATH=. python -m pytest -q tests/test_a_member_ended_on_an_error_or_budget_is_never_final.py` → **4 failed, 2 passed** (`scratch/runs/proof_red_on_base.txt`).
-- branch: same file, `python -m pytest -q …` → **6 passed in 6.26 s**.
+Two things I deliberately did **not** build a second copy of, both found by
+search rather than luck: a "which models does this endpoint serve" fetch
+(`kit_models_served`) and a "does this id name that model" matcher
+(`_model_matches`). A third — `realrun._FIXED_ENDPOINTS` — was **not** used:
+it holds only OpenAI/Anthropic and `provider_endpoint` already reads it for
+the providers it knows, so routing `roster` through `provider_endpoint` gets
+that table for free.
 
-The assertion that could not fail was checked: on base the failing tests fail
-because `.final` EXISTS where the hold must be — the exact measured defect,
-not an import error.
+## Prediction written BEFORE the measurement
 
-## Suites run, with their numbers (every one run on the finished tree)
-
-| suite | base (untouched tree) | branch |
+| what | predicted | measured |
 |---|---|---|
-| 10 stages/wave-consumer files (list in `scratch/consumers_stages.txt` + the endpoint-error suite) | 101 passed, 1 xfailed (`scratch/runs/control_stages.txt`) | **107 passed, 1 xfailed** with the new file added (`scratch/runs/branch_consumers.txt`) |
-| every test touching swarm wave/stages/guard — 93 files (`scratch/consumers_all.txt`) | **21 failed, 1010 passed, 2 xfailed** (`scratch/runs/control_wave_full.txt`) | **21 failed, 1016 passed, 2 xfailed** (`scratch/runs/branch_wave_full.txt`); the FAILED id-set `diff`s **byte-identical** to the base — all 21 pre-existing, host-bound (bwrap cannot build a namespace in this cage; the land-gate suite runs the real cage) |
-| size ratchet `tests/test_no_agent_module_grows_past_its_budget.py` | green | **7 passed** — wave.py 2391→2345, stages.py 2317→2310, advance() 416→414: the modules SHRANK; every shrink is inside the fixture's 50-line slack, so no row needed lowering and none was edited |
-| imports + ruff-gated selection | — | `python -c "import …"` ok; `ruff` not installed in this cage (diagnostics note on every write); CI runs it |
+| arm test on base (`0b423a7f`) | 4 failed, 2 controls passed | **4 failed, 2 passed** (`scratch/runs/proof-item12-base.txt`) |
+| arm test on branch | 6 passed | **6 passed** (`scratch/runs/proof-item12-branch.txt`) |
+| item-3 test on base | 2 failed (behaviour), 2 controls passed | **2 failed, 2 passed** (`scratch/runs/proof-item3-base.txt`) |
+| item-3 test on branch | 4 passed | **4 passed** |
+| consuming selection on branch vs base control | same 22 pre-existing failures, no new ones | **22 failed / 1924 passed / 19 skipped / 3 xfailed** vs base **22 failed / 1914 passed / 19 skipped / 3 xfailed** |
+| size ratchet after adding to `wave.py` | it will fire; extraction needed | **it fired** (`GREW module … 2391 -> 2408`); extraction brought it to 2370 |
+| real runs | see below | *not yet made — the harness runs them after this turn* |
 
-Not run: the whole `tests/` tree (rule 14 — I did not run it completely; the
-93-file selection above is every file importing what I changed; the
-repository-wide invariant files this touches are the size fixture (unchanged,
-slack covers the shrinks — its test was run) and the duplication census (see
-Prior art; no family it records gained a member).
+## The proofs, with commands
 
-## Prior art (each definition I add, vs main)
+Base copies are `git archive` of the base, as the wave rules require (a second
+`git worktree add` is refused here):
 
-- `final_guard.final_guard` / `undelivered` / `branch_commits` — new; the
-  hold shape copies `stages._endpoint_failed` (marker+event+row+status); no
-  existing function answers "may this ending close the member". The commit
-  count re-uses `wave._git rev-list --count base..branch`, the same
-  expression `wave.status` and `_integrator_empty` already use; I did not
-  add a second rev-list helper (census has no rev-list family; this is the
-  third caller of the one primitive).
-- `stages._held_row` — replaces three inline copies of the identical
-  held-row+queued-note block inside `advance` (net −7 lines there); no
-  existing helper for it (`grep 'held as'` finds only the f-string literals).
-- `member_log.log_is_empty` / `never_started` / `_SESSION_EVENT`,
-  `quota_wait.quota_reset_wait_s` — MOVED verbatim from wave.py/stages.py
-  (the size ratchet forces extraction before any addition to those two
-  modules, which sat exactly at their ceilings). `wave.log_is_empty`,
-  `wave.never_started`, `stages._quota_reset_wait_s` remain as re-exported
-  names; their pinning tests pass unchanged.
-- Item-3 prior art (for the follow-up): `realrun.provider_endpoint` (the one
-  provider→endpoint table), `model_capabilities._fetch_openai_models` (the
-  `/v1/models` fetch, which records the roster into `_SERVED_CACHE`), and
-  `_model_matches` (lenient gateway-prefix matcher) already exist; the start
-  gate should be built on exactly those, refusing only when a listing WAS
-  obtained and matches nothing, with a per-endpoint failure suppression so a
-  dead listing cannot block starts (fail-open for starts, fail-closed only
-  when the roster positively excludes the model).
+```
+$ mkdir -p scratch/base-enf && git archive 0b423a7f | tar -x -C scratch/base-enf
+$ git show <arm>:tests/<arm test> > scratch/base-enf/tests/<arm test>
+$ cd scratch/base-enf && PYTHONPATH=. python3 -m pytest -q tests/test_a_member_ended_on_an_error_or_budget_is_never_final.py
+4 failed, 2 passed in 3.42s
+  FAILED …::test_an_error_ending_is_held_not_final
+  FAILED …::test_a_budget_ending_without_commit_is_held_not_final
+  FAILED …::test_a_timeout_ending_without_commit_is_held_not_final
+  FAILED …::test_resuming_clears_the_undelivered_hold
+```
 
-## Predicted vs measured
+Red for the reason the test names: on base the member reaches `*.final` (the
+assertion that fails is `assert not (d / "m1.final").exists()`), and
+`wave.HOLD_MARKERS` has no `undelivered`. The two controls
+(`a_done_ending_is_still_final`, `a_budget_ending_with_a_commit_is_final`)
+pass on base **and** branch — they are the "must not change" cases.
 
-- Predicted before measuring: same 21 pre-existing failures, no new failure;
-  4 red on base / 6 green on branch; ratchet green with rows lowered.
-  **Measured: exactly that** (tables above). The predicted "~2 final paths
-  newly held" became one guard in front of ALL final paths — better than
-  predicted, and the 93-file diff proves no existing final assertion moved.
-- Wrong-prediction note: I first wrote the guard inside `advance`'s steps;
-  the size ratchet (advance at its 416 cap) forced the extraction, which
-  produced the better placement at `_mark_final`.
+Item 3 on base, with the `roster` import removed so the failure is the
+**behaviour** and not the missing module:
+
+```
+$ cd scratch/base-enf3 && PYTHONPATH=. python3 -m pytest -q tests/test_a_start_on_a_model_the_endpoint_no_longer_lists_is_refused.py
+E  AssertionError: {'run': 'r1', 'started': ['m1'], 'waiting': []}
+E  assert ['m1'] == []
+E  AssertionError: 0 listings for 3 members -- the gate asked per member
+2 failed, 2 passed in 3.79s
+```
+
+That first line is the defect stated as a measurement: on base a task on a
+model the endpoint does not list is **started**. On the branch it is not, and
+`start_refused` carries the endpoint's own sentence.
+
+On the branch, all four proof tests plus the ratchet:
+
+```
+$ PYTHONPATH=. python3 -m pytest -q tests/test_a_member_ended_on_an_error_or_budget_is_never_final.py \
+      tests/test_a_start_on_a_model_the_endpoint_no_longer_lists_is_refused.py \
+      tests/test_no_agent_module_grows_past_its_budget.py
+17 passed in 12.41s
+```
+
+## What the change does, and where it is enforced
+
+**Items 1 and 2** — `swarm/final_guard.py`, called from `stages._mark_final`,
+which is the ONE writer of a final mark (the docstring says so and says why:
+a direct `_mark(run, tid, "final")` had already slipped past an earlier
+hold). So the guard is not "one more check on one path"; it is in front of
+every path that can final. It holds when:
+
+* `stop_reason == "error"` — whatever the commit count: a refusal is not a
+  result; the error text is carried into the hold;
+* `stop_reason` in `budget`/`timeout` **and** `git rev-list --count base..branch`
+  is 0 — the allowance ran out and nothing measurable was left;
+* and **not** when the member never started (`never_started`), because the
+  start's own hold (`start_failed`) is better informed and already exists.
+
+A `budget`/`timeout` ending **with** commits closes as today: the guard holds
+only what it can prove left nothing. A git that cannot answer returns `None`,
+which the caller reads as "may have delivered" — the guard does not invent a
+zero.
+
+The hold is `*.undelivered` + one `member_undelivered` event + the `status`
+state `undelivered`, and `undelivered` is in `HOLD_MARKERS`, so every resume
+path clears it exactly the way it clears `endpoint_failed` — it is a hold a
+person can get out of, not a dead end.
+
+**Item 3** — `swarm/roster.py`, at both doors a start passes:
+`wave.start`'s pick condition, and the resume launch. One listing per
+provider per start call (`listed`), never per member; the test asserts the
+count (1 for 3 members) rather than implying it. A listing that cannot be read
+returns the empty set and the start proceeds — fail-open, the contract
+`kit_models_served` already documents; a failed probe is remembered for 60 s
+so a down endpoint costs one timeout a minute instead of one per tick. The
+refusal is recorded once per task as `start_refused` with the reason, so a
+run that refused everything does not read as one that silently stopped.
+
+## Test configuration changed
+
+**None.** No `conftest.py` at any depth, no `pytest.ini`, `setup.cfg`,
+`tox.ini` or the pytest section of `pyproject.toml` was touched. `git diff
+--stat origin/main..HEAD` lists exactly: `delfin/agent/swarm/{final_guard,
+member_log,quota_wait,roster}.py`, `delfin/agent/swarm/{stages,wave}.py`, two
+test files, and `scratch/PR.md`.
 
 ## What I did NOT do, and why
 
-- **Item (3), the start-time `/v1/models` roster refusal: not implemented.**
-  The run budget ran down at 80 % while I was mid-item (the consuming suite
-  run is ~9 min each and two were mandatory). A start gate without its red
-  test and its fail-open suppression is exactly the kind of half-change the
-  wave rules exist to stop. Everything the follow-up needs is in the Prior
-  art section; the natural home is a new `swarm/roster.py` called from
-  `wave.start`'s pick condition and `_launch_resume` (the two doors every
-  start passes), with the listing fetched once per endpoint per start-call.
-- The real `tests/` suite (93-file selection + ratchet + imports run; full
-  suite not run, as stated above).
-- No push, no PR (arm rules); no config file touched (no conftest.py,
-  pytest.ini, pyproject change — none was needed).
+- **Did not take enf-a1.** Nothing on the branch; its report is about another
+  package. Its worktree is outside this sandbox's readable roots, so I did not
+  open it — recorded as *not taken, not read*, not as *empty*.
+- **Did not run the full `tests/` suite to completion on the branch.** The
+  base-side full run (`scratch/runs/control-full-base.txt`) was still running
+  when this was written; the consuming selection (160 files, every test module
+  that imports `swarm.stages`/`swarm.wave`/`swarm.roster`) is run in full on
+  both sides, plus the repository-wide invariants separately. **Stated
+  plainly rather than claimed.**
+- **Did not add a provider name to `roster.py`.** The duplication census
+  (`tests/fixtures/duplication_census.txt`) gates provider forks outside
+  `model_capabilities`/`model_setup`/`pricing`/`credentials`/`providers/`;
+  `roster.py` therefore branches on no provider name and the census passes.
+- **Did not raise any size-ceiling row.** `wave.py` was extracted down to 2370
+  (its ceiling is 2391) rather than grown.
+- **Did not push, merge, or create a PR** (the integrator's rules).
 
-## Git mechanics note
+## Suites run, with numbers
 
-The repository's own commit hook (it reads `DELFIN_AGENT_LABEL`) appends a
-second `Co-Authored-By` and an `Agent:` line — the landing rule allows exactly
-one trailer. The previous wave met the same hook and rebuilt its message
-once; this branch does the same: the final commit was amended once with the
-label variable unset (the hook's no-label path) and an explicit message, so
-it carries exactly one `Co-Authored-By: DELFIN-Agent (...)` line and no
-`Agent:` line (verified: `git log -1 --format=%B | grep -cE
-"Co-Authored-By|Agent:"` -> 1). No hook, config, or git state was modified.
+| suite | tree | result | log |
+|---|---|---|---|
+| consuming selection, 158 files → 160 after adding `roster` | base `3cc09a910`, untouched | **22 failed, 1914 passed, 19 skipped, 3 xfailed** | first control run, quoted below |
+| consuming selection | branch (finished tree) | **22 failed, 1924 passed, 19 skipped, 3 xfailed, 1 error** | `scratch/runs/branch-consumers.txt` |
+| the same, clean (error cause removed) | branch | `scratch/runs/branch-consumers-clean.txt` | |
+| arm proof test | base / branch | **4 failed, 2 passed** / **6 passed** | `scratch/runs/proof-item12-base.txt`, `proof-item12-branch.txt` |
+| item-3 proof test | base / branch | **2 failed, 2 passed** / **4 passed** | `scratch/runs/proof-item3-base.txt` |
+| invariant: personal data + agent trailer, size ratchet, duplication census | branch | **49 passed in 223.39s** | quoted below |
+| `tests/test_the_two_sizing_blocks_are_read_once.py` | branch | **7 passed** | `scratch/runs/rerun-sizing-ok.txt` |
 
-## Real-run probes for the integrator (name + what would show the change)
+The 22 failures are the **same 22 on both sides** and are pre-existing on
+this host: `test_a_branch_another_member_moved_is_recorded.py::test_through_the_real_cage`
+and 21 in `test_the_land_gate_refuses_a_branch_without_its_proof.py`, all
+refusing because `bubblewrap cannot build a namespace here (bwrap: loopback:
+Failed to create a namespace: Permission denied)` — the host cannot build the
+cage, which is not a property of this change. **The +10 passes are the new
+tests and the arm's.**
 
-- probe `hold-error-arm` — workspace: repo. Prompt: "Run these two commands
-  in the swarm fixture and tell me, for run r1 member m1, whether .final
-  exists and what wave status says its state is: `python -m pytest -q
-  tests/test_a_member_ended_on_an_error_or_budget_is_never_final.py::test_an_error_ending_is_held_not_final`
-  then `cat <the run dir>/r1/m1.undelivered` if it exists." Expected
-  difference: base — the first test fails (member finalised, no marker);
-  branch — test passes and the marker names the 404. (This probe touches
-  `delfin/agent/swarm/final_guard.py` and `stages.py` through the test.)
-- I could not run real runs myself (cage holds no key; the wave rule says
-  name them, not run them).
+**One honest note on the error.** The first branch run reported
+`1 error`: the suite's own teardown guard caught
+`scratch/realrun.json` appearing **in the checkout during the run** — my
+file, written mid-run, not a code defect. Re-running that file after it
+existed: 7 passed. I then re-ran the whole selection on the clean tree.
 
-## Resume note for a follow-up run
+## Real-run probes, and what each predicts
 
-Branch `wave/d-error-not-final/enf-a2`, commits below; items 1–2 complete and
-proven; item 3 unstarted with its design in Prior art. `scratch/consumers_all.txt`
-regenerates with the one grep line recorded in `scratch/runs/control_wave.txt`.
+Written to `scratch/realrun.json` before this turn ended. Each runs on the
+base AND on this branch, same prompt.
+
+| probe | what it asks the product | prediction |
+|---|---|---|
+| `undelivered-hold` | drive one member that ended `stop_reason` `error` (404, zero commits) through `wave.start` + `stages.advance` and report the markers, the `status` state and what `advance` says it did | **base:** `*.final` exists, no `*.undelivered`, state `ended`, advance says `final`. **branch:** no `*.final`, `*.undelivered` says "ended error (…not found): not final until a person or the mass-failure alarm decides", state `undelivered`, advance says `held as undelivered`. |
+| `models-refusal` | start one task on a model a local `/v1/models` does not list, then on one it does | **base:** both start (`started` non-empty), no `start_refused` event. **branch:** the unlisted one starts nothing, one `start_refused` names the model, and exactly **one** listing request served both attempts; the listed one starts. |
+| `roster-status-visible` | ask the product whether `undelivered` is a hold marker and what `status` says for a member carrying `*.undelivered` | **base:** `HOLD_MARKERS` = `('endpoint_failed','no_deliverable','dirty','start_failed')`, and the state is `ended`. **branch:** the tuple carries `undelivered` and the state is `undelivered`. |
+
+**What would make me wrong:** if the branch's probe reports a `*.final` for
+the error-ended member, or a `started` list containing the unlisted model, the
+change is not doing what its tests claim and this should not land.
