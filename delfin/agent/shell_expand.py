@@ -181,7 +181,7 @@ def read_words(word: str, here: Optional[str] = None,
     """The paths a program reads when the shell hands it *word*.
 
     Braces are expanded (:func:`brace_expand`; too many: :data:`UNLISTABLE`).
-    The word as written is kept beside its expansions. A glob becomes its
+    Quoted and escaped braces stay text (*quoted*). A glob becomes its
     matches -- each judged as the file it is, a link where it points --
     when there are 1 to :data:`GLOB_LIMIT` of them; with none, the
     directory it reads (:func:`glob_root`), as before; with more,
@@ -193,11 +193,10 @@ def read_words(word: str, here: Optional[str] = None,
     quoted = quoted or {}
     if word.startswith(("~+", "~-")):      # $PWD, $OLDPWD
         word = (str(here) + word[2:]) if word[1] == "+" and here else UNLISTABLE
-    # A quoted word expands as its raw token did (quoted_words); the word
-    # as the scanner sees it is judged too.
+    # A quoted word expands as its raw token did (quoted_words): a quoted
+    # or escaped brace stays in the word bash hands over.
     words = quoted[word] if word in quoted else brace_expand(word)
-    words = [word] + ([UNLISTABLE] if words is None else
-                      [w for w in words if w != word])
+    words = [UNLISTABLE] if words is None else words
     out: list[str] = []
     for w in words:
         if not any(c in w for c in "*?["):
