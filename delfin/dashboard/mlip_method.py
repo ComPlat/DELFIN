@@ -26,6 +26,12 @@ keyword combinations. Two of them are not what one would guess:
 
 GOAT and NEB are deliberately absent (too slow on a CPU); :data:`MLIP_JOB_TYPES`
 is a dict so they can be added without touching a caller.
+
+A job's ``!`` words live in exactly one place, :data:`MLIP_JOB_TYPES`, and
+:func:`keyword_line` is the one way to get them as a line: composing the string
+anywhere else would let the measured table and the written input drift apart,
+and the difference between ``Freq`` and ``NumFreq`` here is the difference
+between a job that has frequencies and one that silently has none.
 """
 from dataclasses import dataclass
 from typing import Optional
@@ -51,37 +57,25 @@ MLIP_MODELS = {'AIMNet2': 'aimnet2'}
 _KNOWN_MODELS = ', '.join(MLIP_MODELS)
 
 
+@dataclass(frozen=True)
 class JobSpec:
     """What one builder job type adds to an all-MLIP input.
 
-    A class rather than a dataclass only to keep the definition small; the
-    instances are immutable in practice and compared by identity.
+    Frozen so the measured table cannot be edited at run time by whoever holds
+    a reference to it, and so two equal specs compare equal.
+
+    ``numhess`` means "a saddle search, which must be told to compute and use a
+    numerical Hessian" -- a plain ``NumFreq`` job computes one too, but needs
+    no ``%geom`` setting.
     """
 
-    __slots__ = ('keywords', 'numhess')
-
-    def __init__(self, keywords: tuple, numhess: bool = False):
-        self.keywords = tuple(keywords)
-        self.numhess = bool(numhess)
-
-    def __repr__(self) -> str:
-        return f'JobSpec(keywords={self.keywords!r}, numhess={self.numhess!r})'
-
-    def __eq__(self, other) -> bool:
-        return (
-            isinstance(other, JobSpec)
-            and self.keywords == other.keywords
-            and self.numhess == other.numhess
-        )
-
-    def __hash__(self) -> int:
-        return hash((self.keywords, self.numhess))
+    keywords: tuple
+    numhess: bool = False
 
 
 #: Builder job type -> its ``!`` words and whether the ``%geom`` block has to
-#: carry the Hessian lines.  ``numhess`` here means "a saddle search, which
-#: must be told to compute and use a numerical Hessian" -- a plain ``NumFreq``
-#: job computes one too, but needs no ``%geom`` setting.
+#: carry the Hessian lines.  The words are measured (see the module docstring);
+#: :func:`keyword_line` is the only supported way to turn them into a line.
 MLIP_JOB_TYPES = {
     'SP': JobSpec(('ExtOpt',)),
     'OPT': JobSpec(('Opt', 'ExtOpt')),
