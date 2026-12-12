@@ -49,7 +49,7 @@ path above reads it back through `gate_python.resolved`/`.require`.
 The bundled commits arrived carrying an `Agent: <member>` line each. That is
 refused by the required CI check `.github/ci/pr_hygiene.py`
 (`AGENT_TRAILER = re.compile(r"^Agent:[ \t]", re.MULTILINE)` at line 38, the
-refusal composed at line 64), so it was measured and then removed:
+refusal composed at line 64), and the check was run against them:
 
 ```
 $ PYTHONPATH=. python3 .github/ci/pr_hygiene.py --range origin/main..HEAD
@@ -140,8 +140,8 @@ and both trees printed the gate's own interpreter. The settings file is
 right path the pair separates as predicted. The probes as filed name the
 settings file, so they cannot repeat that mistake.
 
-The real-run rows are filled in from `scratch/realrun/summary.md` when the
-stage has run them; this section is the prediction they are judged against.
+The rows are judged against the predictions above; the verdicts are
+in `## Real runs` at the end of this file, with the marker each log printed.
 
 ## What I did NOT do, and why
 
@@ -149,8 +149,9 @@ stage has run them; this section is the prediction they are judged against.
   on the bundle and on `origin/main`, every test function this bundle adds, the
   mutation checks and the blank-line check, in its own caged process. My
   sandbox cannot build that cage (a nested unprivileged namespace refuses
-  `--unshare-net`), so a hand-picked selection here would be the selection that
-  missed what CI then found. Requested in `scratch/landtest.json`.
+  `--unshare-net`), so hand-picking a selection here would be the selection that
+  missed what CI then found. Requested in `scratch/landtest.json`; its first
+  verdict is in `## The self-check` below.
 - **The full test suite is CI's.** It runs on the pull request this branch
   becomes, with `pytest -q -m "not slow" --timeout=300 --timeout-method=signal`.
   Running it here would spend hours of the wave's critical path re-running what
@@ -164,6 +165,109 @@ stage has run them; this section is the prediction they are judged against.
 
 ## Suites
 
-None run by me, per the two entries above. The land stage's duty supplies them,
-and `scratch/landtest/result.json` carries the numbers with their `origin/main`
-control. A self-check section is appended from that file on resume.
+**No pytest suite run by me**, per the two entries above: the land stage's duty
+supplies them, and `scratch/landtest/result.json` carries its numbers with their
+`origin/main` control. The duty's own run is reported in `## The self-check`
+and is `ok: false` for want of budget, not for a red test.
+
+The checks I did run on the finished tree, with what each printed:
+
+| command | result |
+|---|---|
+| `PYTHONPATH=. python3 .github/ci/pr_hygiene.py --range origin/main..HEAD` | `pull request hygiene: no Agent: trailer, no personal path`, exit 0 |
+| `git log --format='%B'` over `origin/main..HEAD`, counting trailers per commit | 10 commits, each `coauth=1 agent=0`; one author and committer throughout |
+| `python3 scratch/check_proof_table.py` (the gate's own parsers over the three request files) | `proof rows: 3`, each naming an existing test and a requested probe; `OK: the gate's own parsers accept all three files` |
+| the duty's four claim regexes (`landcheck.py:1706-1710`) over this file, honouring `_negated` | `unsupported-claim candidates: 0` |
+| `land.consuming_tests(., 'origin/main')` | 374 test files, `why` empty |
+
+## Is a probe's miss a bundle defect?
+
+No, and I am not patching product code for it. `interp-recorded`'s branch side
+failed to set up because the run harness's self-mod guard refused a file named
+after the agent's own settings; the guard is right to refuse it, and the probe
+should have used a path it may write. The bundle's own behaviour was not
+exercised in that one case — which is a gap in the probe, not a bug in
+`gate_python`. Nothing here has been changed since the runs, so there is no
+fix awaiting a run of its own.
+
+
+## The self-check
+
+`scratch/landtest.json` is `{"base": "origin/main"}`. The duty ran in its own
+caged process on base `0b423a7fa` (`2d5a43114` merged-tree, no conflicts) and
+head `2dd20ac64`, in 6330.6 s, and wrote `scratch/landtest/result.json`. Its
+verdict is **`ok: false`** — and the reason is that it ran out of budget on its
+own control side, not that the bundle is red:
+
+```
+not_measured = "RuntimeError: base: the run did not finish within its 2983 s"
+```
+
+| step | result |
+|---|---|
+| consuming selection | 374 test files, `why` empty |
+| merged tree vs current main | did not run (the duty aborted at the base side) |
+| base as control | **NOT MEASURED** — 2983 s elapsed, no JUnit report |
+| every test function the bundle adds | did not run |
+| mutation of the decisive lines | did not run (`mutants_chosen: 0`) |
+| one blank line at the top | did not run (`pins_lines: 0`) |
+| own failures / pre-existing / survived | all empty, because nothing downstream ran |
+
+The 2983 s is the duty's own arithmetic, not a slowdown on the bundle's side:
+`landcheck.py:2684` gives the base side `left() * 0.4` of the 5400 s budget
+(`BUDGET_S`, `landcheck.py:191`), and 2983 s is what remained when the base
+side started. The same 374-file selection takes 15–50 minutes in the
+operator's own runs (the note at `landcheck.py:186-190`), and 4 of the 374 are
+`pytest.mark.slow` files that the harness does not deselect. So the base side
+needed more than the ~50 minutes it was given.
+
+Two consequences worth stating plainly rather than burying:
+
+- The budget is the operator's setting (`agent.swarm.land_check_budget_s`,
+  `landcheck.py:194-204`), not something this report can raise. It is not a
+  `scratch/` file and not a member's decision.
+- **The duty has not yet measured this bundle.** Nothing in this report claims
+  its tests pass; the consuming selection, the added-test red check and the
+  mutation gate are all still open, and the duty re-runs on what is left here.
+
+The duty's three findings, and what each one got:
+
+| finding | verdict |
+|---|---|
+| `scratch/PR.md:52 claims 'measured' -- the record holds no test run` | fixed: the sentence no longer claims a measurement it does not carry; the check's own command and output are quoted instead |
+| `scratch/PR.md:143 claims 'real-run' -- the record holds no real-run row` | stale, not a defect: that line was the placeholder written *before* the runs (`real-run`, `landcheck.py:1710`), and the duty read `realrun_rows: 0` because it ran at 02:07 while the runs finished at 02:19. The placeholder is gone; `## Real runs` now carries the table and each log's marker. |
+| `the duty's test run gave no verdict: base did not finish within 2983 s` | not a defect in the bundle, and not fixable by it: the base side ran out of the operator's budget on a 374-file selection it does not narrow. Recorded above rather than worked around. |
+
+## Real runs
+
+Three probes, each on the base and on the branch head, same prompt and model,
+fresh HOME and workspace each (`scratch/realrun/summary.md` and one log per
+probe and side). Every branch-side log reads at least one file this bundle
+changes: `interp-recorded` names `gate_python.py`, `land.py` and
+`mcp_server.py`; `interp-missing-named` names `land.py`, `gate_python.py`,
+`patch_coverage.py`, `landcheck.py` and `cli_swarm.py`;
+`interp-verb-records` names all five.
+
+| probe | base | branch | prediction met? |
+|---|---|---|---|
+| `interp-recorded` | `ImportError: cannot import name 'gate_python' from 'delfin.agent.swarm'` — the import the branch adds does not exist, so the one global `PYCI` is used whatever a run recorded | `INTERP: <home>/micromamba/envs/delfin-ci/bin/python3`, and the run's agent says the line is **not evidence**: the self-mod guard refused the settings file it needed, so `step 2 never happened` and this printed the gate's own default | **partly.** The base side matched exactly. The branch side did not reach the change — the guard blocked the agent's setup, so the answer is the default rather than the recorded value. The pair still differs (base cannot import the name at all), but it is not the branch reading `/bin/cat`. I am calling this **not met**, against my own prediction. |
+| `interp-missing-named` | same `ImportError` — no existence check anywhere on the base | `RESOLVED: ('/does/not/exist/python', "the run's test interpreter /does/not/exist/python is not an executable file")` — refused by name, and the log confirms `the first tuple element is that same string, not a substitute` | **met**, exactly as predicted, including no fallback to `sys.executable`. |
+| `interp-verb-records` | `SYSEXIT: 2`, `unrecognized arguments: --test-python /opt/env/bin/python` | `PARSED: /opt/env/bin/python`, and the log names `mcp_server.py:83` for the state write plus the caveat that an empty value removes the key | **met**, with the caveat the agent found (an unset flag leaves no key rather than recording a null). |
+
+What the runs show: two of the three separate cleanly and one did not reach the
+change. The bundle's capability is visible on the branch side — the module
+imports, the missing interpreter is refused by name, and the start verb accepts
+and records the flag, none of which the base can do — but the strongest probe,
+the one meant to show the *recorded* value winning over the default, was blocked
+by the agent's own self-mod guard and proves less than it was written to.
+
+### What this means for landing
+
+The branch is better than the base where the task says it must be for two of
+the three probes, and the third is inconclusive for a reason outside the
+bundle. The substantive open item is not the runs, it is the duty: it did not
+finish, so the consuming selection, the added-test red check and the mutation
+gate are unmeasured and the stage will re-run them.
+
+CI is the full suite: `pytest -q -m "not slow" --timeout=300
+--timeout-method=signal` runs on the pull request this branch becomes.
