@@ -1070,7 +1070,7 @@ def create_tab(ctx):
         ]
         return '<br>'.join(p for p in parts if p)
 
-    def _mlip_level_note_compose(extra=''):
+    def _mlip_level_note_compose(extra='', _change=None):
         """One composed Level note, written once, from what holds now.
 
         Every writer goes through here, so the widget says everything
@@ -1078,11 +1078,15 @@ def create_tab(ctx):
         solvent choice means at MLIP, whether the program that would run
         the job exists, and a suffix dropped by the last preview rebuild
         (shown once, from the state). At DFT the note is empty -- a
-        stale MLIP note must not survive the switch back.
+        stale MLIP note must not survive the switch back. As an observer
+        callback it receives the change Bunch in ``_change`` and ignores
+        it; ``extra`` carries what the caller already knew.
         """
         if orca_level.value != 'MLIP':
             orca_level_note.value = ''
             return
+        if not isinstance(extra, str):
+            extra = ''
         notes = [state.get('mlip_level_note') or '']
         paths = _mlip_paths()
         solvent_info = solvent_params(
