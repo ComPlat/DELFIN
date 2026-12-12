@@ -180,12 +180,12 @@ class MethodCheck:
 _CLOSED_SHELL = 1
 
 
-def _open_shell_warning(mult: Optional[int]) -> Optional[str]:
-    """What to say about a multiplicity above one, or None."""
+def _open_shell_warning(mult: Optional[int], model_label: str) -> Optional[str]:
+    """What to say about a multiplicity above one on *model_label*, or None."""
     if mult is None or mult <= _CLOSED_SHELL:
         return None
     return (
-        f'open shell (multiplicity {mult}): AIMNet2 is trained mostly on '
+        f'open shell (multiplicity {mult}): {model_label} is trained mostly on '
         f'closed-shell molecules, so its energy and gradients for this system '
         f'are an extrapolation. The thermochemistry of a FREQ job is an MLIP '
         f'one either way.'
@@ -198,41 +198,52 @@ def check_method(model_label: str, job_type: str, elements,
 
     Refused when the model does not cover an element in the molecule (an
     all-MLIP job cannot compute anything for such a system -- there is no
-    second method behind it) and when the job type is not covered.  An open
-    shell is only a warning: the model has a charge/spin input and the user
-    may know their system is fine.
+    second method behind it), when no geometry was read at all, and when the job
+    type is not covered.  An open shell is only a warning: the user may know
+    their system is fine, and the job still runs.
 
     Args:
         model_label: a key of :data:`MLIP_MODELS`.
         job_type: a key of :data:`MLIP_JOB_TYPES`.
-        elements: the molecule's element symbols, any case.
-        charge: the charge the user set, recorded not checked.
+        elements: the molecule's element symbols, any case.  Empty or ``None``
+            is an error: with no geometry the element coverage is unknown, and
+            letting that through would mean claiming a check that did not
+            happen.
+        charge: accepted for the caller's convenience only.  It is neither
+            checked nor recorded: orca-mlips has no ``--charge`` option, so this
+            module has nothing to put it in.
         mult: the multiplicity the user set.
     """
     errors: list = []
     warnings: list = []
 
-    backend = MLIP_MODELS.get(str(model_label or '').strip())
+    backend = _model_backend(model_label)
     if backend is None:
         errors.append(
             f'model {model_label!r} is not one the builder knows; use one of '
             f'{_KNOWN_MODELS}'
         )
-        backend = None
 
     try:
         _spec(job_type)
     except ValueError as exc:
         errors.append(str(exc))
 
-    if backend is not None:
-        uncovered = uncovered_elements(elements, backend)
+    given = [str(e).strip() for e in (elements or []) if str(e).strip()]
+    if not given:
+        errors.append(
+            'no geometry read, so the element coverage cannot be checked: draw '
+            'or paste a structure first'
+        )
+
+    if backend is not None and given:
+        uncovered = uncovered_elements(given, backend)
         if uncovered:
             errors.append(
                 element_message(backend, uncovered, whole_job=True))
 
     if backend is not None:
-        text = _open_shell_warning(mult)
+        text = _open_shell_warning(mult, model_label)
         if text:
             warnings.append(text)
 
