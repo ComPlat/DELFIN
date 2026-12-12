@@ -71,7 +71,16 @@ class Lesson:
 
 
 def store_path() -> Path:
-    return Path.home() / ".delfin" / "knowledge" / "private" / "lessons.json"
+    """``~/.delfin/knowledge/private/lessons.json`` under the state root.
+
+    Through ``state_paths.state_root()`` so ``DELFIN_STATE`` moves it with
+    every other store (measured on the base: it did not, and the file landed
+    in the real home). Registered in ``state_paths.USER_STATE_RESOLVERS``
+    under this name, which is how the suite and a benchmark attempt point it
+    at their own copy.
+    """
+    from .state_paths import state_root
+    return state_root() / "knowledge" / "private" / "lessons.json"
 
 
 def _read() -> dict:
@@ -86,9 +95,18 @@ def _read() -> dict:
 
 def _write(data: dict) -> None:
     from .memory_store import _atomic_write, _private_dir, _set_file_perms
+    from .state_paths import without_secrets_in
     p = store_path()
     _private_dir(p.parent)
-    _atomic_write(p, json.dumps(data, ensure_ascii=False, indent=1))
+    # Scrubbed on the way to the file: a lesson quotes the situation it came
+    # from, and a credential can be in that quote ("the key ... was in the
+    # log"). Measured on the base: the token was in the JSON verbatim. This
+    # is the store's single write point, so propose, edit and set_status all
+    # meet the gate, and a token somebody edited into the file by hand is
+    # scrubbed on the next write. Fails closed: a text the scrub could not
+    # certify is written withheld, never as the text it could not read.
+    _atomic_write(p, json.dumps(without_secrets_in(data), ensure_ascii=False,
+                                indent=1))
     _set_file_perms(p)
 
 
