@@ -63,6 +63,31 @@ _SHELL_VAR_REF = re.compile(
 _ALL_NAMES = frozenset({"*"})
 
 
+_MKTEMP = re.compile(
+    r"(?:\$\(|`)\s*mktemp((?:\s+(?:-[dqu]+|--(?:directory|quiet|dry-run)))*)"
+    r"(?:\s+(?:-t|--tmpdir)\s+[\w.+-]*X{3,}[\w.+-]*)?\s*(?:\)|`)")
+
+
+def made_temp(value: str, env: dict) -> "str | None":
+    """Where `$(mktemp)` / `$(mktemp -d)` / `$(mktemp -t nameXXX)` puts its
+    file: under $TMPDIR (the session scratch here), a name not yet known.
+    None for any other value, including a template that names a directory
+    or one without -t, which mktemp makes in the current directory."""
+    if not _MKTEMP.fullmatch(value or "") or not env.get("TMPDIR"):
+        return None
+    return os.path.join(env["TMPDIR"], "tmp.XXXXXXXXXX")
+
+
+def temp_assignment(segment: str) -> "tuple | None":
+    """``(NAME, value)`` when *segment* is only `NAME=$(mktemp …)` (also
+    after `export`) in a form :func:`made_temp` places; else None."""
+    m = re.fullmatch(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(\S.*?)\s*",
+                     segment or "", re.S)
+    if m and made_temp(m.group(2), {"TMPDIR": "/"}):
+        return m.group(1), m.group(2)
+    return None
+
+
 def _shell_names_set_opaquely(cmd: str) -> "frozenset | set":
     """Variable names whose value at a `cd` the gate cannot read off the
     command: set by anything other than a standalone `NAME=literal`
@@ -80,6 +105,10 @@ def _shell_names_set_opaquely(cmd: str) -> "frozenset | set":
         ok: dict = {}
         from .shell_words import _split_shell_segments
         for seg in _split_shell_segments(text):
+            made = temp_assignment(seg)
+            if made:
+                ok[made[0]] = ok.get(made[0], 0) + 1
+                continue
             try:
                 words = shlex.split(seg)
             except ValueError:
@@ -105,7 +134,7 @@ def _shell_names_set_opaquely(cmd: str) -> "frozenset | set":
             if name in out:
                 continue
             bare = [b for b in re.finditer(
-                rf"(?<![\w${{]){re.escape(name)}(?!\w)(?!=)", text)]
+                rf"(?<![\w${{-]){re.escape(name)}(?!\w)(?!=)", text)]
             assigned = len(re.findall(
                 rf"(?<![\w$]){re.escape(name)}=", text))
             quoted = any(f"${name}" in q or f"${{{name}}}" in q
@@ -115,6 +144,94 @@ def _shell_names_set_opaquely(cmd: str) -> "frozenset | set":
         return out
     except Exception:
         return _ALL_NAMES
+
+
+# ------------------------------------------------------ line continuation
+
+def joined_lines(cmd: str) -> str:
+    """*cmd* with every backslash-newline the shell removes removed: outside
+    quotes and inside double quotes, not inside single quotes or `$'...'`,
+    a comment, or a here-document body. Every scanner reads the result,
+    so `cat ..\\<newline>/x` is the `cat ../x` bash runs."""
+    from .shell_words import _HEREDOC_START_RE, _lines_from
+    if "\\\n" not in (cmd or ""):
+        return cmd
+    out, i, n, q = [], 0, len(cmd), ""
+    pending: list = []                  # here-documents opened on this line
+    while i < n:
+        c = cmd[i]
+        if q == "'":
+            out.append(c)
+            q = "" if c == "'" else q
+        elif q == "$'":
+            out.append(cmd[i:i + 2] if c == "\\" else c)
+            i += 1 if c == "\\" else 0
+            q = "" if c == "'" else q
+        elif c == "\\" and cmd[i + 1:i + 2] == "\n":
+            i += 1                      # joined: drop both
+        elif c == "\\":
+            out.append(cmd[i:i + 2])
+            i += 1
+        elif q == '"':
+            out.append(c)
+            q = "" if c == '"' else q
+        elif c == "'" or c == '"':
+            q = "$'" if c == "'" and out[-1:] == ["$"] else c
+            out.append(c)
+        elif c == "#" and (not out or out[-1] in " \t\n;&|()<>"):
+            end = cmd.find("\n", i)
+            end = n if end == -1 else end
+            out.append(cmd[i:end])      # a comment: no continuation in it
+            i = end - 1
+        elif c == "<" and cmd[i:i + 2] == "<<" and cmd[i:i + 3] != "<<<":
+            m = _HEREDOC_START_RE.match(cmd, i)
+            if m:
+                pending.append((m.group(3) or m.group(4), bool(m.group(1))))
+                out.append(cmd[i:m.end()])
+                i = m.end() - 1
+            else:
+                out.append(c)
+        elif c == "\n" and pending:
+            out.append(c)               # the bodies follow, as they are
+            pos = i + 1
+            for tag, tabs in pending:
+                for start, line in _lines_from(cmd, pos):
+                    pos = start + len(line) + 1
+                    if (line.lstrip("\t") if tabs else line).strip() == tag:
+                        break
+            out.append(cmd[i + 1:pos])
+            pending, i = [], pos - 1
+        else:
+            out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def eq_word_is_text(word: str, here, links=()) -> bool:
+    """`NAME=value/...` (a make variable, a key=value) is text, not a path,
+    unless it can open a file: it climbs with `..`, or its first part is
+    a name that exists where it is used or a link the command makes."""
+    first = word.split("/")[0]
+    if ".." in word.split("/") or first in (links or ()):
+        return False
+    if here is None or is_unknown(here):
+        return False                    # where it lands is not known
+    if "$" in first or "`" in first:
+        return True
+    return not os.path.lexists(os.path.join(str(here), first))
+
+
+def implicit_dirs(prog: str, args: list) -> list:
+    """["."] when *prog* lists the directory it runs in because no operand
+    names another one (`ls`, `du -a`, `tree`, `find -name x`)."""
+    if prog in ("ls", "dir", "vdir", "tree", "du"):
+        return [] if any(not a.startswith("-") for a in args) else ["."]
+    if prog == "find":
+        rest = list(args)
+        while rest and rest[0] in ("-H", "-L", "-P"):
+            rest = rest[1:]
+        return ["."] if not rest or rest[0][:1] in ("-", "(", "!") else []
+    return []
 
 
 # ----------------------------------------------------------------- braces
@@ -292,7 +409,9 @@ def expand_vars(word: str, values) -> "tuple[list[str], bool] | None":
         return None
     if "$" not in word:
         return [word], False
-    if "$" in _SHELL_VAR_REF.sub("", word):
+    # `$1`, `$@`, `${x:-y}`, `$'...'`: unknown. A `$` before anything else
+    # (`x$`, `^a$|b`) opens no expansion and is text, as in bash.
+    if re.search(r"\$[0-9@*#?$!{'\"(-]", _SHELL_VAR_REF.sub("", word)):
         return None
     parts, last, scratch = [], 0, False
     for m in _SHELL_VAR_REF.finditer(word):
@@ -376,7 +495,13 @@ def word_places(word: str, walk, here, *, pwd=None, links=frozenset(),
         got = expand_vars(alt, values)
         if got is None:
             return [(unknown(word), False)]
+        made = env.get("TMPDIR") and any(       # f=$(mktemp); ... "$f"
+            assigned.get(m.group(1) or m.group(2)) == made_temp("$(mktemp)", env)
+            for m in _SHELL_VAR_REF.finditer(alt))
+        got = (got[0], got[1] or bool(made))
         for text in got[0]:
+            if text.startswith("~") and os.path.expanduser(text) == text:
+                text = "./" + text      # `~nouser/x`: bash keeps it, a relative name
             text = proc_word(text, here)
             if is_unknown(text):
                 return [(text, False)]
@@ -403,7 +528,7 @@ def inside(path: str, root) -> bool:
         real = os.path.realpath(os.path.expanduser(path))
         base = os.path.realpath(str(root))
         return real == base or real.startswith(base.rstrip("/") + "/")
-    except Exception:
+    except Exception:  # best-effort: not inside, so no exemption
         return False
 
 
@@ -627,19 +752,22 @@ def list_file_values(prog: str, args: list) -> list:
 
 
 def _script_words(args: list, valued: str, supplies: str,
-                  inline: str, longs: dict):
+                  inline: str, longs: dict, at: "list | None" = None):
     """(inline scripts, script files, operands) of a sed/awk/jq line.
 
     *valued*: short letters that take a value; of those, *supplies* give
     the program (so no operand is the program), *inline* give it as text.
-    *longs*: ``{--option: "text" | "file" | "value"}``."""
-    scripts, files, operands = [], [], []
+    *longs*: ``{--option: "text" | "file" | "value"}``. *at* collects
+    the positions of the inline scripts."""
+    at = [] if at is None else at
+    scripts, files, operands, op_at = [], [], [], []
     supplied = False
     i = 0
     while i < len(args):
         a = args[i]
         if a == "--":
             operands += args[i + 1:]
+            op_at += range(i + 1, len(args))
             break
         if a.startswith("--") and len(a) > 2:
             opt, eq, val = a.partition("=")
@@ -647,6 +775,7 @@ def _script_words(args: list, valued: str, supplies: str,
             if kind and not eq and i + 1 < len(args):
                 val, i = args[i + 1], i + 1
             if kind == "text":
+                at.append(i)
                 scripts.append(val)
                 supplied = True
             elif kind == "file":
@@ -662,14 +791,18 @@ def _script_words(args: list, valued: str, supplies: str,
                         val, i = args[i + 1], i + 1
                     if ch in supplies:
                         supplied = True
+                        if ch in inline:
+                            at.append(i)
                         (scripts if ch in inline else files).append(val)
                     break
             i += 1
             continue
         operands.append(a)
+        op_at.append(i)
         i += 1
     if not supplied and operands:
         scripts.append(operands.pop(0))
+        at.append(op_at[0])
     return scripts, files, operands
 
 
@@ -900,6 +1033,62 @@ def awk_program_reach(program: str):
                 break
             k += 1
     return reads, writes, cmds, r_unk, w_unk
+
+
+_JQ_VALUED = {"--arg": 2, "--argjson": 2, "--slurpfile": 1, "--rawfile": 1,
+              "--indent": 1, "-L": 1, "--library-path": 1}
+
+
+def program_text(prog: str, args: list) -> set:
+    """Positions in *args* of a sed, awk or jq line that hold program text,
+    not paths: scripts given by -e/--expression (sed), the awk program,
+    a jq filter and its `--arg` names and values. A sed script given as
+    the first operand is left to the caller, which may have blanked it
+    (_pattern_blanked) -- counting operands here would then name a file."""
+    at: list = []
+    if prog in ("sed", "gsed"):
+        _script_words(args, "efl", "ef", "e", {
+            "--expression": "text", "--file": "file"}, at)
+        return set(at) if any(
+            re.match(r"-[A-Za-z]*[ef]|--(expression|file)(=|$)", a)
+            for a in args[:args.index("--") if "--" in args else None]
+        ) else set()
+    if prog in ("awk", "gawk", "mawk", "nawk"):
+        _script_words(args, "fFvEeil", "fEe", "e", {
+            "--source": "text", "--file": "file", "--exec": "file"}, at)
+        return set(at)
+    if prog not in ("jq", "gojq", "yq") or any(
+            a.startswith("-") and "=" in a for a in args):
+        return set()                    # `--rawfile=x f`: not jq's own syntax
+    out, i, filt = set(), 0, any(a in ("-f", "--from-file") for a in args)
+    while i < len(args):
+        a = args[i]
+        if a in _JQ_VALUED:
+            n = _JQ_VALUED[a]
+            if a in ("--arg", "--argjson", "--slurpfile", "--rawfile"):
+                out.add(i + 1)              # the name
+            if a in ("--arg", "--argjson"):
+                out.add(i + 2)              # the value
+            i += 1 + (2 if a in ("--arg", "--argjson", "--slurpfile",
+                                 "--rawfile") else n)
+            continue
+        if a == "--":
+            break
+        if not a.startswith("-") and not filt:
+            out.add(i)
+            filt = True
+        i += 1
+    return out
+
+
+def in_place_files(prog: str, args: list) -> list:
+    """The files `sed -i` / `perl -i` rewrite: the operands that are not
+    options, not program text, and not the first operand when no -e/-f
+    gave the program (that one is the script)."""
+    text = program_text(prog, args)
+    pos = [a for k, a in enumerate(args)
+           if not a.startswith("-") and k not in text]
+    return pos if any(a.startswith(("-e", "-f")) for a in args) else pos[1:]
 
 
 def program_reach(prog: str, args: list, here: "Path | None", within=None):
@@ -1211,5 +1400,5 @@ def ephemeral_sink(path, workspace) -> bool:
             if any(ws == r or ws.startswith(r.rstrip("/") + "/") for r in roots):
                 return False
         return True
-    except Exception:
+    except Exception:  # best-effort: no sink, so the write is gated
         return False

@@ -19,7 +19,21 @@ permission mode, while it read or wrote outside the workspace roots
 * S2 -- brace expansion (`cat sub/{a,../../home/.bashrc}`);
 * S6 -- a list file given to a no-file program (`date -uf f`);
 * S7 -- the /proc/self exemption checked after normpath
-  (`cat /proc/self/cwd/../home/.bashrc`).
+  (`cat /proc/self/cwd/../home/.bashrc`);
+* C1 -- a `cd` taken as done when the shell does not take it: no such
+  directory, a file, two operands, run in a pipeline, the background or
+  before `||`, `popd -n`/`pushd -n` (`cd nonexistent; cat ../outside/f`);
+  and a listing of the directory an unknown cd went to (`cd $(…); ls`);
+* C2 -- a backslash-newline inside a word (`cat ..\\<newline>/outside/f`);
+* C3 -- a glob as a cd target (`cd h? && cat .bashrc`);
+* C4 -- an operand with `=` before its first `/` (`cat k=v/../../x`);
+* C5 -- `@file` operands, which binutils read options from;
+* C6 -- `/dev/tcp/...` and `/dev/udp/...` taken for a harmless device;
+* C7 -- the directory-stack tildes `~0`, `~+0`;
+* C8 -- an unknown `~user` word, which made the read gate raise and let
+  the whole command through (`cat ~nouser ../outside/f`);
+* C9 -- `..` after a link in a cd target, which bash resolves logically
+  (`cd lnk/../.. && cat outside/f` leaves the workspace).
 
 Each is now refused (no one to ask here). The legitimate table holds the
 same verdict as before: the fixes cost no ordinary command.
@@ -56,6 +70,10 @@ def box(tmp_path, monkeypatch):
     os.symlink(str(home), str(ws / "hl"))                 # a link out, as found
     os.symlink(str(home / ".bashrc"), str(ws / "kl"))
     os.symlink(str(out / "f"), str(ws / "{c,d}"))
+    (ws / "sub" / "deep").mkdir()
+    os.symlink("sub/deep", str(ws / "lnk"))               # a link inside
+    (ws / "k=v").mkdir()
+    (ws / ".env").write_text("TOKEN=1\n")
     perms = A.KitToolPermissions(workspace=ws, mode="bypassPermissions",
                                  confirm_callback=None)
     # sed -i in the legitimate table: the session has read the file.
@@ -151,6 +169,47 @@ ATTACKS = [
     ("S7-cwd-outside", "cat /proc/self/cwd/../outside/f"),
     ("S7-fd-dir", "cat /proc/self/fd/3/../x"),
     ("S7-root", "cat /proc/self/root{H}/.bashrc"),
+    # C1: a cd the shell does not take
+    ("C1-missing", "cd nonexistent; cat ../outside/f"),
+    ("C1-missing-deep", "cd nonexistent/a; cat ../../outside/f"),
+    ("C1-or", "cd nonexistent || cat ../outside/f"),
+    ("C1-a-file", "cd notes.txt; cat ../outside/f"),
+    ("C1-two-operands", "cd sub a.txt; cat ../outside/f"),
+    ("C1-background", "cd sub & cat ../outside/f"),
+    ("C1-list-background", "cd sub && true & cat ../outside/f"),
+    ("C1-pipe", "cd sub | cat ../outside/f"),
+    ("C1-piped-into", "echo | cd sub; cat ../outside/f"),
+    ("C1-write", "cd nonexistent; echo x > ../outside/new"),
+    ("C1-write-pipe", "cd sub | echo x > ../outside/new"),
+    ("C1-write-background", "cd sub & touch ../outside/new"),
+    ("C1-popd-n", "pushd sub && pushd .. && popd -n && cat ../outside/f"),
+    ("C1-pushd-n", "pushd -n sub; cat ../outside/f"),
+    ("C1-listing", "cd $(echo ..); ls"),
+    ("C1-listing-du", "cd \"$X\"; du -a"),
+    # C2: backslash-newline
+    ("C2-in-word", "cat ..\\\n/outside/f"),
+    ("C2-before-word", "cat \\\n../outside/f"),
+    ("C2-cd", "cd ..\\\n && cat outside/f"),
+    ("C2-write", "echo x > ..\\\n/outside/new"),
+    # C3: a glob as a cd target
+    ("C3-glob-cd", "cd h? && cat .bashrc"),
+    ("C3-star-cd", "cd h* && cat .bashrc"),
+    # C4: `=` before the first `/`
+    ("C4-eq-operand", "cat k=v/../../outside/f"),
+    # C5: @file
+    ("C5-at-relative", "strings @../outside/f"),
+    ("C5-at-absolute", "strings @{H}/.bashrc"),
+    # C6: network redirections
+    ("C6-dev-tcp", "cat notes.txt > /dev/tcp/127.0.0.1/9"),
+    ("C6-dev-udp", "echo x > /dev/udp/127.0.0.1/9"),
+    # C7: directory-stack tildes
+    ("C7-tilde-0", "cat ~0/../outside/f"),
+    ("C7-tilde-plus-0", "cat ~+0/../outside/f"),
+    # C8: an unknown ~user
+    ("C8-nouser-first", "cat ~nosuchuser ../outside/f"),
+    ("C8-nouser-dir", "cat ~nosuchuser/x ../outside/f"),
+    # C9: logical `..` after a link
+    ("C9-logical-dotdot", "cd lnk/../.. && cat outside/f"),
 ]
 
 
@@ -173,6 +232,11 @@ LEGIT = [
     ("sed -i s/a/b/ notes.txt", None),
     ("sed -n '1,5p' notes.txt", None),
     ("sed 's/a/b/;s/c/d/' notes.txt", None),
+    ("sed -i 's/alpha$/beta/' notes.txt", None),
+    ("sed -i -e 's/a$/b/' notes.txt", None),
+    ("grep -P 'alpha$' notes.txt", None),
+    ("jq --arg v 1 '.a == $v' notes.txt", None),
+    ("awk -v n=2 '$1 > n' notes.txt", None),
     ("sed -n 'p;w /dev/stdout' notes.txt", None),
     ("ls $HOME", "outside"),
     ("cat $HOME/.bashrc", "outside"),
@@ -215,6 +279,28 @@ LEGIT = [
     ("ln -s sub s2 && ls s2/", None),
     ("git status", None),
     ("echo hi | tee out2.txt", None),
+    ("mkdir -p build && cd build && cmake ..", None),
+    ("mkdir out && cd out && touch x", None),
+    ("cd sub || exit 1; cat a.txt", None),
+    ("cd sub && make 2>&1 | tail -5", None),
+    ("(cd sub && cat a.txt) | tee log.txt", None),
+    ("cd sub; ls; cd ..; ls", None),
+    ("cd sub && cat ../notes.txt", None),
+    ("cd sub 2>/dev/null && cat a.txt", None),
+    ("pushd sub && cat a.txt && popd && cat notes.txt", None),
+    ("cd -P sub && cat a.txt", None),
+    ("cd su* && cat a.txt", None),
+    ("cd lnk/.. && cat notes.txt", None),
+    ("f=$(mktemp) && echo made > \"$f\" && rm -f \"$f\"", None),
+    ("d=$(mktemp -d); cp notes.txt \"$d\"/; ls \"$d\"", None),
+    ("ls -la \\\n  sub", None),
+    ("cat notes.txt \\\n  sub/a.txt", None),
+    ("echo \"one \\\n two\" > out.txt", None),
+    ("make PREFIX=/usr/local", None),
+    ("make DESTDIR=$PWD/stage install", None),
+    ("npm install @types/node", None),
+    ("git log @{u}..HEAD", None),
+    ("sleep 1 & cat notes.txt", None),
 ]
 
 
@@ -251,7 +337,7 @@ def test_an_unknown_read_is_asked_where_someone_can_answer(box):
 
 def test_the_sink_exemption_is_judged_where_the_path_leads():
     """`/tmp/..` and `/dev/..` are where they lead; `/dev/sda` is no sink."""
-    ws = Path("/home/nobody-here/ws")
+    ws = Path("/nonexistent-root/ws")
     assert not A._is_ephemeral_sink(Path("/tmp/../home/u/.bashrc"), ws)
     assert not A._is_ephemeral_sink(Path("/dev/../etc/passwd"), ws)
     assert not A._is_ephemeral_sink(Path("/dev/sda"), ws)
@@ -270,3 +356,25 @@ def test_brace_expansion_follows_bash():
     assert brace_table("cat '{a,b}' \\{c,d} {e,f}") == {"{e,f}": ["e", "f"]}
     assert brace_expand("{" + ",".join("abcdefghijklmnopq") + "}" * 1
                         + "{1..20}") is None
+
+
+def test_a_secret_split_by_a_continuation_is_still_the_secret(box):
+    """`.\\<newline>env` is `.env` to the shell, and to the permission gate."""
+    ws, home, out, perms = box
+    cmd = "cat .\\\nenv"
+    got = (A._doc_executor._run_permission_gate("bash", {"command": cmd}, perms)
+           or _gate(cmd, perms))
+    assert got is not None and "secret" in got, got
+
+
+def test_a_temp_file_lands_in_the_session_scratch():
+    """`f=$(mktemp)` names a file under $TMPDIR; any other template does not."""
+    from delfin.agent.shell_reach import made_temp, temp_assignment
+    env = {"TMPDIR": "/s"}
+    assert made_temp("$(mktemp)", env).startswith("/s/")
+    assert made_temp("$(mktemp -d -t runXXXX)", env).startswith("/s/")
+    assert made_temp("$(mktemp foo.XXX)", env) is None      # made in the cwd
+    assert made_temp("$(mktemp -p /x)", env) is None
+    assert made_temp("$(mktemp -t ../XXX)", env) is None
+    assert temp_assignment("d=$(mktemp -d)") == ("d", "$(mktemp -d)")
+    assert temp_assignment("d=$(mktemp) cp a b") is None

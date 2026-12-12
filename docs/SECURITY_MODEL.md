@@ -215,7 +215,7 @@ call, before it runs. It applies, among others:
 - the script content scan (`api_client._scan_bash_script_payloads`): a
   script, a `python -m` module or a makefile the command runs is read where
   the shell will be when it runs it, following `cd`, `pushd`/`popd`,
-  subshells and `-C` (`api_client._ShellDirWalk`). Where that directory
+  subshells and `-C` (`shell_walk._ShellDirWalk`). Where that directory
   cannot be known (`cd $VAR` with the variable unset, `cd -` with no earlier
   `cd`) the command is asked in every mode and refused with nobody to ask
   (`script_dir_unknown`);
