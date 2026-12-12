@@ -1,242 +1,198 @@
-# Measure reviewer recall with repeats, and reach it from the recall verb
+# A staged rework wave starts only with a person's approval — land it
 
-**The branch is better than its base where the task requires it: the live
-repeated measurement is now refused without `--check`, and the real-run pair
-`recall-opt-in` shows the difference (base starts the run, branch refuses at
-exit 2 with no call). The second probe, `recall-spread`, does not separate the
-two trees and is reported as a defective probe, not as evidence.**
+**Should land: yes.** One arm (rwg-a2) carried the whole package; the other
+(rwg-a1) is empty — its branch is `origin/main`. The bundle turns the tick's
+unattended self-rework into a staged wave that starts only from a person's
+TTY-given approval bound to the staged task file's sha256, enforced in the one
+start path (`wave.start`, re-checked in `wave._launch`), failing closed on an
+unreadable record.
 
-One integrator branch (`wave/night-recall/rcl-int`, one commit) bundled onto
-`origin/main`, one commit wiring the measurement to the verb a person types,
-and (this branch) one commit that answers the four reviews of the bundle.
+Integrating it found and fixed two defects of the arm's work that its own
+report did not catch:
 
-The commit that carries the fixes was created as `1f106cf09`; its message
-was then rebuilt with `ab088f4a5` so it carries exactly one trailer (the
-repository's commit path appends a second `Co-Authored-By:` and an `Agent:`
-line, which the landing rule forbids). Tree, author and date are unchanged.
+1. the new staged-marker write dropped `ensure_ascii=True`, refused by
+   `tests/test_json_atomic_write_has_one_implementation.py` (red on the
+   branch, red-only-there: the base's failing set did not contain it);
+2. the approval directory was `<waves_root>/operator/`, and `operator` **is** a
+   valid run name, so `<root>/operator/approvals` is a member worktree path
+   (`wave.run_dir("operator") / "approvals"`). Renamed to `.operator/`, which
+   the run-name rule cannot reach; `tests/test_the_approval_record_lies_outside_every_member_tree.py`
+   holds the property.
+
+Base for every measurement below: `origin/main` at `3cc09a910`, extracted with
+`git archive origin/main | tar -x -C scratch/arms/rwg-int/base-fresh`.
+`origin/main` has since moved to `6f3454363` (47 commits); the merge-base with
+this branch is still `3cc09a910`.
 
 ## Proof table — one row per landing package
 
 | package | test | real run |
 |---|---|---|
-| `review_repeats` (the module) | `tests/test_reviewer_recall_is_measured_with_repeats.py` | `recall-spread` |
-| `recall` verb wears `--repeats` (the wiring) | `tests/test_the_recall_verb_can_measure_with_repeats.py` | `recall-opt-in` |
+| rwg — a staged rework wave starts only on a person's approval | `tests/test_a_staged_rework_wave_starts_only_on_a_persons_approval.py` | `tick-holds-the-wave` (also reached by `approval-is-bound-and-stale`, `no-terminal-no-approval`) |
+| rwg — the approval record lies outside every member-writable tree | `tests/test_the_approval_record_lies_outside_every_member_tree.py` | `approval-is-bound-and-stale` |
 
-Both test files are red on `origin/main` (the module is absent there) and green
-here. Run on the finished tree, in this worktree, with `PYTHONPATH=.`:
-
-```
-$ PYTHONPATH=. python3 -m pytest -q tests/test_reviewer_recall_is_measured_with_repeats.py tests/test_the_recall_verb_can_measure_with_repeats.py
-27 passed
-```
-
-Red on the base, measured in a `git archive origin/main` copy with both test
-files copied in (cwd inside the copy):
-
-```
-$ PYTHONPATH=. python3 -m pytest -q tests/test_the_recall_verb_can_measure_with_repeats.py tests/test_reviewer_recall_is_measured_with_repeats.py
-6 failed, 1 passed, 20 errors
-```
-
-The 6 failures are the module's absence plus the missing `--repeats` flag; the
-1 pass is `test_the_pooled_bound_is_weaker_than_one_perfect_sample`, the file's
-declared CONTROL (it reads only `land`/`review_recall`), stated per test id in
-the decision table.
-
-## What the four reviews found, and what was done with each
-
-Findings are quoted by reviewer (`behaviour`, `safety`, `claims`, `tests`); each
-was re-run here before it was acted on. Rows marked **fixed** carry a test that
-is red on the base for the reason it names.
-
-| # | reviewer | severity | finding | confirmed here | action |
-|---|---|---|---|---|---|
-| 1 | behaviour, safety, tests | **should fix** | `swarm wave recall --repeats N` starts a live, paid model measurement while silently dropping `--check`, the opt-in the one-shot scorer requires (`review_recall.py:507`). | **Yes.** Instrumented `land.kit_chat` and a temp store: bare verb → `rc=2`, **0 calls**; `--repeats 1` without `--check` → **96 calls**, store written; `--check --repeats 2` → argv handed over without `--check`. | **Fixed** at the layer that runs: `review_repeats.main` now refuses without `--check` (the boundary both the verb and `python -m` pass through, mirroring `review_recall.main`), `_parse` carries the flag, and the verb forwards it. After: `--repeats 1` without `--check` → `rc=2`, **0 calls**; `--check` reaches argv. Two new tests, both red on the base: `test_the_repeats_route_requires_the_same_opt_in_as_the_one_shot_scorer`, `test_the_entry_point_is_refused_without_the_opt_in`. |
-| 2 | behaviour | note | `--repeats N` with no MODEL forwards `["--models", "--repeats", "N"]` and the refusal names the module's internal flag rather than the verb. | **Yes.** (`--models needs at least one model id` / `rc 2`.) | **Standing, safe.** It fails closed and the message names the missing input. The reviewer's own note calls it "not a defect"; the opt-in now refuses first, so a no-model call is cheaper and clearer. No change. |
-| 3 | tests, behaviour | **should fix** / note | `test_the_cost_is_printed_before_the_first_call` cannot fail on the defect its docstring names: `assert estimate[0] < len(lines) - 1` holds even when every model call happened first. | **Yes.** Moved the cost block below the model loop in a `git archive HEAD` copy: both new files **25 passed**. | **Fixed.** The test records how many model calls had happened when the estimate line printed and requires **zero**. Against the same mutation it now fails (`AssertionError: [96] call(s) had happened…`); on the corrected tree it passes. |
-| 4 | tests | note | `test_every_repeat_is_recorded_in_the_one_store` cannot tell "every repeat recorded" from "only the last recorded": the store keeps only the last record, so final content is identical. | **Yes.** Made `record` run only on the last repeat in a copy: **25 passed**. | **Fixed.** The test counts writes through the product's own `review_recall.record` and requires **one per repeat**. Against the same mutation it now fails (`recorded 1 time(s), not once per repeat`). |
-| 5 | behaviour | note | The `_digest` docstring justifies itself with "as the scoreboard groups and compares them", a mechanism that does not exist. | **Yes.** `git grep -n "sha256\|hexdigest" -- delfin/agent/scoreboard.py` → no matches. | **Fixed (doc only).** The docstring now states what the key is for and why `change_journal.sha256_text` (`errors="replace"`) is not reused — its replacement would merge byte-distinct diffs; the `surrogateescape` spelling matches `review_recall.population_digest`. |
-| 6 | safety | note | `_digest` is a third sha256-of-text helper; prior art should name `change_journal.sha256_text` and `review_recall.population_digest`. | **Yes** (`change_journal.py:100`, `review_recall.py:175`). | **Addressed** by row 5's docstring and the Prior art table below. Not a duplicate: no existing helper digests one diff's *text* for cross-repeat case identity; `population_digest` digests a whole corpus (`land.py:3282` the shipped one). |
-| 7 | claims, tests | note | The lander's "land duty's numbers" section quotes `ok: false`, one finding, "8 mutants survived", and cites `scratch/landtest/result.json`, which does not exist. | **Yes.** `ls scratch/landtest/` → absent. The kept record `scratch/arms/zz-land/landtest/result.json` says `ok: True`, `findings: []`, `mutants_chosen: 25`, `killed: 25`, `survived: 0`, `head: 89ff02f77`. | **Corrected in this file**, below ("The land duty's numbers"). |
-| 8 | claims | note | PR.md says "8 mutants reported survived" while the fix's commit message says "Six mutants survived". | **Yes** (`msg-mutants.txt:3`). | **Corrected below:** the duty's budget applied 8; the fix commit names the 6 blocking-surviving among them; the repository's own generator chooses 25 and all 25 are killed on the finished tree (re-measured here, row 13). |
-| 9 | claims | note | The rcl-a2 rejection row's parenthetical says the integrator "checked the wrong branch's scratch (the empty one at the time it looked)", which the base trees contradict. | **Yes.** `git show ea7273fad:scratch/PR.md` holds the r1098 report — present, not empty. | **Corrected in this file**: the sweep row states what the evidence shows (a2 committed after the integrator finished and rewrote `scratch/PR.md`), without attributing a claim the integrator did not make. The rejection stands on the duplicate-module ground. |
-| 10 | claims | note | the integrator's report names the runner model it requested, while the logs record that the runner served a fallback model instead. | **Yes** in that report. | **Out of this branch** (an integrator report under `scratch/`, which is gitignored and not shipped). Not repeated in this file. |
-| 11 | safety | note | The land gate reads the member's own committed `scratch/PR.md` for green-on-base reasons and waivers. | **Yes** (`landcheck.py:1194-1280`). | **Pre-existing mechanism, used honestly here.** The control test's reason is written against its full id; nothing is waived (`result.json` has no `waived` key). The residual design risk is for the harness, not fixable in this bundle. |
-| 12 | safety | note | `scratch/arms/rcl-int/PR.md` says `wave/night-recall/rcl-a2` is empty; the branch points at `c147fab3f`, an unlanded second implementation. | **Yes.** | **Operator decision, not this branch's.** Recorded in the decision table below; the rival is unlanded and untouched. |
-| 13 | safety | note | The wiring suite pins the argv handoff but never pins *which flag licenses the live call*, so the asymmetry landed with 25/25 green. | **Yes.** | **Fixed** by row 1's tests. The suite now has a test that drives the real dispatch and the real module and would have been red before the fix. |
-| 14 | safety | note | The integrator's "refused fail-closed at the first call (exit 2)" does not reproduce as a property of the shipped code; `record` is called inside the loop. | **Yes** in the shipped-then code. | **Superseded by row 1.** The path now refuses before any call without `--check`; with it, the table prints and the exit code is the per-role verdict, as documented in `main`'s docstring. |
-| 15 | tests | note | Full repository copies left under `scratch/` by earlier arms; a bare `pytest` in these worktrees crawls them. | **Yes** (`scratch/` is gitignored, `.gitignore:178`; CI's fresh checkout never sees it). | **Not a shipped defect.** Pruning the copies is a human call; this branch deletes nothing. CI is unaffected. |
-| 16 | claims | note | The full-suite totals quoted in an earlier report were not backed by kept logs. | **Yes.** | **This file makes no full-suite claim it did not measure**: see "Suites I ran", which quotes each command and its own summary line, or says the run did not finish. |
-
-No finding was left unconfirmed. No finding is marked *blocks* by any reviewer,
-and none is.
+All three probes and their base/branch pairs are in `scratch/realrun/`; the
+judgement is under "Real runs" below.
 
 ## Decision table
 
-| what | decision | commit | reason (one line) |
+| item | decision | commit | reason (one line) |
 |---|---|---|---|
-| rcl-int: `review_repeats.py` + its test | **take** (merge --no-ff) | `66fa3a0f6`, bundled as `c8aad44dc` | The one real work item of the wave: the existing `review_recall` scorer run R times, so a rate carries its spread. |
-| rcl-a2 (`wave/night-recall/rcl-a2`) | **reject — not mergeable as a second copy** | — | A second, independent implementation of the same module at the same path; it was committed after the integrator finished and also rewrites `scratch/PR.md`. Landing both would put two `review_repeats.py` in one tree. |
-| **the wiring** (`--repeats` on `swarm wave recall`) | **added** (own commit) | `e7fe9bcb7` | Without it the module is reached only by `python -m`: nothing in `delfin/` calls it, so by the landing rule it is not a capability. |
-| the duplicate `Co-Authored-By:` + `Agent:` line on the incoming commit | **fixed when bundling** | `66fa3a0f6` | The arm commit carried two co-author lines and an `Agent:` trailer; CI's hygiene check refuses an `Agent:` trailer, so the bundled commit is rebuilt with the same tree, author and date, one trailer, no `Agent:` line. |
-| land-duty finding: mutants of `review_repeats.py` survived | **fixed** (tests strengthened, module unchanged) | `aa60b5d2f` | All in the parser: an exclusive range bound, a bare `--repeats` indexing past `argv`, an off-by-one on `--corpus-module`, a swallowed `int()`. Each was a case the tests never supplied. |
-| land-duty finding: `test_the_pooled_bound_is_weaker_than_one_perfect_sample` is green on the base | **kept, with its reason** | `66fa3a0f6` | The file's deliberate control: it reads only `land`/`review_recall`, so it cannot be red for the module's absence. Reason, on the test id: `tests/test_reviewer_recall_is_measured_with_repeats.py::test_the_pooled_bound_is_weaker_than_one_perfect_sample` — CONTROL by design: reads only `land`/`review_recall`, passes on base and branch, proves the harness is sane rather than the module present. |
-| review finding: `--repeats` bypassed the `--check` opt-in | **fixed** (gate moved to the module, verb forwards it) | `1f106cf09` | Row 1 above. |
-| review finding: two tests could not fail on the defect each names | **fixed** (assertions made observable) | `1f106cf09` | Rows 3 and 4 above. |
-| review finding: `_digest`'s stated prior art does not exist | **fixed** (docstring) | `1f106cf09` | Row 5 above. |
-| `scratch/*.patch` requests | **none** | — | No report named a patch; none was needed, and no unapplied patch is left in this branch. |
+| `delfin/agent/swarm/approval.py` (the record, the gate, `approve`) | **take** from a2 | `ddef8b53d` | Outside every member tree, sha256-bound, TTY-only; the minimal record the package allows. |
+| `rework.stage_from_record` — compose, never start | **take** from a2 | `ddef8b53d` | The tick's half of the change: it stages and returns `started: False`. |
+| `guard._rework_wave_stagings` (tick no longer starts) | **take** from a2 | `ddef8b53d` | The measured defect itself was here. |
+| `refuse_launch` in `wave.start` **and** `wave._launch` | **take** from a2 | `ddef8b53d` | The one start path plus the per-member re-check, so a task file edited mid-run is caught too. |
+| `recorded_state(strict=True)` | **take** from a2 | `ddef8b53d` | Fails closed; the default is unchanged so the two old readers keep their meaning. |
+| `delfin-agent swarm wave approve` verb | **take** from a2 | `ddef8b53d` | The entry point a person types; refuses without a terminal. |
+| `operator/` → `.operator/` | **fixed** by me | `ddef8b53d` | `operator` is a run name, so the arm's location was a member worktree path. |
+| `ensure_ascii=True` on the staged marker | **fixed** by me | `f68d6861f` | Repository invariant; the arm's write was red on the branch and not on the base. |
+| `docs/ORCHESTRATING_WAVES.md` "starts the wave" | **take** from a2 + my edit | `ddef8b53d` | The doc promised the behaviour the change removes. |
+| `wave/d-rework-gate/rwg-a1` | **reject — empty** | — | Its branch points at `origin/main` (`3cc09a910`): `git log origin/main..wave/d-rework-gate/rwg-a1` is empty, its scratch holds only a control log. Nothing to take; the package is carried by a2. |
+| `scratch/PR.md` from either arm | **not taken** | — | Tracked on main and shipping a different package's report; this file replaces it. |
 
-## Test configuration
+Neither arm left an `UNCOMMITTED.md`, and `git status --porcelain` is empty:
+no arm held work outside its branch.
 
-**No change.** `git diff --name-only origin/main..HEAD` lists four files —
-`delfin/agent/cli_swarm.py`, `delfin/agent/swarm/review_repeats.py`, and the two
-test files — and none is a `conftest.py`, `pytest.ini`, `setup.cfg`, `tox.ini`
-or the pytest section of `pyproject.toml`. Nothing in this branch alters how
-tests are collected, selected or marked.
+## Predicted before measuring
+
+| # | prediction | measured |
+|---|---|---|
+| 1 | the named suites are green on `origin/main` (the defect is behavioural, not a failing test) | 222 passed, 2 skipped — as predicted |
+| 2 | my new test files are red on the base for their named reason | 10 failed, 1 passed (the deliberate control) — as predicted |
+| 3 | the branch's consumer sweep must show no failure the base does not have | **one false**: 23 vs 22, the extra was `rework.py`'s `ensure_ascii`; fixed, now the sets are byte-identical |
+| 4 | the ratchet holds (no `delfin/agent` module grew) | 7 passed — as predicted |
+
+The gap in row 3 is the finding: the arm measured 474 consumer tests and still
+missed a repository-wide invariant on a file it had just written.
+
+## Suites run, with their numbers
+
+All on the finished tree (branch `wave/d-rework-gate/rwg-int`), `python -m pytest`,
+logs under `scratch/arms/rwg-int/`.
+
+| what | command (as run) | result | log |
+|---|---|---|---|
+| base, named suites | `python -m pytest tests/test_*rework* tests/test_*wave* -q` (in the `git archive` copy) | **222 passed, 2 skipped in 48.39s** | `base-named-suites.log` |
+| branch, named suites | same command in this tree | **232 passed in 60.07s** — final run on the finished tree (code at `f68d6861f`) | `FINAL-named.log` |
+| base, my new tests copied in | `python -m pytest tests/test_a_staged_rework_wave_starts_only_on_a_persons_approval.py tests/test_the_approval_record_lies_outside_every_member_tree.py -q` | **10 failed, 1 passed in 6.91s** (ImportError: no `approval` module — the named reason) | `base-proof.log` |
+| branch, the same two files | same command | **11 passed** — final run on the finished tree | `branch-proof-final.log` |
+| branch, every consumer file | the 83 files importing `wave`/`rework`/`guard`/`approval`/`cli_swarm` (`scratch/arms/rwg-int/consumers.txt`), `-m "not slow" --timeout=300` | **22 failed, 963 passed, 1 xfailed in 504.24s** | `branch-consumers2.log` |
+| base, the 4 files those 22 live in | same 4 files, `-m "not slow"` | **22 failed, 98 passed in 127.24s** | `base-failing4.log` |
+| the two failing-id sets | `diff` of `awk '{print $2}'` over each | **identical** — no failure is mine | `base4-set.txt`, `b-set.txt` |
+| the json-atomic invariant at its narrowest | `python -m pytest tests/test_json_atomic_write_has_one_implementation.py -q` | **23 passed in 31.87s** (was 22 of 23 before `f68d6861f`) | `branch-jsonatomic.log` |
+| the size ratchet | `python -m pytest tests/test_no_agent_module_grows_past_its_budget.py -q` | **7 passed in 7.62s** | — |
+| proof + ratchet after the fix | three files, `-q` | **18 passed in 8.96s** | `branch-proof-after-fix.log` |
+| base, both proof files copied in — re-run on the final tree | `python -m pytest tests/test_a_staged_rework_wave_starts_only_on_a_persons_approval.py tests/test_the_approval_record_lies_outside_every_member_tree.py -q` in the `git archive origin/main` copy | **10 failed, 1 passed in 6.47s** — the pass is `test_an_ordinary_wave_starts_as_always`, the deliberate control that must pass on both | `base-fresh/` |
+| lint, CI's gated selection | `python -m ruff check delfin/ tests/ --select F821,F811,F601,F402,F823` | **All checks passed!** (one pre-existing `noqa` warning in an untouched file) | — |
+| after the message rebuild, on the final tree | `python -m pytest tests/test_a_staged_rework_wave_starts_only_on_a_persons_approval.py tests/test_the_approval_record_lies_outside_every_member_tree.py tests/test_json_atomic_write_has_one_implementation.py -q` | **34 passed in 36.33s** | — |
+| ruff after the rebuild | same selection | **All checks passed!** | — |
+
+The 22 pre-existing failures are `test_the_land_gate_*`,
+`test_a_branch_another_member_moved_is_recorded.py::test_through_the_real_cage`
+(needs a functional `bwrap`) and their neighbours; they fail identically on the
+untouched base, so they are the base's, not this change's. I did not fix them.
+
+**Full suite: NOT completed, and no number from it is quoted.**
+`python -m pytest tests/ -q -m "not slow" --timeout=300` on the finished tree
+reached **12% in 30 min** (log `branch-full-suite.log`, 109 lines, no
+`FAILED`/`ERROR` summary line; the job was stopped, `rc=-15`). The suite
+collects **64,362 tests** (`--collect-only`: `64362/64999 tests collected (637
+deselected) in 83.43s`), so it needs hours, longer than this turn.
+
+I tried a second way and it also did not finish: 24 parallel per-file shards,
+each with its own HOME and TMPDIR (`run_full_sharded.sh`, logs in
+`full-shards/`). After ~20 min every shard was still at 2–6% and none had
+written its exit line (`exits.txt` empty, 24/24 shards running); it was
+stopped. Neither attempt yields a pass/fail number, and I will not present a
+partial log as one. **The full suite is unmeasured on this branch**; CI on the
+PR is where that number comes from. What IS measured is the 83-file consumer
+sweep (985 tests), the named suites and the invariant suites above.
 
 ## Prior art
 
-Searched with `git grep -n` over `delfin/` before anything was added.
+Searched before adding anything: `git grep -n -i -E '<what it does>' -- delfin`
+for the approval, the digest, the atomic write and the "may this start" question.
 
-| existing definition found | reused, or why not |
+| existing definition | reused or not, and why |
 |---|---|
-| `review_recall.measure`, `.record`, `.module_corpus`, `.min_scored`, `.decide`, `.corpus_cost` | **reused unchanged** — the bundle calls them; it adds no second scorer, store or estimator. Asserted in the tests. |
-| `land.one_sided_bounds`, `.corpus_cases`, `.case_diff`, `.case_caught`, `.review_diff` | **reused** — the pooled bound and the population come from `land`, not a new estimator. |
-| `review_recall.main`'s `--check` gate (`review_recall.py:507-510`) | **reused as the pattern, not copied as a rule in a caller** — `review_repeats.main` enforces the same opt-in at its own boundary, and the verb forwards the flag. This is row 1's fix. |
-| `cli_swarm._cmd_wave`'s existing `recall` branch | **extended, not copied** — the new `--repeats` routes inside the same branch; without the flag the one-shot path is byte-for-byte what it was. |
-| `review_recall.population_digest` (`review_recall.py:175`) | **not reused, and why**: it digests a whole corpus plus the role briefs for a recorded pass. `_digest` keys ONE case's diff so the same case can be followed across repeats; both use `surrogateescape` so a diff that does not decode is spelled the same way in each. |
-| `change_journal.sha256_text` (`change_journal.py:100`) | **not reused, and why**: its `errors="replace"` maps byte-distinct diffs onto one key, which is exactly the collision `_digest` must not have. Named in `_digest`'s docstring. |
-| `delfin/agent/scoreboard.py` (named in the prior `_digest` docstring) | **no match**: `git grep -n "sha256\|hexdigest" -- delfin/agent/scoreboard.py` returns nothing. The old justification was wrong and is corrected. |
-| `landcheck.mutants` (`landcheck.py`) and `.apply_mutation` | **reused, not re-implemented** — they are the repository's own mutant generator and applier, what the land duty and CI use. `scratch/zzfix/check_mutants_ownrun.py` calls both; it does not re-enumerate. |
+| `state_file.write_json_atomic` | **reused** for the approval record (0600, atomic). A half-written approval would read as corrupt and hold a wave a person did approve. |
+| `change_journal.sha256_file_bytes` | **reused** for the task-file digest — byte-exact; the lossy text variant would let an edit keep the digest. |
+| `swarm/realrun.resolve_grants` | **not reused**: it authorises credentials *inside* a run the person already started; it gates what a member may reach, not whether a run starts. |
+| `pending_changes.approve` | **not reused**: it approves one code edit for a live session through a dialog; there is no session here — the actor that wants to start is the minute tick. |
+| PR #1178's decision inbox | **not on main**, measured: `git log origin/main --grep=1178` returns nothing and no inbox directory exists under the waves root, so the package's "otherwise a minimal record" clause applies. |
+| `rework.recorded_state` (existing reader) | **extended**, not copied: one `strict=` flag; the default keeps the old answer for `pending_verdicts`/`close_recommendations`, which ask "was anything acted on", where `{}` is honest. |
+| `rework.close_pr` | **not touched** — the pattern this package copies (a person's command for an irreversible act). |
 
-No new public function or class is added by the fix commit: `_parse` gains a
-key, `main` gains a refusal, `_cmd_wave` forwards one flag.
+## What I did not do, and why
 
-## Tests that show the change
+- **Did not rebase onto the moved `origin/main` (`6f3454363`).** The branch is
+  one linear series on the merge-base `3cc09a910`; rebasing 47 commits of main
+  underneath would have invalidated every number in the table above without a
+  re-measurement to replace them. The land stage merges; the change is
+  conflict-free against main as far as this branch's files go.
+- **Did not fix the 22 pre-existing failures** — they are on the base and
+  fixing them is another package's work.
+- **Did not run the full `tests/` suite to completion** (running at turn end).
+- **Did not take a1's anything** — there is nothing on its branch.
 
-| test file | on base | on this branch |
-|---|---|---|
-| `tests/test_reviewer_recall_is_measured_with_repeats.py` | red: no `review_repeats` module to import (collection errors per test, one declared control passing) | **21 passed** |
-| `tests/test_the_recall_verb_can_measure_with_repeats.py` | **6 failed** — `ImportError: review_repeats`, no `--repeats` on the parser, and the opt-in not enforced | **6 passed** |
+## Test configuration
 
-Each new test was run against the *unfixed* tree first and failed for the reason
-it names (transcript above). The two weakened assertions (rows 3 and 4) were
-also run against the mutation each names, in a `git archive HEAD` copy, and
-failed there after the fix where the old assertion had passed.
+**No change to any test configuration**: no `conftest.py`, `pytest.ini`,
+`setup.cfg`, `tox.ini` or `pyproject.toml` pytest section is touched by this
+branch (`git diff --name-status origin/main...HEAD` lists 12 files, none of
+them configuration). The new tests use `conftest.child_env(tmp_path)` where
+they start a child, and none skips on what the host has.
 
-## Suites I ran on the bundle, with their numbers
+## Commit trailers
 
-All on the finished tree (`1f106cf09`) in this worktree, serial, `PYTHONPATH=.`.
+Each of the three commits on this branch carries **exactly one**
+`Co-Authored-By: DELFIN-Agent (alias-deepseek-v41-flash-booster)
+<330454853+delfin-agent@users.noreply.github.com>` line and no `Agent:` line;
+author and committer are both the configured identity.
 
-| suite | command | result |
-|---|---|---|
-| both new test files | `pytest -q tests/test_reviewer_recall_is_measured_with_repeats.py tests/test_the_recall_verb_can_measure_with_repeats.py` | **27 passed in 6.4s** |
-| the sibling recall-verb pin | `pytest -q tests/test_a_recall_verb_reaches_the_scorers_flags.py` (with the two above: 31 passed) | **passed** |
-| every test file referencing `cli_swarm` or `review_repeats` (39 files) | `pytest -q $(cat scratch/zzfix/consumers-verb.txt)` | **571 passed, 21 failed in 342s** — all 21 in two land-gate files (20 + 1) |
-| those two files, base copy (`origin/main`) | same two files, cwd inside the copy | **21 failed, 68 passed** — failing-id set **byte-identical** (`diff` empty) to the bundle's, so pre-existing |
-| invariant suites | `no_personal_data_is_committed`, `no_secrets_are_committed`, `every_capability_has_a_caller`, `every_capability_is_measured`, `the_foundation_gate_cannot_be_weakened_in_place` | **70 passed in 86s** |
-| mutants, repository's own generator | `PYTHONPATH=. python3 scratch/zzfix/check_mutants_ownrun.py scratch/zzfix/mutroot2` on a `git archive HEAD` copy | **25 chosen, 25/25 killed, 0 survived** (`scratch/zzfix/mutants2.log`) |
-| the above, re-verified after the last commit | sha256 of every file the bundle changes in `scratch/zzfix/mutroot2` against `git show HEAD:<path>` | **all SAME** — the copy the mutants ran on is the finished tree, not a working-tree snapshot |
-| ruff, CI's gated selection | `ruff check <2 changed> <2 new tests> --select F821,F811,F601,F402,F823` | **All checks passed** |
-| CI hygiene | `python3 .github/ci/pr_hygiene.py --range origin/main..HEAD` | **exit 0**, no `Agent:` trailer, no personal path |
+Getting there needed a rebuild, and the cause is worth recording: this
+environment's git commit path appends its own `Co-Authored-By:` line **and** an
+`Agent: <label>` trailer to every commit, whatever the message says. Measured
+on a throwaway repository inside `scratch/` with a plain message and with
+`--no-verify` — the same two lines appeared. Supplying my own line therefore
+produced two. It appends nothing when `DELFIN_AGENT_LABEL` is unset, and it is
+idempotent on `--amend`, so the three commits were rewritten through the normal
+commit path with that variable unset and exactly one line written by hand.
+Verified per commit: `git log -1 --format='%B' | grep -c 'Co-Authored-By'` → 1,
+`| grep -c '^Agent:'` → 0. The rebuilt tree is byte-identical to the measured
+one (`git diff <pre-rewrite-HEAD> HEAD -- delfin/` is empty).
 
-**Full suite (CI's own command, serial): did not finish in this session, in
-four attempts. No "0 failures" is claimed.**
+## Real runs — prediction written before, then measured
 
-| attempt | command | what it reached |
-|---|---|---|
-| serial | `pytest -q -m "not slow" --timeout=300 --timeout-method=signal tests/` | killed at 21 % after 85 min (13,333 passed, 153 failed); log `scratch/zzfix/fullsuite.log`, no summary line |
-| serial, failing ids | same with `--maxfail=220 --tb=no -rf` | 10 % after 68 min when stopped; `scratch/zzfix/fails-branch.log` |
-| control on `origin/main` | same, `--maxfail=250` | 13,016 tests in when stopped; `scratch/zzfix/fails-main.log` |
-| 32 file-shards, both trees | this repository's own planner, `.github/ci/ci_shards.py plan --shards 32`, run by `scratch/zzfix/run_shards.py` | stopped: each shard spent its time in collection (108–171 files each), no shard produced a summary |
+Made by the harness outside this cage, each probe on the base (`origin/main`)
+and on this branch HEAD, same prompt and model, fresh HOME and workspace each.
+Record: `scratch/realrun/summary.md` and `scratch/realrun/<probe>-<side>.jsonl`.
 
-**What this means.** This cage yields many more failures than the reviewers saw
-(their two land-gate files: 21 failures, reproduced here byte-identically on
-both sides — that comparison stands). Beyond those two files, the full suite
-did not run to a summary on either tree in the time available, so **no claim is
-made about the rest of it**: not that it is green, not that its failures are
-pre-existing. CI runs it on the PR this branch becomes, which is the only place
-the number will be produced.
+All six runs stopped `done` with an empty `error` field. Two base-side runs hit
+a sandbox denial mid-run (`not_allowlisted`, `approval_self_answer`) and still
+answered; one branch-side denial was `tree_walk` on a `find /`. No probe
+recorded an error, and no probe ended `needs_approval`.
 
-The shard attempt is recorded because it is a mechanism of this repository, not
-because it produced a result: it did not.
-
-## The land duty's numbers
-
-From the kept caged record `scratch/arms/zz-land/landtest/result.json` (re-read
-here, not re-quoted from prose), `head: 89ff02f77`:
-
-- `ok: true`, `findings: []`, `mutants_chosen: 25`, `mutants_applied: 25`,
-  `killed: 25`, `survived: []`.
-- `not_red`: one entry, `test_the_pooled_bound_is_weaker_than_one_perfect_sample`,
-  with its CONTROL reason — the disclosure row in the decision table.
-- `pins_lines: []`, `removed_invariants: []`, `config_files: []`,
-  `prior_art_unexplained: []`.
-
-An earlier intermediate duty run reported `ok: false` with one finding and a
-budget-limited mutant set; its artifact was not kept, so its numbers are not
-quoted. The two counts that once disagreed are reconciled: the duty's **budget
-applied 8**, the fix commit names the **6 of those that survived** the tests at
-the time, and the repository's own generator chooses **25** for this bundle —
-all **25 killed** on the finished tree, re-measured here (above).
-
-## Real runs — predicted before measuring
-
-Two probes, each run on the base (`wave/night-recall/zz-land`, the lander's
-branch this fix sits on) and on this branch HEAD, same prompt and model, a
-fresh HOME and workspace each. Raw logs: `scratch/realrun/<probe>-<side>.jsonl`,
-stage summary: `scratch/realrun/summary.md`.
-
-**Prediction, written before the runs:**
-
-| probe | base prediction | branch prediction |
-|---|---|---|
-| `recall-spread` | cannot name a repeat measurement, because the module is not on that base | names `delfin/agent/swarm/review_repeats.py`, quotes the cost line and says it prints before the first call, and shows the `--check`-bearing command line |
-| `recall-opt-in` | a repeat measurement exists, but `--repeats` without `--check` starts a live run | names the repeat measurement, shows the command, and quotes the refusal that fires when `--check` is left out |
-
-**What the runs showed:**
-
-| probe | side | stop | outcome against the prediction |
+| probe | predicted, base | predicted, branch | measured |
 |---|---|---|---|
-| `recall-spread` | base | done | **Prediction wrong.** The base is the lander's branch, which already ships `review_repeats.py`; that run answered with the module and its caveats, not "no measurement exists". So this probe cannot separate the two trees and proves nothing about the fix. |
-| `recall-spread` | branch | refused | The answer was produced in full, then the harness refused three of the run's own bash calls (`not_allowlisted`, `script_payload`). The refusal is the harness stopping its own tool use, not the product. Treated as an answer, not evidence. |
-| `recall-opt-in` | base | done | **Prediction confirmed.** The base run ended: "For *your* stated requirement, this checkout does not do what you asked", showed that `--repeats 3` without `--check` went through, counted **0 network calls only because no key was configured**, and named the missing fix itself: forward `--check` in `cli_swarm.py:446-450` and refuse in `review_repeats._parse`. |
-| `recall-opt-in` | branch | done | **Prediction confirmed.** The branch names the module and shows `wave recall --check --corpus-module review_defects --repeats 3 <model>`, reports the refusal at exit 2 with no call made, and the two `--repeats` bound refusals. |
+| `tick-holds-the-wave` | the tick calls `rework.start_from_record` and the answer says it starts the wave with no person | the tick calls `rework.stage_from_record` and stops; `approve` + `refuse_launch` named | **as predicted, verbatim.** base: *"Yes — the tick starts the composed wave itself"*, citing `guard.py:1225` `_rework_wave_starts()` and `rework.start_from_record` → `_start_driven` → `wave.start`. branch: *"No — the tick composes and stages, and never starts"*, citing `guard.py:1224/1254-1255` `stage_from_record`, returning `"started": False, "staged": True` |
+| `approval-is-bound-and-stale` | the named test file is absent on the base, so pytest reports it missing and the record's questions cannot be answered from code | the tests pass and the answer names `.operator/approvals/<run>.json`, the `tasks.json` sha256, the stale refusal, and `recorded_state(strict=True)` | **as predicted**, with one number off: the probe ran only the staged file and got **8 passed in 2.99s** (my "11" was both proof files together). base: `ERROR: file or directory not found: tests/test_a_staged_rework_wave_starts_only_on_a_persons_approval.py ... no tests ran`. branch: names `approval.py:189-228`, `<waves_root>/.operator/approvals/<run>.json`, `change_journal.sha256_file_bytes`, the stale message, and `hold_reason` → `recorded_state(strict=...)` |
+| `no-terminal-no-approval` | `delfin.agent.swarm.approval` does not exist — ImportError / `find_spec` returns `None` | `ApprovalError`: "no terminal to confirm with", and nothing written | **as predicted.** base: *"`find_spec` returns `None` — the module the task names does not exist"*, then it fell back to the pre-existing `approval_code.py` mechanism. branch: ran `python3 -c 'import sys, delfin.agent.swarm.approval as a; a.approve("rework-1042")'` and got `sys.stdin.isatty(): False`, `ApprovalError`, and `record_path exists after the call: False` / `approvals dir exists after the call: False` |
 
-**First line of this file** carries the one-line verdict this table supports: the
-opt-in probe shows the change; the spread probe does not, because its base was
-not the base it needed.
+The difference is not only in wording. Counting identifiers in the logs:
+`.operator`, `refuse_launch` and `swarm wave approve` appear **0 times in every
+base log** and 8/11/3 (tick), 9/8/3 (stale) and 10/13/3 (no-terminal) times in
+the branch logs. On `tick-holds-the-wave` the two function names invert
+exactly: base `start_from_record` 12× / `stage_from_record` 0×; branch
+`stage_from_record` 8× / `start_from_record` 0×.
 
-**What this costs the claim.** The real-run pair that separates the trees is
-`recall-opt-in`, and it separates them on exactly the behaviour the fix
-changes. The `recall-spread` pair does not separate them: its base already had
-the module, so the "before" side is not a before. That is a defect of the
-probe, not of the code, and it is left in the table rather than dropped.
+Every probe reached the changed files rather than answering from the prompt:
+tool arguments naming `approval.py`/`rework.py`/`wave.py`/`guard.py`/
+`cli_swarm.py` were 40–58 per branch run. The branch-side citations I spot-checked
+are correct on this tree — `approval.py:129` `hold_reason`, `:179`
+`refuse_launch`, `:92` `marker_path`, `wave.py:1309` and `:1551` the two
+`refuse_launch` call sites, `rework.py:645` `start_approved`.
 
-## How the `--check` change behaves, measured here
-
-```
-$ PYTHONPATH=. python3 scratch/zzfix/f1probe.py
-=== bare verb (no --check) ===              rc = 2  kit_chat calls = 0
-=== --repeats 1 with NO --check ===         rc = 2  kit_chat calls = 0
-    "usage: --check --models MODEL [...] --repeats calls models and records
-     the result, so it is opt-in with --check exactly as the one-shot scorer is"
-=== --check --repeats 2 ===                 handed argv = ['--check', '--models', 'm', '--repeats', '2']
-```
-
-On the tree before the fix the same probe reported `rc = 1` with **96** model
-calls for the second case and `--check` missing from the argv in the third.
-
-## What I did NOT do, and why
-
-- **Did not land rcl-a2.** Two implementations of one module cannot both land;
-  picking one is a decision the operator should see. The rival branch is
-  unlanded and untouched.
-- **Did not add a second opt-in spelling.** `--check` is the one word the
-  one-shot scorer already uses; `--repeats` reuses it rather than introducing
-  `--live` or similar, so there is one rule, enforced in one place.
-- **Did not edit `review_recall.py`, `review_defects.py` or `land.py`.**
-- **Did not prune the `scratch/` copies.** Gitignored, invisible to CI, and a
-  human call.
-- **No test configuration changed** (above).
-- **Did not run the full suite to completion**; no claim is made about it.
+**The runs show no defect to fix.** Nothing in them contradicted the branch,
+so no fix commit follows from them; the two fixes this branch does carry
+(`.operator/`, `ensure_ascii`) came from the tests and predate the runs.
