@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 
 EH_TO_KCAL = 627.509474
 DEFAULT_GXTB = Path.home() / "software/gxtb-v2.0.1/xtb-6.7.1/bin/xtb"
@@ -170,7 +171,7 @@ def prepare(args):
         "sp_solvent": "CPCM(dichloromethane)",
         "sp_optimize": False,
         "sp_freq": False,
-        "partition": "cpu",
+        "partition": args.partition or "auto",
         # The Slurm account comes from --account or the environment
         # (SBATCH_ACCOUNT), never from the shipped scripts: it names the
         # submitting group and differs per site.
@@ -208,7 +209,7 @@ def prepare(args):
     print(f"Prepared {n} conformers at {root}")
     print("No files in the source folder were modified.")
     if args.submit:
-        submit(argparse.Namespace(run_dir=str(root)))
+        submit(argparse.Namespace(run_dir=str(root), partition=args.partition))
 
 
 def run_capture(cmd, cwd: Path):
@@ -216,6 +217,63 @@ def run_capture(cmd, cwd: Path):
     if p.returncode:
         die(f"Command failed: {' '.join(cmd)}\n{p.stdout}{p.stderr}")
     return p.stdout.strip()
+
+
+FALLBACK_PARTITION = "cpu"
+
+
+def _repo_root() -> Path:
+    """The DELFIN checkout that holds delfin/slurm_submit.py: three levels
+    above this file (analysis_tools/pre_gxtb_sp_workflow/prescreen.py)."""
+    return Path(__file__).resolve().parent.parent.parent
+
+
+def _probe_choice(stage_script: Path, job_dir: Path) -> str:
+    """The automatic choice, or '' when nothing could be probed."""
+    try:
+        try:
+            from delfin.slurm_submit import choose_partitions
+        except ImportError:
+            sys.path.insert(0, str(_repo_root()))
+            from delfin.slurm_submit import choose_partitions
+        return choose_partitions(str(stage_script), job_dir, sbatch="sbatch")
+    except SystemExit:
+        raise
+    except Exception as e:  # ImportError, probe errors, anything upstream
+        print(f"WARNING: partition probe unavailable for {stage_script.name}; "
+              f"partition '{FALLBACK_PARTITION}' used ({e})", file=sys.stderr)
+        return ""
+
+
+def stage_partition(stage_script: Path, job_dir: Path, manual: str | None):
+    """The -p value for one stage, with where it came from.
+
+    Returns (partition, source, note): source is 'manual' (--partition),
+    'auto' (the same choice as normal DELFIN jobs) or 'fallback' ('cpu',
+    with the reason as the note).
+    """
+    if manual:
+        return manual, "manual", ""
+    chosen = _probe_choice(stage_script, job_dir)
+    if chosen:
+        return chosen, "auto", ""
+    print(f"WARNING: no partition candidate for {stage_script.name}; "
+          f"partition '{FALLBACK_PARTITION}' used", file=sys.stderr)
+    return FALLBACK_PARTITION, "fallback", "no partition candidate"
+
+
+def write_submission(root: Path, ids: dict, parts: dict) -> None:
+    """submission.json: the job ids plus, per stage, which partition the
+    submit named and where that choice came from."""
+    stages = {
+        "gxtb_array": "gxtb", "sp_array": "sp", "collect_job": "collect",
+    }
+    out = dict(ids)
+    for key, stage in stages.items():
+        part, source, note = parts[stage]
+        out[stage] = {"partition": part, "partition_source": source,
+                      "partition_note": note}
+    (root / "submission.json").write_text(json.dumps(out, indent=2) + "\n")
 
 
 def submit(args):
@@ -243,26 +301,35 @@ def submit(args):
         run_capture(["bash", "-n", name], root)
     array = f"0-{n-1}"
     account = [f"--account={st['account']}"] if st.get("account") else []
-    g = run_capture(["sbatch", "--parsable", *account, f"--array={array}", "run_gxtb.sbatch"], root).split(";")[0]
+    manual = args.partition or st.get("partition") or None
+    if manual == "auto":
+        manual = None
+    pgxtb, src_g, note_g = stage_partition(root / "run_gxtb.sbatch", root, manual)
+    psp, src_s, note_s = stage_partition(root / "run_sp.sbatch", root, manual)
+    pcol, src_c, note_c = stage_partition(root / "collect.sbatch", root, manual)
+    parts = {"gxtb": (pgxtb, src_g, note_g), "sp": (psp, src_s, note_s),
+             "collect": (pcol, src_c, note_c)}
+    g = run_capture(["sbatch", "--parsable", "-p", pgxtb, *account,
+                     f"--array={array}", "run_gxtb.sbatch"], root).split(";")[0]
     if not re.fullmatch(r"\d+", g):
         die(f"Unexpected sbatch ID: {g}")
     ids = {"gxtb_array": g, "sp_array": None, "collect_job": None}
-    subfile = root / "submission.json"
-    subfile.write_text(json.dumps(ids, indent=2) + "\n")
+    write_submission(root, ids, parts)
     print(f"Submitted g-xTB array {g} ({n} tasks, no concurrency limit)")
-    s = run_capture(["sbatch", "--parsable", *account, f"--array={array}",
+    s = run_capture(["sbatch", "--parsable", "-p", psp, *account, f"--array={array}",
                      f"--dependency=afterok:{g}", "run_sp.sbatch"], root).split(";")[0]
     if not re.fullmatch(r"\d+", s):
         die(f"Unexpected sbatch ID: {s}")
     ids["sp_array"] = s
-    subfile.write_text(json.dumps(ids, indent=2) + "\n")
+    write_submission(root, ids, parts)
     print(f"Submitted ORCA SP array {s} ({n} tasks, afterok:{g})")
-    c = run_capture(["sbatch", "--parsable", *account, f"--dependency=afterany:{s}",
+    c = run_capture(["sbatch", "--parsable", "-p", pcol, *account,
+                     f"--dependency=afterany:{s}",
                      "collect.sbatch"], root).split(";")[0]
     if not re.fullmatch(r"\d+", c):
         die(f"Unexpected sbatch ID: {c}")
     ids["collect_job"] = c
-    subfile.write_text(json.dumps(ids, indent=2) + "\n")
+    write_submission(root, ids, parts)
     print(f"Submitted automatic result collection {c} (afterany:{s})")
     print(f"Monitor: squeue -j {g},{s},{c}")
     print(f"Results: {root}/results/single_point_energies.csv")
@@ -381,10 +448,14 @@ def parser():
     a.add_argument("--multiplicity", type=int, default=1)
     a.add_argument("--account", default="",
                    help="Slurm account for all three stages (default: $SBATCH_ACCOUNT, else the site default)")
+    a.add_argument("--partition", default="",
+                   help="Slurm partition for all three stages (default: probe the same choice as normal DELFIN jobs, else 'cpu')")
     a.add_argument("--submit", action="store_true", help="Submit after preparing (otherwise dry preparation)")
     a.set_defaults(func=prepare)
     a = subs.add_parser("submit", help="Submit both arrays and collector (only once)")
     a.add_argument("--run-dir", required=True)
+    a.add_argument("--partition", default="",
+                   help="Override the partition for all three stages (default: the settings.json value, else probe like normal DELFIN jobs)")
     a.set_defaults(func=submit)
     a = subs.add_parser("report", help="Verify outputs and write SP energy rankings")
     a.add_argument("--run-dir", required=True)
