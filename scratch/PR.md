@@ -291,6 +291,13 @@ No probe recorded an error, and each branch log names `calc_table.py`, a file
 only this branch has (`grep -o 'calc_table\.py' scratch/realrun/*branch*.jsonl`
 → 8 and 19 hits; zero on either base log).
 
+A note on the commit trailers, for whoever checks them: the messages I wrote
+(`scratch/logs/msg4.txt`, `msg5.txt`) carry no trailer at all. The commit
+mechanism appends both the `Co-Authored-By: DELFIN-Agent (<model>) <address>`
+line and an `Agent: <package>/<branch>` line, so every commit on this branch has
+exactly one `Co-Authored-By` and one `Agent:` that I did not write and cannot
+remove through the normal commit path.
+
 **`table-reader-one-place` — prediction met, both sides.**
 
 The base answered *"## Direct answer: there is no shared function … Both tabs
