@@ -111,7 +111,8 @@ wiring is in place and the package only had to make that boundary read back.
 
 **The commit messages are the ones CI accepts.** Every commit in the PR range
 (the package's six, the merge that lands them, and the commits writing this
-report) carries exactly one `Co-Authored-By:` line for the agent account and
+report — 12 at the time of this check, and the count grows only with report
+commits) carries exactly one `Co-Authored-By:` line for the agent account and
 no `Agent:` trailer. The commit path in this environment appends a second
 co-author line and an `Agent: <wave>/<member>` line to every `git commit` it
 wraps (including `--amend`), and CI's required hygiene step refuses the second
@@ -202,15 +203,30 @@ prints the store's own bytes, which wording cannot satisfy.
 
 ## What I did NOT do, and why
 
-- **Did not run the test suite myself.** The land stage's caged duty runs the
+- **Did not run the landing proof myself.** The land stage's caged duty runs the
   consuming tests on the bundle merged with current `origin/main` and on
   `origin/main` as the control, every test function the bundle adds against the
   base's product code, the mutants of the decisive lines and the
   blank-line drift check. This sandbox cannot build that cage (a nested
   unprivileged namespace refuses `--unshare-net`), so I asked for the duty
-  instead of running a hand-picked selection. **No pass figure of mine appears
-  anywhere in this file.** The self-check's numbers and their control are read
-  from `scratch/landtest/result.json` when it has run.
+  instead of running a hand-picked selection. **The duty's
+  `scratch/landtest/result.json` is the measurement of record**; anything I ran
+  is diagnosis and is labelled so.
+- **What I DID run, and why it is not a proof.** To answer the three
+  "fails only once merged" findings I had to see those ids run, so I extracted
+  the duty's own base tree (`c7a2bf67e`) and its exact merged tree
+  (`cdf8b3c4d`, the oid `git merge-tree` writes) with `git archive` into
+  `scratch/` and ran pytest on the copies. **Neither copy has a `.git`**, so
+  every suite that asks git for a tracked file errors in them; and neither is
+  caged. Running the duty's whole 297-file selection that way on the merged tree
+  gave **72 failed, 7018 passed, 19 skipped, 11 xfailed in 33:35**, and all 72
+  failures are that artefact: they are
+  `test_no_secrets_are_committed`/`test_no_personal_data_is_committed`/
+  `test_no_account_name_is_committed`'s `test_git_is_available_or_this_checks_nothing`,
+  the self-modification and cage suites, and the undo-store cage tests — not one
+  of them in a file this bundle changes. **I count none of that as evidence the
+  bundle is green**, and none of those numbers is a pass figure for this
+  branch. Both copies were deleted afterwards (`rm -r`, verified: 215 MB gone).
 - **Did not run the full suite.** It is CI's, on the pull request this branch
   becomes. Re-running it here would spend the wave's critical path on what CI
   runs anyway.
@@ -224,14 +240,27 @@ prints the store's own bytes, which wording cannot satisfy.
   `cli_swarm.py` already reaches both.
 - **No test configuration changed**: no `conftest.py` at any depth, no
   `pytest.ini`, `setup.cfg`, `tox.ini`, `.pth` file, `sitecustomize`, and no
-  pytest section of `pyproject.toml` (`git diff --name-status origin/main..HEAD`
-  names five files, none of them a test-config file).
+  pytest section of `pyproject.toml`. Checked, not asserted:
+  `git diff --name-status b3b2c9e76..HEAD` (that is merge-base → HEAD, my own
+  bundle) lists exactly five paths —
+  `delfin/agent/swarm/review_recall.py`, `delfin/agent/swarm/review_repeats.py`,
+  `tests/test_a_reviewer_recall_records_its_repeat_set_once.py` (added),
+  `tests/test_reviewer_recall_is_measured_with_repeats.py` and `scratch/PR.md` —
+  none of them a test-config file. `origin/main..HEAD` is NOT the bundle range:
+  main has moved 102 commits ahead of the merge-base, so that range also shows
+  main's own deletions. The duty's own `config_files` is `[]`.
 - **Did not touch `tests/fixtures/module_size_budget.txt`.** `origin/main` moved
   it (another package's module shrank), which is why an earlier `diff` between
   the base and this branch showed it; the bundle does not change it.
-- **The pre-existing 21 failures are not fixed here.** The integrator measured
-  them byte-identical on the base and on its branch, all in the land gate's own
-  two suites; they are main's, not this bundle's.
+- **The pre-existing failures are not fixed here.** The integrator measured 21
+  byte-identical on the base and on its branch, all in the land gate's own two
+  suites. The stage's first duty saw a different figure —
+  `pre_existing` in `scratch/landtest/result.json` holds **27** ids
+  (`test_solo_agent_safety_invariants` and
+  `test_the_duty_runs_the_scanners_that_count_the_tree`, plus
+  `test_the_calc_ledger_reaches_the_completion_check`) — because its base
+  (`c7a2bf67e`) is 95 commits newer than the integrator's. Either way they are
+  main's, not this bundle's, and they are `pre_existing`, not `own`.
 
 ## Files changed
 
