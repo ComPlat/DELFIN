@@ -41,11 +41,14 @@ def _row_of(widgets, root, member):
     raise AssertionError(f'no row holds {member.description!r}')
 
 
-def _left_pane_rows(widgets, tab):
-    for node in tab.children:
-        if getattr(node, 'children', None) and any(
-                isinstance(c, widgets.HBox) for c in node.children):
-            return node.children
+def _left_pane_rows(widgets, tab, job_type_row):
+    stack = [tab]
+    while stack:
+        node = stack.pop()
+        children = getattr(node, 'children', ())
+        if any(c is job_type_row for c in children):
+            return children
+        stack.extend(children)
     raise AssertionError('left pane not found')
 
 
@@ -73,8 +76,8 @@ def test_slot_is_as_wide_as_orca_method(built):
 
 def test_preopt_row_sits_between_job_type_row_and_note(built):
     widgets, tab, refs = built
-    rows = _left_pane_rows(widgets, tab)
     job_type_row = _row_of(widgets, tab, refs['orca_job_type'])
+    rows = _left_pane_rows(widgets, tab, job_type_row)
     preopt_row = _row_of(widgets, tab, refs['orca_mlip_preopt'])
     note = refs['orca_mlip_note']
     assert rows.index(preopt_row) == rows.index(job_type_row) + 1
