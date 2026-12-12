@@ -2400,7 +2400,7 @@ def create_tab(ctx):
                     # dispersion, TightSCF -- means nothing to the MLIP:
                     # carried onto the new '!' line it writes an input ORCA
                     # reads as a DFT one. Dropped, and said -- not silently.
-                    state['mlip_level_note'] = _mlip_note_text('', f'Level MLIP: the extra keywords "{manual_suffix.strip()}" were dropped from the keyword line.')
+                    state['mlip_level_note_suffix'] = manual_suffix.strip()
                     manual_suffix = ''
                 text = re.sub(r'^!.*$', lambda _m: new_kw + manual_suffix,
                               text, count=1, flags=re.MULTILINE)
@@ -3163,9 +3163,10 @@ def create_tab(ctx):
         update_orca_preview()
         # A dropped suffix was noted while the preview was rebuilt; it is
         # in the state now and joins the others.
-        drop = state.get('mlip_level_note')
-        if drop and drop not in notes:
-            notes.append(drop)
+        drop = state.get('mlip_level_note_suffix')
+        if drop:
+            notes.append(f'Level MLIP: the extra keywords "{drop}" were '
+                         'dropped from the keyword line.')
         shown = ' '.join(n for n in notes if n)
         if shown:
             orca_level_note.value = _mlip_note_text('', shown)
