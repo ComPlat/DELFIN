@@ -89,9 +89,9 @@ from .structured_output import (
 
 # Delegate-report evidence and claim scanning moved to ``subagent_evidence``
 # -- the same move, on the same pattern, that ``structured_output`` above
-# records. The pure constants, predicates and scanners live there now;
-# re-imported (and re-exported via __all__) here so existing import paths and
-# monkeypatches on this module stay valid.
+# records: re-imported under their old names so existing import paths and
+# monkeypatches stay valid. Only the three public names (``ReportClaim`` and
+# the scanners) are in ``__all__``; the rest were private before and still are.
 #
 # Three things deliberately did NOT move:
 #   * collect_report_evidence and verify_subagent_report: the tests patch them
