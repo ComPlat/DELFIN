@@ -153,7 +153,8 @@ def test_preopt_checkbox_disabled_and_unticked_at_mlip(refs):
     refs['orca_level'].value = 'MLIP'
     assert refs['orca_mlip_preopt'].value is False
     assert refs['orca_mlip_preopt'].disabled is True
-    assert 'Voroptimierung' in refs['orca_mlip_note'].value
+    # The Level note lives in its own widget next to the row.
+    assert 'Voroptimierung' in refs['orca_level_note'].value
     # A refresh (job type change, preview edit) must not re-enable the
     # checkbox behind the level's back.
     refs['orca_job_type'].value = 'SP'
@@ -292,7 +293,10 @@ def test_mlip_template_twice_then_dft_restores_the_functional(refs):
 # -- review E: a DFT suffix typed after the auto line is dropped at MLIP --
 def test_dft_suffix_is_dropped_at_mlip_with_a_note(refs):
     refs['orca_level'].value = 'DFT'
+    # The auto line plus a typed-on suffix: the case review E names. A
+    # fully hand-written line is the user's own and is kept (spec 4).
     refs['orca_preview'].value = '! Opt TightSCF def2/J\n\n* xyz 0 1\n O 0 0 0\n H 0 0 0\n*\n'
+    refs['editor_state']['last_auto_keywords'] = '! Opt'
     refs['orca_level'].value = 'MLIP'
     line = next(line for line in refs['orca_preview'].value.splitlines()
                 if line.startswith('!'))
@@ -354,7 +358,9 @@ def test_metal_refusal_prints_the_message(refs, capsys):
     refs['orca_save_btn'].click()
     out = capsys.readouterr().out
     assert 'Error' in out
-    assert 'AIMNet2' in out or 'element' in out
+    # The refusal names the backend lower-case: "aimnet2 is not trained
+    # on Fe" -- the model's own wording, per the measured message.
+    assert 'aimnet2 is not trained on Fe' in out
     assert not (refs['mlip_calc_dir'] / 'mlip-iron-said'
                 / 'mlip-iron-said.inp').exists()
 
@@ -388,13 +394,9 @@ def test_template_round_trip_through_collect_and_apply(refs):
 
 
 # -- review J: CHECK INP says it skips MLIP inputs --
-def test_check_inp_skips_mlip_inputs_with_a_note(refs):
+def test_check_inp_skips_mlip_inputs_with_a_note(refs, capsys):
     refs['orca_level'].value = 'MLIP'
     refs['orca_check_btn'].click()
-    out = ''
-    # The note is printed through the guarded output; read it back.
-    if hasattr(refs['orca_output'], 'outputs'):
-        for out_item in refs['orca_output'].outputs:
-            out += str(out_item)
-    assert 'CHECK INP prueft keine MLIP-Eingaben' in out or \
-        'CHECK INP pr\u00fcft keine MLIP-Eingaben' in out
+    # The note is printed to stdout (captured), not the widget output.
+    out = capsys.readouterr().out
+    assert 'CHECK INP prueft keine MLIP-Eingaben' in out
