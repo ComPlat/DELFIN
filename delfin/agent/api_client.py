@@ -10078,7 +10078,8 @@ def _eln_in_process(name: str, arguments: dict, permissions, doc_executor,
             path = path.resolve()
         except (OSError, RuntimeError) as exc:
             return json.dumps({"error": f"cannot resolve the path: {exc}"})
-        refused = doc_executor._check_read_access(permissions, path)
+        refused = doc_executor._check_read_access(permissions, path,
+                                                  outward=True)
         if refused:
             return json.dumps({"error": refused, "code": "refused_path"})
         args["path"] = str(path)
@@ -21471,7 +21472,8 @@ class _DocToolExecutor:
             if not rel:
                 continue
             full = (root / rel) if not Path(rel).is_absolute() else Path(rel)
-            denied = self._check_read_access(perms, full, label=rel)
+            denied = self._check_read_access(perms, full, label=rel,
+                                             outward=True)
             if denied is not None:
                 return json.dumps({"error": denied})
             attach.append(str(full))
@@ -22964,7 +22966,7 @@ class _DocToolExecutor:
 
     def _check_read_access(
         self, perms: "KitToolPermissions", path: Path, label: str = "",
-        command: str = "",
+        command: str = "", outward: bool = False,
     ) -> Optional[str]:
         """Gate read-style tools (read_file, grep_file).
 
@@ -23081,7 +23083,8 @@ class _DocToolExecutor:
         # No callback means nobody is there to ask: refused, and the
         # message says how to configure the grant.
         if (_rule_answers(perms, "read", "read_file", resolved)
-                or _bypass_scope.reads_anywhere(perms, resolved)):
+                or (not outward and _bypass_scope.reads_anywhere(
+                    perms, resolved))):
             return None
         if perms.confirm_callback is None:
             _record_gate_refusal("outside_ws", "",
@@ -30837,7 +30840,7 @@ class _DocToolExecutor:
         if not bundle.is_absolute():
             bundle = Path(perms.workspace) / bundle
         denied = self._check_read_access(
-            perms, bundle, label="skill_import")
+            perms, bundle, label="skill_import", outward=True)
         if denied is not None:
             return json.dumps({"error": denied})
         try:

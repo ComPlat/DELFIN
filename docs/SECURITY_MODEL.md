@@ -492,7 +492,9 @@ without a question or a watcher verdict:
   `_check_read_access`), after the secret globs, process and device files,
   the masked directories, the user's deny rules and the user's refusals of
   the session. DELFIN's state directory (`~/.delfin`) and the home secrets
-  a cage masks (`sandbox.home_secret_paths`) stay refused. A swarm member
+  a cage masks (`sandbox.home_secret_paths`) stay refused, and so does a
+  file sent outward from outside the roots (an ELN attachment, an e-mail
+  draft's attachment, a skill import: `outward=True`). A swarm member
   (`DELFIN_SWARM_RUN`) and a locked scope do not get this: their cage or
   folder decides what they see.
 - **Shell writes inside the roots** need no prior `read_file`

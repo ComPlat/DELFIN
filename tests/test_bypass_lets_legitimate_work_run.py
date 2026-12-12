@@ -381,3 +381,12 @@ def test_a_write_after_a_shell_keyword_is_still_seen(ws, cmd):
     assert "/etc/hosts" in A._bash_write_targets(cmd)
     out = _paths(_perms(ws), cmd)
     assert out is not None and "outside" in out, cmd
+
+
+def test_a_file_outside_the_roots_is_not_sent_outward(ws, outside):
+    """Reading is free; attaching to an ELN upload, an e-mail draft or a
+    skill import (outward=True) keeps the old boundary."""
+    ex = A._DocToolExecutor()
+    out = ex._check_read_access(_perms(ws), outside / "notes.txt",
+                                outward=True)
+    assert out is not None and "outside" in out

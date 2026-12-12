@@ -112,6 +112,7 @@ def test_outside_dump_without_a_callback_is_refused_not_silently_run():
     """No confirm callback (headless): a dump outside the workspace must be
     refused with the reason, exactly as read_file would be."""
     ex, perms, _, outside = _setup()
+    perms.mode = "acceptEdits"   # bypass reads outside: bypass_scope
     out = json.loads(ex.execute(
         "bash", {"command": f"cat {outside}/parser.py"}, perms))
     assert "blocked" in out["error"] and "outside" in out["error"]
@@ -239,6 +240,7 @@ def test_what_reads_nothing_outside_is_not_asked(cmd):
 
 def test_a_link_out_of_the_workspace_is_asked_where_it_points(tmp_path):
     ex, perms, ws, outside = _setup()
+    perms.mode = "acceptEdits"   # bypass reads outside: bypass_scope
     (outside / "far.txt").write_text("FAR\n")
     (Path(perms.workspace) / "link").symlink_to(outside / "far.txt")
     out = json.loads(ex.execute("bash", {"command": "cat link"}, perms))
