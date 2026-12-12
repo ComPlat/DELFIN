@@ -4,10 +4,10 @@ Two jobs, both on the path between the agent and the model:
 
 - :func:`scrubbed_child_env` builds the environment every process an agent
   session starts runs on (shell tool, background job, test run, MCP server,
-  hook, external agent CLI): without the variables that carry credentials,
-  plus what such a process needs to work (the session scratch dir, the
-  agent-session marker, DELFIN's own interpreter and QM tools on PATH, a
-  thread cap).
+  hook, external agent CLI): only the variables on its allow-list, never
+  one spelt like a credential, plus what such a process needs to work
+  (the session scratch dir, the agent-session marker, DELFIN's own
+  interpreter and QM tools on PATH, a thread cap).
 - :func:`_redact_tool_result` redacts credentials in a tool result before
   it enters the context, the transcript and the tool trace.
 
@@ -32,10 +32,134 @@ _SECRET_ENV_NAMES = frozenset({
     "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "GH_TOKEN", "GITHUB_TOKEN",
     "HF_TOKEN", "NETRC", "PGPASSWORD",
 })
+#: Name endings that carry a credential however the rest is spelt: a
+#: personal access token (``FOO_PAT``), a key, a password, an auth string.
+#: Checked on top of the allow-list, so a family the list admits
+#: (``DELFIN_*``, ``SLURM_*``) still loses ``DELFIN_LAB_KEY``.
+_SECRET_ENV_ENDINGS = ("TOKEN", "SECRET", "_KEY", "_PAT", "_PASS",
+                       "_PASSWD", "PASSWORD", "_PWD", "_AUTH", "COOKIE",
+                       "CREDENTIALS")
+
+#: The child environment is an ALLOW-list: a variable reaches a process
+#: the agent starts only when its name is below (exact, or one of the
+#: prefixes), or when the person names it in ``DELFIN_CHILD_ENV_PASS``
+#: (comma-separated names; ``NAME*`` for a prefix) or an MCP server's or
+#: hook's ``env`` entry names it. Everything else is dropped. A deny-list
+#: of secret spellings let ``SVC_PAT`` or ``LAB_DB_KEY`` through; an
+#: unknown name is now dropped whatever it is called.
+#: Measured 2026-12-12: the names below are the ones DELFIN's code, its
+#: tests, ORCA/OPI, xtb/crest, the batch systems, MPI, module systems and
+#: conda/micromamba read (every ``os.environ`` read in delfin/ and tests/,
+#: plus the families the QM programs and schedulers document).
+_CHILD_ENV_NAMES = frozenset({
+    # the process and the person
+    "PATH", "HOME", "USER", "LOGNAME", "USERNAME", "SHELL", "PWD", "OLDPWD",
+    "SHLVL", "HOSTNAME", "HOST", "HOSTTYPE", "OSTYPE", "MACHTYPE", "UID",
+    "MAIL", "TZ", "LANG", "LANGUAGE",
+    # the terminal
+    "TERM", "TERMINFO", "TERM_PROGRAM", "COLORTERM", "COLUMNS", "LINES",
+    "TERM_PROGRAM_VERSION", "TMUX_PANE", "LS_COLORS", "LSCOLORS",
+    "SSH_CONNECTION", "SSH_CLIENT",
+    "NO_COLOR", "FORCE_COLOR", "CLICOLOR", "PAGER", "LESS", "EDITOR",
+    "VISUAL", "DISPLAY", "WAYLAND_DISPLAY", "TMUX", "TMUX_TMPDIR",
+    # scratch and libraries
+    "TMPDIR", "TMP", "TEMP", "LD_LIBRARY_PATH", "LIBRARY_PATH", "CPATH",
+    "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "PKG_CONFIG_PATH", "MANPATH",
+    "INFOPATH", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH",
+    # compilers and build tools
+    "CC", "CXX", "FC", "F77", "F90", "CFLAGS", "CXXFLAGS", "FFLAGS",
+    "FCFLAGS", "CPPFLAGS", "LDFLAGS", "MAKEFLAGS", "JAVA_HOME", "GOPATH",
+    "CARGO_HOME", "RUSTUP_HOME", "BUN_INSTALL",
+    "PLAYWRIGHT_BROWSERS_PATH", "UV_CACHE_DIR", "VIRTUAL_ENV",
+    "MPLBACKEND", "MPLCONFIGDIR", "TEXMFVAR", "TEXINPUTS", "PERL5LIB",
+    "R_LIBS", "R_LIBS_USER", "HF_HOME", "TORCH_HOME",
+    "TOKENIZERS_PARALLELISM", "TORCHANI_NO_WARN_EXTENSIONS",
+    "EASYOCR_MODULE_PATH", "DO_NOT_TRACK", "CI", "SKIP_SLOW_TESTS",
+    # certificates and proxies (the cage sets its own proxy over these)
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "HTTP_PROXY", "HTTPS_PROXY",
+    "NO_PROXY", "ALL_PROXY",
+    # git and gh without their tokens; the SSH agent socket the cage
+    # already holds away from a caged command
+    "SSH_AUTH_SOCK", "GH_HOST", "GH_REPO", "GH_CONFIG_DIR",
+    "GH_PROMPT_DISABLED", "GCM_INTERACTIVE",
+    # QM programs and chemistry data
+    "XTBPATH", "XTBHOME", "XTB4STDAHOME", "STD2HOME", "TURBODIR",
+    "BABEL_DATADIR", "BABEL_LIBDIR", "CSDHOME", "CSD_HOME",
+    "CSD_LICENCE_FILE", "LM_LICENSE_FILE", "RSH_COMMAND", "PARNODES",
+    "OLLAMA_HOST", "OLLAMA_BASE_URL", "BROWSER",
+    # DELFIN's own tuning names without a DELFIN_ prefix (weddell, build,
+    # installer, cluster bench)
+    "BUILD_MULTIPLICITY", "CHARGE_BALANCE_TOL", "BVS_DEV_MAX",
+    "UFF_E_MAX_KCAL_PER_ATOM", "VDW_OVERLAP_MAX_A3_ATOM",
+    "POLYA_THEORY_PERM_CAP", "TORSION_TABLES_DEV_BINNING",
+    "FRAGMENT_INDEX_MODE", "OWN_TREE_PURE_WINDOW", "BENCH_KEEP_WORK",
+    "FORCE_CONDA_UPDATE", "FORCE_REDOWNLOAD", "FORCE_REINSTALL",
+    # module systems
+    "LOADEDMODULES", "_LMFILES_", "MODULEPATH", "MODULESHOME",
+    # Windows and macOS basics
+    "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT",
+    "APPDATA", "LOCALAPPDATA", "USERPROFILE", "PROGRAMDATA",
+    "PROGRAMFILES", "PROGRAMFILES(X86)", "COMMONPROGRAMFILES",
+    "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+    "__CF_USER_TEXT_ENCODING",
+})
+_CHILD_ENV_PREFIXES = (
+    "LC_", "XDG_", "DELFIN_", "_DELFIN_", "PYTHON", "PYTEST_", "HYPOTHESIS_",
+    "PIP_",
+    "CONDA", "_CE_", "MAMBA_", "MICROMAMBA_",
+    "OMP_", "MKL_", "OPENBLAS_", "GOTO_", "KMP_", "NUMEXPR_", "BLIS_",
+    "VECLIB_", "CUDA_", "NVIDIA_", "ROCM_", "HIP_",
+    "ORCA", "OPI_", "XTB", "CREST_", "CENSO_", "GUPPY_", "WEDDELL", "EYE_",
+    "CCDC_", "COD_FRAGMENT_", "CRYSTAL_FRAGMENT_", "CONF_", "INSTALL_",
+    "SLURM_", "SBATCH_", "SRUN_", "SALLOC_", "PBS_", "LSB_", "LSF_", "SGE_",
+    "OMPI_", "OPAL_", "PMIX_", "PMI_", "I_MPI_", "MPI", "UCX_", "FI_",
+    "HYDRA_", "MV2_", "LMOD", "MODULE", "BASH_FUNC_",
+    "GIT_", "JUPYTER_", "JPY_", "VOILA_", "NODE_", "NPM_CONFIG_", "NVM_",
+    "COREPACK_",
+)
+
+#: Allowed names whose ending only looks like a credential: a cache key
+#: name (submit_delfin.sh) and the pass list itself, which a nested
+#: DELFIN needs to hand the same names on.
+_NOT_SECRET_ENV_NAMES = frozenset({"DELFIN_RUNTIME_KEY",
+                                   "DELFIN_CHILD_ENV_PASS"})
+
+
+def _pass_names() -> tuple[frozenset, tuple]:
+    """The names and prefixes ``DELFIN_CHILD_ENV_PASS`` adds."""
+    raw = os.environ.get("DELFIN_CHILD_ENV_PASS", "")
+    items = [x.strip().upper() for x in raw.split(",") if x.strip()]
+    return (frozenset(x for x in items if not x.endswith("*")),
+            tuple(x[:-1] for x in items if x.endswith("*") and len(x) > 1))
+
+
+def is_secret_env_name(name: str) -> bool:
+    """True for a variable name that carries a credential by its spelling:
+    a named provider key, a ``_SECRET_ENV_MARKERS`` word anywhere, or a
+    ``_SECRET_ENV_ENDINGS`` ending (``FOO_PAT``, ``LAB_DB_KEY``)."""
+    up = str(name).upper()
+    if up in _NOT_SECRET_ENV_NAMES:
+        return False
+    return (name in _SECRET_ENV_NAMES or up in _SECRET_ENV_NAMES
+            or any(m in up for m in _SECRET_ENV_MARKERS)
+            or up.endswith(_SECRET_ENV_ENDINGS))
+
+
+def child_env_admits(name: str, passed=None) -> bool:
+    """Whether variable ``name`` may reach a process the agent starts:
+    on the allow-list (or passed by the person) and not a credential by
+    its spelling. ``passed`` is ``_pass_names()``, read once per env."""
+    up = str(name).upper()
+    names, prefixes = passed if passed is not None else _pass_names()
+    allowed = (up in _CHILD_ENV_NAMES or up.startswith(_CHILD_ENV_PREFIXES)
+               or up in names or (prefixes and up.startswith(prefixes)))
+    return bool(allowed) and not is_secret_env_name(name)
 
 
 def scrubbed_child_env(scratch_dir: Callable[[], str]) -> dict:
-    """The process environment, without the keys the agent runs on.
+    """The process environment, cut to the allow-list
+    (:func:`child_env_admits`), without the keys the agent runs on.
 
     ``env`` and ``printenv`` are on the auto-allow list -- reaching for
     them is an ordinary debugging reflex, not an attack -- and a tool
@@ -50,9 +174,9 @@ def scrubbed_child_env(scratch_dir: Callable[[], str]) -> dict:
     ``scratch_dir`` returns the session scratch dir; when it raises, no
     TMPDIR/TMP/TEMP/DELFIN_SESSION_SCRATCH is exported at all.
     """
+    passed = _pass_names()
     env = {k: v for k, v in os.environ.items()
-           if k not in _SECRET_ENV_NAMES
-           and not any(m in k.upper() for m in _SECRET_ENV_MARKERS)}
+           if child_env_admits(k, passed)}
     # The session scratch dir: where the commands of THIS session keep
     # files they need across commands and the file tools must find. It
     # replaces TMPDIR/TMP/TEMP so nothing points at the fresh per-cage
@@ -136,7 +260,8 @@ def scrubbed_child_env(scratch_dir: Callable[[], str]) -> dict:
     for _name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS",
                   "OPENBLAS_NUM_THREADS"):
         env.setdefault(_name, _cap)
-    _editor = any(k.startswith("VSCODE_GIT_") for k in env)
+    # Read from the parent: the allow-list already dropped VSCODE_GIT_*.
+    _editor = any(k.startswith("VSCODE_GIT_") for k in os.environ)
     for k in [k for k in env if k.startswith("VSCODE_GIT_")]:
         env.pop(k, None)
     for k in ("GIT_ASKPASS", "SSH_ASKPASS"):
