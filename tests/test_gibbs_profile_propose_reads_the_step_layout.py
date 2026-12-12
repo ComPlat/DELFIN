@@ -4,8 +4,11 @@
 On a folder in this layout the proposal ordered the states educt, product,
 an invented ``TS-1-uncomputed``, then TS1, gave each pathway one state, and
 kept 4 states of a 9-output folder -- while ``check`` called the route sound.
-Now every step is one pathway educt -> TS -> product, a TS that has an output
-is never replaced by a hump, and ``check`` names outputs no state uses.
+Now the steps are one mechanism, chained in their order (the product of
+one step leads to the educt of the next, see
+``test_gibbs_profile_propose_chains_consecutive_steps.py``), a TS that has
+an output is never replaced by a hump, and ``check`` names outputs no state
+uses.
 
 The outputs are written into ``tmp_path`` by the package's synthetic ORCA 6
 writer: invented four-atom geometries and energies, no real calculation.
@@ -60,13 +63,13 @@ def mechanism(tmp_path):
     return folder
 
 
-def test_each_step_is_one_pathway_educt_ts_product(mechanism):
+def test_the_steps_are_one_mechanism_in_their_order(mechanism):
     route = propose_route(discover(mechanism))
     assert [s.name for s in route.states] == [
         "TS1-educt", "TS1", "TS1-product", "TS2-educt", "TS2", "TS2-product"]
     assert [(p.label, p.states) for p in route.pathways] == [
-        ("TS1", ("TS1-educt", "TS1", "TS1-product")),
-        ("TS2", ("TS2-educt", "TS2", "TS2-product"))]
+        ("mechanism", ("TS1-educt", "TS1", "TS1-product",
+                       "TS2-educt", "TS2", "TS2-product"))]
     assert route.reference == "TS1-educt"
 
 

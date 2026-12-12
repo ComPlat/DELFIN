@@ -28,7 +28,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 from .types import GibbsProfileError
 
-__all__ = ["propose", "export", "check", "main"]
+__all__ = ["propose", "load_profile", "export", "check", "main"]
 
 #: What ``--format`` accepts when it is not given: every format export writes.
 DEFAULT_FORMATS = ("json", "csv", "xlsx", "latex")
@@ -68,9 +68,10 @@ def propose(root: Any, out: Any, *, title: str = "") -> Dict[str, Any]:
             "records": len(records), "warnings": warnings}
 
 
-def _profile(route_path: Any, *, units: Optional[str] = None,
-             allow_missing: bool = False):
-    """The analysed profile of the route in *route_path*."""
+def load_profile(route_path: Any, *, units: Optional[str] = None,
+                 allow_missing: bool = False):
+    """The analysed profile of the route in *route_path*: what ``export``
+    writes, and what the dashboard tab draws."""
     from .analysis import analyse
     from .discover import discover
     from .energies import build_profile
@@ -95,7 +96,7 @@ def export(route_path: Any, out_dir: Any, *,
     """
     from . import export as gp_export
 
-    profile = _profile(route_path, units=units, allow_missing=allow_missing)
+    profile = load_profile(route_path, units=units, allow_missing=allow_missing)
     written = gp_export.write_all(profile, out_dir, formats=list(formats))
     return {"written": {name: str(path) for name, path in written.items()},
             "summary": profile.summary(),
@@ -147,7 +148,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("-o", "--out-dir", default="gibbs_profile",
                    help="folder to write into (default: gibbs_profile/)")
     p.add_argument("--format", default=",".join(DEFAULT_FORMATS),
-                   help="comma-separated: json,csv,xlsx,latex (default: all)")
+                   help="comma-separated: json,csv,xlsx,latex,png,svg "
+                        "(default: json,csv,xlsx,latex)")
     p.add_argument("--units", choices=("kcal/mol", "kJ/mol"), default=None,
                    help="energy unit (default: the route's)")
     p.add_argument("--allow-missing", action="store_true",
