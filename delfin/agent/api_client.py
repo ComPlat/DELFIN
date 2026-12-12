@@ -34,6 +34,7 @@ from . import edit_engine as _edit_engine
 from . import tool_args as _tool_args
 from . import tool_output_hygiene as _hygiene
 from . import trash_paths as _trash_paths
+from . import bypass_scope as _bypass_scope
 from .harness_rows import (
     HarnessRow as _HarnessRow, HarnessText as _HarnessText,
     harness_row as _harness_row, is_harness_row as _is_harness_row,
@@ -6353,6 +6354,9 @@ def _own_scratch_rm_rest(cmd: str, perms: Any, cwd) -> Optional[str]:
     Bug archive 2026-09-16..10-14: 11 rm-deny refusals in 7 sessions,
     mostly scratch the session had just made (`mkdir -p .tmpdir && ...;
     rm -rf .tmpdir`, `bench_trial/`)."""
+    _rest = _bypass_scope.in_root_delete_rest(cmd, perms, cwd)
+    if _rest is not None:
+        return _rest
     try:
         from . import long_runs as _lr
         segs = _lr._segments(cmd)
@@ -16227,7 +16231,7 @@ def _is_heavy_compute_command(cmd: str) -> bool:
 # reachable by every user of a shared machine's loopback.
 _CAGED_INSTALLER_RE = re.compile(r"""(?x)
     ^\s*(?:\S*/)?(?:npm|npx|yarn|pnpm|pip3?|uv|cargo|go|gem|conda|mamba
-                 |micromamba|apt|apt-get|brew|dnf|yum)\b""")
+                 |micromamba|apt|apt-get|brew|dnf|yum)(?=\s|$)""")
 _CAGED_LISTENER_RE = re.compile(
     r"http\.server|\b(?:serve|socat)\b|--bind\b|--listen\b|\bnc\s+-\w*l")
 
@@ -16278,7 +16282,8 @@ def _leaves_workspace(
     tool = str(action.get("tool") or "")
     if tool in ("bash", "bash_background"):
         cmd = _prose_blanked(str(action.get("command") or ""))
-        if _BYPASS_HIGH_RISK_BASH.search(cmd):
+        _rest = _bypass_scope.in_root_delete_rest(cmd, perms, perms.workspace)
+        if _BYPASS_HIGH_RISK_BASH.search(cmd if _rest is None else _rest):
             return True
         if _LEAVING_BASH.search(cmd):
             # A curl to this machine's loopback does not leave it, and an
@@ -23065,17 +23070,17 @@ class _DocToolExecutor:
 
         # Outside the sandbox: ask the user.
         #
-        # No callback means nobody is there to ask, and that is checked
-        # BEFORE the bypass exemption below — deliberately. Bypass is a
-        # statement by a present person about their own approvals ("do not
-        # ask ME"), not a blanket grant an unattended process inherits
-        # from a settings file. A headless run that needs to reach outside
-        # has to be configured to, and the message says how.
-        #
         # An allow rule of the user's (permission_rules) answers this one
         # read and opens nothing for the session: the grant below is what
         # a click in the dialog says it does, and no dialog was shown.
-        if _rule_answers(perms, "read", "read_file", resolved):
+        # Bypass reads outside the roots without a grant, after every
+        # refusal above (secrets, process files, masked directories, the
+        # user's rules and refusals); DELFIN's state, the home secrets and
+        # a swarm member's cage stay closed (bypass_scope.reads_anywhere).
+        # No callback means nobody is there to ask: refused, and the
+        # message says how to configure the grant.
+        if (_rule_answers(perms, "read", "read_file", resolved)
+                or _bypass_scope.reads_anywhere(perms, resolved)):
             return None
         if perms.confirm_callback is None:
             _record_gate_refusal("outside_ws", "",
@@ -23087,15 +23092,8 @@ class _DocToolExecutor:
                 "remember_permission(kind='extra_dir', ...) to read it."
             )
 
-        # Bypass is NOT exempt. It used to be: "a profile that promises
-        # nothing is asked" let every read outside the roots through
-        # silently, so a Bypass session could read anything on the
-        # cluster its account could -- and the working directory, the one
-        # boundary the user drew, meant nothing for reading. Bypass is a
-        # statement about the work INSIDE that boundary ("do not ask me
-        # about each edit or command in my folders"), not a key to the
-        # rest of the filesystem. Reaching outside is a different act and
-        # stays a question in every mode, the way it is in Claude Code.
+        # Every other mode asks: reaching outside the roots is a different
+        # act from the work inside them.
         #
         # Nobody answering is not a refusal: the dialog expires, the model
         # is told the user is away and carries on inside the workspace
@@ -24955,13 +24953,13 @@ class _DocToolExecutor:
                         f"'{cmd[:120]}'. Do NOT retry it or work around it."
                         + self._said_why(perms))
                 _approved_here = True
-            # A script that runs from a directory the gate cannot know
-            # (`cd $VAR && python3 y.py`, `cd - && ./y.sh`) was not read by
-            # the content scan, because the file that runs is not known.
-            # Same rule as above: asked in every mode, refused with nobody
-            # to ask. Scanning `y.py` in the session cwd instead would read
-            # some other file and report it checked.
-            if _unknown_scripts and not _approved_here:
+            # A script run from a directory the gate cannot know (`cd $VAR
+            # && python3 y.py`, `cd - && ./y.sh`) was not read by the content
+            # scan: asked, refused with nobody to ask. Caged bypass runs a
+            # module in a directory the command made itself (bypass_scope).
+            # Scanning `y.py` in the session cwd would read another file.
+            if _unknown_scripts and not (_approved_here or _bypass_scope
+                    .unknown_dir_is_made_here(cmd, perms, _unknown_scripts)):
                 _names = ", ".join(_unknown_scripts[:3])
                 _record_security_event("script_dir_unknown", "bash", cmd[:80],
                                        blocked=perms.confirm_callback is None)
@@ -27730,7 +27728,8 @@ class _DocToolExecutor:
                 # content, so the read baseline does not apply to it.
                 _, outside = self._resolve_in_workspace(
                     str(path), perms, for_read=True)
-                if outside is None and target not in metadata_only:
+                if (outside is None and target not in metadata_only
+                        and _bypass_scope.shell_write_needs_read(perms)):
                     stale = self._bash_target_needs_a_read(path, perms)
                     if stale is not None:
                         return stale

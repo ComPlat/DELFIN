@@ -122,12 +122,56 @@ def _targets_for_command(command: str, base: Path) -> object:
     (the caller refuses it): a pipe whose writer reads stdin cannot be told
     what it would write by listing the other segment's targets."""
     collected: list[str] = []
+    here: Path | None = base
+    # A here-document's lines are data, and they are segments here too:
+    # with one in the command no cd is followed (the reading before).
+    follow = not re.search(r"<<(?!<)", command)
     for segment in _split_segments(command):
-        result = _targets_for_segment(segment, base)
-        if result is UNKNOWABLE:
+        moved = _cd_target(segment, here) if follow else False
+        if moved is not False:
+            here = moved
+            continue
+        result = _targets_for_segment(
+            segment, here if here is not None else base)
+        if result is UNKNOWABLE or (here is None and result):
+            # After a cd the text cannot follow, a patch's files are not
+            # where they would be read from here.
             return UNKNOWABLE
         collected.extend(result)
     return _dedup(collected)
+
+
+_DIR_CHANGE = re.compile(r"(?:^|[\s({!])(?:cd|pushd|popd)(?:[\s;)]|$)")
+_LEAD_WORDS = frozenset({"if", "then", "elif", "else", "while", "until", "do",
+                         "!", "{", "(", "time"})
+
+
+def _cd_target(segment: str, here: "Path | None") -> "Path | None | bool":
+    """Where a ``cd`` segment leads: the new directory, None when it cannot
+    be read from the text (a variable, a substitution, ``cd -``, a cd in a
+    subshell or a pipeline, pushd/popd), or False when *segment* does not
+    change the directory. A cd from an unknown directory stays unknown,
+    unless it names an absolute path. Followed so that ``cd sub && git
+    apply ../x.diff`` reads the patch it applies, not ``./../x.diff``."""
+    if not _DIR_CHANGE.search(segment):
+        return False
+    try:
+        argv = shlex.split(segment)
+    except ValueError:
+        return None
+    words = list(argv)
+    while words and words[0] in _LEAD_WORDS:
+        words = words[1:]
+    if not words or words[0].lstrip("({") not in ("cd", "pushd", "popd"):
+        return False
+    if (len(argv) != 2 or argv[0] != "cd" or "|" in segment
+            or any(c in segment for c in "$`()")
+            or argv[1] in ("-", "--") or argv[1].startswith(("~+", "~-"))):
+        return None
+    dest = os.path.expanduser(argv[1])
+    if os.path.isabs(dest):
+        return Path(dest)
+    return None if here is None else here / dest
 
 
 def _split_segments(command: str) -> list[str]:
@@ -679,16 +723,19 @@ def _targets_patch(rest: list[str], base: Path, *,
     patch_file = opts.get("input")
     if patch_file is None and len(positionals) >= 2:
         patch_file = positionals[1]
-    if patch_file is None or patch_file == "-":
+    from_stdin = patch_file is None or patch_file == "-"
+    if from_stdin:
         if not isinstance(stdin, str):
             # Patch read from a pipe, here-document or terminal.
             return UNKNOWABLE
         patch_file = stdin
     directory = opts.get("directory")
-    # GNU patch changes into -d DIR before it reads anything.
+    # GNU patch changes into -d DIR before it reads anything; the shell
+    # opened a `< file` before patch ran, where the command started.
     work = Path(_resolve(directory, base)) if directory else base
     result = _targets_from_gnupatch(
-        _resolve(patch_file, work), strip=strip, directory=None)
+        _resolve(patch_file, base if from_stdin else work), strip=strip,
+        directory=None)
     if result is UNKNOWABLE:
         return UNKNOWABLE
     found = list(result)
