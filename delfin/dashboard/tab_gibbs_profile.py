@@ -372,6 +372,14 @@ class GibbsProfilePanel:
             raise GibbsProfileError(f"{path}: {reason}")
         return path
 
+    def _route_root_allowed(self, route_path: Path) -> Path:
+        """The route file's ``root`` -- the folder discovery walks -- inside
+        the working boundary too. A route.yaml may name any folder as its
+        root (``/``, ``../..``), and checking only the folder the file sits
+        in would let it send discovery outside the boundary."""
+        from delfin.gibbs_profile.route import load_route
+        return self._allowed(Path(load_route(route_path).root))
+
     def _folder(self) -> Path:
         from delfin.gibbs_profile.types import GibbsProfileError
         text = (self.folder.value or "").strip()
@@ -413,6 +421,7 @@ class GibbsProfilePanel:
     def _load(self, route_path: Path, *, note: str = "") -> None:
         from delfin.gibbs_profile import cli, export
         from delfin.gibbs_profile.route import load_route
+        self._route_root_allowed(route_path)
         profile = cli.load_profile(route_path, units=self.units.value or None,
                                    allow_missing=self.allow_missing.value)
         self.profile = profile
@@ -565,6 +574,7 @@ class GibbsProfilePanel:
     def check(self) -> None:
         from delfin.gibbs_profile import cli
         route_path = self.route_path or self._route_file()
+        self._route_root_allowed(route_path)
         result = cli.check(route_path)
         problems = result["problems"]
         if problems:

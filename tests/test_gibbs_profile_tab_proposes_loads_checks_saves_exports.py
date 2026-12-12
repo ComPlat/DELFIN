@@ -203,6 +203,22 @@ def test_a_path_outside_the_working_boundary_is_refused(tmp_path):
     assert p.profile is None
 
 
+def test_a_route_whose_root_leaves_the_working_boundary_is_refused(
+        panel, folder, tmp_path):
+    route_path = folder / tab.ROUTE_NAME
+    text = route_path.read_text(encoding="utf-8")
+    assert "\nroot: .\n" in text, text
+    route_path.write_text(text.replace("\nroot: .\n", "\nroot: /\n"),
+                          encoding="utf-8")
+    fresh = tab.GibbsProfilePanel(_Ctx(tmp_path),
+                                  boundary=lambda: Boundary(home=tmp_path))
+    fresh.folder.value = str(folder)
+    assert "home directories" in _status(fresh)
+    assert fresh.profile is None
+    fresh._act(fresh.check)
+    assert "home directories" in _status(fresh)
+
+
 def test_a_click_on_a_bar_shows_that_state_and_marks_its_bar(panel):
     panel.pick.value = "S1-product\t1"
     assert panel.state_choice.value == "S1-product"
