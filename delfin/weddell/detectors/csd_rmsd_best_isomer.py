@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import os
 import re
 import sys
 import time
@@ -328,12 +329,45 @@ def _seed_rotations() -> List[np.ndarray]:
     return seeds
 
 
+def _principal_axis_starts(csd_c: np.ndarray, delfin_c: np.ndarray) -> List[np.ndarray]:
+    """Four start rotations that move with the molecules, not with the lab frame (WEDDELL2 K1b).
+
+    The fixed seeds of `_seed_rotations` sit in the LAB frame, so which of them reaches the best
+    alignment depends on how the build happens to be oriented: a rigidly moved copy of a build can
+    end in another local minimum than the same build in the crystal's frame.  These starts map the
+    principal axes of the build (eigenvectors of the scatter matrix of the centred heavy atoms,
+    largest eigenvalue first) onto those of the crystal.  Each axis gets a data-defined sign (sign
+    of the third moment of the projections; kept as returned when that moment is ~0), and the four
+    sign matrices S = diag(s1, s2, s3), (s1, s2) = (+,+), (+,-), (-,+), (-,-), s3 chosen for
+    det = +1, give the proper rotations R = E_csd S E_delfin^T.  Rotating the build rotates these
+    starts with it, so the alignment they lead to does not depend on the build's orientation
+    (up to degenerate principal axes)."""
+    def axes(X):
+        _w, V = np.linalg.eigh(X.T @ X)
+        V = V[:, ::-1].copy()
+        for k in range(3):
+            m3 = float(((X @ V[:, k]) ** 3).sum())
+            if m3 < -1e-9:
+                V[:, k] *= -1.0
+        return V
+    if csd_c.shape[0] < 3 or delfin_c.shape[0] < 3:
+        return []
+    Ec, Ed = axes(csd_c), axes(delfin_c)
+    dd = float(np.sign(np.linalg.det(Ec) * np.linalg.det(Ed))) or 1.0
+    out = []
+    for s1, s2 in ((1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)):
+        S = np.diag([s1, s2, s1 * s2 * dd])
+        out.append(Ec @ S @ Ed.T)
+    return out
+
+
 def hungarian_kabsch_iter(
     csd_atoms: List[Tuple[str, np.ndarray]],
     delfin_atoms: List[Tuple[str, np.ndarray]],
     max_iter: int = 8,
     convergence_eps: float = 0.005,
     n_seeds: int = 10,
+    return_transform: bool = False,
 ) -> Optional[dict]:
     """Iterative Hungarian + Kabsch alignment with multi-seed restarts.
 
@@ -344,6 +378,14 @@ def hungarian_kabsch_iter(
     Returns dict with keys:
       rmsd, n_matched, iters, matched_by_elem
     or None if matching is impossible (e.g. no common element).
+
+    With ``return_transform=True`` the dict also carries the rigid motion of
+    the best start (seed rotation composed with every ICP step):
+      rotation     3x3 rotation R and translation t (3,) such that
+      translation  ``delfin_xyz @ R.T + t`` lies on the CSD atoms.
+    Best start = smallest final rmsd; on a tie the lower fixed seed index
+    wins (strict ``<``), so the choice is deterministic.  The alignment
+    itself is unchanged; the motion is only tracked alongside it.
     """
     if not csd_atoms or not delfin_atoms:
         return None
@@ -374,11 +416,20 @@ def hungarian_kabsch_iter(
     }
 
     seeds = _seed_rotations()[:n_seeds]
+    # WEDDELL2_HKI_PRINCIPAL_STARTS=1 (WEDDELL2 K1b): four principal-axis starts come FIRST, then
+    # the historical lab-frame seeds unchanged (a superset: the best rmsd can only stay or drop).
+    # Default 0 = the historical seed list, byte-identical.
+    if os.environ.get("WEDDELL2_HKI_PRINCIPAL_STARTS", "0").strip() == "1":
+        seeds = _principal_axis_starts(np.vstack([csd_centered_init[s] for s in syms_sorted]),
+                                       np.vstack([delfin_centered_init[s] for s in syms_sorted])) + seeds
     overall_best = None
     for seed_R in seeds:
         # Apply seed rotation to delfin (delfin is centered already).
         delfin_work = {s: delfin_centered_init[s] @ seed_R.T for s in syms_sorted}
         csd_centered = {s: csd_centered_init[s].copy() for s in syms_sorted}
+        # Composite motion of this start on the centred frames: work = init @ M.T + v.
+        M_acc = seed_R.copy()
+        v_acc = np.zeros(3)
 
         prev_rmsd = float("inf")
         final_iter = 0
@@ -405,6 +456,9 @@ def hungarian_kabsch_iter(
 
             for s in syms_sorted:
                 delfin_work[s] = (delfin_work[s] - Q_cm) @ R.T + P_cm
+            if return_transform:
+                M_acc = R @ M_acc
+                v_acc = (v_acc - Q_cm) @ R.T + P_cm
 
             if abs(prev_rmsd - rmsd) < convergence_eps:
                 break
@@ -417,6 +471,11 @@ def hungarian_kabsch_iter(
                 "iters": final_iter,
                 "matched_by_elem": dict(final_matched),
             }
+            if return_transform:
+                # global frame: delfin_xyz @ M.T + t with t = v + csd_mean - delfin_mean @ M.T
+                overall_best["rotation"] = M_acc.copy()
+                overall_best["translation"] = (v_acc + csd_full.mean(axis=0)
+                                               - delfin_full.mean(axis=0) @ M_acc.T)
 
     return overall_best
 

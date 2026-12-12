@@ -96,7 +96,9 @@ def test_a_delete_nothing_keeps_names_the_file_its_size_and_the_trash(ws):
     said = IR.statement(cons)
     assert said.startswith(IR.HEAD_IRREVERSIBLE)
     assert "Deletes big.dat (2.0 MiB)" in said
-    assert "mv big.dat" in said and ".delfin-trash/" in said
+    from delfin.agent import trash_paths
+    assert "mv big.dat" in said and f"{trash_paths.day_dir(ws)}/" in said
+    assert ".delfin-trash" not in said
 
 
 def test_what_the_undo_journal_holds_is_reversible(ws):

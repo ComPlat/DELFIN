@@ -921,10 +921,12 @@ def adapt_donor_h_toward_metal(syms, P, smiles=None):
 def adapt_methyl_quality(syms, P, smiles=None):
     """methyl_broken — an sp3 methyl whose H-C-H angles deviate >15 deg from tetrahedral
     (collapsed / splayed CH3).  Geometry-only; 0/48 clean.  Corroborates
-    h_anomaly_methyl_inline / hrealism_ch3_umbrella (deduped by the shared C+H atom set)."""
+    h_anomaly_methyl_inline / hrealism_ch3_umbrella (deduped by the shared C+H atom set).
+    WEDDELL2 W4: behind WEDDELL_METHYL_BY_GRAPH (default off) methyl MEMBERSHIP comes from the
+    SMILES graph (the smiles handed through below); off, geometry-only as before."""
     try:
         from delfin.weddell.detectors import find_methyl_angle_quality as _m
-        r = _m.detect_broken_methyls(list(syms), np.asarray(P, float))
+        r = _m.detect_broken_methyls(list(syms), np.asarray(P, float), smiles=smiles)
         out = []
         for v in r.get("violations", []):
             ci = v.get("C_idx"); his = list(v.get("H_idx", []))
@@ -1449,6 +1451,45 @@ def adapt_too_short_bonds(syms, P, smiles=None):
         return []
 
 
+def adapt_too_short_bond_w1(syms, P, smiles=None):
+    """w1_bond_too_short / w1_ml_systematic -- the WEDDELL2 W1 too-short-bond axis (paper 1,
+    weakness W1).  Registered only when WEDDELL2_SHORT_BOND is on (import-time; off = the
+    registry is unchanged, byte-identical verdicts).  (a) every bond of the SMILES graph against
+    the element-pair / bond-order FLOOR of the shipped clean-crystal band (the low edge of
+    _org_bond_prior / _ml_prior -- so a 0.35 A shortening of a typical C-C/C-N/C-O/M-L bond is
+    found, which the always-on absolute-floor detector misses: that floor is the SHORTEST real
+    bond and excludes metals); (b) a frame-level flag when one centre's M-L distances deviate
+    systematically (all too long or all too short) from the shipped medians by more than the named
+    margin -- the "systematic deviations of metal-ligand lengths are not seen at all" gap."""
+    if not smiles:
+        return []
+    out = []
+    try:
+        from delfin.weddell.detectors import too_short_bond_w1 as _m
+        r = _m.analyze_too_short_bond_w1(list(syms), np.asarray(P, float), smiles)
+        for b in r.get("too_short", []):
+            idxs = [b.get("a"), b.get("b")]
+            out.append({"type": "w1_bond_too_short",
+                        "where": _lab(syms, idxs),
+                        "detail": f"{b['ea']}-{b['eb']} {b['order']} bond {b['d']:.3f}A is below the "
+                                  f"shipped-band floor {b['floor']:.3f}A ({100*b['below_frac']:.0f}% "
+                                  f"shorter than the shortest real {b['ea']}-{b['eb']} {b['order']} bond)",
+                        "severity": b.get("severity", 1.0),
+                        "atoms": [i for i in idxs if i is not None]})
+        for c in r.get("ml_systematic", []):
+            idxs = [c.get("metal")] + list(c.get("donors", []))
+            out.append({"type": "w1_ml_systematic",
+                        "where": _lab(syms, idxs[:7]),
+                        "detail": f"{c['metal_el']} centre: all {c['n_bonds']} M-L distances deviate "
+                                  f"systematically {c['direction']} from the shipped medians "
+                                  f"(mean |deviation| {c['mean_dev']:.2f}A > margin {c['margin']:.2f}A)",
+                        "severity": c.get("severity", 1.0),
+                        "atoms": [i for i in idxs if i is not None]})
+    except Exception:
+        return []
+    return out
+
+
 def adapt_mm_distance(syms, P, smiles=None):
     """mm_distance — a metal-metal separation outside its SMILES-implied window: a written M-M
     bond torn apart, a mu-bridge whose metals drifted, or two non-bonded metals crushed
@@ -1822,6 +1863,19 @@ _H_GRAPH_ENTRY = ("smiles_h_graph", adapt_smiles_h_graph, "hard",
 if (os.environ.get("DELFIN_EYE_H_FOREIGN_CONTACT", "0") == "1"
         or os.environ.get("DELFIN_EYE_DONOR_H_METAL", "0") == "1"):
     _REGISTRY.append(_H_GRAPH_ENTRY)     # registered only when switched on: off = the registry is unchanged
+
+# WEDDELL2 W1 (paper 1, weakness W1): the too-short-bond axis for EVERY bond of the SMILES graph
+# against the shipped element-pair / bond-order band floors + the frame-level systematic M-L flag.
+# Import-time registration (like the H-graph entries above): with the switch off the registry is
+# unchanged -> every verdict byte-identical to before.  Named thresholds in the module
+# (FLOOR_PAD, ML_SYS_MARGIN, ML_SYS_MIN_BONDS); calibrated on crystals with the WEDDELL2 calibration script (archived with the data, not shipped).
+_W1_ENTRY = ("too_short_bond_w1", adapt_too_short_bond_w1, "hard",
+             "w1_bond_too_short / w1_ml_systematic",
+             "WEDDELL2 W1: a SMILES-graph bond below the LOW edge of its shipped clean-crystal band "
+             "(org (pair,order) / M-L (M, donor, kind)); systematic per-centre M-L deviation. "
+             "Switch WEDDELL2_SHORT_BOND (default off)")
+if os.environ.get("WEDDELL2_SHORT_BOND", "0") == "1":
+    _REGISTRY.append(_W1_ENTRY)
 
 # detectors deliberately LEFT OUT of the verdict (documented, not silently dropped)
 _LEFT_OUT = {
