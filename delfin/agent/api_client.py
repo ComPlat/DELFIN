@@ -23508,12 +23508,14 @@ class _DocToolExecutor:
 
     def _gate_write_path(
         self, path_arg: str, perms: "KitToolPermissions",
-        name: str, args: dict,
+        name: str, args: dict, shell_batch: Optional[list] = None,
     ) -> Optional[str]:
         """Per-path write policy: sandbox+deny (resolve), read-only-archive
         hard-deny, and self-mod-guard / calc explicit-confirm. Shared by
         write_file/edit_file/multi_edit and by every file an apply_patch diff
-        touches. Returns an error string to block, or None to allow."""
+        touches. Returns an error string to block, or None to allow.
+        ``shell_batch``: a shell command's targets, asked in one dialog by
+        the caller (write_dialog) instead of one per target here."""
         # Where approvals are answered, and the CLI gate's state: refused
         # for every write tool and every shell write target, granted root
         # or not, with nobody asked (approval_guard).
@@ -23807,36 +23809,9 @@ class _DocToolExecutor:
         if (effective_mode(perms) == "default"
                 and perms.confirm_callback is not None
                 and not _rule_answers(perms, "write", name, resolved)):
-            _cannot = self._edit_cannot_apply(name, args, resolved, perms)
-            if _cannot:
-                return _cannot
-            preview = (self._build_change_preview(name, args, resolved)
-                       or f"{name} -> {rel_str}")
-            try:
-                ok = bool(_ask_confirm(perms, name, args, preview))
-            except Exception as exc:
-                return f"confirm_callback raised: {exc}"
-            if not ok:
-                if self._confirm_timed_out(perms):
-                    _record_security_event("approval_timeout", name, rel_str)
-                    _kept = self._keep_unapproved_change(
-                        name, args, resolved, perms)
-                    return (
-                        f"approval to write '{rel_str}' TIMED OUT — the user "
-                        "is away, this is NOT a denial."
-                        + _kept + _not_asked_again_note() +
-                        " Do not try it again this turn; carry on with work "
-                        "that needs no approval, or end your turn saying "
-                        "what is waiting for them.")
-                _record_security_event("denied_by_user", name, rel_str)
-                self._refuse_write(perms, str(resolved), name, args)
-                return (
-                    f"user denied '{name}' on '{rel_str}'. Do NOT retry it or "
-                    "write the same content by another route — ask the user "
-                    "what they would like changed instead."
-                    + self._said_why(perms)
-                )
-            return None
+            from . import write_dialog as _wd
+            return _wd.ask_default(self, perms, name, args, resolved, rel_str,
+                                   shell_batch)
 
         # Writable roots (workspace + agent_workspace + grants): allow --
         # unseen by anyone, so the second opinion looks. A shell write is
@@ -25604,8 +25579,8 @@ class _DocToolExecutor:
                 # here): a path that is ONLY the command's write target
                 # and lies outside every writable root is refused once
                 # there, never asked as a read.
-                _cwd = str(args.get("cwd") or "").strip()
-                preview = f"$ {cmd}" + (f"\n(cwd: {_cwd})" if _cwd else "")
+                from . import write_dialog as _wd
+                preview = _wd.command_preview(cmd, args.get("cwd"))
                 if _calc_reason:
                     preview += f"\nNot started unasked: {_calc_reason}"
                 try:
@@ -27616,21 +27591,23 @@ class _DocToolExecutor:
 
     def _gate_bash_paths(
         self, cmd: str, arguments: dict, perms: "KitToolPermissions",
-        cwd: str = "",
+        cwd: str = "", approved: bool = False,
     ) -> Optional[str]:
         """The two path gates a shell command passes after the permission
         gate and before it runs: the files it reads (``cwd`` is where it
         starts) and the files it writes. One call for the native ``bash``
         and ``bash_background`` executors and an MCP shell tool, so the
         three run the same pair in the same order. Returns the refusal
-        (a JSON error string) or None."""
+        (a JSON error string) or None. ``approved``: the person said yes
+        to this command's dialog, which named the files it writes."""
         gate_err = self._gate_bash_read_paths(cmd, perms, cwd)
         if gate_err is not None:
             return gate_err
-        return self._gate_bash_write_targets(cmd, arguments, perms)
+        return self._gate_bash_write_targets(cmd, arguments, perms, approved)
 
     def _gate_bash_write_targets(
-        self, cmd: str, arguments: dict, perms: "KitToolPermissions"
+        self, cmd: str, arguments: dict, perms: "KitToolPermissions",
+        approved: bool = False,
     ) -> Optional[str]:
         """Apply the per-path write policy to files a shell command writes.
 
@@ -27687,6 +27664,7 @@ class _DocToolExecutor:
                     t for t in patch_paths if t not in targets]
             if not targets:
                 return None
+            batch: list = []    # asked once, after every target passed
             for target in targets:
                 try:
                     path = Path(target).expanduser()
@@ -27735,7 +27713,7 @@ class _DocToolExecutor:
                     if stale is not None:
                         return stale
                 gate = self._gate_write_path(
-                    str(path), perms, "bash", {"command": cmd})
+                    str(path), perms, "bash", {"command": cmd}, batch)
                 if gate is not None:
                     return json.dumps({"error": (
                         f"blocked: this command would write to '{target}', "
@@ -27743,6 +27721,9 @@ class _DocToolExecutor:
                         "Work inside your workspace with relative paths, or "
                         "ask the user to grant the directory."
                     )})
+            if batch and not approved:
+                from . import write_dialog as _wd
+                return _wd.ask_once(self, perms, cmd, batch)
         except Exception as exc:
             # Fail CLOSED under a locked scope. Everywhere else an
             # unparseable command falls through to the other gates and to
@@ -27942,7 +27923,7 @@ class _DocToolExecutor:
         description = arguments.get("description", "") or ""
 
         gate_err = self._gate_bash_paths(
-            cmd, arguments, perms, str(arguments.get("cwd") or ""))
+            cmd, arguments, perms, str(arguments.get("cwd") or ""), approved)
         if gate_err is not None:
             return gate_err
 
@@ -28463,7 +28444,8 @@ class _DocToolExecutor:
         cwd_arg = arguments.get("cwd", "") or ""
         timeout_s = int(arguments.get("timeout_s", 24 * 3600) or 24 * 3600)
 
-        gate_err = self._gate_bash_paths(cmd, arguments, perms, str(cwd_arg))
+        gate_err = self._gate_bash_paths(cmd, arguments, perms, str(cwd_arg),
+                                         approved)
         if gate_err is not None:
             return gate_err
         _host_hit = _kill_targets_host_process(cmd)
