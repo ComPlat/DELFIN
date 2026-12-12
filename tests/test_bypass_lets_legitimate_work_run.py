@@ -126,7 +126,7 @@ def test_a_shell_write_outside_the_roots_is_still_refused(ws, tmp_path):
     "rm -rf build/*",
     "mkdir -p out && rm -rf build && git archive HEAD | tar -x -C out",
     "ls -d build && rm -rf build",
-    "cp sub/a.txt build/ && rm -rf build",
+    "python3 -c pass && rm -rf build",
     "cd sub && rm -rf a.txt",
 ])
 def test_rm_rf_inside_the_roots_runs(ws, cmd):
@@ -298,14 +298,14 @@ def test_a_patch_the_text_cannot_place_stays_unknowable(ws, cmd):
     assert PT.targets(cmd, ws) is PT.UNKNOWABLE, cmd
 
 
-def test_a_cd_inside_a_here_document_moves_nothing(ws, tmp_path):
-    (ws / "fix.diff").write_text(_diff("../../x.txt"))
+def test_a_cd_beside_a_here_document_leaves_the_patch_unknowable(ws, tmp_path):
+    """A here-document's lines read as commands: no cd is followed then,
+    and a patch after any dir change cannot be placed."""
+    (ws / "fix.diff").write_text(_diff("a.txt"))
     decoy = tmp_path / "decoy"
     decoy.mkdir()
-    (decoy / "fix.diff").write_text(_diff("a.txt"))
     cmd = f"cat > note.sh <<'EOF'\ncd {decoy}\nEOF\ngit apply -p0 fix.diff"
-    got = PT.targets(cmd, ws)
-    assert got and all(t.startswith(f"{ws}/") for t in got), got
+    assert PT.targets(cmd, ws) is PT.UNKNOWABLE
 
 
 # --- 6. a module run in a directory the command made ------------------------

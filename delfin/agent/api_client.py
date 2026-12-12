@@ -16103,7 +16103,7 @@ _LEAVING_BASH = re.compile(r"""(?x)
          (?:fetch|pull|clone|push|ls-remote|submodule|remote\s+update)\b
      | curl\b | wget\b | ssh\b | scp\b | sftp\b | rsync\b | nc\b | ncat\b
      | telnet\b | ftp\b | gh\b | huggingface-cli\b
-     | pip3?\s+(?:install|download)\b
+     | pip[\d.]*\s+(?:install|download)\b
      | python\S*\s+-m\s+pip\s+(?:install|download)\b
      | (?:conda|mamba|micromamba)\s+(?:install|create|update)\b)
 """)
@@ -16231,8 +16231,8 @@ def _is_heavy_compute_command(cmd: str) -> bool:
 # fails in the cage and needs the user's grant instead, and a listener is
 # reachable by every user of a shared machine's loopback.
 _CAGED_INSTALLER_RE = re.compile(r"""(?x)
-    ^\s*(?:\S*/)?(?:npm|npx|yarn|pnpm|pip3?|uv|cargo|go|gem|conda|mamba
-                 |micromamba|apt|apt-get|brew|dnf|yum)(?=\s|$)""")
+    ^\s*(?:\S*/)?(?:npm|npx|yarn|pnpm|pip[\d.]*|uv|cargo|go|gem|conda|mamba
+                 |micromamba|apt|apt-get|brew|dnf|yum)(?:\.exe|\.cmd)?(?=\s|$)""")
 _CAGED_LISTENER_RE = re.compile(
     r"http\.server|\b(?:serve|socat)\b|--bind\b|--listen\b|\bnc\s+-\w*l")
 
@@ -22966,7 +22966,7 @@ class _DocToolExecutor:
 
     def _check_read_access(
         self, perms: "KitToolPermissions", path: Path, label: str = "",
-        command: str = "", outward: bool = False,
+        command: str = "", outward: bool = False, plain: bool = True,
     ) -> Optional[str]:
         """Gate read-style tools (read_file, grep_file).
 
@@ -23033,6 +23033,9 @@ class _DocToolExecutor:
         if _rule_refusal:
             return _rule_refusal
 
+        if outward and _bypass_scope.linked_from_outside(perms, resolved):
+            return (f"read denied: '{label or resolved}' has a second hard "
+                    "link, possibly outside the roots; it is not sent out.")
         # Inside any allowed root: free read. Checked BEFORE the refusal
         # ledger on purpose — if the user has since granted the directory
         # (extra_dir / "Erlaubte Verzeichnisse"), that later, explicit
@@ -23083,7 +23086,7 @@ class _DocToolExecutor:
         # No callback means nobody is there to ask: refused, and the
         # message says how to configure the grant.
         if (_rule_answers(perms, "read", "read_file", resolved)
-                or (not outward and _bypass_scope.reads_anywhere(
+                or (plain and not outward and _bypass_scope.reads_anywhere(
                     perms, resolved))):
             return None
         if perms.confirm_callback is None:
@@ -27213,6 +27216,7 @@ class _DocToolExecutor:
             # Only a path already let through in THIS call is skipped; a
             # refusal returns at once, so nothing refused is ever skipped.
             _answered: set = set()
+            _plain = _bypass_scope.plain_read(cmd, perms, base)  # bypass only
             for target in _bash_outside_reads(scan, base):
                 path = Path(target).expanduser()
                 if not path.is_absolute():
@@ -27255,7 +27259,8 @@ class _DocToolExecutor:
                         "not make the write run. Grant the directory via "
                         "--add-dir / extra_workspace_dirs to make it work."
                     )})
-                err = self._check_read_access(perms, path, command=cmd)
+                err = self._check_read_access(perms, path, command=cmd,
+                                              plain=_plain)
                 if err is not None:
                     return json.dumps({"error": (
                         f"blocked: this command would print '{target}'. {err}"

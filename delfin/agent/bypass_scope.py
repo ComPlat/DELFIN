@@ -5,31 +5,33 @@ engineer working in their own checkout: work inside the session's roots runs,
 and what reaches outside them -- a secret, a write beyond the roots, the
 network, an act nothing can take back -- is still refused. Each rule below
 replaces a refusal that, in the audit log of bypass sessions, stopped
-ordinary work inside the roots:
+ordinary work inside the roots. None of them applies to a swarm member
+(``DELFIN_SWARM_RUN``), whose cage decides, or to a locked scope.
 
 * :func:`reads_anywhere` -- a READ outside the roots needs no grant. Secrets,
-  the user's own refusals, process files, DELFIN's state directory and the
-  home secrets the cage masks stay refused; they are checked first by the
-  caller or here. A swarm member keeps its cage (``DELFIN_SWARM_RUN``), and a
-  locked scope keeps its folder.
+  the user's own refusals, process files and the home secrets the cage
+  masks are refused before it; :mod:`unasked_read_kept` lists what else
+  stays out (shell rc files and histories, tool tokens, browser and chat
+  profiles, system key material, DELFIN's state, other accounts' homes),
+  also inside a directory or behind a glob. A shell command reads this way
+  only when it is a :func:`plain_read` -- every program in it only reads.
+  A file sent outward (ELN, e-mail, skill import) keeps the boundary, and
+  one with a second hard link is not sent (:func:`linked_from_outside`).
 * :func:`shell_write_needs_read` -- the read-before-write contract stays a
   rule of the edit tools (write_file, edit_file, apply_patch). A shell
   command that overwrites a file inside the roots does not need a prior
   read_file: the overlay, the shell change journal and the trash refusal
   (``unrestorable``) keep what it replaces restorable, or refuse it.
-* :func:`in_root_delete_rest` -- an ``rm`` whose every target lies strictly
-  inside a writable root is workspace work: the deny pattern and the
-  classifier's high-risk class judge the rest of the command. A target that
-  is a root, an ancestor of one, outside every root, inside ``.git`` or the
-  trash, a variable, a ``~`` or a substitution keeps the refusal.
-* :func:`unknown_dir_is_made_here` -- ``cd "$D" && python -m pytest`` where
-  ``D=$(mktemp -d)`` was made by the same command (or ``cd "$(git rev-parse
-  --show-toplevel)"`` of a repository inside the roots) runs a module the
-  gate could not read beforehand. Under a cage, for a module run or an
-  inline payload's imports only, that is not asked.
+* :func:`in_root_delete_rest` -- an ``rm`` the text proves to delete only
+  strictly inside a writable root is workspace work (``bypass_delete``):
+  the deny pattern and the classifier's high-risk class judge the rest.
+* :func:`unknown_dir_is_made_here` -- ``D=$(mktemp -d) ... cd "$D" &&
+  python -m pytest`` (or ``cd "$(git rev-parse --show-toplevel)" &&`` of a
+  repository inside the roots) runs a module the gate could not read
+  beforehand. Under a cage, for a module run or an inline payload's
+  imports only, that is not asked.
 
-Rejected: widening any of these for a swarm member, whose cage decides what
-it sees; relaxing the edit tools' read-before-write; and relaxing a delete
+Rejected: relaxing the edit tools' read-before-write, and relaxing a delete
 that the trash refusal cannot see (``find -delete``, ``git clean``, ``git
 checkout --``), which stays in the classifier's high-risk class.
 """
@@ -45,9 +47,12 @@ BYPASS = "bypassPermissions"
 
 
 def is_bypass(perms: Any) -> bool:
-    """True for a bypassPermissions session whose scope is not locked."""
+    """True for a bypassPermissions session whose scope is not locked and
+    that is not a swarm member: no relaxation here reaches a member, whose
+    cage decides what it does."""
     return (str(getattr(perms, "mode", "") or "") == BYPASS
-            and not getattr(perms, "scope_locked", False))
+            and not getattr(perms, "scope_locked", False)
+            and not _swarm_member())
 
 
 def _swarm_member() -> bool:
@@ -62,16 +67,25 @@ def _under(path: Path, root: Path) -> bool:
         return False
 
 
+#: ``/proc/<pid>/...`` in any spelling: a process's files hold its
+#: environment and arguments.
+_PROC_PROCESS = re.compile(r"^/proc/(?:\d+|self|thread-self|[^/]*\$)(?:/|$)")
+
+
 def _kept_from_every_read(resolved: Path) -> bool:
-    """DELFIN's state directory and the home secrets a cage masks."""
+    """DELFIN's state directory, the home secrets a cage masks, a process's
+    files, and :mod:`unasked_read_kept`'s list."""
     try:
         from . import sandbox as _sandbox
         from . import state_paths as _sp
+        from . import unasked_read_kept as _kept
         guarded = [Path(_sp.state_root()).expanduser().resolve()]
         guarded += [Path(p) for p in _sandbox.home_secret_paths()]
     except Exception:
         return True
-    return any(resolved == g or _under(resolved, g) for g in guarded)
+    return (any(resolved == g or _under(resolved, g) for g in guarded)
+            or bool(_PROC_PROCESS.match(str(resolved)))
+            or _kept.kept(resolved))
 
 
 def reads_anywhere(perms: Any, resolved: Path) -> bool:
@@ -80,14 +94,166 @@ def reads_anywhere(perms: Any, resolved: Path) -> bool:
     Called by the read gate after the secret globs, the process files, the
     masked directories, the user's deny rules and the user's refusals of
     this session have been checked. True only under :func:`is_bypass`, for
-    a session that is not a swarm member, and for a path that is neither in
-    DELFIN's state directory nor a home secret the cage masks."""
-    if not is_bypass(perms) or _swarm_member():
+    a path written with no unexpanded ``$`` or backtick that is neither
+    kept (:func:`_kept_from_every_read`) nor a directory holding something
+    kept (``unasked_read_kept.holds_kept``: ``grep -r KEY ~/.config``). A
+    glob is expanded first: every match must pass the same checks and the
+    secret deny list."""
+    if not is_bypass(perms):
         return False
     try:
-        return not _kept_from_every_read(Path(resolved).resolve())
+        from . import unasked_read_kept as _kept
+        text = str(resolved)
+        if "$" in text or "`" in text:
+            return False
+        names = tuple(g for g in getattr(perms, "path_deny_globs", ()) or ()
+                      if "/" not in g)
+        found = [Path(text)]
+        if set(text) & set("*?["):
+            import glob as _glob
+            from .api_client import _is_secret_path
+            found += [Path(m).resolve() for m in _glob.glob(text)]
+            if any(_is_secret_path(perms, f) for f in found[1:]):
+                return False
+        return not any(_kept_from_every_read(f) or _kept.holds_kept(f, names)
+                       for f in found)
     except Exception:
         return False
+
+
+def linked_from_outside(perms: Any, resolved: Path) -> bool:
+    """Whether a file about to be sent outward may hold a file from outside
+    the roots under an in-root name: under :func:`reads_anywhere`'s rule, a
+    regular file with a second hard link. Where that link lies is not known
+    without a search, so every such file is held. A copy (``cp``) is not
+    seen; tracking what the session copied is a follow-up."""
+    if not is_bypass(perms):
+        return False
+    try:
+        st = os.stat(resolved, follow_symlinks=False)
+        import stat as _stat
+        return _stat.S_ISREG(st.st_mode) and st.st_nlink > 1
+    except OSError:
+        return False
+
+
+# --- a command that only reads ----------------------------------------------
+
+#: Programs that read files and write none, or write only targets the write
+#: gate judges: a path outside the roots named by one of them is read
+#: without a grant. Their options that write elsewhere, run a program,
+#: delete or link are refused by :func:`_reader_args_ok`.
+_PLAIN_READERS = frozenset({
+    "cat", "head", "tail", "tac", "nl", "wc", "grep", "egrep", "fgrep", "rg",
+    "zgrep", "zcat", "bzcat", "xzcat", "ls", "stat", "du", "df", "tree",
+    "file", "find", "diff", "cmp", "comm", "join", "paste", "cut", "tr",
+    "fold", "sort", "uniq", "column", "rev", "expand", "numfmt", "strings",
+    "od", "hexdump", "md5sum", "sha1sum", "sha256sum", "sha512sum", "b2sum",
+    "cksum", "readlink", "realpath", "basename", "dirname", "jq", "sed",
+    "awk", "echo", "printf", "test", "[", "true", "false", "pwd", "which",
+    "type", "date", "sleep", "id", "whoami", "uname", "cd", "pushd", "popd",
+    # Writers whose every target the write gate judges (_bash_write_targets):
+    # an outside target is refused there, an inside one is workspace work.
+    "mkdir", "touch", "tee", "cp",
+    "set", "nproc", "git",
+})
+#: git subcommands that write nothing but their output. git counts as a
+#: reader only in the session's own roots (no ``-C``, ``--git-dir``,
+#: ``--work-tree``, ``-c``, no directory change in the command): an
+#: outside repository's configuration can run a program (core.fsmonitor,
+#: a diff driver).
+_GIT_READS = frozenset({
+    "log", "show", "diff", "status", "rev-parse", "ls-files", "ls-tree",
+    "grep", "blame", "cat-file", "describe", "shortlog", "rev-list",
+    "merge-base", "name-rev", "for-each-ref", "show-ref", "diff-tree",
+    "diff-files", "diff-index", "check-ignore", "count-objects", "archive",
+})
+_GIT_WRITES_OUT = ("-o", "--output", "-O", "--open-files-in-pager",
+                   "--ext-diff", "--exec")
+_FIND_ACTS = frozenset({"-delete", "-exec", "-execdir", "-ok", "-okdir",
+                        "-fprint", "-fprint0", "-fprintf", "-fls"})
+_SED_PRINT = re.compile(r"^\s*(?:(?:\d+|\$)(?:\s*,\s*(?:\d+|\$))?)?\s*[pq]?\s*$")
+_AWK_ACTS = re.compile(r"system|getline|[>|]|@|close|fflush|ENVIRON")
+
+
+def _reader_args_ok(head: str, args: list[str]) -> bool:
+    """The options of a plain reader that keep it a plain read."""
+    if head == "find":
+        return not (set(args) & _FIND_ACTS)
+    if head == "sort":
+        return not any(a.startswith(("-o", "--o", "--comp")) for a in args)
+    if head == "rg":
+        return not any(a.startswith("--pre") for a in args)
+    if head == "file":
+        return "-C" not in args
+    if head == "set":
+        return all(a[:1] in "-+" or a in ("pipefail", "errexit", "nounset",
+                                          "xtrace") for a in args)
+    if head == "git":
+        while args and args[0] in ("--no-pager", "-P", "--no-optional-locks"):
+            args = args[1:]
+        return (bool(args) and args[0] in _GIT_READS and not any(
+            a.startswith(_GIT_WRITES_OUT) for a in args[1:]))
+    if head == "cp":      # a link would let an in-root name write outside
+        return not any(a in ("-l", "-s", "--link", "--symbolic-link") or (
+            a[:1] == "-" and a[1:2] != "-" and set(a[1:]) & set("ls"))
+            for a in args)
+    if head == "tree":
+        return not any(a.startswith(("-o", "--o")) for a in args)
+    if head == "uniq":
+        return len([a for a in args if not a.startswith("-")]) <= 1
+    if head == "sed":
+        opts = [a for a in args if a.startswith("-")]
+        if not set(opts) <= {"-n", "-E", "-r", "-s", "-u", "-z", "-e",
+                             "--quiet", "--silent"}:
+            return False
+        scripts = [args[i + 1] for i, a in enumerate(args[:-1]) if a == "-e"]
+        if "-e" not in opts:
+            scripts = [a for a in args if not a.startswith("-")][:1]
+        return bool(scripts) and all(_SED_PRINT.match(x) for x in scripts)
+    if head == "awk":
+        i = 0
+        while i < len(args) and args[i].startswith("-"):
+            if args[i] not in ("-F", "-v") and not args[i].startswith(
+                    ("-F", "-v")):
+                return False
+            i += 2 if args[i] in ("-F", "-v") else 1
+        return i < len(args) and not _AWK_ACTS.search(args[i])
+    return True
+
+
+def plain_read(cmd: str, perms: Any = None, start: Any = None) -> bool:
+    """Whether *cmd* only reads: every simple command runs a program of
+    :data:`_PLAIN_READERS` by its bare name, with options that keep it a
+    read, under no wrapper or assignment but ``time``/``command``/
+    ``builtin``, and nothing runs in a substitution, a here-document, a
+    group, a loop or a condition. Pipes, lists and output redirections
+    (judged by the write gate) are allowed. ``git`` counts only when the
+    command starts (*start*) inside a writable root of *perms* and changes
+    no directory. Never raises."""
+    if re.search(r"`|\$\(|<\(|>\(|<<|<>", cmd):
+        return False
+    try:
+        from . import long_runs as _lr
+        segs = _lr._segments(cmd)
+        own_repo = (perms is not None and start is not None
+                    and perms.find_root_for(Path(start).resolve()) is not None
+                    and not any(w in ("cd", "pushd", "popd")
+                                for seg in segs for w in seg))
+    except Exception:
+        return False
+    for seg in segs:
+        if len(seg) == 1 and seg[0] in _lr._OPERATORS:
+            continue
+        words = list(seg)
+        while words and words[0] in ("time", "command", "builtin"):
+            words = words[1:]
+        if (not words or words[0] not in _PLAIN_READERS
+                or (words[0] == "git" and not own_repo)
+                or any(w in ("(", ")", "{", "}") for w in words)
+                or not _reader_args_ok(words[0], words[1:])):
+            return False
+    return True
 
 
 def shell_write_needs_read(perms: Any) -> bool:
@@ -97,175 +263,37 @@ def shell_write_needs_read(perms: Any) -> bool:
 
 # --- deletes inside the roots ----------------------------------------------
 
-_UNSAFE_CHARS = set("$~`\\{}")
-_GLOB_CHARS = set("*?[]")
-_LOOP_HEADS = frozenset({"for", "while", "until", "do", "select"})
-#: Words after which the directory or the order of the line is not what a
-#: flat reading says: no delete is taken out of such a command.
-_SHELL_WORDS = frozenset({"if", "then", "elif", "else", "fi", "case",
-                          "esac", "function", "eval", "exec", "source", ".",
-                          "!", "(", "{"})
-#: Commands that may name the delete's target before it without taking
-#: anything from elsewhere: they look at it, make it, or copy into it (the
-#: source stays). A move (``mv``), an unknown program or a script does not
-#: qualify.
-_ONLY_LOOK = frozenset({"ls", "echo", "printf", "test", "[", "stat", "du",
-                        "wc", "head", "tail", "cat", "true", ":", "cp",
-                        "mkdir", "touch"})
-
-
-def _writable_roots(perms: Any) -> list[Path]:
-    out = []
-    for root in perms.all_workspace_roots():
-        try:
-            out.append(Path(root).resolve())
-        except (OSError, RuntimeError):
-            continue
-    return out
-
-
-def _safe_path(full: Path, roots: list[Path]) -> bool:
-    """*full* (resolved) lies strictly inside a root, holds no root, and is
-    neither git's own data nor DELFIN's trash or undo store."""
-    from . import trash_paths as _tp
-    if any(full == r or _under(r, full) for r in roots):
-        return False
-    for root in roots:
-        if _under(full, root):
-            rel = full.relative_to(root).parts
-            return ".git" not in rel and not _tp.in_trash(full)
-    return False
-
-
-def _safe_target(target: str, cwd: Path, roots: list[Path]) -> bool:
-    """Whether ``rm`` of *target*, run in *cwd*, stays strictly in a root.
-
-    Literal names only; a glob is accepted in the last component alone,
-    when its directory is strictly inside a root and every match is too.
-    A link as the target refuses; links in its directory are resolved
-    before the root check."""
-    if not target or target.startswith("-") or set(target) & _UNSAFE_CHARS:
-        return False
-    head, _, last = target.rstrip("/").rpartition("/")
-    if set(head) & _GLOB_CHARS:
-        return False
-    lexical = Path(os.path.normpath(
-        target if os.path.isabs(target) else str(cwd / target)))
-    if not set(last) & _GLOB_CHARS:
-        return _safe_lexical(lexical, roots)
-    import glob as _glob
-    parent = Path(os.path.realpath(str(lexical.parent)))
-    if not _safe_path(parent, roots):
-        return False
-    return all(_safe_lexical(Path(os.path.normpath(m)), roots)
-               for m in _glob.glob(str(lexical)))
-
-
-def _safe_lexical(lexical: Path, roots: list[Path]) -> bool:
-    """A named path: not itself a link (``rm -rf link/`` empties what it
-    names), and safe once the links of its directory are resolved."""
-    if os.path.islink(str(lexical)):
-        return False
-    parent = Path(os.path.realpath(str(lexical.parent)))
-    return _safe_path(parent / lexical.name, roots)
-
-
-def _rm_targets(words: list[str]) -> list[str]:
-    targets, opts = [], True
-    for w in words[1:]:
-        if opts and w == "--":
-            opts = False
-        elif opts and w.startswith("-") and len(w) > 1:
-            if w == "--no-preserve-root":
-                return []
-        else:
-            targets.append(w)
-    return targets
-
-
 def in_root_delete_rest(cmd: str, perms: Any, cwd: Any) -> Optional[str]:
-    """The command with its in-root ``rm`` commands taken out, or None.
-
-    Input: a shell command, the session's permissions and the directory it
-    starts in. Output, under :func:`is_bypass` only: the rest of the
-    command (operators kept, every ``rm`` whose targets all pass
-    :func:`_safe_target` removed), which the caller judges again; None
-    when the command has no such ``rm``, when any ``rm`` names a target
-    that is not safe, when a directory change other than ``cd <literal>``
-    comes first (the directory is then not known from the text), or when
-    a part of the command that runs before the delete -- anywhere, inside
-    a loop -- names a target in a command that is not a mere look
-    (``mv data d/ && rm -rf d`` moves files into it first). A wrapped
-    ``rm`` (``sudo rm``, ``xargs rm``) is not taken out.
-    """
-    if not is_bypass(perms) or cwd is None:
+    """The command with its in-root ``rm`` commands taken out, or None:
+    :func:`bypass_delete.rest_without_proven_rm` under :func:`is_bypass`."""
+    if not is_bypass(perms):
         return None
-    try:
-        import shlex
-        from . import long_runs as _lr
-        segs = _lr._segments(cmd)
-        base = Path(cwd).resolve()
-        roots = _writable_roots(perms)
-        if any(set(w) & set("(){}") or w in ("cd", "pushd", "popd")
-               for seg in segs for w in seg[1:]) or any(
-                   seg and seg[0] in _SHELL_WORDS for seg in segs):
-            return None          # a subshell, a group, a cd not at the head
-        kept: list = []
-        removed: list[str] = []
-        parts: list[list[str]] = []
-        judged_upto = 0
-        loop = False
-        for seg in segs:
-            if len(seg) == 1 and seg[0] in _lr._OPERATORS:
-                kept.append(seg[0])
-                continue
-            words = _lr._strip_words(seg)
-            head = words[0] if words else ""
-            loop = loop or head in _LOOP_HEADS
-            if any(w in ("-C", "-D") or w.startswith("--chdir")
-                   for w in seg[:len(seg) - len(words)]):
-                return None      # env -C DIR rm ...: not where it looks
-            if head in ("cd", "pushd", "popd"):
-                if (head != "cd" or len(words) != 2 or loop
-                        or set(words[1]) & (_UNSAFE_CHARS | _GLOB_CHARS)
-                        or words[1].startswith("-")):
-                    return None
-                base = Path(os.path.realpath(str(base / words[1])))
-                kept.append(shlex.join(seg))
-                continue
-            if head == "rm":
-                targets = _rm_targets(words)
-                if not targets or not all(
-                        _safe_target(t, base, roots) for t in targets):
-                    return None
-                removed.extend(targets)
-                judged_upto = len(parts)
-                continue
-            kept.append(shlex.join(seg))
-            parts.append(words)
-        if not removed:
-            return None
-        names = {Path(t.rstrip("/")).name for t in removed}
-        judged = parts if loop else parts[:judged_upto]
-        for words in judged:
-            if words and words[0] in _ONLY_LOOK:
-                continue
-            for tok in words:
-                if any(re.search(r"(?:^|/)" + re.escape(n) + r"(?:/|$)", tok)
-                       for n in names):
-                    return None
-        return " ".join(kept)
-    except Exception:
-        return None
+    from .bypass_delete import rest_without_proven_rm
+    return rest_without_proven_rm(cmd, cwd, perms)
 
 
 # --- a directory the command made itself ------------------------------------
 
 _CD_TARGET = re.compile(
     r"(?:^|[;&|(\n{]|\bthen|\bdo|\belse)\s*(?:cd|pushd)\s+"
-    r"(\"(?:[^\"\\]|\\.)*\"|'[^']*'|[^\s;&|)]+)")
+    r"(\"(?:[^\"\\]|\\.)*\"|'[^']*'|[^\s;&|)]+)(?=[\s;&|)]|$)(?=(\s*&&)?)")
 _MKTEMP_SUB = r"\$\(\s*mktemp\s+-d\b[^()`;&|]*\)"
 _TOPLEVEL_SUB = re.compile(r"^\$\(\s*git\s+rev-parse\s+--show-toplevel\s*\)$")
+#: What may change a name, a variable or a directory change the text
+#: shows: a function or alias (``mktemp() {...}``), PATH, ``+=``, unset,
+#: read/mapfile and the like, ``eval``. Any of these in the command keeps
+#: the question.
+_REDEFINES = re.compile(r"""(?x)
+    \w\s*\(\s*\) | \+= | \b(?:PATH|CDPATH|GIT_DIR|GIT_WORK_TREE)\b
+  | (?:^|[\s;&|(])(?:alias|function|hash|enable|unset|mapfile|readarray|read
+                  |declare|typeset|local|export|let|eval|source|printf\s+-v
+                  |for|select|trap)(?=\s|$|;)""")
+
+
+def _real_mktemp(sub: str) -> bool:
+    """``$(mktemp -d ...)`` that makes a directory: no ``-u``/``--dry-run``."""
+    return bool(re.fullmatch(_MKTEMP_SUB, sub)) and not re.search(
+        r"\s(?:-[a-zA-Z]*u|--dry-run)\b", sub)
 
 
 def _made_by_mktemp(name: str, cmd: str) -> bool:
@@ -273,17 +301,15 @@ def _made_by_mktemp(name: str, cmd: str) -> bool:
     assigns = re.findall(rf"(?<![\w$]){re.escape(name)}=(\"?)([^\s;&|]*)", cmd)
     if len(assigns) != 1:
         return False
-    if re.search(rf"\b(?:read|for|declare|local|export|printf\s+-v)\b[^;&|\n]*"
-                 rf"\b{re.escape(name)}\b", cmd):
-        return False
     m = re.search(rf"(?<![\w$]){re.escape(name)}=\"?({_MKTEMP_SUB})", cmd)
-    return m is not None
+    return m is not None and _real_mktemp(m.group(1))
 
 
 def _toplevel_inside(perms: Any) -> bool:
     try:
         here = Path(perms.workspace).resolve()
-        roots = _writable_roots(perms)
+        from .bypass_delete import _roots
+        roots = _roots(perms)
         for d in (here, *here.parents):
             if (d / ".git").exists():
                 return any(d == r or _under(d, r) for r in roots)
@@ -316,14 +342,17 @@ def unknown_dir_is_made_here(cmd: str, perms: Any, unknown: list) -> bool:
         if not _bash_runs_caged(perms):
             return False
         if re.search(r"\bpopd\b|\$\{?OLDPWD\b|(?:^|[;&|\s])cd\s+-(?:\s|$)",
-                     cmd):
+                     cmd) or _REDEFINES.search(cmd):
             return False
-        targets = [m.group(1) for m in _CD_TARGET.finditer(cmd)]
-        for i, raw in enumerate(targets):
+        found = [(m.group(1), m.group(2)) for m in _CD_TARGET.finditer(cmd)]
+        targets = [raw for raw, _ in found]
+        for i, (raw, chained) in enumerate(found):
             t = raw[1:-1] if raw[:1] in "\"'" and raw[-1:] == raw[:1] else raw
             if raw[:1] == "'" or not ("$" in t or "`" in t):
                 continue                     # literal: the gate followed it
-            if re.fullmatch(_MKTEMP_SUB, t):
+            if not chained:
+                return False                 # a failed cd must stop the rest
+            if _real_mktemp(t):
                 continue
             m = re.fullmatch(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?(/[\w./-]*)?", t)
             if m and ".." not in (m.group(2) or "") and _made_by_mktemp(

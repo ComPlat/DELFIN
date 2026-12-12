@@ -123,14 +123,30 @@ def _targets_for_command(command: str, base: Path) -> object:
     what it would write by listing the other segment's targets."""
     collected: list[str] = []
     here: Path | None = base
-    # A here-document's lines are data, and they are segments here too:
-    # with one in the command no cd is followed (the reading before).
-    follow = not re.search(r"<<(?!<)", command)
-    for segment in _split_segments(command):
-        moved = _cd_target(segment, here) if follow else False
-        if moved is not False:
-            here = moved
+    # A cd is followed only where the text proves it ran and the rest
+    # depends on it: at the start or after `;`/`&&`, followed by `&&` (or
+    # nothing), into a directory that exists now, with no CDPATH and no
+    # here-document (whose lines would read as commands) in the command.
+    # Any other dir change leaves the directory unknown.
+    trusted = not re.search(r"<<(?!<)|CDPATH", command)
+    pieces = _OPERATOR.split(command)
+    prev_op = ";"
+    for i in range(0, len(pieces), 2):
+        segment = pieces[i]
+        next_op = pieces[i + 1] if i + 1 < len(pieces) else None
+        if not segment.strip():
+            prev_op = next_op or prev_op
             continue
+        moved = _cd_target(segment, here)
+        if moved is not False:
+            here = moved if (
+                trusted and moved is not None and moved.is_dir()
+                and prev_op in (";", "&&", "\n")
+                and next_op in ("&&", None)) else None
+            here = Path(os.path.realpath(here)) if here is not None else None
+            prev_op = next_op
+            continue
+        prev_op = next_op
         result = _targets_for_segment(
             segment, here if here is not None else base)
         if result is UNKNOWABLE or (here is None and result):
@@ -141,9 +157,10 @@ def _targets_for_command(command: str, base: Path) -> object:
     return _dedup(collected)
 
 
+_OPERATOR = re.compile(r"(\|\||&&|;|(?<![<>])&(?!>)|\n)")
 _DIR_CHANGE = re.compile(r"(?:^|[\s({!])(?:cd|pushd|popd)(?:[\s;)]|$)")
 _LEAD_WORDS = frozenset({"if", "then", "elif", "else", "while", "until", "do",
-                         "!", "{", "(", "time"})
+                         "!", "{", "(", "time", "command", "builtin"})
 
 
 def _cd_target(segment: str, here: "Path | None") -> "Path | None | bool":
@@ -164,22 +181,18 @@ def _cd_target(segment: str, here: "Path | None") -> "Path | None | bool":
         words = words[1:]
     if not words or words[0].lstrip("({") not in ("cd", "pushd", "popd"):
         return False
-    if (len(argv) != 2 or argv[0] != "cd" or "|" in segment
+    lead = argv[:len(argv) - len(words)]
+    if (len(words) != 2 or words[0] != "cd" or "|" in segment
+            or any(w not in ("command", "builtin") for w in lead)
             or any(c in segment for c in "$`()")
-            or argv[1] in ("-", "--") or argv[1].startswith(("~+", "~-"))):
+            or words[1] in ("-", "--") or words[1].startswith(("~+", "~-"))
+            or (os.environ.get("CDPATH") and not words[1].startswith(
+                ("/", "./", "../", "~")) and words[1] not in (".", ".."))):
         return None
-    dest = os.path.expanduser(argv[1])
+    dest = os.path.expanduser(words[1])
     if os.path.isabs(dest):
         return Path(dest)
     return None if here is None else here / dest
-
-
-def _split_segments(command: str) -> list[str]:
-    """Split a shell command on statement separators/``&&``/``||``/newline,
-    losing nothing. ``|`` is intentionally NOT a split point: a pipeline
-    ``git show x | git apply`` must stay one segment so the writer half is
-    seen as reading stdin (unknowable), not as a standalone command."""
-    return [s for s in re.split(r"[;&]{1,2}|\n", command) if s.strip()]
 
 
 def _targets_for_segment(segment: str, base: Path) -> object:
