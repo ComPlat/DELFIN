@@ -3162,6 +3162,7 @@ def create_tab(ctx):
                 '', ' '.join(notes))
         update_orca_preview()
         state['last_auto_keywords'] = _build_keyword_line()
+        orca_level_note.value = _mlip_note_text('', ' '.join(filter(None, [state.get('mlip_level_note') or '', *notes])))
     orca_level.observe(_on_level_change, names='value')
     orca_mol_prev_btn.on_click(on_mol_prev)
     orca_mol_next_btn.on_click(on_mol_next)
