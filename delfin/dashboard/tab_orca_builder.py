@@ -2558,18 +2558,26 @@ def create_tab(ctx):
         job_dir = ctx.calc_dir / safe_job_name
         job_dir.mkdir(parents=True, exist_ok=True)
 
-        inp_path = job_dir / f'{safe_job_name}.inp'
-        inp_path.write_text(inp_content)
-
+        # The provenance is built BEFORE the .inp is written, so a refusal
+        # or an error above leaves no orphan input next to nothing: the
+        # record describes the job that was written, from the same values
+        # (paths, Ext_Params) that went into the saved text -- not a
+        # rebuild that could have drifted from it.
+        provenance_record = None
         if orca_level.value == 'MLIP':
             try:
-                record = _mlip_method_provenance_record(
+                provenance_record = _mlip_method_provenance_record(
                     orca_job_type.value)
             except ValueError as exc:
                 print(f'Error: MLIP provenance could not be built: {exc}')
                 return None
+
+        inp_path = job_dir / f'{safe_job_name}.inp'
+        inp_path.write_text(inp_content)
+
+        if provenance_record is not None:
             write_json_atomic(job_dir / 'mlip_method_provenance.json',
-                              record)
+                              provenance_record)
 
         if mlip_inputs is not None:
             mlip_inp = job_dir / mlip_inputs.mlip_name
