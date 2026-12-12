@@ -30,7 +30,6 @@ from ..swarm import observe as _observe
 from ..swarm import spec as _spec
 from ..swarm import status as _status
 from ..swarm import triage as _triage
-from .. import session_messages as _session_messages
 
 
 class SwarmRpcError(ValueError):
@@ -180,21 +179,34 @@ def swarm_triage_answer(params: dict[str, Any]) -> dict[str, Any]:
 
 
 def swarm_message(params: dict[str, Any]) -> dict[str, Any]:
-    """swarm.message: send one plain partner message to a member.
+    """swarm.message: steer ONE wave member, addressed by (run, member).
 
-    Delivers through session_messages (no shell, no approval surface);
-    the lead's swarm_message tool dispatches here. The lead session
-    confirms state-changing sends with the user before dispatch; this
-    wrapper is transport only.
+    ``to`` is the member id and ``run`` the run it belongs to; both are
+    required, because a member id alone is one address for the same id in
+    every run (measured: the old transport wrote both to
+    ``session_inbox/<member>.jsonl``). The note is routed by
+    ``swarm/notes.py``, which resolves the pair exactly and refuses an
+    unknown run or member -- or a member still running -- with the reason,
+    delivering to nobody. No shell and no approval surface is involved; the
+    lead session confirms state-changing sends with the user before
+    dispatch, so this wrapper is transport only.
     """
     to_key = str(params.get("to") or "")
+    run = str(params.get("run") or "")
     text = str(params.get("text") or "")
+    if not run:
+        raise SwarmRpcError(
+            "run is required: a wave member is addressed by its full "
+            "(run, member) pair, not by a bare member id")
     if not to_key:
         raise SwarmRpcError("to is required")
     if not text:
         raise SwarmRpcError("text is required")
-    sent = _session_messages.send(to_key, text)
-    return {"sent": bool(sent), "to": to_key}
+    from ..swarm import notes as _notes
+    try:
+        return _notes.note(run, to_key, text)
+    except _notes.NoteRefused as exc:
+        raise SwarmRpcError(str(exc)) from None
 
 
 def swarm_prcheck(params: dict[str, Any]) -> dict[str, Any]:

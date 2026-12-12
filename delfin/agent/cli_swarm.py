@@ -286,6 +286,13 @@ def configure_parser(
     w = wsub.add_parser("stop", help="End a run's members (or one)")
     w.add_argument("run")
     w.add_argument("member", nargs="?", default="")
+    w = wsub.add_parser("note", help="Steer ONE member with a note (run and member)")
+    w.add_argument("run")
+    w.add_argument("member")
+    w.add_argument("note")
+    w.add_argument("--fresh", action="store_true")
+    w.add_argument("--after-stop", action="store_true", dest="after_stop",
+                   help="Start a member a person stopped, as `resume` does")
     w = wsub.add_parser("tick", help="One pass: start, advance, record, guard")
     w.add_argument("--every", type=float, default=0, metavar="SECONDS",
                    help="Tick forever at this interval (default: one pass)")
@@ -563,6 +570,9 @@ def _cmd_wave(args: argparse.Namespace) -> int:
                          args.after_stop, args.ignore_caps)
     elif verb == "stop":
         out = M.h_stop(args.run, args.member)
+    elif verb == "note":
+        out = M.h_note(args.run, args.member, args.note, args.fresh,
+                       args.after_stop)
     elif verb == "tick":
         if args.every:
             from delfin.agent.swarm import guard

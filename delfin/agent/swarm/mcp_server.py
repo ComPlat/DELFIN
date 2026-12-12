@@ -134,6 +134,24 @@ def h_stop(run: str, member: str = "") -> str:
     return _answer(wave.stop, run, member)
 
 
+def h_note(run: str, member: str, note: str, fresh: bool = False,
+           after_stop: bool = False) -> str:
+    """Steer ONE member of a run with a note, by its full (run, member).
+
+    The verb for a person's or a lead's steering note. It answers
+    ``{"run", "id", "sent", "queued"}`` when the note reached that member
+    (started now, or on the resume queue under the caps) and
+    ``{"error": reason}`` when its target does not resolve -- an unknown
+    run, an unknown member (the reason lists the ones the run has), a
+    member still running, or a note with no text. Nothing is delivered to
+    any other member in either case; ``swarm/notes.py`` is the one place
+    that resolves the target.
+    """
+    from . import notes as _notes
+    return _answer(_notes.note, run, member, note, fresh=fresh,
+                   after_stop=after_stop)
+
+
 def h_tick() -> str:
     return _answer(guard.tick)
 
@@ -381,6 +399,15 @@ def run_server(argv: list[str] | None = None) -> None:
     def wave_stop(run: str, member: str = "") -> str:
         """End the members of a run, or one member. Worktrees and commits stay."""
         return h_stop(run, member)
+
+    @mcp.tool()
+    def wave_note(run: str, member: str, note: str, fresh: bool = False) -> str:
+        """Steer ONE member of a run with a note, addressed by its full (run,
+        member). A member id alone is refused (the id exists in every run),
+        and an unknown run or member is refused with the reason and delivered
+        to nobody. The note reaches the member's next session; use wave_stop
+        first for a member that is still running."""
+        return h_note(run, member, note, fresh)
 
     @mcp.tool()
     def wave_tick() -> str:
