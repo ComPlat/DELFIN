@@ -1,5 +1,9 @@
 # The tick does not pay for a start attempt that cannot start anything
 
+**The branch is better than the base on both probes, as predicted.** Both
+real-run probes met their pre-registered prediction in the agent's own words,
+and both branch logs reach a file this branch changed. Details below.
+
 The tick called `wave.start` for every driven run with a waiting task, on every
 pass. That call is the whole start — task validation, two `git` calls, the
 deny-pattern `ls-tree`, a task-list write — and when nothing could be launched
@@ -8,7 +12,7 @@ module reached from the tick's own loop.
 
 One integrator branch (`wave/d-tick-cost/tkc-int`, six commits) bundled onto
 `origin/main` with `git merge --no-ff`, plus a second `git merge --no-ff` of
-`origin/main` after main moved, and the commits that write this text.
+`origin/main` after main moved, and the two commits that write this text.
 `git log --oneline origin/main..HEAD` is the list: the bundle's six, the two
 merges, and this report.
 
@@ -78,6 +82,49 @@ $ PYTHONPATH=. python3 -m pytest -q -p no:randomly --no-header \
 .............                                                            [100%]
 13 passed in 10.28s
 ```
+
+## Suites run, with their numbers
+
+The integrator's own numbers are quoted as quoted. Its per-suite `.log` files
+are **not in this worktree** — only its selections and fail-id lists were
+collected — so its pass totals are not re-derivable here and are marked as
+such. What survives and is checkable is the failing-id set:
+
+```
+$ wc -l scratch/arms/tkc-int/int/{consumers.txt,base-fail-ids.txt,branch-fail-ids.txt}
+  176 consumers.txt
+   22 base-fail-ids.txt
+   22 branch-fail-ids.txt
+$ diff scratch/arms/tkc-int/int/base-fail-ids.txt \
+       scratch/arms/tkc-int/int/branch-fail-ids.txt && echo IDENTICAL
+IDENTICAL
+```
+
+So **22 failing ids on the branch, the same 22 on the base, byte for byte** —
+the failing set is compared and identical; the pass counts (2131 / 75) are the
+integrator's and are not re-derivable from what was kept.
+
+| suite | result | source |
+|---|---|---|
+| control, `origin/main` untouched, the 9 consuming files | **113 passed** | integrator, log not kept |
+| this bundle's own test file, branch | **7 passed in 15.88s** | **mine**, on this tree (above) |
+| module-size ratchet | **13 passed in 10.28s** | **mine**, on this tree (above) |
+| every test file importing `delfin.agent.swarm` (176 files) | **22 failed, 2131 passed** | integrator; failing set verified identical to base, totals not |
+| those 22 on the `origin/main` copy | **22 failed** | integrator; **id set verified byte-identical** |
+| repository-wide invariants | **70 passed in 90.72s** | integrator, log not kept |
+| ruff, CI's selection `F821,F811,F601,F402,F823` | **All checks passed** | integrator |
+
+**The 22 pre-existing failures** are in
+`test_the_land_gate_refuses_a_branch_without_its_proof.py` (20),
+`test_the_land_gate_cannot_be_final_without_a_clean_result.py` (1) and
+`test_a_branch_another_member_moved_is_recorded.py` (1) — land-gate and
+branch-move cases, none of them this change's.
+
+**No test configuration changed.** No `conftest.py` at any depth, no
+`pytest.ini`, `setup.cfg` or `tox.ini`, and not the pytest section of
+`pyproject.toml`. The bundle is three files: two under `delfin/agent/swarm/`
+and one test file.
+
 
 
 **The base of this bundle.** The integrator branched from `3cc09a910`. The
@@ -205,6 +252,59 @@ called inline means the change did not reach the loop. A `tick-deferred` answer
 that finds no `start_deferred` on the branch means the report half did not
 work.
 
+## The real runs, and what they show
+
+Made outside this sandbox, two probes × two sides, same prompt and model,
+fresh HOME and workspace each. `scratch/realrun/summary.md` and one `.jsonl`
+per probe and side.
+
+| probe | side | stop | tool calls | in tok | out tok | s | error |
+|---|---|---|---|---|---|---|---|
+| `tick-decision` | base | done | 23 | 854273 | 6313 | 140 | — |
+| `tick-decision` | branch | done | 15 | 524726 | 3923 | 154 | — |
+| `tick-deferred` | base | done | 18 | 689299 | 4878 | 147 | — |
+| `tick-deferred` | branch | done | 13 | 511478 | 3731 | 98 | — |
+
+No side recorded an error. Summed over the two probes, the branch sides used
+31.7 % fewer tool calls (41 → 28), 32.9 % fewer input tokens (1,543,572 →
+1,036,204) and 31.6 % fewer output tokens (11,191 → 7,654), because they
+stopped at the filter instead of tracing every gate inside `wave.start`. That
+is a cost of the two answers, not a timing of the tick; the tick's own numbers
+are the integrator's, in the table above.
+
+**`tick-decision` — prediction met on both sides.** The base run answers that
+"every gate that could block an attempted start lives *inside* `wave.start`"
+and that `guard.py:1182` has "only pre-filters". The branch run answers that
+the loop's decision is `startable.start_or_why_not` and lists the gates it
+stands in front of — the provider cap (`:184`), a model hold (`:187`),
+`capacity.room` (`:189`), `daily_quota.can_start` (`:194-196`) — and names
+`wave.start` at `wave.py:1540` as "the product's own launch path it stands in
+for". That is the predicted difference, in the agent's own words.
+
+**`tick-deferred` — prediction met on both sides.** The base run concludes a
+held task "records *which* tasks were left" in a "bare `None`, with no reason
+attached to the return value", and that the hold reasons are "report level,
+not per run". It also reports that `delfin/agent/swarm/startable.py` "does not
+exist in this checkout … `grep -rn "startable" delfin/agent/swarm/` returns
+nothing" — correct for the base. The branch run answers that "a held run
+leaves exactly one reason — `start_deferred` — and it is never empty when set",
+cited to `tests/test_a_tick_does_not_pay_for_a_start_that_cannot_start.py:170`.
+
+**Reach.** The gate requires a call on a file this branch changed. Both branch
+logs reach both changed product files:
+`delfin/agent/swarm/startable.py` 11 and 9 times,
+`delfin/agent/swarm/guard.py` 13 and 13 times; the `tick-deferred` branch log
+also reads the test at 8 references. The base `tick-decision` log has
+`startable.py` 0 times — the file is not there.
+
+**One thing the runs show that is not a defect in this bundle.** Both branch
+answers name a real remaining gap: `mcp_server.py:75` (an explicit `wave_start`
+request) and `rework.py:607` (a recorded REWORK verdict) still call
+`wave.start` directly, not through this filter. The question asked was about
+the tick's loop, and that is the path this bundle changes — the two other
+callers are out of scope for this package and are not claimed as covered.
+
+
 ## What I did NOT do, and why
 
 * **I did not run the consuming suites or the full suite.** The land stage's
@@ -218,8 +318,8 @@ work.
 * **I did not take the second arm's mechanism** (`start_backoff`): the report
   measured it slower than the base on the same state (822.9 ms median against
   661.7 ms) because it recomputes a per-run fingerprint every pass.
-* **I did not resolve any merge hunk three-way**, because there were none; see
-  the merge row above.
+* **I did not resolve the first merge three-way**, because it had no conflict.
+  The second merge had exactly one, the `import` line, and is described above.
 
 The **full test suite is CI's**: it runs on the pull request this branch
 becomes, not here.
