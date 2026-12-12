@@ -210,6 +210,11 @@ _KINDS = {
     # The administrator's managed policy (managed_policy.py).
     "managed_policy_deny": ("🏛", "Refused by the managed policy"),
     "managed_policy_ask":  ("🏛", "Asked by the managed policy"),
+    # A rule matcher that raised: the call was refused because no rule
+    # could be checked (fail closed, api_client).
+    "managed_policy_unchecked": ("🏛", "Refused: managed policy could not be checked"),
+    "only_allow_unchecked":     ("🏛", "Refused: allow-only rules could not be checked"),
+    "secret_link_unchecked":    ("🔑", "Refused: secret link could not be checked"),
     # MCP dispatch bypasses the native executor, so its refusals are their
     # own kinds.
     "plan_mode_mcp":     ("📝", "Plan mode: MCP tool refused"),
