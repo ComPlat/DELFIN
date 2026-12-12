@@ -205,13 +205,16 @@ def test_the_installer_route_lands_in_the_tests_own_root_not_the_hosts():
     """The same path has a second spelling, and it is the one left behind.
 
     ``runtime_setup.get_user_qm_tools_dir()`` (runtime_setup.py:500) is
-    what the settings tab renders as "Installs into ..."
-    (tab_settings.py:4345) and what ``stage_packaged_qm_tools()`` copies
-    into when a person presses Prepare (tab_settings.py:2170). It carries
-    the same ``Path.home() / ".delfin" / "qm_tools"`` formula in a second
-    module, so a fixture that redirected only the resolver left this one
-    answering the user's real copy — a test driving the Prepare button
-    wrote into the developer's tool root while claiming to be isolated.
+    what ``stage_packaged_qm_tools()`` calls (runtime_setup.py:1193), so a
+    person who presses Prepare (tab_settings.py:2170) copies into it. It
+    carries the same ``Path.home() / ".delfin" / "qm_tools"`` formula in
+    the second module, so a fixture that redirected only the resolver left
+    this one answering the user's real copy -- a test driving the Prepare
+    button wrote into the developer's tool root while claiming to be
+    isolated. This test covers that call chain, not the settings tab's
+    ``Installs into ...`` line (tab_settings.py:4345), which reads its own
+    by-name import (tab_settings.py:26) and is not redirected: it is a
+    display string that no test asserts on.
 
     Fails on any tree where only ``get_user_qm_tools_root`` is
     redirected, and on a tree with no fixture at all: the answer is the

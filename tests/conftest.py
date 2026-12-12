@@ -1622,10 +1622,13 @@ def _the_host_qm_tools_root_stays_out_of_the_test(request, tmp_path, monkeypatch
     which does not exist unless the test creates it -- so
     ``get_qm_tools_root()`` falls back to the packaged copy, the same
     answer on every host. ``runtime_setup.get_user_qm_tools_dir()``, the
-    second spelling of the same path (the installer route the settings
-    tab renders and stages into), answers the same directory, because a
-    redirect that covered only the resolver left the Prepare button
-    copying into the user's real copy. A test that needs tools asks for
+    second spelling of the same path, answers the same directory: it is
+    what ``stage_packaged_qm_tools()`` calls (runtime_setup.py:1193), so
+    the Prepare button's copy now lands in the test's own root. The
+    settings tab's ``Installs into ...`` line is NOT redirected and still
+    shows the host's path: ``tab_settings`` imports the getter by name
+    (tab_settings.py:26), so patching ``runtime_setup`` does not reach it.
+    That is display only, and no test asserts on it. A test that needs tools asks for
     the named ``qm_tools_root`` fixture (its ``bin/`` ready for stubs); a
     test that genuinely wants the host's copy says so with
     ``@pytest.mark.real_qm_tools_root``. A test that moves
@@ -1673,10 +1676,12 @@ def _the_host_qm_tools_root_stays_out_of_the_test(request, tmp_path, monkeypatch
     original = qm_runtime.get_user_qm_tools_root
     # The same formula exists a second time, in the installer route:
     # runtime_setup.get_user_qm_tools_dir() (runtime_setup.py:500) is what
-    # the settings tab renders ("Installs into ...", tab_settings.py:4345)
-    # and what stage_packaged_qm_tools() copies into when the Prepare
-    # button is pressed (tab_settings.py:2170). Redirecting only the
-    # resolver left that spelling pointing at the user's real copy.
+    # stage_packaged_qm_tools() calls (runtime_setup.py:1193), which the
+    # Prepare button reaches (tab_settings.py:2170). Redirecting only the
+    # resolver left that spelling pointing at the user's real copy. The
+    # settings tab's "Installs into ..." line (tab_settings.py:4345) reads
+    # its own by-name import (tab_settings.py:26) and is NOT redirected;
+    # it is a display string no test asserts on.
     original_dir = runtime_setup.get_user_qm_tools_dir
 
     def _user_root(_o=original):
