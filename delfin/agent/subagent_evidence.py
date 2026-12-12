@@ -78,9 +78,12 @@ _READ_TOOL_NAMES = frozenset({
 _TEST_TOOL_NAMES = frozenset({"run_tests", "pytest"})
 
 # Tool-input keys that carry a file target.
+# No trailing comma on the last element, on purpose: these tuples are read
+# element-wise, and a magic trailing comma turns a dropped last element into
+# `"directory", ,` -- invalid Python -- whenever one is deleted mechanically.
 _PATH_INPUT_KEYS = (
     "path", "file_path", "filepath", "file", "paths", "files",
-    "notebook_path", "target", "directory", "dir",
+    "notebook_path", "target", "directory", "dir"
 )
 
 # Loose path-ish token used to harvest file names out of command strings and
@@ -165,7 +168,7 @@ def _readable_output(out) -> str:
 # seen a file nobody read.
 _FAILED_READ_MARKERS = (
     "(file not found)", "(empty file)", "(no matches)", "(binary file)",
-    "file not found", "no such file", "permission denied",
+    "file not found", "no such file", "permission denied"
 )
 
 
