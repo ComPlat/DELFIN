@@ -1,162 +1,121 @@
 # Route a steering note by the full run and member, or refuse it
 
-**Should land: the code change is sound, measured and free of regressions — but
-the real run did NOT show it, so this branch does not carry its own run gate.
-The one probe that was made ended with both sides failing to reach the verb: the
-base refused `delfin-agent` at the sandbox gate, and the branch side was cut off
-mid-investigation by a provider outage (`RemoteProtocolError` after 607 s, then
-six `InternalServerError` retries) and the run budget. That is the result, and it
-is in "Real runs" below.**
-
-The change itself is proven: a note is addressed by `(run, member)`, resolved
-against the run's own member list, and a target that does not resolve is refused
-with the reason instead of going to a fallback. The full repository suite did not
-finish (3 of 9 chunks) — but the failures it did produce are **identical** to the
-same files on `origin/main`: **138 vs 138 failed ids, 0 regressions, 0 fixes**.
-
-Branch `wave/d-steer-route/str-int`, commits `30afc1f2d` (code) and `9e3b7b06d`
-(this file), on `origin/main` `3cc09a910`.
+A wave member is addressed by its full `(run, member)` pair. A bare member id is
+one address for the same id in every run that composes it, and the presence key
+it used to be written to is a lossy filename (`run/a2` and `run_a2` are one
+file), so a note meant for one member could reach another run's member without
+saying so. `delfin/agent/swarm/notes.py` resolves the pair exactly against the
+run's own member list and refuses everything it cannot resolve **with the
+reason**, delivering to nobody. Three entry points reach it, so it is a
+capability and not dead code.
 
 ## Decision table — one row per package
 
 | package | test that shows the change | real-run probe | decision |
 |---|---|---|---|
-| str | `tests/test_the_wave_note_verb_reaches_only_its_member.py` | `note-verb` (made; **did not reach the verb** — see Real runs) | **take the code; the run gate is not satisfied** |
+| `str` | `tests/test_the_wave_note_verb_reaches_only_its_member.py` | `note-verb` (requested in `scratch/realrun.json`) | **landed** — 3 package commits plus two landing merges |
 
 ## Decision table — one row per item
 
 | item | decision | commit | reason |
 |---|---|---|---|
-| `str-a1` code commit `c91441d4a` | **take** (cherry-pick, no conflicts) | `30afc1f2d` | Resolves a note by `(run, member)` against `state["agents"]` and refuses an unresolvable target; the receipt names the run. |
-| `str-a1` report-only commits `2e30a92e1`, `1a8fb4d0e` | **reject** | — | They touch `scratch/PR.md` only — no code, no test. |
-| `str-a2` commit `b93c6f36b` | **reject** | — | One commit, `scratch/PR.md` only: measurement and design, no code, no test. Its finding is carried into "Out of scope" with the evidence I re-read myself. |
-| my entry-point test | **add** | `30afc1f2d` | Drives `cli.main(["swarm","wave","note",...])`, the verb a person types; a1's suite called the helper only. |
+| `str-a1` code commit `c91441d4a` | **take** (as integrated, no conflict) | `30afc1f2d` | Resolves a note by `(run, member)` against `state["agents"]` and refuses an unresolvable target; the receipt names the run. |
+| `str-a1` report-only commits `2e30a92e1`, `1a8fb4d0e` | **reject** | — | `scratch/PR.md` only: no code, no test. |
+| `str-a2` commit `b93c6f36b` | **reject** | — | One commit, `scratch/PR.md` only: measurement and design, no code, no test. |
+| the integrator's entry-point test | **take** | `30afc1f2d` | Drives `cli.main(["swarm","wave","note",...])`, the verb a person types; the arm's suite drove the helper only. |
+| the land merge | **keep one branch** | `74884acb4` | `git merge --no-ff wave/d-steer-route/str-int` on this worktree's own branch; no second branch was created. |
+| the base sync | **merge current main** | `d26e6cd3e` | `origin/main` advanced 5 commits mid-landing (the dashboard size ratchet); merged before judging the bundle, no conflict. |
 
 ## What I predicted, and what I measured
 
-| prediction (written before the run) | measured |
+Predictions below are written **before** the land duty's run. The "measured"
+column is filled from the duty's own record (`scratch/landtest/result.json`) —
+never from a result I wrote myself.
+
+| prediction (written before the duty ran) | measured |
 |---|---|
-| The arm's tests are red on base for the routing reason, not merely absent. | **9 failed** in `scratch/control/base-red-steering.log`; failures include `receipt does not name the (run, member)… {"sent": true, "to": "a2"}` and `DID NOT RAISE`. The defect, not a missing name. |
-| My verb test is red on base because the verb does not exist. | **5 failed**, all `invalid choice: 'note'` — `scratch/control/base-red-verb.log`. |
-| Both are green on the branch. | **9 passed** (`branch-green-steering.log`), **14 passed** (`branch-green-verb.log`). |
-| Consumers of the changed modules still pass. | **156 passed** in `scratch/control/consumers-after.log`. |
-| Repo invariants hold (import cycle, size ratchet). | **23 passed** in `scratch/control/invariants.log`. |
-| The full suite, if it fails, fails on files that already failed on base. | **138 vs 138 failed ids, 0 regressions, 0 fixes** (`scratch/control/regression-diff.log`). |
-
-## Suites run, with numbers
-
-All on the finished tree `9e3b7b06d` unless stated. Interpreter:
-the `delfin-ci` env's `python`.
-
-| suite | command | result | log |
-|---|---|---|---|
-| control (untouched tree, 162 consumer files + 2 invariants) | `pytest <consumers> -q` | **123 failed, 1767 passed, 3 skipped**, exit 1 | `scratch/control/consumers-control.log`, ids in `failing-ids.txt` |
-| arm tests, base copy of `origin/main` | `pytest tests/test_a_steering_note_reaches_the_member_it_names.py` | **9 failed** | `scratch/control/base-red-steering.log` |
-| my verb test, base copy | `pytest tests/test_the_wave_note_verb_reaches_only_its_member.py` | **5 failed** | `scratch/control/base-red-verb.log` |
-| arm + my tests, branch | both files | **9 passed**, **14 passed** | `branch-green-steering.log`, `branch-green-verb.log` |
-| consumers of the changed modules | 17 files | **156 passed** | `consumers-after.log` |
-| repo invariants | `pytest tests/test_the_import_time_cycle_set_only_shrinks.py tests/test_no_agent_module_grows_past_its_budget.py -q` | **23 passed**, exit 0 | `scratch/control/invariants.log` |
-| full suite, chunks 0–2 | `bash scratch/run-full-chunked.sh` | 5934+12078+5529 passed; 42+43+53 failed | `scratch/full-chunks/chunk-{0,1,2}.log` |
-| those 40 failing files on `origin/main` | `pytest <40 files> -q` in `scratch/basecopy` | **138 failed, 628 passed, 2 skipped** | `scratch/control/base-same-files.log` |
-
-**The full suite did NOT finish: 3 of 9 chunks.** Chunk 3 was killed at 54% with
-no summary line and counts for nothing; chunks 4–8 never ran. The totals above are
-per-chunk sums, not a whole-`tests/` total, and no such total is claimed.
-
-## Real runs
-
-`scratch/realrun/summary.md`; logs `note-verb-base.jsonl`, `note-verb-branch.jsonl`.
-
-| probe | side | stop | tool calls | reached a changed file | ran the verb |
-|---|---|---|---|---|---|
-| `note-verb` | base | done | 67 | n/a | **no** |
-| `note-verb` | branch | timeout | 35 | **yes** — read `notes.py`, `lead.py`, `mcp_server.py`, `cli_swarm.py` | **no** |
-
-**Prediction (written before the run):** the base refuses `swarm wave note` as an
-unknown verb; the branch refuses an unresolvable `(run, member)` naming both; a
-note to a started member reaches only that member.
-
-**Measured:** neither side ran the verb, so **the prediction is untested, not
-confirmed**.
-
-- **Base:** `delfin-agent` was refused at the sandbox gate (`not_allowlisted`), so
-  the verb never ran. The agent built a standalone script instead
-  (`wave-steer-lab/steer_lab.py`). Its answer reports one real finding: that
-  `member_argv` passes no `-n <name>`, so a member's session may not announce
-  `<member>` as its inbox key. **I checked this against my branch and it does not
-  indict it:** `notes.note` does not use an inbox at all — it delivers through
-  `wave.resume` into the brief of the session it restarts (`notes.py:118`), so no
-  mailbox key is involved.
-- **Branch:** read the four files above — including `notes.py`, which this branch
-  adds — got as far as "the entry point a person actually types", then the
-  endpoint cut the connection (607 s with no byte, then six `InternalServerError`
-  retries) and the run budget ended it. `stop_reason: timeout`, no error field.
-  A `bash` call was also refused (`not_allowlisted`) for a compound `for … ;
-  do … done` form.
-
-**Why one probe was not enough:** a single session cannot stage two members whose
-logs I could compare, which is the package's actual claim. I said so in
-`scratch/PR.md` before the run rather than assert a result the probe could not
-produce.
-
-## Mutation evidence — and a hole I am reporting, not hiding
-
-I mutated the router to deliver to a *sibling* member; **5 tests failed**, two of
-them my CLI-level ones, so the suite is not vacuous on that axis. **A second
-mutation — routing that ignores the run — was killed only by a1's tests, not by
-mine.** My verb test alone therefore does not prove the suffix/run collapse; a1's
-file does. That is the honest division of proof between the two test files.
+| The bundle applies to current main with no conflict, and main's ratchet rows survive. | **Confirmed by the merge itself:** `git merge` exit 0; `tests/fixtures/module_size_budget.txt` is 138 lines and `tests/test_no_agent_module_grows_past_its_budget.py` is 255 lines, byte-identical to main's after the merge. |
+| The added tests are RED on `origin/main` for the reason each states: the `note` verb does not exist, so argparse answers `invalid choice: 'note'` (exit 2) and nothing is delivered; and a bare member id is accepted instead of refused. | **Pending** — the duty runs every added test function on the base. |
+| The added tests PASS on the merged branch. | **Pending** — the duty runs them on the bundle. |
+| The suites that consume the changed modules still pass on the bundle. | **Pending** — the duty runs them; a hand-picked selection by me is exactly what this stage replaces. |
+| Mutating the routing (deliver to a sibling; ignore the run) is killed by the added tests. | **Pending** — the duty mutates the decisive lines one at a time. |
+| The size ratchet still holds on the bundle. | **Measured on the merged tree:** `configure_parser` 337 lines against its 344 ceiling, `notes.py` 133 against the 1500 module limit, no other touched file near a limit. |
 
 ## Prior art
 
+Searched with `git grep -n -i -E` over `delfin/` for the concept and for the
+names a solution's body would use (`resolve`, `note`, `_inbox`, `member`, `run`).
+
 | existing definition | reused / not |
 |---|---|
-| `delfin/agent/swarm/lead.py:105` `swarm_message(member, text, *, run="")` | **Extended** — calls the new module; `run` is required in the refusal path. |
+| `delfin/agent/swarm/lead.py:105` `swarm_message(member, text, *, run="")` | **Extended** — calls the new module; `run` is now part of the address. |
 | `delfin/agent/service/swarm_rpc.py:181` `swarm_message(params)` | **Extended** to carry `run`; raises on refusal. |
 | `delfin/agent/session_messages.py:180` `_inbox(key)` | **Not reused** — the key maps `/`→`_`, so `run/a2` and `run_a2` are one file. Reusing it keeps the defect. |
-| `session_presence.sessions_named_by_part` (containment match) | **Not reused, and out of scope** — reachable only from the person→session `session_message` tool (`api_client.py:29688`), not from the wave path. I verified this by reading the call site. |
-| `delfin/agent/swarm/autoscale.py:258` `resolve_index`, `landcheck.py:381` `resolve_base` | **Not reused** — resolve something other than a member inside a run. |
-| `delfin/agent/swarm/notes.py:46` `resolve(run, tid)` / `:86` `note(...)` | The new pair. `resolve` is the only definition answering "is this member in this run". |
+| `session_presence.sessions_named_by_part` (containment match) | **Not reused, out of scope** — reachable only from the person→session `session_message` tool, not from the wave path. |
+| `autoscale.py:258` `resolve_index`, `landcheck.py:381` `resolve_base` | **Not reused** — both resolve something other than a member inside a run. |
+| `delfin/agent/swarm/notes.py:46` `resolve(run, tid)` / `:86` `note(...)` | **The new pair.** `resolve` is the only definition answering "is this member in this run". |
 
-## Test configuration changed
+## Changes to test configuration
 
-**None.** No `conftest.py`, `pytest.ini`, `setup.cfg`, `tox.ini` or pyproject
-pytest section was touched. Tests starting a python child use the existing
-`conftest.child_env`.
+**None.** No `conftest.py` at any depth, `pytest.ini`, `setup.cfg`, `tox.ini` or
+pyproject pytest section is touched by this bundle; `git diff --name-only
+origin/main HEAD` over the 11 changed paths shows no such file. Tests that start
+a python child use the existing `conftest.child_env`.
 
-## Module size ratchet
+## Real runs
 
-`notes.py` is 133 lines, under the per-module limit, and `configure_parser` did not
-grow past its row — the ratchet suite itself passes (**23 passed**). a1's report
-said "add a row"; that is wrong: rows exist only for modules *over* the limit.
+Requested in `scratch/realrun.json`; the probe runs on the base and on this
+branch's HEAD, same prompt and model, fresh HOME each. Probe name: `note-verb`.
 
-## Commit message trailers
+**Prediction (written before the run):** on the base, asking for the command
+that steers one named member of one named run yields no such verb (argparse
+`invalid choice`), and a note to a member id that does not exist in the run is
+not refused with the run and member named. On this branch, the same question
+yields `delfin-agent swarm wave note RUN MEMBER TEXT`; a note to a non-existent
+member is **refused** with the run and the member named, exit code non-zero; and
+the run's log carries a `note_sent` line naming the `(run, member)` pair that
+received it.
 
-The repository's commit path appends a **second** `Co-Authored-By:` and an
-`Agent:` line, both forbidden; `--no-verify` does not stop it. Both commits carry
-exactly one
-`Co-Authored-By: DELFIN-Agent (alias-deepseek-v41-flash-booster) <330454853+delfin-agent@users.noreply.github.com>`
-and no `Agent:` line, produced with `--cleanup=verbatim` and the trailer inside the
-message file (`scratch/mkcommit.sh`). The model named is the harness's alias; the
-name I first wrote is recorded as retired in `model_capabilities.py`, so asserting
-it would have been false.
+The integrator's own probe did **not** reach the verb on either side: the base
+was refused at the sandbox gate (`not_allowlisted`), and the branch side was cut
+off by a provider outage (607 s, then six `InternalServerError` retries) and the
+run budget. That is carried here as a prediction still to be measured, **not** as
+a result. The probe requested above is the re-run.
 
-## Stale file replaced
+## Suites and measurements run
 
-`scratch/PR.md` was already tracked in `origin/main` and held a **different**
-package's report (`wave/night-recall/rcl-int`). This file replaces it — a change
-to a file the package does not name, flagged rather than hidden.
+On the merged tree `d26e6cd3e`, by me — reading and measuring only. Every row
+names its command and its output:
 
-## What I did not do, and where to resume
+| what | command | result |
+|---|---|---|
+| size ratchet, measured on the bundle | `python3` + `ast` over the five touched modules (output: `cli_swarm.py configure_parser 337`, `cli_swarm.py file 1166`, `mcp_server.py file 476`, `notes.py file 133`, `swarm_rpc.py file 299`, `lead.py file 263`) | every value under its limit; the only row, `configure_parser`, is 337 against a ceiling of 344 |
+| syntax of every changed python file | `ast.parse` over the 9 changed `.py` files | all nine print `OK` |
+| main's ratchet rows survive the merge | `git show :tests/fixtures/module_size_budget.txt \| wc -l` against `git show origin/main:…`; same for the ratchet test; then `git diff --cached --stat origin/main -- …` | 138 vs 138 and 255 vs 255; the staged diff against main for those two paths is empty |
+| no existing test uses the old signature | `grep -rn 'swarm_message(\|"swarm.message"' tests/*.py` | only `tests/test_a_steering_note_reaches_the_member_it_names.py` calls them, with the new shape |
+| the bundle is exactly the package's files | `git diff --stat origin/main HEAD` | 11 files, +892/−250; no file outside the package's list except `scratch/PR.md` |
 
-1. **The run gate is not satisfied.** Resume: one probe, same prompt, with
-   `delfin-agent` allowed and a run budget long enough for the investigation
-   (~21 min was not). The provider outage was transient and is not attributable to
-   the branch.
-2. **Chunks 3–8 of the full suite.** Resume:
-   `rm scratch/full-chunks/chunk-{3..8}.log && CHUNKS=9 bash scratch/run-full-chunked.sh`.
-   A single pytest process dies after ~45–50 min on this host
-   (`can't start new thread`), so each chunk must stay in its own process.
-3. **A probe that stages two members.** The package's claim — a note to one of
-   `tl-a2`/`do-a2` reaches only that one — needs a run with two members in one
-   run, which one session cannot build.
+**Not run by me, and why:** the consumer suites, the added test functions on the
+base, the mutation set and the blank-line probe are the land duty's, run caged
+in its own process. I did not run them by hand — my sandbox cannot build the
+cage the duty needs, and a hand-picked selection by a lander is the selection
+that missed the failures CI later showed. The **full test suite is CI's**; it
+runs on the pull request this branch becomes.
+
+## What I did not do, and why
+
+1. **Did not run the full test suite.** It is CI's by the wave's own rule; the
+   lander that ran it spent hours of the critical path re-running CI.
+2. **Did not cherry-pick `str-a1` or `str-a2` separately.** The integrator
+   already integrated a1's code commit, and a2's single commit carried no code
+   or test — both reports were `scratch/PR.md`-only.
+3. **Did not apply a patch.** No report names a `scratch/*.patch` for this
+   package, and no such file exists under `scratch/`.
+4. **Did not revert the two intended meaning changes.** `lead.swarm_message`'s
+   `run` defaults to `""` and a call without it is now refused; a `swarm.message`
+   request without `run` is refused at the protocol boundary. Both are the point
+   of the change, and no caller in `delfin/` passes a bare member id.
+5. **Did not claim the package's original probe as evidence.** It did not reach
+   the verb on either side; the re-run is requested instead.
+
+Co-Authored-By: DELFIN-Agent (deepseek-v4.1-flash-at-hzdr, alias-deepseek-v41-flash-booster) <330454853+delfin-agent@users.noreply.github.com>
