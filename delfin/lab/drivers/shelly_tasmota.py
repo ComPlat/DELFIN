@@ -103,14 +103,15 @@ def _auth_ref(device) -> Optional[tuple[str, str]]:
     if scheme != "cred" or not name:
         raise DriverError(
             f"{device.id}: secret_ref must be 'cred:<name>'")
-    from delfin.agent import credentials as _cred
-    try:
-        value = _cred._stored_value(name)
-    except Exception as exc:
-        raise DriverError(f"{device.id}: the device credential could not be "
-                          f"read ({type(exc).__name__})") from None
+    from delfin.agent.credential_read import read_credential
+    # The store alone: a manifest that names ``cred:<name>`` names the store,
+    # and an environment variable must not shadow what the device declared.
+    # ``read_credential`` turns a damaged store into "" rather than raising,
+    # so the refusal below is the one every absent case takes -- still
+    # fail-closed, still without the reference or a value in the message.
+    value = read_credential(name, store_only=True)
     if not value:
-        raise DriverError(f"{device.id}: the device credential is empty; "
+        raise DriverError(f"{device.id}: the device credential is not set; "
                           "refusing to connect")
     user, sep, pw = str(value).partition(":")
     if not sep:

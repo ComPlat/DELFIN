@@ -72,7 +72,6 @@ clone-size	167	delfin/esd_module.py::_populate_fluor_jobs|delfin/esd_module.py::
 clone-size	164	delfin/dashboard/tab_calculations_browser.py::create_tab._json_split_path|delfin/dashboard/tab_remote_archive.py::create_tab._json_split_path
 clone-size	160	delfin/dashboard/tab_calculations_browser.py::create_tab._parse_calc_table_preset_text|delfin/dashboard/tab_remote_archive.py::create_tab._parse_table_preset_text
 clone-size	158	delfin/config.py::OCCUPIER_parser|delfin/config.py::read_control_file
-clone-size	151	delfin/agent/web_tools.py::_brave_search|delfin/agent/web_tools.py::_google_cse_search
 clone-size	151	delfin/dashboard/structure_editor.py::build._path_then_orca._work._watch|delfin/dashboard/structure_editor.py::build._saddle_from_here._work._watch
 clone-size	151	delfin/dashboard/tab_settings.py::create_tab._conda_install_tool|delfin/dashboard/tab_settings.py::create_tab._conda_update_tool
 clone-size	151	delfin/tools/adapters/xtb.py::XtbGoatAdapter.execute|delfin/tools/adapters/xtb.py::XtbOptAdapter.execute
@@ -180,6 +179,7 @@ clone-size	60	delfin/dashboard/tab_calculations_browser.py::create_tab.calc_prev
 family	credential_read	delfin/agent/api_client.py::APIClient.__init__
 family	credential_read	delfin/agent/api_client.py::OpenAIClient.__init__
 family	credential_read	delfin/agent/api_client.py::create_client
+family	credential_read	delfin/agent/credential_read.py::read_credential
 family	credential_read	delfin/agent/credentials.py::adopt_from_environment
 family	credential_read	delfin/agent/credentials.py::held_secret_values
 family	credential_read	delfin/agent/credentials.py::load_credential
@@ -206,7 +206,6 @@ family	credential_read	delfin/agent/web_tools.py::_known_secret_values
 family	credential_read	delfin/agent/web_tools.py::keyed_engines_configured
 family	credential_read	delfin/cli_voila.py::_launch_token
 family	credential_read	delfin/cli_voila.py::main
-family	credential_read	delfin/dashboard/__init__.py::create_dashboard
 family	credential_read	delfin/dashboard/local_runner.py::_delfin_version_string
 family	credential_read	delfin/dashboard/tab_agent.py::create_tab._on_refresh_models
 family	credential_read	delfin/doctor.py::_stored_key

@@ -117,7 +117,13 @@ def contact_email() -> str:
 
 
 def _credential(name: str) -> str:
-    return web_tools._credential(name)
+    """The shared reader, as this module's own name for it.
+
+    Kept as a function rather than an alias so a test that replaces
+    ``scholarly_sources._credential`` still replaces every read below.
+    """
+    from delfin.agent.credential_read import read_credential
+    return read_credential(name)
 
 
 # --- small helpers ---------------------------------------------------------------
