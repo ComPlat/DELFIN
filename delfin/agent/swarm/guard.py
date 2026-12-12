@@ -1168,11 +1168,7 @@ def _tick(start_tasks: bool) -> dict:
     # same place; otherwise the freed place went to the next run's start
     # loop and the queued resume waited behind a younger task (2026-12-01).
     did["resumes"] = []
-    # The swarm-wide facts ``startable.why_not`` asks about, read ONCE a pass:
-    # the live members (``_tick`` already read them for the CPU share above) and
-    # ``agent.swarm``. A run's own loop then costs no extra walk of the root.
-    everyone = wave.live_members()
-    cfg = wave.settings()
+    everyone, cfg = wave.live_members(), wave.settings()
     for run in wave.runs_oldest_first():
         rd: dict = {}
         try:
@@ -1186,28 +1182,7 @@ def _tick(start_tasks: bool) -> dict:
         if start_tasks and state.get("driven") is True:
             try:
                 tasks = json.loads((wave.run_dir(run) / "tasks.json").read_text())
-                waiting = [t for t in tasks if t["id"] not in state["agents"]]
-                # Asking the cheap question first (``swarm/startable.py``): a
-                # start that could launch nothing pays for the whole start --
-                # validation, two git calls, the deny-pattern ``ls-tree``, a
-                # task-list write -- and the pass did that for every run, every
-                # tick (measured 2026-12-08: ~97 s of a ~126 s pass). The
-                # filter is asked against what this pass already read, so it
-                # cannot answer from a stale memory of the swarm.
-                why_not = ""
-                if waiting:
-                    why_not = startable.why_not(tasks, state["agents"],
-                                                everyone, cfg)
-                if waiting and not why_not:
-                    rd["started"] = wave.start(run, tasks, state.get("repo") or ".", wait=False)["started"]
-                    if rd["started"]:
-                        # A member this pass launched changes the count the
-                        # NEXT run's question is answered from.
-                        everyone = wave.live_members()
-                elif waiting:
-                    # Said, never silently dropped: a run held back has to be
-                    # readable in the pass's own report.
-                    rd["start_deferred"] = why_not
+                rd.update(startable.start_or_why_not(run, tasks, state, everyone, cfg))
             except (OSError, ValueError, wave.WaveError, subprocess.CalledProcessError) as exc:
                 rd["start_error"] = str(exc)[:300]
         if state.get("stages"):

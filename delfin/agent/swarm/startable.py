@@ -84,6 +84,29 @@ def _members_by_provider(live: list[dict]) -> dict:
     return out
 
 
+def start_or_why_not(run: str, tasks: list[dict], state: dict, live: list,
+                     cfg: dict) -> dict:
+    """The pass's start step for one run, as the report it wrote.
+
+    ``{}`` when the run has no waiting task; ``{"started": [...]}`` when the
+    start was worth paying for; ``{"start_deferred": why}`` when it was not. A
+    place taken here is appended to ``live`` (the caller's list, read once a
+    pass), so the next run is answered against the swarm as it now is.
+    """
+    waiting = [t for t in tasks if t["id"] not in state["agents"]]
+    if not waiting:
+        return {}
+    why = why_not(tasks, state["agents"], live, cfg)
+    if why:
+        # Said, never dropped: a run held back is readable in the pass report.
+        return {"start_deferred": why}
+    out = {"started": wave.start(run, tasks, state.get("repo") or ".",
+                                 wait=False)["started"]}
+    live.extend(m for m in wave.live_members()
+                if (m["run"], m["id"]) not in {(x["run"], x["id"]) for x in live})
+    return out
+
+
 def why_not(tasks: list[dict], agents: dict, live: list[dict], cfg: dict) -> str:
     """Why ``wave.start`` for this run would launch nothing, or ``""`` when it
     could (and is therefore worth its cost).
