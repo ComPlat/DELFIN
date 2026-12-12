@@ -53,6 +53,8 @@ import time
 from pathlib import Path
 from typing import Any, Iterable
 
+from .approval import refuse_launch  # circular-safe: approval imports wave lazily
+
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._-]{0,63}(\.final)?$")
 _PUSH_NOWHERE = "file:///nonexistent/wave-members-commit-locally-only"
@@ -1304,6 +1306,7 @@ def _worktree_back(repo: Path, wt: Path, branch: str, base: str) -> None:
 
 
 def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
+    refuse_launch(run)                # a held staged rework wave launches nothing
     cfg = settings()
     tid = task["id"]
     d = run_dir(run)
@@ -1545,6 +1548,7 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
     after an interruption continues. Returns ``{"started": [...], "waiting": [...]}``."""
     _refuse_on_a_login_node()
     _sweep_real_runs()
+    refuse_launch(run)                       # the one start path, every caller
     tasks = validate_tasks(tasks)
     repo = Path(repo).resolve()
     _git(repo, "rev-parse", "--git-dir")
@@ -1561,10 +1565,7 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
     caps = {str(k): int(v) for k, v in (cfg["provider_caps"] or {}).items()}
     d = run_dir(run)
     d.mkdir(parents=True, exist_ok=True)
-    if not (d / "tasks.json").exists() and cfg.get("harness"):
-        record_harness = refresh_harness(cfg)        # a new run: the harness on main
-    else:
-        record_harness = None
+    record_harness = refresh_harness(cfg) if cfg.get("harness") and not (d / "tasks.json").exists() else None  # a new run: harness on main
     with _state_lock(run):
         st = load_state(run)
         _write_task_list(d, _merged_task_list(d, tasks, st["agents"]))
@@ -2268,7 +2269,6 @@ def _size_view() -> dict:
         return autoscale.view()
     except Exception as exc:      # a size view must never break status
         return {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
-
 
 
 # -- events ------------------------------------------------------------------------
