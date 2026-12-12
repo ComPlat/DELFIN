@@ -1498,6 +1498,7 @@ def create_tab(ctx):
         orca_uploaded_files_label.value = '<i>Drag & drop files here (e.g. .gbw, .xyz, .hess)</i>'
         update_orca_molecule_view()
         update_orca_preview()
+        update_orca_preview()
         state['last_auto_keywords'] = _build_keyword_line()
 
     # -- handlers -------------------------------------------------------
@@ -3131,33 +3132,34 @@ def create_tab(ctx):
         _set_level(new_level)
         # A hand-written '!' line stays the user's own (existing rule); say
         # so, otherwise the switch looks like it did nothing.
+        notes = []
         last_auto = state.get('last_auto_keywords')
         current = orca_preview.value.strip()
         if current:
             m = re.search(r'^(!.*)$', current, re.MULTILINE)
             if m and last_auto and not m.group(1).startswith(last_auto):
-                orca_level_note.value = _mlip_note_text(
-                    '', 'Level changed, but the hand-written keyword line '
-                        'was kept.')
-        elif orca_level.value == 'MLIP':
-            # The solvent note belongs to the Level, not to the pre-opt
-            # checkbox: CPCM/SMD here mean ALPB via xtb, and a named solvent
-            # without xtb runs as the gas phase (with a stand-in warning).
+                notes.append('Level changed, but the hand-written keyword '
+                             'line was kept.')
+        if orca_level.value == 'MLIP':
+            # What the solvent choice means at MLIP, and whether the program
+            # that would run the job is there at all -- said with the level
+            # note, not instead of it, and on every switch: the preview is
+            # usually not empty, so this cannot wait for an empty one.
             paths = _mlip_paths()
             solvent_info = solvent_params(
                 orca_solvent.value
                 if orca_solvation_type.value != 'None' else None,
                 paths.get('xtb_cmd'))
             if not _mlip_progext_usable(paths.get('progext')):
-                orca_level_note.value = _mlip_note_text(
-                    _mlip_install_hint(), 'MLIP: L\u00f6sungsmittel als '
-                    'xTB-ALPB' if solvent_info.alpb else '')
+                notes.append(_mlip_install_hint())
             elif solvent_info.warnings:
-                orca_level_note.value = _mlip_note_text(
-                    '', ' \u2013 '.join(solvent_info.warnings))
+                notes.extend(solvent_info.warnings)
             else:
-                orca_level_note.value = _mlip_note_text(
-                    '', 'MLIP: L\u00f6sungsmittel als xTB-ALPB')
+                notes.append(
+                    'MLIP: L\u00f6sungsmittel als xTB-ALPB')
+        if notes:
+            orca_level_note.value = _mlip_note_text(
+                '', ' '.join(notes))
         update_orca_preview()
         state['last_auto_keywords'] = _build_keyword_line()
     orca_level.observe(_on_level_change, names='value')
