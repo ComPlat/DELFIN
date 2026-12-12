@@ -36,6 +36,13 @@ import pytest
 from delfin import qm_runtime
 from delfin.cli import main as cli_main
 
+#: The tree this test file ships in. A child process inherits the
+#: interpreter, and with it the ambient install's editable finder, which
+#: resolves ``delfin`` to whatever checkout that install points at -- not to
+#: the tree under test. Both are handed to the child explicitly.
+_TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+_REPO_DIR = os.path.dirname(_TESTS_DIR)
+
 
 def test_a_tool_in_the_host_root_cannot_change_what_a_test_resolves(monkeypatch,
                                                                    tmp_path):
@@ -293,6 +300,16 @@ def test_a_marked_test_does_not_read_a_root_the_shell_exported(tmp_path):
     env = child_env(tmp_path)
     env["DELFIN_QM_TOOLS_ROOT"] = str(exported)
     env["DELFIN_QM_ROOT"] = str(exported)
+    # The child is this interpreter, so it also sees the ambient install's
+    # editable finder, which resolves ``delfin`` to whatever checkout that
+    # install points at. Measured on the land stage's real run: the child
+    # imported a tree whose ``delfin.fixtures_store`` did not exist and died
+    # in collection, so this test's verdict depended on the machine instead
+    # of on the tree. Pinning the child to THIS tree is the shape
+    # ``tests/test_a_proxy_in_the_environment_does_not_hide_egress.py`` uses.
+    env["PYTHONPATH"] = os.pathsep.join(
+        [_REPO_DIR, _TESTS_DIR]
+        + ([os.environ["PYTHONPATH"]] if os.environ.get("PYTHONPATH") else []))
 
     done = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
