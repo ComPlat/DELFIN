@@ -9,27 +9,32 @@ decision, `n`, and the pooled mean/min/max over the repeats with the product's
 own bound on the pooled counts — and makes the verb a person types read that
 entry **back** and report what the store actually holds.
 
+## Proof table — the package, the test that shows it, the real run that reached it
+
+| package | test | real run |
+|---|---|---|
+| `rco` — reviewer recall records each repeat set once, and the verb reads it back | `tests/test_a_reviewer_recall_records_its_repeat_set_once.py` | `run-store` |
+
+The test file is **new** in this branch, so it is red on `origin/main` for the
+reason it states (the module has no repeat set to record and no reader) and
+green here. Secondary probes `store-shape` and `verb-line` name the same change
+from the source side; `run-store` is the decisive one because it prints the
+store's own bytes, which wording cannot satisfy.
+
 ## Landing decision — one row per item
 
-| item | decision | commit | reason (one line) |
-|---|---|---|---|
-| `wave/d-recall-once/rco-int` (1 integrator, 6 commits) | **landed** | `be617c75a` … `7ef703da4` | its first line says it should land; merged `--no-ff` as `676eb735d` on top of current `origin/main` |
-| `record(runs)` once per set; one entry with `n`, every repeat, pooled spread | landed (from arm rco-a2) | `be617c75a` | the package's core defect; the store keeps what the table printed |
-| old single-run entries stay readable (`n=1`, mean=min=max) | landed | `be617c75a` | the store is a file on people's machines; a reader must not report them as never measured |
-| `rate_spread` lifted into `review_recall`; `_rates` delegates | landed | `be617c75a` | one spread formula, so the table and the store cannot disagree |
-| pooled pass = `decide` over the pooled counts **and** every repeat met | landed | `be617c75a` | repeats over the same cases are not independent; a good repeat must not outvote a bad one |
-| a set that is not one set (empty / mixed model / mixed digest) refused before writing | landed | `be617c75a` | fail closed; pooling two corpora prints one number for two measurements |
-| the verb reads the entry back and reports the stored `n` + spread | landed (from arm rco-a1, rewired onto a2) | `be617c75a` | a2 shipped `stored_recall` with no production caller; a1 wired it into `review_repeats.main` |
-| `record` stores its roles in `roles()` order | landed (added by the integrator) | `be617c75a` | `record` iterated a set, so the entry's role order followed the hash seed and "the first role" was a different role each run |
-| arm `rco-a1`'s separate `_with_spread`/`record_set` writer | **not landed** | — | a second writer means two entry shapes to keep in step; a2 reuses `record` for single runs and sets |
-| arm `rco-a1`'s `stored_recall` keyed per role with no entry-level `n` | **not landed** | — | the verb would have to re-derive the count from one role's block |
-| arm `rco-a1`'s write per repeat | **not landed** | — | writing the growing set on every repeat rewrites the whole entry each time; one write at the end leaves nothing half-written, and `main` refuses (exit 2) when a repeat raises |
-| `scratch/arms/rco-a1/**`, `scratch/arms/rco-int/**` | **not landed** | — | arm scratch is measurement evidence, not source |
-
-Both arms committed everything they carried: `find scratch/arms -name
-UNCOMMITTED.md` returns nothing, so there is no held-as-dirty member to take.
-No `scratch/integrator-empty.md` exists either, and the integrator branch is 6
-commits ahead of the base — not the zero-commit shape that rule describes.
+- **`wave/d-recall-once/rco-int` (1 integrator, 6 commits)** — **landed**; commit `be617c75a` … `7ef703da4`. its first line says it should land; merged `--no-ff` as `676eb735d` on top of current `origin/main`
+- **`record(runs)` once per set; one entry with `n`, every repeat, pooled spread** — landed (from arm rco-a2); commit `be617c75a`. the package's core defect; the store keeps what the table printed
+- **old single-run entries stay readable (`n=1`, mean=min=max)** — landed; commit `be617c75a`. the store is a file on people's machines; a reader must not report them as never measured
+- **`rate_spread` lifted into `review_recall`; `_rates` delegates** — landed; commit `be617c75a`. one spread formula, so the table and the store cannot disagree
+- **pooled pass = `decide` over the pooled counts and every repeat met** — landed; commit `be617c75a`. repeats over the same cases are not independent; a good repeat must not outvote a bad one
+- **a set that is not one set (empty / mixed model / mixed digest) refused before writing** — landed; commit `be617c75a`. fail closed; pooling two corpora prints one number for two measurements
+- **the verb reads the entry back and reports the stored `n` + spread** — landed (from arm rco-a1, rewired onto a2); commit `be617c75a`. a2 shipped `stored_recall` with no production caller; a1 wired it into `review_repeats.main`
+- **`record` stores its roles in `roles()` order** — landed (added by the integrator); commit `be617c75a`. `record` iterated a set, so the entry's role order followed the hash seed and "the first role" was a different role each run
+- **arm `rco-a1`'s separate `_with_spread`/`record_set` writer** — **not landed**; commit —. a second writer means two entry shapes to keep in step; a2 reuses `record` for single runs and sets
+- **arm `rco-a1`'s `stored_recall` keyed per role with no entry-level `n`** — **not landed**; commit —. the verb would have to re-derive the count from one role's block
+- **arm `rco-a1`'s write per repeat** — **not landed**; commit —. writing the growing set on every repeat rewrites the whole entry each time; one write at the end leaves nothing half-written, and `main` refuses (exit 2) when a repeat raises
+- **`scratch/arms/rco-a1/**`, `scratch/arms/rco-int/**`** — **not landed**; commit —. arm scratch is measurement evidence, not source
 
 ## What this lander measured itself
 
