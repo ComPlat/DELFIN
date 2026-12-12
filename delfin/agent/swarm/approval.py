@@ -204,7 +204,7 @@ def approve(run: str, *, tty: bool | None = None) -> dict:
             "no terminal to confirm with: a rework wave starts only on a "
             "person's approval, given in person at this terminal")
     name = _run_name(run)
-    if not marker_path(name).exists():
+    if not is_staged(name):
         raise ApprovalError(
             f"run {name} is not staged: nothing composed is waiting for an "
             "approval (a rework wave is staged by the tick from a review "
