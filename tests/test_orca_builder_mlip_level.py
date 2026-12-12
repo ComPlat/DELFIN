@@ -486,6 +486,9 @@ def test_level_note_is_empty_after_reset(refs):
 
 
 def test_mlip_template_shows_the_mlip_note(refs):
+    refs['orca_level'].value = 'MLIP'
+    refs['orca_job_type'].value = 'OPT'
+    refs['orca_preview'].value = _keyword_line(refs)
     payload = refs['collect_template_payload']()
     assert refs['orca_level'].value == 'MLIP'
     refs['reset_orca_builder']()

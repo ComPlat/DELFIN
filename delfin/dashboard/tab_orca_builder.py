@@ -1113,9 +1113,6 @@ def create_tab(ctx):
                          'dropped from the keyword line.')
         orca_level_note.value = _mlip_note_text(
             '', ' '.join(n for n in notes if n))
-        # Shown once: the next compose reads an empty suffix, so a later
-        # refresh does not repeat a drop the note already named.
-        state['mlip_level_note_suffix'] = ''
 
     def _mlip_show(text):
         """Show the read-only box with *text*, or hide it (and its header) for None."""
@@ -2465,6 +2462,10 @@ def create_tab(ctx):
             state['last_auto_method'] = _build_method_block()
             return
 
+        # A fresh rebuild starts without a drop note: the one shown belongs
+        # to the rebuild that made it, and nested recomposes keep it until
+        # the next rebuild decides again.
+        state['mlip_level_note_suffix'] = ''
         text = current
         new_kw = _build_keyword_line()
         kw_match = re.search(r'^(!.*)$', text, re.MULTILINE)
