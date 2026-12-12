@@ -1,0 +1,10 @@
+{"probes": [
+  {"name": "label-home",
+   "prompt": "In this checkout, where is the sidebar CSS of the dashboard's agent session list defined, and where is session_label defined? Give the file and line number for each definition, and state the current line count of delfin/dashboard/agent_sessions.py. Read the files to answer; do not guess.",
+   "workspace": "repo",
+   "turns": 14},
+  {"name": "old-path-live",
+   "prompt": "In this checkout, run Python and show me the output of: does `from delfin.dashboard import agent_sessions as AS` expose `_SIDEBAR_CSS`, and is that the real sidebar stylesheet (it contains `.delfin-session-shell`)? Also list the names in delfin/dashboard/ that start with `session_`. Show the command you ran and its actual output.",
+   "workspace": "repo",
+   "turns": 14}
+]}

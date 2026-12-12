@@ -15,11 +15,12 @@ The same choice was made by arm sas-a1, whose report is `scratch/sas/PR.md`
 
 ## Decision table
 
-Final stack, rebased onto origin/main `67bc05906` (4 commits, each with
+Final stack, rebased onto origin/main `67bc05906` (`9` commits, each with
 exactly one `Co-Authored-By:` line for the agent account):
 
 | item | decision | commit | reason |
 |---|---|---|---|
+| **PACKAGE sas** | **TAKE (land)** | `ecebb3ef9` | Test: `tests/test_the_moved_session_list_style_still_answers_on_the_old_path.py` (red on the base -- the module it imports does not exist there; green on this branch). Real-run probe: **`label-home`** (shows the section's home changed) and **`old-path-live`** (shows the old path stayed live). |
 | sas-a1: `session_list_style.py` (1,155 lines, 19 names), 5,485 -> 4,401 | **TAKE** | `ecebb3ef9` | The better-measured arm: it preserves a *rebinding* patch on the old path (`_LABEL_MAX`, `_DOT_CLASSES`, `_REGISTERED_INIT_JS`) through a run-time lookup, which is the hazard `delfin/agent/dev_map.py:865` documents; it moves 19 names vs 10, and its call graph shows 0 calls out of the section |
 | sas-a1: its test `test_the_moved_session_list_style_still_answers_on_the_old_path.py` | **TAKE, one test replaced** | `2d3acbe90` | Its last case read `inspect.getsource(create_tab)` for the moved names -- a mention, not a call. Replaced with a real `create_tab` build (adapted from sas-a2's stronger case) plus its control |
 | sas-a2: `session_chrome.py` (1,008 lines, 10 names), 5,485 -> 4,505 | **REJECT** (superseded) | n/a | Same section, but moves 10 names instead of 19 and does NOT preserve a rebinding patch: `session_dot`/`session_label`/`_register_init_js` read the new module's globals, so `monkeypatch.setattr(AS, "_LABEL_MAX", 10)` stops biting. Its own test only patches `_SIDEBAR_CSS` (read by `create_tab` in the old module's namespace), so it never exercises the gap |
