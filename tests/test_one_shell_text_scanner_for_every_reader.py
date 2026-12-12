@@ -164,6 +164,39 @@ def test_the_dashboard_splitter_is_one_function_for_both_browsers():
     assert split_json_path("") == []
 
 
+def test_the_deny_reader_sees_the_quoted_pipe_the_scanner_keeps_whole():
+    """The one family that must NOT adopt the quote-aware walk.
+
+    ``permission_rules._segments`` decides refusals, so the quoting is the
+    attacker's choice and not the shell's: ``grep 'a|b' f`` has to reach the
+    rule as two commands. The shared word walk is quote-aware by design and
+    keeps it one, which would make the deny reader see FEWER commands -- the
+    fail-open direction. This pins both sides of that divergence so a later
+    "one scanner everywhere" sweep cannot quietly merge them.
+    """
+    from delfin.agent.permission_rules import _segments as deny_segments
+
+    assert deny_segments("grep 'a|b' f") == [["grep", "a"], ["b", "f"]]
+    assert W._scan_word_segments("grep 'a|b' f") == [["grep", "a|b", "f"]]
+
+
+def test_the_read_classifier_answers_none_where_a_shared_walk_would_answer():
+    """``tool_output_hygiene._segments`` keeps STAGES and refuses to describe.
+
+    It returns ``None`` for ``a &`` and ``a > b`` because ``None`` is what the
+    caller acts on -- a segment list there would turn a refusal into a
+    reading. A shared walk that returned a list for those inputs would be a
+    behaviour change in the permissive direction, so this pins the ``None``.
+    """
+    from delfin.agent.tool_output_hygiene import _segments as read_segments
+
+    assert read_segments("a &") is None
+    assert read_segments("a > b") is None
+    # stages stay apart -- the reason it is not a member of that merge
+    assert read_segments("a | b") == [[["a"], ["b"]]]
+    assert read_segments("ls") == [[["ls"]]]
+
+
 def test_importing_the_scanner_still_does_not_pull_api_client(tmp_path):
     """The scanner's home is the stdlib-only leaf, and must stay one.
 

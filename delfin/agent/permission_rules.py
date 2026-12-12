@@ -683,8 +683,10 @@ def _segments(cmd: str, depth: int = 0) -> list:
     so ``grep 'a|b' f`` stays one command there; a deny rule must see the
     ``b`` as well, because the quoting is the attacker's choice, not the
     shell's. Merging them would make this reader see FEWER commands -- the
-    fail-open direction for the one family whose job is to refuse. Compared
-    side by side over seven shapes (``scratch/dss/perm_probe.py``).
+    fail-open direction for the one family whose job is to refuse. Both sides
+    of that divergence are pinned by
+    ``tests/test_one_shell_text_scanner_for_every_reader.py::
+    test_the_deny_reader_sees_the_quoted_pipe_the_scanner_keeps_whole``.
     """
     out = []
     pieces = re.split(r"\|\||&&|\$\(|<\(|>\(|[;|&\n\r()`{}]", str(cmd or ""))

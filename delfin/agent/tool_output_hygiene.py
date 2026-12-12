@@ -149,7 +149,9 @@ def _segments(cmd: str) -> list[list[list[str]]] | None:
     ``None`` for anything that is not a plain read rather than describing it.
     ``None`` is the answer the caller acts on, so a shared walk that returned
     a segment list for ``a &`` or ``a > b`` would turn a refusal into a
-    reading. Compared side by side (``scratch/dss/seg_probe.py``).
+    reading. Both the ``None`` answer and the stage split are pinned by
+    ``tests/test_one_shell_text_scanner_for_every_reader.py::
+    test_the_read_classifier_answers_none_where_a_shared_walk_would_answer``.
     """
     cmd = _HARMLESS_REDIRECT_RE.sub(" ", cmd)
     lex = shlex.shlex(cmd.replace("\n", " ; "), posix=True,
