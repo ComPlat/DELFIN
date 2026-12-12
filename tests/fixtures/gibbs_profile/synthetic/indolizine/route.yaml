@@ -1,0 +1,83 @@
+# A Gibbs profile of one reaction, from finished calculations.
+# Built by `delfin gibbs-profile propose`, meant to be edited by hand:
+# the order of `states` is the column order of the figure, `reference` is the
+# state every dG is measured from, and an empty `fragments` on a `ts` state is
+# a step nobody computed (drawn as a hump, no number).
+
+schema: delfin-gibbs-profile/1
+title: indolizine-shaped synthetic acceptance case
+root: rxn
+reference: SM
+temperature_k: 298.15
+standard_state: 1atm
+energy: gibbs
+units: kcal/mol
+single_points: {}
+concentrations: {}
+close_cycle: false
+states:
+- name: SM
+  fragments: [SM/cat/cat, SM/sub/sub]
+  kind: minimum
+  label: ''
+- name: TS-1-aa
+  fragments: [TS-1-aa/t/t]
+  kind: ts
+  label: ''
+- name: TS-1-ab
+  fragments: [TS-1-ab/t/t]
+  kind: ts
+  label: ''
+- name: TS-1-ac
+  fragments: [TS-1-ac/t/t]
+  kind: ts
+  label: ''
+- name: TS-1-ad
+  fragments: [TS-1-ad/t/t]
+  kind: ts
+  label: ''
+- name: aa
+  fragments: [aa/prod/prod]
+  kind: minimum
+  label: ''
+- name: ab
+  fragments: [ab/prod/prod]
+  kind: minimum
+  label: ''
+- name: ac
+  fragments: [ac/prod/prod]
+  kind: minimum
+  label: ''
+- name: ad
+  fragments: [ad/prod/prod]
+  kind: minimum
+  label: ''
+- name: TS-2-ba
+  fragments: [TS-2-ba/t/t]
+  kind: ts
+  label: ''
+- name: TS-2-bb
+  fragments: [TS-2-bb/t/t]
+  kind: ts
+  label: ''
+- name: ba
+  fragments: [ba/prod/prod]
+  kind: minimum
+  label: ''
+- name: bb
+  fragments: [bb/prod/prod]
+  kind: minimum
+  label: ''
+pathways:
+- label: aa
+  states: [SM, TS-1-aa, aa]
+- label: ab
+  states: [SM, TS-1-ab, ab]
+- label: ac
+  states: [SM, TS-1-ac, ac]
+- label: ad
+  states: [SM, TS-1-ad, ad]
+- label: ba
+  states: [SM, TS-1-aa, aa, TS-2-ba, ba]
+- label: bb
+  states: [SM, TS-1-aa, aa, TS-2-bb, bb]
