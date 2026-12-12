@@ -536,9 +536,10 @@ def _toplevel_inside(perms: Any) -> bool:
     try:
         here = Path(perms.workspace).resolve()
         from .bypass_delete import _roots
+        from . import safe_git
         roots = _roots(perms)
         for d in (here, *here.parents):
-            if (d / ".git").exists():
+            if safe_git.is_checkout(d):
                 return any(d == r or _under(d, r) for r in roots)
     except Exception:
         return False

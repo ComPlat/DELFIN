@@ -563,7 +563,7 @@ without a question or a watcher verdict:
   an environment manager's directory (`~/micromamba/envs/x/bin/python`) was
   read as the installer `micromamba` (`_CAGED_INSTALLER_RE` now names the
   program, the path's last component, versioned or with `.exe`/`.cmd`:
-  `pip3.11`, `npm.cmd`), so every such pytest run left the workspace and
+  `pip3.11`, or npm with a .cmd suffix), so every such pytest run left the workspace and
   failed closed on a timeout. Commands that leave (`_LEAVING_BASH`,
   `pip3.11 install` included), heavy computation, installers, listeners
   and the high-risk class (`git checkout --`, `git restore`, `git clean`,
