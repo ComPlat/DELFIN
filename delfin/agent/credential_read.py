@@ -86,9 +86,21 @@ def read_credential(name: str, *, path: Path | None = None,
     # and have every member see the replacement.
     from .credentials import load_credential, _stored_value
 
+    # The store path is passed only when this call site named one. Every
+    # reader here used to be called as ``load_credential(name)``, and sixteen
+    # places in the suites replace that name with a stand-in -- three of them
+    # one-argument. Spelling it ``path=None`` unconditionally would hand those
+    # stand-ins a keyword they do not take. The ``TypeError`` then looked
+    # like a broken store and the reader answered "absent" -- measured:
+    # `tests/test_the_doctor_asks_whether_the_model_answers.py` went from
+    # green to 7 failed, every one reporting a key that was missing.
     try:
-        value = _stored_value(name, path) if store_only else load_credential(
-            name, path=path)
+        if store_only:
+            value = (_stored_value(name) if path is None
+                     else _stored_value(name, path))
+        else:
+            value = (load_credential(name) if path is None
+                     else load_credential(name, path=path))
     except Exception:  # noqa: BLE001 -- any failure is "absent"; a raise here could carry the value
         if env_fallback:
             import os

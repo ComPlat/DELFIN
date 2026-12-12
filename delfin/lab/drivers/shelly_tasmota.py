@@ -111,7 +111,11 @@ def _auth_ref(device) -> Optional[tuple[str, str]]:
     # fail-closed, still without the reference or a value in the message.
     value = read_credential(name, store_only=True)
     if not value:
-        raise DriverError(f"{device.id}: the device credential is not set; "
+        # Wording left as it was. ``_read_store`` answers leniently, so a
+        # damaged store already arrived here as an empty value before this
+        # merge; the message a person sees must not start changing for a
+        # fault this call site never distinguished.
+        raise DriverError(f"{device.id}: the device credential is empty; "
                           "refusing to connect")
     user, sep, pw = str(value).partition(":")
     if not sep:

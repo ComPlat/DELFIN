@@ -207,6 +207,47 @@ def test_two_call_sites_with_the_same_store_agree(store):
             == model_setup._key("BRAVE_SEARCH_API_KEY"))
 
 
+def test_a_one_argument_loader_is_not_mistaken_for_a_broken_store(store,
+                                                                 monkeypatch):
+    """A replaced ``load_credential`` that takes one argument still answers.
+
+    The product and this suite both replace ``credentials.load_credential``
+    with a stand-in; several take a single argument. The reader must call it
+    the way every old call site did -- by name alone -- because a keyword it
+    does not accept raises ``TypeError``, and inside a reader whose whole
+    contract is "a failure is absent" that raises nothing a caller can see:
+    it becomes an empty credential. Measured on this branch before the fix:
+    ``tests/test_the_doctor_asks_whether_the_model_answers.py`` reported a
+    present key as missing in 7 of its 16 cases.
+    """
+    from delfin.agent import web_tools
+    from delfin.agent.credential_read import read_credential
+
+    monkeypatch.setattr(cred, "load_credential",
+                        lambda name: FAKE if name == "BRAVE_SEARCH_API_KEY" else "")
+    assert read_credential("BRAVE_SEARCH_API_KEY") == FAKE
+    assert web_tools._credential("BRAVE_SEARCH_API_KEY") == FAKE
+    assert read_credential("BRAVE_SEARCH_API_KEY", strip=True) == FAKE
+
+
+def test_scholarly_sources_keeps_the_strip_its_old_route_had(store):
+    """The key that reaches an ``Authorization`` header is still trimmed.
+
+    This module read through ``web_tools._credential`` before the merge, and
+    that wrapper trimmed. A key pasted into the store arrives with a trailing
+    newline often enough to matter, and an untrimmed one makes the header
+    malformed: the service answers 401, so a present key reads as a rejected
+    one. Asserted at the call site the sources use, not at the helper.
+    """
+    from delfin.agent import scholarly_sources
+
+    assert scholarly_sources._credential("SEMANTIC_SCHOLAR_API_KEY") == ""
+    cred.set_credential("SEMANTIC_SCHOLAR_API_KEY", "  padded-token  \n",
+                        path=store)
+    assert (scholarly_sources._credential("SEMANTIC_SCHOLAR_API_KEY")
+            == "padded-token")
+
+
 def test_an_absent_credential_still_reads_as_a_refusal_at_the_drivers(store):
     """A missing device credential is refused, not connected to anonymously.
 
