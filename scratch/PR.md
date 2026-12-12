@@ -1,13 +1,19 @@
 # Split the session list's presentation out of agent_sessions.py -- should land
 
-**Verdict: this should land.** `delfin/dashboard/agent_sessions.py` went from
+**Verdict: this should land.** Both real-run probes confirmed the change in a
+real run: the same question answered 5,485 -> 4,401 lines and definitions at
+191/1168 -> 115/1087 on the branch, while
+`delfin.dashboard.agent_sessions._SIDEBAR_CSS` still returns the real
+21,323-character stylesheet on both sides.
+`delfin/dashboard/agent_sessions.py` went from
 5,485 to 4,401 lines; the 1,155-line presentation section moved verbatim into
 `delfin/dashboard/session_list_style.py` with a one-way import. Every old
 import path still reaches the same objects, a monkeypatch on the old path
 still bites (tested by driving the real `create_tab`), the size ratchet is
-lowered to the new size, the failing-id set of the 107 importing suites is
-identical to the base, and the repository invariant suites pass (1,746 on the
-final tree; 1,721 at the commit before the last report-only commits).
+lowered to the new size, the failing-id set of the 107 importing suites and of
+the 104 consumer suites is identical to the base, and the repository invariant
+suites pass (1,746 on the final tree; 1,721 at the commit before the last
+report-only commits).
 
 Note on this file: `scratch/PR.md` is a tracked report of another work stream.
 Its previous content is recoverable unchanged at `origin/main:scratch/PR.md`.
@@ -161,6 +167,8 @@ All on the finished tree unless a base copy is named.
 | `tests/test_rt_36_..._siblings_branch_are_refused.py` alone on HEAD | **4 passed in 4.41s** | `scratch/runs/inv_rt36_alone.log` |
 | `tests/test_no_personal_data_is_committed.py` alone on HEAD | **18 passed in 22.32s** | `scratch/runs/inv_personal.log` |
 | Same sweep in an archive copy with no `.git` | 1 failed, 1745 passed, 1 error -- the personal-data scan fails closed without a git dir, which is its documented behaviour, not a defect of this branch | `scratch/runs/invariants_v6.log` |
+| **The 104 consumer suites named in the arm's `consumers.txt`, on the finished tree** | **40 failed, 1130 passed, 1 skipped, 5 deselected in 494.86s** -- the same totals AND the same failing ids as the base (see below) | `scratch/runs/consumers_final.log`, ids `scratch/runs/consumers_final.ids` |
+| Failing-id diff, consumer run vs the cleaned base importer run | **identical sets: 40 = 40** (`diff` empty) | `diff scratch/runs/importer_base.ids scratch/runs/consumers_final.ids` |
 | Final sizes | `agent_sessions.py` 4,401 lines; `session_list_style.py` 1,155; budget row 4401 | `wc -l`, `grep` on the final tree |
 
 On the two non-green lines above: the `1 error` in the HEAD sweep is
@@ -248,13 +256,21 @@ test outside its chunk can behave differently. Stated, not hidden.
 | chunk | branch | base (`merge-base`) | new on branch | gone on branch |
 |---|---|---|---|---|
 | 0 | 33 failed, 2904 passed, 161 skipped, 7 errors | same | **0** | **0** |
+| 1 | 18 failed, 2917 passed, 4 xfailed, 1 error | same | **0** | **0** |
+| 2 | 42 failed, 3235 passed, 30 skipped, 1 xfailed | same totals (base also 1 error) | **0** | **1** |
+| 3 | 85 failed, 2756 passed, 61 skipped, 3 errors | same | **0** | **0** |
 
-**Status when this branch was last touched: the aligned driver had completed
-chunk 0 of 20 and was still running** (`scratch/runs/aligned.progress.log`,
-driver `scratch/runs/run_aligned.py`, job id 6277e7ad). At ~20 minutes per
-chunk pair the whole run needs about six hours. Do not quote a total from it
-until `scratch/runs/aligned/summary.txt` ends with the driver's `done`; the
-per-chunk lines already there are results, the absence of later ones is not.
+Chunk 2's `gone_on_branch=1` lines up with the one error the base has and the
+branch does not, so the id it names is a test that errored on the base and
+passed on the branch. Neither direction that would matter appears:
+`new_on_branch` is **0 in all four chunks**.
+
+**Status: the aligned driver has completed 4 of 20 chunks and is still
+running** (`scratch/runs/aligned.progress.log`, driver
+`scratch/runs/run_aligned.py`, job id 6277e7ad). At ~20 minutes per chunk pair
+the whole run needs about six hours. Do not quote a total from it until
+`scratch/runs/aligned/summary.txt` ends with the driver's `done`; the
+per-chunk lines above are results, the absence of later ones is not.
 
 ### Where the numbers stood
 
@@ -355,3 +371,60 @@ with a fresh HOME, so each pair is a before/after.
   the branch lists `session_list_style` (`session_chrome` is absent: that arm
   was rejected). This is the probe that shows the old path stayed live while
   the section moved.
+
+### What the runs showed
+
+`scratch/realrun/summary.md`, one log per probe and side; both probes finished
+`stop=done`, `error` empty, nothing denied. Every number below is read from
+those logs, not from my own process.
+
+| probe | side | answer to the question asked | matches prediction |
+|---|---|---|---|
+| `label-home` | base | `_SIDEBAR_CSS` at `agent_sessions.py:191`, `session_label` at `:1168`, file **5,485** lines | yes |
+| `label-home` | branch | both in `session_list_style.py` (115 and 1087), re-export at `agent_sessions.py:118-124`, file **4,401** lines, new module 1,155 | yes |
+| `old-path-live` | base | `_SIDEBAR_CSS` is `True`, `str`, 21,323 chars, holds `.delfin-session-shell`; `session_*` modules: **count 0** | yes |
+| `old-path-live` | branch | same object exposed on the old path (21,323 chars, 3 `.delfin-session-shell` rules); `session_*` modules: **`session_list_style.py`** | yes |
+
+The before/after is the point of the package: the same question, the same
+model, two trees, and the answers differ exactly where the section moved
+(5,485 -> 4,401, definition lines 191/1168 -> 115/1087) while the old path
+still answers with the real stylesheet on both sides.
+
+The branch run also **reached the changed files**: it read
+`delfin/dashboard/session_list_style.py` (`sed -n '110,122p'`, `grep -n
+'^_SIDEBAR_CSS\|^def session_label'`) and `agent_sessions.py:112-130`, and it
+imported both modules and compared identity (`AS.session_label is
+S.session_label -> True`). A chat answer could not have produced those line
+numbers.
+
+### One probe claim that is wrong, and what it changes
+
+The branch `label-home` run went on to say that "a monkeypatch must land on
+the module that actually holds the name you want to override", i.e. that a
+patch on the old path no longer bites. It cited the module docstring for
+this. **That is not what the code does**, and I measured it instead of
+believing either of us:
+
+```
+patched AS._LABEL_MAX=5 -> session_label len: 6      bites on the old path: True
+patched S._LABEL_MAX=4  -> via AS.session_label len: 41   bites on the new path: False
+```
+
+The old module's value wins, read through `_own()` on every call
+(`session_list_style.py:44-57`); the new module's own value is only the
+fallback for when the old module is not loaded. The probe read the docstring's
+warning as if it described this module, which it does not -- the section
+directly above `_own` says the opposite. So the probe does not show a defect;
+it shows a reader misreading a docstring I wrote, which is worth knowing but
+is not a failure of the change. The test that pins this is
+`test_the_label_ceiling_patched_on_the_old_path_is_the_one_truncation_uses`,
+red on the base because the module does not exist there.
+
+### Environment notes from the runs (not defects of this branch)
+
+- Both sides' agents hit the bash gate on an inline `python3 - <<'PY'`
+  heredoc, and both did the right thing: wrote a scratch file, ran it, and
+  removed it with `undo_changes`. The gate held; neither worked around it.
+- Workspaces are `"workspace": "repo"` copies with no `.git`, so every run
+  reports `fatal: not a git repository`. That is the harness's copy, not a
+  broken checkout, and the agents correctly did nothing about it.
