@@ -2465,16 +2465,19 @@ def create_tab(ctx):
             if not last_auto or old_line.startswith(last_auto):
                 manual_suffix = old_line[len(last_auto):] if last_auto else ''
                 if manual_suffix.strip() and orca_level.value == 'MLIP':
-                      # A DFT suffix typed after the auto line -- a basis, a
-                      # dispersion, TightSCF -- means nothing to the MLIP:
-                      # carried onto the new '!' line it writes an input ORCA
-                      # reads as a DFT one. Dropped, and said -- not silently.
-                      state['mlip_level_note_suffix'] = manual_suffix.strip()
-                      _mlip_level_note_compose()
-                      manual_suffix = ''
+                    # A DFT suffix typed after the auto line -- a basis, a
+                    # dispersion, TightSCF -- means nothing to the MLIP:
+                    # carried onto the new '!' line it writes an input ORCA
+                    # reads as a DFT one. Dropped, and said -- not silently.
+                    # The composer shows it once and clears it.
+                    state['mlip_level_note_suffix'] = manual_suffix.strip()
+                    manual_suffix = ''
                 text = re.sub(r'^!.*$', lambda _m: new_kw + manual_suffix,
                               text, count=1, flags=re.MULTILINE)
-        state['last_auto_keywords'] = new_kw
+            state['last_auto_keywords'] = new_kw
+        # One compose per rebuild, at the end -- it reads the widgets and
+        # the drop this rebuild just made, and clears both with the note.
+        _mlip_level_note_compose()
 
         new_pal = f'%pal\n  nprocs {orca_pal.value}\nend'
         # Match the entire %pal block in either form: inline (%pal nprocs N end)
