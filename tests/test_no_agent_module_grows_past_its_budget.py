@@ -1,9 +1,16 @@
-"""No module or function of the agent framework grows past its budget.
+"""No module or function of the agent framework or the dashboard grows past
+its budget.
 
 The rule (2026-12-11): no large monoliths in the agent framework. The
 extraction plan (docs/ARCHITECTURE_CORE.md) was in force while
 ``delfin/agent/api_client.py`` grew from 39,680 lines to 40,455: without a
 ceiling, every extraction is refilled by the next feature.
+
+The same ratchet was extended to ``delfin/dashboard`` (2026-12-11): the
+dashboard holds ``tab_agent.py`` at 26,693 lines, the largest module in
+the repository outside ``delfin/agent``, with the same refill risk. Its
+rows were seeded from ``origin/main`` as it was, and its numbers obey the
+same rule: down only.
 
 ``tests/fixtures/module_size_budget.txt`` records the CEILINGS:
 
@@ -45,13 +52,22 @@ EXCLUDED_PREFIXES = ("delfin/agent/pack/benchmark/",)
 
 
 def _lines(text: str) -> int:
+    """Lines of the module's BODY: leading blank lines do not count.
+
+    A blank line above the docstring is formatting, not code. Counting it
+    made the ratchet fail with ``GREW <module>: N -> N+1`` whenever a tool
+    or a formatter put one there -- a test of nothing, since no code was
+    added. ``test_a_blank_line_at_the_top_is_not_growth`` below pins this.
+    """
+    text = text.lstrip("\n")
     return text.count("\n") + (0 if text.endswith("\n") or not text else 1)
 
 
-def measure(root: Path = ROOT) -> dict[tuple[str, str], int]:
-    """``{(kind, name): lines}`` for every module and function over its limit."""
+def measure(root: Path = ROOT,
+            package: str = "delfin/agent") -> dict[tuple[str, str], int]:
+    """``{(kind, name): lines}`` for one package tree, over its limit."""
     out: dict[tuple[str, str], int] = {}
-    for path in sorted((root / "delfin" / "agent").rglob("*.py")):
+    for path in sorted((root / package).rglob("*.py")):
         rel = path.relative_to(root).as_posix()
         if rel.startswith(EXCLUDED_PREFIXES):
             continue
@@ -115,9 +131,52 @@ def compare(now: dict, ceilings: dict) -> list[str]:
     return found
 
 
+def _rows_for(ceilings: dict, package: str) -> dict:
+    return {k: v for k, v in ceilings.items()
+            if k[1].startswith(package + "/")}
+
+
 def test_the_agent_framework_stays_within_its_budget():
-    found = compare(measure(), parse(FIXTURE.read_text(encoding="utf-8")))
+    all_rows = parse(FIXTURE.read_text(encoding="utf-8"))
+    found = compare(measure(), _rows_for(all_rows, "delfin/agent"))
     assert not found, "\n".join(found)
+
+
+def test_the_dashboard_stays_within_its_budget():
+    all_rows = parse(FIXTURE.read_text(encoding="utf-8"))
+    found = compare(measure(package="delfin/dashboard"),
+                    _rows_for(all_rows, "delfin/dashboard"))
+    assert not found, "\n".join(found)
+
+
+def test_the_dashboard_tree_is_scanned_at_all(tmp_path):
+    """A dashboard module over the limit with no row must be reported.
+
+    Red on the base: there ``measure`` only ever walks ``delfin/agent``,
+    so an over-budget module in ``delfin/dashboard`` produces no finding
+    (and the package argument does not exist). Green here: the new module
+    is named as NEW. The agent-tree equivalent below is the control that
+    passes on both trees.
+    """
+    root = _tree(tmp_path, {"delfin/dashboard/new.py": _body(MODULE_LIMIT + 1)})
+    found = compare(measure(root, "delfin/dashboard"), {})
+    assert any(f.startswith("NEW module") and "delfin/dashboard/new.py" in f
+               for f in found), found
+
+
+def test_an_agent_module_over_the_limit_still_fails(tmp_path):
+    """Control for the test above: the agent scan behaves as before."""
+    root = _tree(tmp_path, {"delfin/agent/new.py": _body(MODULE_LIMIT + 1)})
+    found = compare(measure(root), {})
+    assert any(f.startswith("NEW module") and "delfin/agent/new.py" in f
+               for f in found), found
+
+
+def test_the_agent_scan_does_not_report_a_dashboard_module(tmp_path):
+    """Control: the two packages are accounted for separately, so an
+    over-budget dashboard module is not a finding of the agent scan."""
+    root = _tree(tmp_path, {"delfin/dashboard/new.py": _body(MODULE_LIMIT + 1)})
+    assert measure(root) == {}
 
 
 def _tree(tmp_path: Path, files: dict[str, str]) -> Path:
@@ -134,6 +193,30 @@ def _body(n: int) -> str:
 
 def test_a_listed_module_that_grows_by_one_line_fails(tmp_path):
     root = _tree(tmp_path, {"delfin/agent/big.py": _body(MODULE_LIMIT + 11)})
+    ceilings = {("module", "delfin/agent/big.py"): MODULE_LIMIT + 10}
+    found = compare(measure(root), ceilings)
+    assert any(f.startswith("GREW module delfin/agent/big.py") for f in found), found
+
+
+def test_a_blank_line_at_the_top_is_not_growth(tmp_path):
+    """A leading blank line is formatting; it must not count as a new line.
+
+    The land duty inserts one blank line at the top of every core file to find
+    a test that pins line numbers. This one did: the module was reported as
+    ``GREW <module>: N -> N+1`` although no code was added -- a real line
+    dependency, measured as 5 findings on the finished bundle. The count is
+    of the BODY, so a blank line above the docstring changes nothing.
+
+    Red on the base: there ``_lines`` counts it and the module "grows".
+    """
+    root = _tree(tmp_path, {"delfin/agent/big.py": "\n\n" + _body(MODULE_LIMIT + 10)})
+    ceilings = {("module", "delfin/agent/big.py"): MODULE_LIMIT + 10}
+    assert compare(measure(root), ceilings) == []
+
+
+def test_real_code_above_the_docstring_still_counts(tmp_path):
+    """Control: only BLANK lines are ignored, so a real line still fails."""
+    root = _tree(tmp_path, {"delfin/agent/big.py": "X = 1\n" + _body(MODULE_LIMIT + 10)})
     ceilings = {("module", "delfin/agent/big.py"): MODULE_LIMIT + 10}
     found = compare(measure(root), ceilings)
     assert any(f.startswith("GREW module delfin/agent/big.py") for f in found), found
