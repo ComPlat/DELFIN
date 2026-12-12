@@ -1,0 +1,58 @@
+{
+  "note": "SYNTHETIC test fixture written for DELFIN -- not ORCA output. All G values are INVENTED; no number is copied from a real calculation. The dG values below were computed by hand from the invented G values with dG = (G - G_ref) * 627.5094740631, G_ref = -100.600000 Eh (the SM state), and are independent of any DELFIN code. With standard_state 1atm no shift applies. Under 1M every state gains one shift per fragment relative to the reference's two fragments: SM keeps 0, every four-atom state (one fragment) gains -1.8943282943 kcal/mol, which is exactly one standard_state_shift_kcal(298.15).",
+  "temperature_k": 298.15,
+  "hartree_to_kcal": 627.5094740631,
+  "reference_state": "SM",
+  "reference_g_eh": -100.600000,
+  "standard_state_shift_kcal": 1.8943282943,
+  "hand_arithmetic": [
+    "SM = -60.400000 + -40.200000 = -100.600000 -> dG = 0.000000 * 627.5094740631 = 0.0000",
+    "TS-1-aa = -100.580000 -> (-100.580000 - -100.600000) = +0.020000 -> +12.5502",
+    "aa     = -100.700000 -> -0.100000 -> -62.7509",
+    "TS-1-ab = -100.570000 -> +0.030000 -> +18.8253",
+    "ab     = -100.690000 -> -0.090000 -> -56.4759",
+    "TS-1-ac = -100.565000 -> +0.035000 -> +21.9628",
+    "ac     = -100.680000 -> -0.080000 -> -50.2008",
+    "TS-1-ad = -100.560000 -> +0.040000 -> +25.1004",
+    "ad     = -100.675000 -> -0.075000 -> -47.0632",
+    "TS-2-ba = -100.630000 -> -0.030000 -> -18.8253",
+    "ba     = -100.720000 -> -0.120000 -> -75.3011",
+    "TS-2-bb = -100.620000 -> -0.020000 -> -12.5502",
+    "bb     = -100.715000 -> -0.115000 -> -72.1636"
+  ],
+  "dg_1atm_kcal": {
+    "SM": 0.0,
+    "TS-1-aa": 12.5502,
+    "TS-1-ab": 18.8253,
+    "TS-1-ac": 21.9628,
+    "TS-1-ad": 25.1004,
+    "aa": -62.7509,
+    "ab": -56.4759,
+    "ac": -50.2008,
+    "ad": -47.0632,
+    "TS-2-ba": -18.8253,
+    "TS-2-bb": -12.5502,
+    "ba": -75.3011,
+    "bb": -72.1636
+  },
+  "fragment_count": {
+    "SM": 2,
+    "TS-1-aa": 1, "TS-1-ab": 1, "TS-1-ac": 1, "TS-1-ad": 1,
+    "aa": 1, "ab": 1, "ac": 1, "ad": 1,
+    "TS-2-ba": 1, "TS-2-bb": 1, "ba": 1, "bb": 1
+  },
+  "entropy_model": "qRRHO",
+  "branches_from": {
+    "TS-1-aa": "SM", "TS-1-ab": "SM", "TS-1-ac": "SM", "TS-1-ad": "SM",
+    "TS-2-ba": "aa", "TS-2-bb": "aa"
+  },
+  "barriers_kcal": {
+    "note": "dG(TS) - dG(predecessor), hand-subtracted",
+    "TS-1-aa": 12.5502,
+    "TS-1-ab": 18.8253,
+    "TS-1-ac": 21.9628,
+    "TS-1-ad": 25.1004,
+    "TS-2-ba": 43.9256,
+    "TS-2-bb": 50.2008
+  }
+}
