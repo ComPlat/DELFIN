@@ -7,9 +7,18 @@ it picked nothing. This bundle puts the cheap question in front of it, in a new
 module reached from the tick's own loop.
 
 One integrator branch (`wave/d-tick-cost/tkc-int`, six commits) bundled onto
-`origin/main` with `git merge --no-ff`, plus this worktree's merge commit and
-the commits that write this text. `git log --oneline origin/main..HEAD` is the
-list: the bundle's six, the merge, and this report.
+`origin/main` with `git merge --no-ff`, plus a second `git merge --no-ff` of
+`origin/main` after main moved, and the commits that write this text.
+`git log --oneline origin/main..HEAD` is the list: the bundle's six, the two
+merges, and this report.
+
+The second merge was needed because the land stage's first self-check found
+that `origin/main` no longer merged into the bundle: main had added
+`stall_reader` to the same `from . import …` line in
+`delfin/agent/swarm/guard.py` that this bundle extends with `startable`. The
+hunk was resolved three-way — base had neither name, main added one and this
+bundle the other, neither side touched the other's name, and both are called
+(`stall_reader` three times, `startable` once) — so the line keeps both.
 
 ## Decision table — one row per package
 
@@ -24,19 +33,21 @@ cases are `test_a_run_its_own_limit_lets_run_again_is_not_deferred` and
 
 ## What was measured, on this finished tree
 
-**The proof: red on the base, green here.** The base is `git archive
-origin/main | tar -x -C scratch/base-tree`, the bundle's test file copied onto
-it, run with `PYTHONPATH=.`:
+**The proof: red on the base, green here.** The base is a copy of current
+`origin/main` (`git archive origin/main | tar -x -C scratch/base-2`), the
+bundle's test file copied onto it, run with `PYTHONPATH=.`:
 
 ```
-$ cd scratch/base-tree
+$ cd scratch/base-2
 $ PYTHONPATH=. python3 -m pytest -q -p no:randomly --no-header \
     tests/test_a_tick_does_not_pay_for_a_start_that_cannot_start.py
 FAILED ...::test_a_blocked_run_is_not_asked_to_start_on_every_pass
 FAILED ...::test_a_run_with_nothing_ready_is_not_asked_to_start
 FAILED ...::test_a_member_that_ended_before_its_turn_does_not_hold_the_pass
-3 failed, 4 passed in 15.37s
+3 failed, 4 passed in 15.20s
+exit=1
 ```
+
 
 The third failure is an `ImportError: cannot import name 'startable'` — the
 module does not exist on the base, which is the change under test. The `4
@@ -48,21 +59,59 @@ The integrator recorded **2 failed, 4 passed** against its older base
 third case reaches the new module directly and now fails there too. More red,
 not less.
 
-On this branch:
+On this branch, after the second merge:
 
 ```
 $ PYTHONPATH=. python3 -m pytest -q -p no:randomly --no-header \
     tests/test_a_tick_does_not_pay_for_a_start_that_cannot_start.py
 .......                                                                  [100%]
-7 passed in 15.21s
+7 passed in 15.88s
+exit=0
 ```
 
-**The merge.** `git merge-tree --write-tree origin/main wave/d-tick-cost/tkc-int`
-exited 0 with no unmerged paths; `git merge --no-ff` then applied it with no
-conflict, so no three-way hunk resolution was needed. Current `origin/main`
-(`b3b2c9e76`) had moved 42 commits past the integrator's base and touched
-neither `guard.py`, `wave.py` nor `capacity.py` in that span
-(`git log 3cc09a910..origin/main -- delfin/agent/swarm/` is empty).
+**The module-size budget**, which a new 201-line module can break
+(`delfin/agent/swarm/startable.py`):
+
+```
+$ PYTHONPATH=. python3 -m pytest -q -p no:randomly --no-header \
+    tests/test_no_agent_module_grows_past_its_budget.py
+.............                                                            [100%]
+13 passed in 10.28s
+```
+
+
+**The base of this bundle.** The integrator branched from `3cc09a910`. The
+bundle first merged onto `b3b2c9e76`, which had moved 42 commits past that and
+touched neither `guard.py`, `wave.py` nor `capacity.py` in the span
+(`git log 3cc09a910..b3b2c9e76 -- delfin/agent/swarm/` is empty), so that merge
+was clean.
+
+**The second merge, and the one conflict in this bundle.**
+`origin/main` then moved again and the land stage's self-check found it no
+longer merged (`scratch/landtest/result.json`). `origin/main` is now `c7a2bf67e`;
+`git merge --no-ff origin/main` conflicted in exactly one place, the import
+line of `delfin/agent/swarm/guard.py`. Three sides:
+
+| side | the line |
+|---|---|
+| base (`b3b2c9e76`) | `from . import friction, stages, wave` |
+| this bundle | `from . import friction, stages, startable, wave` |
+| `origin/main` | `from . import friction, stages, stall_reader, wave` |
+
+Both sides added a name the other did not have and neither removed or moved an
+existing one, so the hunk is a union of two independent additions — not a
+choice between them. Both names are called in the merged file
+(`stall_reader.` 3 times, `startable.` once), so the resolution keeps both:
+`from . import friction, stages, stall_reader, startable, wave`.
+
+The rest of `guard.py` merged without overlap because the two sides changed
+different regions of `_tick`: main adds `member_rows = _member_scan(…)` and
+`find_stalls(lim, scan=…)`, this bundle replaces the inline
+`waiting = …` / `wave.start(…)` pair with `startable.start_or_why_not(…)`. Both
+survive in the merged file (`guard.py:1158`, `:1215` for main's;
+`:1186` for this bundle's). After the merge,
+`git merge-tree --write-tree HEAD origin/main` exits 0 with no unmerged paths.
+
 
 **The measured effect** — the package's own numbers, on a synthetic copy of the
 swarm's shape (12 driven runs × 5 tasks, `max_live=1`, stand-in members that
@@ -107,7 +156,42 @@ empty.
 **Test configuration: none changed.** Neither a `conftest.py` at any depth, nor
 `pytest.ini`, `setup.cfg`, `tox.ini`, the pytest section of `pyproject.toml`,
 nor `tests/fixtures/module_size_budget.txt` is touched
-(`git diff --name-only origin/main...HEAD -- …` is empty).
+(`git diff --name-only origin/main...HEAD -- …` is empty). The second merge
+brought in `origin/main`'s own files, including that one; it is main's, not a
+change this bundle makes.
+
+## The self-check's findings, and what was done with them
+
+The land stage ran the duty on the previous head, outside this worktree. Its
+record is `scratch/landtest/result.json`; it reported `ok: false` with two
+findings.
+
+| finding | what it was | what was done |
+|---|---|---|
+| `origin/main` no longer merges into this bundle (1 file): `delfin/agent/swarm/guard.py` | main added `stall_reader` to the import line this bundle extends with `startable` | fixed: merged `origin/main` with `--no-ff`, resolved that one hunk three-way keeping both names; `git merge-tree --write-tree HEAD origin/main` now exits 0 |
+| the duty measured nothing: the consuming selection was empty | **not a defect in the bundle** — a consequence of the first | see below |
+
+The second finding is a **consequence** of the first, and I can name the code
+path that produced it. `landcheck.land_check` returns at
+`delfin/agent/swarm/landcheck.py:2187-2194` as soon as
+`result["merged"]["ok"]` is false, before the line that sets
+`result["tests"]` (`:2659`, `tests, why = land.consuming_tests(…)`). So a
+bundle that does not merge arrives with `tests == []` and
+`blocking_findings` reports it at `:1958` as "the consuming selection was
+empty". The selection was never empty: computed by hand on the same tree and
+the same base it is **329 test files**:
+
+```
+$ PYTHONPATH=. python3 -c "from pathlib import Path; from delfin.agent.swarm import land; \
+    t, why = land.consuming_tests(Path('.'), 'origin/main'); print(len(t), repr(why))"
+329 ''
+```
+
+So the only defect was the merge, and it is fixed. Finding 2 must disappear
+on the re-run because the merge it depended on now succeeds; I have not
+argued it away, and if the re-run still reports an empty selection against a
+merging tree then the defect is elsewhere and the finding stands.
+
 
 ## Prediction for the real runs, written before they run
 
