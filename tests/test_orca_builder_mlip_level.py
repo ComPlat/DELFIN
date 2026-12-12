@@ -514,11 +514,14 @@ def test_dropped_suffix_note_shows_once(refs):
     refs['orca_job_type'].value = 'OPT'
     refs['editor_state']['last_auto_keywords'] = _keyword_line(refs)
     refs['orca_preview'].value = _keyword_line(refs) + ' TightSCF def2/J'
+    # Setting the charge is a user action and its rebuild already reads the
+    # typed suffix and drops it -- so this is the single compose the drop
+    # sentence belongs to, and the note must say it right here. An extra
+    # update_orca_preview() would be a second action and, by the rule, a
+    # compose without a drop, whose note no longer names it.
     refs['orca_charge'].value = 1
-    refs['update_orca_preview']()
     assert 'TightSCF def2/J' in refs['orca_level_note'].value
     # A second refresh has its own reasons; the drop note is not repeated.
-    refs['orca_charge'].value = -1
     refs['update_orca_preview']()
     assert 'TightSCF' not in refs['orca_level_note'].value
 
@@ -528,8 +531,10 @@ def test_dropped_suffix_note_does_not_return_after_dft_and_back(refs):
     refs['orca_job_type'].value = 'OPT'
     refs['editor_state']['last_auto_keywords'] = _keyword_line(refs)
     refs['orca_preview'].value = _keyword_line(refs) + ' TightSCF def2/J'
+    # The charge change is the action whose rebuild drops the suffix: one
+    # compose, and the note names it there. No extra refresh -- that would
+    # be a second action, whose compose is already past the drop.
     refs['orca_charge'].value = 1
-    refs['update_orca_preview']()
     assert 'TightSCF' in refs['orca_level_note'].value
     # Back at DFT the note clears, and returning to MLIP does not
     # resurrect the dropped keyword -- it was shown once.
