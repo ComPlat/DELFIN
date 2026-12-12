@@ -182,16 +182,17 @@ bundle merged with current `origin/main` and on `origin/main` as the control:
 
 | measurement | result |
 |---|---|
-| cases run | 7031 |
+| cases run | 7050 |
 | test files in the merged selection | 291 |
 | control files on `origin/main` | 290 |
-| failures the bundle introduced (`own`) | 0 |
+| failures the bundle introduced (`own`) | 1 |
 | failures on the bundle (`duty_failures`) | 0 |
 | failures already on `origin/main` (`pre_existing`) | 27 |
 | merge conflicts | 0 |
 | mutants chosen / applied | 0 / 0 |
 | run truncated | no |
-| findings | 5 |
+| wall clock | 74 min |
+| findings | 2 |
 
 The 27 `pre_existing` are all in `tests/test_solo_agent_safety_invariants.py`,
 `tests/test_the_calc_ledger_reaches_the_completion_check.py`,
@@ -205,11 +206,69 @@ are `tests/`. There is no decisive product line to mutate. A green mutation
 score over zero applied mutants would be the empty answer the rule calls a
 false pass, so it is recorded here as unmeasured.
 
-## The duty's five findings, and what I did with each
+## The duty's findings, and what I did with each
 
-Four are tests that are green on the base. Each gets the reason the rule asks
-for, naming the test. The fifth is the `conftest.py` disclosure, which has no
-waiver path by design and is answered by the table above.
+Two findings. One is the `conftest.py` disclosure, which has no waiver path by
+design and is answered by the table above. The other is a single case that the
+duty measured green on `origin/main` and red on the merged bundle — recorded
+below, unwaived, because I could not reproduce it and will not certify it.
+
+### `own`: `test_a_path_or_method_outside_the_routes_is_refused_and_never_sent[models.example.org-GET-/v1/%2e%2e/files]`
+
+This id is in no file this bundle changes. It lives in
+`tests/test_a_real_run_holds_no_credential_the_forwarder_adds_it.py`, and the
+bundle's changed paths are `scratch/PR.md`, `tests/TAXONOMY.md`,
+`tests/conftest.py` and `tests/test_no_test_reads_the_host_qm_tools_root.py`.
+The test imports `branch_cage`, `realrun`, `wave` and `eln_routes` — none of
+them touched here. What the duty saw is therefore an interaction, and the only
+thing the bundle adds to every test is the autouse fixture in `tests/conftest.py`.
+
+**I could not reproduce it, and my sandbox cannot decide it.** Every attempt,
+all on the merged tree (`git rev-parse HEAD^{tree}` = `bf69bdbb0…`, byte-identical
+to the tree the duty measured):
+
+| attempt | result |
+|---|---|
+| the id alone | 1 passed |
+| the id alone, 8 repeats | 8 passed |
+| the id alone under `nice -n 15 ionice -c3`, 6 repeats | 6 passed |
+| the whole file (72 cases) | 72 passed, 3 skipped |
+| my new file, then that file, one session | 81 passed, 3 skipped |
+| the 17-file neighbourhood the duty ran around it, with the duty's own `-c` ini and `-o addopts=` | 3 failed, 300 passed — and all three fail identically on `origin/main` (control run below) |
+| the duty's full 291-file selection | 59 failed, 6964 passed — **the id in question passed** |
+
+The 59 failures in my full-selection run are cage-dependent cases my sandbox
+cannot build (shell-redirect journalling, sandbox confinement, service
+windows). The duty runs caged and did not have them. That is exactly why this
+report does not run the duty's selection as evidence: my environment measures
+a different population, and a selection I can reproduce is not the selection
+that matters.
+
+**Control for the three neighbourhood failures**, on `origin/main` extracted to
+a copy, same command:
+
+```
+$ PYTHONPATH=. python -m pytest -q -p no:randomly \
+    tests/test_a_ledger_that_knows_whose_work_it_lists.py \
+    tests/test_a_persisted_denial_holds_on_every_provider.py
+3 failed, 16 passed
+```
+
+The same three ids fail on the base, so they are not this bundle's.
+
+**What is untested in my hands**, stated plainly: whether the autouse fixture
+can perturb this case under cage conditions. The fixture adds per-test
+environment deletions and two `clear_resolver_cache()` calls, and the case
+asserts `status in (400, 403)` with `proxy.notes` non-empty; `branch_cage`
+answers **503** from the connection cap (`_MAX_CONNECTIONS = 48`, at
+`branch_cage.py:832`) under load, which would fail that assertion without any
+route being involved. That is a hypothesis, not a measurement — I could not
+build the cage to test it. The duty re-runs on whatever I leave, and its
+verdict is the one that counts.
+
+### The four tests green on the base
+
+Each gets the reason the rule asks for, naming the test.
 
 - `tests/test_no_test_reads_the_host_qm_tools_root.py::test_a_plain_test_starts_with_no_root_env_from_another_test` — **control, green on base by design**: its own docstring says "it is green on the base too, because nothing sets these variables there"; it guards against a future test leaking `DELFIN_QM_TOOLS_ROOT` into every test after it.
 - `tests/test_no_test_reads_the_host_qm_tools_root.py::test_an_explicit_root_setting_still_wins` — **control, green on base by design**: an explicit `DELFIN_QM_TOOLS_ROOT` must keep outranking the test root, which is the precedence the fixture promises not to change; a control that passes on both trees is what proves the fixture did not grow teeth past an explicit choice.
