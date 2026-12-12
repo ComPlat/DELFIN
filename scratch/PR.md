@@ -140,7 +140,7 @@ All on the finished tree unless a base copy is named.
 | Lint, CI's gated selection `F821,F811,F601,F402,F823` | exit 0 (one pre-existing `noqa` warning in an untouched file) | `scratch/runs/ruff_branch.log` |
 | Full fast suite `pytest -q -m "not slow" tests/` | see "Full suite" below | `scratch/runs/fullsuite_final.log` |
 | Tests on the final rebased tree: new test + `test_sessions_are_renamed_and_folders_completed.py` + size ratchet | **26 passed in 11.69s** | `scratch/runs/final_verify1.log` |
-| Repository invariants re-run on the final rebased tree (the six above plus the RT-36 sibling-branch suite main added) | **1719 passed in 257.83s** | `scratch/runs/invariants_final.log` |
+| Repository invariants on the finished tree (syntax integrity, personal data, duplication census, tool catalogue, size ratchet, import-time cycles, RT-36) | **1721 passed in 285.81s** | `scratch/runs/invariants_final2.log` |
 | Final sizes | `agent_sessions.py` 4,401 lines; `session_list_style.py` 1,155; budget row 4401 | `wc -l`, `grep` on the final tree |
 
 The 40 failures are pre-existing and host-dependent: the dashboard service
@@ -182,7 +182,9 @@ report -- measured with `git diff --stat origin/main..HEAD`.
 On that base: the new test is RED (`scratch/runs/newtest_base5.log`, exit 2,
 `ImportError: cannot import name 'session_list_style'`) and GREEN together with
 the session-colour test, the size ratchet and the cycle set
-(`scratch/runs/final_verify3.log`, 42 passed in 59.51s).
+(`scratch/runs/final_verify3.log`, 42 passed in 59.51s). The repository-wide
+invariant sweep passes on that tree too: **1721 passed in 285.81s**
+(`scratch/runs/invariants_final2.log`).
 
 ## Prior art
 
