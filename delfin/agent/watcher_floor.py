@@ -145,7 +145,7 @@ def no_watcher_floor(ex, perms, name: str, args: dict, mode: str,
 
 
 def unjudged(ex, perms, name: str, args: dict, mode: str,
-             exc: BaseException) -> Optional[str]:
+             exc: BaseException, key: str = "") -> Optional[str]:
     """The second opinion when its own set-up raised: no verdict, so the
     watcher-failure rule applies (``api_client._leaves_workspace``).
 
@@ -153,6 +153,9 @@ def unjudged(ex, perms, name: str, args: dict, mode: str,
     Output: None to let the rule result stand, else the refusal the model
     reads. An action that could not even be built counts as leaving (an
     unknown action leaves). Recorded as ``classifier_unchecked`` either way.
+    ``key`` is the second opinion's action key: the person's answer is kept
+    under it as on the model path -- a yes for the session, a no as a
+    denied action the caller's denied-again check refuses next time.
     """
     from . import api_client as A
     try:
@@ -169,7 +172,8 @@ def unjudged(ex, perms, name: str, args: dict, mode: str,
     A._record_security_event("classifier_unchecked", base,
                              f"{shown[:80]}: {why}",
                              blocked=leaves and not can_ask)
-    if not leaves:
+    user_yes = getattr(perms, "classifier_user_allowed", None)
+    if not leaves or (key and isinstance(user_yes, set) and key in user_yes):
         return None
     if not can_ask:
         return (f"'{base}' ({shown}) was not run: {why}, and nobody can be "
@@ -185,10 +189,19 @@ def unjudged(ex, perms, name: str, args: dict, mode: str,
     except Exception as exc2:
         return f"confirm_callback raised: {exc2}"
     if ok:
+        if key:
+            if not isinstance(user_yes, set):
+                user_yes = set()
+                perms.classifier_user_allowed = user_yes
+            user_yes.add(key)
         return None
     if ex._confirm_timed_out(perms):
         return (f"approval for '{base}' ({shown}) TIMED OUT -- the user is "
                 "away, this is NOT a denial. Do not try it again now.")
     A._record_security_event("denied_by_user", base, shown)
+    if key:
+        perms.record_denied_action("classifier", key)
+    if base in ("bash", "bash_background"):
+        perms.record_denied_action("bash", str(action.get("command") or ""))
     return (f"user denied '{base}' ({shown}). Do NOT retry it or reach the "
             "same effect another way." + ex._said_why(perms))

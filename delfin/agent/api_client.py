@@ -16731,7 +16731,8 @@ def _classifier_settings() -> Optional[dict]:
             from . import managed_policy as _mp
             enabled = _mp.classifier_forced_on()
         except Exception:
-            pass
+            # The administrator's switch could not be read: it may say on.
+            enabled = True
     if not enabled:
         return None
     from . import action_classifier as _ac
@@ -23849,10 +23850,40 @@ class _DocToolExecutor:
         from . import watcher_floor as _wf
         return _wf.no_watcher_floor(self, perms, name, args, mode, why)
 
-    def _unjudged(self, perms, name, args, mode, exc):
+    def _unjudged(self, perms, name, args, mode, exc, key=""):
         """The set-up-raised floor (watcher_floor.unjudged)."""
         from . import watcher_floor as _wf
-        return _wf.unjudged(self, perms, name, args, mode, exc)
+        return _wf.unjudged(self, perms, name, args, mode, exc, key)
+
+    @staticmethod
+    def _turn_lockout(perms, state: dict, base: str, shown: str
+                      ) -> Optional[str]:
+        """The three-refusals lockout's refusal for this turn, or None."""
+        # The lockout holds at every point that reaches this method, in
+        # every scope: after three refusals an auto-allowed command or an
+        # auto-accepted edit waits for the user too. No model call.
+        if int(state.get("refusals") or 0) < _CLASSIFIER_REFUSALS_PER_TURN:
+            return None
+        _record_security_event("classifier_refuse", base, shown)
+        if perms.confirm_callback is None:
+            # AM1 unattended mode: nobody can be asked, so the lock
+            # does not wait for a person who is not there. The policy
+            # (unattended_policy.decide) says pause: one fire-and-
+            # forget operator message, then stop the turn cleanly.
+            _record_security_event(
+                "unattended_pause", base, shown)
+            return (
+                f"'{base}' ({shown}) was not run: three actions were "
+                "refused in this turn. Unattended mode: the session "
+                "is PAUSED — queue ONE session_message to 'operator' "
+                "with the three refusals and their reasons, then end "
+                "your turn. Do not wait for an answer; do not retry "
+                "any refused action in another spelling.")
+        return (
+            f"'{base}' ({shown}) was not run: three actions were "
+            "refused in this turn, so nothing but reading runs until "
+            "the user has answered. End your turn and tell the user "
+            "what you were trying to do.")
 
     def _classifier_second_opinion(
         self, perms: Optional["KitToolPermissions"], name: str, args: dict,
@@ -23887,20 +23918,16 @@ class _DocToolExecutor:
         if runner is None:
             return self._no_watcher_floor(perms, name, args, mode,
                                           "no classifier model is attached")
+        import hashlib
+        base, bypass = _bare_tool_name(name), mode == "bypassPermissions"
+        _bad = None
         try:
-            cfg = _classifier_settings()
-            if cfg is None:
-                return self._no_watcher_floor(perms, name, args, mode,
-                                              "it is switched off")
             from . import action_classifier as _ac
             action = _classifier_action(name, args)
             if _ac.is_plain_read(action):
                 return None
         except Exception as exc:
-            return self._unjudged(perms, name, args, mode, exc)
-        import hashlib
-        base = action["tool"]
-        bypass = mode == "bypassPermissions"
+            action, _bad = {"tool": base}, exc
         shown = str(action.get("command") or action.get("path")
                     or action.get("url") or base)[:120]
         users = _classifier_user_texts(
@@ -23911,30 +23938,38 @@ class _DocToolExecutor:
             state.clear()
             state.update(turn=turn, allowed=set(), refused=set(),
                          refusals=0, calls=[], stalled_models=set())
-        # The lockout holds at every point that reaches this method, in
-        # every scope: after three refusals an auto-allowed command or an
-        # auto-accepted edit waits for the user too. No model call.
-        if int(state.get("refusals") or 0) >= _CLASSIFIER_REFUSALS_PER_TURN:
-            _record_security_event("classifier_refuse", base, shown)
-            if perms.confirm_callback is None:
-                # AM1 unattended mode: nobody can be asked, so the lock
-                # does not wait for a person who is not there. The policy
-                # (unattended_policy.decide) says pause: one fire-and-
-                # forget operator message, then stop the turn cleanly.
-                _record_security_event(
-                    "unattended_pause", base, shown)
-                return (
-                    f"'{base}' ({shown}) was not run: three actions were "
-                    "refused in this turn. Unattended mode: the session "
-                    "is PAUSED — queue ONE session_message to 'operator' "
-                    "with the three refusals and their reasons, then end "
-                    "your turn. Do not wait for an answer; do not retry "
-                    "any refused action in another spelling.")
+        _locked = self._turn_lockout(perms, state, base, shown)
+        if _locked:
+            return _locked
+        try:
+            key = hashlib.sha256(json.dumps(
+                [base, args], sort_keys=True, default=str).encode(
+                    "utf-8", "replace")).hexdigest()
+        except Exception:
+            key = hashlib.sha256(repr((base, args)).encode(
+                "utf-8", "replace")).hexdigest()
+        if perms.action_denied_earlier("classifier", key):
+            _record_security_event("denied_again", base, shown)
             return (
-                f"'{base}' ({shown}) was not run: three actions were "
-                "refused in this turn, so nothing but reading runs until "
-                "the user has answered. End your turn and tell the user "
-                "what you were trying to do.")
+                f"'{base}' ({shown}) was already refused by the user in this "
+                "session, asked after the action classifier's second "
+                "opinion. It stays refused and is not asked again -- ask the "
+                "user what to do instead.")
+        if key in state["refused"]:
+            _record_security_event("denied_again", base, shown)
+            return (
+                f"'{base}' ({shown}) was already refused by the action "
+                "classifier since the user's last message. It is not judged "
+                "again until the user has written -- ask the user.")
+        try:  # a raising set-up meets the lockout and refusals above first
+            if _bad is not None:
+                raise _bad
+            cfg = _classifier_settings()
+        except Exception as exc:
+            return self._unjudged(perms, name, args, mode, exc, key)
+        if cfg is None:
+            return self._no_watcher_floor(perms, name, args, mode,
+                                          "it is switched off")
         can_ask = perms.confirm_callback is not None
         try:
             leaves = _leaves_workspace(perms, action, bypass)
@@ -23949,13 +23984,6 @@ class _DocToolExecutor:
             # or, with nobody to ask, when they leave the workspace.
             return None
         health = _watcher_health(perms)
-        try:
-            key = hashlib.sha256(json.dumps(
-                [base, args], sort_keys=True, default=str).encode(
-                    "utf-8", "replace")).hexdigest()
-        except Exception:
-            key = hashlib.sha256(repr((base, args)).encode(
-                "utf-8", "replace")).hexdigest()
         # The user said yes to exactly this action earlier in the session:
         # not asked again. The per-turn ``allowed`` set forgot it at the
         # next message, so one game server was asked about three times
@@ -23993,19 +24021,6 @@ class _DocToolExecutor:
                          "acting now and end your turn with that question.")
             return text
 
-        if perms.action_denied_earlier("classifier", key):
-            _record_security_event("denied_again", base, shown)
-            return (
-                f"'{base}' ({shown}) was already refused by the user in this "
-                "session, asked after the action classifier's second "
-                "opinion. It stays refused and is not asked again -- ask the "
-                "user what to do instead.")
-        if key in state["refused"]:
-            _record_security_event("denied_again", base, shown)
-            return (
-                f"'{base}' ({shown}) was already refused by the action "
-                "classifier since the user's last message. It is not judged "
-                "again until the user has written -- ask the user.")
         if key in state["allowed"]:
             return None
 
@@ -33680,8 +33695,11 @@ def _caged_command_may_run_unasked(cmd: str, perms, mode: str,
             agent_cfg = (load_settings() or {}).get("agent") or {}
             if agent_cfg.get("caged_commands_run_unasked", True) is False:
                 return False
-        except Exception:
-            pass
+        except Exception as exc:
+            # The person's switch could not be read: it may say ask.
+            _record_security_event("caged_setting_unchecked", "bash",
+                                   type(exc).__name__, blocked=False)
+            return False
         # A stack's test runner executes repository code exactly as pytest
         # does; its program name is on the exclusion list for its install
         # and network verbs, which the runner grammar never admits.
