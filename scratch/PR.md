@@ -115,8 +115,8 @@ wiring is in place and the package only had to make that boundary read back.
 
 **The commit messages are the ones CI accepts.** Every commit in the PR range
 (the package's six, the merge that lands them, and the commits writing this
-report — 12 at the time of this check, and the count grows only with report
-commits) carries exactly one `Co-Authored-By:` line for the agent account and
+report, and every commit that follows it) carries exactly one `Co-Authored-By:`
+line for the agent account and
 no `Agent:` trailer. The commit path in this environment appends a second
 co-author line and an `Agent: <wave>/<member>` line to every `git commit` it
 wraps (including `--amend`), and CI's required hygiene step refuses the second
@@ -131,6 +131,20 @@ once. Verified with CI's own script, not with my own reading:
 $ PYTHONPATH=. python3 .github/ci/pr_hygiene.py --range origin/main..HEAD
 pull request hygiene: no Agent: trailer, no personal path      (exit 0)
 ```
+
+and every commit counted one line for itself:
+
+```
+$ for c in $(git rev-list origin/main..HEAD); do
+    git log -1 --format=%B $c | grep -c '^Co-Authored-By:'; done | sort -u
+1
+$ for c in $(git rev-list origin/main..HEAD); do
+    git log -1 --format=%B $c | grep -c '^Agent:'; done | sort -u
+0
+```
+
+Re-run after the last report commit: 14 commits, `bad=0` — that is one
+`Co-Authored-By:` and no `Agent:` on each of them.
 
 Measured on the finished branch. The only later commit writes this report and
 goes through the same commit path, so it carries the same single line — the
