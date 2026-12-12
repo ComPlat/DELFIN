@@ -30,6 +30,7 @@ so it needs no ``bwrap``: no host is asked what it has installed.
 """
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -325,3 +326,87 @@ def test_a_repo_probe_is_handed_a_workspace_git_answers_in(source, tmp_path, mon
         f"member's: {[g['head'].stdout.strip() for g in seen]}")
     assert [g["log"].stdout.strip() for g in seen] == ["the base commit",
                                                        "the member's commit"]
+
+
+def test_a_probe_can_commit_in_the_workspace_the_run_hands_it(
+        source, tmp_path, monkeypatch):
+    """The other half of "a probe whose task is about the repository": the
+    task may be "commit your fix", and a commit needs an identity.
+
+    ``realrun._one`` makes the run's HOME and PASSES it to
+    ``branch_cage.run``; the cage writes its neutral ``~/.gitconfig`` only into
+    a home it made itself, so without one here a commit in the workspace dies
+    with ``fatal: unable to auto-detect email address`` (measured). The run's
+    identity must not be the person's: it is written into the throwaway home
+    and says ``DELFIN real run``.
+
+    Red on the base twice over: there is no workspace to commit in (the
+    archive has no ``.git``), and no identity in the home once there is.
+    """
+    import json
+
+    from delfin.agent.swarm import branch_cage, wave
+
+    main = tmp_path / "main"
+    main.mkdir()
+    _git("init", "-q", "--template=", "-b", "main", cwd=main)
+    (main / "f").write_text("one\n")
+    _git("add", "f", cwd=main)
+    _git("commit", "-qm", "the base commit", cwd=main)
+    member = tmp_path / "member"
+    (member / "scratch").mkdir(parents=True)
+    _git("init", "-q", "--template=", "-b", "main", cwd=member)
+    (member / "f").write_text("one\n")
+    _git("add", "f", cwd=member)
+    _git("commit", "-qm", "the member's commit", cwd=member)
+
+    (member / "scratch" / "realrun.json").write_text(json.dumps({"probes": [
+        {"name": "commit-fix", "prompt": "commit your fix",
+         "workspace": "repo"}]}))
+    state = {"agents": {"m1": {"worktree": str(member),
+                               "task": {"model": "m", "provider": "kit",
+                                        "base": "main"}}},
+             "repo": str(main)}
+    seen: list[dict] = []
+
+    def cage(cmd, **kw):
+        if any("delfin.__file__" in str(c) for c in cmd):
+            code = kw["base_env"]["PYTHONPATH"]
+            return subprocess.CompletedProcess(
+                cmd, 0, str(Path(code) / "delfin" / "__init__.py"), "")
+        ws, home = Path(kw["worktree"]), Path(kw["home"])
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home),
+               "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
+        (ws / "answer.txt").write_text("the probe's work\n")
+        subprocess.run(["git", "add", "answer.txt"], cwd=ws, env=env,
+                       capture_output=True, text=True)
+        commit = subprocess.run(["git", "commit", "-qm", "the probe's commit"],
+                                cwd=ws, env=env, capture_output=True, text=True)
+        seen.append({
+            "ws": str(ws),
+            "home_has_gitconfig": (home / ".gitconfig").exists(),
+            "commit": commit,
+            "log": subprocess.run(["git", "log", "-1", "--format=%s"], cwd=ws,
+                                  env=env, capture_output=True, text=True),
+        })
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(wave, "load_state", lambda name: state)
+    monkeypatch.setattr(wave, "settings", lambda: {"realrun_grants": {}})
+    monkeypatch.setattr(wave, "record", lambda *a, **k: None)
+    monkeypatch.setattr(wave, "_scoped", lambda argv, cfg: list(argv))
+    monkeypatch.setattr(realrun, "provider_endpoint", lambda p: "https://models.example/v1")
+    monkeypatch.setattr(branch_cage, "run", cage)
+
+    realrun.run("w-rrg-commit", "m1")
+
+    assert len(seen) == 2, "one probe on the base, one on the branch"
+    for got in seen:
+        assert got["home_has_gitconfig"], (
+            "the run's home holds no git identity, so a probe asked to commit "
+            "cannot: its HOME is one _one made, and the cage writes the "
+            "neutral one only into a home it made itself")
+        assert got["commit"].returncode == 0, (
+            f"a commit in the workspace failed ({got['commit'].returncode}): "
+            f"{got['commit'].stderr.strip()[:300]}")
+        assert got["log"].stdout.strip() == "the probe's commit", got["log"].stdout

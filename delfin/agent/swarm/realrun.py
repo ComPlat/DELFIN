@@ -660,6 +660,15 @@ def _one(probe: dict, side: str, code: Path, provider: str, model: str, key: str
                     "a repo workspace needs the side's repository: _one was "
                     "called without one")
             _workspace(ws, Path(repo), _commit_of(Path(repo), ref))
+            # A probe asked to "commit your fix" needs an identity, and this
+            # home is one _one made: branch_cage writes its neutral
+            # ~/.gitconfig only into a home IT made, and it is given this one
+            # explicitly, so without this a commit there dies with "unable to
+            # auto-detect email address" (measured). The file says nothing
+            # about a person and can describe only this throwaway workspace.
+            (home / ".gitconfig").write_text(
+                "[user]\n\tname = DELFIN real run\n"
+                "\temail = real-run@delfin.invalid\n")
         else:
             ws.mkdir()
         # The side's code is the member's (on the branch side) and runs in
