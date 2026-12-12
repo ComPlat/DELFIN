@@ -106,8 +106,9 @@ FAILED ...::test_the_installer_route_lands_in_the_tests_own_root_not_the_hosts
 ```
 That is the gap this bundle closes, and it is why the fixture redirects
 `runtime_setup.get_user_qm_tools_dir` as well
-(`runtime_setup.py:500`, rendered at `tab_settings.py:4345`, staged into at
-`tab_settings.py:2170`).
+(`runtime_setup.py:500`, called from `stage_packaged_qm_tools`
+at `runtime_setup.py:1193`, which the dashboard's Prepare button reaches at
+`tab_settings.py:2170`, and rendered to the user at `tab_settings.py:4345`).
 
 ## Suites run (every number is a log under `scratch/int/`)
 
