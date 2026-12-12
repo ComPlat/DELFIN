@@ -1113,9 +1113,6 @@ def create_tab(ctx):
                          'dropped from the keyword line.')
         orca_level_note.value = _mlip_note_text(
             '', ' '.join(n for n in notes if n))
-        # Item 3: the note has now shown the drop, so the state lets it
-        # go -- the next compose says nothing about it (review 2, item 3).
-        state['mlip_level_note_suffix'] = ''
 
     def _mlip_show(text):
         """Show the read-only box with *text*, or hide it (and its header) for None."""
