@@ -173,10 +173,24 @@ report it as evidence.
 - **No push, no pull request, no second worktree.**
 - **No DELFIN run of my own** — the cage holds no provider key. The probes
   above are requested instead.
-- The integrator's commits carry two `Co-Authored-By:` lines and an
-  `Agent:` trailer, because the commit path appends them on top of what an
-  author writes. The published message is not those commits' text: the
-  lander's `squash_message` drops every trailer and writes exactly one
-  `Co-Authored-By:` line naming the agent account and the models, which is
-  what this pull request publishes. Left alone rather than bypassed, because
-  working around a commit hook is not a fix.
+- Every commit on this branch — the integrator's three and my two — carries a
+  doubled `Co-Authored-By:` line and an `Agent:` line, because the commit path
+  appends them on top of what an author writes (`api_client.py:11358-11360`,
+  and the `--trailer` rewrite at `:11395`); it matches every `git … commit`
+  spelling, so there is no command form that avoids it. The landing rule
+  governs the message a squash merge **publishes**, and that is measurable,
+  so I measured it instead of arguing about it:
+
+  ```
+  $ python3 -c "from delfin.agent.swarm import land; ... land.squash_message(...)"
+  REFUSAL: ''
+  coauthor lines: 1
+  Agent: lines: 0
+  ```
+
+  One line, every contributing model in its parentheses, no `Agent:` line, and
+  an empty refusal: `squash_message` drops every trailer a commit carries and
+  writes its own. (The one line itself is not quoted here, because it names
+  the models and the rule keeps model names out of everything but that line.)
+  Left alone rather than bypassed — `commit-tree` would avoid the rewrite, and
+  going round a guard is not a fix.
