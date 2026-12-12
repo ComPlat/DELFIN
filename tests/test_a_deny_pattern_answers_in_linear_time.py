@@ -191,7 +191,8 @@ def test_the_compiled_alternations_grow_linearly(name):
     compiled = {"_LEAVING_BASH": _LEAVING_BASH,
                 "_BYPASS_HIGH_RISK_BASH": _BYPASS_HIGH_RISK_BASH}[name]
     for make in _STRESS_SHAPES:
-        _growth(compiled.search, make(1000), make(4000), name)
+        n = C.measurable_length(compiled.search, make) or C.MEASURABLE_LENGTHS[0]
+        _growth(compiled.search, make(n // 4), make(n), name)
 
 
 # ---------------------------------------------------------------------------
@@ -289,7 +290,7 @@ def test_the_floor_does_not_swallow_the_patterns_it_is_meant_to_measure():
         "nothing")
     for name, compiled in (("_LEAVING_BASH", _LEAVING_BASH),
                            ("_BYPASS_HIGH_RISK_BASH", _BYPASS_HIGH_RISK_BASH)):
-        assert any(C.cpu_seconds(compiled.search, make(4000)) >= C.LINEAR_FLOOR_S
+        assert any(C.measurable_length(compiled.search, make) is not None
                    for make in _STRESS_SHAPES), (
             f"{name} never reaches the floor on any stress shape, so its "
             "ratio test is measuring nothing")
@@ -571,3 +572,21 @@ def test_options_around_dash_c_do_not_hide_the_command_string(perms, cmd):
     command string; the body read was the option, so the deny tier never
     saw ``git stash drop`` inside."""
     assert perms.matches_bash_deny(cmd), cmd
+
+
+def test_a_faster_host_grows_the_line_instead_of_losing_the_reading(monkeypatch):
+    """The floor is a cost, not a length: a quicker CPU must not blind it.
+
+    The clock is replaced by one that charges 100 ns per character, so a
+    4,000-character line costs 400 us, below the 500 us floor, as it did on
+    the CI runner that read "_LEAVING_BASH never reaches the floor". The
+    measure must go on to the next length and find the reading there.
+    """
+    monkeypatch.setattr(C, "cpu_seconds", lambda fn, text: len(text) * 100e-9)
+    assert C.measurable_length(str.upper, lambda n: "a" * n) == 16000
+
+
+def test_a_line_that_never_costs_anything_is_reported_unmeasurable(monkeypatch):
+    """``None`` is the honest answer when no length reaches the floor."""
+    monkeypatch.setattr(C, "cpu_seconds", lambda fn, text: 1e-6)
+    assert C.measurable_length(str.upper, lambda n: "a" * n) is None

@@ -190,6 +190,30 @@ def cpu_seconds(fn: Callable[[str], object], text: str) -> float:
     return statistics.median(times)
 
 
+#: The lengths :func:`measurable_length` tries, shortest first. Each is four
+#: times the last, the same factor the ratio tests use, so a linear pattern
+#: costs about four times more at each step.
+MEASURABLE_LENGTHS = (4000, 16000, 64000)
+
+
+def measurable_length(fn: Callable[[str], object], make: Callable[[int], str],
+                      lengths: Sequence[int] = MEASURABLE_LENGTHS) -> int | None:
+    """The shortest length at which ``fn(make(n))`` costs at least the floor.
+
+    A fixed length made the floor a property of the CPU: at 4,000 characters
+    the compiled alternations read about 500 us on the hosts measured, and a
+    faster CI runner read less, so the check that they are measurable at all
+    went red with the pattern unchanged. Growing the line until the cost is
+    above :data:`LINEAR_FLOOR_S` asks the same question on any host. ``None``
+    means no length tried was enough: the pattern is not reading the line in
+    a way this instrument can see.
+    """
+    for n in lengths:
+        if cpu_seconds(fn, make(n)) >= LINEAR_FLOOR_S:
+            return n
+    return None
+
+
 def growth_ratio(fn: Callable[[str], object], small: str,
                  large: str) -> tuple[float, float, float]:
     """``(ratio, small_seconds, large_seconds)`` between two lines.
