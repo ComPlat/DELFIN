@@ -46,6 +46,7 @@ from . import separate_systems as _separate
 from . import solvents as _solvents
 from . import constructor_preview as _constructor_preview
 from . import under_load as _under_load
+from . import weddell_check as _weddell_check
 
 def _input_processing():
     """Import .input_processing on first use.
@@ -1120,6 +1121,8 @@ class Editor:
                 'manta_settings_row', 'architector_button', 'molsimplify_button',
                 'mace_button', 'rxembed_button', 'molassembler_button',
                 'metallogen_button', 'mecobi_button',
+                # The WEDDELL check under the constructors (button, panel).
+                'weddell_check_row',
                 'convert_smiles_button',
                 'convert_smiles_quick_button', 'convert_smiles_uff_button',
                 'isomer_nav_row', 'isomer_label', 'isomer_prev_btn',
@@ -21318,6 +21321,40 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                      layout=widgets.Layout(grid_gap='12px', flex_flow='row wrap', align_items='center', width='100%')),
     ], layout=widgets.Layout(border='1px solid #d0e7ec', padding='8px', margin='4px 0'))
 
+    # --- WEDDELL check: the judge on the structure on screen (and its ensemble) ---
+    # The work is delfin.dashboard.weddell_check, run on a background thread;
+    # the judge itself runs in a child process (delfin.common.weddell_judge).
+    weddell_check_button = widgets.Button(
+        description='WEDDELL CHECK', button_style='',
+        layout=widgets.Layout(width='150px'),
+        tooltip='WEDDELL: judge the structure on screen (realism score, findings with the '
+                'atoms named) and, for a built ensemble with a SMILES, the isomers built '
+                'vs. the Polya count. Read-only: nothing is changed.')
+    weddell_check_button.style.button_color = '#7FB8C8'
+    weddell_check_button.style.font_weight = 'bold'
+    weddell_scope = widgets.Dropdown(
+        options=list(_weddell_check.SCOPES), value='shown', description='Frames:',
+        style={'description_width': 'initial'}, layout=widgets.Layout(width='190px'),
+        tooltip='Shown frame = the structure on screen; All frames = every frame the '
+                'isomer stepper walks (one judge run, longer).')
+    weddell_config = widgets.Dropdown(
+        options=list(_weddell_check.CONFIG_CHOICES), value='default',
+        description='Judge:', style={'description_width': 'initial'},
+        layout=widgets.Layout(width='190px'),
+        tooltip='Default = the judge as installed (as delfin weddell on the command line); '
+                'Paper 2026 = the judge switches of the MANTA/WEDDELL paper '
+                '(delfin/weddell/configs/paper_2026.env).')
+    weddell_smiles = widgets.Text(
+        value='', placeholder='SMILES (empty: the one it was built from)',
+        layout=widgets.Layout(width='320px'))
+    weddell_output = widgets.HTML(value='')
+    weddell_check_row = widgets.VBox([
+        widgets.HBox([weddell_check_button, weddell_scope, weddell_config, weddell_smiles],
+                     layout=widgets.Layout(grid_gap='12px', flex_flow='row wrap',
+                                           align_items='center', width='100%')),
+        weddell_output,
+    ], layout=widgets.Layout(border='1px solid #d0e7ec', padding='8px', margin='4px 0'))
+
 
     xyz_copy_btn = widgets.Button(
         description='\U0001f4cb Copy Coordinates', button_style='success',
@@ -22146,6 +22183,35 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             seeds=manta_seeds.value, max_iso=manta_max_iso.value,
             opt_sel=manta_opt.value, spin=manta_spin.value, det=manta_det.value))
 
+    def handle_weddell_check(button):
+        # Read-only: the structure on screen (and the stepper's ensemble when it
+        # belongs to it) is judged on a thread; the panel shows the answer.
+        shown = coords_widget.value or ''
+        if not shown.strip():
+            weddell_output.value = _weddell_check.check_html(
+                {'error': 'no structure on screen: build or load one first'})
+            return
+        state['weddell_task_id'] = state.get('weddell_task_id', 0) + 1
+        task_id = state['weddell_task_id']
+        request = dict(isomers=list(state.get('isomers') or []),
+                       typed_smiles=weddell_smiles.value,
+                       built_from=(state.get('converted_xyz_cache') or {}).get('smiles'),
+                       scope=weddell_scope.value, config=weddell_config.value)
+        weddell_output.value = "<i style='color:#888'>WEDDELL is judging...</i>"
+
+        def _show_weddell_answer(html_text):
+            if state.get('weddell_task_id') == task_id:
+                weddell_output.value = html_text
+
+        def _judge_in_background():
+            try:
+                result = _weddell_check.run_check(shown, **request)
+            except Exception as exc:              # noqa: BLE001 - shown, not raised
+                result = {'error': f'{type(exc).__name__}: {exc}'}
+            schedule_ui_update(_show_weddell_answer, _weddell_check.check_html(result))
+
+        _start_background(_judge_in_background, 'The WEDDELL check')
+
     def handle_convert_smiles_uff(button):
         _convert_smiles(apply_uff=True)
 
@@ -22230,6 +22296,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     convert_smiles_uff_button.on_click(handle_convert_smiles_uff)
 
     manta_button.on_click(handle_manta)
+    weddell_check_button.on_click(handle_weddell_check)
     architector_button.on_click(handle_architector)
     molsimplify_button.on_click(handle_molsimplify)
     mace_button.on_click(handle_mace)
