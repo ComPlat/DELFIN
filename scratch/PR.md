@@ -216,6 +216,28 @@ Chunk 2's ids are identical too (43 each, `scratch/runs/cmp_{branch,base}2.ids`)
 So across the 600 files of chunks 0-2 -- 9,056 tests passed, 93 failed, 9
 errors -- the branch and the base agree exactly, id for id.
 
+| chunk 3 | failed | passed | skipped | xfailed | errors | log |
+|---|---|---|---|---|---|---|
+| branch (`HEAD`) | 85 | 2755 | 62 | 1 | 3 | `scratch/runs/full_chunked2.log` |
+| base (`origin/main`) | 84 | 2756 | 62 | 1 | 3 | `scratch/runs/base_chunk3.log` |
+
+Chunk 3 is the first that is not identical: exactly one test,
+`tests/test_a_scan_shows_the_path_it_walked.py::test_a_real_scan_leaves_its_profile_on_the_page`,
+failed on the branch and passed in the base's chunk. **It is not a regression.**
+Run on its own it fails on BOTH trees:
+
+```
+branch: EXIT=1  FAILED ...::test_a_real_scan_leaves_its_profile_on_the_page
+        (scratch/runs/scan_branch.log, 1 failed in 21.97s)
+base:   EXIT=1  FAILED ...::test_a_real_scan_leaves_its_profile_on_the_page
+        (scratch/runs/scan_base.log, 1 failed in 11.54s)
+```
+
+It drives a real GFN-FF scan in the structure editor -- a timed, machine-bound
+test with no connection to the session list -- so its outcome moves with the
+machine's load, which is exactly why it is reported here as flaky rather than
+quietly counted either way.
+
 ## Prior art
 
 - `delfin/dashboard/helpers.py::self_running_html` -- the generic wrapper.
