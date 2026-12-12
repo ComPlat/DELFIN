@@ -2465,6 +2465,7 @@ def create_tab(ctx):
         text = current
         new_kw = _build_keyword_line()
         kw_match = re.search(r'^(!.*)$', text, re.MULTILINE)
+        dropped_here = False
         if kw_match:
             old_line = kw_match.group(1)
             last_auto = state['last_auto_keywords']
@@ -2481,6 +2482,7 @@ def create_tab(ctx):
                     # reads as a DFT one. Dropped, and said -- not silently.
                     # The composer shows it once, then clears it.
                     state['mlip_level_note_suffix'] = manual_suffix.strip()
+                    dropped_here = True
                     manual_suffix = ''
                 text = re.sub(r'^!.*$', lambda _m: new_kw + manual_suffix,
                               text, count=1, flags=re.MULTILINE)
@@ -2489,9 +2491,10 @@ def create_tab(ctx):
             # starts from a fresh auto line, not from the old one.
             state['last_auto_keywords'] = new_kw
         # One compose per rebuild, at the end. The drop lives in state:
-        # a rebuild that drops sets it, one that does not clears it -- so
-        # nested recomposes show what the last rebuild decided, once.
-        if not state.get('mlip_level_note_suffix'):
+        # THIS rebuild sets it when it drops, and clears it when it does
+        # not -- so the note names a drop once, and the next refresh
+        # (nothing dropped again) stops repeating it.
+        if not dropped_here:
             state['mlip_level_note_suffix'] = ''
         _mlip_level_note_compose()
 
