@@ -33,18 +33,23 @@ the merged tree alone, with no conflict list, and `git merge --no-ff` reported
 
 ## Entry point
 
-`gate_python` is reached by product code, not merely imported: `land.py:1118`,
-`land.py:1246`, `land.py:2532`, `land.py:2535` (`gate_python.opi_for_run`),
-`landcheck.py:2650` (`gate_python.require`), `patch_coverage.py:413`
-(`gate_python.require`). The choice is recorded where a run starts:
-`wave start --test-python`, forwarded by `cli_swarm.py` to `h_start`, which
-writes `state["test_python"]`.
+`gate_python` is reached by product code, not merely imported:
+`delfin/agent/swarm/land.py:1118` and `:1246` (`gate_python.resolved`),
+`land.py:2532` and `:2535` (`gate_python.opi_for_run`),
+`delfin/agent/swarm/landcheck.py:2650` and
+`delfin/agent/swarm/patch_coverage.py:413` (both `gate_python.require`).
+
+The choice is recorded where a run starts: the flag is declared at
+`delfin/agent/cli_swarm.py:254`, forwarded to `h_start` at `:528`, and written
+into the run's state at `delfin/agent/swarm/mcp_server.py:83-85`; every land
+path above reads it back through `gate_python.resolved`/`.require`.
 
 ## A commit message is public text
 
-The bundled commits arrived carrying an `Agent: <member>` line each. Rule E
-forbids it and the required CI check enforces it, so it was measured and then
-removed:
+The bundled commits arrived carrying an `Agent: <member>` line each. That is
+refused by the required CI check `.github/ci/pr_hygiene.py`
+(`AGENT_TRAILER = re.compile(r"^Agent:[ \t]", re.MULTILINE)` at line 38, the
+refusal composed at line 64), so it was measured and then removed:
 
 ```
 $ PYTHONPATH=. python3 .github/ci/pr_hygiene.py --range origin/main..HEAD
