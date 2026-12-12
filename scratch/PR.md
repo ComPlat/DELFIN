@@ -15,17 +15,17 @@ The same choice was made by arm sas-a1, whose report is `scratch/sas/PR.md`
 
 ## Decision table
 
-Final stack, rebased onto origin/main `b4c9c46fa` (4 commits, each with
+Final stack, rebased onto origin/main `d71d18d81` (4 commits, each with
 exactly one `Co-Authored-By:` line for the agent account):
 
 | item | decision | commit | reason |
 |---|---|---|---|
-| sas-a1: `session_list_style.py` (1,155 lines, 19 names), 5,485 -> 4,401 | **TAKE** | `efd832c77` | The better-measured arm: it preserves a *rebinding* patch on the old path (`_LABEL_MAX`, `_DOT_CLASSES`, `_REGISTERED_INIT_JS`) through a run-time lookup, which is the hazard `delfin/agent/dev_map.py:865` documents; it moves 19 names vs 10, and its call graph shows 0 calls out of the section |
-| sas-a1: its test `test_the_moved_session_list_style_still_answers_on_the_old_path.py` | **TAKE, one test replaced** | `76c635bfb` | Its last case read `inspect.getsource(create_tab)` for the moved names -- a mention, not a call. Replaced with a real `create_tab` build (adapted from sas-a2's stronger case) plus its control |
+| sas-a1: `session_list_style.py` (1,155 lines, 19 names), 5,485 -> 4,401 | **TAKE** | `da9edcd9a` | The better-measured arm: it preserves a *rebinding* patch on the old path (`_LABEL_MAX`, `_DOT_CLASSES`, `_REGISTERED_INIT_JS`) through a run-time lookup, which is the hazard `delfin/agent/dev_map.py:865` documents; it moves 19 names vs 10, and its call graph shows 0 calls out of the section |
+| sas-a1: its test `test_the_moved_session_list_style_still_answers_on_the_old_path.py` | **TAKE, one test replaced** | `c1a75c078` | Its last case read `inspect.getsource(create_tab)` for the moved names -- a mention, not a call. Replaced with a real `create_tab` build (adapted from sas-a2's stronger case) plus its control |
 | sas-a2: `session_chrome.py` (1,008 lines, 10 names), 5,485 -> 4,505 | **REJECT** (superseded) | n/a | Same section, but moves 10 names instead of 19 and does NOT preserve a rebinding patch: `session_dot`/`session_label`/`_register_init_js` read the new module's globals, so `monkeypatch.setattr(AS, "_LABEL_MAX", 10)` stops biting. Its own test only patches `_SIDEBAR_CSS` (read by `create_tab` in the old module's namespace), so it never exercises the gap |
-| sas-a2: `test_a_patch_on_the_old_path_changes_the_tab_create_tab_builds` | **TAKE (combined into a1's test file)** | `76c635bfb` | The only arm that drives the product entry point. Combined with a1's split so the split is proven by a call, not by source text |
+| sas-a2: `test_a_patch_on_the_old_path_changes_the_tab_create_tab_builds` | **TAKE (combined into a1's test file)** | `c1a75c078` | The only arm that drives the product entry point. Combined with a1's split so the split is proven by a call, not by source text |
 | sas-a1's two extra commits (`558cfa0b8` report, `30f66f5eb` trailer note) | **REJECT** | n/a | They commit `scratch/sas/**` proof files and a note about the duplicate trailer; the proof is summarised here instead, and the trailer is fixed rather than documented |
-| budget row `module 5485 delfin/dashboard/agent_sessions.py` | **TAKE: lowered to 4401** | `08372bc7a` | The dashboard ratchet landed on main after the arms branched; it fired `SHRANK ... 5485 -> 4401. Lower its row to: module 4401`. New module is 1,155 lines, under the 1,500 threshold, so it needs no row |
+| budget row `module 5485 delfin/dashboard/agent_sessions.py` | **TAKE: lowered to 4401** | `44dceeb5b` | The dashboard ratchet landed on main after the arms branched; it fired `SHRANK ... 5485 -> 4401. Lower its row to: module 4401`. New module is 1,155 lines, under the 1,500 threshold, so it needs no row |
 
 ## Prediction (written before the measurements below)
 
@@ -82,12 +82,12 @@ path lands in the widget tree, with an unpatched control.
 
 ### Red on the base, green on the branch
 
-Base copy made with `git archive origin/main | tar -x -C scratch/trees/base2`
-(current origin/main `6f3454363`, `agent_sessions.py` = 5,485 lines, no
-`session_list_style.py`), test copied in:
+Base copy made with `git archive origin/main | tar -x -C scratch/trees/base4`
+(the final base, origin/main `d71d18d81`, `agent_sessions.py` = 5,485 lines,
+no `session_list_style.py`), test copied in:
 
 ```
-scratch/runs/newtest_base2.log
+scratch/runs/newtest_base4.log
 tests/.../test_the_moved_session_list_style_still_answers_on_the_old_path.py:34: in <module>
     from delfin.dashboard import session_list_style as SLS
 E   ImportError: cannot import name 'session_list_style' from 'delfin.dashboard'
@@ -99,6 +99,9 @@ On the finished branch:
 ```
 scratch/runs/newtest_branch2.log
 6 passed, 2 warnings in 2.70s        EXIT=0
+scratch/runs/final_verify2.log    (final tree: this test + the session-colour
+                                   test + the ratchet + the cycle set)
+42 passed, 2 warnings in 53.73s      EXIT=0
 ```
 
 ### The assertion can fail (rule 5)
