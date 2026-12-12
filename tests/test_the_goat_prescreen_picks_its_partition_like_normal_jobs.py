@@ -1,0 +1,212 @@
+"""Which partition each pre-gxtb-sp stage submits into.
+
+``delfin/analysis_tools/pre_gxtb_sp_workflow/prescreen.py`` must place its
+three stages exactly like normal DELFIN jobs do: the partition candidates
+are probed with ``sbatch --test-only`` by ``delfin.slurm_submit``'s own
+``choose_partitions``, not reimplemented here; ``--partition`` overrides
+without a probe; an unusable probe falls back to ``cpu`` with a WARNING.
+
+The fake ``sbatch`` answers ``--test-only`` per partition (cpu_il fits,
+cpu is rejected) and logs every real submit, so a test can read both the
+probe answers and the ``-p`` each submission carried.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+SCRIPT = (Path(__file__).resolve().parents[1] / "delfin" / "analysis_tools"
+          / "pre_gxtb_sp_workflow" / "prescreen.py")
+
+ENVELOPE = """3
+-40.123456789 frame zero
+O 0.000000 0.000000 0.000000
+H 0.957000 0.000000 0.000000
+H -0.240000 0.927000 0.000000
+3
+-40.120000000 frame one
+O 0.000000 0.000000 0.100000
+H 0.950000 0.000000 0.100000
+H -0.230000 0.930000 0.100000
+"""
+
+# The fake answers sbatch --test-only per candidate: cpu_il fits, cpu is
+# rejected with the allocation-failure wording. Probe calls go to
+# probe.log; real submissions to sbatch.log, numbered from there.
+SBATCH_BODY = (
+    "import sys, pathlib\n"
+    "args = sys.argv[1:]\n"
+    "here = pathlib.Path(__file__).resolve().parent\n"
+    "if '--test-only' in args:\n"
+    "    p = 'cpu_il' if 'cpu_il' in args else 'cpu'\n"
+    "    if p == 'cpu_il':\n"
+    "        print('sbatch: Job 1 to start at 2026-01-01T00:00:00 using 4 "
+    "processors on nodes n1 in partition ' + p)\n"
+    "        sys.exit(0)\n"
+    "    print('sbatch: error: Batch job submission failed: Requested node "
+    "configuration is not available')\n"
+    "    sys.exit(1)\n"
+    "log = here / 'sbatch.log'\n"
+    "n = len(log.read_text().splitlines()) if log.exists() else 0\n"
+    "with log.open('a') as f:\n"
+    "    f.write(' '.join(args) + '\\n')\n"
+    "print(f'{1000 + n};cluster')\n"
+)
+
+REJECT_ALL_BODY = (
+    "import sys, pathlib\n"
+    "args = sys.argv[1:]\n"
+    "here = pathlib.Path(__file__).resolve().parent\n"
+    "if '--test-only' in args:\n"
+    "    print('sbatch: error: Batch job submission failed: Requested node "
+    "configuration is not available')\n"
+    "    sys.exit(1)\n"
+    "log = here / 'sbatch.log'\n"
+    "n = len(log.read_text().splitlines()) if log.exists() else 0\n"
+    "with log.open('a') as f:\n"
+    "    f.write(' '.join(args) + '\\n')\n"
+    "print(f'{1000 + n};cluster')\n"
+)
+
+
+def _program(folder: Path, name: str, body: str) -> Path:
+    exe = folder / name
+    exe.write_text("#!" + sys.executable + "\n" + body)
+    exe.chmod(0o755)
+    return exe
+
+
+@pytest.fixture
+def cluster(tmp_path, monkeypatch):
+    if os.name == "nt":
+        # The workflow is a Slurm/bash one; Windows has neither.
+        return None
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _program(bin_dir, "sbatch", SBATCH_BODY)
+    _program(bin_dir, "xtb", "import sys\nprint('usage: xtb --gxtb ...')\n")
+    _program(bin_dir, "orca", "print('orca')\n")
+    monkeypatch.setenv("PATH",
+                       f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.delenv("SBATCH_ACCOUNT", raising=False)
+    monkeypatch.delenv("DELFIN_SLURM_PARTITIONS", raising=False)
+    # configured_partitions asks the user settings file under Path.home()
+    # before the env var: point HOME at tmp so no real one leaks in.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("DELFIN_SLURM_PARTITIONS", "cpu,cpu_il")
+    return {"bin": bin_dir, "log": tmp_path / "sbatch.log",
+            "probe": bin_dir / "probe.log"}
+
+
+def _run(*args, cwd: Path) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, str(SCRIPT), *args], cwd=cwd,
+                          capture_output=True, text=True, timeout=120)
+
+
+def _ensemble(tmp_path: Path) -> Path:
+    src = tmp_path / "goat" / "molecule.finalensemble.xyz"
+    src.parent.mkdir()
+    src.write_text(ENVELOPE)
+    return src
+
+
+def _prepare(tmp_path, cluster, extra=()):
+    src = _ensemble(tmp_path)
+    run = tmp_path / "run"
+    out = _run("prepare", "--ensemble", str(src), "--run-dir", str(run),
+               "--gxtb", str(cluster["bin"] / "xtb"),
+               "--orca", str(cluster["bin"] / "orca"),
+               "--charge", "0", "--multiplicity", "1", "--submit", *extra,
+               cwd=tmp_path)
+    return out, run
+
+
+def test_probe_fits_cpu_il_and_records_auto(tmp_path, cluster):
+    if cluster is None:
+        pytest.skip("Slurm/bash workflow needs a POSIX host")
+    out, run = _prepare(tmp_path, cluster)
+    assert out.returncode == 0, out.stdout + out.stderr
+    calls = cluster["log"].read_text().splitlines()
+    assert len(calls) == 3
+    for line in calls:
+        assert "-p cpu_il" in line
+    assert "--parsable" in calls[0] and "--array=0-1" in calls[0]
+    assert "--dependency=afterok:1000" in calls[1]
+    assert "--dependency=afterany:1001" in calls[2]
+    sub = json.loads((run / "submission.json").read_text())
+    for stage in ("gxtb", "sp", "collect"):
+        assert sub[stage]["partition"] == "cpu_il"
+        assert sub[stage]["partition_source"] == "auto"
+        assert sub[stage]["partition_note"] == ""
+
+
+def test_shipped_scripts_name_no_partition(tmp_path, cluster):
+    if cluster is None:
+        pytest.skip("Slurm/bash workflow needs a POSIX host")
+    out, run = _prepare(tmp_path, cluster)
+    assert out.returncode == 0, out.stdout + out.stderr
+    for name in ("run_gxtb.sbatch", "run_sp.sbatch", "collect.sbatch"):
+        text = (run / name).read_text()
+        for token in ("--partition", "-p"):
+            filmed = [ln for ln in text.splitlines()
+                      if ln.startswith("#SBATCH")]
+            assert not any(token in ln for ln in filmed), f"{name}: {token}"
+
+
+def test_manual_partition_skips_the_probe(tmp_path, cluster):
+    if cluster is None:
+        pytest.skip("Slurm/bash workflow needs a POSIX host")
+    out, run = _prepare(tmp_path, cluster, extra=["--partition", "cpu_il"])
+    assert out.returncode == 0, out.stdout + out.stderr
+    calls = cluster["log"].read_text().splitlines()
+    # No probe calls: --partition decides without sbatch --test-only.
+    assert len(calls) == 3
+    for line in calls:
+        assert "-p cpu_il" in line
+    sub = json.loads((run / "submission.json").read_text())
+    for stage in ("gxtb", "sp", "collect"):
+        assert sub[stage]["partition"] == "cpu_il"
+        assert sub[stage]["partition_source"] == "manual"
+        assert sub[stage]["partition_note"] == ""
+
+
+def test_unimportable_delfin_falls_back_to_cpu(tmp_path, cluster):
+    if cluster is None:
+        pytest.skip("Slurm/bash workflow needs a POSIX host")
+    # A copy of the standalone script outside the repo, with the checkout
+    # and PYTHONPATH removed: the probe's import cannot resolve, so the
+    # submit falls back to 'cpu' and says why on stderr.
+    lone = tmp_path / "lone"
+    lone.mkdir()
+    staged = lone / "prescreen.py"
+    staged.write_text(SCRIPT.read_text())
+    src = _ensemble(tmp_path)
+    run = tmp_path / "run"
+    env = dict(os.environ)
+    env.pop("PYTHONPATH", None)
+    env.pop("DELFIN_SLURM_PARTITIONS", None)
+    out = subprocess.run([sys.executable, str(staged), "prepare",
+                                "--ensemble", str(src),
+                                "--run-dir", str(run),
+                                "--gxtb", str(cluster["bin"] / "xtb"),
+                                "--orca", str(cluster["bin"] / "orca"),
+                                "--submit"], cwd=tmp_path,
+                                capture_output=True, text=True, timeout=120,
+                                env=env)
+    assert out.returncode == 0, out.stdout + out.stderr
+    calls = cluster["log"].read_text().splitlines()
+    assert len(calls) == 3
+    for line in calls:
+        assert "-p cpu" in line
+    assert "WARNING" in out.stderr and "cpu" in out.stderr
+    sub = json.loads((run / "submission.json").read_text())
+    for stage in ("gxtb", "sp", "collect"):
+        assert sub[stage]["partition"] == "cpu"
+        assert sub[stage]["partition_source"] == "fallback"
+        assert sub[stage]["partition_note"]
