@@ -20,21 +20,32 @@ Secondary probes: `recall-store-shape` and `recall-verb-line` (read-only) name t
 same change from the source side; `recall-run-store` prints the store's own bytes
 and is the one that cannot be satisfied by wording alone.
 
-Branch HEAD at the time of this file: `c14833bd7`; the package commit is
-`2f0d658fd`.
+Branch HEAD at the time of this file: `b4b94910c`; the package commit is
+`28ebc6dfe`.
+
+**`origin/main` advanced while this package was being assembled** (`3cc09a910` →
+`6b13d78c0`, the results-overview merge). The three package commits were rebased
+onto the new main, so their hashes changed twice and every hash in this file is
+the one that is on the branch now (`git log --oneline origin/main..HEAD` →
+`28ebc6dfe`, `43ed1385a`, `b4b94910c`). Every measured number below was
+re-measured after the rebase; the pre-rebase logs are still on disk but are not
+quoted. A first base copy (`scratch/int/base`) turned out not to be a clean
+`origin/main` — its `test_reviewer_recall_is_measured_with_repeats.py` matched
+neither main nor the branch — so it was replaced by `scratch/int/base2`
+(byte-checked against `origin/main`) and every base control re-run there.
 
 ## Decision table — one row per item
 
 | item | decision | commit | reason (one line) |
 |---|---|---|---|
-| `review_repeats` records once per set (`record(runs)` after the loop) | **take from rco-a2** | `2f0d658fd` | it is the package's core defect; measured red on base, green here |
-| `review_recall.record` takes a set → one entry with `n`, every repeat, pooled spread | **take from rco-a2** | `2f0d658fd` | stores what the table printed; no statistic derived twice |
-| old single-run entries stay readable (`_shown_decision`/`stored_recall` → `n=1`, mean=min=max) | **take from rco-a2** | `2f0d658fd` | the store is a file on people's machines; a reader must not report them as never measured |
-| `rate_spread` lifted to `review_recall`; `review_repeats._rates` delegates | **take from rco-a2** | `2f0d658fd` | one spread formula; no second copy |
-| pooled pass = `decide` over pooled counts AND every-repeat-met | **take from rco-a2** | `2f0d658fd` | repeats are not independent; a good repeat must not outvote a bad one |
-| a set that is not one set (empty / mixed model / mixed digest) refused before writing | **take from rco-a2** | `2f0d658fd` | fail closed; pooling two corpora prints one number for two measurements |
-| the verb reads the entry BACK and reports the stored `n` + spread, refusing on a mismatch | **take from rco-a1, re-wired onto a2** | `2f0d658fd` | a2 shipped `stored_recall` with **no production caller** (rule 7); a1 wired it into `review_repeats.main` |
-| `record` stores its roles in `roles()` order | **added here** | `2f0d658fd` | found by running: `record` iterated a SET, so the entry's role order changed with the hash seed and the verb's "first role" line reported a different role each run |
+| `review_repeats` records once per set (`record(runs)` after the loop) | **take from rco-a2** | `28ebc6dfe` | it is the package's core defect; measured red on base, green here |
+| `review_recall.record` takes a set → one entry with `n`, every repeat, pooled spread | **take from rco-a2** | `28ebc6dfe` | stores what the table printed; no statistic derived twice |
+| old single-run entries stay readable (`_shown_decision`/`stored_recall` → `n=1`, mean=min=max) | **take from rco-a2** | `28ebc6dfe` | the store is a file on people's machines; a reader must not report them as never measured |
+| `rate_spread` lifted to `review_recall`; `review_repeats._rates` delegates | **take from rco-a2** | `28ebc6dfe` | one spread formula; no second copy |
+| pooled pass = `decide` over pooled counts AND every-repeat-met | **take from rco-a2** | `28ebc6dfe` | repeats are not independent; a good repeat must not outvote a bad one |
+| a set that is not one set (empty / mixed model / mixed digest) refused before writing | **take from rco-a2** | `28ebc6dfe` | fail closed; pooling two corpora prints one number for two measurements |
+| the verb reads the entry BACK and reports the stored `n` + spread, refusing on a mismatch | **take from rco-a1, re-wired onto a2** | `28ebc6dfe` | a2 shipped `stored_recall` with **no production caller** (rule 7); a1 wired it into `review_repeats.main` |
+| `record` stores its roles in `roles()` order | **added here** | `28ebc6dfe` | found by running: `record` iterated a SET, so the entry's role order changed with the hash seed and the verb's "first role" line reported a different role each run |
 | rco-a1's `_with_spread`/`record_set` writer | **reject** | — | the same entry shape as a2, but a separate writer means two shapes to keep in step; a2 reuses `record` for both single runs and sets |
 | rco-a1's `stored_recall` returning `{role: block}` keyed by role | **reject** | — | it carries no `model`/entry-level `n`; the verb has to re-derive the count from one role's block |
 | rco-a1's per-repeat `record_set` write (interrupt survival) | **reject** | — | writing the growing set on every repeat rewrites the whole entry each time; a2's one write at the end leaves nothing half-written and `main` refuses (exit 2) when a repeat raises |
@@ -72,22 +83,29 @@ the test file copied in, run with `PYTHONPATH=.` so the extracted tree's `delfin
 is the one imported (verified: `delfin.__file__` points at `scratch/int/base`):
 
 ```
-cd scratch/int/base && PYTHONPATH=. python3 -m pytest \
+cd scratch/int/base2 && PYTHONPATH=. python3 -m pytest \
   tests/test_a_reviewer_recall_records_its_repeat_set_once.py -q -p no:randomly
--> 9 failed, 2 passed in 4.21s          (scratch/int/log-newtest-on-base.log)
+-> 9 failed, 1 passed in 4.69s          (scratch/log-red-on-current-base.log)
 ```
+
+`scratch/int/base2` is `git archive origin/main` taken AFTER the branch was
+rebased onto current main, and it was checked byte-for-byte first:
+`git show origin/main:delfin/agent/swarm/review_recall.py | sha256sum` and the
+same for the test file both match the extracted copies. (An earlier copy,
+`scratch/int/base`, did NOT: its `test_reviewer_recall_is_measured_with_repeats.py`
+matched neither main nor the branch. Its numbers are superseded and not quoted.)
 
 The failures are the stated reasons: `record(list)` reaches `result["model"]`
 → `TypeError`, `record_set`/`stored_recall` → `AttributeError`, and the verb
-line prints "the store holds the last" (there is no readback to reach). The 2
-passing are controls that must pass on both trees (`decide` over pooled rows,
-and the single-run legacy case once its writer exists).
+line prints "the store holds the last" (there is no readback to reach). The one
+passing case is the control that must pass on both trees (`decide` over pooled
+rows).
 
-Green here, on the finished tree:
+Green here, on the merged tree (`b4b94910c`):
 
 ```
 python -m pytest tests/test_a_reviewer_recall_records_its_repeat_set_once.py -q -p no:randomly
--> 11 passed
+-> 10 passed in 5.40s      (scratch/int/log-newtest-on-merged.log)
 ```
 
 The central case is `test_the_recorded_entry_holds_every_repeat_and_the_pooled_summary`:
@@ -141,27 +159,29 @@ run as `PYTHONPATH=. python3 probe.py` in each):
 - **Did not touch the full suite's pre-existing failures.** See below.
 - **No pytest-config change**: no `conftest.py` at any depth, no `pytest.ini`,
   `setup.cfg`, `tox.ini`, and no pytest section of `pyproject.toml` was edited
-  (`git show --stat 2f0d658fd` names exactly four files).
+  (`git show --stat 28ebc6dfe` names exactly four files).
 
 ## Control, written before any edit (rule 1)
 
-On the untouched tree at `origin/main` (`3cc09a910`), the six consuming suites
-plus the size ratchet:
+On the untouched tree at `origin/main` (`6b13d78c0`), the six consuming suites
+plus the size ratchet, in a verified `git archive` copy (`scratch/int/base2`):
 
 ```
-python -m pytest tests/test_a_recall_verb_reaches_the_scorers_flags.py \
+cd scratch/int/base2 && PYTHONPATH=. python -m pytest \
+  tests/test_a_recall_verb_reaches_the_scorers_flags.py \
   tests/test_a_reviewer_roles_recall_is_measured_not_assumed.py \
   tests/test_a_roles_recall_is_read_over_its_positives_not_pooled.py \
   tests/test_reviewer_recall_is_measured_with_repeats.py \
   tests/test_the_defect_corpus_ships_its_diffs.py \
   tests/test_the_recall_verb_can_measure_with_repeats.py \
   tests/test_no_agent_module_grows_past_its_budget.py -q -p no:randomly
--> 76 passed in 14.87s      (scratch/int/control-consumers.log)
+-> 76 passed in 12.43s      (scratch/int/log-control-current-base.log)
 ```
 
-Prediction, recorded before measuring: 76 → 86 collected, all passing. Measured:
-**86 passed** (`scratch/int/log-consumers-branch.log`). The +10 is the new test
-file's 11 tests minus the one base test that was renamed rather than kept.
+Prediction, recorded before measuring: 76 → 86 collected, all passing. Measured
+on the merged tree: **86 passed** (`scratch/int/log-consumers-final.log`, same
+seven old files plus the new one). The +10 is exactly the new test file's ten
+cases; no existing test was dropped or renamed away.
 
 ## The wide consumer set, and its 21 failures (pre-existing)
 
@@ -176,20 +196,25 @@ python -m pytest $(git grep -ln "review_recall\|review_repeats\|cli_swarm" -- te
 
 All 21 live in two files that mention `cli_swarm`: 20 in
 `tests/test_the_land_gate_refuses_a_branch_without_its_proof.py`, 1 in
-`tests/test_the_land_gate_cannot_be_final_without_a_clean_result.py`. The control
-on the same two files in the `origin/main` archive
-(`scratch/int/base`, `PYTHONPATH=.`):
+`tests/test_the_land_gate_cannot_be_final_without_a_clean_result.py`.
+
+The control is those two files alone on the verified base
+(`scratch/int/base2`, `git archive origin/main`, byte-checked):
 
 ```
--> 21 failed, 68 passed in 117.53s       (scratch/int/log-landgate-on-base.log)
+cd scratch/int/base2 && PYTHONPATH=. python -m pytest \
+  tests/test_the_land_gate_refuses_a_branch_without_its_proof.py \
+  tests/test_the_land_gate_cannot_be_final_without_a_clean_result.py -q -p no:randomly
+-> 21 failed, 68 passed in 105.44s      (scratch/log-invariants-on-base2.log)
 ```
 
 ```
-diff scratch/int/base-ids.txt scratch/int/branch-ids.txt
--> empty: the two failing-id sets are byte-identical (21 ids each)
+diff scratch/int/inv-base2-ids.txt scratch/int/inv-branch-ids.txt
+-> empty: the failing-id sets are byte-identical (21 ids each,
+   scratch/int/inv-base2-ids.txt and scratch/int/inv-branch-ids.txt)
 ```
 
-So these are not this bundle's regressions: the same 21 tests fail on the base
+So these are not this bundle's regressions: the same 21 ids fail on the base
 with nothing of mine present. They are not fixed here — they are the land
 gate's own suites, and they fail on `origin/main` in this cage.
 
@@ -207,7 +232,7 @@ python -m pytest tests/test_a_reviewer_recall_records_its_repeat_set_once.py \
   tests/test_a_roles_recall_is_read_over_its_positives_not_pooled.py \
   tests/test_the_defect_corpus_ships_its_diffs.py \
   tests/test_no_agent_module_grows_past_its_budget.py -q -p no:randomly
--> 86 passed in 18.94s      (scratch/int/log-consumers-branch.log)
+-> 86 passed in 19.14s      (scratch/int/log-consumers-final.log)
 ```
 
 `ruff check … --select F821,F811,F601,F402,F823` on the four changed files:
@@ -223,32 +248,41 @@ python -m pytest tests/test_no_personal_data_is_committed.py \
   tests/test_a_pull_request_carries_no_agent_trailer_and_no_personal_path.py \
   tests/test_a_local_hit_names_no_home_directory.py \
   tests/test_no_agent_module_grows_past_its_budget.py -q -p no:randomly
--> 97 passed in 95.77s      (scratch/int/log-invariants.log)
+-> 97 passed in 102.17s     (scratch/int/log-invariants-final.log)
 ```
 
-**One real finding from that run, fixed in `c14833bd7`.** The first pass failed
+**One real finding from that run, fixed in `43ed1385a`.** The first pass failed
 `test_every_capability_has_a_caller.py::test_the_baseline_holds_no_name_that_is_reached_again`
 with `['calibration_record']`. The cause was prose: `stored_recall`'s docstring
 said "Fail closed like ``land.calibration_record``", and the reachability scan
 reads a mention as a reach — so a name deliberately left unmounted now looked
 mounted. The docstring was reworded to describe the behaviour ("as this store's
-own reader does") instead of naming the function; no behaviour changed. The
+own reader does") instead of naming the function; no behaviour changed. That
 failing first pass printed `1 failed, 96 passed` and its log was overwritten by
 the re-run that replaced it, so that first figure is quoted from this session's
-own run output and not from a kept file; the kept file is the passing re-run,
-`scratch/int/log-invariants.log` (`97 passed`). This is a mention, not
-a call — `stored_recall` still has no production caller in `land.py`.
+own run output and is not backed by a kept file. The kept files are the passing
+re-runs: `scratch/int/log-invariants-final.log` (`97 passed`, on the rebased
+tree). This is a mention, not a call — `stored_recall` still has no production
+caller in `land.py`.
 
 ## Full fast suite
 
-**Not finished in this cage — no "0 failures" is claimed.** CI's own command,
-started on the finished tree and still running when this file was written:
+**Not finished in this cage — no "0 failures" is claimed.** Two attempts, both
+abandoned, and neither is quoted as a result:
 
-```
-python -m pytest tests/ -q -m "not slow" --timeout=300 --timeout-method=signal -p no:randomly
--> still running at 14 % after ~50 min; log scratch/int/log-full-suite.log
-   (its summary line is appended to this file when the job ends, if it does)
-```
+1. The first ran while `43ed1385a` was being written, so its output would mix
+   two versions of the code. Log kept as `scratch/int/log-full-suite-CONTAMINATED.log`;
+   its numbers are not cited anywhere in this file.
+2. The second was started before the branch was rebased onto current
+   `origin/main`. Rather than leave a run whose tree no longer exists, it was
+   stopped (`bash_kill`, rc `-15`). Its partial log
+   (`scratch/int/log-full-suite.log`) had reached about 14 % and never printed a
+   summary line, so it supports no count.
+
+What stands in its place: the 86-test consumer set and the 97-test invariant set
+above, both run on the rebased tree, plus the byte-identical pre-existing-failure
+comparison. The full suite was **not** run to completion here, and this file
+does not claim otherwise.
 
 This matches what the earlier wave recorded for this worktree
 (`scratch/PR-previous-wave.md`, "Full suite … did not finish in this session"),
@@ -265,8 +299,23 @@ that mistake and its numbers are not quoted.
 
 | arm | commit | new test file | on `origin/main` | on its branch |
 |---|---|---|---|---|
-| rco-a1 | `fbdf18944` | reuses `test_reviewer_recall_is_measured_with_repeats.py` | 3 failed (its 3 new cases), 20 passed | 23 passed |
+| rco-a1 | `fbdf18944` | reuses `test_reviewer_recall_is_measured_with_repeats.py` | 3 failed, 20 passed | 23 passed |
 | rco-a2 | `dcdd8da98` | `tests/test_a_reviewer_recall_records_its_repeat_set_once.py` | 11 failed, 21 passed | 30 passed |
+
+Each cell is a run recorded under `scratch/int/`, on a `git archive` copy of
+the arm's branch with its test file copied onto a `git archive origin/main`
+copy for the base column:
+
+```
+a1 on base:    cd scratch/int/base3 && PYTHONPATH=. python -m pytest \
+                 tests/test_reviewer_recall_is_measured_with_repeats.py -q -p no:randomly
+               -> 3 failed, 20 passed in 5.93s   (scratch/int/log-a1-on-base.log)
+a1 on branch:  cd scratch/int/a1b   && PYTHONPATH=. python -m pytest \
+                 tests/test_reviewer_recall_is_measured_with_repeats.py -q -p no:randomly
+               -> 23 passed in 5.32s             (scratch/int/log-a1-on-branch.log)
+a2 on base:    -> 11 failed, 21 passed            (scratch/int/log-a2-on-base.log)
+a2 on branch:  -> 30 passed                       (scratch/int/log-a2-on-branch.log)
+```
 
 Both arms committed their work; neither left anything in its worktree. Both
 arm commits carried TWO `Co-Authored-By:` lines plus an `Agent:` line; the
