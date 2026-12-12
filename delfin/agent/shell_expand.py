@@ -197,6 +197,9 @@ def read_words(word: str, here: Optional[str] = None,
     # or escaped brace stays in the word bash hands over.
     words = quoted[word] if word in quoted else brace_expand(word)
     words = [UNLISTABLE] if words is None else words
+    if (word, "twin") in quoted:        # quoted once, bare once: both
+        twin = quoted[(word, "twin")]
+        words = words + ([UNLISTABLE] if twin is None else twin)
     out: list[str] = []
     for w in words:
         if not any(c in w for c in "*?["):
@@ -348,19 +351,27 @@ def quoted_words(segment: str) -> dict:
     """The words of *segment* written with a quote or a backslash, each as
     the shell hands it over, mapped to what bash expands its raw token to
     (:func:`expand_word`; None: unknown). Their glob characters may be
-    literal (``find -path './.git/*'``), so they are never matched."""
+    literal (``find -path './.git/*'``), so they are never matched. A word
+    the segment also holds unquoted is left out: that twin expands and
+    globs (``cat 'a/{x,y}' a/{x,y}``), so both readings are judged."""
     import shlex
     out: dict = {}
+    bare: set = set()
     for token in _TOKEN.findall(segment):
-        if set(token) & set("'\"\\"):
-            try:
-                words = shlex.split(token)
-            except ValueError:
-                continue
-            exp = expand_word(token)
-            for w in words:
-                old = out.get(w, [])
-                out[w] = None if exp is None or old is None else old + exp
+        try:
+            words = shlex.split(token)
+        except ValueError:
+            continue
+        if not set(token) & set("'\"\\"):
+            bare.update(words)
+            continue
+        exp = expand_word(token)
+        for w in words:
+            old = out.get(w, [])
+            out[w] = None if exp is None or old is None else old + exp
+    for w in bare & set(out):
+        quoted_exp = out.pop(w)
+        out[(w, "twin")] = quoted_exp
     return out
 
 

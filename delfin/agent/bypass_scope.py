@@ -187,6 +187,8 @@ def reads_anywhere(perms: Any, resolved: Path, shallow: bool = False) -> bool:
         text = str(resolved)
         if set(text) & set("$`{}~"):
             return False
+        if not set(text) & set("*?[") and not os.path.exists(text):
+            return False        # a name the text misread (`f>o.txt`)
         names = tuple(g for g in getattr(perms, "path_deny_globs", ()) or ()
                       if "/" not in g)
         found = [Path(text)]
@@ -260,6 +262,8 @@ _WRITES_OR_RUNS = {
     "file": ("Cfm", ("compile", "files-from", "magic-file")),
     "tree": ("ol", ("output",)),
     "rg": ("L", ()),
+    "diff": ("r", ("recursive",)),
+    "cp": ("LH", ("dereference",)),
     "wc": ("", ("files0-from",)),
     "du": ("L", ("files0-from", "dereference")),
     # A recursion that follows every link inside the tree reads past the
@@ -309,7 +313,8 @@ def _refused_option(head: str, args: list[str]) -> bool:
 
 def _reader_args_ok(head: str, args: list[str]) -> bool:
     """The options of a plain reader that keep it a plain read."""
-    if _refused_option(head, args):
+    if _refused_option(head, args) or any(      # `grep -ofsub/../x`: a
+            re.match(r"-[^-]", a) and "/" in a for a in args):  # path value
         return False
     if head == "find":
         return not (set(args) & _FIND_ACTS)
@@ -357,7 +362,10 @@ def _reader_args_ok(head: str, args: list[str]) -> bool:
 #: A word the shell rewrites into text the gate cannot read: a
 #: substitution, a here-document, ``$'\x73'``/``$"..."`` quoting,
 #: ``${X:-path}``, ``~+``/``~-`` (``$PWD``/``$OLDPWD``).
-_OPAQUE = re.compile(r"`|\$\(|<\(|>\(|<<|<>|\$'|\$\"|\$\{|(?:^|[\s=:])~[-+]")
+_OPAQUE = re.compile(r"`|\$\(|<\(|>\(|<<|<>|\$'|\$\"|\$\{|(?:^|[\s=:])~[-+]"
+                     r"|(?:^|[\s=:])~[-+]?\d"     # ~N, ~+N, ~-N: the dir stack
+                     r"|(?:^|[\s;|&])(?!\d+&?[<>])[^\s<>|&;]+&?[<>]"  # glued
+                     r"|\\\r?\n")     # a redirection glued to a word; \<newline>
 def _expands_a_variable(cmd: str) -> bool:
     """A ``$`` outside single quotes that expands a name other than HOME:
     its value -- ``sed -n "$p"`` -- is not in the text the gate reads."""
@@ -377,6 +385,53 @@ _SHALLOW = frozenset({"ls", "stat", "test", "[", "cd", "pushd", "popd",
                       "echo", "printf", "true", "false", "pwd"})
 
 
+def cds_proven(cmd: str, start: Any) -> bool:
+    """Whether every ``cd``/``pushd`` in *cmd* moves where it names: one
+    literal argument that :func:`bypass_delete._cd_dest` places at an
+    existing directory this user may enter, reached and left only through
+    ``&&`` (a ``;``, ``&``, ``|`` or ``||`` before it, or anything but
+    ``&&`` after it, may leave the next command where it was). A ``popd``,
+    or any ``cd`` with no *start*, is not proven. Never raises."""
+    try:
+        from . import long_runs as _lr
+        from .bypass_delete import _cd_dest
+        segs = _lr._segments(cmd)
+        here = Path(start).resolve() if start is not None else None
+        for i, seg in enumerate(segs):
+            words = list(seg)
+            while words and words[0] in ("time", "command", "builtin"):
+                words = words[1:]
+            if not words or words[0] not in ("cd", "pushd", "popd"):
+                continue
+            if words[0] == "popd" or here is None:
+                return False
+            if segs[i + 1:i + 2] not in ([], [["&&"]]):
+                return False
+            for j in range(i - 1, -1, -2):        # the operators before it
+                if segs[j] == [";"]:
+                    break
+                if segs[j] != ["&&"]:
+                    return False
+            dest = _cd_dest(words, here)
+            if dest is None or not os.access(dest, os.X_OK):
+                return False
+            here = dest
+        return True
+    except Exception:
+        return False
+
+
+def _diff_reads_files(args: list[str], segs: list, start: Any) -> bool:
+    """Whether every operand of ``diff`` is ``-`` or a regular file under
+    *start* in a command that changes no directory: a directory operand
+    makes diff read the files in it."""
+    if start is None or any(w in ("cd", "pushd", "popd")
+                            for seg in segs for w in seg):
+        return False
+    return all(a == "-" or a[:1] == "-" or os.path.isfile(Path(start) / a)
+               for a in args)
+
+
 def plain_read(cmd: str, perms: Any = None, start: Any = None) -> "bool | str":
     """Whether *cmd* only reads: every simple command runs a program of
     :data:`_PLAIN_READERS` by its bare name, with options that keep it a
@@ -389,7 +444,8 @@ def plain_read(cmd: str, perms: Any = None, start: Any = None) -> "bool | str":
     *perms* and changes no directory. ``"shallow"`` (truthy) when every
     program only looks at names (:data:`_SHALLOW`, ``ls`` without
     ``-R``). Never raises."""
-    if _OPAQUE.search(cmd) or _expands_a_variable(cmd):
+    if (_OPAQUE.search(cmd) or _expands_a_variable(cmd)
+            or not cds_proven(cmd, start)):
         return False
     try:
         from . import long_runs as _lr
@@ -407,6 +463,9 @@ def plain_read(cmd: str, perms: Any = None, start: Any = None) -> "bool | str":
         words = list(seg)
         while words and words[0] in ("time", "command", "builtin"):
             words = words[1:]
+        if words[:1] == ["diff"] and not _diff_reads_files(words[1:], segs,
+                                                          start):
+            return False
         if (not words or words[0] not in _PLAIN_READERS
                 or (words[0] == "git" and not own_repo)
                 or any(w in ("(", ")", "{", "}") for w in words)

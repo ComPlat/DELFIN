@@ -1615,6 +1615,10 @@ class _ShellDirWalk:
         flagged = any(a[:1] == "-" and a not in ("-", "--") for a in words[1:])
         args = [a for a in words[1:] if a == "-" or not a.startswith("-")]
         if name == "popd":
+            if flagged or args:     # popd -n / +1 / -0: may not move
+                self.blind = True
+                self._go(_UNRESOLVED_DIR)
+                return
             self._go(self.stack.pop() if self.stack else _UNRESOLVED_DIR)
             return
         if name == "pushd":
@@ -2042,6 +2046,9 @@ def _bash_outside_reads(cmd: str, cwd: "str | Path | None" = None,
                 full = str(here / word)
                 if not _read_exempt(full):
                     out.append(full)
+                if (cwd is not None and _bypass_scope.in_scratch(full)
+                        and not _bypass_scope.cds_proven(cmd, cwd)):
+                    out.append(str(Path(cwd) / word))   # the cd may not move
             elif walk.blind:
                 out.append("/")     # after a cd not modelled: judged as /
 

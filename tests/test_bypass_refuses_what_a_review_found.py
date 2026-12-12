@@ -175,7 +175,7 @@ def test_an_outside_path_named_by_a_writer_keeps_the_refusal(ws, out, cmd):
 ])
 def test_a_plain_read_outside_the_roots_still_runs(ws, out, cmd):
     cmd = cmd.format(o=out)
-    assert B.plain_read(cmd), cmd
+    assert B.plain_read(cmd, _perms(ws), ws), cmd
     assert _full(_perms(ws), cmd) is None, cmd
 
 
@@ -446,9 +446,11 @@ def test_a_git_option_that_writes_or_runs_is_refused_in_every_spelling(ws, out, 
 def test_a_git_short_option_is_refused_only_where_it_writes_or_runs(ws, out):
     import subprocess
     subprocess.run(["git", "init", "-q", str(ws)], check=True)
-    for cmd in ("git status -uno", "git log -Sfoo --oneline",
-                f"git diff --no-index -O{out}/f notes.txt {out}/f"):
+    for cmd in ("git status -uno", "git log -Sfoo --oneline"):
         assert B.plain_read(cmd, _perms(ws), ws), cmd
+    # A path attached to a short option (fourth review): not plain.
+    assert not B.plain_read(f"git diff --no-index -O{out}/f notes.txt {out}/f",
+                            _perms(ws), ws)
 
 
 @pytest.mark.parametrize("cmd", [
@@ -899,3 +901,111 @@ def test_a_proc_link_climbed_out_of_is_not_exempt(ws, cmd):
     (Path.home() / "docs").mkdir()
     line = cmd.format(h=Path.home())
     assert any("/proc/self/" in f for f in A._bash_outside_reads(line, ws)), line
+
+
+# --- fourth review: the bypass plain read -----------------------------------
+
+@pytest.fixture
+def gitconfig(ws, tmp_path):
+    """A kept file one level above the workspace, as `../.gitconfig`."""
+    monkey_home = Path.home()
+    (monkey_home / ".gitconfig").write_text("[user]\n")
+    (ws.parent / ".gitconfig").unlink(missing_ok=True)
+    (ws.parent / ".gitconfig").symlink_to(monkey_home / ".gitconfig")
+    return ws
+
+
+@pytest.mark.parametrize("cmd", [
+    "cd /nonexistent; cat ../.gitconfig", "cd /usr & cat ../.gitconfig",
+    "cd /usr | cat ../.gitconfig", "cd {o}/d extra; cat ../.gitconfig",
+    "cd {o}/d extra && cat ../.gitconfig", "cd /lost+found; cat ../.gitconfig",
+    "true || cd {o}/d && cat ../.gitconfig", "cd {o}/d; cat ../.gitconfig",
+    "popd; cat ../.gitconfig", "cd {o}/f; cat ../.gitconfig",
+])
+def test_a_cd_that_may_not_move_is_no_plain_read(gitconfig, out, cmd):
+    (out / "d").mkdir(exist_ok=True)
+    line = cmd.format(o=out)
+    assert not B.plain_read(line, _perms(gitconfig), gitconfig), line
+    if not line.startswith("popd"):     # popd on an empty stack: as main
+        assert _full(_perms(gitconfig), line) is not None, line
+
+
+def test_a_proven_cd_is_still_a_plain_read(ws, out):
+    (out / "d").mkdir()
+    (out / "d" / "x.txt").write_text("x\n")
+    for cmd in (f"cd {out}/d && cat x.txt", "cd sub && cat a.txt",
+                f"cd {out} && cd d && ls"):
+        assert B.plain_read(cmd, _perms(ws), ws), cmd
+        assert _full(_perms(ws), cmd) is None, cmd
+
+
+def test_a_failed_cd_into_scratch_is_judged_from_the_start(gitconfig):
+    scratch = Path(A._session_scratch_dir())
+    cmd = f"cd {scratch}/nope-{os.getpid()}; cat ../.gitconfig"
+    for mode in ("bypassPermissions", "default", "acceptEdits"):
+        assert _full(_perms(gitconfig, mode), cmd) is not None, (mode, cmd)
+
+
+@pytest.mark.parametrize("pop", ["popd -n", "popd +1", "popd -0"])
+def test_a_popd_that_may_not_move_makes_the_walk_blind(gitconfig, out, pop):
+    (out / "d").mkdir()
+    cmd = f"pushd {out}/d && pushd {gitconfig} && {pop} && cat ../.gitconfig"
+    assert "/" in A._bash_outside_reads(cmd, gitconfig), cmd
+    for mode in ("bypassPermissions", "default", "acceptEdits"):
+        assert _full(_perms(gitconfig, mode), cmd) is not None, (mode, cmd)
+
+
+@pytest.mark.parametrize("tail", [">&1", ">o.txt", ">>o.txt", ">|o.txt",
+                                  "&>o.txt", "<&0", ">&-", "\\\n"])
+def test_a_glued_redirection_or_line_break_is_no_plain_read(gitconfig, tail):
+    cmd = f"cat ../.gitconfig{tail}"
+    assert not B.plain_read(cmd, _perms(gitconfig), gitconfig), cmd
+    assert _full(_perms(gitconfig), cmd) is not None, cmd
+
+
+def test_a_spaced_redirection_and_a_descriptor_stay_plain(ws, out):
+    for cmd in (f"cat {out}/f 2>/dev/null", f"ls {out} 2>&1",
+                f"cat {out}/f > copy.txt"):
+        assert B.plain_read(cmd, _perms(ws), ws), cmd
+
+
+def test_a_path_that_does_not_exist_is_not_read_anywhere(ws, out):
+    assert not B.reads_anywhere(_perms(ws), out / "nope>o.txt")
+    assert B.reads_anywhere(_perms(ws), out / "f")
+
+
+@pytest.mark.parametrize("cmd", [
+    "grep -ofsub/../../.gitconfig notes.txt", "rg -fsub/../../.gitconfig notes.txt",
+    "egrep -fsub/../../.gitconfig notes.txt", "du -Xsub/../../.gitconfig .",
+])
+def test_an_attached_option_path_is_no_plain_read(gitconfig, cmd):
+    assert not B.plain_read(cmd, _perms(gitconfig), gitconfig), cmd
+    assert _full(_perms(gitconfig), cmd) is not None, cmd
+
+
+def test_an_attached_git_option_path_is_no_plain_read(gitconfig):
+    for cmd in ("git grep -fsub/../../.gitconfig", "git diff -Osub/../../.gitconfig"):
+        assert not B.plain_read(cmd, _perms(gitconfig), gitconfig), cmd
+
+
+def test_a_bare_twin_of_a_quoted_word_still_expands(gitconfig):
+    cmd = "cat 'sub/{../../.gitconfig,x}' sub/{../../.gitconfig,x}"
+    found = A._bash_outside_reads(cmd, gitconfig)
+    assert str(gitconfig / "sub/../../.gitconfig") in found, found
+    assert _full(_perms(gitconfig), cmd) is not None
+
+
+@pytest.mark.parametrize("cmd", ["diff -r {o} sub", "diff {o} sub",
+                                 "diff --recursive {o} sub",
+                                 "cp -L {o}/f x.txt", "cp -H {o}/f x.txt",
+                                 "cp -r --dereference {o} copy"])
+def test_a_diff_of_a_tree_or_a_dereferencing_copy_is_no_plain_read(ws, out,
+                                                                   cmd):
+    line = cmd.format(o=out)
+    assert not B.plain_read(line, _perms(ws), ws), line
+
+
+@pytest.mark.parametrize("word", ["~0", "~1", "~+0", "~-0", "~+2"])
+def test_a_directory_stack_tilde_is_opaque(gitconfig, word):
+    cmd = f"cat {word}/../.gitconfig"
+    assert not B.plain_read(cmd, _perms(gitconfig), gitconfig), cmd

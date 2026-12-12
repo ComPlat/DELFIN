@@ -511,7 +511,15 @@ without a question or a watcher verdict:
   `w`/`e`, `awk` without output or `system`, `find` without
   `-delete`/`-exec`, `ls`, `diff`, ...) under no wrapper or assignment,
   with no substitution, here-document, `$'...'`, `$"..."`, `${...}`,
-  variable other than `$HOME`, or `~+`/`~-`. A reader's option that
+  variable other than `$HOME`, `~+`/`~-` or a directory-stack tilde
+  (`~1`, `~+0`), no redirection glued to a word (`f>o.txt`, `f>&1`) and
+  no backslash-newline. Every `cd`/`pushd` in it must be proven to move
+  (`bypass_scope.cds_proven`): one literal argument that
+  `bypass_delete._cd_dest` places at an existing directory the user may
+  enter, reached and left only through `&&`; a `popd` is never proven.
+  A short option with a path attached (`grep -ofsub/../x`), a `diff` of a
+  directory or `-r`, and `cp -L`/`-H`/`--dereference` are not plain
+  reads; a path that does not exist is never read anywhere. A reader's option that
   writes, runs a program or reads an unseen list of files is refused in
   every spelling getopt accepts -- a long option by any prefix
   (`sort --co=`, `git log --outp=`), a short one anywhere in a cluster
@@ -668,6 +676,19 @@ Known open items, all the same on main, fixed on a separate branch
   is judged as the path it is before the command runs.
 - M8: a recursive reader that follows links inside the tree; closed for
   bypass plain reads only (above).
+- A relative name after a `cd` that fails or does not move (`cd nope;
+  cat ../x`, `cd /usr/nope; cat ../x`, `popd` on an empty stack) is
+  judged where the `cd` named, not where the command still is. (A `cd`
+  into the session scratch that is not proven is judged from the start
+  too.)
+- A backslash-newline inside a word (`cat ..\<newline>/.gitconfig`)
+  joins the word in bash, not in the scanners.
+- A `cd` through a glob (`cd h?`) is not followed through the link it
+  matches.
+- A word with `=` in its first component (`cat k=v/../../x`) is taken
+  for an assignment and not judged.
+- `strings @file` and other `@file` option files are not read as paths.
+- A redirection to `/dev/tcp/...` or `/dev/udp/...` opens a connection.
 - An inline interpreter payload is opaque to the text gates (above).
 
 ### 3. Isolation of the shell command
