@@ -438,6 +438,39 @@ def test_level_switch_mlip_to_dft_still_removes_the_auto_block(refs):
     assert '%method' not in refs['orca_preview'].value
 
 
+def test_empty_preview_rebuild_tracks_the_auto_block_for_dft(refs):
+    refs['orca_level'].value = 'MLIP'
+    refs['orca_preview'].value = ''
+    refs['update_orca_preview']()
+    assert '%method' in refs['orca_preview'].value
+    assert 'ProgExt' in refs['orca_preview'].value
+    refs['orca_level'].value = 'DFT'
+    refs['update_orca_preview']()
+    assert '%method' not in refs['orca_preview'].value
+    assert 'ProgExt' not in refs['orca_preview'].value
+    saved = refs['generate_orca_input']()
+    assert '%method' not in saved
+
+
+def test_mlip_template_without_body_then_dft_leaves_no_method(refs):
+    refs['orca_level'].value = 'MLIP'
+    payload = refs['collect_template_payload']()
+    payload['inp_body'] = ''
+    refs['reset_orca_builder']()
+    refs['apply_template_payload'](payload)
+    assert refs['orca_level'].value == 'MLIP'
+    refs['orca_level'].value = 'DFT'
+    refs['update_orca_preview']()
+    assert '%method' not in refs['orca_preview'].value
+    assert 'ProgExt' not in refs['orca_preview'].value
+
+
+def test_base_note_appears_once_on_switch_to_mlip(refs):
+    refs['orca_level'].value = 'MLIP'
+    note = refs['orca_level_note'].value
+    assert note.count('Voroptimierung') == 1
+
+
 def test_level_note_is_empty_after_mlip_to_dft(refs):
     refs['orca_level'].value = 'MLIP'
     refs['orca_level'].value = 'DFT'
@@ -454,10 +487,23 @@ def test_level_note_is_empty_after_reset(refs):
 
 def test_mlip_template_shows_the_mlip_note(refs):
     payload = refs['collect_template_payload']()
+    assert refs['orca_level'].value == 'MLIP'
     refs['reset_orca_builder']()
+    assert refs['orca_level_note'].value == ''
     refs['apply_template_payload'](payload)
-    if refs['orca_level'].value == 'MLIP':
-        assert 'MLIP' in refs['orca_level_note'].value
+    assert refs['orca_level'].value == 'MLIP'
+    assert 'MLIP' in refs['orca_level_note'].value
+    assert 'Voroptimierung' in refs['orca_level_note'].value
+
+
+def test_dft_template_at_mlip_clears_the_level_note(refs):
+    refs['orca_level'].value = 'MLIP'
+    assert 'MLIP' in refs['orca_level_note'].value
+    payload = refs['collect_template_payload']()
+    payload['level'] = 'DFT'
+    refs['apply_template_payload'](payload)
+    assert refs['orca_level'].value == 'DFT'
+    assert refs['orca_level_note'].value == ''
 
 
 def test_dropped_suffix_note_shows_once(refs):
@@ -472,6 +518,38 @@ def test_dropped_suffix_note_shows_once(refs):
     refs['orca_charge'].value = -1
     refs['update_orca_preview']()
     assert 'TightSCF' not in refs['orca_level_note'].value
+
+
+def test_dropped_suffix_note_does_not_return_after_dft_and_back(refs):
+    refs['orca_level'].value = 'MLIP'
+    refs['orca_job_type'].value = 'OPT'
+    refs['editor_state']['last_auto_keywords'] = _keyword_line(refs)
+    refs['orca_preview'].value = _keyword_line(refs) + ' TightSCF def2/J'
+    refs['orca_charge'].value = 1
+    refs['update_orca_preview']()
+    assert 'TightSCF' in refs['orca_level_note'].value
+    # Back at DFT the note clears, and returning to MLIP does not
+    # resurrect the dropped keyword -- it was shown once.
+    refs['orca_level'].value = 'DFT'
+    assert refs['orca_level_note'].value == ''
+    refs['orca_level'].value = 'MLIP'
+    assert 'TightSCF' not in refs['orca_level_note'].value
+
+
+def test_save_records_hand_edited_device_in_provenance(refs):
+    refs['orca_level'].value = 'MLIP'
+    refs['orca_job_type'].value = 'OPT'
+    refs['orca_job_name'].value = 'mlip-cuda'
+    # Hand-edit the Ext_Params in the preview, as a user would.
+    preview = refs['orca_preview'].value.replace(
+        '--device cpu', '--device cuda')
+    refs['orca_preview'].value = preview
+    refs['orca_save_btn'].click()
+    job_dir = refs['mlip_calc_dir'] / 'mlip-cuda'
+    record = json.loads(
+        (job_dir / 'mlip_method_provenance.json').read_text())
+    assert record['device'] == 'cuda'
+    assert '--device cuda' in record['ext_params']
 
 
 def test_level_note_says_gasphase_without_solvation(refs):
