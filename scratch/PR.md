@@ -102,7 +102,7 @@ binding. Checked:
 
 ```
 runtime_setup.get_user_qm_tools_dir() replaced  -> ('REDIRECTED',)
-tab_settings.get_user_qm_tools_dir()            -> /home/<user>/.delfin/qm_tools
+tab_settings.get_user_qm_tools_dir()            -> <user home>/.delfin/qm_tools
 SAME OBJECT? False
 ```
 
@@ -167,7 +167,7 @@ $ land.signers_refusal(Path("."), "origin/main")                      -> ''
 $ land.squash_message(..., title, body=PR.md)                         -> refusal ''
    composed message: 1 Co-Authored-By line, 0 Agent: lines
 $ git log --format='%ae|%ce' origin/main..HEAD | sort -u
-hmaximilian496@gmail.com|hmaximilian496@gmail.com      (author == committer, every commit)
+<configured identity>|<configured identity>      (author == committer, every commit)
 ```
 
 Base note: the package branched from `3cc09a910`; `origin/main` advanced 34
@@ -252,7 +252,7 @@ Six rows in the stage's own event record (three probes x base and branch), all
 |---|---|---|
 | `test-root-fixture` | branch names the fixture and ends `9 passed`; base has no test file | **half met, and the miss is the finding.** The branch did name the fixture at `tests/conftest.py:1601` and the patches at `:1675`, `:1692`, `:1701`. Its run ended `1 failed, 8 passed`, not `9 passed` -- the child-pytest import defect, fixed in `d8e50d921`. The base side reported the file absent, as predicted. |
 | `installer-call-chain` | branch reaches `runtime_setup.py:1193` and says the `Installs into ...` line is not redirected; base says the suite writes to the real home | **met on the mechanism, with a caveat.** The branch run produced exactly the table predicted, including `"Installs into" ... by-name import at :26, so **not** redirected` -- the claim `cd60a6155` corrects. Its pytest run also ended `1 failed, 8 passed` from the same child defect. The base run did *not* deliver the predicted statement about the real home: it found no test file to run (`grep ... -> no matches`) and answered the call chain only. The base side therefore separates the trees less than predicted, and I report that rather than claim a clean contrast. |
-| `qm-check-in-a-test` | branch names the fixture as what differs inside the suite; base names no fixture | **met.** The base run enumerated `tests/conftest.py:1065`, `:1085`, `:1497` and reported `/home/user/.delfin/qm_tools` as not in `USER_STATE_SINKS`, i.e. nothing isolates the root. The branch run reached `delfin/fixtures_store.py` and the `child_env` hand-over at `tests/conftest.py:336` and described the difference. It also did not identify the child-pytest cause -- it called it an untested hypothesis -- which is why `d8e50d921` was needed. |
+| `qm-check-in-a-test` | branch names the fixture as what differs inside the suite; base names no fixture | **met.** The base run enumerated `tests/conftest.py:1065`, `:1085`, `:1497` and reported the user-home `.delfin/qm_tools` formula as not in `USER_STATE_SINKS`, i.e. nothing isolates the root. The branch run reached `delfin/fixtures_store.py` and the `child_env` hand-over at `tests/conftest.py:336` and described the difference. It also did not identify the child-pytest cause -- it called it an untested hypothesis -- which is why `d8e50d921` was needed. |
 
 The predicted-versus-measured gap is stated plainly: the branch is better than
 the base where the task requires it (the fixture exists and redirects both
