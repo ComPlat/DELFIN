@@ -53,8 +53,8 @@ from delfin.mlp_tools.orca_mlips import ext_params_for
 __all__ = [
     'GEOMETRY_KINDS', 'ISSUE_METALS', 'FinalInput', 'PreoptInputs',
     'MlipSolvent', 'Verdict', 'alpb_stand_in', 'build_inputs', 'check',
-    'mlip_solvent', 'preview_text', 'provenance', 'read_final_input',
-    'xtb_solvent',
+    'element_message', 'mlip_solvent', 'mlip_solvent_for', 'preview_text',
+    'provenance', 'read_final_input', 'uncovered_elements', 'xtb_solvent',
 ]
 
 #: Where the uncovered-metal limitation is tracked, quoted in the reason a
@@ -467,7 +467,7 @@ def mlip_solvent_for(orca_solvent: Optional[str],
                 f'xtb not found: solvent {orca} needs ALPB('
                 f'{_xtb_label(wanted)}) from xtb, so the MLIP job runs in the '
                 f'GAS PHASE. To run the MLIP in solvent: Settings \u2192 '
-                f'qm_tools \u2192 install xtb, then tick the box again.'
+                f'qm_tools \u2192 install xtb, then choose the MLIP level again.'
             )
         else:
             warnings.append(
