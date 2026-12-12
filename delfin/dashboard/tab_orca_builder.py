@@ -439,7 +439,7 @@ def create_tab(ctx):
         style=ws, disabled=True,
     )
     orca_mlip_combined.layout.display = 'none'
-    orca_mlip_header = widgets.HTML('<b>Gesamt-Input (wird gespeichert):</b>')
+    orca_mlip_header = widgets.HTML('<b>Combined input (as saved):</b>')
     orca_mlip_header.layout.display = 'none'
 
     orca_save_btn = widgets.Button(description='SAVE', button_style='warning',
