@@ -17,7 +17,6 @@ import threading
 import time
 import zipfile
 from collections import Counter
-from itertools import permutations, product
 from pathlib import Path
 
 import ipywidgets as widgets
@@ -42,6 +41,7 @@ from delfin.user_settings import (
 )
 
 from . import calc_listing as _calc_listing
+from . import calc_table
 from . import docx_view as _docx
 from . import formula_engine as _formula_engine
 from . import ketcher as _ketcher
@@ -770,19 +770,8 @@ def create_tab(ctx):
     _tp_types  = [p[2] for p in _TABLE_PRESETS]
     _tp_pats   = [p[3] for p in _TABLE_PRESETS]
     _tp_occs   = [p[4] for p in _TABLE_PRESETS]
-    _table_number_re = re.compile(
-        r'[-+]?(?:(?:\d+[.,]\d*)|(?:[.,]\d+)|\d+)(?:[eEdD][-+]?\d+)?'
-    )
-    _table_number_full_re = re.compile(
-        r'^[-+]?(?:(?:\d+[.,]\d*)|(?:[.,]\d+)|\d+)(?:[eEdD][-+]?\d+)?$'
-    )
-
     def _normalize_table_number(token):
-        value = str(token).strip().replace('D', 'E').replace('d', 'e')
-        # Accept decimal comma from some text exports.
-        if ',' in value and '.' not in value:
-            value = value.replace(',', '.')
-        return value
+        return calc_table.normalize_table_number(token)
 
     calc_table_btn = widgets.Button(
         description='📊 Table',
@@ -2937,6 +2926,26 @@ def create_tab(ctx):
         _calc_refresh_related_explorers()
         upload_bridge_state['batches'].pop(batch_id, None)
 
+    def _calc_upload_chunk_deps():
+        """What a received chunk needs from this tab, as one object.
+
+        Passed to calc_table.receive_upload_chunk, which holds the one copy
+        of the reassembly: it existed here twice, behind the bridge sequence
+        and behind the button, and the two had drifted.
+        """
+        return calc_table.UploadChunkDeps(
+            current_dir=_calc_current_dir,
+            parse_target_dir=_calc_parse_move_target_dir,
+            normalize_parts=_calc_normalize_upload_parts,
+            store_payload=_calc_store_uploaded_payload,
+            finalize_batch=_calc_finalize_upload_batch,
+            set_status=lambda message: _calc_set_ops_status(
+                f'Explorer upload failed: {_html.escape(message)}',
+                color='#d32f2f',
+            ),
+            check_chunk_plan=_upload_limits.check_chunk_plan,
+        )
+
     def calc_on_upload_bridge_seq(change):
         try:
             seq = int(change.get('new') or 0)
@@ -2945,87 +2954,13 @@ def create_tab(ctx):
         if seq <= 0 or seq <= upload_bridge_state['last_seq']:
             return
         upload_bridge_state['last_seq'] = seq
-        batch_id = ''
         try:
-            meta = json.loads(calc_upload_meta_input.value or '{}')
-            chunk_data = str(calc_upload_chunk_input.value or '')
-            batch_id = str(meta.get('batch_id') or '').strip() or f'batch_{seq}'
-            upload_id = str(meta.get('upload_id') or '').strip() or f'{batch_id}:file'
-            batch_total = max(1, int(meta.get('batch_total') or 1))
-            chunk_index = int(meta.get('chunk_index') or 0)
-            chunk_total = max(1, int(meta.get('chunk_total') or 1))
-            raw_target = str(meta.get('target') or '').strip()
-            rel_parts = _calc_normalize_upload_parts(meta.get('relative_path') or meta.get('name'))
-            target_dir = _calc_current_dir() if not raw_target else _calc_parse_move_target_dir(raw_target)
-
-            batch = upload_bridge_state['batches'].setdefault(
-                batch_id,
-                {
-                    'expected_files': batch_total,
-                    'completed': set(),
-                    'saved_files': [],
-                    'unzipped_archives': [],
-                    'errors': [],
-                    'target_dir': target_dir,
-                },
-            )
-            batch['expected_files'] = max(batch['expected_files'], batch_total)
-            batch['target_dir'] = target_dir
-
-            _upload_limits.check_chunk_plan(chunk_total, 0, rel_parts[-1])
-            file_state = upload_bridge_state['files'].setdefault(
-                upload_id,
-                {
-                    'batch_id': batch_id,
-                    'target': raw_target,
-                    'rel_parts': rel_parts,
-                    'chunk_total': chunk_total,
-                    'chunks': [None] * chunk_total,
-                },
-            )
-            if file_state['chunk_total'] != chunk_total:
-                raise ValueError('Upload chunk count changed during transfer.')
-            if chunk_index < 0 or chunk_index >= chunk_total:
-                raise ValueError('Invalid upload chunk index.')
-            previous = file_state['chunks'][chunk_index]
-            file_state['received'] = (file_state.get('received', 0)
-                                      - len(previous or '') + len(chunk_data))
-            try:
-                _upload_limits.check_chunk_plan(
-                    chunk_total, file_state['received'], rel_parts[-1])
-            except ValueError:
-                upload_bridge_state['files'].pop(upload_id, None)
-                raise
-            file_state['chunks'][chunk_index] = chunk_data
-
-            if all(part is not None for part in file_state['chunks']):
-                payload = base64.b64decode(''.join(file_state['chunks']))
-                saved = _calc_store_uploaded_payload(target_dir, file_state['rel_parts'], payload)
-                if saved['kind'] == 'zip':
-                    batch['unzipped_archives'].append(saved['path'])
-                else:
-                    batch['saved_files'].append(saved['path'])
-                batch['completed'].add(upload_id)
-                upload_bridge_state['files'].pop(upload_id, None)
-                if len(batch['completed']) >= batch['expected_files']:
-                    _calc_finalize_upload_batch(batch_id, target_dir)
-        except Exception as exc:
-            if batch_id:
-                batch = upload_bridge_state['batches'].setdefault(
-                    batch_id,
-                    {
-                        'expected_files': 1,
-                        'completed': set(),
-                        'saved_files': [],
-                        'unzipped_archives': [],
-                        'errors': [],
-                        'target_dir': _calc_current_dir(),
-                    },
-                )
-                batch['errors'].append(str(exc))
-            _calc_set_ops_status(
-                f'Explorer upload failed: {_html.escape(str(exc))}',
-                color='#d32f2f',
+            calc_table.receive_upload_chunk(
+                seq,
+                meta_json=calc_upload_meta_input.value or '{}',
+                chunk_data=str(calc_upload_chunk_input.value or ''),
+                bridge_state=upload_bridge_state,
+                deps=_calc_upload_chunk_deps(),
             )
         finally:
             calc_upload_ack_input.value = seq
@@ -3035,87 +2970,13 @@ def create_tab(ctx):
         """Handle upload chunk via button click (works in Voilà)."""
         upload_bridge_state['last_seq'] += 1
         seq = upload_bridge_state['last_seq']
-        batch_id = ''
         try:
-            meta = json.loads(calc_upload_meta_input.value or '{}')
-            chunk_data = str(calc_upload_chunk_input.value or '')
-            batch_id = str(meta.get('batch_id') or '').strip() or f'batch_{seq}'
-            upload_id = str(meta.get('upload_id') or '').strip() or f'{batch_id}:file'
-            batch_total = max(1, int(meta.get('batch_total') or 1))
-            chunk_index = int(meta.get('chunk_index') or 0)
-            chunk_total = max(1, int(meta.get('chunk_total') or 1))
-            raw_target = str(meta.get('target') or '').strip()
-            rel_parts = _calc_normalize_upload_parts(meta.get('relative_path') or meta.get('name'))
-            target_dir = _calc_current_dir() if not raw_target else _calc_parse_move_target_dir(raw_target)
-
-            batch = upload_bridge_state['batches'].setdefault(
-                batch_id,
-                {
-                    'expected_files': batch_total,
-                    'completed': set(),
-                    'saved_files': [],
-                    'unzipped_archives': [],
-                    'errors': [],
-                    'target_dir': target_dir,
-                },
-            )
-            batch['expected_files'] = max(batch['expected_files'], batch_total)
-            batch['target_dir'] = target_dir
-
-            _upload_limits.check_chunk_plan(chunk_total, 0, rel_parts[-1])
-            file_state = upload_bridge_state['files'].setdefault(
-                upload_id,
-                {
-                    'batch_id': batch_id,
-                    'target': raw_target,
-                    'rel_parts': rel_parts,
-                    'chunk_total': chunk_total,
-                    'chunks': [None] * chunk_total,
-                },
-            )
-            if file_state['chunk_total'] != chunk_total:
-                raise ValueError('Upload chunk count changed during transfer.')
-            if chunk_index < 0 or chunk_index >= chunk_total:
-                raise ValueError('Invalid upload chunk index.')
-            previous = file_state['chunks'][chunk_index]
-            file_state['received'] = (file_state.get('received', 0)
-                                      - len(previous or '') + len(chunk_data))
-            try:
-                _upload_limits.check_chunk_plan(
-                    chunk_total, file_state['received'], rel_parts[-1])
-            except ValueError:
-                upload_bridge_state['files'].pop(upload_id, None)
-                raise
-            file_state['chunks'][chunk_index] = chunk_data
-
-            if all(part is not None for part in file_state['chunks']):
-                payload = base64.b64decode(''.join(file_state['chunks']))
-                saved = _calc_store_uploaded_payload(target_dir, file_state['rel_parts'], payload)
-                if saved['kind'] == 'zip':
-                    batch['unzipped_archives'].append(saved['path'])
-                else:
-                    batch['saved_files'].append(saved['path'])
-                batch['completed'].add(upload_id)
-                upload_bridge_state['files'].pop(upload_id, None)
-                if len(batch['completed']) >= batch['expected_files']:
-                    _calc_finalize_upload_batch(batch_id, target_dir)
-        except Exception as exc:
-            if batch_id:
-                batch = upload_bridge_state['batches'].setdefault(
-                    batch_id,
-                    {
-                        'expected_files': 1,
-                        'completed': set(),
-                        'saved_files': [],
-                        'unzipped_archives': [],
-                        'errors': [],
-                        'target_dir': _calc_current_dir(),
-                    },
-                )
-                batch['errors'].append(str(exc))
-            _calc_set_ops_status(
-                f'Explorer upload failed: {_html.escape(str(exc))}',
-                color='#d32f2f',
+            calc_table.receive_upload_chunk(
+                seq,
+                meta_json=calc_upload_meta_input.value or '{}',
+                chunk_data=str(calc_upload_chunk_input.value or ''),
+                bridge_state=upload_bridge_state,
+                deps=_calc_upload_chunk_deps(),
             )
         finally:
             calc_upload_ack_input.value = seq
@@ -7274,10 +7135,7 @@ def create_tab(ctx):
         return aligned, rmsd
 
     def _calc_sq_distance_matrix(a, b):
-        a = np.asarray(a, dtype=float)
-        b = np.asarray(b, dtype=float)
-        diff = a[:, None, :] - b[None, :, :]
-        return np.einsum('ijk,ijk->ij', diff, diff)
+        return calc_table.square_distance_matrix(a, b)
 
     def _calc_element_assignment_for_rotation(
         ref_symbols_lc,
@@ -7285,55 +7143,14 @@ def create_tab(ctx):
         ref_rot_centered,
         target_centered,
     ):
-        try:
-            from scipy.optimize import linear_sum_assignment
-        except Exception as exc:
-            raise RuntimeError(
-                'SciPy is required for permutation-based RMSD alignment.'
-            ) from exc
-
-        n_atoms = len(ref_symbols_lc)
-        mapping = np.full(n_atoms, -1, dtype=int)
-
-        ref_groups = {}
-        target_groups = {}
-        for idx, symbol in enumerate(ref_symbols_lc):
-            ref_groups.setdefault(symbol, []).append(idx)
-        for idx, symbol in enumerate(target_symbols_lc):
-            target_groups.setdefault(symbol, []).append(idx)
-
-        if set(ref_groups.keys()) != set(target_groups.keys()):
-            return None
-
-        for symbol, ref_idx in ref_groups.items():
-            target_idx = target_groups.get(symbol, [])
-            if len(ref_idx) != len(target_idx):
-                return None
-            if len(ref_idx) == 1:
-                mapping[ref_idx[0]] = target_idx[0]
-                continue
-
-            ref_block = ref_rot_centered[np.asarray(ref_idx, dtype=int)]
-            target_block = target_centered[np.asarray(target_idx, dtype=int)]
-            costs = _calc_sq_distance_matrix(ref_block, target_block)
-            row_ind, col_ind = linear_sum_assignment(costs)
-            for row_pos, col_pos in zip(row_ind, col_ind):
-                mapping[int(ref_idx[row_pos])] = int(target_idx[col_pos])
-
-        if np.any(mapping < 0):
-            return None
-        return mapping
+        # This alignment cannot answer at all without SciPy, so a missing
+        # SciPy is an error here; the ORCA builder's copy returns None.
+        return calc_table.element_assignment_for_rotation(
+            ref_symbols_lc, target_symbols_lc, ref_rot_centered,
+            target_centered, on_missing_scipy='raise')
 
     def _calc_generate_proper_axis_rotations():
-        mats = []
-        for perm in permutations((0, 1, 2)):
-            for signs in product((-1.0, 1.0), repeat=3):
-                mat = np.zeros((3, 3), dtype=float)
-                for new_axis, old_axis in enumerate(perm):
-                    mat[old_axis, new_axis] = signs[new_axis]
-                if np.linalg.det(mat) > 0.0:
-                    mats.append(mat)
-        return mats
+        return calc_table.proper_axis_rotations()
 
     def _calc_random_rotation_matrices(n_samples=64, seed=20260220):
         rng = np.random.default_rng(seed)
@@ -11635,27 +11452,16 @@ def create_tab(ctx):
     # -- table extraction ---------------------------------------------------
     _CALC_TABLE_PRESET_SUFFIX = '.delfin-table.json'
 
+    # This tab's default column type is `text` (the remote archive's is
+    # `regex`); the mechanism itself is in calc_table.
+    _TABLE_COL_DEFAULT_TYPE = 'text'
+
     def _default_table_col_defs():
-        return [{'name': 'Value 1', 'type': 'text', 'pattern': '', 'occ': 'last'}]
+        return calc_table.default_column_defs(_TABLE_COL_DEFAULT_TYPE)
 
     def _normalize_table_preset_col_defs(columns):
-        normalized = []
-        for col in columns or []:
-            if not isinstance(col, dict):
-                continue
-            col_type = str(col.get('type', 'text') or 'text').strip().lower()
-            if col_type not in ('text', 'regex', 'json'):
-                col_type = 'text'
-            occ = str(col.get('occ', 'last') or 'last').strip().lower()
-            if occ not in ('last', 'first', 'all'):
-                occ = 'last'
-            normalized.append({
-                'name': str(col.get('name', '') or '').strip(),
-                'type': col_type,
-                'pattern': str(col.get('pattern', '') or '').strip(),
-                'occ': occ,
-            })
-        return normalized or _default_table_col_defs()
+        return calc_table.normalize_column_defs(
+            columns, default_type=_TABLE_COL_DEFAULT_TYPE)
 
     def _set_calc_table_preset_status(message='', color='#555'):
         if not message:
@@ -11687,15 +11493,11 @@ def create_tab(ctx):
         scope = str(calc_table_scope_dd.value or 'all').strip().lower()
         if scope not in ('all', 'selected'):
             scope = 'all'
-        return {
-            'kind': 'delfin_extract_table_preset',
-            'version': 1,
-            'file': str(calc_table_file_input.value or '').strip(),
-            'scope': scope,
-            'recursive': bool(calc_table_recursive_cb.value),
-            'decimal_comma': bool(calc_table_decimal_comma_btn.value),
-            'columns': _normalize_table_preset_col_defs(state.get('table_col_defs')),
-        }
+        return calc_table.table_preset_payload(
+            calc_table_file_input.value, scope,
+            calc_table_recursive_cb.value, calc_table_decimal_comma_btn.value,
+            state.get('table_col_defs'),
+            default_type=_TABLE_COL_DEFAULT_TYPE)
 
     def _apply_table_preset_payload(preset_payload, preset_name=''):
         payload = preset_payload if isinstance(preset_payload, dict) else {}
@@ -11713,26 +11515,8 @@ def create_tab(ctx):
             calc_table_preset_name.value = str(preset_name or '').strip()
 
     def _parse_calc_table_preset_text(raw_text, source_label=''):
-        try:
-            payload = json.loads(raw_text)
-        except Exception as exc:
-            raise ValueError(f'Invalid preset JSON: {exc}') from exc
-        if not isinstance(payload, dict):
-            raise ValueError('Preset file must contain a JSON object.')
-        kind = str(payload.get('kind', '') or '').strip()
-        if kind and kind != 'delfin_extract_table_preset':
-            raise ValueError('Not a DELFIN extract-table preset file.')
-        payload = dict(payload)
-        payload['columns'] = _normalize_table_preset_col_defs(payload.get('columns'))
-        payload['scope'] = str(payload.get('scope', 'all') or 'all').strip().lower()
-        if payload['scope'] not in ('all', 'selected'):
-            payload['scope'] = 'all'
-        payload['recursive'] = bool(payload.get('recursive', False))
-        payload['decimal_comma'] = bool(payload.get('decimal_comma', False))
-        payload['file'] = str(payload.get('file', '') or '').strip()
-        if not payload['file']:
-            raise ValueError('Preset file is missing the table target file.')
-        return payload
+        return calc_table.parse_table_preset_text(
+            raw_text, default_type=_TABLE_COL_DEFAULT_TYPE)
 
     def _open_calc_table_preset_file(full_path):
         raw_text = Path(full_path).read_text(encoding='utf-8')
@@ -11754,393 +11538,74 @@ def create_tab(ctx):
                 state['table_col_defs'][i]['occ'] = rw['occ_dd'].value
                 state['table_col_defs'][i]['pattern'] = rw['pattern'].value
 
+    def _calc_col_rows():
+        """The rows this tab's table panel currently shows."""
+        rows = calc_table.rebuild_column_rows(
+            state['table_col_defs'],
+            presets=(_tp_labels, _tp_names, _tp_types, _tp_pats, _tp_occs),
+            collect=_collect_table_col_values,
+            rebuild=_rebuild_table_col_rows,
+            pattern_class='calc-table-pattern-input',
+            row_class='calc-table-col-row',
+            file_input_value=lambda: calc_table_file_input.value.strip(),
+            set_file_input=lambda value: setattr(
+                calc_table_file_input, 'value', value),
+        )
+        return [(row.box, row) for row in rows]
+
     def _rebuild_table_col_rows():
-        rows = []
-        state['table_col_widgets'] = []
-        for i, col in enumerate(state['table_col_defs']):
-            name_w = widgets.Text(
-                value=col.get('name', ''),
-                placeholder='Column name',
-                layout=widgets.Layout(width='100px', height='26px'),
-            )
-            type_dd = widgets.Dropdown(
-                options=[('Text', 'text'), ('Regex', 'regex'), ('JSON path', 'json')],
-                value=col.get('type', 'text'),
-                layout=widgets.Layout(width='92px', height='26px'),
-            )
-            occ_dd = widgets.Dropdown(
-                options=[('last', 'last'), ('first', 'first'), ('all', 'all')],
-                value=col.get('occ', 'last'),
-                layout=widgets.Layout(width='66px', height='26px'),
-            )
-            _pat_placeholders = {'regex': 'regex pattern', 'json': 'key.path', 'text': 'literal text'}
-            pat_w = widgets.Text(
-                value=col.get('pattern', ''),
-                placeholder=_pat_placeholders.get(col.get('type', 'text'), 'literal text'),
-                layout=widgets.Layout(flex='1 1 0', min_width='0', width='1px', height='26px'),
-            )
-            pat_w.add_class('calc-table-pattern-input')
-            preset_dd = widgets.Dropdown(
-                options=_tp_labels,
-                value=_tp_labels[0],
-                layout=widgets.Layout(width='180px', height='26px'),
-            )
-            rm_btn = widgets.Button(
-                description='✕',
-                layout=widgets.Layout(width='32px', height='26px'),
-            )
-
-            def _on_type_change(change, pw=pat_w):
-                _ph = {'regex': 'regex pattern', 'json': 'key.path', 'text': 'literal text'}
-                pw.placeholder = _ph.get(change['new'], 'literal text')
-
-            def _on_preset(change, idx=i):
-                label = change['new']
-                if label == _tp_labels[0]:
-                    return
-                pi = _tp_labels.index(label)
-                _collect_table_col_values()
-                state['table_col_defs'][idx].update({
-                    'name': _tp_names[pi],
-                    'type': _tp_types[pi],
-                    'pattern': _tp_pats[pi],
-                    'occ': _tp_occs[pi],
-                })
-                if _tp_types[pi] == 'json' and not calc_table_file_input.value.strip():
-                    calc_table_file_input.value = 'DELFIN_Data.json'
-                _rebuild_table_col_rows()
-
-            def _on_remove(b, idx=i):
-                _collect_table_col_values()
-                if len(state['table_col_defs']) > 1:
-                    state['table_col_defs'].pop(idx)
-                _rebuild_table_col_rows()
-
-            type_dd.observe(_on_type_change, names='value')
-            preset_dd.observe(_on_preset, names='value')
-            rm_btn.on_click(_on_remove)
-
-            row_box = widgets.HBox(
-                [name_w, type_dd, occ_dd, pat_w, preset_dd, rm_btn],
-                layout=widgets.Layout(gap='4px', align_items='center', width='100%'),
-            )
-            row_box.add_class('calc-table-col-row')
-            rows.append(row_box)
-            state['table_col_widgets'].append({
-                'name': name_w, 'type_dd': type_dd, 'occ_dd': occ_dd,
-                'pattern': pat_w, 'preset_dd': preset_dd,
-            })
+        boxes = _calc_col_rows()
+        state['table_col_widgets'] = [row.as_state() for _box, row in boxes]
         # A rebuild replaces every column row with a freshly built one (each
         # row's handlers close over its index, so a row cannot be reused).
         # The rows it drops are closed here: otherwise every Add column and
         # every preset change left a whole row of widgets in the kernel.
-        replace_children(calc_table_cols_box, tuple(rows))
+        replace_children(calc_table_cols_box, tuple(box for box, _row in boxes))
 
     def _json_collect_key_values(node, key):
-        matches = []
-        stack = [node]
-        while stack:
-            current = stack.pop()
-            if isinstance(current, dict):
-                if key in current:
-                    matches.append(current[key])
-                values = list(current.values())
-                for value in reversed(values):
-                    stack.append(value)
-            elif isinstance(current, list):
-                for item in reversed(current):
-                    stack.append(item)
-        return matches
+        return calc_table.collect_key_values(node, key)
 
     def _normalize_json_path(path):
         """Normalize common JSONPath-like prefixes to the local dot syntax."""
-        normalized = str(path or '').strip()
-        if not normalized:
-            return ''
-        if normalized.startswith('$'):
-            normalized = normalized[1:]
-        return normalized.lstrip('.')
+        return calc_table.normalize_json_path(path)
 
     def _json_split_path(path):
         """Split JSON path by dots while preserving bracket expressions."""
-        parts = []
-        buf = []
-        bracket_depth = 0
-        quote = None
-        escaped = False
-        for ch in path:
-            if quote is not None:
-                buf.append(ch)
-                if escaped:
-                    escaped = False
-                    continue
-                if ch == '\\':
-                    escaped = True
-                elif ch == quote:
-                    quote = None
-                continue
-            if ch in ("'", '"') and bracket_depth > 0:
-                quote = ch
-                buf.append(ch)
-                continue
-            if ch == '[':
-                bracket_depth += 1
-                buf.append(ch)
-                continue
-            if ch == ']':
-                if bracket_depth > 0:
-                    bracket_depth -= 1
-                buf.append(ch)
-                continue
-            if ch == '.' and bracket_depth == 0:
-                token = ''.join(buf).strip()
-                if token:
-                    parts.append(token)
-                buf = []
-                continue
-            buf.append(ch)
-        tail = ''.join(buf).strip()
-        if tail:
-            parts.append(tail)
-        return parts
+        return calc_table.split_json_path(path)
 
     def _json_parse_value(raw):
-        token = str(raw).strip()
-        if len(token) >= 2 and token[0] == token[-1] and token[0] in ('"', "'"):
-            return token[1:-1]
-        low = token.lower()
-        if low == 'true':
-            return True
-        if low == 'false':
-            return False
-        if low == 'null':
-            return None
-        try:
-            if any(ch in token for ch in ('.', 'e', 'E')):
-                return float(token)
-            return int(token)
-        except Exception:
-            return token
+        return calc_table.parse_json_value(raw)
 
     def _json_compare_values(lhs, op, rhs):
-        if op in ('==', '!='):
-            equal = (lhs == rhs)
-            if not equal:
-                try:
-                    equal = (float(lhs) == float(rhs))
-                except Exception:
-                    equal = (str(lhs) == str(rhs))
-            return equal if op == '==' else (not equal)
-        try:
-            lval = float(lhs)
-            rval = float(rhs)
-        except Exception:
-            lval = str(lhs)
-            rval = str(rhs)
-        if op == '>':
-            return lval > rval
-        if op == '>=':
-            return lval >= rval
-        if op == '<':
-            return lval < rval
-        if op == '<=':
-            return lval <= rval
-        return False
+        return calc_table.compare_json_values(lhs, op, rhs)
 
     def _json_item_matches_filter(item, expression):
-        if not isinstance(item, dict):
-            return False
-        clauses = [
-            c.strip()
-            for c in re.split(r'\s*(?:&&|\band\b)\s*', expression)
-            if c.strip()
-        ]
-        if not clauses:
-            return False
-        for clause in clauses:
-            m = re.match(r'^@\.(\w+)\s*(==|!=|>=|<=|>|<)\s*(.+)$', clause)
-            if not m:
-                return False
-            key, op, raw_rhs = m.groups()
-            rhs = _json_parse_value(raw_rhs)
-            lhs = item.get(key)
-            if not _json_compare_values(lhs, op, rhs):
-                return False
-        return True
+        return calc_table.json_item_matches_filter(item, expression)
 
     def _json_parse_part(part):
         """
         Parse one path part and return (key, selector_kind, selector_value).
         Supported selectors: [*], [index], [?(...)].
         """
-        text = part.strip()
-        if not text:
-            return '', None, None
-        if '[' not in text or not text.endswith(']'):
-            return text, None, None
-        bracket_pos = text.find('[')
-        key = text[:bracket_pos].strip()
-        selector = text[bracket_pos + 1:-1].strip()
-        if selector == '*':
-            return key, 'wildcard', None
-        if re.fullmatch(r'-?\d+', selector):
-            return key, 'index', int(selector)
-        if selector.startswith('?(') and selector.endswith(')'):
-            return key, 'filter', selector[2:-1].strip()
-        return key, None, None
+        return calc_table.parse_json_part(part)
 
     def _json_apply_selector(values, selector_kind, selector_value):
-        if selector_kind is None:
-            return values
-        selected = []
-        for value in values:
-            if selector_kind == 'wildcard':
-                if isinstance(value, list):
-                    selected.extend(value)
-                elif isinstance(value, dict):
-                    selected.extend(value.values())
-            elif selector_kind == 'index':
-                if isinstance(value, list):
-                    try:
-                        selected.append(value[selector_value])
-                    except Exception:
-                        pass
-            elif selector_kind == 'filter':
-                if isinstance(value, list):
-                    for item in value:
-                        if _json_item_matches_filter(item, selector_value):
-                            selected.append(item)
-                elif _json_item_matches_filter(value, selector_value):
-                    selected.append(value)
-        return selected
+        return calc_table.apply_json_selector(values, selector_kind,
+                                              selector_value)
 
     def _json_step(node, part):
-        key, selector_kind, selector_value = _json_parse_part(part)
-        lower_key = key.lower()
-        if isinstance(node, dict):
-            if key == '*':
-                matches = list(node.values())
-            elif key in node:
-                matches = [node[key]]
-            else:
-                # Convenience fallback: search this key recursively.
-                matches = _json_collect_key_values(node, key)
-            return _json_apply_selector(matches, selector_kind, selector_value)
-        if isinstance(node, list):
-            if key in ('*', '[]'):
-                matches = list(node)
-            elif lower_key == 'last':
-                matches = [node[-1]] if node else []
-            elif lower_key == 'first':
-                matches = [node[0]] if node else []
-            elif key == '':
-                matches = [node]
-            else:
-                try:
-                    matches = [node[int(key)]]
-                except Exception:
-                    matches = []
-                    for item in node:
-                        if isinstance(item, dict) and key in item:
-                            matches.append(item[key])
-                    if not matches:
-                        for item in node:
-                            if isinstance(item, (dict, list)):
-                                matches.extend(_json_step(item, key))
-            return _json_apply_selector(matches, selector_kind, selector_value)
-        return []
+        return calc_table.json_step(node, part)
 
     def _json_extract_path_values(json_data, path):
-        path = _normalize_json_path(path)
-        parts = _json_split_path(path)
-        if not parts:
-            return []
-        nodes = [json_data]
-        for part in parts:
-            next_nodes = []
-            for node in nodes:
-                next_nodes.extend(_json_step(node, part))
-            if not next_nodes:
-                return []
-            nodes = next_nodes
-        flat_nodes = []
-        for node in nodes:
-            if isinstance(node, list):
-                flat_nodes.extend(node)
-            else:
-                flat_nodes.append(node)
-        return flat_nodes
+        return calc_table.json_extract_path_values(json_data, path)
 
     def _extract_values(col_def, text, json_data):
-        typ = col_def.get('type', 'regex')
-        pat = col_def.get('pattern', '').strip()
-        occ = col_def.get('occ', 'last')
-        if not pat:
-            return ['—']
-        try:
-            if typ in ('regex', 'text'):
-                rx = re.compile(re.escape(pat) if typ == 'text' else pat)
-                if rx.groups > 0:
-                    # explicit capture group — no line tracking possible
-                    raw_matches = rx.finditer(text)
-                    values = []  # list of (value_str, line_num_or_None)
-                    for m in raw_matches:
-                        g = m.group(1)
-                        val = str(g).strip() if g is not None else '—'
-                        line_num = text[:m.start()].count('\n') + 1
-                        values.append((val, line_num))
-                    if not values:
-                        return ['—']
-                else:
-                    values = []  # list of (value_str, line_num)
-                    for m in rx.finditer(text):
-                        line_num = text[:m.start()].count('\n') + 1
-                        line_end = text.find('\n', m.end())
-                        if line_end == -1:
-                            line_end = len(text)
-                        tail = text[m.end():line_end]
-                        nums = [nm.group(0) for nm in _table_number_re.finditer(tail)]
-                        if nums:
-                            values.append((_normalize_table_number(nums[0]), line_num))
-                            continue
-                        # wrapped lines: inspect a short window after the match
-                        near = text[m.end():min(len(text), m.end() + 240)]
-                        near_nums = [nm.group(0) for nm in _table_number_re.finditer(near)]
-                        if near_nums:
-                            values.append((_normalize_table_number(near_nums[0]), line_num))
-                            continue
-                        # fallback: keep old behavior if no number follows
-                        values.append((m.group(0).strip(), line_num))
-                    if not values:
-                        return ['—']
-                if occ == 'all':
-                    return values  # list of (value_str, line_num)
-                if occ == 'first':
-                    return [values[0][0]]
-                return [values[-1][0]]
-            elif typ == 'json':
-                if json_data is None:
-                    return ['—']
-                values = _json_extract_path_values(json_data, pat)
-                if not values:
-                    return ['—']
-                rendered = [str(v) for v in values]
-                if occ == 'all':
-                    return rendered
-                if occ == 'first':
-                    return [rendered[0]]
-                return [rendered[-1]]
-        except Exception as exc:
-            return [f'err:{exc}']
-        return ['—']
+        return calc_table.extract_column_values(col_def, text, json_data)
 
     def _format_table_output_value(raw_value):
-        value = str(raw_value)
         if not calc_table_decimal_comma_btn.value:
-            return value
-        if not _table_number_full_re.fullmatch(value.strip()):
-            return value
-        return value.replace('.', ',')
+            return str(raw_value)
+        return calc_table.to_decimal_comma(raw_value)
 
     def _render_extract_table_html(headers, rows):
         th = ''.join(
