@@ -24,20 +24,36 @@ landed on main — not my deletions, just a stale base. On the final tree
 delfin/dashboard/molecule_viewer.py
 delfin/dashboard/structure_viewer_fullscreen.py
 scratch/PR.md
+tests/fixtures/module_size_budget.txt
 tests/test_the_fullscreen_sheet_is_one_module_the_old_path_still_serves.py
 ```
 
-The budget fixture is untouched and intact (67 `delfin/dashboard` rows).
+**Correction to an earlier claim in this file:** I first reported "no
+`dashboard/` row exists in `tests/fixtures/module_size_budget.txt`" (measured
+`grep -c 'dashboard/'` → 0). That was measured against the **stale** base, before
+another package landed a dashboard section in the ratchet. On the current base
+the row exists at line 126 as `module 8037 delfin/dashboard/molecule_viewer.py`,
+and the repository's own test said so:
+
+```
+test_the_dashboard_stays_within_its_budget
+  AssertionError: SHRANK module delfin/dashboard/molecule_viewer.py: 8037 -> 7289.
+  Lower its row to: module  7289  delfin/dashboard/molecule_viewer.py
+```
+
+The row is **lowered to 7289** as the ratchet requires, and the suite re-run:
+**13 passed, EXIT=0**. This is the one place the earlier stale measurement
+actually mattered, and it changed this branch.
 
 ## Decision table
 
 | Item | Arm | Decision | Commit | Reason |
 |---|---|---|---|---|
-| Move the 785-line fullscreen section (CSS constant, bootstrap JS constant, three accessors) into `delfin/dashboard/structure_viewer_fullscreen.py` | smv-a1 | **TAKE** | `95d2db81d` | Delivered, tested, and the only delivered extraction. Verified byte-identical content and AST-identical accessors after the move. |
-| Re-export the five names from `molecule_viewer` via PEP 562 `__getattr__` | smv-a1 | **TAKE** | `95d2db81d` | Needed because `molecule_viewer` is also loaded **by path** with no package registered (tests do this); a module-scope relative import raises `ImportError` at collection and aborts the session. Verified: old path serves all 5 names, identical objects. |
-| New test `tests/test_the_fullscreen_sheet_is_one_module_the_old_path_still_serves.py` | smv-a1 | **TAKE** | `95d2db81d` | 7 tests; the monkeypatch-on-old-path test is the one the package demands. Red on base (5 failed, 2 passed). |
+| Move the 785-line fullscreen section (CSS constant, bootstrap JS constant, three accessors) into `delfin/dashboard/structure_viewer_fullscreen.py` | smv-a1 | **TAKE** | `4a22eb914` | Delivered, tested, and the only delivered extraction. Verified byte-identical content and AST-identical accessors after the move. |
+| Re-export the five names from `molecule_viewer` via PEP 562 `__getattr__` | smv-a1 | **TAKE** | `4a22eb914` | Needed because `molecule_viewer` is also loaded **by path** with no package registered (tests do this); a module-scope relative import raises `ImportError` at collection and aborts the session. Verified: old path serves all 5 names, identical objects. |
+| New test `tests/test_the_fullscreen_sheet_is_one_module_the_old_path_still_serves.py` | smv-a1 | **TAKE** | `4a22eb914` | 7 tests; the monkeypatch-on-old-path test is the one the package demands. Red on base (5 failed, 2 passed). |
 | Extraction of the same section | smv-a2 | **REJECT** | — | **No code delivered.** Its branch carries only `scratch/PR.md`. Its own report says: "NOT DELIVERED THIS RUN — the extraction was never performed (run budget exhausted after the control)". Its control numbers (1,366 passed, 21 skipped, 0 failed over 67 files) are useful corroboration and match mine. |
-| Lower a `tests/fixtures/module_size_budget.txt` row | — | **N/A** | — | Measured: `grep -c 'dashboard/' tests/fixtures/module_size_budget.txt` → **0**. The ratchet covers `delfin/agent/**` only, so there is no row to lower. The file is untouched by this branch. |
+| Lower the `module_size_budget.txt` row for `molecule_viewer.py` | — | **TAKE (required)** | this branch | The row is `module 8037 delfin/dashboard/molecule_viewer.py`; the extractor shrank the file to 7,289, so the ratchet demanded the row come down. Lowered to **7289**; `test_the_dashboard_stays_within_its_budget` then **13 passed**. (I first reported "no row exists" — that was the stale base; corrected above.) |
 
 Both arms independently chose the **same** section (a1: lines 6044–6829; a2
 names the same 787 raw lines in its wind-down note). a1 delivered it; a2 did
@@ -156,6 +172,23 @@ section, and this branch alters neither its inputs nor its timing. The
 remaining difference (349 vs 300 s) is load on a shared box and I am not
 claiming it as a measurement of the change.
 
+**4. The final run on the rebased tree: `1098 passed, 10 skipped, 2 failed, 2
+deselected, EXIT=1`** (`scratch/records/branch-consumers-final.log`). Both
+failures were diagnosed, and one of them **was mine**:
+
+- `test_no_agent_module_grows_past_its_budget.py::test_the_dashboard_stays_within_its_budget`
+  — **a real finding against this branch**, and fixed: see the budget-row
+  correction near the top. After lowering the row to 7289 that file is
+  **13 passed, EXIT=0**.
+- `test_the_budget_prices_a_relaxed_path.py::test_the_free_energy_parts_company_where_the_pieces_change`
+  — xTB's own SCF gave up on the strained borazane pull
+  (`scf: Self consistent charge iterator did not converge`, xtb 6.7.1). Checked
+  on both trees, alone:
+  `base copy: 1 passed in 5.12s` (`scratch/records/base-free-energy.log`) and
+  `branch: 1 passed in 4.53s`. So it is a load-dependent xTB failure, not a
+  regression — and CI deselects it (`-m "not slow"` →
+  `no tests collected (1 deselected)`).
+
 The consuming test files were found with
 `grep -rln 'molecule_viewer' tests/*.py` → 37 files (the 38th hit,
 `tests/editor_source.py`, is a helper module, not a test). The full list is
@@ -171,7 +204,9 @@ size ratchet, and machine-binding.
   wave permits saying so plainly, which I am doing here: I ran the suites that
   **consume** the changed module (37 files) and the **repository-wide
   invariant** suites listed above, not all of `tests/`.
-- **Did not lower a budget row.** No `dashboard/` row exists (measured: 0).
+- **Lowered the budget row** for `molecule_viewer.py` (8037 → 7289) — see the
+  correction near the top; an earlier "no row exists" reading came from a
+  stale base and was wrong.
 - **Did not take a2's work.** There is none to take; its branch is its report
   only.
 - **Did not refactor `agent_terminal.py`'s `__getattr__` into a shared helper.**
