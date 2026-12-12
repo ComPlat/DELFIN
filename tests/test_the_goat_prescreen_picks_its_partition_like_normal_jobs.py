@@ -119,7 +119,7 @@ def _make_cluster(tmp_path, monkeypatch, body=SBATCH_BODY):
     # before the env var: point HOME at tmp so no real one leaks in.
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("DELFIN_SLURM_PARTITIONS", "cpu,cpu_il")
-    return {"bin": bin_dir, "log": tmp_path / "sbatch.log",
+    return {"bin": bin_dir, "log": bin_dir / "sbatch.log",
             "probe": bin_dir / "probe.log"}
 
 
@@ -212,6 +212,10 @@ def test_unimportable_delfin_falls_back_to_cpu(tmp_path, cluster):
     lone.mkdir()
     staged = lone / "prescreen.py"
     staged.write_text(SCRIPT.read_text())
+    # prepare reads the workflow templates beside the script it runs from:
+    # stage the shipped .sbatch files next to the lone copy.
+    for name in ("run_gxtb.sbatch", "run_sp.sbatch", "collect.sbatch"):
+        (lone / name).write_text((SCRIPT.parent / name).read_text())
     src = _ensemble(tmp_path)
     run = tmp_path / "run"
     env = dict(os.environ)
