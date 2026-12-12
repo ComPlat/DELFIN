@@ -27,6 +27,7 @@ from typing import Any, Callable, Generator, Optional
 from . import german as _german
 from . import go_ahead as _ga
 from . import inline_payload as _inline_payload
+from . import plan_readonly as _plan_ro
 from . import pricing
 from . import safe_git
 from . import text_files as _text_files
@@ -9461,96 +9462,8 @@ _ROLE_EXEC_DENYLIST: dict[str, frozenset[str]] = {
 }
 
 
-# What a refused tool was reached for, and what answers the same
-# question inside plan mode. Only entries where the substitute genuinely
-# serves the SAME intent: a reader looking at a directory, a file or a
-# pattern. There is deliberately no entry for the write tools -- nothing
-# read-only replaces an edit, and inventing a consolation tool there
-# would send the model somewhere it does not want to go.
-_PLAN_READONLY_SUBSTITUTES: dict[str, str] = {
-    "bash": ("list_files to see a directory, read_file to read a file, "
-             "grep_file to search inside files"),
-    "bash_background": ("list_files to see a directory, read_file to read "
-                        "a file, grep_file to search inside files"),
-}
-
-
-# Lookups plan mode refuses at depth 0 (see _PLAN_DELEGATE_TOOLS for why
-# they stay refused). Reached for, they mean a question, not work to plan.
-_PLAN_LOOKUP_TOOLS: frozenset[str] = frozenset({"web_search", "web_fetch"})
-
-_PLAN_QUESTION_WAY_OUT = (
-    "If the user asked a question, nothing has to change, so do not submit a "
-    "plan: answer it now from what you already know and say what you could "
-    "not check. A web search needs plan mode to end first. You may call "
-    "ask_user_question to offer leaving plan mode, but a yes there does not "
-    "change the mode: only exit_plan_mode (the user approves it) or the "
-    "user's own /mode ends it. Do not promise a search before the mode has "
-    "changed; a plan is only for work that changes something.")
-
-
-def _plan_redirect_text(round_results) -> str:
-    """The steer after a round plan mode refused calls in.
-
-    When every refused call was a lookup (web_search, web_fetch), the
-    model was answering a question: it is told to answer or ask, not to
-    submit a plan. Otherwise it is told to present its plan, and still
-    that a pure question is answered rather than planned."""
-    refused = [r for r in round_results or ()
-               if "plan mode (read-only)" in str(r)]
-    lookups_only = bool(refused) and all(
-        any(f"'{t}' is not on the plan-mode" in str(r)
-            for t in _PLAN_LOOKUP_TOOLS)
-        for r in refused)
-    if lookups_only:
-        return ("[system] You are in PLAN MODE (read-only); web lookups are "
-                "refused here and retrying them only wastes turns — do NOT "
-                "call them again. " + _PLAN_QUESTION_WAY_OUT)
-    return ("[system] You are in PLAN MODE. Tools that create tasks "
-            "or change files/run commands are read-only-REJECTED "
-            "here, and retrying them only wastes turns — do NOT call "
-            "them again. To proceed with work that changes something, "
-            "present your plan: call `exit_plan_mode` with the full plan "
-            "(as prose, including the steps you were trying to create as "
-            "tasks) as its argument. That submits the plan for the user's "
-            "approval, which is the ONLY way execution begins. If the user "
-            "only asked a question, answer it instead, or call "
-            "ask_user_question; a plan is only for work that changes "
-            "something.")
-
-
-def _plan_mode_refusal(bare: str) -> str:
-    """Why plan mode refused this call, said as what was actually checked.
-
-    The gate matches a tool NAME against ``_PLAN_READONLY_TOOLS``; it
-    never looks at the arguments. The refusal used to answer "because it
-    can change something", which is a claim about the CALL -- and for
-    ``bash`` with ``ls -la`` it is simply false. A refusal that asserts
-    more than the check established teaches the model a wrong model of
-    the gate, and it did: a recorded session read the message, concluded
-    the directory was out of reach, and spent the turn on documentation
-    search while ``list_files`` sat unused on the allow list.
-
-    So: name the list, and where the same intent has a read-only tool,
-    name that tool. A refusal that only says no leaves the model to
-    guess what yes looks like.
-    """
-    lead = (f"plan mode (read-only) — '{bare}' is not on the plan-mode "
-            f"read-only tool list, so the call was refused before its "
-            f"arguments were looked at.")
-    if bare in _PLAN_LOOKUP_TOOLS:
-        # A lookup refused: there is nothing to plan. Demanding a plan
-        # here left a research question without any answer (2026-12-04).
-        return f"{lead} {_PLAN_QUESTION_WAY_OUT}"
-    substitute = _PLAN_READONLY_SUBSTITUTES.get(bare, "")
-    if substitute:
-        lead += (f" To LOOK at something, use {substitute} — those run in "
-                 f"plan mode and answer the same question.")
-    return (f"{lead} When investigating is finished, call exit_plan_mode "
-            f"with the plan; execution begins after the user approves it. "
-            f"If you cannot say what you would do until the user decides "
-            f"something, call ask_user_question instead of submitting a "
-            f"plan with the question in it.")
+# One wording for every plan-mode gate, and the steer after a refused round.
+from .plan_readonly import _plan_mode_refusal, _plan_redirect_text  # noqa: E402
 
 
 def _artifact_target_path(base: str, args: dict) -> str:
@@ -19434,13 +19347,12 @@ class _DocToolExecutor:
         elif (getattr(permissions, "mode", "") == "plan"
                 and _bare_tool_name(name) not in _PLAN_READONLY_TOOLS
                 and not _plan_mode_admits_for_delegate(name, permissions)
+                and not _plan_ro.admits(_bare_tool_name(name), arguments)
                 and not _is_honoured_dry_run(name, arguments)):
-            # Plan mode, deny-by-default. One gate covering everything the
-            # per-family refusals had not been remembered into -- future
-            # agent turns, worktrees that widen the live permissions,
-            # workspace binaries, and every MCP tool -- judged on the bare
-            # name so a namespaced call cannot route around it.
-            #
+            # Plan mode, deny-by-default: future agent turns, worktrees that
+            # widen the live permissions, workspace binaries, every MCP tool
+            # -- judged on the bare name, so a namespace is no way around
+            # it; only a read-only bash command passes (plan_readonly).
             # It sits AFTER the role check on purpose: a role that can
             # NEVER use a tool should be told that, not told it is merely
             # the wrong mode. The more permanent reason is more useful.
@@ -24532,14 +24444,12 @@ class _DocToolExecutor:
                 return _approval_guard.operator_refusal(_operator)
 
         if mode == "plan" and not _plan_mode_admits_for_delegate(name, perms):
-            return (
-                f"plan mode (read-only) — '{name}' rejected. "
-                "Describe the proposed change in chat instead. "
-                "When the plan is complete, call exit_plan_mode to "
-                "submit it for approval; the user can also click "
-                "'Accept plan & execute' or switch the mode "
-                "chip to 'acceptEdits' to proceed."
-            )
+            # The refusal, or a read-only command decided as default mode
+            # with nobody to ask, as the CLI hook decides it.
+            return _plan_ro.decide_in_plan_mode(
+                self, name, args, perms, wall_limit_s=wall_limit_s,
+                calc_notes=calc_notes, approval_seen=approval_seen,
+                foreground_shell=foreground_shell)
 
         # Untrusted text was read in this turn: sending out needs the
         # user's words or a person (tainted_turn). Before every rule that
@@ -25939,7 +25849,8 @@ class _DocToolExecutor:
         # parse_orca_output, which is the investigation plan mode is for.
         if perms is not None and getattr(perms, "mode", "") == "plan":
             if (_bare_tool_name(name) not in _PLAN_READONLY_MCP_TOOLS
-                    and not _plan_mode_admits_for_delegate(name, perms)):
+                    and not _plan_mode_admits_for_delegate(name, perms)
+                    and not _plan_ro.admits(_bare_tool_name(name), args)):
                 _record_security_event("plan_mode_mcp", name, "", blocked=True)
                 # Same wording as the native gate, for the same reason:
                 # the check is a name against a list and the message may
