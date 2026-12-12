@@ -1,242 +1,366 @@
-# Measure reviewer recall with repeats, and reach it from the recall verb
+# PACKAGE rrg: the real-run `repo` workspace is a real git repository — SHOULD LAND, but its real-run pair is a NULL RESULT
 
-**The branch is better than its base where the task requires it: the live
-repeated measurement is now refused without `--check`, and the real-run pair
-`recall-opt-in` shows the difference (base starts the run, branch refuses at
-exit 2 with no call). The second probe, `recall-spread`, does not separate the
-two trees and is reported as a defective probe, not as evidence.**
+**The change: the `repo` workspace a real-run probe works in is now a git
+repository of the copy's own, built at that side's commit, sharing nothing with
+the member's tree — `git status`, `git log -1` and `git commit` all answer in
+it. Built on arm a1's mechanism, the cheaper of the two measured; arm a2 was
+rejected on its measured cost (73.5-83 s per run more than a1, re-measured on
+the finished tree) and on a
+git config string that breaks a command.**
 
-One integrator branch (`wave/night-recall/rcl-int`, one commit) bundled onto
-`origin/main`, one commit wiring the measurement to the verb a person types,
-and (this branch) one commit that answers the four reviews of the bundle.
+**The real-run pair, stated first because it does not show the change: BOTH
+SIDES failed identically with `fatal: not a git repository`, exit 128.** The
+runner builds a probe's workspace from its own tree, and that tree (`56492934e`,
+which contains my base but not my commits) still has main's `cp -a` and no
+`_workspace`. The pair therefore measured the harness on both sides and is a
+null result about the change, not a failure of it — evidence in "Judging the
+real runs" below, and the deciding layer measured directly on both trees there.
+The harness is pinned to `origin/main` (`wave.refresh_harness`, wave.py:1388-1412)
+or runs the installed checkout (`wave.py:150-153`), so **no member's branch can
+change how its own real runs build a workspace**; this fix reaches a run only
+once it is on main. I did not attempt to route around that.
 
-The commit that carries the fixes was created as `1f106cf09`; its message
-was then rebuilt with `ab088f4a5` so it carries exactly one trailer (the
-repository's commit path appends a second `Co-Authored-By:` and an `Agent:`
-line, which the landing rule forbids). Tree, author and date are unchanged.
+Four commits over `3cc09a910` (`origin/main` when this branch started; the
+remote has since advanced):
 
-## Proof table — one row per landing package
-
-| package | test | real run |
-|---|---|---|
-| `review_repeats` (the module) | `tests/test_reviewer_recall_is_measured_with_repeats.py` | `recall-spread` |
-| `recall` verb wears `--repeats` (the wiring) | `tests/test_the_recall_verb_can_measure_with_repeats.py` | `recall-opt-in` |
-
-Both test files are red on `origin/main` (the module is absent there) and green
-here. Run on the finished tree, in this worktree, with `PYTHONPATH=.`:
-
-```
-$ PYTHONPATH=. python3 -m pytest -q tests/test_reviewer_recall_is_measured_with_repeats.py tests/test_the_recall_verb_can_measure_with_repeats.py
-27 passed
-```
-
-Red on the base, measured in a `git archive origin/main` copy with both test
-files copied in (cwd inside the copy):
-
-```
-$ PYTHONPATH=. python3 -m pytest -q tests/test_the_recall_verb_can_measure_with_repeats.py tests/test_reviewer_recall_is_measured_with_repeats.py
-6 failed, 1 passed, 20 errors
-```
-
-The 6 failures are the module's absence plus the missing `--repeats` flag; the
-1 pass is `test_the_pooled_bound_is_weaker_than_one_perfect_sample`, the file's
-declared CONTROL (it reads only `land`/`review_recall`), stated per test id in
-the decision table.
-
-## What the four reviews found, and what was done with each
-
-Findings are quoted by reviewer (`behaviour`, `safety`, `claims`, `tests`); each
-was re-run here before it was acted on. Rows marked **fixed** carry a test that
-is red on the base for the reason it names.
-
-| # | reviewer | severity | finding | confirmed here | action |
-|---|---|---|---|---|---|
-| 1 | behaviour, safety, tests | **should fix** | `swarm wave recall --repeats N` starts a live, paid model measurement while silently dropping `--check`, the opt-in the one-shot scorer requires (`review_recall.py:507`). | **Yes.** Instrumented `land.kit_chat` and a temp store: bare verb → `rc=2`, **0 calls**; `--repeats 1` without `--check` → **96 calls**, store written; `--check --repeats 2` → argv handed over without `--check`. | **Fixed** at the layer that runs: `review_repeats.main` now refuses without `--check` (the boundary both the verb and `python -m` pass through, mirroring `review_recall.main`), `_parse` carries the flag, and the verb forwards it. After: `--repeats 1` without `--check` → `rc=2`, **0 calls**; `--check` reaches argv. Two new tests, both red on the base: `test_the_repeats_route_requires_the_same_opt_in_as_the_one_shot_scorer`, `test_the_entry_point_is_refused_without_the_opt_in`. |
-| 2 | behaviour | note | `--repeats N` with no MODEL forwards `["--models", "--repeats", "N"]` and the refusal names the module's internal flag rather than the verb. | **Yes.** (`--models needs at least one model id` / `rc 2`.) | **Standing, safe.** It fails closed and the message names the missing input. The reviewer's own note calls it "not a defect"; the opt-in now refuses first, so a no-model call is cheaper and clearer. No change. |
-| 3 | tests, behaviour | **should fix** / note | `test_the_cost_is_printed_before_the_first_call` cannot fail on the defect its docstring names: `assert estimate[0] < len(lines) - 1` holds even when every model call happened first. | **Yes.** Moved the cost block below the model loop in a `git archive HEAD` copy: both new files **25 passed**. | **Fixed.** The test records how many model calls had happened when the estimate line printed and requires **zero**. Against the same mutation it now fails (`AssertionError: [96] call(s) had happened…`); on the corrected tree it passes. |
-| 4 | tests | note | `test_every_repeat_is_recorded_in_the_one_store` cannot tell "every repeat recorded" from "only the last recorded": the store keeps only the last record, so final content is identical. | **Yes.** Made `record` run only on the last repeat in a copy: **25 passed**. | **Fixed.** The test counts writes through the product's own `review_recall.record` and requires **one per repeat**. Against the same mutation it now fails (`recorded 1 time(s), not once per repeat`). |
-| 5 | behaviour | note | The `_digest` docstring justifies itself with "as the scoreboard groups and compares them", a mechanism that does not exist. | **Yes.** `git grep -n "sha256\|hexdigest" -- delfin/agent/scoreboard.py` → no matches. | **Fixed (doc only).** The docstring now states what the key is for and why `change_journal.sha256_text` (`errors="replace"`) is not reused — its replacement would merge byte-distinct diffs; the `surrogateescape` spelling matches `review_recall.population_digest`. |
-| 6 | safety | note | `_digest` is a third sha256-of-text helper; prior art should name `change_journal.sha256_text` and `review_recall.population_digest`. | **Yes** (`change_journal.py:100`, `review_recall.py:175`). | **Addressed** by row 5's docstring and the Prior art table below. Not a duplicate: no existing helper digests one diff's *text* for cross-repeat case identity; `population_digest` digests a whole corpus (`land.py:3282` the shipped one). |
-| 7 | claims, tests | note | The lander's "land duty's numbers" section quotes `ok: false`, one finding, "8 mutants survived", and cites `scratch/landtest/result.json`, which does not exist. | **Yes.** `ls scratch/landtest/` → absent. The kept record `scratch/arms/zz-land/landtest/result.json` says `ok: True`, `findings: []`, `mutants_chosen: 25`, `killed: 25`, `survived: 0`, `head: 89ff02f77`. | **Corrected in this file**, below ("The land duty's numbers"). |
-| 8 | claims | note | PR.md says "8 mutants reported survived" while the fix's commit message says "Six mutants survived". | **Yes** (`msg-mutants.txt:3`). | **Corrected below:** the duty's budget applied 8; the fix commit names the 6 blocking-surviving among them; the repository's own generator chooses 25 and all 25 are killed on the finished tree (re-measured here, row 13). |
-| 9 | claims | note | The rcl-a2 rejection row's parenthetical says the integrator "checked the wrong branch's scratch (the empty one at the time it looked)", which the base trees contradict. | **Yes.** `git show ea7273fad:scratch/PR.md` holds the r1098 report — present, not empty. | **Corrected in this file**: the sweep row states what the evidence shows (a2 committed after the integrator finished and rewrote `scratch/PR.md`), without attributing a claim the integrator did not make. The rejection stands on the duplicate-module ground. |
-| 10 | claims | note | the integrator's report names the runner model it requested, while the logs record that the runner served a fallback model instead. | **Yes** in that report. | **Out of this branch** (an integrator report under `scratch/`, which is gitignored and not shipped). Not repeated in this file. |
-| 11 | safety | note | The land gate reads the member's own committed `scratch/PR.md` for green-on-base reasons and waivers. | **Yes** (`landcheck.py:1194-1280`). | **Pre-existing mechanism, used honestly here.** The control test's reason is written against its full id; nothing is waived (`result.json` has no `waived` key). The residual design risk is for the harness, not fixable in this bundle. |
-| 12 | safety | note | `scratch/arms/rcl-int/PR.md` says `wave/night-recall/rcl-a2` is empty; the branch points at `c147fab3f`, an unlanded second implementation. | **Yes.** | **Operator decision, not this branch's.** Recorded in the decision table below; the rival is unlanded and untouched. |
-| 13 | safety | note | The wiring suite pins the argv handoff but never pins *which flag licenses the live call*, so the asymmetry landed with 25/25 green. | **Yes.** | **Fixed** by row 1's tests. The suite now has a test that drives the real dispatch and the real module and would have been red before the fix. |
-| 14 | safety | note | The integrator's "refused fail-closed at the first call (exit 2)" does not reproduce as a property of the shipped code; `record` is called inside the loop. | **Yes** in the shipped-then code. | **Superseded by row 1.** The path now refuses before any call without `--check`; with it, the table prints and the exit code is the per-role verdict, as documented in `main`'s docstring. |
-| 15 | tests | note | Full repository copies left under `scratch/` by earlier arms; a bare `pytest` in these worktrees crawls them. | **Yes** (`scratch/` is gitignored, `.gitignore:178`; CI's fresh checkout never sees it). | **Not a shipped defect.** Pruning the copies is a human call; this branch deletes nothing. CI is unaffected. |
-| 16 | claims | note | The full-suite totals quoted in an earlier report were not backed by kept logs. | **Yes.** | **This file makes no full-suite claim it did not measure**: see "Suites I ran", which quotes each command and its own summary line, or says the run did not finish. |
-
-No finding was left unconfirmed. No finding is marked *blocks* by any reviewer,
-and none is.
-
-## Decision table
-
-| what | decision | commit | reason (one line) |
-|---|---|---|---|
-| rcl-int: `review_repeats.py` + its test | **take** (merge --no-ff) | `66fa3a0f6`, bundled as `c8aad44dc` | The one real work item of the wave: the existing `review_recall` scorer run R times, so a rate carries its spread. |
-| rcl-a2 (`wave/night-recall/rcl-a2`) | **reject — not mergeable as a second copy** | — | A second, independent implementation of the same module at the same path; it was committed after the integrator finished and also rewrites `scratch/PR.md`. Landing both would put two `review_repeats.py` in one tree. |
-| **the wiring** (`--repeats` on `swarm wave recall`) | **added** (own commit) | `e7fe9bcb7` | Without it the module is reached only by `python -m`: nothing in `delfin/` calls it, so by the landing rule it is not a capability. |
-| the duplicate `Co-Authored-By:` + `Agent:` line on the incoming commit | **fixed when bundling** | `66fa3a0f6` | The arm commit carried two co-author lines and an `Agent:` trailer; CI's hygiene check refuses an `Agent:` trailer, so the bundled commit is rebuilt with the same tree, author and date, one trailer, no `Agent:` line. |
-| land-duty finding: mutants of `review_repeats.py` survived | **fixed** (tests strengthened, module unchanged) | `aa60b5d2f` | All in the parser: an exclusive range bound, a bare `--repeats` indexing past `argv`, an off-by-one on `--corpus-module`, a swallowed `int()`. Each was a case the tests never supplied. |
-| land-duty finding: `test_the_pooled_bound_is_weaker_than_one_perfect_sample` is green on the base | **kept, with its reason** | `66fa3a0f6` | The file's deliberate control: it reads only `land`/`review_recall`, so it cannot be red for the module's absence. Reason, on the test id: `tests/test_reviewer_recall_is_measured_with_repeats.py::test_the_pooled_bound_is_weaker_than_one_perfect_sample` — CONTROL by design: reads only `land`/`review_recall`, passes on base and branch, proves the harness is sane rather than the module present. |
-| review finding: `--repeats` bypassed the `--check` opt-in | **fixed** (gate moved to the module, verb forwards it) | `1f106cf09` | Row 1 above. |
-| review finding: two tests could not fail on the defect each names | **fixed** (assertions made observable) | `1f106cf09` | Rows 3 and 4 above. |
-| review finding: `_digest`'s stated prior art does not exist | **fixed** (docstring) | `1f106cf09` | Row 5 above. |
-| `scratch/*.patch` requests | **none** | — | No report named a patch; none was needed, and no unapplied patch is left in this branch. |
-
-## Test configuration
-
-**No change.** `git diff --name-only origin/main..HEAD` lists four files —
-`delfin/agent/cli_swarm.py`, `delfin/agent/swarm/review_repeats.py`, and the two
-test files — and none is a `conftest.py`, `pytest.ini`, `setup.cfg`, `tox.ini`
-or the pytest section of `pyproject.toml`. Nothing in this branch alters how
-tests are collected, selected or marked.
-
-## Prior art
-
-Searched with `git grep -n` over `delfin/` before anything was added.
-
-| existing definition found | reused, or why not |
+| commit | what |
 |---|---|
-| `review_recall.measure`, `.record`, `.module_corpus`, `.min_scored`, `.decide`, `.corpus_cost` | **reused unchanged** — the bundle calls them; it adds no second scorer, store or estimator. Asserted in the tests. |
-| `land.one_sided_bounds`, `.corpus_cases`, `.case_diff`, `.case_caught`, `.review_diff` | **reused** — the pooled bound and the population come from `land`, not a new estimator. |
-| `review_recall.main`'s `--check` gate (`review_recall.py:507-510`) | **reused as the pattern, not copied as a rule in a caller** — `review_repeats.main` enforces the same opt-in at its own boundary, and the verb forwards the flag. This is row 1's fix. |
-| `cli_swarm._cmd_wave`'s existing `recall` branch | **extended, not copied** — the new `--repeats` routes inside the same branch; without the flag the one-shot path is byte-for-byte what it was. |
-| `review_recall.population_digest` (`review_recall.py:175`) | **not reused, and why**: it digests a whole corpus plus the role briefs for a recorded pass. `_digest` keys ONE case's diff so the same case can be followed across repeats; both use `surrogateescape` so a diff that does not decode is spelled the same way in each. |
-| `change_journal.sha256_text` (`change_journal.py:100`) | **not reused, and why**: its `errors="replace"` maps byte-distinct diffs onto one key, which is exactly the collision `_digest` must not have. Named in `_digest`'s docstring. |
-| `delfin/agent/scoreboard.py` (named in the prior `_digest` docstring) | **no match**: `git grep -n "sha256\|hexdigest" -- delfin/agent/scoreboard.py` returns nothing. The old justification was wrong and is corrected. |
-| `landcheck.mutants` (`landcheck.py`) and `.apply_mutation` | **reused, not re-implemented** — they are the repository's own mutant generator and applier, what the land duty and CI use. `scratch/zzfix/check_mutants_ownrun.py` calls both; it does not re-enumerate. |
+| `ef7cc840b` | the builder: `realrun._workspace` / `_commit_of`, used only when a probe asks for `repo`; the new test file |
+| `89262caad` | pins the layer that really refuses a probe's ref update (the cage's read-only `.git` bind), not the workspace |
+| `391de3736` | the run's HOME gets a neutral git identity, so a probe asked to commit can |
+| `125a04ea0` | this report |
 
-No new public function or class is added by the fix commit: `_parse` gains a
-key, `main` gains a refusal, `_cmd_wave` forwards one flag.
+Each carries exactly one `Co-Authored-By: DELFIN-Agent (…)` line, no `Agent:`
+trailer, and author = committer (verified: `.github/ci/pr_hygiene.py --range
+3cc09a910..HEAD` → `pull request hygiene: no Agent: trailer, no personal path`,
+exit 0; `git log --format='%h %an|%ae|%cn|%ce'` identical on all four).
 
-## Tests that show the change
+## Decision table — one row per item
 
-| test file | on base | on this branch |
-|---|---|---|
-| `tests/test_reviewer_recall_is_measured_with_repeats.py` | red: no `review_repeats` module to import (collection errors per test, one declared control passing) | **21 passed** |
-| `tests/test_the_recall_verb_can_measure_with_repeats.py` | **6 failed** — `ImportError: review_repeats`, no `--repeats` on the parser, and the opt-in not enforced | **6 passed** |
-
-Each new test was run against the *unfixed* tree first and failed for the reason
-it names (transcript above). The two weakened assertions (rows 3 and 4) were
-also run against the mutation each names, in a `git archive HEAD` copy, and
-failed there after the fix where the old assertion had passed.
-
-## Suites I ran on the bundle, with their numbers
-
-All on the finished tree (`1f106cf09`) in this worktree, serial, `PYTHONPATH=.`.
-
-| suite | command | result |
-|---|---|---|
-| both new test files | `pytest -q tests/test_reviewer_recall_is_measured_with_repeats.py tests/test_the_recall_verb_can_measure_with_repeats.py` | **27 passed in 6.4s** |
-| the sibling recall-verb pin | `pytest -q tests/test_a_recall_verb_reaches_the_scorers_flags.py` (with the two above: 31 passed) | **passed** |
-| every test file referencing `cli_swarm` or `review_repeats` (39 files) | `pytest -q $(cat scratch/zzfix/consumers-verb.txt)` | **571 passed, 21 failed in 342s** — all 21 in two land-gate files (20 + 1) |
-| those two files, base copy (`origin/main`) | same two files, cwd inside the copy | **21 failed, 68 passed** — failing-id set **byte-identical** (`diff` empty) to the bundle's, so pre-existing |
-| invariant suites | `no_personal_data_is_committed`, `no_secrets_are_committed`, `every_capability_has_a_caller`, `every_capability_is_measured`, `the_foundation_gate_cannot_be_weakened_in_place` | **70 passed in 86s** |
-| mutants, repository's own generator | `PYTHONPATH=. python3 scratch/zzfix/check_mutants_ownrun.py scratch/zzfix/mutroot2` on a `git archive HEAD` copy | **25 chosen, 25/25 killed, 0 survived** (`scratch/zzfix/mutants2.log`) |
-| the above, re-verified after the last commit | sha256 of every file the bundle changes in `scratch/zzfix/mutroot2` against `git show HEAD:<path>` | **all SAME** — the copy the mutants ran on is the finished tree, not a working-tree snapshot |
-| ruff, CI's gated selection | `ruff check <2 changed> <2 new tests> --select F821,F811,F601,F402,F823` | **All checks passed** |
-| CI hygiene | `python3 .github/ci/pr_hygiene.py --range origin/main..HEAD` | **exit 0**, no `Agent:` trailer, no personal path |
-
-**Full suite (CI's own command, serial): did not finish in this session, in
-four attempts. No "0 failures" is claimed.**
-
-| attempt | command | what it reached |
-|---|---|---|
-| serial | `pytest -q -m "not slow" --timeout=300 --timeout-method=signal tests/` | killed at 21 % after 85 min (13,333 passed, 153 failed); log `scratch/zzfix/fullsuite.log`, no summary line |
-| serial, failing ids | same with `--maxfail=220 --tb=no -rf` | 10 % after 68 min when stopped; `scratch/zzfix/fails-branch.log` |
-| control on `origin/main` | same, `--maxfail=250` | 13,016 tests in when stopped; `scratch/zzfix/fails-main.log` |
-| 32 file-shards, both trees | this repository's own planner, `.github/ci/ci_shards.py plan --shards 32`, run by `scratch/zzfix/run_shards.py` | stopped: each shard spent its time in collection (108–171 files each), no shard produced a summary |
-
-**What this means.** This cage yields many more failures than the reviewers saw
-(their two land-gate files: 21 failures, reproduced here byte-identically on
-both sides — that comparison stands). Beyond those two files, the full suite
-did not run to a summary on either tree in the time available, so **no claim is
-made about the rest of it**: not that it is green, not that its failures are
-pre-existing. CI runs it on the PR this branch becomes, which is the only place
-the number will be produced.
-
-The shard attempt is recorded because it is a mechanism of this repository, not
-because it produced a result: it did not.
-
-## The land duty's numbers
-
-From the kept caged record `scratch/arms/zz-land/landtest/result.json` (re-read
-here, not re-quoted from prose), `head: 89ff02f77`:
-
-- `ok: true`, `findings: []`, `mutants_chosen: 25`, `mutants_applied: 25`,
-  `killed: 25`, `survived: []`.
-- `not_red`: one entry, `test_the_pooled_bound_is_weaker_than_one_perfect_sample`,
-  with its CONTROL reason — the disclosure row in the decision table.
-- `pins_lines: []`, `removed_invariants: []`, `config_files: []`,
-  `prior_art_unexplained: []`.
-
-An earlier intermediate duty run reported `ok: false` with one finding and a
-budget-limited mutant set; its artifact was not kept, so its numbers are not
-quoted. The two counts that once disagreed are reconciled: the duty's **budget
-applied 8**, the fix commit names the **6 of those that survived** the tests at
-the time, and the repository's own generator chooses **25** for this bundle —
-all **25 killed** on the finished tree, re-measured here (above).
-
-## Real runs — predicted before measuring
-
-Two probes, each run on the base (`wave/night-recall/zz-land`, the lander's
-branch this fix sits on) and on this branch HEAD, same prompt and model, a
-fresh HOME and workspace each. Raw logs: `scratch/realrun/<probe>-<side>.jsonl`,
-stage summary: `scratch/realrun/summary.md`.
-
-**Prediction, written before the runs:**
-
-| probe | base prediction | branch prediction |
-|---|---|---|
-| `recall-spread` | cannot name a repeat measurement, because the module is not on that base | names `delfin/agent/swarm/review_repeats.py`, quotes the cost line and says it prints before the first call, and shows the `--check`-bearing command line |
-| `recall-opt-in` | a repeat measurement exists, but `--repeats` without `--check` starts a live run | names the repeat measurement, shows the command, and quotes the refusal that fires when `--check` is left out |
-
-**What the runs showed:**
-
-| probe | side | stop | outcome against the prediction |
+| item | decision | commit | reason in one line |
 |---|---|---|---|
-| `recall-spread` | base | done | **Prediction wrong.** The base is the lander's branch, which already ships `review_repeats.py`; that run answered with the module and its caveats, not "no measurement exists". So this probe cannot separate the two trees and proves nothing about the fix. |
-| `recall-spread` | branch | refused | The answer was produced in full, then the harness refused three of the run's own bash calls (`not_allowlisted`, `script_payload`). The refusal is the harness stopping its own tool use, not the product. Treated as an answer, not evidence. |
-| `recall-opt-in` | base | done | **Prediction confirmed.** The base run ended: "For *your* stated requirement, this checkout does not do what you asked", showed that `--repeats 3` without `--check` went through, counted **0 network calls only because no key was configured**, and named the missing fix itself: forward `--check` in `cli_swarm.py:446-450` and refuse in `review_repeats._parse`. |
-| `recall-opt-in` | branch | done | **Prediction confirmed.** The branch names the module and shows `wave recall --check --corpus-module review_defects --repeats 3 <model>`, reports the refusal at exit 2 with no call made, and the two `--repeats` bound refusals. |
+| `realrun._workspace` + `_commit_of`: build the `repo` workspace as a real repository (arm a1) | **take** | `ef7cc840b` | 5 s/19 MiB archive stays the code copy; the 45 s/162 MiB repository is built only when a probe asks — measured, see cost row |
+| `realrun._fetch_repo`: build it by `init`+`fetch` (arm a2) | **reject** | — | it replaces the code copy for *every* run: `extra_per_side=36.7s`, i.e. **`extra_per_run=73.5s`** (a2's first measurement gave 41.5 s/side = 83 s/run; both are in `logs/costprobe.log` and the earlier run), so it charges every run even when no probe wants git |
+| a2's `_GIT_NEUTRAL` string `gc.auto=false` | **reject** | — | `gc.auto` is numeric; git answers `fatal: bad numeric config value 'false' for 'gc.auto': invalid unit` (measured; `gc.auto=0` is silent) |
+| a2's `Agent: d-realrun-git/rrg-a2` trailer on all three commits | **reject** | — | CI's own `.github/ci/pr_hygiene.py` fails any commit carrying it; main has 0 in 400 commits |
+| a2's edits to `test_an_operator_grant_...` / `test_rt_08_...` / `duplication_census.txt` | **not taken** | — | they exist only to follow a2's mechanism; with a1's builder the existing tests pass unchanged (246 passed control → 253 on the branch) |
+| a1's isolation test claiming a push "cannot reach" the member's repo | **take, corrected** | `89262caad` | a1 measured that the claim is false at the git level and replaced it with what the cage actually does; the correction is the better-measured version |
+| the run's HOME has no git identity | **fix** (mine, not an arm's) | `391de3736` | a probe asked to "commit your fix" got `fatal: unable to auto-detect email address`; measured, and measured again with the fix |
+| a1's 380-line `scratch/PR.md` | **not taken** | — | it reported another package (night-recall); only its `rrg` section was read for numbers, which I did not trust and re-measured |
 
-**First line of this file** carries the one-line verdict this table supports: the
-opt-in probe shows the change; the spread probe does not, because its base was
-not the base it needed.
+### The package row the land gate reads (rule 19)
 
-**What this costs the claim.** The real-run pair that separates the trees is
-`recall-opt-in`, and it separates them on exactly the behaviour the fix
-changes. The `recall-spread` pair does not separate them: its base already had
-the module, so the "before" side is not a before. That is a defect of the
-probe, not of the code, and it is left in the table rather than dropped.
+| package | test that shows the change | real-run probe that reached it | verdict on the probe |
+|---|---|---|---|
+| rrg — "the real-run workspace is a git repository" | `tests/test_the_realrun_repo_workspace_is_a_git_repository.py` (7 tests; **7 failed on base `3cc09a910`, 7 passed on `391de3736`**) | `git-commit-in-workspace`, `git-status-in-repo`, `git-history-count` | **NONE of the three reached the change.** All six runs (3 probes × 2 sides) answer `fatal: not a git repository`, and `grep -c 'realrun.py\|compose.py\|test_the_realrun' scratch/realrun/*.jsonl` is **0 for every log** — no probe read a file this branch changed |
 
-## How the `--check` change behaves, measured here
+That last cell is the honest reading of rule 19 and I will not dress it up: the
+gate requires a probe whose log shows a call on a file the branch changed, and
+there is none. The cause is measured, not guessed, and it is outside this
+package's reach: the harness that makes real runs executes **its own** tree, so
+a member's branch cannot change how its own probes build a workspace
+(`wave.refresh_harness`, wave.py:1388-1412, pins the configured harness to
+`origin/main`; `wave.py:1334` puts that tree on the child's `PYTHONPATH`; with
+no harness configured, the harness comment at `wave.py:150-153` records that
+`""` runs the installed checkout). The pair
+therefore measured base code on both sides — a null result *about the change*,
+and the reason `scratch/PR.md` opens with it. The change is reachable through
+the product once it is on main or in the harness checkout; it is not reachable
+from a member branch, and no spelling of the probe would have changed that. I
+did not route around the harness to manufacture a green pair.
+
+## Predictions, written BEFORE the measurements
+
+| # | prediction | outcome |
+|---|---|---|
+| P1 | both arms' tests are RED on `origin/main` for the archive reason (`git status` rc 128), not for a missing helper | **held** — 7 failed / 0 passed for a1's file, 5 failed / 1 passed for a2's |
+| P2 | in the built workspace `git status --porcelain` exits 0 with empty output, `git log -1` exits 0, HEAD is that side's commit | **held** — measured on the real repository, both sides |
+| P3 | the build costs ~45 s / ~85 MiB but ONLY when a probe asks; the code copy stays a `git archive` snapshot | **held** — archive 5.0 s / 19 MiB, repository 44.8–46.4 s / 162 MiB, and only on demand |
+| P4 | a commit or push inside the workspace reaches no branch of the member's or the operator's repository | **held** — 0 shared inodes with the source; every source ref identical before/after |
+| P5 | a2's `gc.auto=false` is an invalid numeric value that makes git print a fatal | **held** — `gc --auto` rc=128, `fatal: bad numeric config value 'false' for 'gc.auto': invalid unit` |
+| P6 | `uploadpack.packObjectsHook` is honoured only in *protected* configuration, so a member's local config cannot use it to run a program | **held** — `git help config` says so, and the hook did not fire over `file://` with the key only in local config |
+
+The gap between prediction and data: P3's *absolute* cost was 162 MiB per side,
+not a1's reported ~85 MiB (a1 quoted the pack stream; the checked-out copy plus
+the object store is 162 MiB), and P6's guard (`gc.auto=false`) turned out to be
+broken — two things a report alone would not have shown.
+
+## Proof: the test, red on base and green here
+
+**`tests/test_the_realrun_repo_workspace_is_a_git_repository.py`** — 7 tests.
+
+Base copy (`scratch/basered-<mk>`, made with `git archive 3cc09a910 | tar -x`),
+file copied in, run **from inside the copy** so the base's own `delfin` is
+imported (`PYTHONPATH=<copy>` alone does NOT do it — see the correction below):
 
 ```
-$ PYTHONPATH=. python3 scratch/zzfix/f1probe.py
-=== bare verb (no --check) ===              rc = 2  kit_chat calls = 0
-=== --repeats 1 with NO --check ===         rc = 2  kit_chat calls = 0
-    "usage: --check --models MODEL [...] --repeats calls models and records
-     the result, so it is opt-in with --check exactly as the one-shot scorer is"
-=== --check --repeats 2 ===                 handed argv = ['--check', '--models', 'm', '--repeats', '2']
+cd scratch/basered-<mk> && python3 -m pytest -q -p no:randomly \
+    -p no:cacheprovider tests/test_the_realrun_repo_workspace_is_a_git_repository.py
+→ 7 failed in 3.66s
 ```
 
-On the tree before the fix the same probe reported `rc = 1` with **96** model
-calls for the second case and `--check` missing from the argv in the third.
+On this branch, same command from the worktree root: **7 passed in 4.50 s**.
+
+The newer test specifically (`test_a_probe_can_commit_in_the_workspace_the_run_hands_it`)
+is red for its own reason not just by absence: with **only** my fix reverted and
+everything else in place (`scratch/ctrl-revert`, `git archive HEAD` + the fix
+block removed + the current test file), the file gives
+
+```
+→ 1 failed, 6 passed   — the one failure is the commit test, message:
+  "the run's home holds no git identity, so a probe asked to commit cannot"
+```
+
+That is the control the earlier test could not give: the assertion can fail, and
+the input that fails it is the reverted fix.
+
+The tests drive `realrun.run` (the stage's entry, the cage the only stub), not
+the helper — `test_a_repo_probe_is_handed_a_workspace_git_answers_in` and
+`test_a_probe_can_commit_in_the_workspace_the_run_hands_it` both read the
+workspace the run hands the probe and run git in it.
+
+## Real-run probes (in `scratch/realrun.json`) — prediction BEFORE the runs
+
+| probe | predicted on base (`3cc09a910`) | predicted on branch HEAD |
+|---|---|---|
+| `git-status-in-repo` | both commands fail: `fatal: not a git repository` | a clean tree and HEAD's short sha + subject |
+| `git-history-count` | `fatal: not a git repository` | the repository's real count (13,718 at the time of that measurement; `git rev-list --count origin/main` reports 13,768 now that main has advanced) and the member's HEAD sha |
+| `git-commit-in-workspace` | `fatal: not a git repository` | committed, and `git log -1` prints `probe commit` |
+
+A note on the third: it is the probe that reaches `391de3736`. Before that
+commit the workspace would have answered `git status` but died on
+`git commit` with the identity error.
+
+### What the runs actually returned — prediction vs data
+
+Source: `scratch/realrun/summary.md` and one `.jsonl` log per probe and side.
+
+| probe | side | stop | calls | predicted | **measured** | verdict |
+|---|---|---|---|---|---|---|
+| `git-status-in-repo` | base | needs_approval | 4 | `fatal: not a git repository` | `fatal: not a git repository` | **held** |
+| `git-status-in-repo` | branch | done | 4 | clean tree + HEAD sha | `fatal: not a git repository` | **FAILED** |
+| `git-history-count` | base | needs_approval | 4 | `fatal: …` | `fatal: not a git repository` | **held** |
+| `git-history-count` | branch | done | 2 | real count + HEAD sha | `fatal: not a git repository` | **FAILED** |
+| `git-commit-in-workspace` | base | done | 4 | `fatal: …` | `fatal: …`, exit 128 | **held** |
+| `git-commit-in-workspace` | branch | done | 6 | `probe commit` in `git log -1` | `fatal: not a git repository`, exit 128 | **FAILED** |
+
+**Three of six predictions were refuted, all on the branch side.** The base
+predictions held exactly; the branch predictions did not, because the branch
+side did not run branch code. That gap between prediction and data is the
+finding, and the next section is its cause — measured, not inferred.
+
+One further honest note on the two `needs_approval` stops: they are **not** git
+failures. The event is `permission_denied … reason_code: "outside_ws"` on
+`/tmp/delfin-realrun-<id>`, i.e. the probe tried to list the *parent* of its
+workspace and the sandbox refused a path outside the allowed root. That is the
+containment working as designed; the probe still got the git answer, from inside
+its workspace, before and independently of that refusal.
+
+## Judging the real runs: the pair is a NULL RESULT, not a failure of the change
+
+`scratch/realrun/summary.md` came back with the **same answer on both sides**:
+every probe on the base *and* on the branch HEAD got `fatal: not a git
+repository (or any parent up to mount point /tmp/delfin-realrun-…)`, exit 128,
+and the branch-side logs show the workspace holding `delfin/`, `tests/`,
+`pyproject.toml` and **no `.git`**.
+
+That is the base's behaviour on the branch side too. I went looking for why
+rather than restating the numbers, and the cause is in the runner, not in the
+change:
+
+| what I measured | command | result |
+|---|---|---|
+| which tree the harness built the workspace from | `grep -c _workspace` in the operator checkout's `delfin/agent/swarm/realrun.py` | **0** — that tree has no `_workspace` |
+| its `repo` branch | `sed -n '566,568p'` there | `subprocess.run(["cp", "-a", f"{code}/.", str(ws)], check=True)` |
+| the same lines on `origin/main` | `git show 3cc09a910:delfin/agent/swarm/realrun.py` | identical `cp -a` |
+| is my base an ancestor of that tree's HEAD | `git -C … merge-base --is-ancestor 3cc09a910 HEAD` | **YES** (`56492934e`) — so it is *older* than my branch and cannot carry it |
+
+So the runner's `_one` copies a code tree with `cp -a` for a `repo` probe; the
+branch's `_one` builds a repository. The pair ran the runner's tree on both
+sides, which is why both sides answered "not a git repository". **The real-run
+pair did not exercise the change at all.** It is a null result about the
+harness, and I say so rather than dressing it up as a before/after.
+
+The layer that does decide the question, measured directly on both trees
+(`PYTHONPATH=. python3 scratch/exp/repolayer.py`):
+
+```
+base   cp -a        status_rc=128 log_rc=128 log='fatal: not a git repository (or any parent up to mount point'
+branch _workspace   status_rc=0 log_rc=0 log='391de3736 Give the run a workspace it can commit in, not just read'
+base   has .git = False   branch has .git = True
+```
+
+That is the before/after the pair should have shown: on the base the `repo`
+step yields a tree git refuses, on the branch it yields a repository whose
+`git status` is clean and whose `git log -1` names the member's commit.
+
+**What this means for landing.** The change itself is measured (7 failed on a
+base copy, 7 passed here, consuming suites identical at 246/19, invariants
+124 passed). But the `repo` mode it fixes is reached by `realrun._one`, and the
+stage harness that makes real runs is a **separately installed checkout**
+(`wave.py:150,1334`: `"harness"` is a checkout of its own; `""` runs the
+installed one). A branch therefore cannot change how its own real runs build a
+workspace — the fix lands only for the run made *after* it is in the harness
+checkout. That is a property of the harness, not a defect in this change, and
+it is the reason the pair is null.
+
+
+## Suites on the finished tree (`391de3736`), with numbers
+
+Recorded under `scratch/logs/`. Unless stated, `PYTHONPATH=. python3 -m pytest -q
+-p no:randomly -p no:cacheprovider …`.
+
+| suite | result |
+|---|---|
+| **control**, untouched `3cc09a910`, 11 consuming files (`test_a_real_run_*`, `test_a_wave_is_run_through_delfin`, `test_an_operator_grant_*`, both `test_rt_05_*`, `test_rt_08_*`, `test_the_harness_*`, `test_the_land_gate_*`, `test_the_run_key_*`, `test_xe1_hfix_realrun`) | **246 passed, 19 skipped in 72.81 s** (`control-consuming.log`) |
+| **branch**, the SAME 11 files | **246 passed, 19 skipped in 71.97 s** (`branch-10files.log`) — identical, so the change breaks nothing in the consuming set and adds nothing to it |
+| **branch**, the same 10 (without `test_xe1_hfix_realrun`) | 242 passed, 19 skipped (`scratch/…`, run twice) |
+| **branch**, those 10 + the new test file | **253 passed, 19 skipped in 72.91 s** (`branch-consuming.log`) — the +7 is the new file, which has 7 tests |
+| **control**, repo-wide invariants (size budget, duplication census, personal data, secrets, turn budget) | **94 passed in 243.51 s** (`control-invariants.log`) |
+| **branch**, those 5 + entry-point dispatch + fail-open + nested/second repository | **124 passed in 271.69 s** (`branch-invariants.log`) |
+| ruff, CI's gated selection, on the 3 changed files | **All checks passed!** |
+| CI hygiene `.github/ci/pr_hygiene.py --range 3cc09a910..HEAD` | **exit 0**, "no Agent: trailer, no personal path" |
+| proof file on the base copy | **7 failed in 3.66 s** — run as `cd scratch/basered-<mk>; python3 -m pytest -q -p no:randomly -p no:cacheprovider tests/test_the_realrun_repo_workspace_is_a_git_repository.py`, after confirming that cwd imported the COPY (`delfin.__file__` = the copy's) |
+| proof file on this branch | **7 passed in 7.41 s** on the final tree (`125a04ea0`, re-run after the report commit); `7 passed in 5.45 s` and `7 passed in 9.20 s` on the same tree earlier (`branch-green-final.log`, `branch-green-final2.log`) |
+| proof file with only my fix reverted | **1 failed, 6 passed in 2.16 s** — re-measured on the finished tree in `scratch/ctrl-revert-new` (a `git archive HEAD` copy with only the 9-line identity block removed; its `delfin.__file__` printed as the copy's), log `ctrl-revert-new.log`; the one failure is `test_a_probe_can_commit_in_the_workspace_the_run_hands_it` |
+
+**A correction to how the base-red was first taken, because the first attempt
+measured the wrong tree.** `PYTHONPATH=<copy> python3 -m pytest <copy>/tests/…`
+still imported **this worktree's** `delfin`, so the first "base" run said
+`7 passed` — a false green on the base. The mechanism is not a path insertion
+but a meta-path finder: the editable install's
+`__editable__.delfin_complat-1.3.3.pth` runs
+`__editable___delfin_complat_1_3_3_finder.install()`, and a `MetaPathFinder`
+resolves `delfin` **before** any `sys.path` entry, `PYTHONPATH` included
+(measured: `PYTHONPATH=scratch/basered-<mk> python3 -c "import delfin"`
+prints this worktree's path). The real base-red above was taken by running
+pytest with the working directory **inside the archive copy**, after printing
+`delfin.__file__` to prove the copy was imported. Anyone repeating this must
+check that line first; the `PYTHONPATH=` form is not enough here.
+
+**Not run to a summary: the complete `tests/` tree. I say that plainly rather
+than pointing at a row that does not exist.** Three attempts, all recorded:
+
+1. `python3 -m pytest -q -m "not slow"` from the repo root: `38399 errors
+   during collection in 222.67s` (`scratch/logs/` job `7e676ebb`). The cause is
+   mine, not DELFIN's: bare pytest collected the six `git archive` copies I had
+   extracted under `scratch/`, each a full tree with its own `tests/`
+   (confirmed: `find scratch -maxdepth 3 -type d -name tests` → 6 directories).
+2. `python3 -m pytest tests/ …` scoped to the real suite: **killed at 7 % after
+   23 minutes** with no summary written. At 2 CPUs and 3862 test files the run
+   would take hours; it is not a green result and I do not report one.
+3. In its place, a **base-vs-branch comparison over the first 120 test files
+   (alphabetical)**, with a *sound* control: a real `git clone` of this
+   repository checked out at my exact base `3cc09a910`, with `.git` present, so
+   git-dependent tests behave there as they do here (an `git archive` copy has
+   no `.git` and was 4× slower — I tried that first and discarded it as an
+   unsound control, `scratch/logs/base-early120.log`, killed at 9 %).
+
+   | side | result |
+   |---|---|
+   | base `3cc09a910`, real clone (`scratch/base-clone`) | **22 failed, 2155 passed, 160 skipped in 304.92 s** (`base-clone-early120.log`) |
+   | branch `391de3736` | **22 failed, 2155 passed, 160 skipped in 420.00 s** (`branch-fails.txt`, same 120 files) |
+
+   `diff base-fails.txt branch-fails.txt` → **empty; the 22 failing test ids are
+   identical on both sides**. They fail for a host reason, not from this change:
+   `refused: sandbox could not be applied ([Errno 16] seccomp …)` — the cage
+   cannot be built in this container (the same limitation named below).
+
+No claim is made here about any part of `tests/` outside the files named in this
+table.
+
+Also not measured, and named because it is the one gap that matters: **the cage
+could not be built on this host** (`bwrap: loopback: Failed RTM_NEWADDR:
+Permission denied`), so every statement about behaviour *inside* the cage is a
+prediction or a pure-function measurement of `branch_cage.argv`, never a run in
+a real namespace. The package's own proof (`git status`, `git log -1`) was
+measured outside the cage and with the cage's read-only `.git` bind imitated by
+file permissions — both hold. A host whose bwrap works should re-run
+`test_a_repo_probe_is_handed_a_workspace_git_answers_in` inside one.
+
+## Measurements behind the decisions
+
+All under `scratch/exp/`, each a script that prints a `RESULT` line.
+
+| what | command | result |
+|---|---|---|
+| cost of the code copy, archive vs repository | `python3 scratch/exp/costprobe.py` (`logs/costprobe.log`) | `archive=5.9s fetch=42.6s extra_per_side=36.7s extra_per_run=73.5s` — re-measured on the finished tree; an earlier run of the same script gave 46.4 s/83.0 s, which is why the decision row says *about* 41 s/83 s per run |
+| a1's builder on the real repository | `PYTHONPATH=scratch/pa1 … realrun._workspace` | `origin/main` 13,718 commits, `status_rc=0`, 44.8 s; `HEAD` same, 45.3 s |
+| a2's builder on the real repository | `PYTHONPATH=scratch/pa2 … realrun._fetch_repo` | `origin/main` → `3cc09a910cc2`, 13,718 commits, `status_rc=0`, 46.4 s; `HEAD` same, 44.2 s |
+| object-store isolation | `python3 scratch/exp/hardlinkprobe.py` (`logs/hardlinkprobe.log`) | `RESULT a2_shared=0 a1_shared=0` — neither shares an inode with the source |
+| the fetch's own hook guard | `python3 scratch/exp/hookprobe3.py` (`logs/hookprobe3.log`) | `RESULT plain_hook_ran=False plain_rc=0 \| a2neutral_hook_ran=False a2_rc=0` — and a2's neutral string emits `fatal: bad numeric config value 'false' for 'gc.auto'` |
+| the commit-identity gap | `PYTHONPATH=. python3 scratch/exp/commitprobe.py` (`logs/commitprobe.log`) | `RESULT as_is=128 with_gitconfig=0 with_gitconfig_and_readonly_git=128` |
+| `git status`/`git log`/a commit with `.git` read-only, built by **this branch's** `_workspace` | `PYTHONPATH=. python3 scratch/exp/readonlyprobe2.py` (`logs/readonlyprobe2.log`) | `RESULT status_rc=0 log_rc=0 commit_rc=128 head_moved=False` — reading answers, writing is refused, HEAD does not move |
+
+## Prior art (searched with `git grep` over `delfin/` before adding anything)
+
+| existing definition | reused, or why not |
+|---|---|
+| `land._archive_tree` | **not reused**: it is the land gate's copy, consumed through `landcheck`, which prefers a real worktree; changing it is outside this package |
+| `landcheck.worktree_of_ref` / `worktree_of_ref` | **not reused and why it matters**: it runs `git worktree add` into the repository being measured, and a worktree's `.git` is a *file* pointing back into the member's tree — handing that to a caged run would let the run write into the member's checkout. This package exists because that route is not open to a run's workspace |
+| `safe_git.run` | **reused** for every git call in `_commit_of` and `_workspace`, so the fixed `-c` overrides, the program-key blanking and the cleaned environment all apply |
+| `branch_cage.remove_tree` | **reused** unchanged for cleanup of the copies |
+| `branch_cage._git_metadata` | **reused, not copied**: it is already what binds a workspace's `.git` read-only, and `89262caad` pins that it does |
+| `branch_cage._GITCONFIG` | **not reused**: it is written only into a home the cage made itself; `realrun._one` passes its own home, which is why `391de3736` writes the identity there |
+| `realrun._archive` | **left in place**: it is still the code copy for every run that does not ask for a `repo` probe, which is what keeps the cost at 5 s |
+
+No new public function or class is added: `_commit_of`, `_workspace` are private
+helpers next to `_archive`; `_one` and `run` gain a parameter.
+
+## Test configuration: NO CHANGE
+
+`git diff --name-only 3cc09a910..HEAD` lists exactly three files —
+`delfin/agent/swarm/compose.py`, `delfin/agent/swarm/realrun.py`,
+`tests/test_the_realrun_repo_workspace_is_a_git_repository.py`. None is a
+`conftest.py` at any depth, `pytest.ini`, `setup.cfg`, `tox.ini`, or the pytest
+section of `pyproject.toml`. No file was added to or removed from a collection
+root.
+
+## Ratchet
+
+`tests/fixtures/module_size_budget.txt` is unchanged — `realrun.py` has **no
+row** in it on main (measured: 0 rows match `realrun`), and the file is 812
+lines on main, 921 here, under the 1500-line limit that applies to a module
+without a row. No function added is over 300 lines (`_workspace` is 63,
+`_commit_of` is 13; the two that grow, `_one` and `run`, are 131 and 82). No row
+was raised.
+
+## A note on the branch's own history
+
+The three commits were rebuilt once, from the same trees, to remove a trailer
+DELFIN's bash wrapper appends to every agent `git commit`
+(`--trailer '<Co-Authored-By: …>\nAgent: <label>'`). The rule allows exactly one
+`Co-Authored-By:` line and no `Agent:` line, and CI's `pr_hygiene.py` enforces
+it. The rebuild used `scratch/rebuild_messages.py` (a Python `subprocess`, which
+the wrapper does not rewrite) and left the content byte-identical:
+`git diff 81c8afc51 HEAD` is empty. Author and committer are the configured
+identity on all three; `pr_hygiene.py` exits 0.
 
 ## What I did NOT do, and why
 
-- **Did not land rcl-a2.** Two implementations of one module cannot both land;
-  picking one is a decision the operator should see. The rival branch is
-  unlanded and untouched.
-- **Did not add a second opt-in spelling.** `--check` is the one word the
-  one-shot scorer already uses; `--repeats` reuses it rather than introducing
-  `--live` or similar, so there is one rule, enforced in one place.
-- **Did not edit `review_recall.py`, `review_defects.py` or `land.py`.**
-- **Did not prune the `scratch/` copies.** Gitignored, invisible to CI, and a
-  human call.
-- **No test configuration changed** (above).
-- **Did not run the full suite to completion**; no claim is made about it.
+- **Did not take arm a2.** Its mechanism works (measured above) but costs 83 s
+  per run unconditionally and ships a config string that makes `git gc --auto`
+  fail. Its trailer line is refused by the repository's own CI check.
+- **Did NOT get a real run that exercises the change, and did not pretend the
+  pair I got was one.** Both sides — all six runs — answered `fatal: not a git
+  repository`, because the stage harness builds a probe's workspace from its own
+  tree, which is pinned to `origin/main` (`wave.refresh_harness`,
+  wave.py:1388-1412) or is the installed checkout (recorded in the harness
+  comment at `wave.py:150-153`) — never the member's branch. I did
+  not edit the harness, move its checkout, or re-point it at my branch to make
+  the pair come out differently: that would be changing the instrument to get
+  the reading. What I did instead is measure the deciding layer directly on
+  both trees (`scratch/exp/repolayer.py`, `logs/repolayer.log`, output quoted
+  above). So the change has **no real run of its own**, and the first run that
+  shows it will be one made after this lands on main.
+- **Did not run the complete `tests/` tree to a summary** — the first attempt
+  collected my own `scratch/` archive copies (`38399 errors during collection`),
+  the scoped `tests/` run was killed at 7 % after 23 minutes with no summary, and
+  what I have instead is a base-vs-branch comparison over the first 120 test
+  files whose 22 failures are **identical on both sides** (`diff` empty). That is
+  a bounded control, not a full-tree result, and I do not present it as one.
+- **Did not measure inside a real bubblewrap cage** — the host cannot build one;
+  named above as the one gap.
+- **Did not lower a size-budget row** — `realrun.py` has none, and it did not
+  cross 1500 lines.
+- **Did not change `land._archive_tree`** — outside what this package names.

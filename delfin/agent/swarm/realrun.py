@@ -433,6 +433,86 @@ def _archive(repo: Path, ref: str, dest: Path) -> None:
     subprocess.run(["tar", "-x", "-C", str(dest)], input=tar, check=True)
 
 
+def _commit_of(repo: Path, ref: str) -> str:
+    """The commit *ref* names in *repo*, or WaveError. A ref an operator wrote
+    (``origin/main``) and a symbolic ``HEAD`` both come back as a sha, which
+    is what :func:`_workspace` needs: a repository cannot be checked out from
+    a ref name that only exists in ANOTHER repository."""
+    from delfin.agent import safe_git
+    r = safe_git.run(["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+                     str(repo), timeout=60)
+    sha = (r.stdout or "").strip() if r.returncode == 0 else ""
+    if not sha:
+        raise wave.WaveError(f"{ref} is not a commit in {repo}: "
+                             f"{(r.stderr or '').strip()[-200:]!r}")
+    return sha
+
+
+def _workspace(dest: Path, repo: Path, sha: str) -> None:
+    """*dest* as a git REPOSITORY checked out at *sha*, built from *repo*.
+
+    A probe whose task is about the repository itself -- ``git log``,
+    ``git status``, a commit -- cannot run in a ``git archive``: an archive
+    carries no ``.git``, and both commands exit 128 with ``fatal: not a git
+    repository`` there (measured on 0b423a7f in an archive copy). The
+    ``"workspace": "repo"`` mode was exactly that archive, so a member could
+    not make the probe its task called for.
+
+    Why not a clone, or a worktree: both share state with the repository they
+    come from, and the repository here is the MEMBER's tree or the main
+    checkout. ``git clone --shared``/``--local`` writes an ``alternates``
+    path into the new repository's object store (an absolute path, so the
+    copy a probe runs in would break), and a worktree shares the object store
+    outright -- a ``git prune`` in the probe's workspace would then reach the
+    member's. The rule is that nothing a probe does may move or delete the
+    member's branches or objects.
+
+    So the objects are PACKED here and INDEXED there: ``pack-objects`` runs in
+    *repo* (through :func:`safe_git.run`, which neutralises the repository's
+    own program-naming config) and its stream is ``index-pack``ed into *dest*,
+    which leaves *dest* with its own object store holding the history of
+    *sha* and sharing nothing. Measured on this repository at 0b423a7f:
+    41 s, 85 MiB and 13,710 commits for the full history; a ``--depth=1``
+    fetch is 8 s but leaves ONE commit, and a probe that asks what the
+    history says would then get a different answer.
+
+    Then: no remote (so a push has nowhere to go -- a destination would have
+    to be added by name first, and no ref of the source is carried over), no
+    branch or tag (``checkout --detach``: the probe may commit on its own
+    branch without the workspace claiming to BE any of the source's), and the
+    worktree written out. ``git status`` in it is clean, which is what makes
+    a probe's ``git diff`` mean the probe's own change.
+    """
+    import shutil
+
+    from delfin.agent import safe_git
+    dest = Path(dest)
+    if dest.exists():
+        # The probe's workspace is created by the caller; git init wants an
+        # empty directory, and a copy of a repository that is already there
+        # would be judged by the wrong tree.
+        shutil.rmtree(dest, ignore_errors=True)
+    dest.mkdir(parents=True)
+    init = safe_git.run(["init", "-q", "--template="], str(dest), timeout=120)
+    if init.returncode != 0:
+        raise wave.WaveError(f"git init in the workspace failed: "
+                             f"{(init.stderr or '')[-300:]!r}")
+    packed = safe_git.run(["pack-objects", "--stdout", "--revs"], str(repo),
+                          text=False, timeout=900, input=f"{sha}\n".encode())
+    if packed.returncode != 0:
+        raise wave.WaveError(
+            f"git pack-objects {sha[:10]} failed: {(packed.stderr or b'')[-300:]!r}")
+    indexed = safe_git.run(["index-pack", "--stdin"], str(dest), text=False,
+                           timeout=900, input=packed.stdout)
+    if indexed.returncode != 0:
+        raise wave.WaveError(f"git index-pack in the workspace failed: "
+                             f"{(indexed.stderr or b'')[-300:]!r}")
+    out = safe_git.run(["checkout", "-q", "--detach", sha], str(dest), timeout=600)
+    if out.returncode != 0:
+        raise wave.WaveError(f"git checkout --detach {sha[:10]} in the workspace "
+                             f"failed: {(out.stderr or '')[-300:]!r}")
+
+
 def _reassemble(text: str) -> str:
     """*text* with each run of ``{"type": "text"}`` events joined into one.
 
@@ -531,7 +611,8 @@ def injections(provider: str, endpoint: str, key: str, grants: dict | None = Non
 
 
 def _one(probe: dict, side: str, code: Path, provider: str, model: str, key: str,
-         out: Path, *, worktree: Path | None = None, grants: dict | None = None) -> dict:
+         out: Path, *, worktree: Path | None = None, grants: dict | None = None,
+         repo: Path | None = None, ref: str = "") -> dict:
     """One probe on one side; the row ``_summary`` makes of its log. The log
     is written below ``worktree`` (``scratch/realrun/<probe>-<side>.jsonl``)
     through ``member_files``; without a worktree, below ``out`` itself.
@@ -539,7 +620,10 @@ def _one(probe: dict, side: str, code: Path, provider: str, model: str, key: str
     endpoint are answered by the cage's forwarder, which adds *key* and the
     granted credentials (:func:`injections`); the run's environment holds
     the credentials' names with :data:`PLACEHOLDER` values, and the
-    grants' variables."""
+    grants' variables. *repo* and *ref* are where this side's repository and
+    its commit are read from when the probe asks for a ``repo`` workspace
+    (:func:`_workspace`); without them that mode refuses rather than handing
+    the probe an archive with no ``.git`` in it."""
     from .branch_cage import remove_tree
     grants = grants or {}
     creds = {str(k): str(v) for k, v in (grants.get("credentials") or {}).items() if v}
@@ -564,7 +648,27 @@ def _one(probe: dict, side: str, code: Path, provider: str, model: str, key: str
         home, ws = tmp / "home", tmp / "ws"
         home.mkdir()
         if probe.get("workspace") == "repo":
-            subprocess.run(["cp", "-a", f"{code}/.", str(ws)], check=True)
+            # A probe whose task is about the repository needs one: an archive
+            # holds no ``.git`` and ``git status``/``git log`` exit 128 there
+            # (measured on 0b423a7f). Built from the SIDE's own source -- the
+            # base side from the operator's checkout, the branch side from the
+            # member's tree -- at the commit that side's code copy was cut
+            # from, with an object store of its own and no remote
+            # (:func:`_workspace`).
+            if repo is None:
+                raise wave.WaveError(
+                    "a repo workspace needs the side's repository: _one was "
+                    "called without one")
+            _workspace(ws, Path(repo), _commit_of(Path(repo), ref))
+            # A probe asked to "commit your fix" needs an identity, and this
+            # home is one _one made: branch_cage writes its neutral
+            # ~/.gitconfig only into a home IT made, and it is given this one
+            # explicitly, so without this a commit there dies with "unable to
+            # auto-detect email address" (measured). The file says nothing
+            # about a person and can describe only this throwaway workspace.
+            (home / ".gitconfig").write_text(
+                "[user]\n\tname = DELFIN real run\n"
+                "\temail = real-run@delfin.invalid\n")
         else:
             ws.mkdir()
         # The side's code is the member's (on the branch side) and runs in
@@ -681,7 +785,12 @@ def run(run_name: str, tid: str) -> dict:
         for probe in req["probes"]:
             for side in sides:
                 row = _one(probe, side, Path(codes) / side, provider, model, key, out,
-                           worktree=wt, grants=grants)
+                           worktree=wt, grants=grants,
+                           # The side's repository, for a ``repo`` workspace:
+                           # the member's tree on the branch side, the
+                           # operator's checkout on the base side.
+                           repo=(wt if side == "branch" else repo),
+                           ref=sides[side])
                 rows.append({"probe": probe["name"], "side": side, **row})
     finally:
         remove_tree(codes)
