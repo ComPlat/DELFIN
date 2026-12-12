@@ -71,7 +71,6 @@ import ast
 import copy as copy_module
 import difflib
 import hashlib
-import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -146,6 +145,25 @@ EXCLUDED_PREFIXES: tuple[str, ...] = (
 PROVIDER_NAMES: tuple[str, ...] = (
     "kit", "blablador", "openai", "anthropic", "claude", "ollama", "vllm",
 )
+
+#: The files whose JOB is the provider table: the one place a provider is
+#: allowed to be named. A fork anywhere else is a separate track for one
+#: provider, which the project rule (2026-12-11: one path for every provider)
+#: forbids, so its count is GATED there -- it may only go down. Inside these
+#: files the count is still recorded and printed, never gated.
+PROVIDER_TABLE_FILES: tuple[str, ...] = (
+    "delfin/agent/model_capabilities.py",
+    "delfin/agent/model_setup.py",
+    "delfin/agent/pricing.py",
+    "delfin/agent/credentials.py",
+)
+PROVIDER_TABLE_PREFIXES: tuple[str, ...] = ("delfin/agent/providers/",)
+
+
+def is_provider_table(path: str) -> bool:
+    """Whether *path* may name a provider without its fork count gating."""
+    return path in PROVIDER_TABLE_FILES or path.startswith(PROVIDER_TABLE_PREFIXES)
+
 
 #: Methods whose string argument names a provider as a prefix, e.g.
 #: ``model.startswith("kit.")``.
@@ -403,16 +421,19 @@ class Difference:
     can prove from the tree itself: an identical normalised body, or two bodies
     at or above ``NEAR_RATIO``, over a relation made transitive by union-find.
 
-    ``families_*`` and ``forks_*`` are REPORTED and not gated. Each is a guess
-    from a predicate that was measured to be weaker than the question it is
-    asked: the recorded ``credential_read`` family held
-    ``_ensure_orca_scratch_dir`` and ``dashboard.create_dashboard``, and
-    ``quote_state_scanner`` held ``skills._parse_frontmatter``, none of which
-    are the mechanism the family names. A fork count is a guess from a provider
-    NAME in one file, and ``delfin/agent/swarm/prior_art.py``'s ``resemblance``
-    already answers "is this the same mechanism" from the body and the rare
-    literals, mechanically and across revisions -- the same question, measured
-    rather than guessed.
+    ``families_*`` are REPORTED and not gated. A family is a guess from a
+    predicate that was measured to be weaker than the question it is asked:
+    the recorded ``credential_read`` family held ``_ensure_orca_scratch_dir``
+    and ``dashboard.create_dashboard``, and ``quote_state_scanner`` held
+    ``skills._parse_frontmatter``, none of which are the mechanism the family
+    names; ``delfin/agent/swarm/prior_art.py``'s ``resemblance`` answers "is
+    this the same mechanism" from the body instead.
+
+    ``forks_*`` GATE outside the provider table (:attr:`forks_gated`) and are
+    reported inside it. A fork does not ask "is this the same mechanism"; it
+    asks "does this file branch on a provider's name", and the predicate
+    answers exactly that from the syntax. The rule it enforces (2026-12-11):
+    one path for every provider, the provider named only in its table.
 
     Keeping a guess INSIDE the gate is worse than not gating: a finding a
     reviewer cannot defend is a finding they silence by adding a fixture row,
@@ -430,13 +451,30 @@ class Difference:
     #: so the allowance is visible in the CI log rather than silently swallowed.
     allowed: list[tuple[str, str]] = field(default_factory=list)
 
-    def __bool__(self) -> bool:
-        """Whether the ratchet FAILS: only a clone cluster can make it.
+    @property
+    def forks_gated(self) -> list[tuple[str, int, int]]:
+        """The fork changes that FAIL: every rise or fall outside the provider
+        table (:func:`is_provider_table`).
 
-        Deliberately not ``any(describe())``: every column is still printed,
-        and printing is not failing.
+        A rise is a new branch on a provider's NAME in a file whose job is not
+        the provider table -- the separate track the rule forbids, and unlike
+        a family the predicate is exact here: a comparison against, or a
+        prefix test on, a provider-name literal (:func:`provider_forks`). A
+        fall must lower its row in the same change, or the number could drift
+        back up unseen; that is the ratchet's other direction.
         """
-        return bool(self.clusters_appeared or self.clusters_vanished)
+        return [row for row in self.forks_increased + self.forks_decreased
+                if not is_provider_table(row[0])]
+
+    def __bool__(self) -> bool:
+        """Whether the ratchet FAILS: a clone cluster, or a provider fork that
+        changed outside the provider table.
+
+        Deliberately not ``any(describe())``: families and table-file forks
+        are still printed, and printing is not failing.
+        """
+        return bool(self.clusters_appeared or self.clusters_vanished
+                    or self.forks_gated)
 
     def describe(self) -> str:
         """One line per finding, naming names -- what a failure message quotes."""
@@ -1226,16 +1264,21 @@ _HEADER = """\
 #                                             ONLY: a family is a guess from a
 #                                             predicate and does not fail CI.
 #   fork         <count>   <file>            branches on a provider name in
-#                                             that file. REPORTED ONLY.
+#                                             that file. GATED outside the
+#                                             provider table (model_capabilities,
+#                                             model_setup, pricing, credentials,
+#                                             providers/): may only go down.
 #
-# THE GATED NUMBER MAY ONLY GO DOWN, and the gate is the clone clusters. A new
+# THE GATED NUMBERS MAY ONLY GO DOWN: the clone clusters, and the provider
+# forks outside the provider table (one path for every provider, 2026-12-11).
+# A fork that rose fails; a fork that fell must lower its row. A new
 # clone cluster fails the test, which names every member; a cluster that was
 # merged away has to remove its row, because a fixture row that no longer
 # matches is a stale entry that would let the number drift back up.
 #
-# Family members and fork counts are RECORDED AND PRINTED, and never fail the
-# test. Their predicates were measured to admit functions that are not the
-# mechanism they name, and swarm/prior_art.py already answers "is this the same
+# Family members, and fork counts inside the provider table, are RECORDED AND
+# PRINTED, and never fail the test. The family predicates were measured to
+# admit functions that are not the mechanism they name, and swarm/prior_art.py already answers "is this the same
 # mechanism" from the body's rare literals, mechanically and across revisions.
 # A row a reviewer cannot defend is a row they silence, and every silenced row
 # weakens the real findings beside it.
