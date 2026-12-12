@@ -1071,26 +1071,28 @@ def create_tab(ctx):
         return '<br>'.join(p for p in parts if p)
 
     def _mlip_level_note_compose(extra='', _change=None):
-        """One composed Level note, written once, from what holds now.
+        """One composed Level note, recomputed from scratch each time.
 
-        Every writer goes through here, so the widget says everything
-        known at the moment: the base note for the level, what the
-        solvent choice means at MLIP, whether the program that would run
-        the job exists, and a suffix dropped by the preview rebuild --
-        shown while the state carries it. A rebuild clears the suffix
-        before it writes, so a dropped keyword is named once, by the
-        rebuild that dropped it. At DFT the note is empty and the
-        suffix is cleared -- a stale MLIP note must not survive the
-        switch back. As an observer callback it receives the change
-        Bunch in ``_change`` and ignores it.
+        Nothing carries over between composes. The base sentence comes
+        from the level widget, the solvent sentence from the solvation
+        widgets and xtb, the hint from whether the runner exists. Two
+        sentences travel in one-shot state keys that this compose pops
+        as it shows them: the suffix a rebuild dropped, and the warning
+        about a hand-written keyword line from the level switch. So the
+        compose that follows the rebuild which dropped the suffix names
+        it, and the very next compose without a drop does not -- the
+        note is a property of the action, not of the session. At DFT
+        the note is empty. As an observer callback it receives the
+        change Bunch in ``_change`` and ignores it.
         """
+        extra_note = state.pop('mlip_level_note_extra', '')
+        drop = state.pop('mlip_level_note_suffix', '')
         if orca_level.value != 'MLIP':
             orca_level_note.value = ''
-            state['mlip_level_note_suffix'] = ''
             return
         if not isinstance(extra, str):
             extra = ''
-        notes = [state.get('mlip_level_note') or '']
+        notes = [_MLIP_LEVEL_NOTE]
         paths = _mlip_paths()
         solvent_info = solvent_params(
             orca_solvent.value
@@ -1107,10 +1109,11 @@ def create_tab(ctx):
                          f'{orca_solvent.value} als xTB-ALPB')
         if extra:
             notes.append(extra)
-        drop = state.get('mlip_level_note_suffix')
+        if extra_note:
+            notes.append(extra_note)
         if drop:
-            notes.append(f'Level MLIP: the extra keywords "{drop}" were '
-                         'dropped from the keyword line.')
+            notes.append(f'Level MLIP: die zus\u00e4tzlichen '
+                         f'Schl\u00fcsselw\u00f6rter "{drop}" wurden verworfen.')
         orca_level_note.value = _mlip_note_text(
             '', ' '.join(n for n in notes if n))
 
@@ -2465,7 +2468,6 @@ def create_tab(ctx):
         text = current
         new_kw = _build_keyword_line()
         kw_match = re.search(r'^(!.*)$', text, re.MULTILINE)
-        dropped_here = False
         if kw_match:
             old_line = kw_match.group(1)
             last_auto = state['last_auto_keywords']
@@ -2487,7 +2489,6 @@ def create_tab(ctx):
                     # reads as a DFT one. Dropped, and said -- not silently.
                     # The composer shows it once, then clears it.
                     state['mlip_level_note_suffix'] = manual_suffix.strip()
-                    dropped_here = True
                     manual_suffix = ''
                 text = re.sub(r'^!.*$', lambda _m: new_kw + manual_suffix,
                               text, count=1, flags=re.MULTILINE)
@@ -2499,10 +2500,10 @@ def create_tab(ctx):
         # stale pre-switch anchor turns the model's own keywords (ExtOpt)
         # into a phantom "dropped" suffix on the next refresh.
         state['last_auto_keywords'] = new_kw
-        # One compose per rebuild, at the end. The drop lives in state and
-        # stays there until the level leaves MLIP, reset or a template
-        # clears it -- a refresh that does not drop must not wipe the note
-        # a previous rebuild rightly showed.
+        # One compose per rebuild, at the end. The composer recomputes
+        # the note from the widgets and pops the one-shot keys, so the
+        # compose that follows the rebuild which dropped the suffix names
+        # it, and the next compose without a drop does not.
         _mlip_level_note_compose()
 
         new_pal = f'%pal\n  nprocs {orca_pal.value}\nend'
@@ -3239,22 +3240,18 @@ def create_tab(ctx):
             return
         _set_level(new_level)
         # A hand-written '!' line stays the user's own (existing rule); say
-        # so, otherwise the switch looks like it did nothing.
-        notes = []
+        # so, otherwise the switch looks like it did nothing. The warning
+        # travels in the one-shot extra key: the compose after the preview
+        # rebuild shows it once, with everything else.
         last_auto = state.get('last_auto_keywords')
         current = orca_preview.value.strip()
         if current:
             m = re.search(r'^(!.*)$', current, re.MULTILINE)
             if m and last_auto and not m.group(1).startswith(last_auto):
-                notes.append('Level changed, but the hand-written keyword '
-                             'line was kept.')
-        if orca_level.value != 'MLIP':
-            # DFT clears the Level note; MLIP's own line comes from the
-            # composer, which already carries the base note.
-            orca_level_note.value = ''
+                state['mlip_level_note_extra'] = (
+                                 'Level changed, but the hand-written '
+                                 'keyword line was kept.')
         update_orca_preview()
-        shown = ' '.join(n for n in notes if n)
-        _mlip_level_note_compose(shown)
         state['last_auto_keywords'] = _build_keyword_line()
     orca_level.observe(_on_level_change, names='value')
     orca_mol_prev_btn.on_click(on_mol_prev)
