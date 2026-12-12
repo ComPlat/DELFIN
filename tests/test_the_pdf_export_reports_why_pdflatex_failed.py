@@ -203,11 +203,10 @@ def test_the_security_pins_survive_in_the_argv(tmp_path, monkeypatch):
     # there) and would make this argv contract untestable outside a
     # TeX-Live machine. The stub binds the test to the argv, not the host.
     _pdflatex_on_path(monkeypatch)
-    # The format seed is the second host dependency: without a real TeX Live
-    # its kpsewhich probe finds nothing, fmt_problem makes the export skip
-    # pdflatex entirely, and this argv pin never sees a pdflatex call. The
-    # seed's candidates are injectable for exactly this (tab_results_overview
-    # _seed_pdflatex_format docstring), so point it at a dummy format file.
+    # The format seed is the second host dependency: its kpsewhich probe
+    # would also land in the subprocess.run stub above. The seed's
+    # candidates are injectable for exactly this (_seed_pdflatex_format
+    # docstring), so point it at a dummy format file.
     fmt_file = tmp_path / "pdflatex.fmt"
     fmt_file.write_bytes(b"% dummy format for the seed\n")
     monkeypatch.setattr(tab, "_pdflatex_format_candidates",
