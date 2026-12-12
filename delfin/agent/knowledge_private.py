@@ -97,16 +97,18 @@ def _write(data: dict) -> None:
     from .memory_store import _atomic_write, _private_dir, _set_file_perms
     from .state_paths import without_secrets_in
     p = store_path()
-    _private_dir(p.parent)
     # Scrubbed on the way to the file: a lesson quotes the situation it came
     # from, and a credential can be in that quote ("the key ... was in the
     # log"). Measured on the base: the token was in the JSON verbatim. This
     # is the store's single write point, so propose, edit and set_status all
     # meet the gate, and a token somebody edited into the file by hand is
-    # scrubbed on the next write. Fails closed: a text the scrub could not
-    # certify is written withheld, never as the text it could not read.
-    _atomic_write(p, json.dumps(without_secrets_in(data), ensure_ascii=False,
-                                indent=1))
+    # scrubbed on the next write. Fails closed by REFUSING: a text the scrub
+    # cannot certify raises ``SecretsUnscannable`` and nothing is written, so
+    # the lesson is not replaced by a placeholder that reads as stored (see
+    # ``state_paths._certified_scrub`` for the real run that found this).
+    scrubbed = without_secrets_in(data)
+    _private_dir(p.parent)
+    _atomic_write(p, json.dumps(scrubbed, ensure_ascii=False, indent=1))
     _set_file_perms(p)
 
 

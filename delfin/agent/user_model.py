@@ -44,6 +44,11 @@ from typing import Any
 
 from . import state_file as _state_file
 from . import state_paths as _state_paths
+# The refusal a store write raises when the value cannot be certified free of
+# credentials. Re-exported because it is this module's callers -- the panel,
+# the remember tool, the typed-message hook -- that have to answer for it, and
+# they import this module, not ``state_paths``.
+from .state_paths import SecretsUnscannable
 
 # The five fields of the user model. Order matters where a message could
 # plausibly match more than one: correction > role > expertise > working

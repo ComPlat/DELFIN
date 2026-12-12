@@ -146,15 +146,22 @@ def test_the_panel_add_path_scrubs_too(state):
     assert GH_TOKEN not in path.read_text(encoding="utf-8")
 
 
-def test_a_raising_redactor_withholds_rather_than_writing_the_text(
+def test_a_raising_redactor_refuses_rather_than_writing_the_text(
         state, monkeypatch):
-    """FAIL CLOSED, at the write point.
+    """FAIL CLOSED, at the write point -- by refusing, not by substituting.
 
     The input that would make this fail: a redactor that raises. The house
     plain scrubber returns its input in that case -- right for text passed on
-    in a turn, wrong for a value written to a store for good -- so the
-    certified variant is what the stores call, and its withheld placeholder is
-    what must land in the file.
+    in a turn, wrong for a value written to a store for good -- so the stores
+    ask for the certified verdict, and an uncertified one is a REFUSAL.
+
+    Why a refusal and not a withheld placeholder: a real run on a host whose
+    credential store could not be read showed the placeholder replacing EVERY
+    fact -- a plain sentence with no credential in it included -- while the
+    caller was told the write had succeeded. Nothing leaked and everything was
+    lost, silently. See ``test_the_memory_writers_refuse_rather_than_lose_the_
+    fact.py``; the neighbouring writer has the same rule
+    (``credentials.CredentialStoreUnreadable``: "a writer must not replace it").
     """
     import delfin.agent.output_guard as og
 
@@ -164,15 +171,14 @@ def test_a_raising_redactor_withholds_rather_than_writing_the_text(
     monkeypatch.setattr(og, "_redact_secrets", _boom)
     model = user_model.UserModel(path=state / "um_fail.json")
 
-    fields = model.update_from_user_message(
-        f"I prefer PBE0; key = {GH_TOKEN}")
+    with pytest.raises(state_paths.SecretsUnscannable):
+        model.update_from_user_message(f"I prefer PBE0; key = {GH_TOKEN}")
 
-    raw = (state / "um_fail.json").read_text(encoding="utf-8")
-    assert GH_TOKEN not in raw, "a raising redactor let the text through"
-    assert not any(GH_TOKEN in v for v in _values(fields))
-    assert "withheld" in raw, (
-        "a raising redactor did not withhold: the store holds something "
-        "the scrub never certified")
+    if (state / "um_fail.json").exists():
+        raw = (state / "um_fail.json").read_text(encoding="utf-8")
+        assert GH_TOKEN not in raw, "a raising redactor let the text through"
+        assert og.WITHHELD not in raw, (
+            "the write stored the placeholder in place of the fact")
 
 
 def test_an_ordinary_message_is_stored_untouched(state):
