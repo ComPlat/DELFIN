@@ -10,7 +10,7 @@ module	9176	delfin/agent/cli.py
 module	7408	delfin/agent/office.py
 module	6894	delfin/agent/subagents.py
 module	4500	delfin/agent/swarm/land.py
-module	4426	delfin/agent/repl.py
+module	3741	delfin/agent/repl.py
 module	4326	delfin/agent/benchmark.py
 module	3728	delfin/agent/prompt_loader.py
 module	3020	delfin/agent/swarm/landcheck.py
