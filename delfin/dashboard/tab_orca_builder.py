@@ -2462,10 +2462,6 @@ def create_tab(ctx):
             state['last_auto_method'] = _build_method_block()
             return
 
-        # A fresh rebuild starts without a drop note: the one shown belongs
-        # to the rebuild that made it, and nested recomposes keep it until
-        # the next rebuild decides again.
-        state['mlip_level_note_suffix'] = ''
         text = current
         new_kw = _build_keyword_line()
         kw_match = re.search(r'^(!.*)$', text, re.MULTILINE)
@@ -2492,8 +2488,11 @@ def create_tab(ctx):
             # The user deleted the '!' line entirely: the next rebuild
             # starts from a fresh auto line, not from the old one.
             state['last_auto_keywords'] = new_kw
-        # One compose per rebuild, at the end -- it reads the widgets and
-        # the drop this rebuild just made, and clears both with the note.
+        # One compose per rebuild, at the end. The drop lives in state:
+        # a rebuild that drops sets it, one that does not clears it -- so
+        # nested recomposes show what the last rebuild decided, once.
+        if not state.get('mlip_level_note_suffix'):
+            state['mlip_level_note_suffix'] = ''
         _mlip_level_note_compose()
 
         new_pal = f'%pal\n  nprocs {orca_pal.value}\nend'
