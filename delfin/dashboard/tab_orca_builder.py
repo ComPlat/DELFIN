@@ -958,6 +958,7 @@ def create_tab(ctx):
                 w.disabled = True
             orca_mlip_preopt.disabled = True
             orca_mlip_preopt.value = False
+            state['mlip_level_note'] = _MLIP_LEVEL_NOTE
             orca_level_note.value = _MLIP_LEVEL_NOTE
         else:
             orca_method.options = method_options
@@ -972,6 +973,7 @@ def create_tab(ctx):
                       orca_aux_basis, orca_autoaux):
                 w.disabled = False
             orca_mlip_preopt.disabled = False
+            state['mlip_level_note'] = ''
             orca_level_note.value = ''
 
     def _build_output_block():
@@ -1476,7 +1478,7 @@ def create_tab(ctx):
             orca_preview.value = ''
             orca_mlip_preopt.value = False
             orca_mlip_preopt.disabled = False
-            orca_mlip_note.value = ''
+            state['mlip_level_note'] = ''
             _mlip_show(None)
             state['mlip_pre_inp'] = None
             state['mlip_paths'] = None
@@ -2400,11 +2402,7 @@ def create_tab(ctx):
                     # dispersion, TightSCF -- means nothing to the MLIP:
                     # carried onto the new '!' line it writes an input ORCA
                     # reads as a DFT one. Dropped, and said -- not silently.
-                    orca_level_note.value = _mlip_note_text(
-                        '', 'Level MLIP: the extra keywords '
-                            f'"{manual_suffix.strip()}" were dropped '
-                            'from the keyword line.')
-                    manual_suffix = ''
+                    state['mlip_level_note'] = _mlip_note_text('', f'Level MLIP: the extra keywords "{manual_suffix.strip()}" were dropped from the keyword line.')
                 text = re.sub(r'^!.*$', lambda _m: new_kw + manual_suffix,
                               text, count=1, flags=re.MULTILINE)
         state['last_auto_keywords'] = new_kw
@@ -3157,6 +3155,7 @@ def create_tab(ctx):
             else:
                 notes.append(
                     'MLIP: L\u00f6sungsmittel als xTB-ALPB')
+        notes.insert(0, state.get('mlip_level_note') or '')
         if notes:
             orca_level_note.value = _mlip_note_text(
                 '', ' '.join(notes))
