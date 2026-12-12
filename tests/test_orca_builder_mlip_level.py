@@ -138,7 +138,7 @@ def test_optts_carries_both_hessian_lines_in_one_geom(refs):
     assert 'Recalc_Hess' not in gen
 
 
-def test_cpcm_water_becomes_alpb_through_xtb(refs):
+def test_cpcm_water_becomes_alpb_through_xtb(refs, tmp_path):
     refs['orca_level'].value = 'MLIP'
     refs['orca_solvation_type'].value = 'CPCM'
     refs['orca_solvent'].value = 'water'
@@ -146,7 +146,9 @@ def test_cpcm_water_becomes_alpb_through_xtb(refs):
     assert 'CPCM' not in _keyword_line(refs)
     assert '--solvent water' in gen
     assert '--solvent-model alpb' in gen
-    assert '--xtb-cmd' in gen
+    # The placeholder xtb from the fixture, not a path that happens to
+    # exist on the machine the test runs on.
+    assert f'--xtb-cmd {tmp_path / "tools" / "xtb"}' in gen
 
 
 def test_preopt_checkbox_disabled_and_unticked_at_mlip(refs):
@@ -400,3 +402,93 @@ def test_check_inp_skips_mlip_inputs_with_a_note(refs, capsys):
     # The note is printed to stdout (captured), not the widget output.
     out = capsys.readouterr().out
     assert 'CHECK INP prueft keine MLIP-Eingaben' in out
+
+
+# -- second review: the %method block is only the tab's own to move --
+def test_hand_written_progext_block_survives_a_refresh_at_dft(refs):
+    # A %method block the user wrote at DFT is theirs: a charge change
+    # rebuilds the preview but must not take their plugin out.
+    refs['orca_level'].value = 'DFT'
+    refs['orca_preview'].value = (
+        '! OPT\n\n%method\n  ProgExt "/opt/my-mlips"\n'
+        '  Ext_Params "--own"\nend\n\n* xyz 0 1\nC 0 0 0\n')
+    refs['orca_charge'].value = 1
+    refs['update_orca_preview']()
+    assert 'ProgExt "/opt/my-mlips"' in refs['orca_preview'].value
+    assert 'Ext_Params "--own"' in refs['orca_preview'].value
+
+
+def test_hand_edited_ext_params_at_mlip_survive_a_refresh(refs):
+    refs['orca_level'].value = 'MLIP'
+    refs['orca_preview'].value = (
+        '! Opt NumFreq ExtOpt\n\n%method\n'
+        '  ProgExt "/tools/orca-mlips-aimnet2"\n'
+        '  Ext_Params "--device cuda"\nend\n\n* xyz 0 1\nC 0 0 0\n')
+    refs['orca_charge'].value = 1
+    refs['update_orca_preview']()
+    assert '--device cuda' in refs['orca_preview'].value
+    assert '--device cpu' not in refs['orca_preview'].value
+
+
+def test_level_switch_mlip_to_dft_still_removes_the_auto_block(refs):
+    refs['orca_level'].value = 'MLIP'
+    refs['generate_orca_input']()
+    refs['orca_level'].value = 'DFT'
+    refs['update_orca_preview']()
+    assert '%method' not in refs['orca_preview'].value
+
+
+def test_level_note_is_empty_after_mlip_to_dft(refs):
+    refs['orca_level'].value = 'MLIP'
+    refs['orca_level'].value = 'DFT'
+    assert refs['orca_level_note'].value == ''
+
+
+def test_level_note_is_empty_after_reset(refs):
+    refs['orca_level'].value = 'MLIP'
+    assert refs['orca_level_note'].value
+    refs['reset_orca_builder']()
+    assert refs['orca_level_note'].value == ''
+    assert refs['orca_level'].value == 'DFT'
+
+
+def test_mlip_template_shows_the_mlip_note(refs):
+    payload = refs['collect_template_payload']()
+    refs['reset_orca_builder']()
+    refs['apply_template_payload'](payload)
+    if refs['orca_level'].value == 'MLIP':
+        assert 'MLIP' in refs['orca_level_note'].value
+
+
+def test_dropped_suffix_note_shows_once(refs):
+    refs['orca_level'].value = 'MLIP'
+    refs['orca_job_type'].value = 'OPT'
+    refs['editor_state']['last_auto_keywords'] = _keyword_line(refs)
+    refs['orca_preview'].value = _keyword_line(refs) + ' TightSCF def2/J'
+    refs['orca_charge'].value = 1
+    refs['update_orca_preview']()
+    assert 'TightSCF def2/J' in refs['orca_level_note'].value
+    # A second refresh has its own reasons; the drop note is not repeated.
+    refs['orca_charge'].value = -1
+    refs['update_orca_preview']()
+    assert 'TightSCF' not in refs['orca_level_note'].value
+
+
+def test_level_note_says_gasphase_without_solvation(refs):
+    refs['orca_level'].value = 'MLIP'
+    refs['orca_solvation_type'].value = 'None'
+    refs['orca_job_type'].value = 'SP'
+    refs['editor_state']['last_auto_keywords'] = _keyword_line(refs)
+    refs['orca_preview'].value = _keyword_line(refs)
+    refs['orca_charge'].value = 0
+    refs['update_orca_preview']()
+    assert 'Gasphase' in refs['orca_level_note'].value
+    assert 'ALPB' not in refs['orca_level_note'].value
+
+
+def test_level_note_refreshes_when_the_solvent_changes(refs):
+    refs['orca_level'].value = 'MLIP'
+    refs['orca_solvation_type'].value = 'CPCM'
+    refs['orca_solvent'].value = 'water'
+    refs['orca_solvent'].value = 'methanol'
+    assert 'methanol' in refs['orca_level_note'].value
