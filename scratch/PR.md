@@ -43,8 +43,8 @@ Every number below is a command I ran in this worktree on the finished tree.
 **The self-check's findings, answered.** The stage ran the duty on
 `a0e42a3a0` and refused the branch with eight findings. Seven are answered
 below; the eighth sent me to the prior-art table. I did **not** try to overrule
-the duty's test results with my own runs — `result.json` is the stage's
-measurement and stays so.
+the duty's test results with my own runs — `scratch/landtest/result.json` is
+the stage's measurement and stays so.
 
 *The three "fails only once merged" credential tests.* Neither my bundle nor its
 base's `.git` is involved: the three tests live in
@@ -57,8 +57,12 @@ the duty's base tree (`3f2d7f554`, extracted from `c7a2bf67e`), on the duty's
 `c7a2bf67e` + `HEAD`), and 12 times in a row on that merged tree
 (`FAILING_RUNS=0 OF 12`). Each of those trees was run as
 `PYTHONPATH=. python3 -m pytest -q -p no:randomly <three node ids>` with the
-module resolving to that tree — checked, not assumed:
-`delfin from: …/scratch/base-checkout/delfin/__init__.py`.
+module resolving to that tree — checked, not assumed: the import reported
+`delfin from:` the extracted tree's own `delfin/__init__.py`, not the
+installed copy. Those extracted trees were scratch diagnostics under
+`scratch/` and are **not on this branch**; they were removed when I was done
+with them, so the paths cannot be re-read — the recipe to rebuild them is
+`git archive <tree> | tar -x -C <dir>`.
 All three sit on the streamed **model** route (`model-streamed-length`,
 `model-streamed-chunked`) or, for the control, both routes, and each drives a
 loopback TLS stand-in through `branch_cage._endpoint_proxy`. The duty runs its
@@ -157,7 +161,11 @@ The integrator's own red/green evidence, on its trees (not re-measured by me):
 
 ## Prior art — what already existed, and why it is reused
 
-Each definition below I checked against current `origin/main` myself. The last
+Each definition below I checked against current `origin/main` myself, and the
+line numbers are **`main`'s** except where a row says otherwise — the bundle
+adds 245 lines to `review_recall.py` and 65 to `review_repeats.py`, so its own
+numbers differ and are given only where they help a reader of the branch. The
+last
 three rows are the ones the land stage's first pass caught as close matches to
 `_pooled_decision`/`_shown_decision`; my earlier draft claimed "none of the
 bundle's additions is a second copy of a neighbour", and that blanket claim was
@@ -170,17 +178,19 @@ already makes, and the reason it is not shared is an import cycle, not taste.
 | `land.one_sided_bounds` | `land.py:3507` | **reused** for the pooled bound: it is the product's one Clopper-Pearson, the same function `land.calibration_bounds` (`land.py:3565`) uses. No new statistic |
 | `review_recall.decide` | `review_recall.py:199` | **reused**: the pooled pass is `decide` over synthetic rows carrying the summed counts, so a set's pass and a single run's pass are one rule |
 | `land._read_calibration` / `_write_calibration` | `land.py:3301`, `:3316` | **reused**: the one store and its atomic write; the new reader goes through them rather than opening the file itself |
-| `land.calibration_record` | `land.py:3333` | **not reused, deliberately**: it reads the `<model>` key, which holds `land.calibrate`'s pooled record; recall lives under `roles:<model>` (`review_recall.roles_key`, `:325`). `stored_recall` follows its fail-closed shape (`except Exception: return None`) without sharing its key |
-| `review_recall.roles()` | `review_recall.py:65` | **reused** as the ordering of the stored entry, which is what removes the hash-seed dependence |
+| `land.calibration_record` | `land.py:3333` | **not reused, deliberately**: it reads the `<model>` key, which holds `land.calibrate`'s pooled record; recall lives under `roles:<model>` (`review_recall.roles_key`, `:325` on `main`, `:522` here). `stored_recall` follows its fail-closed shape (`except Exception: return None`) without sharing its key |
+| `review_recall.roles()` | `review_recall.py:65` on `main` | **reused** as the ordering of the stored entry, which is what removes the hash-seed dependence |
+| `review_recall.roles_key` | `review_recall.py:325` on `main` (`:522` on this branch) | **reused**, not re-implemented: the new entry is stored under the same `roles:<model>` key `land.calibrate` already writes, so the two readers cannot address different slots |
 | `verify_guard_figures.spread_pct`, `ensemble_profiling.spread`, `bench_watch.suspect_threshold` | `delfin/agent/...` | **not reused**: none is a mean/min/max over `(numerator, denominator)` rate pairs — a float percentage on a different object, numpy distances, and a threshold. Searched with `git grep -n "def .*spread" -- delfin/` |
-| `summarise_repeats` | `review_repeats.py:175` | **not reused — import cycle, and this is the stage's first finding.** Its per-role block (`:214-237`) sums `caught`/`of` and `alarms`/`of` over the repeats and bounds the sums with `land.one_sided_bounds`, which is exactly what `_pooled_decision`'s `pool()` does. Sharing it is impossible in the direction the store needs: `review_repeats.py:78` already does `from . import land, review_recall`, so `review_recall` importing `review_repeats` is a cycle. What `record` needs is the stored *entry*, a different shape from the summary that function returns (`pooled`, `unanswered`, `calls`, `unstable`, `worst_repeat_lower` are not stored). The shared half — the bound formula — IS shared (`land.one_sided_bounds`) and the spread is shared (`rate_spread`); only the four sums are repeated, and `rate_spread` is the seam that keeps them from disagreeing |
-| `repeat_table` | `review_repeats.py:298` | **not reused**: it FORMATS a finished `summary` dict as printed rows (`_pct`, one line per role). `_shown_decision` reads a stored entry back and fills `n` and a one-value spread on entries written before repeat sets existed; it formats nothing and takes no summary. Different input (a decoded calibration entry, not `summarise_repeats`' output), different output (a dict a caller indexes, not strings a person reads) |
-| `review_repeats.run_repeats` / `summarise_repeats` (as the reader of the store) | `review_repeats.py:254`, `:175` | **not reused for the read-back**: both build a summary FROM `runs` in memory, which is why the base could report numbers the store never kept. `stored_recall`/`_shown_decision` read the store's own bytes, which is the defect this bundle closes. `run_repeats` is still the caller that WRITES the entry (`review_recall.record`, one call per set) |
+| `summarise_repeats` | `review_repeats.py:175` on `main` | **not reused — import cycle, and this is the stage's first finding.** Its per-role block (`:212-237` on `main`) sums `caught`/`of` and `alarms`/`of` over the repeats and bounds the sums with `land.one_sided_bounds`, which is exactly what `_pooled_decision`'s `pool()` does. Sharing it is impossible in the direction the store needs: `review_repeats.py:77` on `main` already does `from . import land, review_recall`, so `review_recall` importing `review_repeats` is a cycle. What `record` needs is the stored *entry*, a different shape from the summary that function returns (`pooled`, `unanswered`, `calls`, `unstable`, `worst_repeat_lower` are not stored). The shared half — the bound formula — IS shared (`land.one_sided_bounds`) and the spread is shared (`rate_spread`); only the four sums are repeated, and `rate_spread` is the seam that keeps them from disagreeing |
+| `repeat_table` | `review_repeats.py:298` on `main` (`:303` on this branch) | **not reused**: it FORMATS a finished `summary` dict as printed rows (`_pct`, one line per role). `_shown_decision` reads a stored entry back and fills `n` and a one-value spread on entries written before repeat sets existed; it formats nothing and takes no summary. Different input (a decoded calibration entry, not `summarise_repeats`' output), different output (a dict a caller indexes, not strings a person reads) |
+| `review_repeats.run_repeats` / `summarise_repeats` (as the reader of the store) | `review_repeats.py:252`, `:175` on `main` | **not reused for the read-back**: both build a summary FROM `runs` in memory, which is why the base could report numbers the store never kept. `stored_recall`/`_shown_decision` read the store's own bytes, which is the defect this bundle closes. `run_repeats` is still the caller that WRITES the entry (`review_recall.record`, one call per set) |
 
 ## Predictions, written BEFORE the real runs
 
 **State of the real runs: requested, not yet made.** `scratch/realrun/` is empty
-and no `summary.md` exists, so the duty's `realrun_rows: 0` was correct and this
+and the stage has not written `scratch/realrun/summary.md` yet, so the duty's
+`realrun_rows: 0` was correct and this
 report does not claim a probe result. `scratch/realrun.json` holds the three
 probes below and the harness's own reader accepts them
 (`realrun.read_request(Path('.'))` →
