@@ -158,6 +158,33 @@ def test_open_shell_is_a_warning_not_an_error():
     assert any('closed-shell' in w for w in verdict.warnings)
 
 
+def test_the_open_shell_warning_names_the_model_it_was_given():
+    """A second model must not be told about AIMNet2's training set."""
+    verdict = mlip_method.check_method('AIMNet2', 'OPT', ['O', 'O'], 0, 3)
+    joined = ' '.join(verdict.warnings)
+    assert 'AIMNet2 is trained mostly on closed-shell' in joined
+    assert 'multiplicity 3' in joined
+
+
+@pytest.mark.parametrize('elements', [None, [], ['', ' ']])
+def test_no_geometry_is_an_error_not_a_green_verdict(elements):
+    """With no elements the coverage was never checked, so ok=True would lie."""
+    verdict = mlip_method.check_method('AIMNet2', 'OPT', elements, 0, 1)
+    assert verdict.ok is False
+    assert any('no geometry read' in e for e in verdict.errors)
+    assert any('cannot be checked' in e for e in verdict.errors)
+
+
+def test_a_wholly_mlip_job_refuses_a_metal_in_its_own_words():
+    """No DFT part is left to fall back on, and the text has to say that."""
+    verdict = mlip_method.check_method('AIMNet2', 'OPT', FERROCENE, 0, 1)
+    joined = ' '.join(verdict.errors)
+    assert 'an all-MLIP job has no energy or gradient' in joined
+    assert 'https://github.com/ComPlat/DELFIN/issues/1143' in joined
+    # The pre-opt wording promises a DFT step; this job has none.
+    assert 'MLIP step has no energy' not in joined
+
+
 def test_the_unsupported_job_type_is_an_error():
     verdict = mlip_method.check_method('AIMNet2', 'GOAT', ETHANOL, 0, 1)
     assert verdict.ok is False
@@ -208,6 +235,33 @@ def test_water_without_xtb_falls_back_to_the_gas_phase():
     assert '--solvent' not in params
 
 
+def test_the_whole_job_warning_does_not_promise_a_checkbox():
+    """All-MLIP is chosen with a Level selector, and says how to redo it."""
+    plan = mlip_method.solvent_params('water', None)
+    joined = ' '.join(plan.warnings)
+    assert 'tick the box' not in joined
+    assert 'choose the MLIP level again' in joined
+    # The xTB install hint itself is still there, or the warning is useless.
+    assert 'install xtb' in joined
+
+
+def test_a_solvent_without_an_alpb_equivalent_runs_in_the_gas_phase():
+    """No mapping and no stand-in, so the record says gas phase and why."""
+    plan = mlip_method.solvent_params('n-hexane', XTB)
+    assert plan.alpb is None
+    assert plan.stand_in is None
+    joined = ' '.join(plan.warnings)
+    assert 'has no xtb ALPB equivalent' in joined
+    assert 'MLIP job runs without solvent' in joined
+    assert 'DFT job keeps' not in joined
+    assert 'gas phase' in joined.lower()
+    record = _record('OPT', 'AIMNet2', 'n-hexane')
+    assert record['solvent']['xtb_used'] is False
+    assert 'no equivalent for n-hexane' in record['solvent']['ran']
+    assert record['ext_params'] == '--device cpu'
+    assert record['xtb_cmd'] is None
+
+
 def test_dichloroethane_runs_as_ch2cl2_and_says_so():
     plan = mlip_method.solvent_params('1,2-dichloroethane', XTB)
     assert plan.alpb == 'ch2cl2'
@@ -216,6 +270,12 @@ def test_dichloroethane_runs_as_ch2cl2_and_says_so():
     assert any(plan.stand_in == w for w in plan.warnings)
     params = mlip_method.ext_params('AIMNet2', plan, XTB)
     assert '--solvent ch2cl2' in params
+
+
+def test_the_dichloroethane_stand_in_does_not_promise_a_dft_job():
+    plan = mlip_method.solvent_params('1,2-dichloroethane', XTB)
+    assert 'DFT job keeps' not in plan.stand_in
+    assert 'MLIP runs with' in plan.stand_in
 
 
 def test_ext_params_never_names_a_backend():
@@ -248,7 +308,7 @@ def _record(job_type='OPT FREQ', model='AIMNet2', solvent=None, xtb=XTB):
     plan = mlip_method.solvent_params(solvent, xtb)
     return mlip_method.provenance(
         model, job_type, PROGEXT, '1.2.3', 'cpu', plan,
-        licence={'name': 'MIT', 'file': 'LICENSE'},
+        licence={'name': 'MIT', 'file': 'LICENSE'}, xtb_cmd=xtb,
     )
 
 
@@ -276,21 +336,33 @@ def test_provenance_note_says_the_energies_are_mlip_and_not_dft():
     assert 'not DFT' in note
 
 
+def test_the_note_names_where_the_number_lands_not_every_energy():
+    """A reader mistakes the SCF slot for DFT; the note has to point there."""
+    note = _record('OPT')['note']
+    assert 'SCF slot' in note
+    assert 'electronic MLIP energy of AIMNet2' in note
+    assert 'not DFT and not a free energy' in note
+
+
 def test_provenance_note_never_calls_an_electronic_energy_a_free_energy():
+    """The wording itself, not just the absence of a glyph."""
     for job_type in mlip_method.MLIP_JOB_TYPES:
         note = _record(job_type)['note']
-        assert '\u0394G' not in note
-        assert 'dG' not in note
-    blob = json.dumps(_record('FREQ'))
-    assert '\u0394G' not in blob
-    assert 'dG' not in blob
+        assert 'not a free energy' in note or 'MLIP thermochemistry' in note
+        assert 'free energy of this job' not in note
+    # Only a FREQ job may mention a free energy at all, and only as MLIP's.
+    for job_type in ('SP', 'OPT'):
+        assert 'free energy' not in _record(job_type)['note'].replace(
+            'not a free energy', '')
 
 
 def test_the_freq_note_says_the_thermochemistry_is_mlip():
     note = _record('FREQ')['note']
     assert 'thermochemistry' in note
     assert 'MLIP Hessian' in note
-    assert 'never to be reported as a DFT' in note
+    assert 'MLIP thermochemistry' in note
+    assert 'never to be reported as a DFT one' in note
+    assert '298.15 K' in note and 'quasi-RRHO' in note
 
 
 def test_a_single_point_note_makes_no_thermochemistry_claim():
@@ -306,6 +378,23 @@ def test_provenance_records_a_real_solvent():
     assert solvent['xtb_used'] is True
     assert solvent['model'] == 'ALPB (xTB)'
     assert '--solvent water' in record['ext_params']
+
+
+def test_provenance_records_the_xtb_the_job_actually_calls():
+    """The stored Ext_Params must be the written one, xtb path included."""
+    record = _record('OPT', 'AIMNet2', 'water')
+    assert record['xtb_cmd'] == XTB
+    assert f'--xtb-cmd {XTB}' in record['ext_params']
+    assert record['ext_params'] == (
+        f'--device cpu --solvent water --solvent-model alpb --xtb-cmd {XTB}'
+    )
+    assert 'ext_params_note' not in record
+
+
+def test_a_gas_phase_record_names_no_xtb():
+    record = _record('OPT', 'AIMNet2', None)
+    assert record['xtb_cmd'] is None
+    assert record['ext_params'] == '--device cpu'
 
 
 def test_provenance_records_the_gas_phase_fallback_and_why():
