@@ -169,3 +169,23 @@ def test_a_served_id_behind_a_gateway_prefix_still_matches(endpoint, waves):
     out = wave.start("r4", [_task("m1", "alias-served-flash")],
                      str(waves["repo"]), wait=False)
     assert out["started"] == ["m1"], out
+
+
+def test_the_refusal_is_recorded_once_however_often_the_tick_asks(endpoint, waves):
+    """RED on the branch that added the gate: the "recorded once" path -- the
+    reason ``refuse_start`` reads the log at all -- raised NameError on the
+    log it was reading, because the parse named a module the file never
+    imported. Every other test here makes its FIRST start, where the log is
+    absent or holds no ``start_refused``, so the read is skipped and the
+    suite stayed green while the second tick of every refused run crashed.
+
+    The count is the claim: one event, not two, after two starts."""
+    out = wave.start("r5", [_task("m1", "alias-retired-flash")],
+                     str(waves["repo"]), wait=False)
+    assert out["started"] == [], out
+    # The tick repeats seconds later, as the service does.
+    out = wave.start("r5", [_task("m1", "alias-retired-flash")],
+                     str(waves["repo"]), wait=False)
+    assert out["started"] == [], out
+    ev = [e for e in _events("r5") if e["kind"] == "start_refused"]
+    assert len(ev) == 1, f"{len(ev)} start_refused events for one refusal: {ev}"

@@ -143,12 +143,12 @@ def refuse_start(run: str, tasks: list[dict], listed: dict) -> list[dict]:
     """
     from . import wave
     st = wave.load_state(run)
-    try:
-        lines = wave._events_path(run).read_text().splitlines()
-        already = {str(json.loads(x).get("id") or "") for x in lines if x.strip()
-                   and '"start_refused"' in x}
-    except OSError:
-        already = set()
+    # The parse is wave.events', not a second one here: it already answers
+    # "could not read" as no events, and it is the module that owns the log's
+    # JSONL shape. Reading it by hand named a module this file never imported
+    # and raised on the second tick of every refused run (2026-12-12).
+    already = {str(e.get("id") or "") for e in wave.events(run)["events"]
+               if e.get("kind") == "start_refused"}
     written: list[dict] = []
     for t in tasks:
         tid = str(t.get("id") or "")
