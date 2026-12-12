@@ -3126,12 +3126,7 @@ def create_tab(ctx):
         new_level = change.get('new') if isinstance(change, dict) else None
         if not new_level or state.get('is_resetting'):
             return
-        # Snapshot BEFORE _set_level: reassigning the job type fires the
-        # nested observers, which rebuild last_auto_keywords -- and the
-        # suffix check below needs the line the user saw, not the new one.
-        previous_auto = state.get('last_auto_keywords')
         _set_level(new_level)
-        state['last_auto_keywords'] = previous_auto
         # A hand-written '!' line stays the user's own (existing rule); say
         # so, otherwise the switch looks like it did nothing.
         notes = []
