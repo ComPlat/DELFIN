@@ -76,7 +76,12 @@ def test_globs_flags_and_junk_never_yield_targets():
     # An unbalanced quote still yields a workspace-relative name, which
     # the gate allows — a parse quirk must not become a false block.
     assert _bash_write_targets("cat > 'unclosed") == ["unclosed"]
-    assert _bash_write_targets("cp -r $SRC $DEST") == []
+    # A variable the command does not set is not a path the gate can
+    # place: it is reported under the unresolved directory, which no root
+    # contains, so the write gate refuses it (shell_reach.word_places).
+    from delfin.agent.shell_reach import is_unknown
+    (dest,) = _bash_write_targets("cp -r $SRC $DEST")
+    assert is_unknown(dest)
 
 
 def test_env_prefix_does_not_hide_the_command():
