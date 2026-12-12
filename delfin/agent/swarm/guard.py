@@ -68,7 +68,7 @@ import time
 from pathlib import Path
 
 from .. import state_file as sf
-from . import friction, stages, wave
+from . import friction, stages, startable, wave
 from ..state_file import StateFileUnreadable, read_json
 
 PROMPT_MARKER = "[swarm-guard]"
@@ -1168,6 +1168,7 @@ def _tick(start_tasks: bool) -> dict:
     # same place; otherwise the freed place went to the next run's start
     # loop and the queued resume waited behind a younger task (2026-12-01).
     did["resumes"] = []
+    everyone, cfg = wave.live_members(), wave.settings()
     for run in wave.runs_oldest_first():
         rd: dict = {}
         try:
@@ -1181,9 +1182,7 @@ def _tick(start_tasks: bool) -> dict:
         if start_tasks and state.get("driven") is True:
             try:
                 tasks = json.loads((wave.run_dir(run) / "tasks.json").read_text())
-                waiting = [t for t in tasks if t["id"] not in state["agents"]]
-                if waiting:
-                    rd["started"] = wave.start(run, tasks, state.get("repo") or ".", wait=False)["started"]
+                rd.update(startable.start_or_why_not(run, tasks, state, everyone, cfg))
             except (OSError, ValueError, wave.WaveError, subprocess.CalledProcessError) as exc:
                 rd["start_error"] = str(exc)[:300]
         if state.get("stages"):
