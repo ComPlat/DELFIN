@@ -1111,8 +1111,15 @@ def create_tab(ctx):
         if drop:
             notes.append(f'Level MLIP: the extra keywords "{drop}" were '
                          'dropped from the keyword line.')
+        extra_note = state.get('mlip_level_note_extra')
+        if extra_note:
+            notes.append(extra_note)
         orca_level_note.value = _mlip_note_text(
             '', ' '.join(n for n in notes if n))
+        # Both one-shot notes have now been said: the state lets them go,
+        # so the next compose is quiet until something new happens.
+        state['mlip_level_note_suffix'] = ''
+        state['mlip_level_note_extra'] = ''
 
     def _mlip_show(text):
         """Show the read-only box with *text*, or hide it (and its header) for None."""
@@ -3252,9 +3259,9 @@ def create_tab(ctx):
             # DFT clears the Level note; MLIP's own line comes from the
             # composer, which already carries the base note.
             orca_level_note.value = ''
+        state['mlip_level_note_extra'] = ' '.join(
+            n for n in notes if n)
         update_orca_preview()
-        shown = ' '.join(n for n in notes if n)
-        _mlip_level_note_compose(shown)
         state['last_auto_keywords'] = _build_keyword_line()
     orca_level.observe(_on_level_change, names='value')
     orca_mol_prev_btn.on_click(on_mol_prev)
