@@ -2475,7 +2475,12 @@ def create_tab(ctx):
             # keywords, and an emptied preview is generated afresh.
             if not last_auto or old_line.startswith(last_auto):
                 manual_suffix = old_line[len(last_auto):] if last_auto else ''
-                if manual_suffix.strip() and orca_level.value == 'MLIP':
+                # A suffix the builder itself would write is not a user's
+                # DFT leftover: when the line on screen is already the
+                # generated one, nothing was dropped and saying so would
+                # name the model's own keywords as removed.
+                if manual_suffix.strip() and orca_level.value == 'MLIP' \
+                        and old_line.strip() != new_kw.strip():
                     # A DFT suffix typed after the auto line -- a basis, a
                     # dispersion, TightSCF -- means nothing to the MLIP:
                     # carried onto the new '!' line it writes an input ORCA
@@ -2489,7 +2494,11 @@ def create_tab(ctx):
         else:
             # The user deleted the '!' line entirely: the next rebuild
             # starts from a fresh auto line, not from the old one.
-            state['last_auto_keywords'] = new_kw
+            pass
+        # Re-anchor on every rebuild that rewrote the line -- otherwise the
+        # stale pre-switch anchor turns the model's own keywords (ExtOpt)
+        # into a phantom "dropped" suffix on the next refresh.
+        state['last_auto_keywords'] = new_kw
         # One compose per rebuild, at the end. The drop lives in state:
         # THIS rebuild sets it when it drops, and clears it when it does
         # not -- so the note names a drop once, and the next refresh
