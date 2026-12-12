@@ -974,12 +974,17 @@ class SlurmJobBackend(JobBackend):
         return SubmitResult(result.returncode, result.stdout, result.stderr)
 
     def submit_orca(self, job_dir, job_name, inp_file,
-                    time_limit='48:00:00', pal=40, maxcore=6000) -> SubmitResult:
+                    time_limit='48:00:00', pal=40, maxcore=6000,
+                    pre_inp_file=None) -> SubmitResult:
         env_vars = f'DELFIN_MODE=orca,DELFIN_JOB_NAME={job_name}'
         if self.orca_base:
             env_vars += f',DELFIN_ORCA_BASE={self.orca_base}'
         if inp_file:
             env_vars += f',DELFIN_INP_FILE={inp_file}'
+        if pre_inp_file:
+            # Only when the caller asks for one: with the variable unset,
+            # submit_delfin.sh runs exactly as it did before.
+            env_vars += f',DELFIN_PRE_INP_FILE={pre_inp_file}'
 
         pal_used, mem_used, _maxcore = self._resolve_resources(
             job_dir, inp_file=inp_file, pal=pal, maxcore=maxcore,
