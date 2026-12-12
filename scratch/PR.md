@@ -233,13 +233,13 @@ apart:
   parentheses. `origin/main`'s own commits carry no such line, so this is the
   wave harness, not the product.
 - **I did not rebase onto the newer `origin/main`.** While this bundle was being
-  finished, `origin/main` advanced 20 commits (to `9fc552d1e`). Measured:
-  `git diff --stat 3cc09a910..origin/main -- tests/conftest.py
+  finished, `origin/main` advanced 34 commits (to `56492934e`). Measured, at
+  that tip: `git diff --stat 3cc09a910..origin/main -- tests/conftest.py
   tests/test_no_test_reads_the_host_qm_tools_root.py delfin/qm_runtime.py
-  delfin/runtime_setup.py` prints nothing, so no file this bundle touches
-  changed on main, and every number above was measured on the tree the branch
-  actually contains. The branch is `ahead 4, behind 20`; a rebase is the land
-  stage's call, not mine.
+  delfin/runtime_setup.py tests/TAXONOMY.md` prints nothing, so no file this
+  bundle touches changed on main. The branch is `ahead 5, behind 34`; a rebase
+  is the land stage's call, not mine. A rebase would make these counts need
+  re-measuring, which is why I state the base every number was taken on.
 - **a1's probe plugin and file lists were not reused**; the flip was measured
   with plain `pytest` on two `git archive` copies, which needs no plugin.
 
