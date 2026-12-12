@@ -82,8 +82,12 @@ def _run_xtb_job(
     """One ORCA-driven xTB job: build the input, write it, launch it, read the
     result geometry back.
 
-    ``xtb_opt`` and ``xtb_goat`` were the same run path written twice
-    (duplication census clone 151); they differ only in the ORCA task keyword,
+    ``xtb_opt`` and ``xtb_goat`` were the same run path written twice. The
+    census row that recorded the clone is ``clone-size 151`` anchored at
+    ``delfin/tools/adapters/xtb.py::XtbGoatAdapter.execute`` and
+    ``::XtbOptAdapter.execute``; that row is removed on this tree, and 151 is
+    not an identifier on its own (four clusters shared that size at the base
+    commit). They differ only in the ORCA task keyword,
     the stem of the three run files, the name of the file the result geometry
     arrives in, and the failure note — all passed in as data here. The
     generated input text, the run_orca argv and the StepResult fields are

@@ -1,7 +1,11 @@
 """xtb_opt and xtb_goat run through ONE path, byte-identically to before.
 
-The two adapters' ``execute`` bodies were one run path written twice
-(duplication census clone 151). They now delegate to ``_run_xtb_job``, which
+The two adapters' ``execute`` bodies were one run path written twice. The
+census recorded that clone as a ``clone-size 151`` row anchored at
+``xtb.py::XtbGoatAdapter.execute`` and ``::XtbOptAdapter.execute``; the row is
+removed here (it must be, or it would let the number drift back up), so 151 no
+longer identifies it — four clusters shared that size at the base commit. They
+now delegate to ``_run_xtb_job``, which
 takes the former differences (ORCA keyword, file stem, result-xyz name,
 failure note) as data. What the calculation sees must not change by one byte:
 this test drives BOTH old call sites — the real ``XtbOptAdapter().execute`` /
@@ -107,13 +111,27 @@ def test_execute_is_byte_identical_to_the_frozen_base(name, mode):
 
 
 @pytest.mark.parametrize("name", sorted(ADAPTERS))
-def test_missing_geometry_fails_the_same_way(name):
-    """The guard that fires before any file write: unchanged behaviour and a
-    shared implementation (the helper's geometry-is-required branch)."""
-    with tempfile.TemporaryDirectory() as td:
-        res = ADAPTERS[name]().execute(Path(td), geometry=None, cores=1,
-                                       charge=0)
+def test_missing_geometry_is_refused_inside_the_shared_helper(name, monkeypatch,
+                                                             tmp_path):
+    """The geometry guard lives in the ONE helper, and fires before any write.
+
+    Asserting the error text alone measures nothing: the pre-merge bodies
+    returned that same sentence from two copies. What this pins is that the
+    call REACHES ``_run_xtb_job`` with no geometry, that the refusal comes from
+    there, and that the refusal wrote no file."""
+    reached: list[dict] = []
+    real_helper = xtb_adapter._run_xtb_job
+
+    def spy(adapter, work_dir, geometry, cores, **kw):
+        reached.append({"name": adapter.name, "geometry": geometry})
+        return real_helper(adapter, work_dir, geometry, cores, **kw)
+
+    monkeypatch.setattr(xtb_adapter, "_run_xtb_job", spy)
+    res = ADAPTERS[name]().execute(tmp_path, geometry=None, cores=1, charge=0)
+
+    assert reached == [{"name": name, "geometry": None}]
     assert "geometry is required" in res.error
+    assert not list(tmp_path.iterdir())
 
 
 def test_both_execute_paths_delegate_to_the_shared_helper(monkeypatch, tmp_path):
