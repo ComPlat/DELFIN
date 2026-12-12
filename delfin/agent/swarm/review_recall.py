@@ -469,7 +469,7 @@ def stored_recall(model: str):
     value and the repeat count show together. An entry stored before repeat
     sets existed -- one decision per role, no ``n`` -- reads back as a set of
     ONE with its rates carried through; a model nobody measured is None, not
-    an empty success. Fail closed like ``land.calibration_record``: an entry
+    an empty success. Fail closed, as this store's own reader does: an entry
     that is not an object, or one whose role decisions are not, returns None
     rather than a half-read record.
     """
