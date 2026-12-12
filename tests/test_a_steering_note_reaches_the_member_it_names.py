@@ -1,0 +1,287 @@
+"""A steering note reaches the member it names, and no other member.
+
+MEASURED on ``origin/main`` 0b423a7fa (commands in ``scratch/PR.md``):
+
+* ``service.swarm_rpc.swarm_message({"to": "a2", "text": ..., "run": "runA"})``
+  returns ``{"sent": true, "to": "a2"}`` -- ``run`` is not read at all, and the
+  note is left in ``<home>/.delfin/session_inbox/a2.jsonl``.
+* ``swarm_message({"to": "a2"})`` twice, for what the caller believes are two
+  different members in two different runs, writes the SAME file: the address
+  has no run id in it, so ``a2`` of run A and ``a2`` of run B are one address.
+* ``lead.swarm_message("tl-a2", ...)`` answers ``{"sent": true, "to": "tl-a2"}``
+  for an address a wave member never reads: ``wave.member_argv`` starts a
+  member as ``delfin.agent.cli chat -p`` with no ``-n`` name, so its presence
+  key is ``session_id[:8]``, and the only inbox reader
+  (``repl._mail_steer`` / ``repl._operator_messages``) is the INTERACTIVE
+  terminal, which a headless member never builds. A ``sent: true`` for a note
+  nobody receives is the defect read from the other side.
+
+So a note to a wave member is delivered to a mailbox whose address has no run
+in it and which the member does not read. Every test below therefore drives a
+PRODUCT entry point -- the service method the supervisor dispatches
+(``swarm_rpc.swarm_message``), the lead's own tool (``lead.swarm_message``) and
+the wave verb's handler (``mcp_server.h_note``) -- and reads the outcome off
+disk, in the member's own log, where a note that reached it is visible.
+
+The member processes are the sibling suites' stand-ins: real child processes
+writing the same stream-json to the same ``<tid>.log``, with no model and no
+network (``tests/test_holds_and_queued_resumes_recover_under_the_tick.py``).
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from delfin.agent.service import swarm_rpc
+from delfin.agent.swarm import guard, wave
+from delfin.agent.swarm import lead
+from delfin.agent.swarm import mcp_server as M
+
+#: A stand-in member: writes its brief (so a note that reached it is on
+#: disk), then one result line, then ends.
+_MEMBER = r'''
+import json, os, sys
+args = sys.argv[1:]
+brief = args[args.index("-p") + 1]
+os.chdir(args[args.index("--cwd") + 1])
+print(json.dumps({"type": "session", "session_id": "s" + str(os.getpid())}))
+print("BRIEF:" + brief.replace("\n", " | "))
+print(json.dumps({"type": "result", "stop_reason": "done",
+                  "session_id": "s" + str(os.getpid()),
+                  "tool_calls": [], "text": "ok"}))
+'''
+
+
+@pytest.fixture
+def waves(tmp_path, monkeypatch):
+    """A waves root, a throw-away repo and a stand-in member process, in the
+    shape ``tests/test_holds_and_queued_resumes_recover_under_the_tick.py``
+    uses, so the two suites read as the same kind of test."""
+    root = tmp_path / "waves"
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for args in (["init", "-q", "-b", "main"],
+                 ["config", "user.email", "t@example.org"],
+                 ["config", "user.name", "t"]):
+        subprocess.run(["git", *args], cwd=repo, check=True)
+    (repo / "README").write_text("r\n")
+    (repo / ".gitignore").write_text("scratch/\n")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True)
+    member = tmp_path / "member.py"
+    member.write_text(_MEMBER)
+    cfg = {"cfg": dict(wave._DEFAULTS, waves_root=str(root), min_available_gb=0,
+                       max_load_per_core=1e9,
+                       slice=f"delfin-test-{os.getpid()}.slice")}
+    monkeypatch.setattr(wave, "settings", lambda: dict(cfg["cfg"]))
+    monkeypatch.setattr(wave, "_scoped", lambda cmd, c: cmd)
+    monkeypatch.setattr(wave, "_refuse_on_a_login_node", lambda: None)
+    monkeypatch.setattr(
+        wave, "member_argv",
+        lambda run, task, session="", cfg=None, python=None:
+        [sys.executable, str(member), "-p", task["brief"],
+         "--cwd", str(wave.run_dir(run) / task["id"])]
+        + (["--session", session] if session else []))
+    monkeypatch.setattr(guard, "_attention", lambda *a, **k: None)
+    monkeypatch.setattr(guard, "_systemctl",
+                        lambda *a: subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(guard, "_state_file", lambda: root / "guard_state.json")
+    monkeypatch.setattr(guard, "outside_envelope", lambda: "")
+    return {"root": root, "repo": repo, "cfg": cfg, "monkey": monkeypatch,
+            "member": member}
+
+
+def _task(tid, brief="do the work", model="", provider=""):
+    return {"id": tid, "brief": brief, "provider": provider, "model": model,
+            "base": "main"}
+
+
+def _wait_ended(run, tid, timeout=30):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        a = wave.load_state(run)["agents"].get(tid)
+        if a and not wave.alive(a["pid"]):
+            return a
+        time.sleep(0.05)
+    raise AssertionError(f"{run}/{tid} did not end")
+
+
+def _planted(waves, run, tids):
+    """A run whose listed members have each run once and ended."""
+    out = M.h_start(run, [_task(t) for t in tids], str(waves["repo"]),
+                    stages_on=False)
+    assert '"error"' not in out, out
+    for tid in tids:
+        _wait_ended(run, tid)
+    return out
+
+
+def _log_of(run, tid) -> str:
+    """What the member's session wrote: the file a note that reached it is in."""
+    a = wave.load_state(run)["agents"][tid]
+    return Path(a["log"]).read_text(errors="replace")
+
+
+def _log_lines(run, tid) -> int:
+    try:
+        return len(_log_of(run, tid).splitlines())
+    except FileNotFoundError:
+        return 0
+
+
+# -- the measured defect: the run id is not part of the address -------------
+
+def test_a_note_to_a2_of_one_run_never_reaches_a2_of_another(waves):
+    """Two runs, each with a member ``a2``; a note names one of them.
+
+    On ``origin_main`` the service method ignores ``run`` and leaves the note
+    in the one ``a2`` address, which the member of the OTHER run reads as
+    well. The assertion that fails there is that run A's ``a2`` holds the
+    note while run B's ``a2`` and run A's sibling did not grow at all.
+    """
+    _planted(waves, "runA", ["a2", "tl-a2"])
+    _planted(waves, "runB", ["a2", "do-a2"])
+    before_b = _log_lines("runB", "a2")
+    before_tl = _log_lines("runA", "tl-a2")
+
+    out = swarm_rpc.swarm_message({"to": "a2", "text": "STEER-FOR-A2-OF-RUNA",
+                                   "run": "runA"})
+    assert out.get("sent") is True, out
+    assert out.get("run") == "runA" and out.get("id") == "a2", (
+        "the receipt does not name the (run, member) the note was routed to: "
+        + json.dumps(out))
+    _wait_ended("runA", "a2")
+    assert "STEER-FOR-A2-OF-RUNA" in _log_of("runA", "a2"), (
+        "the note never reached the member it named; its log ends: "
+        + _log_of("runA", "a2")[-400:])
+    assert _log_lines("runA", "tl-a2") == before_tl, (
+        "the note to runA/a2 also reached runA/tl-a2")
+    assert _log_lines("runB", "a2") == before_b, (
+        "the note to runA/a2 reached runB/a2: the two members share one address")
+
+
+def test_the_same_member_id_in_two_runs_reads_different_notes(waves):
+    """Both ``a2`` members are named in turn with different text; each log
+    must hold its own note and not the other's.
+
+    This is the stronger half of the test above: on the base both notes go
+    into one inbox, so whichever member reads it reads the other's text.
+    """
+    _planted(waves, "runC", ["a2"])
+    _planted(waves, "runD", ["a2"])
+    swarm_rpc.swarm_message({"to": "a2", "text": "NOTE-FOR-C", "run": "runC"})
+    _wait_ended("runC", "a2")
+    swarm_rpc.swarm_message({"to": "a2", "text": "NOTE-FOR-D", "run": "runD"})
+    _wait_ended("runD", "a2")
+    assert "NOTE-FOR-C" in _log_of("runC", "a2")
+    assert "NOTE-FOR-D" not in _log_of("runC", "a2"), (
+        "runC/a2 read the note written for runD/a2")
+    assert "NOTE-FOR-D" in _log_of("runD", "a2")
+    assert "NOTE-FOR-C" not in _log_of("runD", "a2"), (
+        "runD/a2 read the note written for runC/a2")
+
+
+def test_a_member_id_alone_is_refused_and_names_the_run_it_needs(waves):
+    """The lead's tool, given a bare member id, must refuse and say that a
+    wave member is addressed by run and member -- and must not leave the text
+    in any mailbox, because a refusal that still queues is a delivery.
+
+    On the base it answers ``{"sent": true, "to": "a2"}``.
+    """
+    _planted(waves, "runG", ["a2"])
+    from delfin.agent import session_messages
+    box = session_messages._inbox("a2")
+    before = box.read_text() if box.exists() else ""
+
+    out = lead.swarm_message("a2", "NEGOTIATED-TO-NOBODY")
+    assert out.get("sent") is not True, (
+        "the lead tool accepted a note addressed by member id alone: " + str(out))
+    assert "run" in json.dumps(out).lower(), (
+        "the refusal does not say that a run id is required: " + json.dumps(out))
+
+    after = box.read_text() if box.exists() else ""
+    assert after == before, (
+        "the refused note was still left in the mailbox: " + after[-300:])
+
+
+def test_the_service_refuses_a_wave_member_named_without_its_run(waves):
+    """The same refusal through the service method the supervisor dispatches,
+    so the rule is at the layer that runs and not in one caller."""
+    _planted(waves, "runI", ["a2"])
+    with pytest.raises(swarm_rpc.SwarmRpcError) as exc:
+        swarm_rpc.swarm_message({"to": "a2", "text": "x"})
+    assert "run" in str(exc.value).lower(), str(exc.value)
+
+
+# -- a target that does not resolve is refused, never redirected -----------
+
+def test_a_note_to_a_member_that_was_never_started_is_refused(waves):
+    """An unknown member is refused BY NAME, with the ids the run does have,
+    and no other member's session is touched. The near miss ``a`` next to
+    ``a2`` must not be chosen as "the closest one": a refusal that routes is
+    worse than an error.
+    """
+    _planted(waves, "runE", ["a2"])
+    before = _log_lines("runE", "a2")
+    with pytest.raises(swarm_rpc.SwarmRpcError) as exc:
+        swarm_rpc.swarm_message({"to": "a", "text": "INTENDED-FOR-NOBODY",
+                                 "run": "runE"})
+    said = str(exc.value)
+    assert repr("a") in said or "'a'" in said or '"a"' in said, said
+    assert "a2" in said, (
+        "the refusal does not name the members the run does have, so a typo "
+        "cannot be told from an empty run: " + said)
+    assert _log_lines("runE", "a2") == before, (
+        "the note to the unknown member 'a' was delivered to 'a2'")
+
+
+def test_a_note_to_a_run_that_does_not_exist_is_refused(waves):
+    """A run the waves root does not hold is refused, and the reason names
+    the run -- not "the member was never started"."""
+    _planted(waves, "runF", ["a2"])
+    with pytest.raises(swarm_rpc.SwarmRpcError) as exc:
+        swarm_rpc.swarm_message({"to": "a2", "text": "x", "run": "no-such-run"})
+    assert "no-such-run" in str(exc.value), str(exc.value)
+
+
+def test_the_wave_note_verb_refuses_an_unresolvable_target(waves):
+    """The verb's own handler -- what ``delfin-agent swarm wave note`` and the
+    ``wave_note`` MCP tool call -- answers a structured refusal with the
+    reason, never a traceback and never a success."""
+    _planted(waves, "runJ", ["a2"])
+    out = json.loads(M.h_note("runJ", "zz-nobody", "x"))
+    assert "error" in out, out
+    assert "zz-nobody" in str(out["error"]), out
+
+
+# -- the route that works, and the control that must hold on both sides -----
+
+def test_the_wave_note_verb_reaches_the_member_it_names(waves):
+    """The new verb delivers to the named member and to no sibling."""
+    _planted(waves, "runH", ["a2", "tl-a2"])
+    before_tl = _log_lines("runH", "tl-a2")
+    out = json.loads(M.h_note("runH", "a2", "VERB-NOTE-FOR-RUNH-A2"))
+    assert "error" not in out, out
+    assert out.get("run") == "runH" and out.get("id") == "a2", out
+    _wait_ended("runH", "a2")
+    assert "VERB-NOTE-FOR-RUNH-A2" in _log_of("runH", "a2")
+    assert _log_lines("runH", "tl-a2") == before_tl
+
+
+def test_the_lead_note_reaches_the_member_it_names(waves):
+    """The control on the lead's tool: given the full (run, member) it does
+    deliver. It must hold on both sides -- it is the half that already worked.
+    """
+    _planted(waves, "runK", ["a2", "tl-a2"])
+    before_tl = _log_lines("runK", "tl-a2")
+    out = lead.swarm_message("a2", "LEAD-NOTE-FOR-RUNK-A2", run="runK")
+    assert out.get("sent") is True, out
+    _wait_ended("runK", "a2")
+    assert "LEAD-NOTE-FOR-RUNK-A2" in _log_of("runK", "a2")
+    assert _log_lines("runK", "tl-a2") == before_tl
