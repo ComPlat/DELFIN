@@ -32560,31 +32560,14 @@ def _git_metadata_roots(workspace) -> list[str]:
 
 
 def _member_git_binds(workspace, git_roots) -> list[str]:
-    """The binds that narrow the shared git directory for a SWARM MEMBER.
-
-    A member (``DELFIN_SWARM_RUN`` set) works in a linked worktree of the
-    operator's repository. Its cage hides the paths of the other worktrees
-    (``/tmp``, other homes), so git takes their registrations for stale:
-    ``git worktree prune`` -- or ``gc`` with ``worktreePruneExpire``, an
-    alias, ``bash -c``, Python's subprocess, any spelling -- unregistered
-    every operator worktree on 2026-12-05. A text rule cannot hold every
-    spelling; the mount can.
-
-    The common git directory is bound read-only, and only what the member's
-    own work writes is bound writable again on top of it: ``objects/``
-    (commits), its own worktree directory under ``worktrees/`` (HEAD,
-    index, its reflog), and the directory of its own branch's ref and that
-    ref's log (git writes a ref through a lock file in the same directory).
-    Every other worktree registration, every other ref, ``packed-refs``,
-    ``config``, ``hooks`` and ``info`` stay read-only. A branch directly
-    under ``refs/heads`` gets no writable ref directory, because that would
-    open every branch: such a commit fails rather than widening the mount.
-
-    A person's own session is not narrowed (it may manage worktrees), and a
-    workspace that is not a linked worktree has nothing shared to narrow.
-    Never raises: on any doubt it returns the read-only bind of the common
-    directory alone, which fails closed.
-    """
+    """Binds narrowing the shared git directory for a SWARM MEMBER: `git
+    worktree prune` in any spelling unregistered the hidden worktrees
+    (2026-12-05). Read-only; writable on top: ``objects/``, its worktree dir,
+    its branch's ``refs/heads/wave/<run>/`` and reflogs (git renames a lock
+    beside the ref). Each sibling ref and reflog there is held read-only over
+    itself (RT-36; renaming onto a mount point is EBUSY), a packed-only one
+    unpacked first. Own branch: the harness's label, not HEAD. Fails closed
+    to the read-only common directory; never raises."""
     if not os.environ.get("DELFIN_SWARM_RUN") or len(git_roots) < 2:
         return []
     git_dir, common = str(git_roots[0]), str(git_roots[1])
@@ -32592,18 +32575,37 @@ def _member_git_binds(workspace, git_roots) -> list[str]:
         return []
     args = ["--ro-bind", common, common]
     try:
-        writable = [str(Path(common) / "objects"), git_dir]
-        out = safe_git.run(["symbolic-ref", "--quiet", "HEAD"], workspace,
-                           timeout=5)
-        ref = (out.stdout or "").strip() if out.returncode == 0 else ""
+        writable, held = [str(Path(common) / "objects"), git_dir], []
+        from .reversibility import _this_members_branch
+        ref = _this_members_branch()
+        if not ref:
+            out = safe_git.run(["symbolic-ref", "--quiet", "HEAD"],
+                               workspace, timeout=5)
+            ref = (out.stdout or "").strip() if out.returncode == 0 else ""
         if ref.startswith("refs/heads/") and ref.count("/") >= 3:
-            ref_dir = Path(common) / Path(ref).parent
-            log_dir = Path(common) / "logs" / Path(ref).parent
-            for d in (ref_dir, log_dir):
+            for d in (Path(common) / Path(ref).parent,
+                      Path(common) / "logs" / Path(ref).parent):
                 d.mkdir(parents=True, exist_ok=True)
                 writable.append(str(d))
+            out = safe_git.run(["for-each-ref", "--format=%(objectname) "
+                                "%(refname)", f"{Path(ref).parent}/"],
+                               workspace, timeout=5)
+            if out.returncode:
+                raise OSError(out.stderr)
+            for sha, _, other in (x.partition(" ") for x in
+                                  out.stdout.splitlines()):
+                f = Path(common) / other
+                if not other or other == ref:
+                    continue
+                if not f.is_file():  # packed only: give it a file to hold
+                    with open(f"{f}.lock", "x") as lock:
+                        lock.write(f"{sha}\n")
+                    os.replace(f"{f}.lock", f)
+                held += [str(f), str(Path(common) / "logs" / other)]
         for w in writable:
             args += ["--bind-try", w, w]
+        for h in held:
+            args += ["--ro-bind-try", h, h]
     except Exception:
         return ["--ro-bind", common, common]
     return args
@@ -34367,10 +34369,8 @@ def _bash_isolation_argv(
     for g in git_roots:
         for name in _GIT_READ_ONLY_IN_THE_SANDBOX:
             args += ["--ro-bind-try", str(Path(g) / name), str(Path(g) / name)]
-    # A swarm member gets the shared git directory read-only except what its
-    # own work writes (_member_git_binds): its cage hides the operator's
-    # worktrees, so a `git worktree prune` from inside it -- in any spelling
-    # -- unregistered every one of them (measured 2026-12-05).
+    # A swarm member: the shared git directory read-only except what its own
+    # work writes, every sibling's ref held (_member_git_binds).
     args += _member_git_binds(getattr(perms, "workspace", "."), git_roots)
     # What undo_changes restores from: read-only for every command.
     args += _undo_store_binds(perms)
