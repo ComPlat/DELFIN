@@ -219,6 +219,13 @@ test outside its chunk can behave differently. Stated, not hidden.
 |---|---|---|---|---|
 | 0 | 33 failed, 2904 passed, 161 skipped, 7 errors | same | **0** | **0** |
 
+**Status when this branch was last touched: the aligned driver had completed
+chunk 0 of 20 and was still running** (`scratch/runs/aligned.progress.log`,
+driver `scratch/runs/run_aligned.py`, job id 6277e7ad). At ~20 minutes per
+chunk pair the whole run needs about six hours. Do not quote a total from it
+until `scratch/runs/aligned/summary.txt` ends with the driver's `done`; the
+per-chunk lines already there are results, the absence of later ones is not.
+
 ### Where the numbers stood
 
 | chunk | branch | base (`origin/main`) | ids |
