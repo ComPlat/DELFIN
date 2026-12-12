@@ -1070,6 +1070,41 @@ def create_tab(ctx):
         ]
         return '<br>'.join(p for p in parts if p)
 
+    def _mlip_level_note_compose(extra=''):
+        """One composed Level note, written once, from what holds now.
+
+        Every writer goes through here, so the widget says everything
+        known at the moment: the base note for the level, what the
+        solvent choice means at MLIP, whether the program that would run
+        the job exists, and a suffix dropped by the last preview rebuild
+        (shown once, from the state). At DFT the note is empty -- a
+        stale MLIP note must not survive the switch back.
+        """
+        if orca_level.value != 'MLIP':
+            orca_level_note.value = ''
+            return
+        notes = [state.get('mlip_level_note') or '']
+        paths = _mlip_paths()
+        solvent_info = solvent_params(
+            orca_solvent.value
+            if orca_solvation_type.value != 'None' else None,
+            paths.get('xtb_cmd'))
+        if not _mlip_progext_usable(paths.get('progext')):
+            notes.append(_mlip_install_hint())
+        elif solvent_info.warnings:
+            notes.extend(solvent_info.warnings)
+        elif orca_solvation_type.value == 'None':
+            notes.append('MLIP: Gasphase (kein L\u00f6sungsmittel)')
+        else:
+            notes.append('MLIP: L\u00f6sungsmittel als xTB-ALPB')
+        notes.append(extra)
+        drop = state.pop('mlip_level_note_suffix', None)
+        if drop:
+            notes.append(f'Level MLIP: the extra keywords "{drop}" were '
+                         'dropped from the keyword line.')
+        orca_level_note.value = _mlip_note_text(
+            '', ' '.join(n for n in notes if n))
+
     def _mlip_show(text):
         """Show the read-only box with *text*, or hide it (and its header) for None."""
         shown = text is not None
@@ -2426,6 +2461,7 @@ def create_tab(ctx):
                     # carried onto the new '!' line it writes an input ORCA
                     # reads as a DFT one. Dropped, and said -- not silently.
                     state['mlip_level_note_suffix'] = manual_suffix.strip()
+                    _mlip_level_note_compose()
                     manual_suffix = ''
                 text = re.sub(r'^!.*$', lambda _m: new_kw + manual_suffix,
                               text, count=1, flags=re.MULTILINE)
@@ -3143,6 +3179,10 @@ def create_tab(ctx):
               orca_solvation_type,
               orca_solvent, orca_print_mos, orca_print_basis, orca_autoaux]:
         w.observe(update_orca_preview, names='value')
+    # The Level note hears about solvation changes while at MLIP -- the
+    # note says what the choice means there, so it must follow it.
+    orca_solvation_type.observe(_mlip_level_note_compose, names='value')
+    orca_solvent.observe(_mlip_level_note_compose, names='value')
 
     # The coordinates box, in this order: what the editor knew about the last
     # structure goes first, and only then is the input written. The other way
@@ -3171,36 +3211,14 @@ def create_tab(ctx):
                 notes.append('Level changed, but the hand-written keyword '
                              'line was kept.')
         if orca_level.value == 'MLIP':
-            # What the solvent choice means at MLIP, and whether the program
-            # that would run the job is there at all -- said with the level
-            # note, not instead of it, and on every switch: the preview is
-            # usually not empty, so this cannot wait for an empty one.
-            paths = _mlip_paths()
-            solvent_info = solvent_params(
-                orca_solvent.value
-                if orca_solvation_type.value != 'None' else None,
-                paths.get('xtb_cmd'))
-            if not _mlip_progext_usable(paths.get('progext')):
-                notes.append(_mlip_install_hint())
-            elif solvent_info.warnings:
-                notes.extend(solvent_info.warnings)
-            elif orca_solvation_type.value == 'None':
-                notes.append('MLIP: Gasphase (kein L\u00f6sungsmittel)')
-            else:
-                notes.append(
-                    'MLIP: L\u00f6sungsmittel als xTB-ALPB')
+            # What the solvent choice means at MLIP, and whether the
+            # program that would run the job is there at all -- the
+            # composer says it, and the level note stays one line.
+            _mlip_level_note_compose()
         notes.insert(0, state.get('mlip_level_note') or '')
         update_orca_preview()
-        # A dropped suffix was noted while the preview was rebuilt; it is
-        # in the state now and joins the others.
-        drop = state.pop('mlip_level_note_suffix', None)
-        if drop:
-            notes.append(f'Level MLIP: the extra keywords "{drop}" were '
-                         'dropped from the keyword line.')
         shown = ' '.join(n for n in notes if n)
-        # Always written -- even empty: a stale MLIP note must not
-        # survive a switch back to DFT just because nothing new was said.
-        orca_level_note.value = _mlip_note_text('', shown)
+        _mlip_level_note_compose(shown)
         state['last_auto_keywords'] = _build_keyword_line()
     orca_level.observe(_on_level_change, names='value')
     orca_mol_prev_btn.on_click(on_mol_prev)
