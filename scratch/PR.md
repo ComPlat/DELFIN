@@ -139,15 +139,14 @@ All on the finished tree, `python3 -m pytest -q -p no:randomly --no-header
 | this package's test file | **7 passed in 15.80s** (`scratch/int/logs/int-tests.log`) |
 | the 9 consuming suites + this package's file (10 files) | **120 passed in 159.72s** (`scratch/int/logs/final-10files.log`) |
 | module-size ratchet | **7 passed in 6.67s** (`scratch/int/logs/ratchet.log`) |
-| every test file importing `delfin.agent.swarm` (176 files, `scratch/int/consumers.txt`) | see below |
-| ruff, CI's gated selection `F821,F811,F601,F402,F823` on the changed files | **All checks passed** (`ruff`) |
+| every test file importing `delfin.agent.swarm` (176 files, `scratch/int/consumers.txt`) | **22 failed, 2131 passed, 19 skipped, 3 xfailed in 1164.35s** (`scratch/int/logs/consumers-final.log`) |
+| those 22, run on the `origin/main` copy | **22 failed, 75 passed in 110.80s** (`scratch/int/logs/base-3files.log`) — the failing-id set is **byte-identical** (`diff` empty, 22 each), so every one is pre-existing, in `test_the_land_gate_refuses_a_branch_without_its_proof.py` (20), `test_the_land_gate_cannot_be_final_without_a_clean_result.py` (1) and `test_a_branch_another_member_moved_is_recorded.py` (1) |
+| ruff, CI's gated selection `F821,F811,F601,F402,F823` on the changed files | **All checks passed** |
 
 The 113-vs-120 difference is exactly the seven new cases: the same nine
-consuming files, plus this package's file on the branch.
-
-(The 176-file consumer run is long; its number is filled in below when it
-finishes. If it is not here, it was still running when this was written and is
-**not** claimed.)
+consuming files, plus this package's file on the branch. The 22 consumer
+failures are the land-gate/branch-move cases and are on the base too; none is
+this change's.
 
 ## What I did NOT do, and why
 
