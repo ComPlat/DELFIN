@@ -2394,6 +2394,16 @@ def create_tab(ctx):
             # keywords, and an emptied preview is generated afresh.
             if not last_auto or old_line.startswith(last_auto):
                 manual_suffix = old_line[len(last_auto):] if last_auto else ''
+                if manual_suffix.strip() and orca_level.value == 'MLIP':
+                    # A DFT suffix typed after the auto line -- a basis, a
+                    # dispersion, TightSCF -- means nothing to the MLIP:
+                    # carried onto the new '!' line it writes an input ORCA
+                    # reads as a DFT one. Dropped, and said -- not silently.
+                    orca_level_note.value = _mlip_note_text(
+                        '', 'Level MLIP: the extra keywords '
+                            f'"{manual_suffix.strip()}" were dropped '
+                            'from the keyword line.')
+                    manual_suffix = ''
                 text = re.sub(r'^!.*$', lambda _m: new_kw + manual_suffix,
                               text, count=1, flags=re.MULTILINE)
         state['last_auto_keywords'] = new_kw
