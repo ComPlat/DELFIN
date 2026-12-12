@@ -972,7 +972,12 @@ def create_tab(ctx):
                       orca_aux_basis, orca_autoaux):
                 w.disabled = False
             orca_mlip_preopt.disabled = False
+            state['mlip_nested_rebuild'] = True
             state['mlip_level_note'] = ''
+        # Nested observers fired inside the branches above; the guard
+        # kept the composer quiet. The user action composes once, when
+        # the level is fully applied and the widgets hold the truth.
+        state['mlip_nested_rebuild'] = False
 
     def _build_output_block():
         lines = []
@@ -1085,6 +1090,11 @@ def create_tab(ctx):
         the note is empty. As an observer callback it receives the
         change Bunch in ``_change`` and ignores it.
         """
+        if state.get('mlip_nested_rebuild'):
+            # A nested rebuild inside _set_level does not compose: the
+            # user action composes once, at its end, and a second compose
+            # here would pop the one-shot sentences and wipe them.
+            return
         extra_note = state.pop('mlip_level_note_extra', '')
         drop = state.pop('mlip_level_note_suffix', '')
         if orca_level.value != 'MLIP':
