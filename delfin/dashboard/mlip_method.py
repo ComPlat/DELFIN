@@ -331,13 +331,9 @@ def _solvent_record(solvent_info: MlipSolvent) -> dict:
 
 def _note(model_label: str, job_type: str, solvent_info: MlipSolvent) -> str:
     """What the record has to say about the numbers this job produces."""
-    backend = _model_backend(model_label) or model_label
     text = (
-        f'Every energy in this job is an MLIP energy of {model_label} '
-        f'(orca-mlips backend {backend}) in Eh, not DFT: no functional and no '
-        f'basis set contributed to it, so it is not comparable with a DFT '
-        f'energy of the same system. It is an electronic energy of a '
-        f'parametric model, not a free energy.'
+        f'The energy ORCA reports in the SCF slot is an electronic MLIP energy '
+        f'of {model_label} (Eh), not DFT and not a free energy.'
     )
     try:
         wants_freq = 'NumFreq' in _spec(job_type).keywords
@@ -357,7 +353,8 @@ def _note(model_label: str, job_type: str, solvent_info: MlipSolvent) -> str:
 
 def provenance(model_label: str, job_type: str, progext: str, version,
                device: str, solvent_info: MlipSolvent,
-               licence: Optional[dict] = None) -> dict:
+               licence: Optional[dict] = None,
+               xtb_cmd: Optional[str] = None) -> dict:
     """A JSON-able record of what an all-MLIP job was built with and means.
 
     Written beside the calculation, because the ``.out`` cannot say it: an
@@ -368,6 +365,11 @@ def provenance(model_label: str, job_type: str, progext: str, version,
     weights are identified by the checkpoint the installed package reports
     (:func:`delfin.mlp_tools.orca_mlips.mlips_weight_licence`) and this
     module does not read it.
+
+    ``ext_params`` is the string actually written, ``--xtb-cmd`` included, so
+    the record can rebuild the input rather than nearly rebuild it; the path
+    itself is also kept on its own in ``xtb_cmd``, because an ALPB job that
+    loses its xtb is a different calculation.
 
     Raises:
         ValueError: for an unknown model label or job type.
@@ -380,15 +382,12 @@ def provenance(model_label: str, job_type: str, progext: str, version,
         'orca_mlips_version': version,
         'progext': progext,
         'device': device,
-        'job_type': ' '.join(str(job_type).split()).upper(),
+        'job_type': _normalise(job_type),
         'keyword_line': keyword_line(job_type),
         'geom_lines': list(geom_lines(job_type)),
         'numhess': spec.numhess,
-        'ext_params': ext_params(model_label, solvent_info, None, device),
-        'ext_params_note': (
-            'the caller appends --xtb-cmd with the xTB path it resolved; the '
-            'string above omits it'
-        ) if solvent_info.alpb else None,
+        'ext_params': ext_params(model_label, solvent_info, xtb_cmd, device),
+        'xtb_cmd': xtb_cmd if solvent_info.alpb else None,
         'solvent': _solvent_record(solvent_info),
         'licence': licence,
         'note': _note(model_label, job_type, solvent_info),
