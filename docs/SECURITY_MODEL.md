@@ -491,58 +491,88 @@ without a question or a watcher verdict:
 - **Reads anywhere** outside the roots (`bypass_scope.reads_anywhere`, in
   `_check_read_access`), after the secret globs, process and device files,
   the masked directories, the user's deny rules and the user's refusals of
-  the session. DELFIN's state directory (`~/.delfin`) and the home secrets
-  a cage masks (`sandbox.home_secret_paths`) stay refused, and so does a
-  file sent outward from outside the roots (an ELN attachment, an e-mail
-  draft's attachment, a skill import: `outward=True`). A swarm member
-  (`DELFIN_SWARM_RUN`) and a locked scope do not get this: their cage or
-  folder decides what they see.
+  the session. One list keeps the rest of what holds credentials or other
+  people's data out of a grantless read (`delfin/agent/unasked_read_kept.py`):
+  shell start-up files and histories, the token files of other tools,
+  browser, mail and chat profiles, keyrings and password stores, system key
+  material (`/etc/shadow`, ssh host keys, keytabs, `/run/user`), DELFIN's
+  state (`~/.delfin` always, and wherever `DELFIN_STATE` points), the
+  swarm's control directory, and every other account's home. A directory
+  that holds such a location, or an entry named like a key (walked without
+  following links, refused past 5000 entries), is refused as a whole; a
+  glob is expanded and every match checked; a path with an unexpanded `$`
+  is refused. Those paths fall back to the rule of every other mode (the
+  dialog, or a refusal with nobody to ask); a user allow rule still answers
+  them. A shell command reads this way only when it is a plain read
+  (`bypass_scope.plain_read`): every program in it is a reader (`cat`,
+  `grep`, `sed -n 'N,Mp'`, `awk` without output or `system`, `find`
+  without `-delete`/`-exec`, `ls`, `diff`, ...) under no wrapper or
+  assignment, with no substitution or here-document. Any other program
+  naming an outside path -- `unlink`, `mv`, `gzip`, `sqlite3`, `cp`, or
+  anything after `cd OUT` -- keeps the refusal, because the free read would
+  otherwise be the only gate such a write passes. A file sent outward (an
+  ELN attachment, an e-mail draft's attachment, a skill import:
+  `outward=True`) keeps the boundary, and a file with a second hard link
+  is not sent outward.
 - **Shell writes inside the roots** need no prior `read_file`
   (`bypass_scope.shell_write_needs_read`): `sed -i`, `>`, `cp`, a
   formatter. The overlay, the shell change journal and the trash refusal
   above keep what they replace restorable or refuse it. The edit tools
   (`write_file`, `edit_file`, `multi_edit`, `apply_patch`) keep
   read-before-write in every mode; other modes keep it for the shell too.
-- **`rm` inside the roots**, `-rf` included
-  (`bypass_scope.in_root_delete_rest`): every target literal (a glob only
-  in the last component), strictly inside a writable root, not a root or
-  an ancestor of one, not inside `.git` or the trash and undo store, not a
-  link; a `cd` before it only to a literal directory, no subshell, group,
-  `if`, `eval` or `env -C`; no earlier command other than a look, `cp`,
-  `mkdir` or `touch` that names the target (`mv x d/ && rm -rf d` moves
-  files into it first). The deny list and the high-risk class
-  then judge the rest of the command, and the trash refusal still holds
-  each target. Still refused: `/`, `~`, `$HOME`, `.`, `..`, a root by its
-  absolute path, anything outside the roots (`/tmp` included), `.git`,
-  variables, substitutions, braces, `sudo rm`, `xargs rm`,
-  `--no-preserve-root`, and `rm -rf` in every other mode.
+- **`rm` inside the roots**, `-rf` included (`delfin/agent/bypass_delete.py`),
+  when the text proves where it deletes. A `cd` is followed only when it is
+  literal, its target exists as a directory, CDPATH cannot redirect it,
+  only looks ran before it, it opens the command or follows `;`/`&&`, and
+  every operator after it up to the `rm` is `&&`. Every directory
+  component of a target exists as a real directory (no link); the target
+  is no link, lies strictly inside a writable root, holds no root and no
+  `.git`, and is not in the trash; a glob only in the last component, with
+  at least one match. After a program that is not a look, only bare
+  entries of the current directory (no `/`) are accepted: the program
+  could turn a component into a link, not the shell's directory. A
+  subshell, group, loop, condition, here-document, backslash-newline,
+  function or alias, `shopt`, `trap`, `eval`, `hash` or any mention of
+  PATH, IFS, CDPATH or GLOBIGNORE gives up. The deny list and the
+  high-risk class then judge the rest of the command, and the trash
+  refusal still holds each target.
 - **Workspace commands when the watcher times out.** An interpreter under
   an environment manager's directory (`~/micromamba/envs/x/bin/python`) was
   read as the installer `micromamba` (`_CAGED_INSTALLER_RE` now names the
-  program, the path's last component), so every such pytest run left the
-  workspace and failed closed on a timeout. Commands that leave
-  (`_LEAVING_BASH`), heavy computation, installers, listeners and the
-  high-risk class (`git checkout --`, `git restore`, `git clean`,
+  program, the path's last component, versioned or with `.exe`/`.cmd`:
+  `pip3.11`, `npm.cmd`), so every such pytest run left the workspace and
+  failed closed on a timeout. Commands that leave (`_LEAVING_BASH`,
+  `pip3.11 install` included), heavy computation, installers, listeners
+  and the high-risk class (`git checkout --`, `git restore`, `git clean`,
   `find -delete`, uploads, publishing) still fail closed.
-- **`git apply` / `patch` after a `cd`.** `patch_targets` follows a
-  literal `cd` and reads the patch and its targets where the command will
-  be; the targets pass the write gate. A `cd` it cannot follow (a
-  variable, a substitution, `cd -`, a subshell, `pushd`/`popd`) makes a
-  later patch unknowable, which is refused -- before, the patch was read
-  from the start directory, which could be a different file. A `< file`
-  is opened where the command starts, not in `patch -d DIR`.
+- **`git apply` / `patch` after a `cd`.** `patch_targets` follows a `cd`
+  (`command cd`, `builtin cd` too) under the same proof as the `rm` rule:
+  at the start or after `;`/`&&`, followed by `&&`, into a directory that
+  exists, with no CDPATH and no here-document in the command. Any other
+  `cd` makes a later patch unknowable, which is refused -- before, the
+  patch was read from the start directory, which could be a different
+  file. A `< file` is opened where the command starts, not in
+  `patch -d DIR`.
 - **A module run in a directory the command made**
   (`bypass_scope.unknown_dir_is_made_here`): under a cage, `python -m X`
-  or an inline payload's imports after `cd` into `$(mktemp -d ...)`, a
-  variable assigned once from it, or, as the first directory change,
-  `$(git rev-parse --show-toplevel)` of a repository inside the roots. A
-  script file named in the command, `cd "$(cat f)"`, `cd -`, `$OLDPWD`, an
-  uncaged shell and every other mode keep the question.
+  or an inline payload's imports after `cd` into exactly `$(mktemp -d ...)`
+  (no `-u`, no `--dry-run`), a variable assigned once from it, or, as the
+  first directory change, `$(git rev-parse --show-toplevel)` of a
+  repository inside the roots, each followed by `&&`. A path appended to
+  the word (`"$D"/../x`), `+=`, `unset`, `read`/`mapfile`, a function or
+  alias, a PATH assignment, a script file named in the command,
+  `cd "$(cat f)"`, `cd -`, `$OLDPWD`, an uncaged shell and every other
+  mode keep the question.
 
-Not relaxed: the read-before-write of the edit tools, deletes the trash
-refusal cannot see (`find -delete`, `git clean`, `git checkout --`,
-`git restore`), `rm -rf` of the command's own `mktemp` directory under
-`/tmp` (outside the roots), and anything for a swarm member's reads.
+None of these applies to a swarm member (`DELFIN_SWARM_RUN`), whose cage
+decides, or to a locked scope. Not relaxed: the read-before-write of the
+edit tools, deletes the trash refusal cannot see (`find -delete`,
+`git clean`, `git checkout --`, `git restore`), and `rm -rf` of the
+command's own `mktemp` directory under `/tmp` (outside the roots). Known
+gaps: a copy of an outside file into the roots (`cat OUT/f > x`) can then
+be sent outward -- the session's copies are not tracked; an inline Python
+payload that deletes outside the roots (`shutil.rmtree('../x')`) is opaque
+to the text gates in every mode, as on main; only a cage holds it.
 
 ### 3. Isolation of the shell command
 
