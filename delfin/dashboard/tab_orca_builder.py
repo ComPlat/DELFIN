@@ -2403,6 +2403,7 @@ def create_tab(ctx):
                     # carried onto the new '!' line it writes an input ORCA
                     # reads as a DFT one. Dropped, and said -- not silently.
                     state['mlip_level_note'] = _mlip_note_text('', f'Level MLIP: the extra keywords "{manual_suffix.strip()}" were dropped from the keyword line.')
+                    manual_suffix = ''
                 text = re.sub(r'^!.*$', lambda _m: new_kw + manual_suffix,
                               text, count=1, flags=re.MULTILINE)
         state['last_auto_keywords'] = new_kw
