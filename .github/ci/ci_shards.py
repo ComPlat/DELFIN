@@ -17,9 +17,10 @@ Semantics
     assigned longest first to the shard with the least load so far (ties:
     path, then lowest shard index), which is deterministic for a given
     universe and durations file. A file the durations file does not know is
-    weighted with the median of the known files and assigned the same way:
-    a new file is always placed, and only moves the plan, which every shard
-    recomputes identically from the same commit.
+    weighted with the p95 (nearest rank) of the known durations -- see
+    UNMEASURED_QUANTILE -- and assigned the same way: a new file is always
+    placed, and only moves the plan, which every shard recomputes identically
+    from the same commit.
 
     Each shard collects the whole suite (shard_plugin.py), runs its own
     files and writes a report directory: meta.json, universe.txt,
@@ -29,6 +30,12 @@ Semantics
     disjoint by node id and by file and their union is the universe, every
     selected test finished and nothing else did, and pytest exited 0 in
     every shard. A missing report, file or field is a failure.
+
+    ``durations`` (the command that regenerates the weights) fails closed:
+    the reports go through the same ``verify`` the CI job runs, so a missing
+    report, a shard whose pytest exited non-zero, or a test that did not
+    finish refuses the write (exit 1, no JSON on stdout). A partial file
+    would silently book the shards it missed at the unmeasured weight.
 
 Rejected alternatives
     A planning job that collects once and hands file lists to the shards:
@@ -68,8 +75,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
-import statistics
 import sys
 from collections import Counter
 from pathlib import Path
@@ -78,6 +85,18 @@ HERE = Path(__file__).resolve().parent
 DURATIONS = HERE / "test-durations.json"
 
 REPORT_FILES = ("meta.json", "universe.txt", "selected.txt", "ran.txt")
+
+#: The rule a file with no measured duration is booked by: the nearest-rank
+#: quantile of the durations of the files being planned (see
+#: ``unmeasured_weight``). The median this replaced was measured against the
+#: corpus: hiding the K heaviest files (K=1..30,50) and scoring against the
+#: true durations, the median booked the worst shard at 1.33x its mean share,
+#: the p95 at 1.18x. It is not higher than the p95 because the fill is charged
+#: to every unmeasured file and to no shard alone: on this tree's 128
+#: unmeasured files a p95 fill overbooks the fast suite's estimated wall time
+#: by 11 %, the file maximum by 315 %, and the per-test-count alternative
+#: measured worse (1.31x spread, 18 % overbooking).
+UNMEASURED_QUANTILE = 0.95
 
 
 def file_of(nodeid: str) -> str:
@@ -90,13 +109,27 @@ def load_durations(path: Path | str = DURATIONS) -> dict[str, float]:
     return {str(k): float(v) for k, v in files.items()}
 
 
+def unmeasured_weight(files, durations: dict[str, float]) -> float:
+    """The seconds a file with no measured duration is booked at.
+
+    The nearest-rank ``UNMEASURED_QUANTILE`` of the durations known for the
+    files being planned, so the rule is stated in one place and both the
+    planner and its human-readable report use it. 1.0 s when nothing is known
+    at all. The median this replaced booked a new file at 0.07 s while the
+    heaviest unmeasured file in this repository takes 228 s.
+    """
+    known = sorted(durations[f] for f in files if f in durations)
+    if not known:
+        return 1.0
+    return known[math.ceil(UNMEASURED_QUANTILE * len(known)) - 1]
+
+
 def plan(files, durations: dict[str, float], shards: int) -> dict[str, int]:
     """Assign every file to one shard in 1..shards (longest first)."""
     if shards < 1:
         raise ValueError(f"shards must be >= 1, got {shards}")
     files = sorted(set(files))
-    known = [durations[f] for f in files if f in durations]
-    default = statistics.median(known) if known else 1.0
+    default = unmeasured_weight(files, durations)
     weight = {f: durations.get(f, default) for f in files}
     load = [0.0] * shards
     out: dict[str, int] = {}
@@ -239,6 +272,37 @@ def verify(root: Path | str, shards: int, sha: str | None = None):
     return problems, summary
 
 
+def _declared_shards(root: Path | str):
+    """The one shard count the reports under root declare, and problems.
+
+    ``verify`` needs to be told how many shards to expect; ``durations`` reads
+    it from the reports themselves rather than guessing (a wrong guess is how
+    a partial download was booked as a complete one). Returns (None,
+    problems) when the reports declare no single count.
+    """
+    root = Path(root)
+    if not root.is_dir():
+        return None, [f"{root}: no reports were downloaded"]
+    declared = set()
+    unreadable = []
+    for d in sorted(p for p in root.iterdir() if p.is_dir()):
+        p = d / "meta.json"
+        if not p.is_file():
+            unreadable.append(d.name)
+            continue
+        try:
+            declared.add(int(json.loads(p.read_text(encoding="utf-8"))["shards"]))
+        except (KeyError, TypeError, ValueError):
+            unreadable.append(d.name)
+    if unreadable:
+        return None, [f"{len(unreadable)} report(s) without a readable "
+                      f"shard count: {', '.join(unreadable[:5])}"]
+    if len(declared) != 1:
+        return None, [f"the reports declare no single shard count "
+                      f"(found {sorted(declared) or 'none'})"]
+    return declared.pop(), []
+
+
 def merged_durations(root: Path | str) -> dict[str, float]:
     out: dict[str, float] = {}
     for d in sorted(Path(root).iterdir()):
@@ -281,10 +345,11 @@ def main(argv=None) -> int:
             return 0
         tests = Counter(assignment[file_of(n)] for n in ids)
         known = [durations[f] for f in files if f in durations]
-        default = statistics.median(known) if known else 1.0
+        default = unmeasured_weight(files, durations)
         print(f"{len(ids)} tests in {len(files)} files, {a.shards} shards; "
               f"{len(files) - len(known)} files without a measured duration "
-              f"(weighted {default:.1f} s)")
+              f"(weighted {default:.1f} s, the p"
+              f"{round(UNMEASURED_QUANTILE * 100)} of the known)")
         print("shard  files  tests  tests_s  wall_min")
         for k in range(1, a.shards + 1):
             fs = [f for f in files if assignment[f] == k]
@@ -310,6 +375,16 @@ def main(argv=None) -> int:
         return 1 if problems else 0
 
     if a.cmd == "durations":
+        shards, declared_problems = _declared_shards(a.root)
+        if shards is None:
+            print("refusing to write durations: "
+                  + "; ".join(declared_problems[:10]), file=sys.stderr)
+            return 1
+        problems, _summary = verify(a.root, shards)
+        if problems:
+            print("refusing to write durations: "
+                  + "; ".join(problems[:10]), file=sys.stderr)
+            return 1
         merged = merged_durations(a.root)
         if not merged:
             print("no durations.json under " + a.root, file=sys.stderr)
