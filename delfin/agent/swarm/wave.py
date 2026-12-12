@@ -880,6 +880,16 @@ def _launch_resume(run: str, tid: str, *, note: str = "", fresh: bool = False,
         return {"run": run, "id": tid, "resumed": False, "why": "still running"}
     if stopped_by_a_person(run, tid) and not after_stop:
         return {"run": run, "id": tid, "resumed": False, "why": "stopped by a person"}
+    # The resume door asks the roster question too (roster): a member
+    # restarted on a model the endpoint stopped serving ends on the same 404
+    # at once. A model that cannot be answered about is started (fail-open).
+    from . import roster as _roster
+    _task = load_state(run)["agents"][tid].get("task") or {}
+    _why = _roster.held_by_roster(str(_task.get("provider") or ""),
+                                  str(_task.get("model") or ""))
+    if _why:
+        record(run, "start_refused", tid, why=_why[:200])
+        return {"run": run, "id": tid, "resumed": False, "why": _why}
     res = _last_result(Path(a["log"]))
     sid = "" if fresh else str(res.get("session_id") or "")
     task = dict(a["task"])
@@ -1593,6 +1603,11 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
     if wait_max <= 0.0:                   # documented "ceiling off" (S4)
         wait_max = math.inf
     wait_deadline = time.monotonic() + wait_max
+    # One listing per endpoint per start call, never per member: the pick
+    # condition runs on every turn of the wait loop below, and a set cleared
+    # inside it would go to the wire once per task per pass.
+    from . import roster as _roster
+    listed: dict = {}
     while True:
         st = load_state(run)
         queue = [t for t in tasks if t["id"] not in st["agents"]]
@@ -1645,6 +1660,12 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
                          and live.get(str(t.get("provider") or ""), 0)
                          < caps.get(str(t.get("provider") or ""), 10 ** 6)
                          and not held_by_mass_failure(str(t.get("model") or ""))
+                         # A model the endpoint no longer lists is not started
+                         # (roster): the session would end on its 404 at once.
+                         # The listing is read once per start call (``listed``).
+                         and not _roster.held_by_roster(
+                             str(t.get("provider") or ""),
+                             str(t.get("model") or ""), fetched=listed)
                          and _quota_room(str(t.get("provider") or ""))), None)
             # The MODEL's cap, one level below the provider's. A task whose
             # model is at its cap is not simply passed over: a sibling
@@ -1685,11 +1706,15 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
                         launched = True
         if not wait:
             if not launched:
+                # Nothing started: the roster gate says WHICH task it refused
+                # and why, so the run does not read as one that simply stopped.
+                _roster.refuse_start(run, queue, listed)
                 break
             continue
         if not launched:
             left = wait_deadline - time.monotonic()
             if left <= 0.0:
+                _roster.refuse_start(run, tasks, listed)
                 for t in tasks:
                     if t["id"] not in load_state(run)["agents"]:
                         record(run, "start_wait_timeout", t["id"], wait_max_s=wait_max)
