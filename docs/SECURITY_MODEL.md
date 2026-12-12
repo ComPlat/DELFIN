@@ -642,19 +642,32 @@ be sent outward -- the session's copies are not tracked; an inline Python
 payload that deletes outside the roots (`shutil.rmtree('../x')`) is opaque
 to the text gates in every mode, as on main; only a cage holds it.
 
-Known open items, the same on main and left to a separate change (the
-third review of this work; its S2, S6, S7 and M1-M8):
+Known open items, all the same on main, fixed on a separate branch
+(`fix/shell-gate-main-holes`):
 
-- A word that starts with a variable (`$TMPDIR/../x`, `$PWD/../x`,
-  `$OLDPWD/x`, `$USER/../..`) is never judged, read or write (M1).
-- An unbalanced brace (`-{/{1..3}a`, `{{a,b}`) is judged as written, while
-  bash expands its balanced part (S2).
-- A file descriptor opened by a numbered redirection (`3< F`, `0< F`) and
-  read back through `/proc/self/fd/N` is not judged as a read of F.
-- `/proc/self/cwd/...`, `/proc/self/root/...` and the other per-process
-  links are judged by the text, not by where they point.
-- A write through `/dev/..` (`echo x > /dev/../OUT/f`) is taken for a
-  device.
+- M1: a word that starts with a variable (`$TMPDIR/../x`, `$PWD/../x`,
+  `$OLDPWD/x`, `$USER/../..`) is never judged, read or write.
+- S2: an unbalanced brace (`-{/{1..3}a`, `{{a,b}`) is judged as written,
+  while bash expands its balanced part.
+- S6: a list-file option in a cluster (`date -uf F`, `file -bf F`) is not
+  seen, and the program prints the file.
+- S7: the `/proc/self` exemption is tested after `normpath`, so
+  `/proc/self/cwd/..`, `/proc/self/root/...` and the other per-process
+  links are judged by the text, not by where they point (a `..` that
+  climbs out of one is no longer exempt).
+- M2: `_is_ephemeral_sink` matches a prefix before resolving, so a write
+  through `/dev/..` (`echo x > /dev/../OUT/f`) is taken for a device.
+- M3: the write scanner does not see sed's `w`/`W` commands.
+- M4: an attached redirection (`cat<F`, `3<F <&3`) is not judged as a
+  read of F, nor a descriptor read back through `/proc/self/fd/N`.
+- M5: paths inside program text (`sed 'r F'`, awk `ARGV`/`getline`, a
+  `jq` import) are not judged.
+- M6: relative names after a `cd` that cannot be resolved are not judged
+  by the read scanner (a `cd` through a link is: as `/`).
+- M7: a link made earlier in the same command (`ln -s OUT l && cat l/f`)
+  is judged as the path it is before the command runs.
+- M8: a recursive reader that follows links inside the tree; closed for
+  bypass plain reads only (above).
 - An inline interpreter payload is opaque to the text gates (above).
 
 ### 3. Isolation of the shell command
