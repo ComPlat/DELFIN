@@ -6,12 +6,14 @@
 import path still reaches the same objects, a monkeypatch on the old path
 still bites (tested by driving the real `create_tab`), the size ratchet is
 lowered to the new size, the failing-id set of the 107 importing suites is
-identical to the base, and the repository invariant suites pass (1,715).
+identical to the base, and the repository invariant suites pass (1,746 on the
+final tree; 1,721 at the commit before the last report-only commits).
 
 Note on this file: `scratch/PR.md` is a tracked report of another work stream.
 Its previous content is recoverable unchanged at `origin/main:scratch/PR.md`.
-The same choice was made by arm sas-a1, whose report is `scratch/sas/PR.md`
-(committed on its branch).
+Arm sas-a1 made the same choice; its sas report is at
+`scratch/arms/sas-a1/sas/PR.md` (the older, unrelated report it also carried
+is `scratch/arms/sas-a1/PR.md`).
 
 ## Decision table
 
@@ -21,7 +23,7 @@ exactly one `Co-Authored-By:` line for the agent account):
 | item | decision | commit | reason |
 |---|---|---|---|
 | **PACKAGE sas** | **TAKE (land)** | `ecebb3ef9` | Test: `tests/test_the_moved_session_list_style_still_answers_on_the_old_path.py` (red on the base -- the module it imports does not exist there; green on this branch). Real-run probe: **`label-home`** (shows the section's home changed) and **`old-path-live`** (shows the old path stayed live). |
-| sas-a1: `session_list_style.py` (1,155 lines, 19 names), 5,485 -> 4,401 | **TAKE** | `ecebb3ef9` | The better-measured arm: it preserves a *rebinding* patch on the old path (`_LABEL_MAX`, `_DOT_CLASSES`, `_REGISTERED_INIT_JS`) through a run-time lookup, which is the hazard `delfin/agent/dev_map.py:865` documents; it moves 19 names vs 10, and its call graph shows 0 calls out of the section |
+| sas-a1: `session_list_style.py` (1,155 lines, 19 names), 5,485 -> 4,401 | **TAKE** | `ecebb3ef9` | The better-measured arm: it preserves a *rebinding* patch on the old path (`_LABEL_MAX`, `_DOT_CLASSES`, `_REGISTERED_INIT_JS`) through a run-time lookup, which is the hazard `delfin/agent/dev_map.py:869-871` documents; it moves 19 names vs 10, and its call graph shows 0 calls out of the section |
 | sas-a1: its test `test_the_moved_session_list_style_still_answers_on_the_old_path.py` | **TAKE, one test replaced** | `2d3acbe90` | Its last case read `inspect.getsource(create_tab)` for the moved names -- a mention, not a call. Replaced with a real `create_tab` build (adapted from sas-a2's stronger case) plus its control |
 | sas-a2: `session_chrome.py` (1,008 lines, 10 names), 5,485 -> 4,505 | **REJECT** (superseded) | n/a | Same section, but moves 10 names instead of 19 and does NOT preserve a rebinding patch: `session_dot`/`session_label`/`_register_init_js` read the new module's globals, so `monkeypatch.setattr(AS, "_LABEL_MAX", 10)` stops biting. Its own test only patches `_SIDEBAR_CSS` (read by `create_tab` in the old module's namespace), so it never exercises the gap |
 | sas-a2: `test_a_patch_on_the_old_path_changes_the_tab_create_tab_builds` | **TAKE (combined into a1's test file)** | `2d3acbe90` | The only arm that drives the product entry point. Combined with a1's split so the split is proven by a call, not by source text |
@@ -142,7 +144,22 @@ All on the finished tree unless a base copy is named.
 | Full fast suite `pytest -q -m "not slow" tests/` | see "Full suite" below | `scratch/runs/fullsuite_final.log` |
 | Tests on the final rebased tree: new test + `test_sessions_are_renamed_and_folders_completed.py` + size ratchet | **26 passed in 11.69s** | `scratch/runs/final_verify1.log` |
 | Repository invariants on the finished tree (syntax integrity, personal data, duplication census, tool catalogue, size ratchet, import-time cycles, RT-36) | **1721 passed in 285.81s** | `scratch/runs/invariants_final2.log` |
+| Same sweep re-run on the current HEAD commit | **1746 passed, 1 error in 314.04s** -- the error is not the code, see below | `scratch/runs/invariants_head_final.log` |
+| `tests/test_rt_36_..._siblings_branch_are_refused.py` alone on HEAD | **4 passed in 4.41s** | `scratch/runs/inv_rt36_alone.log` |
+| `tests/test_no_personal_data_is_committed.py` alone on HEAD | **18 passed in 22.32s** | `scratch/runs/inv_personal.log` |
+| Same sweep in an archive copy with no `.git` | 1 failed, 1745 passed, 1 error -- the personal-data scan fails closed without a git dir, which is its documented behaviour, not a defect of this branch | `scratch/runs/invariants_v6.log` |
 | Final sizes | `agent_sessions.py` 4,401 lines; `session_list_style.py` 1,155; budget row 4401 | `wc -l`, `grep` on the final tree |
+
+On the two non-green lines above: the `1 error` in the HEAD sweep is
+`tests/conftest.py:701` refusing because **two paths appeared in the checkout
+while the run was in progress** -- `scratch/trees/base_mb/_home/.delfin/
+geometry_classification_cache` and `.../swarm_jobs`, written by the
+full-suite driver that was running at the same time. That is the guard doing
+its job (a file changed under a running suite), not a code fault: run alone,
+both files pass (4 passed, 18 passed). The archive-copy run fails the
+personal-data check because a `git archive` has no `.git`; the scan refuses
+rather than passing on an empty answer, which is the fail-closed behaviour it
+is supposed to have.
 
 The 40 failures are pre-existing and host-dependent: the dashboard service
 refuses a connection made from an agent session's own process
@@ -264,7 +281,7 @@ load.
 - `delfin/agent/session_worktree.py` -- the earlier extraction out of this
   same file. Reused as the pattern for where a split module sits and for the
   one-way import; not as an interface (different section).
-- `delfin/agent/dev_map.py:865` `patch_sites` -- already measures which test
+- `delfin/agent/dev_map.py:869-871` `patch_sites` -- already measures which test
   files patch a symbol on its module path and states the hazard a re-export
   does not answer. Reused as the RULE; the `_own()` lookup is the fix it
   names.
