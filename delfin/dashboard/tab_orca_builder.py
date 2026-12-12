@@ -1477,6 +1477,8 @@ def create_tab(ctx):
             orca_mlip_preopt.value = False
             orca_mlip_preopt.disabled = False
             state['mlip_level_note'] = ''
+            orca_level_note.value = ''
+            state['mlip_level_note_suffix'] = ''
             _mlip_show(None)
             state['mlip_pre_inp'] = None
             state['mlip_paths'] = None
@@ -1497,7 +1499,6 @@ def create_tab(ctx):
         # Restore visual defaults after all fields have been reset.
         orca_uploaded_files_label.value = '<i>Drag & drop files here (e.g. .gbw, .xyz, .hess)</i>'
         update_orca_molecule_view()
-        update_orca_preview()
         update_orca_preview()
         state['last_auto_keywords'] = _build_keyword_line()
 
@@ -3331,6 +3332,11 @@ def create_tab(ctx):
                     widget.value = '' if val is None else str(val)
         finally:
             state['is_resetting'] = False
+        # The note belongs to the template's own level: an MLIP template
+        # must show the MLIP note, a DFT one must clear it -- even though
+        # the apply runs under is_resetting and the observers stay quiet.
+        state['mlip_level_note_suffix'] = ''
+        _on_level_change()
         body = payload.get('inp_body')
         if isinstance(body, str) and body.strip():
             # Restore the manually edited settings body verbatim and append a
