@@ -142,6 +142,7 @@ All on the finished tree, `python3 -m pytest -q -p no:randomly --no-header
 | every test file importing `delfin.agent.swarm` (176 files, `scratch/int/consumers.txt`) | **22 failed, 2131 passed, 19 skipped, 3 xfailed in 1164.35s** (`scratch/int/logs/consumers-final.log`) |
 | those 22, run on the `origin/main` copy | **22 failed, 75 passed in 110.80s** (`scratch/int/logs/base-3files.log`) — the failing-id set is **byte-identical** (`diff` empty, 22 each), so every one is pre-existing, in `test_the_land_gate_refuses_a_branch_without_its_proof.py` (20), `test_the_land_gate_cannot_be_final_without_a_clean_result.py` (1) and `test_a_branch_another_member_moved_is_recorded.py` (1) |
 | ruff, CI's gated selection `F821,F811,F601,F402,F823` on the changed files | **All checks passed** |
+| repository-wide invariants (`test_no_personal_data_is_committed`, `test_no_secrets_are_committed`, `test_every_capability_has_a_caller`, `test_every_capability_is_measured`, `test_the_foundation_gate_cannot_be_weakened_in_place`) | **70 passed in 90.72s** (`scratch/int/logs/invariants.log`) |
 
 The 113-vs-120 difference is exactly the seven new cases: the same nine
 consuming files, plus this package's file on the branch. The 22 consumer
@@ -150,8 +151,8 @@ this change's.
 
 ## What I did NOT do, and why
 
-* **I did not re-measure the operator's real waves root.** `/home/…/delfin-swarm`
-  is outside the allowed workspace roots; every read is refused. The 126 s / 97 s
+* **I did not re-measure the operator's real waves root.** It lives outside the
+  allowed workspace roots; every read is refused. The 126 s / 97 s
   are quoted from the package, and every number here is on a synthetic copy of
   the same shape. The probe `tick-idle-cost` is the real run that would measure it.
 * **I did not take a2's mechanism.** It measured worse than the base on the same
