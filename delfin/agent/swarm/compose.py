@@ -151,7 +151,8 @@ Ask for it instead, in scratch/realrun.json:
                  "turns": 30}]}
 
 At most three probes; name [a-z0-9-]; prompt at most 2000 characters;
-"workspace": "repo" gives the run a copy of the branch's tree instead of
+"workspace": "repo" gives the run a git repository checked out at the
+side's commit (its own object store, no remote) instead of
 an empty directory; turns at most 40. Each probe runs on your base AND on
 your branch HEAD, same prompt and model, fresh HOME each, so the pair is a
 before/after. A probe must show the change: a question whose answer
