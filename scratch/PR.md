@@ -63,8 +63,8 @@ bundle: main already forwards `--repeats` to `review_repeats.main`, so the
 wiring is in place and the package only had to make that boundary read back.
 
 **The commit messages are the ones CI accepts.** Every commit in the PR range
-(seven from the package and the merge, plus two writing this report) carries
-exactly one `Co-Authored-By:` line for the agent account and
+(the package's six, the merge that lands them, and the commits writing this
+report) carries exactly one `Co-Authored-By:` line for the agent account and
 no `Agent:` trailer. The commit path in this environment appends a second
 co-author line and an `Agent: <wave>/<member>` line to every `git commit` it
 wraps (including `--amend`), and CI's required hygiene step refuses the second
