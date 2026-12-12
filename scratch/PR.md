@@ -17,8 +17,21 @@ is `scratch/arms/sas-a1/PR.md`).
 
 ## Decision table
 
-Final stack, rebased onto origin/main `67bc05906` (`9` commits, each with
-exactly one `Co-Authored-By:` line for the agent account):
+Final stack, based on origin/main `67bc05906` (`19` commits, each with
+exactly one `Co-Authored-By:` line for the agent account).
+
+**On the base.** `origin/main` has moved 88 commits ahead since this branch
+was cut. It does not touch any file this package changes -- main still has
+`delfin/dashboard/agent_sessions.py` at 5,485 lines with no
+`session_list_style.py`, and the only overlap is the shared
+`tests/fixtures/module_size_budget.txt` where other packages changed *their*
+rows. A rebase was attempted twice and stopped on `scratch/PR.md`: main
+deleted that path at `e47da8e81` (its message: "Keep the arm's report under
+its own name"), so every later commit that touches the report conflicts.
+The rebase also invalidates every control below, which is pinned to
+`67bc05906` and re-copied by `git archive` for each comparison. The branch
+is therefore left on its measured base; a lander rebasing it only has to
+keep this file.
 
 | item | decision | commit | reason |
 |---|---|---|---|
