@@ -233,6 +233,8 @@ _KINDS = {
     "classifier_allow":  ("✅", "Action classifier allowed an unasked command (no isolation)"),
     "classifier_error":  ("⚠️", "Action classifier gave no verdict"),
     "classifier_held":   ("⏸️", "Held: watcher could not judge, nobody to ask"),
+    # The second opinion's own set-up raised: a leaving action asks/waits.
+    "classifier_unchecked": ("⚠️", "Action classifier could not be consulted"),
     # Bypass with no classifier at all: a publish/upload/drop held.
     "classifier_absent_hold": ("⏸️", "Held: no action classifier in this bypass session"),
     # Off the auto-allow list, no isolation layer, nobody to ask.

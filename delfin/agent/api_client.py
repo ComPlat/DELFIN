@@ -11007,6 +11007,8 @@ _DEFAULT_PATH_PROTECTED_GLOBS: tuple[str, ...] = (
     # it decides which variables a child process sees and what a tool
     # result may carry, and was guarded here while it lived above.
     "delfin/agent/scrub.py",
+    # What the second opinion does without a verdict (moved 2026-12-12).
+    "delfin/agent/watcher_floor.py",
     "delfin/agent/kit_confirm.py",
     "delfin/agent/engine.py",
     "delfin/dashboard/tab_agent.py",
@@ -16474,13 +16476,6 @@ _BYPASS_HIGH_RISK_BASH = re.compile(r"""(?x)
   | \btruncate\s+-s\s*0\b
 """)
 
-# The bypass floor without a classifier (_no_watcher_floor) leaves these
-# programs to the deny list, the cage and the delete rules, and holds an
-# scp/rsync only when an operand names a host (`host:path`,
-# `user@host:path`, `rsync://...`), not a copy between local paths.
-_FLOOR_LEAVES_TO_DELETE_RULES = frozenset({
-    "rm", "find", "shred", "truncate", "dd", "mkfs", "unlink"})
-_REMOTE_OPERAND_RE = re.compile(r"(?:[\w.-]+@)?[\w.-]+:(?!//)|\w+://")
 
 # Writes that keep the second look under Bypass wherever they land: a file
 # that configures git or runs hooks. Files that instruct an agent (skills,
@@ -23849,104 +23844,15 @@ class _DocToolExecutor:
         return self._classifier_second_opinion(
             perms, name, args, effective_mode(perms))
 
-    def _no_watcher_floor(
-        self, perms: "KitToolPermissions", name: str, args: dict, mode: str,
-        why: str,
-    ) -> Optional[str]:
-        """The bypass floor when no classifier exists to give a verdict.
+    def _no_watcher_floor(self, perms, name, args, mode, why):
+        """The no-classifier floor (watcher_floor.no_watcher_floor)."""
+        from . import watcher_floor as _wf
+        return _wf.no_watcher_floor(self, perms, name, args, mode, why)
 
-        Input: a shell action the rules allowed, the mode, and why there is
-        no classifier ("it is switched off", "no classifier model is
-        attached"). Output: None to let the rule result stand, else the
-        refusal the model reads.
-
-        Under bypassPermissions a shell command whose program is in the
-        outward or uncommitted-work part of the high-risk class
-        (_BYPASS_HIGH_RISK_BASH: publishing -- git push, gh pr/release/
-        repo/api --, uploads -- curl/wget sending data, scp/sftp/rsync to
-        a host --, and git commands that drop uncommitted work) is asked
-        when someone can be asked and refused with the route that works
-        when nobody can -- what the classifier failing already does for
-        it, so an absent classifier is no weaker than a broken one. Read
-        on each simple command's words (_command_words), program first:
-        ``echo 'gh pr merge later'`` publishes nothing.
-
-        Not held: a push or pull request the user asked for in this turn
-        (the push grant is the user's own verdict on exactly the question
-        the classifier would ask); a copy between local paths; deletes
-        (rm, find -delete, shred, truncate, dd), which stay with the deny
-        list, the cage and the delete rules -- holding them would refuse
-        every `rm -f` and `find . -delete` of a bypass session that runs
-        without a classifier. Other modes, and actions that are not shell
-        commands, keep the rule result: there the dialogs and the mode's
-        own rules are the second look.
-
-        Rejected: the broader "leaves the workspace" rule a classifier
-        outage uses. A user who switched the classifier off chose no
-        second look on routine work; under it every command off the
-        auto-allow list would ask or be refused.
-        """
-        try:
-            if mode != "bypassPermissions" or _bare_tool_name(name) not in (
-                    "bash", "bash_background"):
-                return None
-            cmd = str(args.get("command") or "")
-            blanked = _prose_blanked(cmd)
-            if not _BYPASS_HIGH_RISK_BASH.search(blanked):
-                return None
-            granted = bool((perms.push_grants or {}).get("push"))
-            held = []
-            for words in _command_words(blanked):
-                if not words or words[0] in _FLOOR_LEAVES_TO_DELETE_RULES:
-                    continue
-                if words[0] in ("scp", "rsync") and not any(
-                        _REMOTE_OPERAND_RE.match(w) for w in words[1:]):
-                    continue
-                seg = shlex.join(words)
-                if not _BYPASS_HIGH_RISK_BASH.match(seg):
-                    continue
-                if granted and (_is_git_push(seg) or _GH_PR_CREATE_RE.search(seg)
-                                or _GH_PR_MERGE_RE.search(seg)):
-                    continue
-                held.append(seg)
-            if not held:
-                return None
-            seg = " ".join(held[0].split())[:120]
-        except Exception:
-            return None
-        if re.match(r"git\b", seg) and not re.search(r"\bpush\b", seg):
-            route = ("save the uncommitted work first (a commit on a branch "
-                     "of your own, or `git diff > <name>.patch`)")
-        else:
-            route = ("keep the result local (committed on a branch of your "
-                     "own) and name what should be published or sent")
-        _record_security_event(
-            "classifier_absent_hold", "bash", f"{seg[:80]} ({why})",
-            blocked=perms.confirm_callback is None)
-        cmd = str(args.get("command") or "")
-        if perms.confirm_callback is None:
-            return (
-                f"blocked: `{seg}` publishes, uploads or drops "
-                "uncommitted work, and no action classifier judges this "
-                f"bypass session ({why}), so nobody looks at it before it "
-                f"runs. Instead, {route}; name the step in your report if "
-                "it is still needed.")
-        try:
-            ok = bool(_ask_confirm(perms, "bash", {"command": cmd},
-                "[NO ACTION CLASSIFIER]\n"
-                f"Bypass runs this command unasked only behind the action "
-                f"classifier's second look, and there is none ({why}).\n\n$ "
-                + cmd))
-        except Exception as exc:
-            return f"confirm_callback raised: {exc}"
-        if ok:
-            return None
-        if self._confirm_timed_out(perms):
-            return ("approval for this command TIMED OUT — the user is away, "
-                    f"this is not a refusal. Do not run it now; {route}.")
-        perms.record_denied_action("bash", cmd)
-        return (f"user denied '{cmd[:120]}'. Do NOT retry it or reach the "
-                "same effect another way." + self._said_why(perms))
+    def _unjudged(self, perms, name, args, mode, exc):
+        """The set-up-raised floor (watcher_floor.unjudged)."""
+        from . import watcher_floor as _wf
+        return _wf.unjudged(self, perms, name, args, mode, exc)
 
     def _classifier_second_opinion(
         self, perms: Optional["KitToolPermissions"], name: str, args: dict,
@@ -23990,8 +23896,8 @@ class _DocToolExecutor:
             action = _classifier_action(name, args)
             if _ac.is_plain_read(action):
                 return None
-        except Exception:
-            return None
+        except Exception as exc:
+            return self._unjudged(perms, name, args, mode, exc)
         import hashlib
         base = action["tool"]
         bypass = mode == "bypassPermissions"
