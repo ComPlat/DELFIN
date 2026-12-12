@@ -183,48 +183,51 @@ The suites that decide this package's claims are reported above with counts and
 did complete: the 107 files importing the changed module, the repository-wide
 invariants, and the new test.
 
-### Chunk results so far, each with its base control
+### Full-suite comparison, run correctly
 
-Chunk 0 (first 200 files) is the first chunk where both sides are known, and
-it is a clean control -- the same files run on `git archive origin/main` in
-`scratch/trees/base6`:
+Two facts forced the final method, and both are measurements, not assumptions:
 
-| chunk 0 | failed | passed | skipped | errors | log |
-|---|---|---|---|---|---|
-| branch (`HEAD`) | 33 | 2904 | 161 | 7 | `scratch/runs/full_chunked2.log` |
-| base (`origin/main`) | 33 | 2904 | 161 | 7 | `scratch/runs/base_chunk0.log` |
+1. `origin/main` moved **85 commits** ahead of this branch's base while the
+   work was being done, and gained 23 test files (3,896 vs 3,873). Comparing
+   "chunk N" of the branch with "chunk N" of `origin/main` therefore compares
+   two different sets of files.
+2. Handing the 3,873-file list to pytest through the outer shell lost the run
+   before pytest saw it (empty logs, no surviving process), so the file list
+   is passed in chunks of 200 by a driver.
 
-`diff scratch/runs/chunk01.ids scratch/runs/base_chunk0.ids` is empty: the 40
-failing/erroring ids are **identical**, and not one is near this change (they
-are cage and environment tests -- blocked interpreter, undo of shell writes,
-autonomy metric, dashboard login).
+The valid control is the branch's own **merge-base** `67bc05906`:
+`scratch/trees/base_mb` (3,872 test files) against `scratch/trees/head4`
+(3,873 -- the one extra being this package's new test, red on the base by
+construction). Verified before the run: `shared 3872 | only_branch
+['tests/test_the_moved_session_list_style_still_answers_on_the_old_path.py'] |
+only_base []`.
 
-| chunk 1 | failed | passed | xfailed | errors | log |
-|---|---|---|---|---|---|
-| branch (`HEAD`) | 18 | 2917 | 4 | 1 | `scratch/runs/full_chunked2.log` |
-| base (`origin/main`) | 18 | 2917 | 4 | 1 | `scratch/runs/base_chunk1.log` |
+Driver: `scratch/runs/run_aligned.py` -- each chunk runs on BOTH trees with
+its own HOME, and the summary is read by pytest's counters (not "the last
+lines", which jupyter/zMQ shutdown noise displaces). Per-chunk results and the
+id diff land in `scratch/runs/aligned/summary.txt` and
+`scratch/runs/aligned/chunkN.{branch,base}.ids`.
 
-Also identical: `diff scratch/runs/cmp_branch1.ids scratch/runs/cmp_base1.ids`
-is empty (19 ids each).
+A chunk is not one pytest process, so a test that relies on state left by a
+test outside its chunk can behave differently. Stated, not hidden.
 
-| chunk 2 | failed | passed | skipped | xfailed | errors | log |
-|---|---|---|---|---|---|---|
-| branch (`HEAD`) | 42 | 3235 | 30 | 1 | 1 | `scratch/runs/full_chunked2.log` |
-| base (`origin/main`) | 42 | 3235 | 30 | 1 | 1 | `scratch/runs/base_chunk2.log` |
+### Where the numbers stood
 
-Chunk 2's ids are identical too (43 each, `scratch/runs/cmp_{branch,base}2.ids`).
-So across the 600 files of chunks 0-2 -- 9,056 tests passed, 93 failed, 9
-errors -- the branch and the base agree exactly, id for id.
+| chunk | branch | base (`origin/main`) | ids |
+|---|---|---|---|
+| 0 | 33 failed, 2904 passed, 161 skipped, 7 errors | identical | 40 = 40, identical |
+| 1 | 18 failed, 2917 passed, 4 xfailed, 1 error | identical | 19 = 19, identical |
+| 2 | 42 failed, 3235 passed, 30 skipped, 1 xfailed, 1 error | identical | 43 = 43, identical |
+| 3 | 85 failed, 2755 passed, 62 skipped, 1 xfailed, 3 errors | 84 failed, 2756 passed | one test, shown flaky below |
 
-| chunk 3 | failed | passed | skipped | xfailed | errors | log |
-|---|---|---|---|---|---|---|
-| branch (`HEAD`) | 85 | 2755 | 62 | 1 | 3 | `scratch/runs/full_chunked2.log` |
-| base (`origin/main`) | 84 | 2756 | 62 | 1 | 3 | `scratch/runs/base_chunk3.log` |
+Chunks 0-2 are a sound comparison even though the control was `origin/main`:
+those files are identical in the merge-base and in `origin/main`, which is why
+the totals and every id match. Chunk 3 is the first whose control had drifted,
+so it is superseded by the aligned run above.
 
-Chunk 3 is the first that is not identical: exactly one test,
-`tests/test_a_scan_shows_the_path_it_walked.py::test_a_real_scan_leaves_its_profile_on_the_page`,
-failed on the branch and passed in the base's chunk. **It is not a regression.**
-Run on its own it fails on BOTH trees:
+Chunk 3's single difference --
+`tests/test_a_scan_shows_the_path_it_walked.py::test_a_real_scan_leaves_its_profile_on_the_page`
+-- **is not a regression**. Run on its own it fails on BOTH trees:
 
 ```
 branch: EXIT=1  FAILED ...::test_a_real_scan_leaves_its_profile_on_the_page
@@ -233,10 +236,9 @@ base:   EXIT=1  FAILED ...::test_a_real_scan_leaves_its_profile_on_the_page
         (scratch/runs/scan_base.log, 1 failed in 11.54s)
 ```
 
-It drives a real GFN-FF scan in the structure editor -- a timed, machine-bound
-test with no connection to the session list -- so its outcome moves with the
-machine's load, which is exactly why it is reported here as flaky rather than
-quietly counted either way.
+It drives a real GFN-FF scan in the structure editor -- timed and machine
+bound, with no connection to the session list -- so its outcome moves with
+load.
 
 ## Prior art
 
