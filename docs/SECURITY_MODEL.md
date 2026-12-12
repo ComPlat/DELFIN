@@ -481,6 +481,67 @@ journal keeps it), and the order of a model's own words -- the shared
 refusal addendum tells every role to name the consequence before it runs
 or asks, and nothing checks that it did.
 
+#### What `bypassPermissions` runs unasked, and what it still refuses
+
+Bypass is the mode nobody answers, so its gates are those of a careful
+engineer in their own checkout (`delfin/agent/bypass_scope.py`). Measured
+against the audit log of bypass sessions (2026-12-09..12), these run
+without a question or a watcher verdict:
+
+- **Reads anywhere** outside the roots (`bypass_scope.reads_anywhere`, in
+  `_check_read_access`), after the secret globs, process and device files,
+  the masked directories, the user's deny rules and the user's refusals of
+  the session. DELFIN's state directory (`~/.delfin`) and the home secrets
+  a cage masks (`sandbox.home_secret_paths`) stay refused. A swarm member
+  (`DELFIN_SWARM_RUN`) and a locked scope do not get this: their cage or
+  folder decides what they see.
+- **Shell writes inside the roots** need no prior `read_file`
+  (`bypass_scope.shell_write_needs_read`): `sed -i`, `>`, `cp`, a
+  formatter. The overlay, the shell change journal and the trash refusal
+  above keep what they replace restorable or refuse it. The edit tools
+  (`write_file`, `edit_file`, `multi_edit`, `apply_patch`) keep
+  read-before-write in every mode; other modes keep it for the shell too.
+- **`rm` inside the roots**, `-rf` included
+  (`bypass_scope.in_root_delete_rest`): every target literal (a glob only
+  in the last component), strictly inside a writable root, not a root or
+  an ancestor of one, not inside `.git` or the trash and undo store, not a
+  link; a `cd` before it only to a literal directory, no subshell, group,
+  `if`, `eval` or `env -C`; no earlier command other than a look, `cp`,
+  `mkdir` or `touch` that names the target (`mv x d/ && rm -rf d` moves
+  files into it first). The deny list and the high-risk class
+  then judge the rest of the command, and the trash refusal still holds
+  each target. Still refused: `/`, `~`, `$HOME`, `.`, `..`, a root by its
+  absolute path, anything outside the roots (`/tmp` included), `.git`,
+  variables, substitutions, braces, `sudo rm`, `xargs rm`,
+  `--no-preserve-root`, and `rm -rf` in every other mode.
+- **Workspace commands when the watcher times out.** An interpreter under
+  an environment manager's directory (`~/micromamba/envs/x/bin/python`) was
+  read as the installer `micromamba` (`_CAGED_INSTALLER_RE` now names the
+  program, the path's last component), so every such pytest run left the
+  workspace and failed closed on a timeout. Commands that leave
+  (`_LEAVING_BASH`), heavy computation, installers, listeners and the
+  high-risk class (`git checkout --`, `git restore`, `git clean`,
+  `find -delete`, uploads, publishing) still fail closed.
+- **`git apply` / `patch` after a `cd`.** `patch_targets` follows a
+  literal `cd` and reads the patch and its targets where the command will
+  be; the targets pass the write gate. A `cd` it cannot follow (a
+  variable, a substitution, `cd -`, a subshell, `pushd`/`popd`) makes a
+  later patch unknowable, which is refused -- before, the patch was read
+  from the start directory, which could be a different file. A `< file`
+  is opened where the command starts, not in `patch -d DIR`.
+- **A module run in a directory the command made**
+  (`bypass_scope.unknown_dir_is_made_here`): under a cage, `python -m X`
+  or an inline payload's imports after `cd` into `$(mktemp -d ...)`, a
+  variable assigned once from it, or, as the first directory change,
+  `$(git rev-parse --show-toplevel)` of a repository inside the roots. A
+  script file named in the command, `cd "$(cat f)"`, `cd -`, `$OLDPWD`, an
+  uncaged shell and every other mode keep the question.
+
+Not relaxed: the read-before-write of the edit tools, deletes the trash
+refusal cannot see (`find -delete`, `git clean`, `git checkout --`,
+`git restore`), `rm -rf` of the command's own `mktemp` directory under
+`/tmp` (outside the roots), and anything for a swarm member's reads.
+
 ### 3. Isolation of the shell command
 
 `api_client._bash_isolation_argv` decides how a shell command is run.
