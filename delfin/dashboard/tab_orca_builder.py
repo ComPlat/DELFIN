@@ -1204,17 +1204,41 @@ def create_tab(ctx):
             print(f'Warning: {warning}')
         return verdict
 
-    def _mlip_method_provenance_record(job_type):
-        """The mlip_method provenance record for the input being saved."""
+    def _mlip_method_provenance_record(job_type, inp_content=None):
+        """The mlip_method provenance record for the input being saved.
+
+        ``inp_content`` is the text being saved: when it carries a
+        ``%method`` block, its ``Ext_Params`` string is what the record
+        keeps -- the record describes the job that was written, so a
+        hand-edited parameter (``--device cuda`` instead of the built
+        ``--device cpu``) is recorded as it is in the input, not as the
+        tab would have built it.
+        """
         paths = _mlip_paths(fresh=True)
         detected = detect_orca_mlips()
         solvent_info = solvent_params(
             orca_solvent.value if orca_solvation_type.value != 'None' else None,
             paths.get('xtb_cmd'))
-        return mlip_method_provenance(
+        record = mlip_method_provenance(
             orca_method.value, job_type, paths['progext'],
             detected.get('version') or None, 'cpu', solvent_info,
             xtb_cmd=paths.get('xtb_cmd'))
+        written = _mlip_ext_params_in(inp_content)
+        if written is not None:
+            record['ext_params'] = written
+        return record
+
+    def _mlip_ext_params_in(inp_content):
+        """The ``Ext_Params`` string in the saved text, or None."""
+        if not inp_content:
+            return None
+        held = re.search(r'%method\b.*?\nend|%method\b.*?end',
+                         inp_content, flags=re.DOTALL | re.IGNORECASE)
+        if not held:
+            return None
+        params = re.search(r'Ext_Params\s+"([^"]*)"',
+                           held.group(0), flags=re.IGNORECASE)
+        return params.group(1) if params else None
 
     def _mlip_provenance_record():
         parsed = read_final_input(_mlip_final_text())
@@ -2574,7 +2598,7 @@ def create_tab(ctx):
         if orca_level.value == 'MLIP':
             try:
                 provenance_record = _mlip_method_provenance_record(
-                    orca_job_type.value)
+                    orca_job_type.value, inp_content)
             except ValueError as exc:
                 print(f'Error: MLIP provenance could not be built: {exc}')
                 return None
