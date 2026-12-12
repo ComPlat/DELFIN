@@ -274,6 +274,22 @@ commit:
   `ImportError: cannot import name 'structure_viewer_fullscreen'`;
 - on this branch: **7 passed, exit 0**.
 
+Recorded on the finished tree: `scratch/records/final-redgreen.log`.
+
+The probe's log carries real **tool calls** on the files this branch changed,
+not just prose about them (extracted from the `.jsonl` records):
+
+```
+branch: read_file  structure_viewer_fullscreen.py   3 calls
+        read_file  molecule_viewer.py               2 calls
+        bash       molecule_viewer.py               2 calls
+base  : read_file  molecule_viewer.py               3 calls
+        grep_file  molecule_viewer.py               2 calls
+```
+
+The base run reaches `molecule_viewer.py` and never the new module — it does not
+exist there, which is the change. The branch run reaches both.
+
 Two further probes are in `scratch/realrun.json`
 (`old-path-still-serves`, `viewer-tests-pass`); they are supporting evidence,
 not the row above.
@@ -301,3 +317,50 @@ claim the branch makes.
 to open and quote `delfin/dashboard/molecule_viewer.py` and
 `delfin/dashboard/structure_viewer_fullscreen.py` — two of the three files this
 branch changed. `viewer-tests-pass` executes a test file this branch adds.
+
+## Real runs — what they showed
+
+Made outside my cage on the base (`6f3454363`) and on this branch HEAD, same
+prompt and model, a fresh HOME and workspace each.
+Records: `scratch/realrun/summary.md` plus one `.jsonl` per probe and side in
+`scratch/realrun/`. Every pair ran to `stop=done` with `error=""` — no probe
+recorded an error.
+
+| Probe | Side | Prediction | What the run showed | Match |
+|---|---|---|---|---|
+| `locate-fullscreen-section` | base | definitions inside `molecule_viewer.py`; no `structure_viewer_fullscreen.py` | cited the three accessors at `molecule_viewer.py:6801/6806/6811`; **zero** occurrences of `structure_viewer_fullscreen.py` | **as predicted** |
+| `locate-fullscreen-section` | branch | definitions in `structure_viewer_fullscreen.py`, import path unchanged | cited `structure_viewer_fullscreen.py:23/548/776/781/786`; **7** occurrences of the module, and still named the tabs' import as `from ... .molecule_viewer` | **as predicted** |
+| `old-path-still-serves` | base | all five names resolve; 8,037 lines | reported `8037 lines (wc -l)` | **as predicted** |
+| `old-path-still-serves` | branch | same objects via `__getattr__`; 7,289 lines | `from-import is same object: True True True True True`, `css() length: 23531`, `bootstrap() length: 9756`, unknown name still raises `AttributeError`, `7289 delfin/dashboard/molecule_viewer.py`, `804` in the new module | **as predicted** |
+| `viewer-tests-pass` | base | new file absent; the other three pass | `ERROR: file or directory not found: tests/test_the_fullscreen_sheet_is_one_module_the_old_path_still_serves.py`; three files → **29 passed** | **as predicted** |
+| `viewer-tests-pass` | branch | all four pass, 7 in the new file | `7 passed`, `21 passed`, `2 passed`, `6 passed` → **36 passed, 0 failed, 0 skipped**, every file exit 0 | **as predicted** |
+
+**No prediction was contradicted, so there is nothing to fix from the runs and
+no un-run fix to declare.** The base/branch difference is exactly the claim:
+the definitions moved, the line count fell 8,037 → 7,289, and every old import
+path and every viewer test is unchanged.
+
+I spot-checked the probes' citations against the real files rather than
+trusting the agent text — all exact:
+
+- `scratch/base-at-6f3454363/delfin/dashboard/molecule_viewer.py:6801/6806/6811`
+  are the three accessor `def`s; the new module is **ABSENT** there; the file is
+  **8,037** lines.
+- this branch: `molecule_viewer.py:6044` starts the explanatory comment, `:6060`
+  `_FULLSCREEN_NAMES`, `:6070` `def __getattr__`, `:6081` the `AttributeError`;
+  `structure_viewer_fullscreen.py:23/548/776/781/786` are the two constants and
+  the three functions.
+- the four caller sites (`tab_calculations_browser.py:88`,
+  `tab_orca_builder.py:50`, `tab_remote_archive.py:76`, `tab_submit.py:55`) are
+  **byte-identical on both trees** — the import path did not change, as claimed.
+
+Two caveats I am not hiding:
+
+- Probe 3 ran in a workspace that is not a git repository, so the base run could
+  only report the new test as "not found", not why. The *why* is proven
+  independently in `## Proof: base copy, run by me` above, in a real `git
+  archive` copy of the base: 5 failed, 2 passed, `ImportError: cannot import name
+  'structure_viewer_fullscreen'`.
+- The base agent in probe 2 appended a self-check caveat listing the four caller
+  sites as unsupported. I verified all four by hand (above); they are correct,
+  so the caveat is a false alarm from the agent's own verifier, not a defect.
