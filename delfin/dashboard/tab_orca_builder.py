@@ -2499,12 +2499,10 @@ def create_tab(ctx):
         # stale pre-switch anchor turns the model's own keywords (ExtOpt)
         # into a phantom "dropped" suffix on the next refresh.
         state['last_auto_keywords'] = new_kw
-        # One compose per rebuild, at the end. The drop lives in state:
-        # THIS rebuild sets it when it drops, and clears it when it does
-        # not -- so the note names a drop once, and the next refresh
-        # (nothing dropped again) stops repeating it.
-        if not dropped_here:
-            state['mlip_level_note_suffix'] = ''
+        # One compose per rebuild, at the end. The drop lives in state and
+        # stays there until the level leaves MLIP, reset or a template
+        # clears it -- a refresh that does not drop must not wipe the note
+        # a previous rebuild rightly showed.
         _mlip_level_note_compose()
 
         new_pal = f'%pal\n  nprocs {orca_pal.value}\nend'
