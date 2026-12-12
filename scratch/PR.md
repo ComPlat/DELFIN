@@ -160,7 +160,7 @@ All on the finished tree unless a base copy is named.
 | Repository invariants: syntax integrity, personal data, duplication census, tool catalogue, size ratchet, import-time cycles | **1715 passed in 266.89s** | `scratch/runs/invariants_branch.log` |
 | Import-time cycle set alone | 16 passed | `scratch/runs/cycles_branch.log` |
 | Lint, CI's gated selection `F821,F811,F601,F402,F823` | exit 0 (one pre-existing `noqa` warning in an untouched file) | `scratch/runs/ruff_branch.log` |
-| Full fast suite `pytest -q -m "not slow" tests/` | see "Full suite" below | `scratch/runs/fullsuite_final.log` |
+| Full fast suite `pytest -q -m "not slow" tests/` | **NOT COMPLETED** -- 4 of 20 chunk pairs ran, 0 new-on-branch; see "Full suite" below | `scratch/runs/aligned/summary.txt` |
 | Tests on the final rebased tree: new test + `test_sessions_are_renamed_and_folders_completed.py` + size ratchet | **26 passed in 11.69s** | `scratch/runs/final_verify1.log` |
 | Repository invariants on the finished tree (syntax integrity, personal data, duplication census, tool catalogue, size ratchet, import-time cycles, RT-36) | **1721 passed in 285.81s** | `scratch/runs/invariants_final2.log` |
 | Same sweep re-run on the current HEAD commit | **1746 passed, 1 error in 314.04s** -- the error is not the code, see below | `scratch/runs/invariants_head_final.log` |
@@ -265,12 +265,15 @@ branch does not, so the id it names is a test that errored on the base and
 passed on the branch. Neither direction that would matter appears:
 `new_on_branch` is **0 in all four chunks**.
 
-**Status: the aligned driver has completed 4 of 20 chunks and is still
-running** (`scratch/runs/aligned.progress.log`, driver
-`scratch/runs/run_aligned.py`, job id 6277e7ad). At ~20 minutes per chunk pair
-the whole run needs about six hours. Do not quote a total from it until
-`scratch/runs/aligned/summary.txt` ends with the driver's `done`; the
-per-chunk lines above are results, the absence of later ones is not.
+**Status: the aligned driver stopped after 4 of 20 chunks** and is no longer
+running (`bash_status` on job `6277e7ad`: `running: false`, exit code unknown
+because the job outlived the process that started it). So the full
+`-m "not slow"` suite **was not completed**: 4 of 20 chunks ran, and **no
+chunk reported a single test that is new-on-branch**. That is a partial
+result, not a green suite, and the remaining 16 chunks are not covered by
+anything here. Driver `scratch/runs/run_aligned.py`, per-chunk lines in
+`scratch/runs/aligned/summary.txt`; the absence of chunks 4-19 is not
+evidence about them.
 
 ### Where the numbers stood
 
