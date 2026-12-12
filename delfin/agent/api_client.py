@@ -33,6 +33,7 @@ from . import text_files as _text_files
 from . import edit_engine as _edit_engine
 from . import tool_args as _tool_args
 from . import tool_output_hygiene as _hygiene
+from . import trash_paths as _trash_paths
 from .harness_rows import (
     HarnessRow as _HarnessRow, HarnessText as _HarnessText,
     harness_row as _harness_row, is_harness_row as _is_harness_row,
@@ -12562,8 +12563,8 @@ class KitToolPermissions:
             return False
 
     def find_root_for(self, resolved: Path) -> Optional[Path]:
-        """Return the WRITABLE workspace root that contains ``resolved``, or None."""
-        for root in self.all_workspace_roots():
+        """Return the WRITABLE workspace root (or root's trash) holding ``resolved``, or None."""
+        for root in (*self.all_workspace_roots(), *_trash_paths.drop_roots(self)):
             try:
                 resolved.relative_to(root)
                 return root
@@ -12602,7 +12603,7 @@ class KitToolPermissions:
 
     def find_readable_root_for(self, resolved: Path) -> Optional[Path]:
         """Return any reachable (readable) root containing ``resolved``, or None."""
-        for root in self.all_readable_roots():
+        for root in (*self.all_readable_roots(), *_trash_paths.of(self)):
             try:
                 resolved.relative_to(root)
                 return root
@@ -18902,17 +18903,17 @@ class _DocToolExecutor:
         roots left out are named once per session. Never raises."""
         try:
             roots, left = _overlay_roots(perms)
-            if not roots:
-                return None
             from . import overlay_workspace as _ow
-            plan = _ow.prepare(roots)
-            if plan is None:
-                return None
+            plan = _ow.prepare(roots) if roots else None
             sid = str(getattr(perms, "task_session_id", "") or "")
+            # With no overlay at all the notes go with this command's
+            # result (_journal_shell_changes) instead of with a plan.
+            notes = (plan.notes if plan is not None
+                     else _OVERLAY_UNSAID.setdefault(sid, []))
             for root, why in left.items():
                 if (sid, root) not in _OVERLAY_SAID:
                     _OVERLAY_SAID.add((sid, root))
-                    plan.notes.append(
+                    notes.append(
                         f"{root}: shell changes there are not run over the "
                         f"overlay ({why}); the change journal and the trash "
                         "rule hold there instead")
@@ -18991,7 +18992,8 @@ class _DocToolExecutor:
         the real roots), then the git config watch (a program entry the
         command added to the repository's config is undone), then the
         file journal of the roots no overlay held."""
-        notes: list[str] = []
+        notes: list[str] = _OVERLAY_UNSAID.pop(
+            str(getattr(perms, "task_session_id", "") or ""), [])
         plan = getattr(snap, "overlay", None)
         if plan is not None:
             snap.overlay = None             # applied once
@@ -27173,7 +27175,8 @@ class _DocToolExecutor:
                         "path looks local but does not stay local. This "
                         "session works only inside that folder."
                     )})
-                strays = _bash_paths_outside(scan, perms.workspace)
+                strays = [s for s in _bash_paths_outside(scan, perms.workspace)
+                          if not _trash_paths.is_own_trash(s, perms)]
                 if strays:
                     _record_security_event(
                         "locked_scope_bash", "bash", cmd[:80], blocked=True)
@@ -32468,6 +32471,7 @@ class _GitWatchOnly:
 
 #: (session, root) whose "not overlaid" reason was already said.
 _OVERLAY_SAID: set = set()
+_OVERLAY_UNSAID: dict = {}     # session -> reasons not yet shown
 
 
 def _overlay_roots(perms) -> "tuple[list[str], dict]":
@@ -32899,13 +32903,9 @@ def _seatbelt_argv(plain: list[str], perms, extra_write=()) -> list[str]:
                                                    "HTTP_PROXY", "HTTPS_PROXY")]
         except Exception:
             mode = "none"
-    # The undo store and the overlay layers of each root, made or not yet.
-    try:
-        from . import overlay_workspace as _ow
-        undo_dirs = [p for r in perms.all_workspace_roots()
-                     for p in _ow.protected(Path(r).resolve())]
-    except Exception:
-        undo_dirs = []
+    # The undo store and the overlay layers of each root, made or not yet;
+    # a profile that could not name them is not built.
+    undo_dirs = _trash_paths.denied(perms)
     prof = _sb.profile(write_roots=roots + [tmp], hide=_home_secret_paths(),
                        allow_sockets=roots + [tmp], net_mode=mode, proxy_port=port,
                        write_deny=hook_dirs + undo_dirs)
@@ -33300,19 +33300,9 @@ def _undo_store_binds(perms) -> list[str]:
     """bwrap options binding each root's undo store and overlay layers
     (``overlay_workspace.protected``) read-only, where they exist: what
     ``undo_changes`` restores from is out of reach of every command, run
-    over the overlay or not. The trash's day folders stay writable (the
-    trash refusal tells the agent to move a file there). Never raises."""
-    out: list[str] = []
-    try:
-        from . import overlay_workspace as _ow
-        for r in perms.all_workspace_roots():
-            for p in _ow.protected(Path(r).resolve()):
-                if os.path.isdir(p) and not os.path.islink(p) and \
-                        not os.path.islink(os.path.dirname(p)):
-                    out += ["--ro-bind-try", p, p]
-    except Exception:
-        pass
-    return out
+    over the overlay or not. The trash's day folders are writable
+    (``trash_paths.writable``). An error fails the cage's construction."""
+    return _trash_paths.cage_binds(perms)
 
 
 def _undo_store_refusal(resolved, tool: str) -> Optional[str]:
@@ -33320,18 +33310,11 @@ def _undo_store_refusal(resolved, tool: str) -> Optional[str]:
     root's undo store or overlay layers; None elsewhere. In every mode:
     the originals there are what undo_changes renames back, and DELFIN
     changes them itself, outside every cage."""
-    try:
-        from . import overlay_workspace as _ow
-        if not _ow.is_protected(resolved):
-            return None
-    except Exception:
+    if not _trash_paths.is_protected(resolved):
         return None
     _record_security_event("undo_store_write", tool, str(resolved)[:160],
                            blocked=True)
-    return ("error: '.delfin-trash/.undo' and '.delfin-trash/.layers' hold "
-            "what undo_changes restores from; no tool writes there. To take "
-            "a change back, call undo_changes. To put a file aside, move it "
-            "into the trash's day folder (.delfin-trash/<UTC date>/).")
+    return _trash_paths.store_refusal(resolved)
 
 
 def _in_process_cage(argv: list[str], run_cwd, perms=None) -> list[str]:
@@ -34159,6 +34142,7 @@ def _bash_isolation_argv(
     cmd = _commit_trailer_rewrite(cmd)
     plain = ["/bin/bash", "-c", cmd]
     _announce_child_network()
+    extra_write = (*extra_write, *_trash_paths.writable(perms))  # outside the roots
     # The --isolate override (set once per process by `delfin-agent
     # --isolate`) comes before the settings file on purpose: a
     # session-scoped choice must not have to write a setting that outlives
@@ -34465,8 +34449,7 @@ def _bash_isolation_argv(
                 # workspace roots and the paths a program needs, nothing
                 # of other users or of the rest of the home directory.
                 fs_part = []
-                for r in roots + [str(Path(p).resolve()) for p in extra_write] \
-                        + ["/tmp"]:
+                for r in _write_binds + ["/tmp"]:
                     fs_part += ["--write", r]
                 for h in _home_secret_paths():
                     # The cage's /tmp is a fresh tmpfs: a host path under it

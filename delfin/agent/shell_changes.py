@@ -20,8 +20,8 @@ are read, and one whose bytes came out identical is not a change.
 Bounds, each said rather than silently applied:
 
 * ``.git``, ``__pycache__`` and ``.delfin`` subdirectories, and the undo
-  store and layers in ``.delfin-trash`` (``overlay_workspace``), are not
-  walked (git internals, bytecode, the agent's own state); a directory
+  store and layers of an in-workspace trash (``trash_paths.LEGACY``), are
+  not walked (git internals, bytecode, the agent's own state); a directory
   with more than ``MAX_ENTRIES_PER_DIR`` entries is not walked either.
 * a root with more than ``MAX_FILES_PER_ROOT`` files, or whose walk
   takes longer than ``MAX_WALK_SECONDS``, is not tracked; the note says
@@ -64,6 +64,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Optional
 
+from . import trash_paths as _tp
+
 MAX_FILES_PER_ROOT = 20_000
 MAX_ENTRIES_PER_DIR = 5_000
 MAX_WALK_SECONDS = 2.0
@@ -72,10 +74,11 @@ MAX_HELD_BYTES = 64 * 1024 * 1024        # all held pre-images together
 MAX_HASH_BYTES = 64 * 1024 * 1024        # post-image hashed for the guard
 
 _SKIP_DIR_NAMES = frozenset({".git", "__pycache__", ".delfin"})
-# DELFIN's undo store and overlay layers inside a root's trash
-# (overlay_workspace): changed by DELFIN, never a command's change.
-_TRASH = ".delfin-trash"
-_STORE_NAMES = frozenset({".undo", ".layers"})
+# The undo store and overlay layers of the in-workspace trash an earlier
+# version left in a root: DELFIN's, never a command's change. The current
+# ones lie outside every root (trash_paths).
+_TRASH = _tp.LEGACY
+_STORE_NAMES = frozenset(_tp.LEGACY_STORES)
 
 _Sig = tuple  # (size, mtime_ns, ino, ctime_ns)
 
