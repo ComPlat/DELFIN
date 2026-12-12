@@ -56,11 +56,11 @@ Searched before adding anything:
 | existing definition | reused? |
 |---|---|
 | `qm_runtime.get_user_qm_tools_root()` (`qm_runtime.py:157`) and `clear_resolver_cache()` (`qm_runtime.py:519`) | **reused** — the fixture patches the getter and clears the resolver cache around each test, which is the case that docstring names. No second reset written. |
-| `runtime_setup.get_user_qm_tools_dir()` (`runtime_setup.py:500`) | **reused** — the second spelling of the same path; patched so `stage_packaged_qm_tools()` (`runtime_setup.py:1193`) lands in the test's root. |
+| `runtime_setup.get_user_qm_tools_dir()` (`runtime_setup.py:500`) | **reused** — the second spelling of the same path; patched so the staging function (`runtime_setup.py:1188`, which calls it at `:1193`) lands in the test's root. |
 | `_isolate_user_state` (`tests/conftest.py:1497`) | **not reused for the redirect** — its table covers writable `~/.delfin` sinks; the tool root is read during resolution, not written. Its "a test that already moved `Path.home` keeps its own home" step-aside is copied. |
 | `child_env` (`tests/conftest.py:336`) | **reused** — the child-pytest test builds its environment with it rather than a hand-rolled `os.environ` copy. |
 | `tests/test_a_proxy_in_the_environment_does_not_hide_egress.py` (`_run_child`, `:74`) | **reused as the shape** — `PYTHONPATH` pinned to the repo and `tests/`, the same fix the lander applied at `d8e50d921`. |
-| `qm_tools_root` fixture from the package's own arm | **reused as written** — creates `bin/` ready for stubs. |
+| `qm_tools_root` fixture from the integrator's own arm | **reused as written** — creates `bin/` ready for stubs. |
 
 No new definition was added to `delfin/`; nothing here duplicates a product
 helper.
@@ -230,8 +230,8 @@ duty measured red on `origin/main` and green on the branch.
 | probe | prediction |
 |---|---|
 | `test-root-fixture` | **branch**: names `_the_host_qm_tools_root_stays_out_of_the_test`, quotes the `monkeypatch.setattr` on `get_user_qm_tools_root`, names `@pytest.mark.real_qm_tools_root` with a TAXONOMY row, names `runtime_setup.get_user_qm_tools_dir` and says it is redirected, and its pytest run ends `9 passed`. **Base**: the test file does not exist, so the run ends in an error naming a missing file, and there is no fixture to name. |
-| `installer-call-chain` | **branch**: reaches `stage_packaged_qm_tools` -> `get_user_qm_tools_dir` at `runtime_setup.py:1193`, says the suite gets a per-test directory via an **attribute** patch, and -- the point of `cd60a6155` -- says the `Installs into ...` line (`tab_settings.py:4345`) is *not* reached because `tab_settings` holds a by-name import. **Base**: traces the same call chain but says the suite writes into the developer's real home, because there is no fixture. |
-| `qm-check-in-a-test` | **branch**: `python -m delfin qm_check xtb` outside pytest reports the packaged root; the assistant names the fixture as what differs inside the suite. **Base**: same CLI output, but nothing in `tests/conftest.py` isolates it, so the probe has no fixture to name and no new test to run. |
+| `installer-call-chain` | **branch**: reaches the staging function (`runtime_setup.py:1188`) -> `get_user_qm_tools_dir` at `runtime_setup.py:1193`, says the suite gets a per-test directory via an **attribute** patch, and -- the point of `cd60a6155` -- says the `Installs into ...` line (`tab_settings.py:4345`) is *not* reached because `tab_settings` holds a by-name import. **Base**: traces the same call chain but says the suite writes into the developer's real home, because there is no fixture. |
+| `qm-check-in-a-test` | **branch**: `python -m delfin qm_check xtb` outside pytest reports the bundled root; the assistant names the fixture as what differs inside the suite. **Base**: same CLI output, but nothing in `tests/conftest.py` isolates it, so the probe has no fixture to name and no new test to run. |
 
 ## Real runs: what they measured
 
