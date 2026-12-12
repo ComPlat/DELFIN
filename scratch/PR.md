@@ -5,8 +5,11 @@ one shared module `delfin/dashboard/calc_table.py` now holds each of the seven
 listed mechanisms once, every old closure name survives as a thin call, the
 duplication census drops from **126 clusters / 274 copies to 110 / 242**
 (families 114 → 113), the suites consuming the three tabs give *identical*
-counts before and after, and a real-page test drives both old call sites
-through the shared helper.
+counts before and after, a real-page test drives both old call sites through the
+shared helper, and **both real-run probes met their prediction** — the base
+answering "there is no shared function" and the branch "both delegate to one
+function", the base finding two different preset normalisers and the branch one
+with the tab's default as an argument.
 
 ddt-a2 is **rejected** — it wrote a second, parallel module and rewired nothing
 (its own report says so). None of it is in this branch.
@@ -17,11 +20,20 @@ rebased onto each, and every number below was re-measured on the final one. The
 whole verification is one command, `bash scratch/verify.sh`, whose output is
 `scratch/logs/verify-run.txt`.
 
+After the real runs `origin/main` advanced once more, to `c7a2bf67e`. I did
+**not** rebase onto it, deliberately: `git diff --name-only 67bc05906..origin/main`
+names 72 files (the `gibbs_profile` package and its tests) and **none of them is
+one of my eight** (`comm -12` on the two file lists is empty), so a rebase would
+move HEAD away from the exact tree the real runs measured for no behavioural
+change. `git merge-tree --write-tree origin/main HEAD` exits 0, so the branch
+still merges cleanly onto the current main.
+
 | commit | what it holds |
 |---|---|
 | `b0a708263` | `calc_table.py`, the three tabs rewired, size-ratchet rows lowered |
 | `bba5d591c` | the lowered census fixture and the proof test |
 | `6334b884f` | this report and `scratch/realrun.json` |
+| `ea6f606bc` | this report re-measured against the final base |
 
 Proof test file: `tests/test_the_table_toolkit_is_one_mechanism.py`
 Real-run probes: `table-reader-one-place`, `preset-default-type`
@@ -262,6 +274,73 @@ now passed to the one `calc_table.normalize_column_defs`, named as an argument. 
 branch run that reports one default for both tabs would contradict the two tests
 that pin the difference and would be a regression, not a success.
 
+## The real runs: both probes met their prediction
+
+Made outside my cage, base `origin/main` and branch HEAD, same prompt and model,
+fresh HOME and workspace each. `scratch/realrun/summary.md` plus one `.jsonl` per
+probe and side in `scratch/realrun/`.
+
+| probe | side | stop | calls | in tok | out tok | s | error |
+|---|---|---|---|---|---|---|---|
+| `table-reader-one-place` | base | done | 28 | 830101 | 9698 | 742 | — |
+| `table-reader-one-place` | branch | done | 13 | 418319 | 2872 | 204 | — |
+| `preset-default-type` | base | done | 23 | 604103 | 5800 | 280 | — |
+| `preset-default-type` | branch | done | 13 | 636494 | 2802 | 223 | — |
+
+No probe recorded an error, and each branch log names `calc_table.py`, a file
+only this branch has (`grep -o 'calc_table\.py' scratch/realrun/*branch*.jsonl`
+→ 8 and 19 hits; zero on either base log).
+
+**`table-reader-one-place` — prediction met, both sides.**
+
+The base answered *"## Direct answer: there is no shared function … Both tabs
+define **their own** `_extract_values` closure, and neither imports the other"*,
+located the two bodies at `tab_calculations_browser.py:12074` and
+`tab_remote_archive.py:4136`, and quoted the browser's opening
+`typ = col_def.get('type', 'regex')` with its own regex/JSON handling. It also
+said it found no table module in `delfin/dashboard/` — which is exactly the
+base state, and it declined to name one rather than invent it.
+
+The branch answered *"## Shared, not independent — both delegate to one
+function"*, citing `calc_table.py:429`, the one-line bodies at
+`tab_calculations_browser.py:11602-11603` and
+`tab_remote_archive.py:3943-3944`, and the identical call
+`col_values = [_extract_values(c, content, json_data) for c in cols]` at
+`:11759` / `:4241`. Every one of those citations I re-read on the finished tree
+and they hold.
+
+**`preset-default-type` — prediction met, both sides, including the part I
+expected to be tempting to get wrong.**
+
+The base answered `text` on the browser (`:11709`) and `regex` on the remote
+archive (`:4297`), passed to two *different* local normalisers. It also found a
+real inconsistency I had not predicted: within the local tab the "add column"
+button appends `{'type': 'regex', …}` (`:12190`) while a preset column with no
+type becomes `text`.
+
+The branch answered the *same defaults* — `'text'` at
+`tab_calculations_browser.py:11457`, `'regex'` at `tab_remote_archive.py:3916` —
+and correctly reported that both now go to the one
+`calc_table.parse_table_preset_text(..., default_type=...)`
+(`:11517-11519` / `:4035-4037`), with the default applied inside
+`normalize_column_defs` at `calc_table.py:478`. It then ran
+`tests/test_the_table_toolkit_is_one_mechanism.py` itself: **19 passed**.
+
+That is the before/after the package needed: the *behaviour* is unchanged and the
+*mechanism* is now in one place. A branch run that had reported one default for
+both tabs would have been a regression against the two tests that pin the
+difference; it reported the difference, and named the argument that carries it.
+
+**The pre-existing add-column inconsistency is preserved, not silently fixed.**
+The base has `'regex'` hardcoded at `tab_calculations_browser.py:12190` and
+`tab_remote_archive.py:4434`; the branch has the same `'regex'` at `:11655` and
+`:4090`. And the base's `_default_table_col_defs` hardcoded `'regex'` at
+`tab_remote_archive.py:4231`; on the branch that closure is
+`calc_table.default_column_defs(_TABLE_COL_DEFAULT_TYPE)` with
+`_TABLE_COL_DEFAULT_TYPE = 'regex'`, so the remote archive still starts its
+table with a `regex` column and the browser still starts with `text`. Same
+behaviour, one definition.
+
 ---
 
 ## What I did NOT do, and why
@@ -318,3 +397,6 @@ that pin the difference and would be a regression, not a success.
 | ruff, CI selection, final | `ruff check delfin/ tests/ --select F821,F811,F601,F402,F823` | **All checks passed** | `scratch/logs/ruff3.txt` |
 | census, base | `python -m delfin.dev_cli dup` inside the base extraction | **126 clusters, 274 copies, families 5/114** | `scratch/logs/verify-base-dup.txt` |
 | census, branch | `python -m delfin.dev_cli dup` | **110 clusters, 242 copies, families 5/113** | `scratch/logs/verify-branch-dup.txt` |
+| proof test, re-run after the real runs | `pytest tests/test_the_table_toolkit_is_one_mechanism.py -q -p no:randomly` | **19 passed** in 13.59 s | `scratch/logs/post-run-recheck.txt` |
+| census ratchet, re-run after the real runs | `pytest tests/test_the_duplication_census_freezes_its_number.py -q -p no:randomly` | **29 passed** in 168.48 s | `scratch/logs/post-run-recheck.txt` |
+| merge onto the then-current main | `git merge-tree --write-tree origin/main HEAD` | **exit 0**, and the two diffs share no file | recorded in this report, HEAD `ea6f606bc` vs main `c7a2bf67e` |
