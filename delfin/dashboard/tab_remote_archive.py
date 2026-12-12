@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 from . import output_guard
+from .json_path import split_json_path
 
 import base64
 import csv as _csv
@@ -3936,46 +3937,13 @@ def create_tab(ctx):
         return normalized.lstrip(".")
 
     def _json_split_path(path):
-        parts = []
-        buf = []
-        bracket_depth = 0
-        quote = None
-        escaped = False
-        for ch in path:
-            if quote is not None:
-                buf.append(ch)
-                if escaped:
-                    escaped = False
-                    continue
-                if ch == "\\":
-                    escaped = True
-                elif ch == quote:
-                    quote = None
-                continue
-            if ch in ("'", '"') and bracket_depth > 0:
-                quote = ch
-                buf.append(ch)
-                continue
-            if ch == "[":
-                bracket_depth += 1
-                buf.append(ch)
-                continue
-            if ch == "]":
-                if bracket_depth > 0:
-                    bracket_depth -= 1
-                buf.append(ch)
-                continue
-            if ch == "." and bracket_depth == 0:
-                token = "".join(buf).strip()
-                if token:
-                    parts.append(token)
-                buf = []
-                continue
-            buf.append(ch)
-        tail = "".join(buf).strip()
-        if tail:
-            parts.append(tail)
-        return parts
+        """Split JSON path by dots while preserving bracket expressions.
+
+        The mechanism is ``delfin.dashboard.json_path.split_json_path``: this
+        closure was one of two identical copies the duplication census
+        recorded as a clone cluster.
+        """
+        return split_json_path(path)
 
     def _json_parse_value(raw):
         token = str(raw).strip()

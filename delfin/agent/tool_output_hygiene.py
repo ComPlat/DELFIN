@@ -141,7 +141,16 @@ def _segments(cmd: str) -> list[list[list[str]]] | None:
     """``cmd`` as segments (split on ``&&``, ``||``, ``;``, newline), each a
     list of pipeline stages, each a word list; quotes respected. None when
     the command holds anything a read does not: a redirection other than
-    ``2>/dev/null`` / ``2>&1``, a background ``&``, or a subshell."""
+    ``2>/dev/null`` / ``2>&1``, a background ``&``, or a subshell.
+
+    A DIFFERENT question from ``shell_words._scan_segments``, which is why it
+    is not a member of that merge: this one keeps the pipeline STAGES apart
+    (``a | b`` -> ``[[['a'], ['b']]]``, not two flat segments), and answers
+    ``None`` for anything that is not a plain read rather than describing it.
+    ``None`` is the answer the caller acts on, so a shared walk that returned
+    a segment list for ``a &`` or ``a > b`` would turn a refusal into a
+    reading. Compared side by side (``scratch/dss/seg_probe.py``).
+    """
     cmd = _HARMLESS_REDIRECT_RE.sub(" ", cmd)
     lex = shlex.shlex(cmd.replace("\n", " ; "), posix=True,
                       punctuation_chars=True)

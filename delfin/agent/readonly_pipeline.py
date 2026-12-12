@@ -41,6 +41,7 @@ import re
 # imports nothing else from ``delfin.agent``), so asking it here does not
 # widen this module's import graph.
 from .shell_words import _git_calls
+from .shell_words import READONLY, _scan_segments
 
 #: Commands that cannot write to a file or start a program on their own,
 #: so they are read-only for any flags/arguments once shell redirection
@@ -186,49 +187,15 @@ def _strip_quotes(s: str) -> str:
 def _split_segments(cmd: str) -> list[str]:
     """Split on unquoted ``|``, ``;``, ``&&``, ``||`` and newlines.
 
-    A slower, standalone sibling of the gate's splitter -- this module
-    must not depend on api_client internals. Operators inside single or
-    double quotes (a grep pattern ``'a|b'``, ``git log -p ';'``) stay
-    intact. Empty segments are dropped.
+    The mechanism is ``shell_words._scan_segments`` -- this module was the
+    second copy of it (its own words: "a slower, standalone sibling of the
+    gate's splitter"). The policy is the one this function implemented:
+    operators inside single or double quotes (a grep pattern ``'a|b'``,
+    ``git log -p ';'``) stay intact, a ``;;`` case separator ends a segment,
+    a here-document is NOT consumed (this reader never did), and empty
+    segments are dropped.
     """
-    segs: list[str] = []
-    buf: list[str] = []
-    q: str | None = None
-    i, n = 0, len(cmd)
-    while i < n:
-        c = cmd[i]
-        if c == "\\" and q != "'" and i + 1 < n:
-            buf.append(cmd[i:i + 2])
-            i += 2
-            continue
-        if q is not None:
-            buf.append(c)
-            if c == q:
-                q = None
-            i += 1
-            continue
-        if c in ("'", '"'):
-            q = c
-            buf.append(c)
-            i += 1
-            continue
-        if cmd[i:i + 2] in ("||", "&&", ";;"):
-            if "".join(buf).strip():
-                segs.append("".join(buf))
-            buf = []
-            i += 2
-            continue
-        if c in ("|", ";", "\n"):
-            if "".join(buf).strip():
-                segs.append("".join(buf))
-            buf = []
-            i += 1
-            continue
-        buf.append(c)
-        i += 1
-    if "".join(buf).strip():
-        segs.append("".join(buf))
-    return segs
+    return _scan_segments(cmd, READONLY)
 
 
 def _command_of(segment: str) -> str:

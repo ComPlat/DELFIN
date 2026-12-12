@@ -29,17 +29,14 @@ maintainer, a fetch, a status are unaffected by this rule).
 from __future__ import annotations
 
 import os
-import shlex
 import subprocess
 from pathlib import Path
 from typing import Iterable, Optional
 
 from . import safe_git
+from .shell_words import _scan_shlex_words
 
 ENV = "DELFIN_SHARED_CHECKOUT"
-_SEPARATORS = {";", "&&", "||", "|", "&", "\n"}
-
-
 def _git(cwd, *args: str) -> subprocess.CompletedProcess:
     return safe_git.run(args, cwd, timeout=15)
 
@@ -73,20 +70,15 @@ def shared_checkouts(env=None) -> list[Path]:
 
 
 def _segments(command: str) -> list[list[str]]:
-    try:
-        lex = shlex.shlex((command or "").replace("\n", " ; "), posix=True,
-                          punctuation_chars=";&|")
-        lex.whitespace_split = True
-        toks = list(lex)
-    except ValueError:
-        return []
-    segs: list[list[str]] = [[]]
-    for t in toks:
-        if t in _SEPARATORS or set(t) <= set(";&|"):
-            segs.append([])
-        else:
-            segs[-1].append(t)
-    return [s for s in segs if s]
+    """Each command of *command* as words, quotes respected.
+
+    The mechanism is ``shell_words._scan_word_segments``: this function was
+    the third copy of a ``shlex``-based splitter in the tree. The policy is
+    the one it implemented -- ``;``, ``&``, ``|`` and a newline separate, a
+    quoted operator stays inside its word, and ``comments`` is off so a ``#``
+    in a path is not read as a comment.
+    """
+    return _scan_shlex_words(command)
 
 
 def _moves(words: list[str], cwd: Path) -> Optional[tuple[Path, str]]:

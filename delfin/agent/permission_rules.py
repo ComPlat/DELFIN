@@ -676,7 +676,16 @@ def _words(segment: str) -> list:
 def _segments(cmd: str, depth: int = 0) -> list:
     """Word lists of every command a shell line may run, over-split on
     purpose: operators, substitutions and grouping split it, and a word
-    with whitespace (an ``sh -c`` body, an ``eval`` string) is split again."""
+    with whitespace (an ``sh -c`` body, an ``eval`` string) is split again.
+
+    NOT routed through ``shell_words._scan_word_segments``, and the census
+    family is what prompted the question. That walk is QUOTE-AWARE by design,
+    so ``grep 'a|b' f`` stays one command there; a deny rule must see the
+    ``b`` as well, because the quoting is the attacker's choice, not the
+    shell's. Merging them would make this reader see FEWER commands -- the
+    fail-open direction for the one family whose job is to refuse. Compared
+    side by side over seven shapes (``scratch/dss/perm_probe.py``).
+    """
     out = []
     pieces = re.split(r"\|\||&&|\$\(|<\(|>\(|[;|&\n\r()`{}]", str(cmd or ""))
     for piece in pieces:

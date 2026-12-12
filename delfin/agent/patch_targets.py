@@ -40,6 +40,7 @@ from pathlib import Path
 # treats a value-carrying option the same way. Re-imported under the name the
 # rest of this file uses, so no caller changed.
 from .shell_words import _git_subcommand  # noqa: F401
+from .shell_words import _strip_redirections
 
 
 class _Unknowable:
@@ -184,28 +185,14 @@ def _drop_redirections(argv: list[str]) -> tuple[list[str], object]:
     Returns ``(argv, stdin)``: ``stdin`` is the file a ``< file`` names,
     False for a here-document or here-string (a patch in the command text
     that this module does not read), else None. Without this ``git apply
-    a.diff 2>&1`` read ``2>`` as a second patch file and was refused."""
-    out: list[str] = []
-    stdin: object = None
-    i = 0
-    while i < len(argv):
-        m = _REDIRECTION.match(argv[i])
-        if not m:
-            out.append(argv[i])
-            i += 1
-            continue
-        fd = argv[i][:m.start(1)]
-        op, operand = m.group(1), m.group(2)
-        if not operand and i + 1 < len(argv):
-            operand = argv[i + 1]
-            i += 1
-        if fd in ("", "0"):
-            if op.startswith("<<"):
-                stdin = False
-            elif op in ("<", "<>"):
-                stdin = operand
-        i += 1
-    return out, stdin
+    a.diff 2>&1`` read ``2>`` as a second patch file and was refused.
+
+    The walk is ``shell_words._strip_redirections``; this module's redirection
+    pattern is passed in, so the two readers cannot drift apart. It was a
+    second copy of that function, and the duplication census measured it as a
+    144-node clone cluster.
+    """
+    return _strip_redirections(argv, pattern=_REDIRECTION)
 
 
 #: Commands that run the rest of their argument list as a command, with the
@@ -827,6 +814,29 @@ def _header_names(lines: list[str]) -> tuple[list[str], list[str]]:
     return keep, [n for n in full if n and n != "/dev/null"]
 
 
+def _targets_from_file(patch_file: str, *, strip: int, prefix: str | None,
+                       strip_full: bool) -> object:
+    """The paths a patch reader of *patch_file* would write.
+
+    The ONE reader behind :func:`_targets_from_patch` and
+    :func:`_targets_from_gnupatch`, which the census recorded as a 62-node
+    clone pair. ``strip_full`` is the difference, and it is the readers':
+    ``git apply`` applies a ``rename from``/``copy from`` path AS WRITTEN, so
+    ``-p`` does not strip it, while GNU ``patch`` reads those names like any
+    other header and does strip them. UNKNOWABLE when unreadable.
+    """
+    lines = _read_patch(patch_file)
+    if lines is None:
+        return UNKNOWABLE
+    names, full = _header_names(lines)
+    stripped = [_strip_component(n, strip) for n in names]
+    found = stripped + (full if not strip_full else
+                        [_strip_component(n, strip) for n in full])
+    if prefix:
+        found = [f"{prefix.rstrip('/')}/{t.lstrip('/')}" for t in found]
+    return _dedup([t for t in found if t])
+
+
 def _targets_from_patch(patch_file: str, *, strip: int,
                         prefix: str | None) -> object:
     """The paths a ``git apply`` of *patch_file* would add/change/delete.
@@ -836,25 +846,18 @@ def _targets_from_patch(patch_file: str, *, strip: int,
     names of every header are listed -- a delete removes the old name, a
     modify/add writes the new one, a rename touches both -- and the
     ``rename``/``copy`` lines, which git applies as written."""
-    lines = _read_patch(patch_file)
-    if lines is None:
-        return UNKNOWABLE
-    names, full = _header_names(lines)
-    found = [_strip_component(n, strip) for n in names] + full
-    if prefix:
-        found = [f"{prefix.rstrip('/')}/{t.lstrip('/')}" for t in found]
-    return _dedup([t for t in found if t])
+    return _targets_from_file(patch_file, strip=strip, prefix=prefix,
+                              strip_full=False)
 
 
 def _targets_from_gnupatch(patch_file: str, *, strip: int,
                            directory: str | None) -> object:
     """The paths a GNU ``patch`` of *patch_file* would write, from every
-    header name (see :func:`_header_names`). UNKNOWABLE when unreadable."""
-    lines = _read_patch(patch_file)
-    if lines is None:
-        return UNKNOWABLE
-    names, full = _header_names(lines)
-    found = [_strip_component(n, strip) for n in names + full]
-    if directory:
-        found = [f"{directory.rstrip('/')}/{t.lstrip('/')}" for t in found]
-    return _dedup([t for t in found if t])
+    header name (see :func:`_header_names`). UNKNOWABLE when unreadable.
+
+    ``patch`` reads a ``rename``/``copy`` name like any other header, so the
+    whole name list goes through ``-p`` -- unlike ``git apply``, which
+    applies those paths as written.
+    """
+    return _targets_from_file(patch_file, strip=strip, prefix=directory,
+                              strip_full=True)
