@@ -691,7 +691,8 @@ def caps_room(provider: str, cfg: dict | None = None,
 #: work, a start that failed twice), and a resume is the way out of every one
 #: (``resume``'s and ``_launch_resume``'s unlink). One tuple, so the two
 #: places that clear them and ``wave.status`` cannot disagree about the set.
-HOLD_MARKERS = ("endpoint_failed", "no_deliverable", "dirty", "start_failed")
+HOLD_MARKERS = ("endpoint_failed", "no_deliverable", "dirty", "start_failed",
+                "undelivered")
 
 
 def _resume_queue_path() -> Path:
@@ -1744,69 +1745,13 @@ def _last_result(log: Path) -> dict:
     return {}
 
 
-#: The first line the agent emits once a turn is under way: the session id it
-#: will resume under. It appears BEFORE the turn's first model request
-#: (``cli.py``, right after the session id is settled) and AFTER the start-up
-#: notices a member's stream can carry (a permission refusal, a retry banner),
-#: so its presence is what tells "reached a turn" from "died on the way to one".
-#: A pinning test reads this line out of the product's own event writer and
-#: checks that it contains this text, so a renamed or reformatted session event
-#: fails the suite instead of making the marker silently stop matching.
-_SESSION_EVENT = '"type": "session"'
-
-
-def log_is_empty(log) -> bool:
-    """Whether a member has written anything at all yet.
-
-    A member that has written nothing is still starting: the agent's first
-    output (a start-up notice, then its session line) comes before any turn.
-    A log that cannot be read counts as empty -- the member wrote nothing
-    visible, which is the same reading.
-    """
-    try:
-        return not Path(log).read_text(errors="replace").strip()
-    except OSError:
-        return True
-
-
-def never_started(log) -> str:
-    """Why a member's ending is a START failure rather than the member's: "" if
-    the start got as far as a turn, else the start's own last line.
-
-    Two things are needed, and both are read from the member's log, which is
-    what the state has: the log carries NO ``{"type": "session"}`` line (the
-    agent's first event of a turn, ``cli.py``, right after the session id is
-    settled), and it DOES carry a start-up failure -- a Python traceback. That
-    combination is what an interrupt inside an import leaves: the process died
-    between ``Popen`` and its first turn, with its stack in the log (measured
-    2026-12-04: ``import numpy`` inside ``importlib._bootstrap``,
-    ``KeyboardInterrupt``).
-
-    Only the traceback, not the missing session line alone: a member killed
-    from outside by SIGKILL writes nothing at all, and that is an outside kill
-    the stage already resumes -- it must keep doing so, which is the case
-    ``test_a_member_killed_from_outside_is_resumed_not_finished`` pins.
-
-    The reason is the traceback's last line, so the report names what happened
-    (``KeyboardInterrupt``) instead of a generic "killed from outside".
-    """
-    try:
-        text = Path(log).read_text(errors="replace")
-    except OSError:
-        return ""
-    if _SESSION_EVENT in text:
-        return ""                    # a turn began: the member's ending is its own
-    lines = [x.strip() for x in text.splitlines() if x.strip()]
-    if not any(x.startswith("Traceback (most recent call last)") or
-               x.startswith("Traceback (most recent call last), ") for x in lines):
-        return ""                    # no start-up failure was written: not this case
-    if not lines:
-        return "exit before its first output line"
-    for line in reversed(lines):
-        if line.startswith('{"type": '):
-            continue                 # a stray event line, not the reason
-        return line[:200]
-    return "no reason in its log"
+# The log reader moved to :mod:`.member_log` unchanged (the size ratchet: the
+# wave module may not grow). The names stay reachable here because every
+# caller of them (the stage, the guard) asks ``wave.<name>``; the definitions
+# live in ONE place, so there is no second copy to drift. The session-event
+# marker it holds is pinned by
+# tests/test_the_session_marker_is_the_products_own_line.py.
+from .member_log import _SESSION_EVENT, log_is_empty, never_started  # noqa: F401
 
 
 def held_by_mass_failure(model: str) -> str | None:
@@ -2148,6 +2093,12 @@ def status(run: str) -> dict:
         # nothing: visible, never counted done.
         epf = (d / f"{tid}.endpoint_failed").exists()
         nd = (d / f"{tid}.no_deliverable").exists()
+        # An undelivered hold (the session ended on the endpoint's refusal,
+        # or on budget/timeout with zero commits -- swarm/stages._final_guard)
+        # says the same: the ending is not the task's result, and a person
+        # decides. Its reason is the marker's own text, shown like the other
+        # holds' are.
+        ud = (d / f"{tid}.undelivered").exists()
         # A dirty hold (ended twice with work its worktree still carried and
         # its branch did not -- package dty) says the same: the work exists,
         # nobody has taken it, and the row names the files. Read from the
@@ -2160,11 +2111,14 @@ def status(run: str) -> dict:
                  "endpoint-failed" if epf else
                  "start-failed" if sf else
                  "no-deliverable" if nd else
+                 "undelivered" if ud else
                  "dirty" if dy else
                  "running" if member_alive(a) else "ended")
         row = {"id": tid, "state": state,
                "start_failed": ((d / f"{tid}.start_failed").read_text().strip()[:200]
                                 if sf else ""),
+               "undelivered": ((d / f"{tid}.undelivered").read_text().strip()[:200]
+                               if ud else ""),
                "pid": a["pid"], "branch": a["branch"], "commits": commits, "dirty": dirty,
                "pr_md": _member_file(wt, "scratch/PR.md"),
                "stop_reason": res.get("stop_reason"), "error": (res.get("error") or "")[:200],
