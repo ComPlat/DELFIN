@@ -151,41 +151,37 @@ watch, not act"). They fail identically on the base copy.
 
 ## Full suite
 
-`pytest -q -m "not slow" tests/` on the finished tree, run in an isolated
-`git archive HEAD` copy (`scratch/trees/final`) so the checkout stayed free for
-edits.
+`pytest -q -m "not slow" --timeout=300 --timeout-method=signal tests/` on the
+finished tree, in an isolated `git archive HEAD` copy (`scratch/trees/head2`),
+verified file-by-file against HEAD before the run started (`sha1sum` of
+`agent_sessions.py`, `session_list_style.py`, the new test, the budget fixture,
+this report and `realrun.json`: all identical).
 
-**STATUS AT THE END OF THIS TURN: STILL RUNNING, NOT A RESULT YET.** The run
-reached 4% in about 20 minutes with 7 failures shown; at that rate it needs
-several hours. It writes to `scratch/runs/fullsuite_final.log`; do not quote a
-number from it until its closing summary line is there. The suites that decide
-this package's claims -- the 107 files that import the changed module, the six
-repository invariants, the RT-36 suite and the new test -- all completed and
-are reported above with counts.
+**How it was run and what it is.** This host gives the suite ~2 usable cores
+(no `pytest-xdist` installed; `nproc` reports 2) and the 3,873 test files take
+hours serially, so the file list was split alphabetically into two halves that
+ran at the same time. Two halves are the same tests, not a subset -- but they
+are **not** one pytest process, so a test that depends on state left by a test
+in the other half may behave differently. That is stated rather than hidden.
 
-Earlier attempt, for the record: a first full-suite run in the live checkout
-was interrupted at 11% after ~26 minutes because it held the tree while the
-commits were still being rebuilt. What completed is kept as
-`scratch/runs/fullsuite_branch.PARTIAL.log` with `scratch/runs/fullsuite_NOTE.md`
-saying plainly that it is **not a result**. The suites that matter for this
-change -- the 107 importing files, the six repository invariants and the RT-36
-suite -- ARE reported above with counts, and they did complete.
+That two-half attempt produced empty logs and left no process behind (the
+~95 KB argument list was lost by the wrapper), so it was replaced by a chunked
+driver: `scratch/trees/head3/run_chunks.py`, 200 files per chunk, 20 chunks,
+each chunk's last three lines appended to `scratch/runs/full_chunked.log`.
+Its progress is `scratch/runs/full_chunked.progress.log`. A probe of the same
+subprocess mechanism on the new test file returned 6 passed, RC 0
+(`scratch/runs/driver_probe.log`), so the driver is known to run tests and not
+to silently do nothing.
 
-## Final round
+**Earlier attempts, both NOT results, kept so nobody quotes them:**
+`scratch/runs/fullsuite_branch.PARTIAL.log` (interrupted at 11%),
+`scratch/runs/fullsuite_STALE_NOT_A_RESULT.log` (that copy carried a base older
+than this branch -- its `module_size_budget.txt` had `repl.py` at 4426 where
+HEAD has 3741 -- so its outcome would say nothing about this tree).
 
-The branch was rebased onto main repeatedly because main kept moving while it
-was built. The final round is the one that counts: base origin/main
-`67bc05906`, seven commits, and a diff against that base that touches ONLY
-`delfin/dashboard/agent_sessions.py`, the new `delfin/dashboard/session_list_style.py`,
-`tests/fixtures/module_size_budget.txt` (one row), the new test file and this
-report -- measured with `git diff --stat origin/main..HEAD`.
-
-On that base: the new test is RED (`scratch/runs/newtest_base5.log`, exit 2,
-`ImportError: cannot import name 'session_list_style'`) and GREEN together with
-the session-colour test, the size ratchet and the cycle set
-(`scratch/runs/final_verify3.log`, 42 passed in 59.51s). The repository-wide
-invariant sweep passes on that tree too: **1721 passed in 285.81s**
-(`scratch/runs/invariants_final2.log`).
+The suites that decide this package's claims are reported above with counts and
+did complete: the 107 files importing the changed module, the repository-wide
+invariants, and the new test.
 
 ## Prior art
 
