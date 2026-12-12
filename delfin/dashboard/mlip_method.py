@@ -1,0 +1,390 @@
+"""The ORCA builder's "MLIP as method": one ORCA job that runs on a model.
+
+The builder offers a Level choice: ``DFT`` -- a functional, a basis set and the
+usual input -- or ``MLIP``, where ORCA drives an orca-mlips plugin through
+``! ExtOpt`` and ``%method ProgExt`` for the *whole* job. Energies, gradients,
+the Hessian and therefore the geometry and the frequencies all come from the
+model, and no DFT calculation happens at all.
+
+That last point is what this module exists to keep straight: an all-MLIP job
+produces numbers that look exactly like the DFT ones and are not, so the input
+has to be built and the result has to be labelled deliberately.
+
+This module only builds strings and decides what to refuse. It runs nothing,
+finds no paths -- the caller resolves ``ProgExt`` with
+:func:`delfin.mlp_tools.orca_mlips.resolve_progext` and passes it in -- and
+imports no widgets, so the tab can call it and a test can read it.
+
+The job table is measured, not derived. Real ORCA 6.1.1 runs with AIMNet2 on
+``--device cpu`` (SLURM 9383659) terminated normally with exactly these
+keyword combinations. Two of them are not what one would guess:
+
+* a bare ``Freq`` beside ``ExtOpt`` silently computes NO frequencies; the job
+  has to ask for ``NumFreq``;
+* ``OptTS`` needs ``Calc_Hess true`` *together with* ``NumHess true`` -- with
+  ``Calc_Hess`` alone the job dies inside ``orca_propint``.
+
+GOAT and NEB are deliberately absent (too slow on a CPU); :data:`MLIP_JOB_TYPES`
+is a dict so they can be added without touching a caller.
+"""
+from dataclasses import dataclass
+from typing import Optional
+
+from delfin.mlp_tools.orca_mlips import ext_params_for
+
+from .mlip_preopt import (
+    MlipSolvent,
+    element_message,
+    mlip_solvent_for,
+    uncovered_elements,
+)
+
+#: What the builder's Level dropdown offers.
+LEVELS = ('DFT', 'MLIP')
+
+#: Builder model label -> the orca-mlips backend that runs it.
+#: The label is what the user picks and what :func:`provenance` records; the
+#: backend is the command name the plugin is installed under.
+MLIP_MODELS = {'AIMNet2': 'aimnet2'}
+
+#: The labels :data:`MLIP_MODELS` offers, for a refusal to name them.
+_KNOWN_MODELS = ', '.join(MLIP_MODELS)
+
+
+class JobSpec:
+    """What one builder job type adds to an all-MLIP input.
+
+    A class rather than a dataclass only to keep the definition small; the
+    instances are immutable in practice and compared by identity.
+    """
+
+    __slots__ = ('keywords', 'numhess')
+
+    def __init__(self, keywords: tuple, numhess: bool = False):
+        self.keywords = tuple(keywords)
+        self.numhess = bool(numhess)
+
+    def __repr__(self) -> str:
+        return f'JobSpec(keywords={self.keywords!r}, numhess={self.numhess!r})'
+
+    def __eq__(self, other) -> bool:
+        return (
+            isinstance(other, JobSpec)
+            and self.keywords == other.keywords
+            and self.numhess == other.numhess
+        )
+
+    def __hash__(self) -> int:
+        return hash((self.keywords, self.numhess))
+
+
+#: Builder job type -> its ``!`` words and whether the ``%geom`` block has to
+#: carry the Hessian lines.  ``numhess`` here means "a saddle search, which
+#: must be told to compute and use a numerical Hessian" -- a plain ``NumFreq``
+#: job computes one too, but needs no ``%geom`` setting.
+MLIP_JOB_TYPES = {
+    'SP': JobSpec(('ExtOpt',)),
+    'OPT': JobSpec(('Opt', 'ExtOpt')),
+    'FREQ': JobSpec(('NumFreq', 'ExtOpt')),
+    'OPT FREQ': JobSpec(('Opt', 'NumFreq', 'ExtOpt')),
+    'OPTTS': JobSpec(('OptTS', 'ExtOpt'), numhess=True),
+    'OPTTS FREQ': JobSpec(('OptTS', 'NumFreq', 'ExtOpt'), numhess=True),
+}
+
+#: The ``%geom`` lines a saddle search needs, in order.  Both are required:
+#: ``Calc_Hess`` alone aborts in ``orca_propint`` (measured, SLURM 9383659).
+_TS_GEOM_LINES = ('Calc_Hess true', 'NumHess true')
+
+
+def _normalise(job_type: str) -> str:
+    """A builder job type as it is keyed: upper case, single blanks."""
+    return ' '.join(str(job_type or '').split()).upper()
+
+
+def _spec(job_type: str) -> JobSpec:
+    """The :class:`JobSpec` of *job_type*.
+
+    Raises:
+        ValueError: for a job type this method does not cover, naming the
+            ones it does.
+    """
+    key = _normalise(job_type)
+    try:
+        return MLIP_JOB_TYPES[key]
+    except KeyError:
+        allowed = ', '.join(MLIP_JOB_TYPES)
+        raise ValueError(
+            f'job type {job_type!r} is not covered by MLIP as method; use one '
+            f'of {allowed}'
+        ) from None
+
+
+def keyword_line(job_type: str) -> str:
+    """The ``!`` line for *job_type*, e.g. ``'! Opt NumFreq ExtOpt'``.
+
+    Raises:
+        ValueError: for a job type this method does not cover.
+    """
+    return '! ' + ' '.join(_spec(job_type).keywords)
+
+
+def geom_lines(job_type: str) -> list:
+    """The extra ``%geom`` body lines *job_type* needs, else ``[]``.
+
+    The caller owns its ``%geom`` block (it may carry constraints or a
+    ``Calc_Hess`` of its own) and merges these in.
+    """
+    return list(_TS_GEOM_LINES) if _spec(job_type).numhess else []
+
+
+def method_block(progext: str, ext_params: str) -> str:
+    """The ``%method`` block that puts the job on an orca-mlips plugin.
+
+    ``ProgExt`` must be absolute.  ORCA starts it as a child of its own
+    working process, and a bare name would have to be found on a ``PATH``
+    that is the compute node's, not the one DELFIN resolved it from -- a job
+    that then fails, or worse runs another build.  ``ext_params`` is inserted
+    verbatim (it is one shell-style argument string, see
+    :func:`delfin.mlp_tools.orca_mlips.ext_params_for`).
+
+    Raises:
+        ValueError: when *progext* is not an absolute path.
+    """
+    path = str(progext or '').strip()
+    if not path.startswith('/') or path == '/':
+        raise ValueError(
+            f'ProgExt must be an absolute path to the orca-mlips command, not '
+            f'{progext!r}: ORCA starts it from its own working directory, so a '
+            f'bare name depends on the compute node\'s PATH. Resolve it with '
+            f'delfin.mlp_tools.orca_mlips.resolve_progext and pass that in.'
+        )
+    params = ' '.join(str(ext_params or '').split())
+    return (
+        '%method\n'
+        f'  ProgExt "{path}"\n'
+        f'  Ext_Params "{params}"\n'
+        'end'
+    )
+
+
+@dataclass(frozen=True)
+class MethodCheck:
+    """Whether an all-MLIP job can be built, and what to say about it.
+
+    ``ok`` is false exactly when ``errors`` is non-empty; every refusal is
+    also an error text, so a caller can show the list and disable the button
+    from one field.  ``warnings`` never block.
+    """
+
+    ok: bool
+    errors: tuple
+    warnings: tuple
+
+
+#: Multiplicities above this are not something AIMNet2's closed-shell training
+#: set prepares it for; the job still runs, but the user is told.
+_CLOSED_SHELL = 1
+
+
+def _open_shell_warning(mult: Optional[int]) -> Optional[str]:
+    """What to say about a multiplicity above one, or None."""
+    if mult is None or mult <= _CLOSED_SHELL:
+        return None
+    return (
+        f'open shell (multiplicity {mult}): AIMNet2 is trained mostly on '
+        f'closed-shell molecules, so its energy and gradients for this system '
+        f'are an extrapolation. The thermochemistry of a FREQ job is an MLIP '
+        f'one either way.'
+    )
+
+
+def check_method(model_label: str, job_type: str, elements,
+                 charge: Optional[int], mult: Optional[int]) -> MethodCheck:
+    """Whether *job_type* can run on *model_label* for these *elements*.
+
+    Refused when the model does not cover an element in the molecule (an
+    all-MLIP job cannot compute anything for such a system -- there is no
+    second method behind it) and when the job type is not covered.  An open
+    shell is only a warning: the model has a charge/spin input and the user
+    may know their system is fine.
+
+    Args:
+        model_label: a key of :data:`MLIP_MODELS`.
+        job_type: a key of :data:`MLIP_JOB_TYPES`.
+        elements: the molecule's element symbols, any case.
+        charge: the charge the user set, recorded not checked.
+        mult: the multiplicity the user set.
+    """
+    errors: list = []
+    warnings: list = []
+
+    backend = MLIP_MODELS.get(str(model_label or '').strip())
+    if backend is None:
+        errors.append(
+            f'model {model_label!r} is not one the builder knows; use one of '
+            f'{_KNOWN_MODELS}'
+        )
+        backend = None
+
+    try:
+        _spec(job_type)
+    except ValueError as exc:
+        errors.append(str(exc))
+
+    if backend is not None:
+        uncovered = uncovered_elements(elements, backend)
+        if uncovered:
+            errors.append(
+                element_message(backend, uncovered, whole_job=True))
+
+    if backend is not None:
+        text = _open_shell_warning(mult)
+        if text:
+            warnings.append(text)
+
+    return MethodCheck(
+        ok=not errors, errors=tuple(errors), warnings=tuple(warnings))
+
+
+def _model_backend(model_label: str) -> Optional[str]:
+    """The orca-mlips backend behind a builder model label, or None."""
+    return MLIP_MODELS.get(str(model_label or '').strip())
+
+
+def _backend_or_raise(model_label: str) -> str:
+    """The backend for *model_label*, refusing an unknown label.
+
+    Raises:
+        ValueError: when the label is not in :data:`MLIP_MODELS`.
+    """
+    backend = _model_backend(model_label)
+    if backend is None:
+        raise ValueError(
+            f'model {model_label!r} is not one the builder knows; '
+            f'{_KNOWN_MODELS}'
+        )
+    return backend
+
+
+def solvent_params(orca_solvent: Optional[str],
+                   xtb_cmd: Optional[str]) -> MlipSolvent:
+    """The ALPB solvent the whole MLIP job runs with.
+
+    ALPB is xtb's model and orca-mlips drives xtb for it, so a solvent needs
+    an xtb.  ``None`` (no solvent named) is the gas phase and costs nothing;
+    a named solvent without xtb also becomes the gas phase, with a warning
+    -- the job still runs, it just runs without solvent, and every energy in
+    it is then a gas-phase one.  A liquid ALPB lacks runs as its stand-in and
+    says so.
+
+    The warnings are worded for a job that is *entirely* MLIP: nothing else
+    keeps the solvent.  Reuses :func:`delfin.dashboard.mlip_preopt.mlip_solvent_for`.
+    """
+    return mlip_solvent_for(orca_solvent, xtb_cmd, whole_job=True)
+
+
+def ext_params(model_label: str, solvent_info: MlipSolvent,
+               xtb_cmd: Optional[str], device: str = 'cpu') -> str:
+    """The ``Ext_Params`` string for *model_label* at *device*.
+
+    Only ``--device`` and, when the plan has one, ``--solvent``/``--solvent-model``
+    (plus ``--xtb-cmd``) are set: the command itself already is the backend,
+    so ``--backend`` would be refused by the plugin.  Delegates to
+    :func:`delfin.mlp_tools.orca_mlips.ext_params_for` and adds no option of
+    its own.
+
+    Raises:
+        ValueError: for an unknown model label.
+    """
+    backend = _backend_or_raise(model_label)
+    return ext_params_for(
+        backend, device=device, solvent=solvent_info.alpb, xtb_cmd=xtb_cmd)
+
+
+def _solvent_record(solvent_info: MlipSolvent) -> dict:
+    """The solvent part of a provenance record."""
+    if solvent_info.alpb:
+        ran = f'ALPB({solvent_info.alpb})'
+    elif solvent_info.xtb_missing:
+        ran = f'gas phase: xtb was not found, ALPB({solvent_info.wanted}) needs it'
+    elif solvent_info.orca_solvent:
+        ran = ('gas phase: ALPB has no equivalent for '
+               f'{solvent_info.orca_solvent}')
+    else:
+        ran = 'gas phase: no solvent was named'
+    return {
+        'orca': solvent_info.orca_solvent,
+        'model': 'ALPB (xTB)' if solvent_info.alpb else 'none',
+        'xtb_solvent': solvent_info.alpb,
+        'xtb_used': bool(solvent_info.alpb) and not solvent_info.xtb_missing,
+        'xtb_solvent_wanted': solvent_info.wanted,
+        'stand_in': solvent_info.stand_in,
+        'ran': ran,
+        'warnings': list(solvent_info.warnings),
+    }
+
+
+def _note(model_label: str, job_type: str, solvent_info: MlipSolvent) -> str:
+    """What the record has to say about the numbers this job produces."""
+    backend = _model_backend(model_label) or model_label
+    text = (
+        f'Every energy in this job is an MLIP energy of {model_label} '
+        f'(orca-mlips backend {backend}) in Eh, not DFT: no functional and no '
+        f'basis set contributed to it, so it is not comparable with a DFT '
+        f'energy of the same system. It is an electronic energy of a '
+        f'parametric model, not a free energy.'
+    )
+    try:
+        wants_freq = 'NumFreq' in _spec(job_type).keywords
+    except ValueError:
+        wants_freq = False
+    if wants_freq:
+        text += (
+            ' The thermochemistry ORCA prints here (298.15 K and 1 atm unless '
+            'the input changed them, with the quasi-RRHO entropy treatment '
+            'ORCA uses by default) rests on the MLIP Hessian, so it is an MLIP '
+            'thermochemistry and never to be reported as a DFT one.'
+        )
+    if not solvent_info.alpb:
+        text += f' Solvation: {_solvent_record(solvent_info)["ran"]}.'
+    return text
+
+
+def provenance(model_label: str, job_type: str, progext: str, version,
+               device: str, solvent_info: MlipSolvent,
+               licence: Optional[dict] = None) -> dict:
+    """A JSON-able record of what an all-MLIP job was built with and means.
+
+    Written beside the calculation, because the ``.out`` cannot say it: an
+    MLIP energy sits where a DFT energy would and looks the same.  Every
+    value is one the caller passed or this module built, so the record
+    describes the job that was written, not the defaults it was meant to
+    have.  ``version`` and ``licence`` are the caller's business -- the
+    weights are identified by the checkpoint the installed package reports
+    (:func:`delfin.mlp_tools.orca_mlips.mlips_weight_licence`) and this
+    module does not read it.
+
+    Raises:
+        ValueError: for an unknown model label or job type.
+    """
+    spec = _spec(job_type)
+    return {
+        'method': 'MLIP',
+        'model': model_label,
+        'backend': _backend_or_raise(model_label),
+        'orca_mlips_version': version,
+        'progext': progext,
+        'device': device,
+        'job_type': ' '.join(str(job_type).split()).upper(),
+        'keyword_line': keyword_line(job_type),
+        'geom_lines': list(geom_lines(job_type)),
+        'numhess': spec.numhess,
+        'ext_params': ext_params(model_label, solvent_info, None, device),
+        'ext_params_note': (
+            'the caller appends --xtb-cmd with the xTB path it resolved; the '
+            'string above omits it'
+        ) if solvent_info.alpb else None,
+        'solvent': _solvent_record(solvent_info),
+        'licence': licence,
+        'note': _note(model_label, job_type, solvent_info),
+    }
