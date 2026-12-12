@@ -499,15 +499,25 @@ without a question or a watcher verdict:
   state (`~/.delfin` always, and wherever `DELFIN_STATE` points), the
   swarm's control directory, and every other account's home. A directory
   that holds such a location, or an entry named like a key (walked without
-  following links, refused past 5000 entries), is refused as a whole; a
-  glob is expanded and every match checked; a path with an unexpanded `$`
-  is refused. Those paths fall back to the rule of every other mode (the
+  following links, refused past 5000 entries), is refused as a whole --
+  except to a listing that does not recurse (`ls`, `stat`, `test`, `[`
+  alone), which sees names only and needs only the directory itself not
+  to be kept. A path with an unexpanded `$`, a brace or a tilde is
+  refused. Those paths fall back to the rule of every other mode (the
   dialog, or a refusal with nobody to ask); a user allow rule still answers
   them. A shell command reads this way only when it is a plain read
   (`bypass_scope.plain_read`): every program in it is a reader (`cat`,
-  `grep`, `sed -n 'N,Mp'`, `awk` without output or `system`, `find`
-  without `-delete`/`-exec`, `ls`, `diff`, ...) under no wrapper or
-  assignment, with no substitution or here-document. Any other program
+  `grep`, `sed` with a script of addresses, `p`, `d`, `q` and `s` without
+  `w`/`e`, `awk` without output or `system`, `find` without
+  `-delete`/`-exec`, `ls`, `diff`, ...) under no wrapper or assignment,
+  with no substitution, here-document, `$'...'`, `$"..."`, `${...}`,
+  variable other than `$HOME`, or `~+`/`~-`. A reader's option that
+  writes, runs a program or reads an unseen list of files is refused in
+  every spelling getopt accepts -- a long option by any prefix
+  (`sort --co=`, `git log --outp=`), a short one anywhere in a cluster
+  (`sort -uo F`, `git grep -nO./x`) -- and `uniq` with a second operand
+  (`-` included); `cp`, `tee`, `mkdir` and `touch` may carry only the
+  long options listed in `_WRITER_LONG`. Any other program
   naming an outside path -- `unlink`, `mv`, `gzip`, `sqlite3`, `cp`, or
   anything after `cd OUT` -- keeps the refusal, because the free read would
   otherwise be the only gate such a write passes. A file sent outward (an
@@ -522,14 +532,19 @@ without a question or a watcher verdict:
   read-before-write in every mode; other modes keep it for the shell too.
 - **`rm` inside the roots**, `-rf` included (`delfin/agent/bypass_delete.py`),
   when the text proves where it deletes. A `cd` is followed only when it is
-  literal, its target exists as a directory, CDPATH cannot redirect it,
+  literal, its target exists as a directory, bash's logical reading of it
+  and the filesystem's name the same directory (with a link `l -> a/b/c`,
+  `cd l/../..` is two levels above the workspace in bash and `a` on disk),
+  the start directory included, CDPATH cannot redirect it,
   only looks ran before it, it opens the command or follows `;`/`&&`, and
   every operator after it up to the `rm` is `&&`. Every directory
   component of a target exists as a real directory (no link); the target
   is no link, lies strictly inside a writable root, holds no root and no
   `.git`, and is not in the trash; a glob only in the last component, with
-  at least one match. After a program that is not a look, only bare
-  entries of the current directory (no `/`) are accepted: the program
+  at least one match and no `[^...]` or `[[:class:]]` (Python's glob reads
+  them otherwise). After a program that is not a look, only bare entries
+  of the current directory (no `/`) are accepted, and none that a glob in
+  that program may name (`mv vendor bu?ld; rm -rf build`): the program
   could turn a component into a link, not the shell's directory. A
   subshell, group, loop, condition, here-document, backslash-newline,
   function or alias, `shopt`, `trap`, `eval`, `hash` or any mention of
@@ -548,7 +563,8 @@ without a question or a watcher verdict:
 - **`git apply` / `patch` after a `cd`.** `patch_targets` follows a `cd`
   (`command cd`, `builtin cd` too) under the same proof as the `rm` rule:
   at the start or after `;`/`&&`, followed by `&&`, into a directory that
-  exists, with no CDPATH and no here-document in the command. Any other
+  exists and that bash's logical cd and the filesystem agree on, with no
+  CDPATH and no here-document in the command. Any other
   `cd` makes a later patch unknowable, which is refused -- before, the
   patch was read from the start directory, which could be a different
   file. A `< file` is opened where the command starts, not in
@@ -556,16 +572,39 @@ without a question or a watcher verdict:
 - **A module run in a directory the command made**
   (`bypass_scope.unknown_dir_is_made_here`): under a cage, `python -m X`
   or an inline payload's imports after `cd` into exactly `$(mktemp -d ...)`
-  (no `-u`, no `--dry-run`), a variable assigned once from it, or, as the
+  (no `-u`, no `--dry-run`), a variable assigned once from it and followed
+  by `&&` (a failed mktemp leaves it empty, and `cd "$D/x"` is `/x`), or, as the
   first directory change, `$(git rev-parse --show-toplevel)` of a
   repository inside the roots, each followed by `&&`. A path appended to
-  the word (`"$D"/../x`), `+=`, `unset`, `read`/`mapfile`, a function or
-  alias, a PATH assignment, a script file named in the command,
+  the word (`"$D"/../x`), `+=`, `unset`, `read`/`mapfile`, `getopts`,
+  `${D:=...}`, `.`/`source`, a function or alias, a PATH assignment, a
+  script file named in the command,
   `cd "$(cat f)"`, `cd -`, `$OLDPWD`, an uncaged shell and every other
   mode keep the question.
 
 None of these applies to a swarm member (`DELFIN_SWARM_RUN`), whose cage
-decides, or to a locked scope. Not relaxed: the read-before-write of the
+decides, or to a locked scope.
+
+What every mode's scanners now read as bash does (`delfin/agent/shell_expand.py`,
+the walker `_ShellDirWalk`), so a check sees the path the shell opens:
+braces are expanded before a path is judged (`cat ~/.{netrc,x}` is
+`~/.netrc` and `~/.x`; `touch {a,../x}` writes `../x`; past 256 words the
+expansion is judged as `/`); a glob is judged by each of its matches (up
+to 200, else by the directory it reads); `$'\x2f'`, `$"..."` and
+`${X:-/p}` are read as the text they make; `~+` is the current directory;
+`builtin cd`, `command [-p] cd` and `pushd` move later relative names;
+a `cd` is logical (`..` taken off the path as written) as bash's is,
+unknown where bash's choice cannot be read off the text; `date -f F`,
+`file -f F` and `wc`/`du`/`sort --files0-from=F` read F; a delimiter
+(`cut -d/`, `awk -F/`, `tr / _`) is not a path; `cd /proc/self && cat
+environ` reads a process's environment; `git archive --remote` leaves the
+workspace.
+
+The session's scratch directory (`$TMPDIR` of every command, 0700, bound
+read-write in the cage, `_session_scratch_dir`) is a root of the shell in
+every mode, a swarm member's included: not a relaxation, a directory no
+other session reaches. It stays out of the file tools' roots. A refused
+read under `/tmp` names it. Not relaxed: the read-before-write of the
 edit tools, deletes the trash refusal cannot see (`find -delete`,
 `git clean`, `git checkout --`, `git restore`), and `rm -rf` of the
 command's own `mktemp` directory under `/tmp` (outside the roots). Known

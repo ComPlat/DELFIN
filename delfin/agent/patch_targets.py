@@ -143,7 +143,9 @@ def _targets_for_command(command: str, base: Path) -> object:
                 trusted and moved is not None and moved.is_dir()
                 and prev_op in (";", "&&", "\n")
                 and next_op in ("&&", None)) else None
-            here = Path(os.path.realpath(here)) if here is not None else None
+            # Bash's cd is logical (`cd l/..` is `.` however l points), a
+            # path is resolved on disk: followed only where both agree.
+            here = _logical_is_real(here)
             prev_op = next_op
             continue
         prev_op = next_op
@@ -155,6 +157,15 @@ def _targets_for_command(command: str, base: Path) -> object:
             return UNKNOWABLE
         collected.extend(result)
     return _dedup(collected)
+
+
+def _logical_is_real(path: "Path | None") -> "Path | None":
+    """*path* when it is absolute and bash's logical spelling of it is the
+    directory on disk (no link, no ``..`` across one); else None."""
+    if path is None or not os.path.isabs(path):
+        return None
+    logical = os.path.normpath(path)
+    return Path(logical) if os.path.realpath(path) == logical else None
 
 
 _OPERATOR = re.compile(r"(\|\||&&|;|(?<![<>])&(?!>)|\n)")

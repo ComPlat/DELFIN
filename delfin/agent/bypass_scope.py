@@ -13,8 +13,13 @@ ordinary work inside the roots. None of them applies to a swarm member
   masks are refused before it; :mod:`unasked_read_kept` lists what else
   stays out (shell rc files and histories, tool tokens, browser and chat
   profiles, system key material, DELFIN's state, other accounts' homes),
-  also inside a directory or behind a glob. A shell command reads this way
-  only when it is a :func:`plain_read` -- every program in it only reads.
+  also inside a directory or behind a glob (a listing that does not
+  recurse sees names only). A shell command reads this way only when it
+  is a :func:`plain_read` -- every program in it only reads, with options
+  that keep it a read in every spelling, and no word the shell rewrites
+  past the gate's reading.
+* :func:`in_scratch` -- the session's scratch directory is a shell root in
+  every mode (not a relaxation: no other session reaches it).
   A file sent outward (ELN, e-mail, skill import) keeps the boundary, and
   one with a second hard link is not sent (:func:`linked_from_outside`).
 * :func:`shell_write_needs_read` -- the read-before-write contract stays a
@@ -88,23 +93,59 @@ def _kept_from_every_read(resolved: Path) -> bool:
             or _kept.kept(resolved))
 
 
-def reads_anywhere(perms: Any, resolved: Path) -> bool:
+def in_scratch(path: Any) -> bool:
+    """Whether *path* lies in the session's scratch directory (``$TMPDIR``
+    of every command, 0700, bound read-write in the cage): a root of the
+    shell in every mode, a swarm member's included -- not a relaxation, a
+    directory nobody else can reach. It stays out of the file tools'
+    roots (``_session_scratch_dir``). Never raises."""
+    try:
+        from .api_client import _session_scratch_dir
+        scratch = os.path.realpath(_session_scratch_dir())
+        real = os.path.realpath(str(path))
+        return real == scratch or real.startswith(scratch + os.sep)
+    except Exception:
+        return False
+
+
+def scratch_hint(path: Any) -> str:
+    """The refusal's pointer to the scratch directory, for a path in a
+    shared temporary directory; else ``""``."""
+    text = str(path)
+    if not text.startswith(("/tmp/", "/var/tmp/")) and text not in (
+            "/tmp", "/var/tmp"):
+        return ""
+    try:
+        from .api_client import _session_scratch_dir
+        where = _session_scratch_dir()
+    except Exception:
+        return ""
+    return (f" For files of your own use the session's scratch directory "
+            f"{where} ($TMPDIR in every command): a command reads and writes "
+            "there without a question.")
+
+
+def reads_anywhere(perms: Any, resolved: Path, shallow: bool = False) -> bool:
     """Whether a read of *resolved*, outside every root, needs no grant.
 
     Called by the read gate after the secret globs, the process files, the
     masked directories, the user's deny rules and the user's refusals of
     this session have been checked. True only under :func:`is_bypass`, for
-    a path written with no unexpanded ``$`` or backtick that is neither
-    kept (:func:`_kept_from_every_read`) nor a directory holding something
-    kept (``unasked_read_kept.holds_kept``: ``grep -r KEY ~/.config``). A
-    glob is expanded first: every match must pass the same checks and the
-    secret deny list."""
+    a path written with no unexpanded ``$``, backtick, brace or tilde that
+    is neither kept (:func:`_kept_from_every_read`) nor a directory holding
+    something kept (``unasked_read_kept.holds_kept``: ``grep -r KEY
+    ~/.config``). *shallow* (:func:`plain_read`: only ``ls``/``stat``/
+    ``test`` without recursion) looks at a directory's names, not into its
+    files: then only the directory itself must not be kept. A glob is
+    expanded first: every match must pass the same checks and the secret
+    deny list. (The scanners expand braces and globs before this;
+    ``shell_expand``.)"""
     if not is_bypass(perms):
         return False
     try:
         from . import unasked_read_kept as _kept
         text = str(resolved)
-        if "$" in text or "`" in text:
+        if set(text) & set("$`{}~"):
             return False
         names = tuple(g for g in getattr(perms, "path_deny_globs", ()) or ()
                       if "/" not in g)
@@ -115,8 +156,8 @@ def reads_anywhere(perms: Any, resolved: Path) -> bool:
             found += [Path(m).resolve() for m in _glob.glob(text)]
             if any(_is_secret_path(perms, f) for f in found[1:]):
                 return False
-        return not any(_kept_from_every_read(f) or _kept.holds_kept(f, names)
-                       for f in found)
+        return not any(_kept_from_every_read(f) or (
+            not shallow and _kept.holds_kept(f, names)) for f in found)
     except Exception:
         return False
 
@@ -168,41 +209,86 @@ _GIT_READS = frozenset({
     "merge-base", "name-rev", "for-each-ref", "show-ref", "diff-tree",
     "diff-files", "diff-index", "check-ignore", "count-objects", "archive",
 })
-_GIT_WRITES_OUT = ("-o", "--output", "-O", "--open-files-in-pager",
-                   "--ext-diff", "--exec")
+#: Long options (by any prefix getopt accepts) that write a file, run a
+#: program, or read a list of files the gate does not see; short option
+#: letters that do the same, alone or inside a cluster (``-uo F``).
+_WRITES_OR_RUNS = {
+    "sort": ("oT", ("output", "compress-program", "temporary-directory",
+                    "files0-from")),
+    "git": ("", ("output", "output-directory", "open-files-in-pager",
+                   "ext-diff", "exec", "remote", "upload-pack")),
+    "tree": ("o", ("output",)),
+    "file": ("Cfm", ("compile", "files-from", "magic-file")),
+    "wc": ("", ("files0-from",)),
+    "du": ("", ("files0-from",)),
+}
+#: Programs that do not abbreviate long options: exact names only.
+_EXACT_LONG = {"rg": ("pre", "hostname-bin", "search-zip")}
+#: The only long options a writer the write gate judges may carry: one
+#: that names a target any other way (``--target-dir``) is refused.
+_WRITER_LONG = {
+    "cp": ("--recursive", "--force", "--verbose", "--no-clobber", "--update",
+           "--parents", "--preserve", "--archive", "--interactive",
+           "--no-target-directory", "--dereference", "--no-dereference"),
+    "tee": ("--append", "--ignore-interrupts"),
+    "mkdir": ("--parents", "--verbose"),
+    "touch": ("--no-create",),
+}
 _FIND_ACTS = frozenset({"-delete", "-exec", "-execdir", "-ok", "-okdir",
                         "-fprint", "-fprint0", "-fprintf", "-fls"})
-_SED_PRINT = re.compile(r"^\s*(?:(?:\d+|\$)(?:\s*,\s*(?:\d+|\$))?)?\s*[pq]?\s*$")
 _AWK_ACTS = re.compile(r"system|getline|[>|]|@|close|fflush|ENVIRON")
+
+
+def _long_name(arg: str) -> str:
+    return arg[2:].split("=", 1)[0] if arg.startswith("--") else ""
+
+
+def _refused_option(head: str, args: list[str]) -> bool:
+    """An option of :data:`_WRITES_OR_RUNS` / :data:`_EXACT_LONG` in any
+    spelling: a long one by a prefix in either direction (``--outp``,
+    ``--output-directory``), a short letter anywhere in a cluster."""
+    shorts, longs = _WRITES_OR_RUNS.get(head, ("", ()))
+    for a in args:
+        if a == "--":
+            break
+        name = _long_name(a)
+        if name and (any(f.startswith(name) or name.startswith(f)
+                         for f in longs)
+                     or name in _EXACT_LONG.get(head, ())):
+            return True
+        if a[:1] == "-" and a[1:2] != "-" and set(a[1:]) & set(shorts):
+            return True
+    return False
 
 
 def _reader_args_ok(head: str, args: list[str]) -> bool:
     """The options of a plain reader that keep it a plain read."""
+    if _refused_option(head, args):
+        return False
     if head == "find":
         return not (set(args) & _FIND_ACTS)
-    if head == "sort":
-        return not any(a.startswith(("-o", "--o", "--comp")) for a in args)
-    if head == "rg":
-        return not any(a.startswith("--pre") for a in args)
-    if head == "file":
-        return "-C" not in args
+    if head in _WRITER_LONG:
+        if any(a.startswith("--") and a != "--" and a.split("=", 1)[0]
+               not in _WRITER_LONG[head] for a in args):
+            return False
+        # cp: a link would let an in-root name write outside.
+        return head != "cp" or not any(
+            a[:1] == "-" and a[1:2] != "-" and set(a[1:]) & set("ls")
+            for a in args)
     if head == "set":
         return all(a[:1] in "-+" or a in ("pipefail", "errexit", "nounset",
                                           "xtrace") for a in args)
     if head == "git":
         while args and args[0] in ("--no-pager", "-P", "--no-optional-locks"):
             args = args[1:]
-        return (bool(args) and args[0] in _GIT_READS and not any(
-            a.startswith(_GIT_WRITES_OUT) for a in args[1:]))
-    if head == "cp":      # a link would let an in-root name write outside
-        return not any(a in ("-l", "-s", "--link", "--symbolic-link") or (
-            a[:1] == "-" and a[1:2] != "-" and set(a[1:]) & set("ls"))
-            for a in args)
-    if head == "tree":
-        return not any(a.startswith(("-o", "--o")) for a in args)
-    if head == "uniq":
-        return len([a for a in args if not a.startswith("-")]) <= 1
+        # `git archive -9o F` writes F, `git grep -nO./x` runs ./x.
+        letter = {"archive": "o", "grep": "O"}.get(args[0] if args else "")
+        return bool(args) and args[0] in _GIT_READS and not (letter and any(
+            a[:1] == "-" and a[1:2] != "-" and letter in a for a in args[1:]))
+    if head == "uniq":       # a second operand, `-` included, is written
+        return len([a for a in args if a == "-" or a[:1] != "-"]) <= 1
     if head == "sed":
+        from .api_client import _sed_script_is_pure
         opts = [a for a in args if a.startswith("-")]
         if not set(opts) <= {"-n", "-E", "-r", "-s", "-u", "-z", "-e",
                              "--quiet", "--silent"}:
@@ -210,7 +296,7 @@ def _reader_args_ok(head: str, args: list[str]) -> bool:
         scripts = [args[i + 1] for i, a in enumerate(args[:-1]) if a == "-e"]
         if "-e" not in opts:
             scripts = [a for a in args if not a.startswith("-")][:1]
-        return bool(scripts) and all(_SED_PRINT.match(x) for x in scripts)
+        return bool(scripts) and all(_sed_script_is_pure(x) for x in scripts)
     if head == "awk":
         i = 0
         while i < len(args) and args[i].startswith("-"):
@@ -222,16 +308,42 @@ def _reader_args_ok(head: str, args: list[str]) -> bool:
     return True
 
 
-def plain_read(cmd: str, perms: Any = None, start: Any = None) -> bool:
+#: A word the shell rewrites into text the gate cannot read: a
+#: substitution, a here-document, ``$'\x73'``/``$"..."`` quoting,
+#: ``${X:-path}``, ``~+``/``~-`` (``$PWD``/``$OLDPWD``).
+_OPAQUE = re.compile(r"`|\$\(|<\(|>\(|<<|<>|\$'|\$\"|\$\{|(?:^|[\s=:])~[-+]")
+def _expands_a_variable(cmd: str) -> bool:
+    """A ``$`` outside single quotes that expands a name other than HOME:
+    its value -- ``sed -n "$p"`` -- is not in the text the gate reads."""
+    quoted = False
+    for i, ch in enumerate(cmd):
+        if ch == "'" and (quoted or cmd[i - 1:i] != "\\"):
+            quoted = not quoted
+        elif ch == "$" and not quoted and re.match(
+                r"[A-Za-z_0-9@*#?$!{(-]", cmd[i + 1:i + 2]) and not re.match(
+                r"\$(?:HOME\b|\{HOME\})", cmd[i:]):
+            return True
+    return False
+
+
+#: What only looks at names: a listing that does not recurse, a test.
+_SHALLOW = frozenset({"ls", "stat", "test", "[", "cd", "pushd", "popd",
+                      "echo", "printf", "true", "false", "pwd"})
+
+
+def plain_read(cmd: str, perms: Any = None, start: Any = None) -> "bool | str":
     """Whether *cmd* only reads: every simple command runs a program of
     :data:`_PLAIN_READERS` by its bare name, with options that keep it a
     read, under no wrapper or assignment but ``time``/``command``/
     ``builtin``, and nothing runs in a substitution, a here-document, a
-    group, a loop or a condition. Pipes, lists and output redirections
-    (judged by the write gate) are allowed. ``git`` counts only when the
-    command starts (*start*) inside a writable root of *perms* and changes
-    no directory. Never raises."""
-    if re.search(r"`|\$\(|<\(|>\(|<<|<>", cmd):
+    group, a loop or a condition, and no word is quoted or expanded past
+    the gate's reading (:data:`_OPAQUE`). Pipes, lists and output
+    redirections (judged by the write gate) are allowed. ``git`` counts
+    only when the command starts (*start*) inside a writable root of
+    *perms* and changes no directory. ``"shallow"`` (truthy) when every
+    program only looks at names (:data:`_SHALLOW`, ``ls`` without
+    ``-R``). Never raises."""
+    if _OPAQUE.search(cmd) or _expands_a_variable(cmd):
         return False
     try:
         from . import long_runs as _lr
@@ -242,6 +354,7 @@ def plain_read(cmd: str, perms: Any = None, start: Any = None) -> bool:
                                 for seg in segs for w in seg))
     except Exception:
         return False
+    shallow = True
     for seg in segs:
         if len(seg) == 1 and seg[0] in _lr._OPERATORS:
             continue
@@ -253,7 +366,11 @@ def plain_read(cmd: str, perms: Any = None, start: Any = None) -> bool:
                 or any(w in ("(", ")", "{", "}") for w in words)
                 or not _reader_args_ok(words[0], words[1:])):
             return False
-    return True
+        shallow = shallow and words[0] in _SHALLOW and not (
+            words[0] == "ls" and any(
+                w == "--recursive" or (w[:1] == "-" and w[1:2] != "-"
+                                       and "R" in w) for w in words[1:]))
+    return "shallow" if shallow else True
 
 
 def shell_write_needs_read(perms: Any) -> bool:
@@ -285,9 +402,10 @@ _TOPLEVEL_SUB = re.compile(r"^\$\(\s*git\s+rev-parse\s+--show-toplevel\s*\)$")
 #: the question.
 _REDEFINES = re.compile(r"""(?x)
     \w\s*\(\s*\) | \+= | \b(?:PATH|CDPATH|GIT_DIR|GIT_WORK_TREE)\b
+  | \$\{\w+:?[=?] | (?:^|[;&|(\n])\s*\.\s
   | (?:^|[\s;&|(])(?:alias|function|hash|enable|unset|mapfile|readarray|read
-                  |declare|typeset|local|export|let|eval|source|printf\s+-v
-                  |for|select|trap)(?=\s|$|;)""")
+                  |declare|typeset|local|export|let|eval|source|getopts
+                  |printf\s+-v|for|select|trap)(?=\s|$|;)""")
 
 
 def _real_mktemp(sub: str) -> bool:
@@ -297,12 +415,15 @@ def _real_mktemp(sub: str) -> bool:
 
 
 def _made_by_mktemp(name: str, cmd: str) -> bool:
-    """*name* is assigned exactly once in *cmd*, from ``$(mktemp -d ...)``."""
+    """*name* is assigned exactly once in *cmd*, from ``$(mktemp -d ...)``,
+    and only a successful mktemp goes on (``&&``): a failed one leaves the
+    name empty, and ``cd "$D/x"`` then leads to ``/x``."""
     assigns = re.findall(rf"(?<![\w$]){re.escape(name)}=(\"?)([^\s;&|]*)", cmd)
     if len(assigns) != 1:
         return False
-    m = re.search(rf"(?<![\w$]){re.escape(name)}=\"?({_MKTEMP_SUB})", cmd)
-    return m is not None and _real_mktemp(m.group(1))
+    m = re.search(rf"(?<![\w$]){re.escape(name)}=(\"?)({_MKTEMP_SUB})\1\s*&&",
+                  cmd)
+    return m is not None and _real_mktemp(m.group(2))
 
 
 def _toplevel_inside(perms: Any) -> bool:

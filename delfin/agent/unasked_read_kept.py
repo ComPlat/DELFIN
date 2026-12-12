@@ -30,11 +30,15 @@ from pathlib import Path
 #: Relative to each home of this account. An entry covers the path and
 #: everything below it.
 HOME_KEPT: tuple[str, ...] = (
-    # Shell start-up files and their environment: where keys are exported.
-    ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile",
-    ".zshrc", ".zshenv", ".zprofile", ".zlogin", ".zlogout", ".kshrc",
-    ".cshrc", ".tcshrc", ".config/fish", ".pam_environment",
-    ".config/environment.d", ".xprofile", ".xsessionrc",
+    # Shell start-up files (and their backups, ``.bashrc.bak``), their
+    # environment and histories: where keys are exported and typed.
+    ".bashrc*", ".bash_profile*", ".bash_login*", ".bash_logout*",
+    ".bash_aliases*", ".profile*", ".zshrc*", ".zshenv*", ".zprofile*",
+    ".zlogin*", ".zlogout*", ".kshrc*", ".cshrc*", ".tcshrc*", ".envrc",
+    ".config/fish", ".config/zsh", ".pam_environment",
+    ".config/environment.d", ".xprofile", ".xsessionrc", ".zhistory",
+    ".zsh_sessions", ".local/share/zsh", ".local/share/fish",
+    ".local/share/atuin", ".histdb",
     # Client and tool credentials no secret glob names.
     ".my.cnf", ".mylogin.cnf", ".codex", ".gemini", ".config/openai",
     ".claude.json", ".config/claude", ".huggingface",
@@ -43,6 +47,19 @@ HOME_KEPT: tuple[str, ...] = (
     ".config/hub", ".config/op", ".op", ".config/pip", ".pip",
     ".cargo/credentials", ".cargo/credentials.toml",
     ".gem/credentials", ".terraform.d", ".config/Code/User/globalStorage",
+    ".condarc", ".boto", ".s3cfg", ".kaggle", ".config/wandb", ".netrc*",
+    ".databrickscfg", ".oci", ".dbt", ".snowsql", ".mc", ".config/doctl",
+    ".config/hcloud", ".config/glab-cli", ".terraformrc", ".m2/settings.xml",
+    ".gradle/gradle.properties", ".composer/auth.json",
+    ".config/composer/auth.json", ".config/pypoetry/auth.toml",
+    ".config/containers/auth.json", ".yarnrc.yml", ".pulumi",
+    ".config/exercism", ".continuum", ".config/binstar", ".vnc/passwd",
+    ".smbcredentials", ".cifs", ".davfs2", ".subversion/auth",
+    ".config/keepassxc", ".local/share/python_keyring", ".config/anthropic",
+    ".anthropic", ".ansible/vault_pass*", ".vault_pass*", ".curlrc",
+    ".wgetrc", ".gitconfig", ".config/git", ".rhosts", ".config/filezilla",
+    ".lftp", ".ncftp", ".config/Nextcloud", ".config/Postman", ".ecryptfs",
+    ".local/share/delfin",
     ".vscode-server/data/User/globalStorage", ".local/share/recently-used.xbel",
     # Browser, mail and chat profiles; keyrings and password stores.
     ".mozilla", ".config/google-chrome", ".config/chromium",
@@ -53,6 +70,9 @@ HOME_KEPT: tuple[str, ...] = (
     ".local/share/simplex", ".local/share/TelegramDesktop",
     ".local/share/keyrings", ".password-store", ".Xauthority",
     ".ICEauthority", ".jupyter", ".local/share/jupyter/runtime", ".ipython",
+    ".msmtprc", ".fetchmailrc", ".muttrc", ".mutt", ".mailrc", ".purple",
+    ".irssi", ".weechat", ".config/weechat", ".config/teams",
+    ".config/Microsoft", ".config/joplin-desktop",
     # DELFIN's own state, wherever DELFIN_STATE points this run, and the
     # swarm's control directories.
     ".delfin", ".delfin-swarm", "delfin-swarm/ops",
@@ -78,6 +98,10 @@ SYSTEM_KEPT: tuple[str, ...] = (
     "/var/log/secure*", "/var/spool/cron", "/var/mail", "/var/spool/mail",
     "/run/user", "/var/run/user", "/tmp/ssh-*", "/tmp/krb5cc_*",
     "/run/secrets", "/var/run/secrets", "/root",
+    "/etc/postfix/sasl_passwd*", "/etc/mysql/debian.cnf", "/etc/openvpn",
+    "/etc/kubernetes", "/etc/rancher", "/etc/sssd", "/etc/docker",
+    "/var/lib/docker", "/var/lib/kubelet", "/etc/letsencrypt", "/etc/munge",
+    "/etc/ldap.secret", "/etc/nslcd.conf", "/etc/slurm/slurmdbd.conf",
 )
 
 

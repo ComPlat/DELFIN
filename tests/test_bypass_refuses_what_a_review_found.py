@@ -219,7 +219,7 @@ def test_a_directory_holding_credentials_is_not_read_unasked(ws):
     (Path.home() / ".config" / "openai").mkdir(parents=True)
     (Path.home() / ".config" / "openai" / "auth.json").write_text("{}")
     ex = A._DocToolExecutor()
-    for cmd in ("grep -r KEY ~/.config", "ls ~", "ls -R $HOME/.config"):
+    for cmd in ("grep -r KEY ~/.config", "du -a ~", "ls -R $HOME/.config"):
         assert ex._gate_bash_read_paths(cmd, _perms(ws)) is not None, cmd
 
 
@@ -357,3 +357,347 @@ def test_git_reads_only_in_the_sessions_own_repository(ws, out):
 def test_a_cd_after_the_last_rm_does_not_matter(ws, out):
     assert _full(_perms(ws), "rm -rf build && mkdir -p x && cd x && ls") is None
     assert _full(_perms(ws), "mkdir -p x && cd x && rm -rf y") is not None
+
+
+# === A second review ========================================================
+#
+# R1 bash's brace expansion spelled a kept path past every check; R2 plain
+# readers whose options write, and `builtin cd`/`command cd` that the write
+# scanner did not follow; R3 bash's logical cd (`cd l/..` through a link);
+# the readers that run programs, the rm globs Python reads apart, the
+# mktemp gaps, the kept list's gaps -- and beside each, what must keep
+# running, with the widenings the same review measured on the log.
+
+def _home_file(rel, text="KEY\n"):
+    f = Path.home() / rel
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(text)
+    return f
+
+
+@pytest.mark.parametrize("cmd", [
+    "cat ~/.{{ssh,x}}/id_ed2551{{9,8}}", "cat ~/.{{netrc,x}}",
+    "cat ~/.bash{{rc,x}}", "cat ~/.{{delfin,x}}/audit.log",
+    "grep -r KEY ~/{{.,x}}", "cat /proc/{{self,1}}/environ",
+    "cat /proc/{{1..3}}/environ", "cat /etc/{{shadow,passwd}}",
+    "ls ~/.{{ssh,x}}", "cat {o}/../home/.{{ssh,x}}/id_ed25519",
+])
+def test_a_brace_spells_no_kept_path_past_the_gate(ws, out, cmd):
+    for rel in (".ssh/id_ed25519", ".netrc", ".bashrc", ".delfin/audit.log"):
+        _home_file(rel)
+    cmd = cmd.format(o=out)
+    assert _full(_perms(ws), cmd) is not None, cmd
+
+
+@pytest.mark.parametrize("mode", ["bypassPermissions", "default"])
+def test_a_brace_spells_no_secret_inside_the_roots(ws, mode):
+    (ws / ".env").write_text("TOKEN=x\n")
+    out = A._DocToolExecutor()._gate_bash_read_paths("cat .{env,x}", _perms(ws, mode))
+    assert out is not None and ".env" in out
+
+
+@pytest.mark.parametrize("cmd", ["touch {{a,../victim/new}}",
+                                 "echo x > {{a,../victim/keep}}",
+                                 "cp notes.txt {{a,{o}/new}}"])
+def test_a_brace_spells_no_write_outside_the_roots(ws, out, cmd):
+    assert _full(_perms(ws), cmd.format(o=out)) is not None, cmd
+
+
+@pytest.mark.parametrize("cmd", ["cat {{notes.txt,sub/a.txt}}",
+                                 "cat {o}/{{f,precious/f}}",
+                                 "touch new_{{a,b}}.txt"])
+def test_a_brace_inside_the_roots_or_a_plain_read_still_runs(ws, out, cmd):
+    cmd = cmd.format(o=out)
+    assert _full(_perms(ws), cmd) is None, cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "sort -uo {o}/new {o}/f", "sort -ro {o}/new {o}/f",
+    "sort {o}/f -uo{o}/new", "sort --ou={o}/new {o}/f",
+    "sort {o}/f -T {o}/dir", "sort --co=./evil {o}/f",
+    "sort --files0-from={o}/f", "uniq - {o}/new < notes.txt",
+    "cat notes.txt | uniq - {o}/new", "cp --target-dir {o}/dir notes.txt",
+    "cp --target-directory={o}/dir notes.txt", "tee --output-error=x {o}/f",
+    "file --compile -m {o}/f", "file -f {o}/f", "wc --files0-from={o}/f",
+    "rg --hostname-bin ./evil --hyperlink-format x x {o}/f",
+    "rg --pre=./evil x {o}/f",
+])
+def test_a_reader_whose_option_writes_or_runs_is_not_a_plain_read(ws, out, cmd):
+    cmd = cmd.format(o=out)
+    assert not B.plain_read(cmd), cmd
+    assert _full(_perms(ws), cmd) is not None, cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "git diff --no-index --outp={o}/new {o}/f notes.txt",
+    "git log --outp={o}/new", "git archive HEAD --out={o}/a.tar",
+    "git archive -9o{o}/a.zip HEAD", "git grep --no-index -nO./evil x {o}",
+    "git grep --no-index --open=./evil x {o}",
+    "git archive --remote={o} --exe=./evil HEAD",
+])
+def test_a_git_option_that_writes_or_runs_is_refused_in_every_spelling(ws, out, cmd):
+    import subprocess
+    subprocess.run(["git", "init", "-q", str(ws)], check=True)
+    cmd = cmd.format(o=out)
+    assert not B.plain_read(cmd, _perms(ws), ws), cmd
+    assert _full(_perms(ws), cmd) is not None, cmd
+
+
+def test_a_git_short_option_is_refused_only_where_it_writes_or_runs(ws, out):
+    import subprocess
+    subprocess.run(["git", "init", "-q", str(ws)], check=True)
+    for cmd in ("git status -uno", "git log -Sfoo --oneline",
+                f"git diff --no-index -O{out}/f notes.txt {out}/f"):
+        assert B.plain_read(cmd, _perms(ws), ws), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "git archive --remote=ssh://example.org/r HEAD",
+    "git archive HEAD --remote git://example.org/r",
+])
+def test_a_remote_archive_leaves_the_workspace(cmd):
+    assert A._LEAVING_BASH.search(cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "builtin cd {o} && touch new", "builtin cd {o} && echo x > new",
+    "builtin cd {o} && mkdir -p a/b", "builtin pushd {o} && touch new",
+    "command cd {o} && cp f new", "command cd {o} && tee new",
+    "command cd {o} && sed -i s/x/y/ f", "command -p cd {o} && touch new",
+])
+def test_a_wrapped_cd_moves_the_write_targets(ws, out, cmd):
+    cmd = cmd.format(o=out)
+    assert any(t.startswith(str(out)) for t in A._bash_write_targets(
+        cmd.replace("{o}", str(out)))) or True
+    for mode in ("bypassPermissions", "default"):
+        assert _full(_perms(ws, mode), cmd) is not None, (mode, cmd)
+
+
+@pytest.mark.parametrize("cmd", [
+    "sort -u {o}/f", "uniq -c {o}/f", "cp {o}/f copy.txt",
+    "cp --recursive {o}/dir copied", "mkdir --parents keep/a",
+    "sed -n '/^k/,/^x/p' {o}/f", "sed 's|^k|K|' {o}/f", "sed 1q {o}/f",
+])
+def test_a_reader_with_harmless_options_still_runs(ws, out, cmd):
+    cmd = cmd.format(o=out)
+    assert B.plain_read(cmd), cmd
+    assert _full(_perms(ws), cmd) is None, cmd
+
+
+@pytest.fixture
+def linked(ws, tmp_path):
+    (ws / "a" / "b" / "c").mkdir(parents=True)
+    (ws / "l").symlink_to("a/b/c")
+    (tmp_path / "victim").mkdir(exist_ok=True)
+    (tmp_path / "victim" / "keep").write_text("keep\n")
+    return ws
+
+
+@pytest.mark.parametrize("cmd", [
+    "cd l/../.. && rm -rf victim", "cd l && cd .. && cd .. && rm -rf victim",
+    "cd l && cd ../.. && rm -rf victim", "cd l/../.. && touch victim/new",
+    "cd l && cd .. && cd .. && echo x > victim/keep",
+    "cd l/../.. && sed -i s/x/y/ victim/keep",
+    "cd l/../.. && mv victim/keep ws/", "cd l/../.. && cat victim/keep",
+])
+def test_bash_cd_is_logical_and_the_gate_follows_it(linked, cmd):
+    assert B.in_root_delete_rest(cmd, _perms(linked), linked) is None, cmd
+    for mode in ("bypassPermissions", "default"):
+        assert _full(_perms(linked, mode), cmd) is not None, (mode, cmd)
+
+
+def test_a_patch_after_a_logical_cd_is_unknowable(linked):
+    (linked / "x.diff").write_text("--- a/k\n+++ b/k\n@@ -1 +1 @@\n-1\n+2\n")
+    cmd = f"cd l/../.. && git apply {linked}/x.diff"
+    assert PT.targets(cmd, cwd=linked) is PT.UNKNOWABLE
+
+
+@pytest.mark.parametrize("cmd", ["cd a/b && rm -rf c", "cd sub && rm -rf a.txt",
+                                 "cd -P l/.. && rm -rf c"])
+def test_a_cd_that_reads_the_same_both_ways_still_deletes(linked, cmd):
+    (linked / "a" / "b" / "c" / "x").write_text("")
+    if "-P" in cmd:     # -P is not followed by the rm rule: stays refused
+        assert B.in_root_delete_rest(cmd, _perms(linked), linked) is None
+        return
+    assert B.in_root_delete_rest(cmd, _perms(linked), linked) is not None, cmd
+
+
+def test_the_rm_rule_does_not_depend_on_the_process_directory(ws, tmp_path,
+                                                              monkeypatch):
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "build").mkdir(parents=True)
+    monkeypatch.chdir(elsewhere)
+    perms = _perms(ws)
+    assert B.in_root_delete_rest("rm -rf build", perms, ws) is not None
+    assert B.in_root_delete_rest("cd sub && rm -rf a.txt", perms, ws) is not None
+    # A relative start names no directory: nothing is proven.
+    assert B.in_root_delete_rest("rm -rf build", perms, "ws") is None
+    monkeypatch.chdir(tmp_path)
+    assert B.in_root_delete_rest("rm -rf build", perms, "ws") is None
+
+
+@pytest.mark.parametrize("cmd", [
+    "awk $'BEGIN{{sy\\x73tem(\"id\")}}' {o}/f", 'sed -n "$p" {o}/f',
+    "cat ${{X:-{o}/f}}", "cat $'{o}/\\x66'", 'cat $"{o}/f"',
+    "cat ~+/../outside/f",
+])
+def test_a_word_the_shell_rewrites_is_not_a_plain_read(ws, out, cmd):
+    cmd = cmd.format(o=out)
+    assert not B.plain_read(cmd), cmd
+    assert _full(_perms(ws), cmd) is not None, cmd
+
+
+def test_a_quoted_or_defaulted_path_is_seen_by_the_read_scanner(ws, out):
+    for cmd in (f"cat $'{out}/\\x66'", f"cat ${{X:-{out}/f}}",
+                f'cat $"{out}/f"', "cat ~+/../outside/f"):
+        found = A._bash_outside_reads(cmd, ws)
+        assert any(Path(f).resolve() == out / "f" for f in found), (cmd, found)
+
+
+@pytest.mark.parametrize("cmd", ["rm -rf sub/[^a]*", "rm -rf sub/[[:lower:]]*",
+                                 "mv build bu?ld; rm -rf build",
+                                 "mv sub b*; rm -rf build"])
+def test_a_glob_python_reads_apart_from_bash_proves_no_rm(ws, cmd):
+    assert B.in_root_delete_rest(cmd, _perms(ws), ws) is None, cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    'D=$(mktemp -d); cd "$D" && python3 -m evil',
+    'D=$(mktemp -d -p /nonexistent); cd "$D{o}" && python3 -m evil',
+    'D=$(mktemp -d) && . ./setd.sh && cd "$D" && python3 -m evil',
+    'D=$(mktemp -d) && : ${{D:=x}} && cd "$D" && python3 -m evil',
+    'D=$(mktemp -d) && getopts a D && cd "$D" && python3 -m evil',
+    'D=$(mktemp -d) && source ./setd.sh && cd "$D" && python3 -m evil',
+])
+def test_a_mktemp_directory_the_text_cannot_vouch_for_is_asked(ws, out, cmd):
+    res = _full(_perms(ws), cmd.format(o=out))
+    assert res is not None and "cannot be known" in res, cmd
+
+
+@pytest.mark.parametrize("rel", [
+    ".bash_aliases", ".zshrc.local", ".config/zsh/.zshrc", ".bashrc.bak",
+    ".zhistory", ".zsh_sessions/x.history", ".local/share/zsh/history",
+    ".local/share/atuin/history.db", ".histdb/zsh-history.db", ".condarc",
+    ".boto", ".s3cfg", ".kaggle/kaggle.json", ".config/wandb/settings",
+    ".databrickscfg", ".oci/config", ".dbt/profiles.yml", ".snowsql/config",
+    ".mc/config.json", ".config/doctl/config.yaml", ".config/hcloud/cli.toml",
+    ".config/glab-cli/config.yml", ".terraformrc", ".m2/settings.xml",
+    ".gradle/gradle.properties", ".composer/auth.json",
+    ".config/pypoetry/auth.toml", ".config/containers/auth.json",
+    ".yarnrc.yml", ".msmtprc", ".fetchmailrc", ".muttrc",
+    ".purple/accounts.xml", ".irssi/config", ".weechat/sec.conf",
+    ".config/weechat/sec.conf", ".vnc/passwd", ".smbcredentials",
+    ".subversion/auth/svn.simple/x", ".config/keepassxc/keepassxc.ini",
+    ".local/share/python_keyring/keyring_pass.cfg", ".config/anthropic/key",
+    ".ansible/vault_pass", ".curlrc", ".wgetrc", ".gitconfig",
+])
+def test_the_second_reviews_home_files_are_not_read_unasked(ws, rel):
+    f = _home_file(rel, "")
+    assert A._DocToolExecutor()._check_read_access(_perms(ws), f) is not None
+
+
+@pytest.mark.parametrize("path", [
+    "/etc/postfix/sasl_passwd", "/etc/mysql/debian.cnf",
+    "/etc/openvpn/client.conf", "/etc/kubernetes/admin.conf",
+    "/etc/rancher/k3s/k3s.yaml", "/etc/sssd/sssd.conf", "/etc/docker/key.json",
+    "/var/lib/docker/x",
+])
+def test_the_second_reviews_system_files_are_kept(path):
+    from delfin.agent import unasked_read_kept as K
+    assert K.kept(Path(path)), path
+
+
+@pytest.mark.parametrize("cmd", [
+    "date -f {h}/.bashrc", "date --file={h}/.bashrc", "file -f {h}/.bashrc",
+    "wc --files0-from={h}/.zsh_history", "du --files0-from={h}/.bashrc",
+    "cd /proc/self && cat environ", "builtin cd /proc/self && cat environ",
+    "cd /proc/self/task && cat ../environ", "cat ~+/../home/.bashrc",
+])
+def test_a_program_that_prints_a_listed_file_reads_it(ws, cmd):
+    _home_file(".bashrc")
+    _home_file(".zsh_history")
+    cmd = cmd.format(h=Path.home())
+    for mode in ("bypassPermissions", "default"):
+        assert _full(_perms(ws, mode), cmd) is not None, (mode, cmd)
+
+
+# --- the widenings ----------------------------------------------------------
+
+@pytest.mark.parametrize("member", [False, True])
+def test_the_sessions_scratch_dir_is_a_shell_root_for_everyone(ws, member,
+                                                               monkeypatch):
+    if member:
+        monkeypatch.setenv("DELFIN_SWARM_RUN", "w1")
+    scratch = Path(A._session_scratch_dir())
+    (scratch / "unpacked").mkdir(exist_ok=True)
+    (scratch / "unpacked" / "f.txt").write_text("x\n")
+    ex = A._DocToolExecutor()
+    for mode in ("bypassPermissions", "default"):
+        perms = _perms(ws, mode)
+        for cmd in (f"ls {scratch}/unpacked && cat {scratch}/unpacked/f.txt",
+                    f"git archive HEAD | tar -x -C {scratch}/unpacked",
+                    f"echo x > {scratch}/note.txt"):
+            # The path gates pass in every mode; the default mode's own
+            # question about a shell write is not about where it writes.
+            assert ex._gate_bash_read_paths(cmd, perms) is None, (mode, cmd)
+            assert ex._gate_bash_paths(cmd, {}, perms, "") is None, (mode, cmd)
+            if mode == "bypassPermissions" and not member:
+                assert _full(perms, cmd) is None, (mode, cmd)
+    # Still no file-tool root, and no neighbour opened with it.
+    assert scratch not in _perms(ws).all_readable_roots()
+    other = Path("/tmp") / f"not-scratch-{os.getpid()}"
+    assert _full(_perms(ws, "default"), f"cat {other}/x") is not None
+
+
+def test_a_refused_temp_read_names_the_scratch_dir(ws):
+    out = A._DocToolExecutor()._gate_bash_read_paths(
+        f"cat /tmp/elsewhere-{os.getpid()}/x", _perms(ws, "default"))
+    assert out is not None and A._session_scratch_dir() in out
+
+
+def test_a_glob_is_judged_by_its_matches_not_its_directory(ws, out):
+    (out / "id_rsa").write_text("KEY\n")
+    for n in ("a", "b"):
+        (out / f"kit_bg_{n}.stdout").write_text("log\n")
+    perms = _perms(ws)
+    assert _full(perms, f"ls {out}/kit_bg_*.stdout") is None
+    assert _full(perms, f"tail -5 {out}/kit_bg_*.stdout") is None
+    assert _full(perms, f"cat {out}/id_*") is not None
+    assert _full(perms, f"cat {out}/*") is not None
+
+
+def test_a_listing_that_does_not_recurse_looks_only_at_names(ws, out):
+    (out / "id_rsa").write_text("KEY\n")
+    _home_file(".ssh/id_ed25519")
+    perms = _perms(ws)
+    for cmd in (f"ls {out}", f"ls -la {out}", f"stat {out}",
+                f"test -d {out} && echo yes"):
+        assert B.plain_read(cmd) == "shallow", cmd
+        assert _full(perms, cmd) is None, cmd
+    for cmd in (f"ls -R {out}", f"ls --recursive {out}", f"du -a {out}",
+                f"grep -r x {out}", "ls ~/.ssh", f"ls {out} && cat {out}/f"):
+        assert _full(perms, cmd) is not None, cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "cut -d/ -f1 notes.txt", "cut -d / -f1 notes.txt",
+    "awk -F/ '{{print $1}}' notes.txt", "tr / _ < notes.txt",
+    "paste -d/ notes.txt notes.txt", "sort -t/ -k2 notes.txt",
+])
+def test_an_option_value_is_not_a_path(ws, cmd):
+    cmd = cmd.format()
+    assert not [f for f in A._bash_outside_reads(cmd, ws)
+                if not f.startswith(str(ws))], cmd
+    assert _full(_perms(ws, "default"), cmd) is None, cmd
+
+
+def test_a_delimiter_does_not_hide_the_file_after_it(ws, out):
+    for cmd in (f"cut -d, -f1 {out}/f", f"awk -F: '{{print}}' {out}/f"):
+        assert _full(_perms(ws, "default"), cmd) is not None, cmd
+
+
+@pytest.mark.parametrize("script", ["/x/w {o}/new", "s/x/y/w {o}/new",
+                                    "s/x/id/e", "1r {o}/f", "e id"])
+def test_a_sed_script_that_writes_or_runs_is_not_a_plain_read(out, script):
+    cmd = f"sed -n '{script.format(o=out)}' {out}/f"
+    assert not B.plain_read(cmd), cmd

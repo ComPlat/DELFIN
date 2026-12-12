@@ -315,8 +315,8 @@ def _not_unknown(out):
 
 
 @pytest.mark.parametrize("cmd", [
-    'D=$(mktemp -d); cp -r sub "$D"; cd "$D" && python3 -m pytest -q',
-    'set -o pipefail; B=$(mktemp -d /tmp/b-XXXX); cd "$B" && python -m pytest -q',
+    'D=$(mktemp -d) && cp -r sub "$D" && cd "$D" && python3 -m pytest -q',
+    'set -o pipefail; B=$(mktemp -d /tmp/b-XXXX) && cd "$B" && python -m pytest -q',
     'cd "$(mktemp -d)" && python3 -m pytest --version',
 ])
 def test_a_module_in_a_directory_the_command_made_runs(ws, cmd):
@@ -333,7 +333,7 @@ def test_the_repository_top_inside_the_roots_runs(ws):
 @pytest.mark.parametrize("cmd", [
     'cd "$(cat dir.txt)" && python3 -m pytest -q',
     'D=$(mktemp -d); D=$1; cd "$D" && python3 -m pytest -q',
-    'D=$(mktemp -d); cd "$D" && python3 y.py',
+    'D=$(mktemp -d) && cd "$D" && python3 y.py',
     'cd "$X" && python3 -m pytest -q',
     "cd - && python3 -m pytest -q",
 ])
@@ -344,13 +344,13 @@ def test_a_directory_the_gate_cannot_vouch_for_is_still_refused(ws, cmd):
 
 def test_without_a_cage_the_made_directory_is_still_refused(ws, monkeypatch):
     monkeypatch.setattr(A, "_bash_runs_caged", lambda p: False)
-    out = _gate(_perms(ws), 'D=$(mktemp -d); cd "$D" && python3 -m pytest -q')
+    out = _gate(_perms(ws), 'D=$(mktemp -d) && cd "$D" && python3 -m pytest -q')
     assert out is not None and "cannot be known" in out
 
 
 def test_outside_bypass_the_made_directory_is_still_refused(ws):
     out = _gate(_perms(ws, "acceptEdits"),
-                'D=$(mktemp -d); cd "$D" && python3 -m pytest -q')
+                'D=$(mktemp -d) && cd "$D" && python3 -m pytest -q')
     assert out is not None and "cannot be known" in out
 
 

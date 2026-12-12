@@ -6,7 +6,10 @@ for the deny patterns and the classifier to judge. Anything the text cannot
 prove keeps the refusal of every other mode. What it must prove:
 
 * **Where the shell is.** A ``cd`` is followed only when it is literal, its
-  target exists as a directory now, CDPATH cannot redirect it, everything
+  target exists as a directory now, bash's logical reading of it (``..``
+  taken off the path as written) and the filesystem's (``..`` of where a
+  link points) name the same directory -- the start included -- CDPATH
+  cannot redirect it, everything
   before it only looked at files, it opens the command or follows ``;`` or
   ``&&``, and every operator after it up to the last ``rm`` is ``&&`` -- a
   cd that fails stops the rest. ``pushd``, ``popd``, a subshell, a group, a
@@ -16,7 +19,8 @@ prove keeps the refusal of every other mode. What it must prove:
 * **What the target is.** A literal path whose every directory component
   exists now as a real directory (no link), and whose last component is no
   link; a glob only in the last component, with at least one match, each
-  of them a non-link strictly inside a writable root. A target that is or
+  of them a non-link strictly inside a writable root (no ``[^...]`` or
+  ``[[:class:]]``, which Python's glob reads otherwise). A target that is or
   holds a root, lies outside every root, is or holds a ``.git``, or lies in
   DELFIN's trash keeps the refusal.
 * **That nothing changed it before the ``rm``.** When a command other than
@@ -25,8 +29,8 @@ prove keeps the refusal of every other mode. What it must prove:
   ``/``): such a program could turn a directory component into a link,
   but not the shell's directory itself, and ``rm -rf`` of a link removes
   the link. A command before it that names the target and is neither a
-  look nor ``mkdir``/``touch`` (``mv ~/data build/ && rm -rf build``)
-  gives up.
+  look nor ``mkdir``/``touch`` (``mv ~/data build/ && rm -rf build``),
+  or holds a glob that may name it (``mv vendor bu?ld``), gives up.
 """
 
 from __future__ import annotations
@@ -130,6 +134,8 @@ def safe_target(target: str, cwd: Path, roots: list[Path], bare: bool) -> bool:
         return False
     if set(last) & _GLOB_CHARS:
         import glob as _glob
+        if "[^" in last or "[[:" in last:
+            return False        # bash and Python read these classes apart
         if not _inside(parent, roots):
             return False
         found = [Path(m) for m in _glob.glob(
@@ -163,8 +169,22 @@ def _cd_dest(words: list[str], base: Path) -> Optional[Path]:
             or not (arg.startswith(("/", "./", "../")) or arg in (".", "..")
                     or not os.environ.get("CDPATH"))):
         return None
-    dest = Path(os.path.realpath(str(base / arg)))
-    return dest if os.path.isdir(dest) else None
+    return _same_both_ways(str(base / arg))
+
+
+def _same_both_ways(path: str) -> Optional[Path]:
+    """*path* as a directory when bash's cd (logical: ``..`` taken off the
+    path as written) and the filesystem (``..`` of where a link points)
+    reach the same one; else None. ``cd l/../..`` through a link ``l ->
+    a/b/c`` lands two levels above the workspace in bash and inside it on
+    disk: such a cd is not followed. Absolute paths only, so the answer
+    never depends on the process's own directory."""
+    if not os.path.isabs(path):
+        return None
+    logical = os.path.normpath(path)
+    if os.path.realpath(path) != logical or not os.path.isdir(logical):
+        return None
+    return Path(logical)
 
 
 def rest_without_proven_rm(cmd: str, cwd: Any, perms: Any) -> Optional[str]:
@@ -181,7 +201,9 @@ def rest_without_proven_rm(cmd: str, cwd: Any, perms: Any) -> Optional[str]:
         import shlex
         from . import long_runs as _lr
         segs = _lr._segments(cmd)
-        base: Optional[Path] = Path(os.path.realpath(str(cwd)))
+        base: Optional[Path] = _same_both_ways(str(cwd))
+        if base is None:
+            return None
         roots = _roots(perms)
         if any(set(w) & set("(){}`") or w in _STRUCTURE
                for seg in segs for w in seg):
@@ -234,6 +256,8 @@ def rest_without_proven_rm(cmd: str, cwd: Any, perms: Any) -> Optional[str]:
         names = {Path(t.rstrip("/")).name for t in removed}
         for words in before:
             for tok in words:
+                if set(tok) & _GLOB_CHARS:     # `mv vendor bu?ld; rm -rf build`
+                    return None
                 if any(re.search(r"(?:^|/)" + re.escape(n) + r"(?:/|$)", tok)
                        for n in names):
                     return None

@@ -1527,6 +1527,10 @@ class _ShellDirWalk:
         self.env = dict(env or {})
         self.vars: dict = {}
         self.tainted = _shell_names_set_opaquely(cmd) if env is not None else None
+        # Whether `here` is the path bash's $PWD holds: a start that is no
+        # link path is; one that is may be either spelling (_logical).
+        self.exact = start is None or not start.is_absolute() or (
+            os.path.realpath(start) == os.path.normpath(start))
 
     @property
     def unresolved(self) -> bool:
@@ -1593,8 +1597,32 @@ class _ShellDirWalk:
         self.previous, self.here = self.here, target
         self.visited.append(target)
 
+    def _logical(self, target: "Path | None", physical: bool) -> "Path | None":
+        """Where bash's cd lands: ``..`` taken off the path as written (-L),
+        unless -P. The landing is unknown where the written path and the
+        real one part ways and bash's choice cannot be read off the text:
+        a start that is a link path (bash's $PWD may keep it) under a
+        ``..``, or a written path that does not exist (bash then falls back
+        to the real one)."""
+        if target is None or target == _UNRESOLVED_DIR:
+            return target
+        if not target.is_absolute():    # judged later against the caller's base
+            return target if physical else Path(os.path.normpath(target))
+        real = Path(os.path.realpath(target))
+        if physical:
+            return real
+        logical = Path(os.path.normpath(target))
+        if logical == real:
+            return logical
+        if ".." in target.parts and not self.exact:
+            return _UNRESOLVED_DIR
+        if not os.path.isdir(logical) and os.path.isdir(real):
+            return _UNRESOLVED_DIR
+        return logical
+
     def _follow(self, words: list) -> None:
         name = Path(words[0]).name
+        physical = any(re.fullmatch(r"-[LPe@]*P[LPe@]*", a) for a in words[1:])
         args = [a for a in words[1:] if a == "-" or not a.startswith("-")]
         if name == "popd":
             self._go(self.stack.pop() if self.stack else _UNRESOLVED_DIR)
@@ -1613,7 +1641,9 @@ class _ShellDirWalk:
         if args and args[0] == "-":
             self._go(self.previous)
             return
-        self._go(self._target(args[0]) if args else
+        if args and args[0].startswith("/"):
+            self.exact = True       # an absolute path names itself
+        self._go(self._logical(self._target(args[0]), physical) if args else
                  Path(os.path.expanduser("~")))
 
     def enter(self, segment: str, argv: list) -> tuple:
@@ -1675,9 +1705,13 @@ class _ShellDirWalk:
         while i < len(words) and re.match(
                 r"^[A-Za-z_][A-Za-z0-9_]*=", words[i]):
             i += 1
-        if (i < len(words) and depth[i] == 0
-                and Path(words[i]).name in _BASH_DIR_CHANGERS):
-            self._follow(words[i:])
+        j = i       # `builtin cd X`, `command [-p] [--] cd X` change dirs too
+        while j < len(words) and (words[j] in ("builtin", "command") or (
+                j > i and words[j] in ("-p", "--"))):
+            j += 1
+        if (j < len(words) and depth[j] == 0
+                and Path(words[j]).name in _BASH_DIR_CHANGERS):
+            self._follow(words[j:])
             return words, True
         # `W=sub` or `export W=sub` on its own sets a shell variable; one
         # in front of a program (`W=sub prog`) sets it for that program only.
@@ -1785,7 +1819,7 @@ def _is_system_path(word: str) -> bool:
 #: nothing behind it.
 _BASH_NO_FILE_PROGRAMS: frozenset[str] = frozenset({
     "echo", "printf", "true", "false", "exit", "export", "unset", "set",
-    "which", "type", "command", "hash", "alias", "sleep", "kill", "date",
+    "which", "type", "command", "hash", "alias", "sleep", "kill", "date", "tr",
     "wc", "stat", "file", "md5sum", "sha1sum", "sha256sum", "sha512sum",
     "test", "[", "[[", "basename", "dirname", "realpath", "readlink",
     "mkdir", "touch", "rm", "rmdir", "chmod", "squeue", "scancel", "sacct",
@@ -1833,17 +1867,8 @@ def _home_expanded(word: str) -> str:
     return word
 
 
-def _glob_root(word: str) -> str:
-    """The directory a glob reads: everything before its first wildcard
-    component. `/data/run*/x.out` reads /data."""
-    parts = word.split("/")
-    keep = []
-    for part in parts:
-        if any(c in part for c in "*?["):
-            break
-        keep.append(part)
-    root = "/".join(keep)
-    return root or ("/" if word.startswith("/") else ".")
+from . import shell_expand as _shell_expand  # noqa: E402
+from .shell_expand import attached_option_path as _attached_option_path  # noqa: E402,E501
 
 
 def _read_exempt(path: str) -> bool:
@@ -1855,6 +1880,8 @@ def _read_exempt(path: str) -> bool:
     Writing scratch to /tmp stays free; reading it back asks once, and the
     approval opens the directory for the session."""
     text = os.path.normpath(path)
+    if re.match(r"/proc/self/(?:environ|root|cwd|mem|task)(?:/|$)", text):
+        return False            # a process's environment and files
     return (_is_system_path(text) or _is_safe_device(text)
             or text in _SYSTEM_INFO_FILES
             or text.startswith("/proc/self/"))
@@ -2015,16 +2042,15 @@ def _bash_outside_reads(cmd: str, cwd: "str | Path | None" = None,
         word = _home_expanded(word)
         if not word or word.startswith("$") or word.startswith("<"):
             return
-        if any(c in word for c in "*?["):
-            word = _glob_root(word)
-        if word.startswith("/") or word.startswith("~"):
-            if not _read_exempt(os.path.expanduser(word)):
-                out.append(word)
-            return
-        if here is not None:
-            full = str(here / word)
-            if not _read_exempt(full):
-                out.append(full)
+        # Braces expanded, a glob judged by its matches (shell_expand).
+        for word in _shell_expand.read_words(word, _known(here)):
+            if word.startswith("/") or word.startswith("~"):
+                if not _read_exempt(os.path.expanduser(word)):
+                    out.append(word)
+            elif here is not None:
+                full = str(here / word)
+                if not _read_exempt(full):
+                    out.append(full)
 
     def _segment_reads(argv: list, moved: bool) -> None:
         if moved:
@@ -2046,8 +2072,10 @@ def _bash_outside_reads(cmd: str, cwd: "str | Path | None" = None,
             elif target.is_absolute() and not _read_exempt(str(target)):
                 out.append(str(target))
             return
-        while argv and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0]):
-            argv = argv[1:]
+        while argv and (re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0]) or (
+                argv[0] in ("command", "builtin")
+                and argv[1:2] not in (["-v"], ["-V"]))):
+            argv = argv[2:] if argv[1:2] == ["-p"] else argv[1:]
         if not argv:
             return
         prog = Path(argv[0]).name
@@ -2081,6 +2109,8 @@ def _bash_outside_reads(cmd: str, cwd: "str | Path | None" = None,
                 _add(args[i + 1])
             elif a.startswith("<") and not a.startswith("<<") and len(a) > 1:
                 _add(a[1:])
+        for listed in _shell_expand.listed_file_reads(prog, args):
+            _add(listed)        # date -f F, wc --files0-from=F print F back
         if prog in _BASH_NO_FILE_PROGRAMS:
             return
         script_at = _script_argument_index(prog, args)
@@ -2093,8 +2123,9 @@ def _bash_outside_reads(cmd: str, cwd: "str | Path | None" = None,
             if skip_next:
                 skip_next = False
                 continue
-            if i == script_at or i == cmd_at:
-                continue    # the program's script/pattern or command word, not a file
+            if (i == script_at or i == cmd_at
+                    or _shell_expand.is_option_value(prog, args, i)):
+                continue    # script/pattern, command word, delimiter: not a file
             if a in ("<", ">", ">>", "2>", "2>>", "&>", "&>>", ">|"):
                 skip_next = True    # the redirection's own target
                 continue
@@ -2132,8 +2163,8 @@ def _bash_outside_reads(cmd: str, cwd: "str | Path | None" = None,
             segment = segment.strip()
             if not segment:
                 continue
-            try:
-                argv = shlex.split(segment, comments=True)
+            try:        # $'\x2f', ${X:-/p} spelled as what they name
+                argv = shlex.split(_shell_expand.visible(segment), comments=True)
             except ValueError:
                 argv = [w.strip("\"'") for w in segment.split()]
             argv, moved = walk.enter(segment, argv)
@@ -2184,6 +2215,8 @@ def _is_safe_device(path: "str | Path") -> bool:
     text = str(path)
     return (text in _SAFE_DEVICES
             or text.startswith(_SAFE_DEVICE_PREFIXES))
+
+
 # The same directories named without a trailing component ("ls /bin").
 _SYSTEM_DIRS: frozenset[str] = frozenset(
     p.rstrip("/") for p in _SYSTEM_PATH_PREFIXES)
@@ -2214,32 +2247,6 @@ def _bash_climbs_out(cmd: str) -> bool:
 # single token that does not begin with '/', which is exactly how the
 # earlier read-refusal was circumvented in the field.
 _ABS_PATH_RE = re.compile(r"(?<![:/\w])(~?/[\w.\-+/]*[\w.\-+])")
-
-
-def _attached_option_path(token: str) -> str:
-    """The path value written onto a short option, or ``""``.
-
-    Input: one shell token. Output: the path-shaped remainder of a token
-    that begins with ``-``, written with no separator (``-f/etc/x`` ->
-    ``/etc/x``, ``-f./pats.txt`` -> ``./pats.txt``, ``-I~/inc`` ->
-    ``~/inc``), else ``""``. Semantics: a short option takes its value
-    attached or as the next word, and both spellings reach the same file;
-    the scanners saw only the spaced one. Only a remainder that OPENS a
-    path (``/``, ``./``, ``../``, ``~/``) counts, so a flag cluster
-    (``-rn``), a count (``-A3``) and a separator (``-t:``) yield nothing.
-    ``--opt=value`` is not this shape and is read by the callers
-    themselves. A regex pattern that happens to look like a path
-    (``grep -e/usr/bin``) is reported as one: extra friction, never a
-    silent miss. Never raises.
-    """
-    if not token.startswith("-") or token in ("-", "--") or "=" in token:
-        return ""
-    body = token.lstrip("-")
-    for i in range(len(body)):
-        rest = body[i:]
-        if rest.startswith(("/", "./", "../", "~/")):
-            return rest
-    return ""
 
 
 def _bash_paths_outside(cmd: str, workspace: Path) -> list[str]:
@@ -3455,15 +3462,15 @@ def _bash_write_targets(cmd: str,
             tok = _HOME_VAR_PREFIX_RE.sub("~", tok, count=1)
             if not tok or tok.startswith("-") or tok.startswith("$"):
                 return
+            for tok in (_shell_expand.brace_expand(tok)
+                        or [_shell_expand.UNLISTABLE]):    # `touch {a,../x}`
+                _add_one(tok, meta)
+
+        def _add_one(tok: str, meta: bool) -> None:
             if any(c in tok for c in "*?[]"):        # globs: not a literal path
                 return
-            # A relative target after `cd` lands where cd went. The read
-            # scanner has followed cd/pushd for a while; this one resolved
-            # `cd /x && printf y > f` to `f` -- against the gate's own cwd,
-            # inside the workspace -- so the write to /x/f was never seen.
-            # Where filesystem isolation stands that is a dead end; where
-            # only this scanner stands (the Claude CLI backend's hook) it
-            # was a way to write anywhere, the hook's own state included.
+            # A relative target after `cd` lands where cd went: `cd /x &&
+            # printf y > f` writes /x/f, not the gate's own ./f.
             if here is not None and not (tok.startswith("/") or tok.startswith("~")):
                 tok = str(here / tok)
             targets.append(tok)
@@ -3886,6 +3893,8 @@ def _is_ephemeral_sink(path: Path, workspace: Path | None) -> bool:
         if not (text in _BASH_SCRATCH_EXACT
                 or text.startswith(_BASH_SCRATCH_PREFIXES)):
             return False
+        if _bypass_scope.in_scratch(text):
+            return True             # the session's own scratch: a shell root
         # A workspace that itself lives under scratch space makes scratch
         # and work indistinguishable — gate everything in that setup.
         if workspace is not None:
@@ -5666,9 +5675,6 @@ def _prose_blanked(cmd: str) -> str:
     return "".join(out)
 
 
-#: Shapes that RUN inside an argument. A token holding one is never
-#: blanked: ``grep "$(cat ~/.delfin/credentials.json)" f`` runs the cat.
-_RUNS_INSIDE: tuple[str, ...] = ("$(", "${", "`", "<(", ">(")
 
 #: grep options known to take no value -- the whole allow-list. Any other
 #: option (-f FILE, --file, --include, --, a bundle with e or f in it, an
@@ -5693,31 +5699,6 @@ _SED_BARE_LONG = frozenset({
     "--quiet", "--silent", "--regexp-extended", "--separate",
     "--unbuffered", "--null-data",
 })
-
-_SED_ADDR = r"(?:\d+|\$|/(?:[^/\\\n]|\\.)*/)"
-#: One sed statement that can only select, print or substitute: an
-#: optional address or range, then p, d, n or =, or one s-command with a
-#: punctuation delimiter and flags from g p i I M and digits -- never w
-#: (writes a file) and never e (runs the pattern space as a command).
-#: Anything else -- w, W, r, R, e, a, i, c, braces, labels -- fails.
-_SED_PURE_STMT = re.compile(
-    r"\s*(?:" + _SED_ADDR + r"(?:\s*,\s*" + _SED_ADDR + r")?)?\s*"
-    r"(?:[pdn=]"
-    r"|s(?P<d>[/|#,:@!])(?:[^\\\n]|\\.)*?(?P=d)(?:[^\\\n]|\\.)*?(?P=d)"
-    r"[gpiIM0-9]*)\s*")
-
-
-def _sed_script_is_pure(script: str) -> bool:
-    """Whether a sed script can only select, print and substitute.
-
-    False for anything that can write a file or run a command, and for
-    anything the statement pattern does not fully recognise.
-    """
-    if not script.strip() or any(r in script for r in _RUNS_INSIDE):
-        return False
-    return all(_SED_PURE_STMT.fullmatch(stmt)
-               for stmt in script.split(";") if stmt.strip())
-
 
 # Non-shell interpreters: a quoted argument is code in their own language,
 # which no shell parses for redirects. `python3.11` is matched as `python3`.
@@ -16100,7 +16081,8 @@ _classifier_clock = time.monotonic
 _LEAVING_BASH = re.compile(r"""(?x)
     (?:^|[\s;&|(`])
     (?:git\s+(?:-[Cc]\s+\S+\s+)*
-         (?:fetch|pull|clone|push|ls-remote|submodule|remote\s+update)\b
+         (?:fetch|pull|clone|push|ls-remote|submodule|remote\s+update
+            |archive\b[^;&|\n]*\s--rem\w*)\b
      | curl\b | wget\b | ssh\b | scp\b | sftp\b | rsync\b | nc\b | ncat\b
      | telnet\b | ftp\b | gh\b | huggingface-cli\b
      | pip[\d.]*\s+(?:install|download)\b
@@ -23087,7 +23069,7 @@ class _DocToolExecutor:
         # message says how to configure the grant.
         if (_rule_answers(perms, "read", "read_file", resolved)
                 or (plain and not outward and _bypass_scope.reads_anywhere(
-                    perms, resolved))):
+                    perms, resolved, plain == "shallow"))):
             return None
         if perms.confirm_callback is None:
             _record_gate_refusal("outside_ws", "",
@@ -27225,8 +27207,8 @@ class _DocToolExecutor:
                     _once = str(path.resolve(strict=False))
                 except Exception:
                     _once = str(path)
-                if _once in _answered:
-                    continue
+                if _once in _answered or _bypass_scope.in_scratch(_once):
+                    continue    # the session's scratch dir is a shell root
                 # W1: a path that is ONLY the command's WRITE target must
                 # never produce a read question. For `python3 -m venv
                 # /scratch/x/venv` the destination is scanned as a potential
@@ -27264,7 +27246,7 @@ class _DocToolExecutor:
                 if err is not None:
                     return json.dumps({"error": (
                         f"blocked: this command would print '{target}'. {err}"
-                    )})
+                        + _bypass_scope.scratch_hint(_once))})
                 _answered.add(_once)
         except Exception as exc:
             # Fail CLOSED under a locked scope. Everywhere else an
@@ -40439,6 +40421,8 @@ from .shell_words import (
     _GH_SEGMENT_SPLIT_RE,
     _COMMAND_WRAPPERS,
     _GH_OPTS_WITH_VALUE,
+    _RUNS_INSIDE,
+    _sed_script_is_pure,
 )
 
 # The containment-decision recorder lives in delfin.agent.security_events;
