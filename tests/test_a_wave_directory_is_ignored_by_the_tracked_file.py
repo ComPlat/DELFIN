@@ -4,8 +4,8 @@ A wave leaves its working directories under ``scratch/``: probe scripts, suite
 logs and raw real-run transcripts. Those hold absolute paths inside somebody's
 home directory and complete transcripts of tool calls. They were kept out of
 git only by ``.git/info/exclude`` -- a file that is per-checkout and does not
-travel to a clone -- while ``scratch/record_final_geometry.py`` is tracked on
-main, so ``scratch/`` read as an ordinary committable directory. One
+travel to a clone -- while files under ``scratch/`` were tracked on main, so
+``scratch/`` read as an ordinary committable directory. One
 ``git add -A`` in a fresh checkout, or in a landing checkout, published the
 traces.
 
@@ -14,9 +14,10 @@ silently regress:
 
 * a path under ``scratch/`` is ignored, and the reason git names is
   ``.gitignore`` rather than ``.git/info/exclude``;
-* a file under ``scratch/`` that is already tracked stays tracked -- an ignore
-  rule must not hide a file the repository already follows, or
-  ``record_final_geometry.py`` would quietly stop being versioned.
+* nothing under ``scratch/`` is tracked. An ignore rule does not hide a
+  file git already follows, so a tracked file there is versioned against
+  the rule: a lander's report committed once was carried on main and read
+  as the current one by every later checkout.
 
 ``git check-ignore`` is asked, not the file text: the text of a rule and the
 effect of one are different things (a later ``!`` line, a global excludes file
@@ -56,10 +57,10 @@ def test_a_wave_working_directory_is_ignored_by_the_tracked_gitignore():
         "a clone does not inherit that rule")
 
 
-def test_an_already_tracked_scratch_file_stays_tracked():
-    """An ignore rule never hides a file git already follows."""
+def test_nothing_under_scratch_is_tracked():
+    """A per-wave working file must not be versioned against the rule."""
     tracked = _git("ls-files", "scratch/").split()
 
-    assert "scratch/record_final_geometry.py" in tracked, (
-        "the tracked helper under scratch/ disappeared from the index; the "
-        "ignore rule must not cost us a versioned file")
+    assert tracked == [], (
+        f"tracked under scratch/: {tracked[:5]}; untrack them with "
+        "`git rm --cached` -- an ignore rule never hides a followed file")
