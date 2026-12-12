@@ -192,8 +192,9 @@ delfin-agent swarm wave approve 1058            # a person, at a terminal: it st
 
 **Why a person and not the tick.** A rework wave is DELFIN reworking its own
 work, and starting one unattended is the self-requeue the operator rule
-forbids. `approve` writes the decision under the waves root's `operator/`
-directory -- outside every member-writable tree, 0600 -- bound to the staged
+forbids. `approve` writes the decision under the waves root's `.operator/`
+directory -- dot-prefixed, so no run name can reach it, and outside every
+member-writable tree -- 0600, bound to the staged
 `tasks.json` by sha256, and refuses without a terminal (there is no person
 behind a pipe or a service). A task file edited after the approval no longer
 matches its digest, so the approval is stale and the run is held again.
