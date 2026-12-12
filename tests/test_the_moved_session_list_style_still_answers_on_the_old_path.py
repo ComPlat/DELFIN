@@ -23,8 +23,16 @@ from __future__ import annotations
 
 import types
 
-from delfin.dashboard import agent_sessions as AS
-from delfin.dashboard import session_list_style as SLS
+import pytest
+
+pytest.importorskip("ipywidgets")
+
+import ipywidgets as widgets                                # noqa: E402
+
+from delfin.agent import scheduler as S                     # noqa: E402
+from delfin.dashboard import agent_sessions as AS           # noqa: E402
+from delfin.dashboard import session_list_style as SLS      # noqa: E402
+from delfin.dashboard.context import DashboardContext       # noqa: E402
 
 
 def test_the_sidebar_css_and_the_page_scripts_are_the_same_strings():
@@ -101,13 +109,83 @@ def test_the_init_script_registry_patched_on_the_old_path_is_the_one_read(
     assert key in fresh
 
 
-def test_the_tab_builder_emits_the_moved_page_scripts_from_the_old_path():
-    """``create_tab`` is the entry point the dashboard builds a session list
-    with; its source must still name the scripts through this module's path,
-    which is where they are re-exported now."""
-    import inspect
+class _Build:
+    """Stands in for tab_agent.create_tab (same stub as the session tests)."""
 
-    src = inspect.getsource(AS.create_tab)
-    assert "_self_running_html(" in src
-    assert "_SIDEBAR_CSS" in src
-    assert "_register_init_js(ctx" in src
+    def __init__(self):
+        self.contexts = []
+
+    def __call__(self, ctx):
+        state = {"active_session_id": ctx.initial_session_id or "",
+                 "chat_messages": [], "streaming": False, "engine": None}
+        ctx.agent_state = state
+        self.contexts.append(ctx)
+        return widgets.VBox(), {
+            "state": state,
+            "shutdown": lambda: None,
+            "workspace": lambda: ctx.agent_workspace,
+        }
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.setattr(AS, "_OPEN_SESSIONS_PATH", tmp_path / "open.json")
+    monkeypatch.setattr(S, "_GLOBAL", S.Scheduler(path=tmp_path / "cron.json"))
+    monkeypatch.delenv("DELFIN_RESUME_SESSION", raising=False)
+    for name in ("launch", "calc", "agent_workspace", "archive", "office"):
+        (tmp_path / name).mkdir()
+    monkeypatch.setenv("DELFIN_LAUNCH_CWD", str(tmp_path / "launch"))
+    monkeypatch.setattr(AS, "_saved_session", lambda sid: None)
+    return tmp_path
+
+
+def _ctx(tmp_path):
+    ctx = DashboardContext(calc_dir=tmp_path / "calc",
+                           agent_dir=tmp_path / "agent_workspace",
+                           archive_dir=tmp_path / "archive",
+                           office_dir=tmp_path / "office")
+    ctx.run_js = lambda script: None
+    return ctx
+
+
+def _html_values(widget):
+    for child in getattr(widget, "children", ()) or ():
+        if isinstance(child, widgets.HTML):
+            yield child.value
+        yield from _html_values(child)
+
+
+def test_a_patch_on_the_old_path_changes_the_tab_create_tab_builds(home):
+    """``create_tab`` reads the sidebar CSS from THIS module's namespace:
+    patching ``AS._SIDEBAR_CSS`` must land in the widget tree it really
+    builds.
+
+    The failure this pins: a split that made ``create_tab`` read
+    ``session_list_style._SIDEBAR_CSS`` directly would pass every read-only
+    test (the re-export still answers the same object) and silently detach
+    every monkeypatch on the old path. Reading ``create_tab``'s source for
+    the name would not catch that: a mention is not a call.
+    """
+    marker = "<style>/*delfin-sas-marker*/</style>"
+
+    # Patch the name create_tab resolves -- agent_sessions' own global, not
+    # the moved one; the re-import is what routes it into the tab.
+    old = AS._SIDEBAR_CSS
+    AS._SIDEBAR_CSS = marker
+    try:
+        _widget, _refs = AS.create_tab(_ctx(home), build=_Build())
+        values = list(_html_values(_widget))
+    finally:
+        AS._SIDEBAR_CSS = old
+    assert any(marker in v for v in values), (
+        "create_tab did not read _SIDEBAR_CSS through agent_sessions -- "
+        "a monkeypatch on the old path no longer bites")
+
+
+def test_the_unpatched_tab_builds_the_real_css(home):
+    """CONTROL: without a patch the tab carries the real chrome."""
+    _widget, _refs = AS.create_tab(_ctx(home), build=_Build())
+    values = list(_html_values(_widget))
+    assert any(".delfin-session-shell" in v for v in values)
+    joined = " ".join(values)
+    assert "__delfinPathKeys" in joined or "delfin-sessions-js" in joined
