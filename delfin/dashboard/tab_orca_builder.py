@@ -446,6 +446,10 @@ def create_tab(ctx):
     )
     orca_mlip_preopt.add_class('orca-mlip-preopt')
     orca_mlip_note = widgets.HTML(value='')
+    # Level notes live in their own widget: the pre-opt note below the row
+    # belongs to the pre-opt checkbox, and a Level warning would overwrite it
+    # (and be overwritten by the next refresh) if they shared one field.
+    orca_level_note = widgets.HTML(value='')
     orca_mlip_combined = widgets.Textarea(
         value='',
         layout=widgets.Layout(width='100%', height='620px', box_sizing='border-box'),
@@ -943,7 +947,7 @@ def create_tab(ctx):
                 w.disabled = True
             orca_mlip_preopt.disabled = True
             orca_mlip_preopt.value = False
-            orca_mlip_note.value = _MLIP_LEVEL_NOTE
+            orca_level_note.value = _MLIP_LEVEL_NOTE
         else:
             orca_method.options = method_options
             orca_method.value = state.get('dft_functional', 'PBE0')
@@ -952,7 +956,7 @@ def create_tab(ctx):
                       orca_aux_basis, orca_autoaux):
                 w.disabled = False
             orca_mlip_preopt.disabled = False
-            orca_mlip_note.value = ''
+            orca_level_note.value = ''
 
     def _build_output_block():
         lines = []
@@ -3068,9 +3072,28 @@ def create_tab(ctx):
         if current:
             m = re.search(r'^(!.*)$', current, re.MULTILINE)
             if m and last_auto and not m.group(1).startswith(last_auto):
-                orca_mlip_note.value = _mlip_note_text(
+                orca_level_note.value = _mlip_note_text(
                     '', 'Level changed, but the hand-written keyword line '
                         'was kept.')
+        elif orca_level.value == 'MLIP':
+            # The solvent note belongs to the Level, not to the pre-opt
+            # checkbox: CPCM/SMD here mean ALPB via xtb, and a named solvent
+            # without xtb runs as the gas phase (with a stand-in warning).
+            paths = _mlip_paths()
+            solvent_info = solvent_params(
+                orca_solvent.value
+                if orca_solvation_type.value != 'None' else None,
+                paths.get('xtb_cmd'))
+            if not _mlip_progext_usable(paths.get('progext')):
+                orca_level_note.value = _mlip_note_text(
+                    _mlip_install_hint(), 'MLIP: L\u00f6sungsmittel als '
+                    'xTB-ALPB' if solvent_info.alpb else '')
+            elif solvent_info.warnings:
+                orca_level_note.value = _mlip_note_text(
+                    '', ' \u2013 '.join(solvent_info.warnings))
+            else:
+                orca_level_note.value = _mlip_note_text(
+                    '', 'MLIP: L\u00f6sungsmittel als xTB-ALPB')
         update_orca_preview()
         state['last_auto_keywords'] = _build_keyword_line()
     orca_level.observe(_on_level_change, names='value')
@@ -3375,6 +3398,7 @@ def create_tab(ctx):
         orca_template_status,
         _row([orca_charge, orca_multiplicity]),
         _row([orca_level, orca_method, orca_job_type, orca_mlip_preopt]),
+        orca_level_note,
         orca_mlip_note,
         _row([orca_basis, orca_dispersion]),
         _row([orca_ri, orca_aux_basis]),
