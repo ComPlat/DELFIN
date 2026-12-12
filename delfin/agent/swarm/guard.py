@@ -68,7 +68,7 @@ import time
 from pathlib import Path
 
 from .. import state_file as sf
-from . import friction, stages, wave
+from . import friction, stages, stall_reader, wave
 from ..state_file import StateFileUnreadable, read_json
 
 PROMPT_MARKER = "[swarm-guard]"
@@ -1155,7 +1155,8 @@ def _tick(start_tasks: bool) -> dict:
     # The model holds are computed BEFORE any start this tick does: a hold
     # the last tick's failures earned must gate this tick's launches, and the
     # holds live in the tick's state, so a restarted tick inherits them.
-    did["model_holds"] = _holds(st, _now())
+    member_rows = _member_scan(_now())      # shared with find_stalls below
+    did["model_holds"] = _holds(st, _now(), rows=member_rows)
     _save(st)                    # the starter reads the holds from disk
     # A host that went down under a member writes no stop mark: its processes
     # are simply gone. Asked BEFORE the drain, so the resume it puts on the
@@ -1212,7 +1213,7 @@ def _tick(start_tasks: bool) -> dict:
                 _attention("session_state", f"Swarm {run}/{e['id']}: {e['kind']}",
                            json.dumps({k: v for k, v in e.items() if k not in ("t", "run")}))
         did["runs"][run] = rd
-    found = find_stalls(lim)
+    found = find_stalls(lim, scan={f"{r['run']}/{r['id']}": r for r in member_rows})
     # Called every tick, not only when something is stalled: the call is what
     # forgets the stalls that have cleared, and the tick where the last one
     # clears is the only tick that can forget it. Under `if found:` that tick
@@ -1350,9 +1351,11 @@ def _ledger(lim: dict) -> dict:
 #: over it happily. Each one goes to the attention inbox ONCE per member and
 #: kind (``stalls`` in the tick's state), not once per tick; a member that
 #: stops being stalled is forgotten, so it can be reported again later.
-def find_stalls(lim: dict | None = None, now: float | None = None) -> list[dict]:
+def find_stalls(lim: dict | None = None, now: float | None = None,
+                scan: dict | None = None) -> list[dict]:
     """Every member sitting stalled, each with ``run``, ``id``, ``kind``,
-    ``min`` and ``why``. Reads only; raises nothing."""
+    ``min`` and ``why``; ``scan`` is the tick's ``_member_scan`` keyed
+    ``run/id`` (``stall_reader.ended_stall``). Reads only; raises nothing."""
     lim = lim or _limits()
     now = _now() if now is None else now
     out = []
@@ -1367,6 +1370,7 @@ def find_stalls(lim: dict | None = None, now: float | None = None) -> list[dict]
         except (OSError, ValueError, KeyError, TypeError):
             task_ids = []
         agents = state["agents"]
+        stream = stall_reader.event_stream(run)      # read ONCE per run
         for tid in (task_ids or list(agents)):
             a = agents.get(tid)
             if a is None or (d / f"{tid}.final").exists():
@@ -1404,18 +1408,13 @@ def find_stalls(lim: dict | None = None, now: float | None = None) -> list[dict]
                 # the root may hold runs another tool started, and their
                 # members are not this tick's to judge. Measured on arm a2
                 # without this gate: a foreign run and a stages-off run both
-                # put an `ended` item in the inbox, and so did a member whose
-                # stage had already acted on it (`<tid>.asked`).
+                # put an `ended` item in the inbox.
                 if state.get("driven") is not True:
                     continue
-                marks = [m for m in ("asked", "realrun", "final")
-                         if (d / f"{tid}.{m}").exists()]
-                if marks:
-                    continue                          # the stage did act on it
-                quiet = (now - wave._ended_at(f"{run}/{tid}")) / 60
-                if quiet >= float(lim["stall_ended_min"]):
-                    out.append({**at, "kind": "ended", "min": round(quiet),
-                                "why": "ended and the stage did nothing with it"})
+                hit = stall_reader.ended_stall(run, tid, a, d, stream, scan,
+                                               lim, now)
+                if hit:
+                    out.append({**at, **hit})
                 continue
             try:
                 last = Path(a["log"]).stat().st_mtime
@@ -1547,7 +1546,8 @@ def _endpoint_failures(now: float, rows: list[dict] | None = None) -> list[dict]
     return out
 
 
-def _holds(state: dict, now: float, lim: dict | None = None) -> dict:
+def _holds(state: dict, now: float, lim: dict | None = None,
+           rows: list[dict] | None = None) -> dict:
     """The tick's model holds, from what the members ran into.
 
     Mass failure: two or more members of any run ended on the SAME endpoint
@@ -1564,7 +1564,7 @@ def _holds(state: dict, now: float, lim: dict | None = None) -> dict:
     from disk. Returns ``{model: {kind, reason, members, since}}``."""
     lim = lim or _limits()
     holds: dict = state.setdefault("model_holds", {})
-    scan = _member_scan(now)          # ONE parse+stat per member, this tick
+    scan = rows if rows is not None else _member_scan(now)   # ONE parse per member
     fails = _endpoint_failures(now, scan)
     # -- mass failures ---------------------------------------------------
     groups: dict = {}
