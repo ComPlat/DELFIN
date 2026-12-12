@@ -9,7 +9,7 @@ decision, `n`, and the pooled mean/min/max over the repeats with the product's
 own bound on the pooled counts — and makes the verb a person types read that
 entry **back** and report what the store actually holds.
 
-## Proof table — the package, the test that shows it, the real run that reached it
+## Proof table — the package, the test that shows it, the probe that reached it
 
 | package | test | real run |
 |---|---|---|
@@ -40,17 +40,64 @@ store's own bytes, which wording cannot satisfy.
 
 Every number below is a command I ran in this worktree on the finished tree.
 
-**The merge is faithful.** The five files the bundle touches are byte-identical
+**The self-check's findings, answered.** The stage ran the duty on
+`a0e42a3a0` and refused the branch with eight findings. Seven are answered
+below; the eighth sent me to the prior-art table. I did **not** try to overrule
+the duty's test results with my own runs — `result.json` is the stage's
+measurement and stays so.
+
+*The three "fails only once merged" credential tests.* Neither my bundle nor its
+base's `.git` is involved: the three tests live in
+`tests/test_a_real_run_holds_no_credential_the_forwarder_adds_it.py`, a file
+this bundle does not touch, and they assert about `branch_cage`'s proxy, which
+it also does not touch (`git diff --name-only b3b2c9e76..HEAD` lists five files,
+none of them either). I could not reproduce the failure: the three ids pass on
+the duty's base tree (`3f2d7f554`, extracted from `c7a2bf67e`), on the duty's
+**exact merged tree** (`cdf8b3c4d`, the oid `git merge-tree` produces for
+`c7a2bf67e` + `HEAD`), and 12 times in a row on that merged tree
+(`FAILING_RUNS=0 OF 12`). Each of those trees was run as
+`PYTHONPATH=. python3 -m pytest -q -p no:randomly <three node ids>` with the
+module resolving to that tree — checked, not assumed:
+`delfin from: …/scratch/base-checkout/delfin/__init__.py`.
+All three sit on the streamed **model** route (`model-streamed-length`,
+`model-streamed-chunked`) or, for the control, both routes, and each drives a
+loopback TLS stand-in through `branch_cage._endpoint_proxy`. The duty runs its
+selection serial under `nice -n 15 ionice -c3` in its cage, which is the one
+condition I cannot reproduce; under the same wrapper they also pass. So: **not
+reproduced, and the class is a timing-sensitive whole-file run I cannot see
+from here.** I did not edit a file this bundle does not own to chase it — that
+would be another package's change. If it recurs, the finding's own tree and
+command are enough to run it again.
+
+*`test_decide_over_pooled_rows_is_the_products_own_decision` was green on the
+base, by design.* Its reason, as the file's docstring states at
+`tests/test_a_reviewer_recall_records_its_repeat_set_once.py:303`: it is **the
+control**. It drives `review_recall.decide` — which the base already defines —
+over pooled rows, so that a green branch with a red control would mean the
+harness broke rather than the change. A control is required to pass on both
+trees, so it cannot be red on the base without the bundle being wrong. The
+change itself is proven by its eight siblings in the same file, which the duty
+measured as red on the base.
+
+The reason line the gate reads, in the shape `not_red_reasons` requires (the id
+and the reason on ONE line):
+
+- `tests/test_a_reviewer_recall_records_its_repeat_set_once.py::test_decide_over_pooled_rows_is_the_products_own_decision` — control by design (`:303`): drives `review_recall.decide`, which the base already defines, so a green branch with a red control would mean the harness broke rather than the change; a control must pass on both trees and the eight sibling tests prove the change.
+
+*Which commits the stage measured.* The duty measured `a0e42a3a0`. Every commit
+after it in this branch changes `scratch/PR.md` and nothing else, so the code
+the duty ran is the code that lands.
+
+**The merge is faithful.** The four package files are byte-identical
 to the package branch (`git rev-parse HEAD:<f>` against
-`git rev-parse wave/d-recall-once/rco-int:<f>`, all five `SAME`), and the merge
+`git rev-parse wave/d-recall-once/rco-int:<f>`, all four `SAME`), and the merge
 commit really has two parents:
 
 ```
-$ git log -1 --format='%p' HEAD          -> b3b2c9e76 7ef703da4
-$ git diff --name-status origin/main..HEAD
+$ git log -1 --format='%p' 676eb735d   -> b3b2c9e76 7ef703da4
+$ git diff --name-status <merge-base>..HEAD     (product + tests only)
 M  delfin/agent/swarm/review_recall.py
 M  delfin/agent/swarm/review_repeats.py
-M  scratch/PR.md
 A  tests/test_a_reviewer_recall_records_its_repeat_set_once.py
 M  tests/test_reviewer_recall_is_measured_with_repeats.py
 ```
@@ -109,8 +156,12 @@ The integrator's own red/green evidence, on its trees (not re-measured by me):
 
 ## Prior art — what already existed, and why it is reused
 
-Each definition below I checked against current `origin/main` myself; none of
-the bundle's additions is a second copy of a neighbour.
+Each definition below I checked against current `origin/main` myself. The last
+three rows are the ones the land stage's first pass caught as close matches to
+`_pooled_decision`/`_shown_decision`; my earlier draft claimed "none of the
+bundle's additions is a second copy of a neighbour", and that blanket claim was
+wrong — the pooled arithmetic below genuinely repeats sums `summarise_repeats`
+already makes, and the reason it is not shared is an import cycle, not taste.
 
 | existing definition | where | reused, or why not |
 |---|---|---|
@@ -121,8 +172,20 @@ the bundle's additions is a second copy of a neighbour.
 | `land.calibration_record` | `land.py:3333` | **not reused, deliberately**: it reads the `<model>` key, which holds `land.calibrate`'s pooled record; recall lives under `roles:<model>` (`review_recall.roles_key`, `:325`). `stored_recall` follows its fail-closed shape (`except Exception: return None`) without sharing its key |
 | `review_recall.roles()` | `review_recall.py:65` | **reused** as the ordering of the stored entry, which is what removes the hash-seed dependence |
 | `verify_guard_figures.spread_pct`, `ensemble_profiling.spread`, `bench_watch.suspect_threshold` | `delfin/agent/...` | **not reused**: none is a mean/min/max over `(numerator, denominator)` rate pairs — a float percentage on a different object, numpy distances, and a threshold. Searched with `git grep -n "def .*spread" -- delfin/` |
+| `summarise_repeats` | `review_repeats.py:175` | **not reused — import cycle, and this is the stage's first finding.** Its per-role block (`:214-237`) sums `caught`/`of` and `alarms`/`of` over the repeats and bounds the sums with `land.one_sided_bounds`, which is exactly what `_pooled_decision`'s `pool()` does. Sharing it is impossible in the direction the store needs: `review_repeats.py:78` already does `from . import land, review_recall`, so `review_recall` importing `review_repeats` is a cycle. What `record` needs is the stored *entry*, a different shape from the summary that function returns (`pooled`, `unanswered`, `calls`, `unstable`, `worst_repeat_lower` are not stored). The shared half — the bound formula — IS shared (`land.one_sided_bounds`) and the spread is shared (`rate_spread`); only the four sums are repeated, and `rate_spread` is the seam that keeps them from disagreeing |
+| `repeat_table` | `review_repeats.py:298` | **not reused**: it FORMATS a finished `summary` dict as printed rows (`_pct`, one line per role). `_shown_decision` reads a stored entry back and fills `n` and a one-value spread on entries written before repeat sets existed; it formats nothing and takes no summary. Different input (a decoded calibration entry, not `summarise_repeats`' output), different output (a dict a caller indexes, not strings a person reads) |
+| `review_repeats.run_repeats` / `summarise_repeats` (as the reader of the store) | `review_repeats.py:254`, `:175` | **not reused for the read-back**: both build a summary FROM `runs` in memory, which is why the base could report numbers the store never kept. `stored_recall`/`_shown_decision` read the store's own bytes, which is the defect this bundle closes. `run_repeats` is still the caller that WRITES the entry (`review_recall.record`, one call per set) |
 
 ## Predictions, written BEFORE the real runs
+
+**State of the real runs: requested, not yet made.** `scratch/realrun/` is empty
+and no `summary.md` exists, so the duty's `realrun_rows: 0` was correct and this
+report does not claim a probe result. `scratch/realrun.json` holds the three
+probes below and the harness's own reader accepts them
+(`realrun.read_request(Path('.'))` →
+`[('store-shape', 14), ('run-store', 30), ('verb-line', 12)]`). The predictions
+are written here BEFORE any run, as the rules require; the table below gains its
+measured column when the runs are made and I am resumed.
 
 Three probes in `scratch/realrun.json`, each run on `origin/main` and on this
 branch's HEAD, same prompt, fresh HOME. Each is about the code this bundle
