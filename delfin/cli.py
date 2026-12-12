@@ -1680,6 +1680,10 @@ def main(argv: list[str] | None = None) -> int:
         return _run_tadf_xtb_subcommand(arg_list[1:])
     if arg_list and arg_list[0] in {"hyperpol", "hyperpol_xtb"}:
         return _run_hyperpol_subcommand(arg_list[1:])
+    if arg_list and arg_list[0] == "gibbs-profile":
+        from delfin.gibbs_profile.cli import main as _gibbs_profile_main
+
+        return _gibbs_profile_main(arg_list[1:])
     if arg_list and arg_list[0] == "chemdarwin":
         from .chemdarwin.cli import run_cli as _chemdarwin_cli
 

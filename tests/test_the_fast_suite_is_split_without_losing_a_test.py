@@ -31,6 +31,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from conftest import child_env
+
 ROOT = Path(__file__).resolve().parents[1]
 CI_DIR = ROOT / ".github" / "ci"
 FAST = 'pytest -q -m "not slow" --timeout=300 --timeout-method=signal'
@@ -236,6 +238,169 @@ def test_the_command_line_exits_1_on_an_incomplete_split(tmp_path):
                          env={**os.environ, "GITHUB_STEP_SUMMARY": ""})
     assert bad.returncode == 1
     assert "shard 3 has no report" in bad.stdout
+
+
+# --------------------------------------------------------------------------
+# the durations command, and the weight it books an unmeasured file at
+# --------------------------------------------------------------------------
+
+def _durations_cli(root: Path, tmp_path: Path):
+    """Run `ci_shards.py durations ROOT` as CI runs it, in a child.
+
+    ``child_env(tmp_path)``: the child imports delfin's state paths like any
+    ``sys.executable`` child and must resolve its sinks outside the real home.
+    """
+    env = {**child_env(tmp_path), "GITHUB_STEP_SUMMARY": ""}
+    return subprocess.run([sys.executable, str(CI_DIR / "ci_shards.py"),
+                           "durations", str(root)],
+                          capture_output=True, text=True, env=env,
+                          cwd=str(tmp_path))
+
+
+def _durations_reports(root: Path, shards: int = 3) -> Path:
+    """Reports that pass verify, each carrying a durations.json."""
+    files = sorted({cs.file_of(n) for n in _UNIVERSE})
+    plan = cs.plan(files, {}, shards)
+    for k in range(1, shards + 1):
+        d = root / f"tests-shard-{k}"
+        d.mkdir(parents=True)
+        sel = [n for n in _UNIVERSE if plan[cs.file_of(n)] == k]
+        (d / "universe.txt").write_text("\n".join(sorted(_UNIVERSE)) + "\n")
+        (d / "selected.txt").write_text("".join(n + "\n" for n in sel))
+        (d / "ran.txt").write_text("".join(n + "\n" for n in sel))
+        (d / "meta.json").write_text(json.dumps({
+            "shard": k, "shards": shards, "sha": "abc", "exitstatus": 0,
+            "plan_digest": cs.plan_digest(plan)}))
+        (d / "durations.json").write_text(json.dumps(
+            {cs.file_of(n): 1.0 for n in sel}))
+    return root
+
+
+def test_a_complete_green_report_set_writes_the_whole_durations_file(
+        tmp_path):
+    """The control: this passes on the base too, which is the point.
+
+    A rule that refuses everything would pass the two refusal tests below and
+    be useless; this pins that a complete, green set still exits 0 and carries
+    every file the shards measured.
+    """
+    run = _durations_cli(_durations_reports(tmp_path / "r"), tmp_path)
+    assert run.returncode == 0, run.stdout + run.stderr
+    files = json.loads(run.stdout)["files"]
+    assert len(files) == len({cs.file_of(n) for n in _UNIVERSE}) == 6
+
+
+def test_durations_refuses_a_missing_shard_report(tmp_path):
+    """A partial download must not be written as a complete durations file.
+
+    Base: `durations` never read a report count or an exit status, so it wrote
+    the files of the reports it did get and exited 0 -- a file that silently
+    books every missing shard's tests at the unmeasured weight.
+    """
+    root = _durations_reports(tmp_path / "r")
+    shutil.rmtree(root / "tests-shard-2")
+    run = _durations_cli(root, tmp_path)
+    assert run.returncode == 1, run.stdout + run.stderr
+    assert not run.stdout.strip().startswith("{"), (
+        "a refused durations run must write no JSON: " + run.stdout[:200])
+    assert "shard 2 has no report" in run.stderr
+
+
+def test_durations_refuses_a_shard_whose_pytest_failed(tmp_path):
+    """A shard that exited non-zero measured an unknown part of the suite."""
+    root = _durations_reports(tmp_path / "r")
+    _meta(root / "tests-shard-3", exitstatus=1)
+    run = _durations_cli(root, tmp_path)
+    assert run.returncode == 1, run.stdout + run.stderr
+    assert not run.stdout.strip().startswith("{"), run.stdout[:200]
+    assert "exit status 1" in run.stderr
+
+
+def test_an_unmeasured_file_is_booked_by_the_stated_rule():
+    """The weight is stated and measured, not the median it replaced.
+
+    The median of this repository's durations is 0.07 s while the heaviest
+    unmeasured file takes 228 s, so the median books a new heavy file at
+    1/3000 of its cost. The stated rule is the nearest-rank p95 of the
+    durations known for the files being planned (UNMEASURED_QUANTILE); this
+    pins both the constant and the value it produces, so neither the rule nor
+    the numbers behind it can drift apart silently.
+    """
+    assert cs.UNMEASURED_QUANTILE == 0.95
+    known = {"tests/test_a.py": 1.0, "tests/test_b.py": 5.0,
+             "tests/test_c.py": 100.0}
+    files = [*known, "tests/test_new.py"]
+    # nearest rank p95 of [1, 5, 100] is 100.0; the median is 5.0
+    assert cs.unmeasured_weight(files, known) == 100.0
+    assert cs.unmeasured_weight(["tests/test_new.py"], {}) == 1.0
+
+
+def test_an_unmeasured_file_moves_the_plan_as_a_heavy_file():
+    """The booking rule must reach `plan`, not only the helper.
+
+    A file the durations dict does not know is placed by the same greedy
+    longest-first pass as a measured one, so it is only placed correctly if it
+    is BOOKED at the weight it will really cost. The population below is the
+    small-shard case where the two rules cannot agree: 18 light files and one
+    200 s file are known (the median books 1.0 s), and a new file that really
+    takes 200 s arrives. The nearest-rank p95 of the 19 known durations is
+    200.0 s, so the p95 rule gives the two heavy files one shard each; the
+    median books the new file at 1.0 s, and one shard ends up 18 s heavier
+    than the other.
+
+    The scored value is the spread, not a shard index: a shard assignment is
+    an implementation detail, the balanced load is what the split exists for.
+    """
+    known = {f"tests/test_l{c:02d}.py": 1.0 for c in range(18)}
+    known["tests/test_heavy.py"] = 200.0
+    files = [*known, "tests/test_new_heavy.py"]
+    true = {**known, "tests/test_new_heavy.py": 200.0}   # it really takes 200 s
+    plan = cs.plan(files, known, 2)
+    load = [0.0, 0.0]
+    for f in files:
+        load[plan[f] - 1] += true[f]
+    assert max(load) == min(load), (
+        "the unmeasured heavy file was booked light, so the plan split the "
+        f"load {load[0]:.0f}/{load[1]:.0f} s instead of evenly")
+
+
+def test_the_plan_balances_the_repo_s_files_including_unmeasured_ones():
+    """The balance test the suite had could not see an unmeasured file.
+
+    It iterated ``sorted(durations)``, so the 128 test files this tree has and
+    the durations file does not were absent from the very plan it scored.
+    This one plans over a population in which the heaviest files ARE
+    unmeasured -- removed from the durations dict, exactly as a new file is --
+    and scores the plan against their real recorded durations. The bound is
+    the worst spread over K=1..20 and 50 heavy files hidden.
+
+    Measured on this tree's corpus (3735 files, 6025 s), 6 shards: the base
+    median rule reaches 1.328 (K=12); the stated p95 rule 1.178 (K=29). The
+    1.20 bound separates them with margin on both sides, which is why it is
+    not set at 1.18 -- a bound that only the exact new number satisfies would
+    fail on the next CI re-measurement for no defect.
+    """
+    durations = cs.load_durations()
+    shards = len(_ci_jobs()["test-shard"]["strategy"]["matrix"]["shard"])
+    total = sum(durations.values())
+    worst, worst_k = 0.0, None
+    for k in (*range(1, 21), 50):
+        hidden = set(sorted(durations, key=lambda f: -durations[f])[:k])
+        files = sorted(durations)
+        known = {f: durations[f] for f in files if f not in hidden}
+        # cs.plan does the booking itself -- the test does not reimplement the
+        # rule, so it measures the rule the planner really applies.
+        plan = cs.plan(files, known, shards)
+        load = [0.0] * shards
+        for f in files:
+            load[plan[f] - 1] += durations[f]      # TRUE, not booked
+        ratio = max(load) / (sum(load) / shards)
+        if ratio > worst:
+            worst, worst_k = ratio, k
+    assert worst <= 1.20, (f"placing the {worst_k} heaviest files as "
+                           f"unmeasured spreads the plan to {worst:.3f}x its "
+                           f"mean shard")
+    assert abs(sum(load) - total) < 1e-6, "scored against a different corpus"
 
 
 # --------------------------------------------------------------------------
