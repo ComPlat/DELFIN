@@ -23075,12 +23075,9 @@ class _DocToolExecutor:
         # An allow rule of the user's (permission_rules) answers this one
         # read and opens nothing for the session: the grant below is what
         # a click in the dialog says it does, and no dialog was shown.
-        # Bypass reads outside the roots without a grant, after every
-        # refusal above (secrets, process files, masked directories, the
-        # user's rules and refusals); DELFIN's state, the home secrets and
-        # a swarm member's cage stay closed (bypass_scope.reads_anywhere).
-        # No callback means nobody is there to ask: refused, and the
-        # message says how to configure the grant.
+        # Bypass reads outside the roots after every refusal above; DELFIN's
+        # state, home secrets and a member's cage stay closed
+        # (bypass_scope.reads_anywhere). No callback: refused, with the hint.
         if (_rule_answers(perms, "read", "read_file", resolved)
                 or (plain and not outward and _bypass_scope.reads_anywhere(
                     perms, resolved, plain == "shallow"))):
