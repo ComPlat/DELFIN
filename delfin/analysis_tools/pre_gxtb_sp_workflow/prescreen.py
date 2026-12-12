@@ -228,21 +228,23 @@ def _repo_root() -> Path:
     return Path(__file__).resolve().parent.parent.parent
 
 
-def _probe_choice(stage_script: Path, job_dir: Path) -> str:
-    """The automatic choice, or '' when nothing could be probed."""
+def _probe_choice(stage_script: Path, job_dir: Path) -> tuple[str, str]:
+    """(choice, reason): choice '' means nothing could be probed, and the
+    reason says why ('delfin not importable: ...' / 'probe failed: ...')."""
     try:
         try:
             from delfin.slurm_submit import choose_partitions
         except ImportError:
             sys.path.insert(0, str(_repo_root()))
             from delfin.slurm_submit import choose_partitions
-        return choose_partitions(str(stage_script), job_dir, sbatch="sbatch")
+    except Exception as e:
+        return "", f"delfin not importable: {e}"
+    try:
+        return choose_partitions(str(stage_script), job_dir, sbatch="sbatch"), ""
     except SystemExit:
         raise
-    except Exception as e:  # ImportError, probe errors, anything upstream
-        print(f"WARNING: partition probe unavailable for {stage_script.name}; "
-              f"partition '{FALLBACK_PARTITION}' used ({e})", file=sys.stderr)
-        return ""
+    except Exception as e:
+        return "", f"probe failed: {e}"
 
 
 def stage_partition(stage_script: Path, job_dir: Path, manual: str | None):
@@ -250,16 +252,17 @@ def stage_partition(stage_script: Path, job_dir: Path, manual: str | None):
 
     Returns (partition, source, note): source is 'manual' (--partition),
     'auto' (the same choice as normal DELFIN jobs) or 'fallback' ('cpu',
-    with the reason as the note).
+    with the reason as the note). One WARNING per stage, naming the
+    stage and why the probe could not help.
     """
     if manual:
         return manual, "manual", ""
-    chosen = _probe_choice(stage_script, job_dir)
+    chosen, reason = _probe_choice(stage_script, job_dir)
     if chosen:
         return chosen, "auto", ""
     print(f"WARNING: no partition candidate for {stage_script.name}; "
-          f"partition '{FALLBACK_PARTITION}' used", file=sys.stderr)
-    return FALLBACK_PARTITION, "fallback", "no partition candidate"
+          f"partition '{FALLBACK_PARTITION}' used ({reason})", file=sys.stderr)
+    return FALLBACK_PARTITION, "fallback", reason or "no partition candidate"
 
 
 def write_submission(root: Path, ids: dict, parts: dict) -> None:
