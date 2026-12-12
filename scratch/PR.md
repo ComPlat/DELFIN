@@ -143,8 +143,8 @@ $ for c in $(git rev-list origin/main..HEAD); do
 0
 ```
 
-Re-run after the last report commit: 14 commits, `bad=0` — that is one
-`Co-Authored-By:` and no `Agent:` on each of them.
+Re-run after the last report commit: `bad=0` — that is one `Co-Authored-By:`
+and no `Agent:` on every commit in the range, whatever the count is by then.
 
 Measured on the finished branch. The only later commit writes this report and
 goes through the same commit path, so it carries the same single line — the
