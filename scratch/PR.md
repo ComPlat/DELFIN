@@ -183,6 +183,24 @@ The suites that decide this package's claims are reported above with counts and
 did complete: the 107 files importing the changed module, the repository-wide
 invariants, and the new test.
 
+### Chunk results so far, each with its base control
+
+Chunk 0 (first 200 files) is the first chunk where both sides are known, and
+it is a clean control -- the same files run on `git archive origin/main` in
+`scratch/trees/base6`:
+
+| chunk 0 | failed | passed | skipped | errors | log |
+|---|---|---|---|---|---|
+| branch (`HEAD`) | 33 | 2904 | 161 | 7 | `scratch/runs/full_chunked2.log` |
+| base (`origin/main`) | 33 | 2904 | 161 | 7 | `scratch/runs/base_chunk0.log` |
+
+`diff scratch/runs/chunk01.ids scratch/runs/base_chunk0.ids` is empty: the 40
+failing/erroring ids are **identical**, and not one is near this change (they
+are cage and environment tests -- blocked interpreter, undo of shell writes,
+autonomy metric, dashboard login). Chunk 1 on the branch: 18 failed, 2917
+passed, 4 xfailed, 1 error (`scratch/runs/full_chunked2.log`); its base
+control is `scratch/runs/base_chunk1.log`.
+
 ## Prior art
 
 - `delfin/dashboard/helpers.py::self_running_html` -- the generic wrapper.
