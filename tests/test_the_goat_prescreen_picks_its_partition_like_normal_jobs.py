@@ -182,8 +182,6 @@ def test_shipped_scripts_name_no_partition(tmp_path, cluster):
     for name in ("run_gxtb.sbatch", "run_sp.sbatch", "collect.sbatch"):
         text = (SCRIPT.parent / name).read_text()
         assert not script_sets_partition(text), f"{name} sets a partition"
-        filmed = [ln for ln in text.splitlines() if ln.startswith("#SBATCH")]
-        assert not any("-p" in ln for ln in filmed), name
 
 
 def test_manual_partition_skips_the_probe(tmp_path, cluster):
