@@ -600,7 +600,7 @@ def stage_from_record(run: str, rec: dict, *, repo: str | Path = ".",
     write_json_atomic(d / "staged.json",
                       {"pr": rec["pr"], "repo": str(repo),
                        "priority": out["priority"], "tasks": len(out["tasks"])},
-                      mode=0o644)
+                      mode=0o644, ensure_ascii=True)
     try:
         wave.record(run, "rework_staged", "", pr=rec["pr"], tasks=len(out["tasks"]),
                     next_step=f"`delfin-agent swarm wave approve {rec['pr']}`")
