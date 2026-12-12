@@ -281,3 +281,67 @@ def test_the_same_members_start_in_the_same_order(waves, monkeypatch):
     for r in runs:
         st = wave.load_state(r)
         assert sorted(st["agents"]) == ["m0", "m1", "m2"], (r, sorted(st["agents"]))
+
+
+def test_a_run_its_own_limit_lets_run_again_is_not_deferred(waves, monkeypatch):
+    """A run's OWN ``parallel`` is the limit ``wave.start`` uses when the tick
+    calls it without one (``parallel or st.get("parallel") or
+    cfg["max_parallel"]``), so a run composed for four members must not be
+    deferred for having ONE member live while the config default is one.
+
+    Red on a build that read ``cfg["max_parallel"]`` for the run's own limit:
+    it answered "this run has 1 member(s) live, its limit is 1" and started
+    nothing, though the start would have launched the three waiting tasks in
+    the same pass. Green on the base (it always asks) and here.
+    """
+    cfg = dict(waves["cfg"], max_parallel=1, max_live=0)   # default one, no swarm cap
+    monkeypatch.setattr(wave, "settings", lambda: dict(cfg))
+    # One long-lived member holds the run's single place at start time; three
+    # ready tasks wait behind it with nothing in their way.
+    tasks = [_task("m0", "sleep:5")] + [_task(f"m{i}", "sleep:0.01") for i in range(1, 4)]
+    out = M.h_start("p01", tasks, str(waves["repo"]), stages_on=False, parallel=1)
+    assert '"error"' not in out, out
+    _wait(lambda: (wave.load_state("p01")["agents"].get("m0") or {}).get("pid")
+          and wave.alive(wave.load_state("p01")["agents"]["m0"]["pid"]),
+          what="m0 being live")
+    # The run's own limit, larger than the config default the tick's call has
+    # to fall back on when it passes no ``parallel``.
+    st = wave.load_state("p01")
+    st["parallel"] = 4
+    wave._save_state("p01", st)
+
+    seen = _attempts(monkeypatch)
+    did = _tick()
+    started = did["runs"]["p01"].get("started") or []
+    assert "p01" in seen and started, (
+        f"a run whose own limit is {st['parallel']} was deferred with one member "
+        f"live: asked={'p01' in seen} started={started} report={did['runs']['p01']}")
+    assert sorted(started) == ["m1", "m2", "m3"], started
+
+def test_a_member_that_ended_before_its_turn_does_not_hold_the_pass(waves, monkeypatch):
+    """The pass reads the live members ONCE; a member that exits before a later
+    run's turn must not keep that run deferred. ``wave.start`` re-reads the
+    sample on every turn of its loop, so the base starts the next member in the
+    SAME pass; a filter that trusts the stale sample defers it a whole tick.
+
+    The member here is a real process that is really gone (started, reaped),
+    not a fake: ``alive`` is the product's own answer.
+    """
+    from delfin.agent.swarm import startable
+
+    _plant(waves, "q01", waiting=1)
+    # A real python child, started and reaped: its pid is dead.
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait()
+    st = wave.load_state("q01")
+    tasks = json.loads((wave.run_dir("q01") / "tasks.json").read_text())
+    stale = [{"run": "q01", "id": "old", "pid": child.pid,
+              "provider": "prov", "model": "m1", "key": ""}]
+    assert not wave.member_alive({"pid": child.pid, "started": time.time()}), \
+        "the child must be gone for this case to mean anything"
+
+    cfg = dict(waves["cfg"], max_live=1)           # one place in the whole swarm
+    monkeypatch.setattr(wave, "settings", lambda: dict(cfg))
+    why = startable.why_not(tasks, st["agents"], stale, cfg)
+    assert why == "", (
+        f"a member that had already exited kept the pass deferred: {why!r}")

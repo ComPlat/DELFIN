@@ -84,6 +84,26 @@ def _members_by_provider(live: list[dict]) -> dict:
     return out
 
 
+def _still_live(live: list[dict]) -> list[dict]:
+    """The sampled members whose process is still there.
+
+    The caller reads ``wave.live_members()`` ONCE a pass, while ``wave.start``
+    re-reads it on every turn of its loop. A member that ended between that
+    read and this question is still in the sample, and counting it defers a
+    start the base would have made in the same pass -- the package's own rule
+    is that "a member ended" re-opens the question. One ``kill(0)`` per
+    member and no file read: the same sample, refreshed where it is asked.
+    """
+    out: list[dict] = []
+    for m in live:
+        try:
+            if wave.alive(m.get("pid")):
+                out.append(m)
+        except (TypeError, ValueError):
+            out.append(m)              # a sample without a usable pid is kept
+    return out
+
+
 def start_or_why_not(run: str, tasks: list[dict], state: dict, live: list,
                      cfg: dict) -> dict:
     """The pass's start step for one run, as the report it wrote.
@@ -96,7 +116,14 @@ def start_or_why_not(run: str, tasks: list[dict], state: dict, live: list,
     waiting = [t for t in tasks if t["id"] not in state["agents"]]
     if not waiting:
         return {}
-    why = why_not(tasks, state["agents"], live, cfg)
+    # The run's own limit, as ``wave.start`` reads it (``st.get("parallel")``):
+    # an argument is not passed here, so the run's stored value is what the
+    # start would use -- not the config default.
+    try:
+        run_parallel = int(state.get("parallel") or 0) or None
+    except (TypeError, ValueError):
+        run_parallel = None
+    why = why_not(tasks, state["agents"], live, cfg, run_parallel)
     if why:
         # Said, never dropped: a run held back is readable in the pass report.
         return {"start_deferred": why}
@@ -107,12 +134,18 @@ def start_or_why_not(run: str, tasks: list[dict], state: dict, live: list,
     return out
 
 
-def why_not(tasks: list[dict], agents: dict, live: list[dict], cfg: dict) -> str:
+def why_not(tasks: list[dict], agents: dict, live: list[dict], cfg: dict,
+            run_parallel: int | None = None) -> str:
     """Why ``wave.start`` for this run would launch nothing, or ``""`` when it
     could (and is therefore worth its cost).
 
     ``live`` is every live member of every run (``wave.live_members()``, read
     once a pass by the caller); ``agents`` this run's own state entries.
+    ``run_parallel`` is the run's OWN stored limit (``state["parallel"]``),
+    the number ``wave.start`` gives its ``parallel`` argument when the tick
+    calls it without one (``wave.py:1577``, ``parallel or st.get("parallel")
+    or cfg["max_parallel"]``). A run composed for four members at once must
+    not be deferred for having one live under a config default of one.
     """
     waiting = [t for t in tasks if isinstance(t, dict) and t.get("id") not in agents]
     if not waiting:
@@ -125,12 +158,13 @@ def why_not(tasks: list[dict], agents: dict, live: list[dict], cfg: dict) -> str
     # ``start`` picks inside ONE turn of its loop with
     # ``len(running) < parallel and (not max_live or len(everyone) < max_live)``
     # and then, per task, the provider's cap, its model's room, its hold.
-    parallel = int(cfg.get("max_parallel") or 4)
+    parallel = int(run_parallel or cfg.get("max_parallel") or 4)
     from . import autoscale
     max_live = autoscale.live_cap(cfg)
     running = sum(1 for a in agents.values() if wave.member_alive(a))
     if running >= parallel:
         return f"this run has {running} member(s) live, its limit is {parallel}"
+    live = _still_live(live)
     if max_live and len(live) >= max_live:
         return f"{len(live)} member(s) live across the swarm, the cap is {max_live}"
     have_room, why_room = wave._room(cfg)
