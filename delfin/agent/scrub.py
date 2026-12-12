@@ -21,7 +21,9 @@ callable (``api_client._scrubbed_bash_env``) instead of imported.
 """
 from __future__ import annotations
 
+import functools
 import os
+import re
 import sys
 from collections.abc import Callable
 
@@ -30,7 +32,7 @@ _SECRET_ENV_MARKERS = ("_API_KEY", "_TOKEN", "_SECRET", "_PASSWORD",
 _SECRET_ENV_NAMES = frozenset({
     "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "KIT_TOOLBOX_API_KEY",
     "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "GH_TOKEN", "GITHUB_TOKEN",
-    "HF_TOKEN", "NETRC", "PGPASSWORD",
+    "HF_TOKEN", "NETRC", "PGPASSWORD", "SLURM_JWT",
 })
 #: Name endings that carry a credential however the rest is spelt: a
 #: personal access token (``FOO_PAT``), a key, a password, an auth string.
@@ -38,7 +40,11 @@ _SECRET_ENV_NAMES = frozenset({
 #: (``DELFIN_*``, ``SLURM_*``) still loses ``DELFIN_LAB_KEY``.
 _SECRET_ENV_ENDINGS = ("TOKEN", "SECRET", "_KEY", "_PAT", "_PASS",
                        "_PASSWD", "PASSWORD", "_PWD", "_AUTH", "COOKIE",
-                       "CREDENTIALS")
+                       "CREDENTIALS", "_PW", "_CREDS")
+#: Words that carry a credential wherever they stand in a name, beyond
+#: ``_SECRET_ENV_MARKERS`` (which other modules read as they are).
+_SECRET_ENV_WORDS = ("JWT", "APIKEY", "ACCESSKEY", "PASSPHRASE", "BEARER",
+                     "AUTHORIZATION", "PASSWORT", "_KEY_", "_AUTH_")
 
 #: The child environment is an ALLOW-list: a variable reaches a process
 #: the agent starts only when its name is below (exact, or one of the
@@ -55,7 +61,17 @@ _CHILD_ENV_NAMES = frozenset({
     # the process and the person
     "PATH", "HOME", "USER", "LOGNAME", "USERNAME", "SHELL", "PWD", "OLDPWD",
     "SHLVL", "HOSTNAME", "HOST", "HOSTTYPE", "OSTYPE", "MACHTYPE", "UID",
-    "MAIL", "TZ", "LANG", "LANGUAGE",
+    "MAIL", "TZ", "LANG", "LANGUAGE", "EMAIL",
+    # the standard locale categories (not LC_*: ssh forwards LC_* names
+    # by default, and any name can be smuggled under that prefix)
+    "LC_ALL", "LC_CTYPE", "LC_NUMERIC", "LC_TIME", "LC_COLLATE",
+    "LC_MONETARY", "LC_MESSAGES", "LC_PAPER", "LC_NAME", "LC_ADDRESS",
+    "LC_TELEPHONE", "LC_MEASUREMENT", "LC_IDENTIFICATION", "LC_TERMINAL",
+    "LC_TERMINAL_VERSION",
+    # desktop session, signing and Kerberos (paths and sockets, the cage
+    # holds the sockets away from a caged command)
+    "DBUS_SESSION_BUS_ADDRESS", "GNUPGHOME", "GPG_TTY", "KRB5CCNAME",
+    "XML_CATALOG_FILES", "GSETTINGS_SCHEMA_DIR",
     # the terminal
     "TERM", "TERMINFO", "TERM_PROGRAM", "COLORTERM", "COLUMNS", "LINES",
     "TERM_PROGRAM_VERSION", "TMUX_PANE", "LS_COLORS", "LSCOLORS",
@@ -71,6 +87,17 @@ _CHILD_ENV_NAMES = frozenset({
     "FCFLAGS", "CPPFLAGS", "LDFLAGS", "MAKEFLAGS", "JAVA_HOME", "GOPATH",
     "CARGO_HOME", "RUSTUP_HOME", "BUN_INSTALL",
     "PLAYWRIGHT_BROWSERS_PATH", "UV_CACHE_DIR", "VIRTUAL_ENV",
+    "PIP_CONFIG_FILE", "PIP_CONSTRAINT", "PIP_INDEX_URL",
+    "PIP_EXTRA_INDEX_URL", "PIP_TRUSTED_HOST", "PIP_FIND_LINKS",
+    "PIP_CACHE_DIR", "PIP_NO_CACHE_DIR", "PIP_NO_INPUT",
+    "PIP_DISABLE_PIP_VERSION_CHECK", "PIP_REQUIRE_VIRTUALENV",
+    "PIP_PREFER_BINARY", "NPM_CONFIG_PREFIX", "NPM_CONFIG_CACHE",
+    "NPM_CONFIG_REGISTRY", "NPM_CONFIG_USERCONFIG",
+    "NPM_CONFIG_GLOBALCONFIG", "NPM_CONFIG_UPDATE_NOTIFIER",
+    "NPM_CONFIG_FUND", "NPM_CONFIG_AUDIT",
+    "CONDA_PREFIX", "CONDA_DEFAULT_ENV", "CONDA_EXE", "CONDA_PYTHON_EXE",
+    "CONDA_SHLVL", "CONDA_PKGS_DIRS", "CONDA_ENVS_PATH", "CONDA_ROOT",
+    "CONDA_PROMPT_MODIFIER", "CONDA_ALWAYS_YES", "CONDARC",
     "MPLBACKEND", "MPLCONFIGDIR", "TEXMFVAR", "TEXINPUTS", "PERL5LIB",
     "R_LIBS", "R_LIBS_USER", "HF_HOME", "TORCH_HOME",
     "TOKENIZERS_PARALLELISM", "TORCHANI_NO_WARN_EXTENSIONS",
@@ -87,7 +114,8 @@ _CHILD_ENV_NAMES = frozenset({
     "XTBPATH", "XTBHOME", "XTB4STDAHOME", "STD2HOME", "TURBODIR",
     "BABEL_DATADIR", "BABEL_LIBDIR", "CSDHOME", "CSD_HOME",
     "CSD_LICENCE_FILE", "LM_LICENSE_FILE", "RSH_COMMAND", "PARNODES",
-    "OLLAMA_HOST", "OLLAMA_BASE_URL", "BROWSER",
+    "OLLAMA_HOST", "OLLAMA_BASE_URL", "BROWSER", "AMBERHOME", "CCDC_ROOT",
+    "MPICC", "MPICXX", "MPIFC", "MPIF77", "MPIF90", "MPIEXEC", "MPIRUN",
     # DELFIN's own tuning names without a DELFIN_ prefix (weddell, build,
     # installer, cluster bench)
     "BUILD_MULTIPLICITY", "CHARGE_BALANCE_TOL", "BVS_DEV_MAX",
@@ -105,33 +133,64 @@ _CHILD_ENV_NAMES = frozenset({
     "__CF_USER_TEXT_ENCODING",
 })
 _CHILD_ENV_PREFIXES = (
-    "LC_", "XDG_", "DELFIN_", "_DELFIN_", "PYTHON", "PYTEST_", "HYPOTHESIS_",
-    "PIP_",
-    "CONDA", "_CE_", "MAMBA_", "MICROMAMBA_",
+    "XDG_", "DELFIN_", "_DELFIN_", "PYTHON", "PYTEST_", "HYPOTHESIS_",
+    "CONDA_PREFIX_", "_CE_", "MAMBA_", "MICROMAMBA_",
     "OMP_", "MKL_", "OPENBLAS_", "GOTO_", "KMP_", "NUMEXPR_", "BLIS_",
     "VECLIB_", "CUDA_", "NVIDIA_", "ROCM_", "HIP_",
     "ORCA", "OPI_", "XTB", "CREST_", "CENSO_", "GUPPY_", "WEDDELL", "EYE_",
-    "CCDC_", "COD_FRAGMENT_", "CRYSTAL_FRAGMENT_", "CONF_", "INSTALL_",
+    "EBROOT", "EBVERSION", "GAUSS_", "COD_FRAGMENT_", "CRYSTAL_FRAGMENT_",
+    "CONF_", "INSTALL_",
     "SLURM_", "SBATCH_", "SRUN_", "SALLOC_", "PBS_", "LSB_", "LSF_", "SGE_",
-    "OMPI_", "OPAL_", "PMIX_", "PMI_", "I_MPI_", "MPI", "UCX_", "FI_",
-    "HYDRA_", "MV2_", "LMOD", "MODULE", "BASH_FUNC_",
-    "GIT_", "JUPYTER_", "JPY_", "VOILA_", "NODE_", "NPM_CONFIG_", "NVM_",
-    "COREPACK_",
+    "OMPI_", "OPAL_", "PMIX_", "PMI_", "I_MPI_", "MPI_", "UCX_", "FI_",
+    "HYDRA_", "MV2_", "PRTE_", "HWLOC_", "GOMP_",
+    "LMOD", "MODULE", "_MODULETABLE", "__LMOD", "__MODULES", "BASH_FUNC_",
+    "GIT_", "JUPYTER_", "JPY_", "NODE_", "NVM_", "COREPACK_",
 )
+#: Inside an admitted family, still dropped: git's command-line config
+#: (``GIT_CONFIG_PARAMETERS``, ``GIT_CONFIG_KEY_n``/``VALUE_n``/``COUNT``)
+#: can carry ``http.extraheader=Authorization: ...``. Dropped together,
+#: since git refuses a COUNT whose pairs are missing.
+_CHILD_ENV_DENIED = frozenset({"GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"})
+_CHILD_ENV_DENIED_PREFIXES = ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
+#: URL-valued names passed with the ``user:password@`` part removed.
+_URL_ENV_NAMES = frozenset({"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+                            "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL",
+                            "NPM_CONFIG_REGISTRY"})
+_USERINFO_RE = re.compile(r"((?:^|\s)(?:[A-Za-z][\w+.-]*://)?)[^\s/@]+@")
 
-#: Allowed names whose ending only looks like a credential: a cache key
-#: name (submit_delfin.sh) and the pass list itself, which a nested
-#: DELFIN needs to hand the same names on.
+
+def without_userinfo(value: str) -> str:
+    """``value`` with every ``user:password@`` before a host removed
+    (``http://u:p@proxy:3128`` -> ``http://proxy:3128``)."""
+    return _USERINFO_RE.sub(r"\1", str(value))
+
+
+@functools.lru_cache(maxsize=1)
+def _qm_resolver_names() -> frozenset:
+    """The names DELFIN's QM-program resolver reads (qm_runtime): ORCA,
+    xtb, crest, Gaussian, Turbomole, DFTB+ and their EasyBuild roots."""
+    try:
+        from ..qm_runtime import _RESOLVER_ENV_VARS
+    except Exception:  # best-effort: without it the fixed list still holds
+        return frozenset()
+    return frozenset(n.upper() for n in _RESOLVER_ENV_VARS)
+
+#: Allowed names whose spelling only looks like a credential: a cache key
+#: name (submit_delfin.sh), the pass list itself (a nested DELFIN hands
+#: the same names on), git's client-key PATH, and the SSH agent socket
+#: (passed before the allow-list; every cage holds sockets away).
 _NOT_SECRET_ENV_NAMES = frozenset({"DELFIN_RUNTIME_KEY",
-                                   "DELFIN_CHILD_ENV_PASS"})
+                                   "DELFIN_CHILD_ENV_PASS", "GIT_SSL_KEY",
+                                   "SSH_AUTH_SOCK"})
 
 
 def _pass_names() -> tuple[frozenset, tuple]:
     """The names and prefixes ``DELFIN_CHILD_ENV_PASS`` adds."""
     raw = os.environ.get("DELFIN_CHILD_ENV_PASS", "")
     items = [x.strip().upper() for x in raw.split(",") if x.strip()]
+    # A prefix needs three characters: ``A*`` would pass half the world.
     return (frozenset(x for x in items if not x.endswith("*")),
-            tuple(x[:-1] for x in items if x.endswith("*") and len(x) > 1))
+            tuple(x[:-1] for x in items if x.endswith("*") and len(x) > 3))
 
 
 def is_secret_env_name(name: str) -> bool:
@@ -143,6 +202,7 @@ def is_secret_env_name(name: str) -> bool:
         return False
     return (name in _SECRET_ENV_NAMES or up in _SECRET_ENV_NAMES
             or any(m in up for m in _SECRET_ENV_MARKERS)
+            or any(w in up for w in _SECRET_ENV_WORDS)
             or up.endswith(_SECRET_ENV_ENDINGS))
 
 
@@ -152,7 +212,10 @@ def child_env_admits(name: str, passed=None) -> bool:
     its spelling. ``passed`` is ``_pass_names()``, read once per env."""
     up = str(name).upper()
     names, prefixes = passed if passed is not None else _pass_names()
+    if up in _CHILD_ENV_DENIED or up.startswith(_CHILD_ENV_DENIED_PREFIXES):
+        return False
     allowed = (up in _CHILD_ENV_NAMES or up.startswith(_CHILD_ENV_PREFIXES)
+               or up in _qm_resolver_names()
                or up in names or (prefixes and up.startswith(prefixes)))
     return bool(allowed) and not is_secret_env_name(name)
 
@@ -175,8 +238,8 @@ def scrubbed_child_env(scratch_dir: Callable[[], str]) -> dict:
     TMPDIR/TMP/TEMP/DELFIN_SESSION_SCRATCH is exported at all.
     """
     passed = _pass_names()
-    env = {k: v for k, v in os.environ.items()
-           if child_env_admits(k, passed)}
+    env = {k: (without_userinfo(v) if k.upper() in _URL_ENV_NAMES else v)
+           for k, v in os.environ.items() if child_env_admits(k, passed)}
     # The session scratch dir: where the commands of THIS session keep
     # files they need across commands and the file tools must find. It
     # replaces TMPDIR/TMP/TEMP so nothing points at the fresh per-cage

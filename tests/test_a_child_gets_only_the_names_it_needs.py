@@ -109,8 +109,9 @@ def test_an_mcp_server_entry_still_passes_what_it_names(monkeypatch):
 
 
 #: Names DELFIN reads that deliberately stay with the parent: the
-#: dashboard's own shell history and a debug switch.
-_NOT_FOR_CHILDREN = frozenset({"HISTFILE", "_PI_DEBUG"})
+#: dashboard's own shell history, a debug switch, and the dashboard's
+#: request URL (it can carry ``?token=``).
+_NOT_FOR_CHILDREN = frozenset({"HISTFILE", "_PI_DEBUG", "VOILA_REQUEST_URL"})
 
 
 def _env_names_read(root: Path) -> set:
@@ -139,7 +140,11 @@ def _env_names_read(root: Path) -> set:
 def test_every_name_delfin_reads_is_admitted_or_a_credential():
     """A new ``os.environ`` read in the product must be on the list (or a
     credential), or a calculation the agent starts would lose it."""
+    from delfin import qm_runtime
     read = _env_names_read(ROOT / "delfin")
+    # Names read through the QM resolver's spec tuples, not a literal call.
+    for spec in qm_runtime._TOOL_SPECS:
+        read |= set(spec.env_vars) | set(spec.module_env_hints)
     assert len(read) > 300, "the scan found too few reads to mean anything"
     none = (frozenset(), ())
     missing = sorted(n for n in read
@@ -149,3 +154,91 @@ def test_every_name_delfin_reads_is_admitted_or_a_credential():
     assert not missing, (
         "read by DELFIN but dropped from every agent child; add them to "
         f"scrub._CHILD_ENV_NAMES/_CHILD_ENV_PREFIXES: {missing}")
+
+
+# -- review follow-ups ------------------------------------------------------
+
+@pytest.mark.parametrize("name", [
+    "SLURM_JWT", "LAB_JWT_FILE", "ACME_APIKEY", "AWS_ACCESSKEY",
+    "GPG_PASSPHRASE", "SVC_BEARER", "PROXY_AUTHORIZATION", "DB_PASSWORT",
+    "DELFIN_LAB_PW", "DELFIN_SVC_CREDS", "DELFIN_KEY_FILE",
+    "DELFIN_AUTH_HEADER", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "VOILA_REQUEST_URL",
+    "PIP_INDEX_PASSWORD", "NPM_CONFIG__AUTH", "NPM_CONFIG_EMAIL",
+    "CONDA_SMUGGLED", "CCDC_LICENSING_CONFIGURATION",
+    "LC_SMUGGLED", "MPIX_UNKNOWN",
+])
+def test_a_secret_or_smuggled_name_in_an_allowed_family_is_dropped(
+        monkeypatch, name):
+    monkeypatch.setenv(name, "value-must-not-appear")
+    assert name not in A._scrubbed_bash_env(), name
+
+
+@pytest.mark.parametrize("name", [
+    # QM resolver names, EasyBuild roots, Gaussian, Amber
+    "DFTBPLUS_ROOT", "EBROOTORCA", "EBROOTXTB", "EBVERSIONORCA",
+    "GAUSSIAN_HOME", "GAUSS_SCRDIR", "g16root", "TURBOMOLE_HOME",
+    "STDAHOME", "AMBERHOME",
+    # module systems and process placement
+    "_ModuleTable001_", "__LMOD_REF_COUNT_PATH", "__MODULES_SHARE_PATH",
+    "PRTE_MCA_x", "HWLOC_HIDE_ERRORS", "GOMP_SPINCOUNT",
+    # desktop, signing, Kerberos, catalogs; git's client key PATH
+    "GNUPGHOME", "GPG_TTY", "EMAIL", "KRB5CCNAME",
+    "DBUS_SESSION_BUS_ADDRESS", "XML_CATALOG_FILES", "GSETTINGS_SCHEMA_DIR",
+    "GIT_SSL_KEY", "SSH_AUTH_SOCK",
+    # the names left after the families were narrowed
+    "PIP_INDEX_URL", "PIP_CONFIG_FILE", "NPM_CONFIG_PREFIX", "CONDA_PREFIX",
+    "CONDA_PREFIX_1", "CONDA_DEFAULT_ENV", "CCDC_ROOT", "MPICC",
+    "MPI_HOME", "LC_CTYPE",
+])
+def test_a_name_a_program_needs_is_admitted(monkeypatch, name):
+    monkeypatch.setenv(name, "x")
+    assert name in A._scrubbed_bash_env(), name
+
+
+@pytest.mark.parametrize("name", ["http_proxy", "HTTPS_PROXY", "all_proxy",
+                                  "PIP_INDEX_URL"])
+def test_a_proxy_or_index_url_loses_its_password(monkeypatch, name):
+    monkeypatch.setenv(name, "http://alice:pw-must-not-appear@proxy.lab:3128")
+    env = A._scrubbed_bash_env()
+    assert env[name] == "http://proxy.lab:3128"
+
+
+def test_a_url_without_a_password_is_passed_as_it_is(monkeypatch):
+    monkeypatch.setenv("https_proxy", "http://proxy.lab:3128/")
+    assert A._scrubbed_bash_env()["https_proxy"] == "http://proxy.lab:3128/"
+
+
+def test_a_pass_prefix_needs_three_characters(monkeypatch):
+    monkeypatch.setenv("AB_SETTING", "x")
+    monkeypatch.setenv("ABC_SETTING", "x")
+    monkeypatch.setenv("DELFIN_CHILD_ENV_PASS", "A*, ABC*")
+    env = A._scrubbed_bash_env()
+    assert "AB_SETTING" not in env
+    assert "ABC_SETTING" in env
+
+
+@pytest.mark.parametrize("name", ["SLURM_JWT", "SVC_PAT", "LAB_DB_KEY"])
+def test_the_cage_and_the_forge_watcher_use_the_same_rule(name):
+    """One rule: the swarm cage's env filter and the forge watcher's ask
+    scrub.is_secret_env_name, so a spelling the scrubber knows they know."""
+    from delfin.agent import forge_watch
+    from delfin.agent.swarm import branch_cage
+    assert scrub.is_secret_env_name(name)
+    assert forge_watch._secret_env_name(name)
+    env = branch_cage.scrub_env(extra={name: "v", "PLAIN": "kept"},
+                                base={})
+    assert name not in env and env.get("PLAIN") == "kept"
+
+
+def test_an_external_cli_keeps_its_own_endpoint_and_config(monkeypatch):
+    for name in ("ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL", "CLAUDE_CONFIG_DIR",
+                 "CLAUDE_CODE_USE_BEDROCK", "AWS_REGION", "AWS_PROFILE"):
+        monkeypatch.setenv(name, "x")
+    env = A._cli_backend_env(A._CLAUDE_CLI_KEYS)
+    assert env.get("ANTHROPIC_BASE_URL") == "x" and env.get("AWS_PROFILE")
+    for name in ("CODEX_HOME", "OPENAI_BASE_URL", "OPENAI_ORG_ID"):
+        monkeypatch.setenv(name, "y")
+    env = A._cli_backend_env(A._CODEX_CLI_KEYS)
+    assert all(env.get(n) == "y" for n in ("CODEX_HOME", "OPENAI_BASE_URL",
+                                           "OPENAI_ORG_ID"))
