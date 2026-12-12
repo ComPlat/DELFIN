@@ -1113,6 +1113,9 @@ def create_tab(ctx):
                          'dropped from the keyword line.')
         orca_level_note.value = _mlip_note_text(
             '', ' '.join(n for n in notes if n))
+        # Shown once: the next compose reads an empty suffix, so a later
+        # refresh does not repeat a drop the note already named.
+        state['mlip_level_note_suffix'] = ''
 
     def _mlip_show(text):
         """Show the read-only box with *text*, or hide it (and its header) for None."""
@@ -1263,11 +1266,18 @@ def create_tab(ctx):
         solvent_info = solvent_params(
             orca_solvent.value if orca_solvation_type.value != 'None' else None,
             paths.get('xtb_cmd'))
+        written = _mlip_ext_params_in(inp_content)
+        # The device belongs to the input being saved: a hand-edited
+        # --device lands in the record, the built 'cpu' stays the default.
+        device = 'cpu'
+        if written is not None:
+            held = re.search(r'--device\s+(\S+)', written)
+            if held:
+                device = held.group(1)
         record = mlip_method_provenance(
             orca_method.value, job_type, paths['progext'],
-            detected.get('version') or None, 'cpu', solvent_info,
+            detected.get('version') or None, device, solvent_info,
             xtb_cmd=paths.get('xtb_cmd'))
-        written = _mlip_ext_params_in(inp_content)
         if written is not None:
             record['ext_params'] = written
         return record
@@ -2450,6 +2460,9 @@ def create_tab(ctx):
         if not current:
             orca_preview.value = _input_processing().sanitize_orca_input(generate_orca_input())
             state['last_auto_keywords'] = _build_keyword_line()
+            # The fresh build is the tab's own: record its %method block so
+            # the level switch can take it back out again.
+            state['last_auto_method'] = _build_method_block()
             return
 
         text = current
@@ -2469,11 +2482,14 @@ def create_tab(ctx):
                     # dispersion, TightSCF -- means nothing to the MLIP:
                     # carried onto the new '!' line it writes an input ORCA
                     # reads as a DFT one. Dropped, and said -- not silently.
-                    # The composer shows it once and clears it.
+                    # The composer shows it once, then clears it.
                     state['mlip_level_note_suffix'] = manual_suffix.strip()
                     manual_suffix = ''
                 text = re.sub(r'^!.*$', lambda _m: new_kw + manual_suffix,
                               text, count=1, flags=re.MULTILINE)
+        else:
+            # The user deleted the '!' line entirely: the next rebuild
+            # starts from a fresh auto line, not from the old one.
             state['last_auto_keywords'] = new_kw
         # One compose per rebuild, at the end -- it reads the widgets and
         # the drop this rebuild just made, and clears both with the note.
@@ -3222,12 +3238,10 @@ def create_tab(ctx):
             if m and last_auto and not m.group(1).startswith(last_auto):
                 notes.append('Level changed, but the hand-written keyword '
                              'line was kept.')
-        if orca_level.value == 'MLIP':
-            # What the solvent choice means at MLIP, and whether the
-            # program that would run the job is there at all -- the
-            # composer says it, and the level note stays one line.
-            _mlip_level_note_compose()
-        notes.insert(0, state.get('mlip_level_note') or '')
+        if orca_level.value != 'MLIP':
+            # DFT clears the Level note; MLIP's own line comes from the
+            # composer, which already carries the base note.
+            orca_level_note.value = ''
         update_orca_preview()
         shown = ' '.join(n for n in notes if n)
         _mlip_level_note_compose(shown)
@@ -3390,7 +3404,9 @@ def create_tab(ctx):
         # must show the MLIP note, a DFT one must clear it -- even though
         # the apply runs under is_resetting and the observers stay quiet.
         state['mlip_level_note_suffix'] = ''
-        _on_level_change()
+        # _on_level_change() without a change Bunch returns at once -- the
+        # note must follow the template's own level, whatever it was.
+        _mlip_level_note_compose()
         body = payload.get('inp_body')
         if isinstance(body, str) and body.strip():
             # Restore the manually edited settings body verbatim and append a
@@ -3398,6 +3414,10 @@ def create_tab(ctx):
             # the user pastes new ones). Set last_auto_keywords so subsequent
             # field edits keep detecting the manual keyword suffix correctly.
             state['last_auto_keywords'] = _build_keyword_line()
+            # The body came back verbatim; the block the tab would build
+            # from the applied fields is the auto one. Anything else in
+            # the body is the user's own and stays.
+            state['last_auto_method'] = _build_method_block()
             orca_preview.value = f'{body.rstrip()}\n\n{_build_coord_block()}\n'
         else:
             # No stored body (older template) -> full regen from the fields.
