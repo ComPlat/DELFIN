@@ -109,7 +109,7 @@ function	609	delfin/dashboard/tab_job_status.py::create_tab
 function	1298	delfin/dashboard/tab_literature.py::create_tab
 function	3305	delfin/dashboard/tab_orca_builder.py::create_tab
 function	5203	delfin/dashboard/tab_remote_archive.py::create_tab
-function	5469	delfin/dashboard/tab_settings.py::create_tab
+function	5198	delfin/dashboard/tab_settings.py::create_tab
 function	2363	delfin/dashboard/tab_submit.py::create_tab
 function	333	delfin/dashboard/tab_swarm.py::create_tab
 function	643	delfin/dashboard/tab_turbomole_builder.py::create_tab
@@ -134,5 +134,5 @@ module	1874	delfin/dashboard/tab_chemdarwin.py
 module	3554	delfin/dashboard/tab_orca_builder.py
 module	5315	delfin/dashboard/tab_remote_archive.py
 module	1821	delfin/dashboard/tab_results_overview.py
-module	5569	delfin/dashboard/tab_settings.py
+module	5301	delfin/dashboard/tab_settings.py
 module	2452	delfin/dashboard/tab_submit.py
