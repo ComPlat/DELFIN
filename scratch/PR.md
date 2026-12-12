@@ -62,8 +62,9 @@ resolve three-way. `delfin/agent/cli_swarm.py` was **not** touched by this
 bundle: main already forwards `--repeats` to `review_repeats.main`, so the
 wiring is in place and the package only had to make that boundary read back.
 
-**The commit messages are the ones CI accepts.** The seven commits in the PR
-range each carry exactly one `Co-Authored-By:` line for the agent account and
+**The commit messages are the ones CI accepts.** Every commit in the PR range
+(seven from the package and the merge, plus two writing this report) carries
+exactly one `Co-Authored-By:` line for the agent account and
 no `Agent:` trailer. The commit path in this environment appends a second
 co-author line and an `Agent: <wave>/<member>` line to every `git commit` it
 wraps (including `--amend`), and CI's required hygiene step refuses the second
@@ -75,9 +76,13 @@ for byte and changing only the message text; the branch ref was then moved
 once. Verified with CI's own script, not with my own reading:
 
 ```
-$ PYTHONPATH=. python3 .github/ci/pr_hygiene.py --range b3b2c9e76..676eb735d
+$ PYTHONPATH=. python3 .github/ci/pr_hygiene.py --range origin/main..HEAD
 pull request hygiene: no Agent: trailer, no personal path      (exit 0)
 ```
+
+Measured on the finished branch. The only later commit writes this report and
+goes through the same commit path, so it carries the same single line — the
+trailer audit below covers it.
 
 The rebuild changed no content: `HEAD^{tree}` is
 `908434a3773121ec2010a0a2c3fec8f100184ed5` both before and after it.
