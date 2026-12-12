@@ -959,7 +959,6 @@ def create_tab(ctx):
             orca_mlip_preopt.disabled = True
             orca_mlip_preopt.value = False
             state['mlip_level_note'] = _MLIP_LEVEL_NOTE
-            orca_level_note.value = _MLIP_LEVEL_NOTE
         else:
             orca_method.options = method_options
             orca_method.value = state.get('dft_functional', 'PBE0')
@@ -974,7 +973,6 @@ def create_tab(ctx):
                 w.disabled = False
             orca_mlip_preopt.disabled = False
             state['mlip_level_note'] = ''
-            orca_level_note.value = ''
 
     def _build_output_block():
         lines = []
@@ -3157,12 +3155,16 @@ def create_tab(ctx):
                 notes.append(
                     'MLIP: L\u00f6sungsmittel als xTB-ALPB')
         notes.insert(0, state.get('mlip_level_note') or '')
-        if notes:
-            orca_level_note.value = _mlip_note_text(
-                '', ' '.join(notes))
         update_orca_preview()
+        # A dropped suffix was noted while the preview was rebuilt; it is
+        # in the state now and joins the others.
+        drop = state.get('mlip_level_note')
+        if drop and drop not in notes:
+            notes.append(drop)
+        shown = ' '.join(n for n in notes if n)
+        if shown:
+            orca_level_note.value = _mlip_note_text('', shown)
         state['last_auto_keywords'] = _build_keyword_line()
-        orca_level_note.value = _mlip_note_text('', ' '.join(filter(None, [state.get('mlip_level_note') or '', *notes])))
     orca_level.observe(_on_level_change, names='value')
     orca_mol_prev_btn.on_click(on_mol_prev)
     orca_mol_next_btn.on_click(on_mol_next)
