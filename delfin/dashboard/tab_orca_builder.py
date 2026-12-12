@@ -933,7 +933,25 @@ def create_tab(ctx):
                 if jt in list(orca_job_type.options)]
 
     def _set_level(level):
-        """Apply one Level: method options, greyed-out DFT fields, note."""
+        """Apply one Level: method options, greyed-out DFT fields, note.
+
+        The assignments below fire observers, each of which rebuilds the
+        preview nested inside this call. None of those rebuilds composes
+        the Level note: the user action composes once, at its end, when
+        the widgets hold the truth (see _on_level_change). Otherwise a
+        nested rebuild -- and the rebuild _on_level_change runs after this
+        one -- would compose again and pop the one-shot sentence the drop
+        put in the state before the single compose ever showed it.
+        """
+        previous = state.get('mlip_nested_rebuild', False)
+        state['mlip_nested_rebuild'] = True
+        try:
+            _apply_level(level)
+        finally:
+            state['mlip_nested_rebuild'] = previous
+
+    def _apply_level(level):
+        """The widget changes of one Level; _set_level owns the guard."""
         if level == 'MLIP':
             # Only a real functional is worth remembering for the way back:
             # applying an MLIP template twice would otherwise store AIMNet2
@@ -972,12 +990,7 @@ def create_tab(ctx):
                       orca_aux_basis, orca_autoaux):
                 w.disabled = False
             orca_mlip_preopt.disabled = False
-            state['mlip_nested_rebuild'] = True
             state['mlip_level_note'] = ''
-        # Nested observers fired inside the branches above; the guard
-        # kept the composer quiet. The user action composes once, when
-        # the level is fully applied and the widgets hold the truth.
-        state['mlip_nested_rebuild'] = False
 
     def _build_output_block():
         lines = []
