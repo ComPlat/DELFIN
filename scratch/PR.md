@@ -202,15 +202,11 @@ already makes, and the reason it is not shared is an import cycle, not taste.
 
 ## Predictions, written BEFORE the real runs
 
-**State of the real runs: requested, not yet made.** `scratch/realrun/` is empty
-and the stage has not written `scratch/realrun/summary.md` yet, so the duty's
-`realrun_rows: 0` was correct and this
-report does not claim a probe result. `scratch/realrun.json` holds the three
-probes below and the harness's own reader accepts them
-(`realrun.read_request(Path('.'))` →
-`[('store-shape', 14), ('run-store', 30), ('verb-line', 12)]`). The predictions
-are written here BEFORE any run, as the rules require; the table below gains its
-measured column when the runs are made and I am resumed.
+**State of the real runs: made, and all three separate the trees as predicted.**
+The stage ran them outside the cage — `scratch/realrun/summary.md` plus one
+`.jsonl` per probe and side, base `origin/main` and this branch's HEAD, same
+prompt, fresh HOME and workspace each. My predictions below were written before
+they ran and are unchanged.
 
 Three probes in `scratch/realrun.json`, each run on `origin/main` and on this
 branch's HEAD, same prompt, fresh HOME. Each is about the code this bundle
@@ -224,6 +220,42 @@ changes, so the answer has to differ.
 
 I expect all three to separate the trees. `run-store` is the decisive one: it
 prints the store's own bytes, which wording cannot satisfy.
+
+## Real runs — what they measured
+
+Run by the stage, not by me: six runs, `stop_reason: done` on every one, no
+error column filled in `scratch/realrun/summary.md`. Base = `origin/main`,
+branch = this HEAD, same prompt and model, fresh HOME each.
+
+| probe | pred. met? | base, measured | branch, measured |
+|---|---|---|---|
+| `store-shape` | yes | `record` called once per repeat; the docstring at `review_repeats.py:263-265` says the store "ends up holding the LAST repeat"; `recall` is `{caught, of, lower}` — one rate; **no** read-back function in `review_recall.py`, and `review_repeats.py` calls none | one write after the loop (`review_recall.record(runs)`, `review_repeats.py:294`); the entry carries `n`, `repeats`, the pooled spread; `stored_recall` (`review_recall.py:464`) exists and `main()` calls it at `review_repeats.py:445` |
+| `run-store` | yes | printed `recall` `{caught: 0, of: 3, lower: 0.0}` — **the last of the three repeats**, with no `n` and no `repeats`; the 2/1/0 spread was never in the store | printed `n: 3`, three per-repeat decisions (`ok` 2, 1, 0), pooled `recall` `{mean: 0.333, min: 0.0, max: 0.667, caught: 3, of: 9}` under `roles:alias-test` |
+| `verb-line` | yes | the `recorded …` line restates the summary it just computed: "via `review_recall.record`: the store holds the last under …, the spread is in this table" (`review_repeats.py:435-437` on `main`) | the line reads the entry back and prints the stored `n` and the pooled read-back spread (`review_repeats.py:445-468`), refusing with exit 2 on an empty store (`447-451`) or a count mismatch (`452-457`) |
+
+`run-store` is the one that settles it. The base run wrote its own harness
+(`scratch/review_repeats_alias_test.py`, a fake `ask` catching 2, 1, 0 across
+three repeats) and printed the entry: `"recall": {"caught": 0, "of": 3,
+"lower": 0.0}` — exactly the prediction, and exactly the defect. The branch run
+wrote `scratch/review_repeats_demo.py` and printed `"n": 3` with three
+per-repeat dicts and `"recall": {"mean": 0.3333333333333333, "min": 0.0,
+"max": 0.6666666666666666, "caught": 3, "of": 9}` — also exactly the prediction.
+The numbers match to the digit because the fake is deterministic: three repeats
+catching 2, 1, 0 of three cases each pool to 3 of 9.
+
+Neither side's store disagreed with the other's reading of it, and no probe
+reported an error. Two things in the logs I looked at and am not counting as
+defects: the branch `verb-line` answer carries a harness warning about the
+figure `466`, which is a **line number** inside a quoted code block
+(`review_repeats.py:466` is the first line of the `recorded …` message — checked
+with `sed -n '466p'`), not a number the run computed; and the base `run-store`
+run hit five `permission_denied` events on its own shell attempts
+(`outside_ws`, `not_allowlisted`), which is the cage working, not a product
+defect — the run routed around them through small script files and still
+produced the entry. Every probe's log shows calls on both files this branch
+changes, on both sides, so the runs reached the change rather than answering
+from memory: `store-shape`, `run-store` and `verb-line` each grep and read
+`review_recall.py` and `review_repeats.py`.
 
 ## What I did NOT do, and why
 
