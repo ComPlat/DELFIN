@@ -541,7 +541,15 @@ def _run_mode(mode: str) -> int:
         from delfin.orca import run_orca
 
         if not inp_file:
-            inp_candidates = sorted(Path.cwd().glob('*.inp'))
+            # Never the MLIP pre-optimisation input: it is a separate run the
+            # wrapper has already done, and picking it here would report the
+            # MLIP's numbers as the calculation.  Sorted order is not a
+            # guarantee -- it happens to put 'job.inp' before 'job_mlip.inp'.
+            pre_inp = str(os.environ.get('DELFIN_PRE_INP_FILE') or '').strip()
+            inp_candidates = [
+                path for path in sorted(Path.cwd().glob('*.inp'))
+                if path.name != pre_inp
+            ]
             inp_file = inp_candidates[0].name if inp_candidates else ''
         if not orca_bin:
             print('ERROR: ORCA executable not found.')
@@ -554,6 +562,28 @@ def _run_mode(mode: str) -> int:
             print(f'ERROR: Input file not found: {inp_file}')
             return 1
         out_file = f'{Path(inp_file).stem}.out'
+
+        # The run before the main one, when the job has one (an MLIP
+        # pre-optimisation).  Same binary, same directory, same <stem>.out
+        # naming; the main input reads the geometry it writes, so a failure
+        # here stops the job before the main run rather than letting it die
+        # reading a file nothing produced.
+        pre_inp = str(os.environ.get('DELFIN_PRE_INP_FILE') or '').strip()
+        if pre_inp:
+            if not Path(pre_inp).is_file():
+                print(f'ERROR: DELFIN_PRE_INP_FILE names {pre_inp!r}, which does not exist.')
+                return 1
+            pre_out = f'{Path(pre_inp).stem}.out'
+            print(f'Starting pre-run: {pre_inp} -> {pre_out}')
+            pre_t0 = time.monotonic()
+            pre_ok = run_orca(pre_inp, pre_out)
+            _print_orca_summary(pre_out, pre_ok, time.monotonic() - pre_t0)
+            if not pre_ok:
+                print(f'ERROR: the pre-run {pre_inp} failed; not starting {inp_file},')
+                print('       which reads the geometry that run was to produce.')
+                return 1
+            print(f'Pre-run finished; starting the main input {inp_file}.')
+
         print(f'Starting ORCA: {inp_file} -> {out_file}')
         t0 = time.monotonic()
         ok = run_orca(inp_file, out_file)
