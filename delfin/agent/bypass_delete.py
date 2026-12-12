@@ -181,7 +181,7 @@ def rest_without_proven_rm(cmd: str, cwd: Any, perms: Any) -> Optional[str]:
         import shlex
         from . import long_runs as _lr
         segs = _lr._segments(cmd)
-        base = Path(os.path.realpath(str(cwd)))
+        base: Optional[Path] = Path(os.path.realpath(str(cwd)))
         roots = _roots(perms)
         if any(set(w) & set("(){}`") or w in _STRUCTURE
                for seg in segs for w in seg):
@@ -203,21 +203,22 @@ def rest_without_proven_rm(cmd: str, cwd: Any, perms: Any) -> Optional[str]:
             prefix = seg[:len(seg) - len(words)]
             head = words[0] if words else ""
             if head in ("cd", "pushd", "popd"):
-                dest = (_cd_dest(words, base) if head == "cd" and looked
-                        and prev_op in (";", "&&") and all(
-                            p in ("builtin", "command") for p in prefix)
+                # A cd the text cannot follow leaves the directory unknown:
+                # only an rm after it gives up.
+                base = (_cd_dest(words, base) if head == "cd" and looked
+                        and base is not None and prev_op in (";", "&&")
+                        and all(p in ("builtin", "command") for p in prefix)
                         else None)
-                if dest is None:
-                    return None
-                base, cd_seen = dest, True
+                cd_seen = True
                 kept.append(shlex.join(seg))
                 continue
             if head == "rm":
                 targets = _rm_targets(words)
-                if (prefix and prefix != ["command"]) or not targets or any(
-                        op != "&&" for op in ops_after_cd) or not all(
+                if (base is None or (prefix and prefix != ["command"])
+                        or not targets
+                        or any(op != "&&" for op in ops_after_cd) or not all(
                         safe_target(t, base, roots, bare=not looked)
-                        for t in targets):
+                        for t in targets)):
                     return None
                 removed.extend(targets)
                 before.extend(pending)

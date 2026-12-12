@@ -352,3 +352,8 @@ def test_git_reads_only_in_the_sessions_own_repository(ws, out):
                 f"GIT_DIR={out}/.git git log; cat {out}/f"):
         assert not B.plain_read(cmd, perms, ws), cmd
     assert not B.plain_read(f"git log; cat {out}/f", perms, out)
+
+
+def test_a_cd_after_the_last_rm_does_not_matter(ws, out):
+    assert _full(_perms(ws), "rm -rf build && mkdir -p x && cd x && ls") is None
+    assert _full(_perms(ws), "mkdir -p x && cd x && rm -rf y") is not None
