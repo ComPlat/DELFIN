@@ -14,7 +14,7 @@ will never move again, and the audit of 2026-12-10 found them the hard way:
 * a member whose FIRST request died left a log that ends in a provider error
   and no result line, with its error-resume budget unspent as far as anyone
   reading the run dir could see -- invisible in the same way.
-* the Kimi hang and the stale ``<tid>.realrun_running`` marker were already
+* the silent-hang member and the stale ``<tid>.realrun_running`` marker were already
   found; they are in this table so a later change cannot stop finding them.
 
 What this file pins, in one call of the reader with a FIXED clock:
@@ -93,12 +93,12 @@ class Shape:
 
 #: One row per recorded failure shape. The population: the nine held landers
 #: of w252..w275 (one row), the four audited members of the 2026-12-10 audit,
-#: the first-request death the w25x qwen members leave, the Kimi hang and the
+#: the first-request death the w25x members leave, the silent-hang member and the
 #: stale real-run marker.
 SHAPES = [
     # -- what the reader was already finding, kept so a change cannot lose it --
     Shape("w271-stale", "s1", marks=("realrun", "realrun_running"), kind="realrun"),
-    Shape("w260-kimi", "h1", age_h=6.0, alive=True, kind="silent"),
+    Shape("w260-hang", "h1", age_h=6.0, alive=True, kind="silent"),
     # -- the held landers of w252..w275: .realrun, and the stage's own hold ---
     Shape("w270-land", "zz-land", age_h=48.0, marks=("realrun",),
           events=[{"kind": "land_selfcheck_started", "id": "zz-land"},
@@ -114,8 +114,8 @@ SHAPES = [
           events=[{"kind": "land_final_held", "id": "zz-land2",
                    "did": "final mark", "why": "its real-run request could not be run twice"}],
           kind="held"),
-    # -- a start that died at its first request (the w25x qwen reviewers) -----
-    Shape("w252-qwen", "zz-rev-x1", result=_ERROR_FIRST, age_h=50.0,
+    # -- a start that died at its first request (the w25x reviewers) -----
+    Shape("w252-first", "zz-rev-x1", result=_ERROR_FIRST, age_h=50.0,
           marks=("asked", "error_resumes"), mark_text={"error_resumes": "3\n"},
           kind="start-died"),
     # -- the 2026-12-10 audit: ended without .final, .dirty + .dirty_resumed --
