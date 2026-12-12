@@ -10,11 +10,24 @@ now, and `molecule_viewer.py` is **7,289 lines** (measured this session,
 unchanged; one new test is red on the base for the reason it names and green
 here.
 
-Base: `origin/main` = `b3b2c9e76`. Branch `wave/d-split-molecule-viewer/smv-int`,
-one commit, **rebased onto current origin/main** (it was built on `56492934e`;
-origin/main then moved and pulled in another package's files, so the rebase was
-necessary for the diff to be mine — after it, `git diff --name-only
-origin/main..HEAD` is exactly my three files).
+Base: `origin/main` = **`6f3454363`**. Branch `wave/d-split-molecule-viewer/smv-int`,
+rebased each time onto the then-current `origin/main` (built on `56492934e`,
+rebased to `b3b2c9e76`, **finally rebased onto `6f3454363`** after main advanced
+five more commits). The last rebase matters: against the older base the diff
+appeared to delete 67 `tests/fixtures/module_size_budget.txt` rows and several
+`test_no_agent_module_grows_past_its_budget.py` tests that another package had
+landed on main — not my deletions, just a stale base. On the final tree
+`git merge-base --is-ancestor origin/main HEAD` → **YES** and
+`git diff --name-only origin/main..HEAD` is exactly four files:
+
+```
+delfin/dashboard/molecule_viewer.py
+delfin/dashboard/structure_viewer_fullscreen.py
+scratch/PR.md
+tests/test_the_fullscreen_sheet_is_one_module_the_old_path_still_serves.py
+```
+
+The budget fixture is untouched and intact (67 `delfin/dashboard` rows).
 
 ## Decision table
 
@@ -64,17 +77,27 @@ definitions are `_FULLSCREEN_NAMES` (a frozenset of five names) and
 
 ## Proof: base copy, run by me
 
-The base copy is `scratch/base` (`git archive origin/main | tar -x -C scratch/base`),
-the package's own `8,037` lines present there. a1's test was copied in and run:
+The base copy is `scratch/base-at-6f3454363`
+(`git archive origin/main | tar -x -C scratch/base-at-6f3454363`, at
+`6f3454363`), with `molecule_viewer.py` at its own **8,037** lines and the new
+module absent. a1's test was copied in and run there:
 
 ```
+cd scratch/base-at-6f3454363
 python -m pytest tests/test_the_fullscreen_sheet_is_one_module_the_old_path_still_serves.py -q
-  in scratch/base  ->  5 failed, 2 passed in 1.68s   EXIT=1
+  ->  5 failed, 2 passed in 2.79s   EXIT=1
+  log: scratch/records/newtest-base-6f3454363.log
 ```
 
-Green on the branch (same file, same command): **7 passed**.
+The five failures are `ImportError: cannot import name
+'structure_viewer_fullscreen' from 'delfin.dashboard'` — the reason the test
+names. The two that pass on the base are this file's **control cases**, which
+must pass on both trees.
 
-The new module is genuinely absent on the base: `ls scratch/base/delfin/dashboard/structure_viewer_fullscreen.py`
+Green on the branch (same file, same command): **7 passed in 2.22s, EXIT=0**.
+
+The new module is genuinely absent on the base:
+`ls scratch/base-at-6f3454363/delfin/dashboard/structure_viewer_fullscreen.py`
 → exit 2 (no such file).
 
 ## Suites run, with numbers
