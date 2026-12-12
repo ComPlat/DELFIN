@@ -664,11 +664,13 @@ def _one(probe: dict, side: str, code: Path, provider: str, model: str, key: str
             # home is one _one made: branch_cage writes its neutral
             # ~/.gitconfig only into a home IT made, and it is given this one
             # explicitly, so without this a commit there dies with "unable to
-            # auto-detect email address" (measured). The file says nothing
-            # about a person and can describe only this throwaway workspace.
-            (home / ".gitconfig").write_text(
-                "[user]\n\tname = DELFIN real run\n"
-                "\temail = real-run@delfin.invalid\n")
+            # auto-detect email address" (measured). The identity is the
+            # cage's own constant, not a second copy of it: one neutral
+            # identity for code DELFIN runs on a person's behalf, and the file
+            # says nothing about a person and can describe only this
+            # throwaway workspace.
+            from .branch_cage import _GITCONFIG
+            (home / ".gitconfig").write_text(_GITCONFIG)
         else:
             ws.mkdir()
         # The side's code is the member's (on the branch side) and runs in

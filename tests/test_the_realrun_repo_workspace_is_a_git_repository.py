@@ -337,8 +337,9 @@ def test_a_probe_can_commit_in_the_workspace_the_run_hands_it(
     ``branch_cage.run``; the cage writes its neutral ``~/.gitconfig`` only into
     a home it made itself, so without one here a commit in the workspace dies
     with ``fatal: unable to auto-detect email address`` (measured). The run's
-    identity must not be the person's: it is written into the throwaway home
-    and says ``DELFIN real run``.
+    identity must not be the person's: it is the cage's own neutral constant
+    (``branch_cage._GITCONFIG``), written into the throwaway home, so one
+    neutral identity serves every run of code on a person's behalf.
 
     Red on the base twice over: there is no workspace to commit in (the
     archive has no ``.git``), and no identity in the home once there is.
