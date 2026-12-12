@@ -10564,10 +10564,15 @@ def create_tab(ctx):
                 if submission.is_file():
                     try:
                         ids = json.loads(submission.read_text())
+                        parts = [ids.get(k, {}).get('partition') for k in
+                                 ('gxtb', 'sp', 'collect')]
                         job_info = (
-                            f" | SLURM g-xTB={ids.get('gxtb_array')}, "
-                            f"DFT-SP={ids.get('sp_array')}, "
+                            f" | SLURM g-xTB={ids.get('gxtb_array')}"
+                            f" (partition {parts[0] or 'n/a'}), "
+                            f"DFT-SP={ids.get('sp_array')}"
+                            f" (partition {parts[1] or 'n/a'}), "
                             f"report={ids.get('collect_job')}"
+                            f" (partition {parts[2] or 'n/a'})"
                         )
                     except (ValueError, OSError):
                         pass
