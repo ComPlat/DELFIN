@@ -24,10 +24,44 @@ verb still runs through `cli.main`.
 The test file is **red on the base because it is not there yet and the module
 it imports does not exist**; it is green here. The integrator measured the red
 side in a `git archive origin/main` copy (`scratch/arms/scl-int/logs/`).
-The control test inside that file, `test_control_the_old_public_entry_still_
-routes_to_the_real_body`, passes on BOTH base and branch — its green is not
-credited to the change, which is why it is named as a control in the module
-docstring rather than as proof.
+
+### Tests that also pass on the base, and why
+
+Two of the ten added test functions pass on `origin/main` too. Both are
+declared controls whose whole job is to pass on both sides, so their green is
+not credited to the change; a test that only ever passes proves nothing.
+
+- `tests/test_the_moved_bench_bodies_keep_the_old_patch_path.py::test_control_the_old_public_entry_still_routes_to_the_real_body` -- a declared control: `bench list` through `cli.main` touches no moved body, so it has to pass before and after; it exists so the file's other three tests cannot pass for a trivial reason.
+- `tests/test_the_bench_section_is_one_component_and_is_not_copied.py::test_the_component_fingerprint_sees_a_seeded_copy` -- a declared control: it seeds a rename-only copy into a temporary tree and asserts the fingerprint notices it, which is a property of the walk itself and holds on any tree, the base included.
+
+The other eight are red on the base and are the ones that carry the claim.
+The integrator's base-copy run reports the two files together as 6 failed, 2
+passed, 2 errors. Which case is which is in `scratch/arms/scl-int/logs/`:
+
+| outcome | what it is |
+|---|---|
+| 2 errors | `...::test_the_section_moved_whole` and `...::test_the_section_is_one_connected_component` -- both take the `bench_tree` fixture, which reads `cli_bench.py`'s source, so on the base they error rather than fail (`guard-test-base.log`: `3 failed, 1 passed, 2 errors` for that file) |
+| 2 passed | the two declared controls named above |
+| 6 failed | `...::test_no_bench_handler_was_left_behind`, `...::test_a_severed_dispatch_edge_splits_the_group` and `...::test_the_repositorys_own_clone_detector_finds_no_copy_between_the_two` in the guard file, plus the three non-control tests in the patch-path file |
+
+An error is red in the gate's sense (the JUnit case counts a `failure` and an
+`error` child alike). What the log shows about *why* each is red matters more
+than the count, so, from `guard-test-base.log` and `bench-consumers-base.log`:
+
+- **two** are red for the claim they state:
+  `...::test_no_bench_handler_was_left_behind` asserts
+  `AssertionError: cli.py still defines [...]` -- the section is still in
+  `cli.py`, which is exactly the defect the test names; and
+  `...::test_a_patch_on_the_old_cli_path_bites_inside_the_moved_bodies`
+  fails `test_the_moved_bench_bodies_keep_the_old_patch_path.py:42:AssertionError`
+  on `cli.cmd_bench.__module__`, the module assertion it leads with.
+- **six** are red only because `cli_bench.py` is absent there: a
+  `FileNotFoundError` or `ModuleNotFoundError` reading it, which is the
+  "the file is not there yet" reason and not an independent measurement.
+- **two** pass, and they are the declared controls above.
+
+The gate will re-run all ten on the real base and say which is which; where
+its result disagrees with this table, its result is the one to believe.
 
 ## Decision table
 
