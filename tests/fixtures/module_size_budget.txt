@@ -79,7 +79,7 @@ function	317	delfin/dashboard/gfn_optimize.py::contacts_holding
 function	660	delfin/dashboard/gfn_optimize.py::optimize_with_gfn
 function	427	delfin/dashboard/ketcher_panel.py::build
 function	721	delfin/dashboard/live_tab.py::build_live_tab
-function	310	delfin/dashboard/local_runner.py::_run_mode
+function	340	delfin/dashboard/local_runner.py::_run_mode
 function	401	delfin/dashboard/molecule_forcefield.py::export_forcefield_terms
 function	368	delfin/dashboard/resume_server.py::resume_kernel_manager_class
 function	320	delfin/dashboard/saddle.py::neb_to_saddle
@@ -107,7 +107,7 @@ function	458	delfin/dashboard/tab_calculations_browser.py::create_tab.calc_on_op
 function	627	delfin/dashboard/tab_chemdarwin.py::create_tab
 function	609	delfin/dashboard/tab_job_status.py::create_tab
 function	1298	delfin/dashboard/tab_literature.py::create_tab
-function	3023	delfin/dashboard/tab_orca_builder.py::create_tab
+function	3305	delfin/dashboard/tab_orca_builder.py::create_tab
 function	5203	delfin/dashboard/tab_remote_archive.py::create_tab
 function	5469	delfin/dashboard/tab_settings.py::create_tab
 function	2363	delfin/dashboard/tab_submit.py::create_tab
@@ -131,8 +131,8 @@ module	22786	delfin/dashboard/structure_editor.py
 module	26693	delfin/dashboard/tab_agent.py
 module	16741	delfin/dashboard/tab_calculations_browser.py
 module	1874	delfin/dashboard/tab_chemdarwin.py
-module	3262	delfin/dashboard/tab_orca_builder.py
+module	3554	delfin/dashboard/tab_orca_builder.py
 module	5315	delfin/dashboard/tab_remote_archive.py
-module	1554	delfin/dashboard/tab_results_overview.py
+module	1821	delfin/dashboard/tab_results_overview.py
 module	5569	delfin/dashboard/tab_settings.py
 module	2452	delfin/dashboard/tab_submit.py
