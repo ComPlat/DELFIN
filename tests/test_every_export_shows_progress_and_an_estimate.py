@@ -90,6 +90,16 @@ def test_the_bar_carries_percentage_and_remaining_time(tmp_path):
     _assert_english(html)
 
 
+def test_a_fractional_tick_shows_whole_units(tmp_path):
+    """The compile ticker's fractional steps move the bar, not the counter."""
+    panel = _panel(tmp_path)
+    html = panel._progress_html(3.4, 5, "results_overview.pdf",
+                                elapsed=10.0, stage="compiling with pdflatex")
+    assert "3/5" in html, html
+    assert "3.4" not in html, html
+    assert "width:68%" in html, html
+
+
 def test_the_bar_reports_full_only_when_done(tmp_path):
     """100 % is a claim about the artifact, so it is said as done."""
     panel = _panel(tmp_path)
@@ -178,7 +188,7 @@ def test_a_failed_compile_never_claims_a_hundred_percent(tmp_path, monkeypatch):
 
     A bar at 100 % next to a failure message would tell the user the export
     finished when it did not. The compile path only ticks to the full total
-    inside the ``if pdf:`` branch (tab_results_overview.py:1647-1648), so a
+    inside the ``if pdf:`` branch of ``_on_export_latex``, so a
     failure must leave the last drawn bar short of its total.
     """
     import shutil

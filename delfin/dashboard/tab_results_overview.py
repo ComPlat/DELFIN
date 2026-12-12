@@ -966,16 +966,19 @@ class ResultsOverviewPanel:
         total = max(total, 1)
         done = max(0, min(done, total))
         pct = int(100 * done / total)
+        # The compile ticker advances in fractions of a unit so the bar keeps
+        # moving; the counter in the text names whole units only.
+        shown = int(done)
         eta = "" if done <= 0 else self._eta_text(
             elapsed * (total - done) / max(done, 1))
         if done >= total:
             line = f"{filename}: 100 % done"
         elif eta:
             line = (f"{filename}: {stage or 'working'} "
-                    f"({done}/{total}, {pct} %) - about {eta} left")
+                    f"({shown}/{total}, {pct} %) - about {eta} left")
         else:
             line = (f"{filename}: {stage or 'working'} "
-                    f"({done}/{total}, {pct} %) - estimating ...")
+                    f"({shown}/{total}, {pct} %) - estimating ...")
         # The bar itself always carries the percentage, so "how far along"
         # is readable without parsing the sentence.
         return (
@@ -998,17 +1001,6 @@ class ResultsOverviewPanel:
         if seconds < 5400:
             return f"{int(round(seconds / 60))} min"
         return f"{seconds / 3600:.1f} h"
-
-    def _export_steps(self) -> List[tuple]:
-        """The units an export advances through, in the order it does them.
-
-        One flat, comparable list for all four formats: the table itself, then
-        one unit per image-bearing row for the formats that embed images, then
-        the transfer. Keeping the unit LIST here (not a magic number at each
-        call site) is what lets the bar mean the same thing in every button.
-        """
-        rows = len(self._table["rows"]) if self._table else 0
-        return [("build", 1), ("rows", rows), ("transfer", 1)]
 
     def _export_bytes(self, filename: str, payload: bytes,
                       mime: str) -> None:
