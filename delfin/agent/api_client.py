@@ -3650,15 +3650,15 @@ def _bash_write_targets(cmd: str,
             argv, _mv = _enter(segment, argv)
             if _mv:
                 continue
-            # Skip env-var prefixes (FOO=bar cmd ...).
-            while argv and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0]):
+            # Skip env-var prefixes (FOO=bar cmd) and shell words (do cmd).
+            while argv and (argv[0] in _SHELL_LEAD_WORDS or re.match(
+                    r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0])):
                 argv = argv[1:]
             if not argv:
                 continue
             name = Path(argv[0]).name
             rest = argv[1:]
 
-            # `cd <dir> && ...` — the destination of the segment's writes.
             if name in ("dd",):
                 for a in rest:
                     if a.startswith("of="):
@@ -16282,7 +16282,8 @@ def _leaves_workspace(
     tool = str(action.get("tool") or "")
     if tool in ("bash", "bash_background"):
         cmd = _prose_blanked(str(action.get("command") or ""))
-        _rest = _bypass_scope.in_root_delete_rest(cmd, perms, perms.workspace)
+        _rest = _bypass_scope.in_root_delete_rest(
+            cmd, perms, getattr(perms, "workspace", None))
         if _BYPASS_HIGH_RISK_BASH.search(cmd if _rest is None else _rest):
             return True
         if _LEAVING_BASH.search(cmd):

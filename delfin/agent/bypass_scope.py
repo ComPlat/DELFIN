@@ -198,7 +198,7 @@ def in_root_delete_rest(cmd: str, perms: Any, cwd: Any) -> Optional[str]:
     (``mv data d/ && rm -rf d`` moves files into it first). A wrapped
     ``rm`` (``sudo rm``, ``xargs rm``) is not taken out.
     """
-    if not is_bypass(perms):
+    if not is_bypass(perms) or cwd is None:
         return None
     try:
         import shlex

@@ -368,3 +368,16 @@ def test_a_delete_whose_directory_the_text_hides_is_refused(ws, tmp_path, cmd):
     (tmp_path / "ws2").mkdir()
     (tmp_path / "ws2" / "x").write_text("keep\n")
     assert _gate(_perms(ws), cmd) is not None, cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "for f in a b; do chmod 000 /etc/hosts; done",
+    "if true; then sed -i s/a/b/ /etc/hosts; fi",
+    "while false; do rm /etc/hosts; done",
+])
+def test_a_write_after_a_shell_keyword_is_still_seen(ws, cmd):
+    """The outside read used to refuse these by accident; with reads free in
+    bypass the write scanner itself has to see the target after `do`."""
+    assert "/etc/hosts" in A._bash_write_targets(cmd)
+    out = _paths(_perms(ws), cmd)
+    assert out is not None and "outside" in out, cmd
