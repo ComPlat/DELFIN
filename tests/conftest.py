@@ -1655,6 +1655,15 @@ def _the_host_qm_tools_root_stays_out_of_the_test(request, tmp_path, monkeypatch
     from delfin import qm_runtime
     from delfin import runtime_setup
 
+    # Before the marker, not after: an exported DELFIN_QM_TOOLS_ROOT is
+    # read FIRST by get_qm_tools_root(), ahead of Path.home(), so a marked
+    # test that kept it would answer neither the host's home nor the temp
+    # root -- it would answer the shell that started the suite. Found by a
+    # real run on this branch, not by the suite, which is green either way
+    # unless the shell exports the variable.
+    monkeypatch.delenv("DELFIN_QM_TOOLS_ROOT", raising=False)
+    monkeypatch.delenv("DELFIN_QM_ROOT", raising=False)
+
     if request.node.get_closest_marker("real_qm_tools_root"):
         yield None
         return
@@ -1684,8 +1693,6 @@ def _the_host_qm_tools_root_stays_out_of_the_test(request, tmp_path, monkeypatch
             return _o(target_dir)
         return test_root
 
-    monkeypatch.delenv("DELFIN_QM_TOOLS_ROOT", raising=False)
-    monkeypatch.delenv("DELFIN_QM_ROOT", raising=False)
     monkeypatch.setattr(qm_runtime, "get_user_qm_tools_root", _user_root)
     monkeypatch.setattr(runtime_setup, "get_user_qm_tools_dir", _user_dir)
     qm_runtime.clear_resolver_cache()

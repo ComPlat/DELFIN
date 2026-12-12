@@ -27,6 +27,8 @@ from __future__ import annotations
 
 import os
 import stat
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -242,3 +244,59 @@ def test_a_plain_test_starts_with_no_root_env_from_another_test():
     assert os.environ.get("DELFIN_QM_TOOLS_ROOT") is None
 
     assert os.environ.get("DELFIN_QM_ROOT") is None
+
+
+@pytest.mark.real_qm_tools_root
+def test_the_marker_does_not_keep_the_shells_root_variable():
+    """The opt-out means "the host's home", not "whatever the shell exported".
+
+    Green only because the fixture clears the two root variables *before*
+    it looks at the marker. A fixture that yields first hands this test the
+    shell's ``DELFIN_QM_TOOLS_ROOT``, and ``get_qm_tools_root()`` reads that
+    variable ahead of ``Path.home()`` (``qm_runtime.py:186``) -- so the one
+    test allowed to answer the host's home would answer a login shell's
+    directory instead. Red on a tree with no fixture at all, for the same
+    reason.
+    """
+    assert os.environ.get("DELFIN_QM_TOOLS_ROOT") is None
+    assert os.environ.get("DELFIN_QM_ROOT") is None
+
+
+def test_a_marked_test_does_not_read_a_root_the_shell_exported(tmp_path):
+    """A REAL RUN found this, the suite did not: the opt-out test inherited
+    the shell's ``DELFIN_QM_TOOLS_ROOT``.
+
+    ``delfin_env.sh`` exports ``DELFIN_QM_TOOLS_ROOT`` into every login
+    shell on a workstation that installed tools
+    (``tests/test_every_pi_account_finds_the_shared_qm_tools.py:59``), so a
+    suite started from such a shell runs every test with it set. The
+    fixture cleared the two root variables only on the unmarked path, and
+    returned before that line when it saw
+    ``@pytest.mark.real_qm_tools_root``.
+
+    Run as a child pytest for the reason ``child_env`` exists: the suite's
+    redirects are in-process attribute swaps, and this defect is what a
+    *fresh* test process does with an environment it inherited. The child
+    is handed a root of its own to inherit; the marked test must not keep
+    it.
+
+    Red on a tree whose fixture yields before clearing, and on a tree with
+    no fixture; green here.
+    """
+    from conftest import child_env
+
+    exported = tmp_path / "exported_root"
+    (exported / "bin").mkdir(parents=True)
+    env = child_env(tmp_path)
+    env["DELFIN_QM_TOOLS_ROOT"] = str(exported)
+    env["DELFIN_QM_ROOT"] = str(exported)
+
+    done = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+         "test_no_test_reads_the_host_qm_tools_root.py::"
+         "test_the_marker_does_not_keep_the_shells_root_variable"],
+        cwd=Path(__file__).parent, env=env, capture_output=True, text=True,
+        timeout=300)
+    assert done.returncode == 0, (
+        "a test marked @pytest.mark.real_qm_tools_root inherited the QM tool "
+        "root its shell exported\n" + done.stdout + done.stderr)
