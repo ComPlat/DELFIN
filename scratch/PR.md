@@ -1,17 +1,22 @@
 # qmt: no test reads the host's QM tool root — SHOULD LAND
 
-**Verdict: land.** One commit (`d831cad42`) on `wave/d-qmtools-fixture/qmt-int`
-over `origin/main` = `3cc09a910`. Arm a2 supplied the fixture and the test
-file; arm a1 is a measurement with no code; the integrator closed the second
-spelling of the path, made the guard fail closed, replaced two weak tests with
-one that actually proves the change, and showed the flip the package asks for.
+**Verdict: land.** Four commits on `wave/d-qmtools-fixture/qmt-int` over
+`origin/main` = `3cc09a910`. Arm a2 supplied the fixture and the test file;
+arm a1 is a measurement with no code; the integrator closed the second
+spelling of the path, made the guard fail closed, replaced two weak tests
+with ones that actually prove the change, showed the flip the package asks
+for, and fixed the one defect a real run found (`d1d739fea`).
+
+| the package | the test that shows it | the probe that reached it |
+|---|---|---|
+| qmt — no test reads the host's QM tool root | `tests/test_no_test_reads_the_host_qm_tools_root.py` (9 tests: `test_a_tool_in_the_host_root_cannot_change_what_a_test_resolves`, `test_the_user_qm_tools_root_a_test_sees_is_not_the_host_home`, `test_a_stub_in_the_tests_own_user_root_beats_the_host_search_order`, `test_an_explicit_root_setting_still_wins`, `test_the_marker_is_the_named_way_back_to_the_host_root`, `test_the_installer_route_lands_in_the_tests_own_root_not_the_hosts`, `test_a_plain_test_starts_with_no_root_env_from_another_test`, `test_the_marker_does_not_keep_the_shells_root_variable`, `test_a_marked_test_does_not_read_a_root_the_shell_exported`) | `host-root-flip` and `installer-route`, both sides recorded in `scratch/realrun/` |
 
 ## Decision table (one row per item)
 
 | item | decision | commit | reason in one line |
 |---|---|---|---|
 | a2 `tests/conftest.py` fixture `_the_host_qm_tools_root_stays_out_of_the_test` + `qm_tools_root` + marker + TAXONOMY row | **take, then harden** | `d831cad42` | the right shape, measured, and the marker row the taxonomy invariant needs — but it failed OPEN and covered only one of two spellings; both fixed here |
-| a2 test file `tests/test_no_test_reads_the_host_qm_tools_root.py` | **take, 2 of 6 rewritten, 1 added** | `d831cad42` | four of its tests prove the change; one was named for a removal it never tested and was green on base, one claimed a red-on-base it does not have; the flip the package asks for was missing |
+| a2 test file `tests/test_no_test_reads_the_host_qm_tools_root.py` | **take, 2 of 6 rewritten, 2 added** | `d831cad42`, `d1d739fea` | four of its tests prove the change; one was named for a removal it never tested and was green on base, one claimed a red-on-base it does not have; the flip the package asks for was missing, and a real run then found the marked path kept the shell's root variable |
 | a2 `runtime_setup.get_user_qm_tools_dir` left un-redirected (its own "not done" note) | **take the gap, close it** | `d831cad42` | the same path formula a second time, reached by the Prepare/Install buttons; measured red on a2's own tree with the new test |
 | a1 measurement (branch `wave/d-qmtools-fixture/qmt-a1`, 2 commits) | **reject as code; read as data** | — | `git diff --stat origin/main..wave/d-qmtools-fixture/qmt-a1` = `scratch/PR.md | 477 ++++---`, nothing else: no conftest change, no test, no `delfin/` change. Self-declares INCOMPLETE. Its defect-set table (63 node ids / 17 files) is cited below as the arm's own measurement, not as mine |
 | a2 scratch/ report commits (`1bda38630`, `e293f519a`) | **not taken** | — | they only rewrite `scratch/PR.md`; `scratch/` is `.gitignore:178`-ignored and the report is this file |
@@ -124,6 +129,10 @@ at `runtime_setup.py:1193`, which the dashboard's Prepare button reaches at
 | whole gfn viewer suite on branch | `pytest tests/test_gfn_methods_in_the_viewer.py -q -m "not slow"` | `232 passed, 2 skipped` — `gfntree_branch.log` |
 | conftest-governing invariants: marker taxonomy, machine binding, no-note-left, module size budget | `pytest tests/test_the_marker_taxonomy_cannot_drift.py tests/test_a_test_is_bound_to_delfin_not_to_a_machine.py tests/test_a_note_is_not_left_by_a_test.py tests/test_no_agent_module_grows_past_its_budget.py -q` | `54 passed` — `invariants.log` |
 | new test file + consuming set, clean final run on the branch | `pytest tests/test_no_test_reads_the_host_qm_tools_root.py $(cat scratch/int/consuming.txt) -q -rs -m "not slow"` | `2166 passed, 40 skipped, 105 deselected in 192.02s`, **0 failed** — `final_consuming2.log` |
+| conftest-governing invariants after the real-run fix | `pytest tests/test_the_marker_taxonomy_cannot_drift.py tests/test_a_test_is_bound_to_delfin_not_to_a_machine.py tests/test_a_note_is_not_left_by_a_test.py tests/test_no_agent_module_grows_past_its_budget.py tests/test_the_fast_suite_is_split_without_losing_a_test.py -q` | `99 passed in 30.07s` — `invariants_after_fix.log` |
+| the fix's regression test, RED before it | same file in a `git archive 058d2c08b` copy (the pre-fix tree) with the new file copied in | `1 failed, 8 passed` — `shell_export_red.log` |
+| the fix's regression test, GREEN after | same file on the finished tree | `9 passed in 4.87s` — `shell_export_green.log` |
+| new test file + consuming set, **finished** tree | same command as above | `2168 passed, 40 skipped, 105 deselected in 205.37s`, **0 failed** — `final_consuming3.log` |
 | the red-out test alone on the base tree | `pytest "…::test_with_auto_on_letting_go_reaches_the_minimum_without_being_asked" -q` | `1 passed` — `iso_branch.log` |
 
 The `1 error` in the main control is the checkout-leak guard
@@ -165,9 +174,17 @@ would hide that.
 
 **The rerun settles it.** A second final run of the same set on the same
 finished tree, with nothing written into the checkout while it ran, gives
-`2166 passed, 40 skipped, 0 failed` (`final_consuming2.log`). That is the
-control's `2159` plus this bundle's 7 tests, exactly. The earlier `1 failed`
-did not reproduce.
+`2166 passed, 40 skipped, 0 failed` (`final_consuming2.log`), and after the
+real-run fix `2168 passed, 40 skipped, 0 failed` (`final_consuming3.log`).
+That is the control's `2159` plus this bundle's 9 tests, exactly. The earlier
+`1 failed` did not reproduce.
+
+**Skip counts, base vs branch:** `40 skipped` on both, and on every branch
+run in this report (`control_base_final.log`, `branch_consuming.log`,
+`final_consuming2.log`, `final_consuming3.log`). Every one of them is the
+optional `molassembler`/`metallogen` pair, which this change does not touch.
+No test is skipped more than before, and none of the 9 added tests is skipped
+on any host — none carries a skip condition at all.
 
 Both controls carry `1 error`, and the two errors are different, so read them
 apart:
@@ -199,13 +216,43 @@ apart:
   deliberately untouched** — every installer test passes one, and the
   redirect's `if target_dir: return _o(target_dir)` keeps them landing where
   they say.
-- **The stale cherry-pick marker** (`git status` still says "currently
-  cherry-picking 6063380e3"): the mirror's `packed-refs` is read-only, so
-  `cherry-pick --quit` cannot clear the state file, and `--abort` would
-  discard the bundle. It is cosmetic — the tree is clean and the branch is
-  correct — and it is recorded here rather than hidden.
+- **The stale cherry-pick state was cleared, and it had to be.** `git status`
+  still said "currently cherry-picking 6063380e3" through four of my commits;
+  `git cherry-pick --quit` cleared it (it prints an unrelated
+  `packed-refs.lock` error from the read-only mirror, and the state file is
+  gone). A later `git commit` would have inherited that state, so leaving it
+  was not cosmetic. Every commit listed above was checked after the clear:
+  author == committer, one `Co-Authored-By:` line.
+- **The four commits carry an `Agent: <package>` line I did not write.** The
+  wave's `prepare-commit-msg` hook adds it to every commit and `--no-verify`
+  does not bypass it (measured in an earlier session of this wave). It names
+  the package, not a model, provider or person, and it lives in the commit
+  *body* — which the gate does not compose into the squash message (title,
+  this file's body, commit *subjects*). The subjects are clean, and every
+  commit has exactly one `Co-Authored-By:` line with the model in its
+  parentheses. `origin/main`'s own commits carry no such line, so this is the
+  wave harness, not the product.
+- **I did not rebase onto the newer `origin/main`.** While this bundle was being
+  finished, `origin/main` advanced 20 commits (to `9fc552d1e`). Measured:
+  `git diff --stat 3cc09a910..origin/main -- tests/conftest.py
+  tests/test_no_test_reads_the_host_qm_tools_root.py delfin/qm_runtime.py
+  delfin/runtime_setup.py` prints nothing, so no file this bundle touches
+  changed on main, and every number above was measured on the tree the branch
+  actually contains. The branch is `ahead 4, behind 20`; a rebase is the land
+  stage's call, not mine.
 - **a1's probe plugin and file lists were not reused**; the flip was measured
   with plain `pytest` on two `git archive` copies, which needs no plugin.
+
+## The message a squash merge would publish (measured with the gate's own composer)
+
+`land.squash_message(Path("."), "origin/main", title, body=<this file>)` →
+**no refusal**, and the composed message carries exactly **one**
+`Co-Authored-By: DELFIN-Agent (<model>) <…330454853…>` line — the model name
+deliberately not repeated here, since this file is the body it publishes —
+and **zero** `Agent:` lines. Run as a Python snippet against
+`delfin/agent/swarm/land.py:1849`, not by eye: the composer is the thing that
+decides, and it reads the title, this body and the commit *subjects* — which
+is why the hook's `Agent:` body line does not reach the published message.
 
 ## Test-configuration changes (rule: name every one)
 
@@ -244,3 +291,56 @@ change works.
 The *flip* itself cannot be probed on a host whose user tool root is empty
 (arm a1 said so, correctly); these two probes are written to be answerable from
 the code and from the test result, which separates the two trees on any host.
+
+## Real runs — what they showed (`scratch/realrun/summary.md`)
+
+Made outside this cage, same prompt and model, fresh HOME and workspace each.
+
+| probe | base | branch | prediction held? |
+|---|---|---|---|
+| `host-root-flip` | `timeout` after 46 tool calls / 1221 s — it answered that no fixture exists, which is true of base | `done`, 21 calls / 336 s | **held** on every stated point |
+| `installer-route` | `timeout` after 36 calls / 1386 s — "not a per-test directory", correct for base | `done`, 20 calls / 436 s | **held** (`get_user_qm_tools_dir` named at `:500`, the fixture's redirect quoted) |
+
+**What the branch runs showed, checked against the code rather than the
+summary.** Both branch logs contain calls on the files this branch changes:
+`tests/conftest.py` (62 and 19 mentions), `tests/test_no_test_reads_the_host_qm_tools_root.py`
+(28 and 22), `delfin/runtime_setup.py` (25 each), `delfin/qm_runtime.py` (13).
+The `host-root-flip` branch run quoted the fixture's second-spelling comment
+verbatim, found `runtime_setup.py:500` on its own, and reported
+`pytest tests/test_no_test_reads_the_host_qm_tools_root.py` → `7 passed,
+exit code 0`. The `installer-route` branch run reported
+`get_user_qm_tools_dir() != host_root` with the explicit-target case, and
+honestly added one caveat about its own coverage: *"this session did not
+red-test the fixture"*. That caveat is about the probe run's own limits, not
+about the test's: the red is measured above (`shell_export_red.log`).
+
+**The one defect a run found, and the fix.** The `host-root-flip` branch run
+wrote: *"a `real_qm_tools_root` test also keeps an inherited
+`DELFIN_QM_TOOLS_ROOT`. The control test at
+`tests/test_no_test_reads_the_host_qm_tools_root.py:231` is unmarked, so
+nothing currently exposes this."* That is a real defect in **my** fixture, not
+in an arm's, and I confirmed it in the code: the fixture returned on the
+marker (`conftest.py:1658`) *before* the two `delenv` calls, while
+`get_qm_tools_root()` reads `DELFIN_QM_TOOLS_ROOT` first
+(`qm_runtime.py:186`). On a workstation whose login shell exports that
+variable (`delfin_env.sh`, cited by
+`tests/test_every_pi_account_finds_the_shared_qm_tools.py:59`) the one test
+allowed to answer the host's home answered the shell instead.
+
+Fixed in `d1d739fea` (*Clear the root variables before the marker, not
+  after*): the clears now run before the marker check. The
+regression test `test_a_marked_test_does_not_read_a_root_the_shell_exported`
+starts a child pytest with a root exported (via `child_env`, per the rule for
+child processes) and runs the marked control; it is **red on the pre-fix tree**
+(`1 failed, 8 passed`, `shell_export_red.log`) and **green after**
+(`9 passed`, `shell_export_green.log`).
+
+**This fix has not had a real run of its own.** The probes above ran on the
+tree *before* it; nothing in this report claims a run reached it.
+
+**Total net effect, base vs branch on the same prompt:** base spent 46 and 36
+tool calls and hit the timeout on both probes; the branch answered both in 21
+and 20 calls without a timeout, because the fixture it can name answers the
+question the probe asks. The pair is a before/after on the same question, not
+a score.
+
