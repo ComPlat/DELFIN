@@ -1,0 +1,61 @@
+# SYNTHETIC test fixture written for DELFIN -- not ORCA output
+
+                                 *****************
+                                 * O   R   C   A *
+                                 *****************
+
+                        Program Version 6.1.1  -  RELEASE   -
+
+================================================================================
+                                 INPUT FILE
+================================================================================
+NAME = TS-2-Z.inp
+|  1> ! wB97X-D4 def2-SVP OptTS Freq TightSCF
+|  2> * xyz 0 1
+|  4> H -0.92 0.0 0.0
+|  5> F 0.92 0.0 0.0
+|  6> H -0.92 0.0 2.3
+|  7> F 0.92 0.0 2.3
+|  8> *
+
+                               ************************
+                               * GEOMETRY OPTIMIZATION *
+                               ************************
+                    **** THE OPTIMIZATION HAS CONVERGED ****
+
+--------------------------
+CARTESIAN COORDINATES (ANGSTROEM)
+--------------------------
+  H      -0.920000000    0.000000000    0.000000000
+  F       0.920000000    0.000000000    0.000000000
+  H      -0.920000000    0.000000000    2.300000000
+  F       0.920000000    0.000000000    2.300000000
+
+Total Charge           Charge          ....    0
+Multiplicity          Mult            ....    1
+
+Total Number of Atoms          ....    4
+
+FINAL SINGLE POINT ENERGY      -200.36500000
+
+---------------------------
+VIBRATIONAL FREQUENCIES
+---------------------------
+
+Scaling factor for frequencies =  1.000000000  (already applied!)
+   0:       0.00 cm**-1
+   1:       0.00 cm**-1
+   2:       0.00 cm**-1
+   3:       0.00 cm**-1
+   4:       0.00 cm**-1
+   5:       0.00 cm**-1
+   6:    -355.90 cm**-1  ***imaginary mode***
+   7:      160.00 cm**-1
+   8:      200.00 cm**-1
+   9:      240.00 cm**-1
+
+Thermal Correction to Gibbs Free Energy       ....      0.012345
+Final Gibbs free energy         ...    -200.34500000 Eh
+
+                              ****ORCA TERMINATED NORMALLY****
+TOTAL RUN TIME: 0 days 0 hours 0 minutes 12 seconds 345 msec
