@@ -70,8 +70,9 @@ def test_relative_and_non_reader_commands_are_not_detected():
     assert _bash_outside_reads("cd sub && ls") == []
     assert _bash_outside_reads("cd - && ls") == []
     assert _bash_outside_reads("python3 /usr/bin/tool.py") == []
-    # A glob reads the directory it expands in.
-    assert _bash_outside_reads("cat /etc/*.conf") == ["/etc"]
+    # A glob with no match reads the directory it expands in; one with
+    # matches is judged by each match (shell_expand.read_words).
+    assert _bash_outside_reads("cat /no-such-dir-x/*.conf") == ["/no-such-dir-x"]
 
 
 def test_a_listing_or_a_cd_outside_is_a_look_outside():
@@ -216,7 +217,7 @@ def test_relative_paths_are_followed_through_cd_and_dotdot():
 
 @pytest.mark.parametrize("cmd,expected", [
     ("cat $HOME/.bashrc", str(Path.home() / ".bashrc")),
-    ("cat /etc/*.conf", "/etc"),
+    ("cat /no-such-dir-x/*.conf", "/no-such-dir-x"),
     ("wc -l < /data/x", "/data/x"),
     ("python ana.py /data/run.out", "/data/run.out"),
     ("cp /data/a .", "/data/a"),
