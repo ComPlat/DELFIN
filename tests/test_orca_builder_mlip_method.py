@@ -1,0 +1,334 @@
+"""MLIP as method: the strings, the refusals and the label on the numbers.
+
+Everything here is pure. No ORCA, no subprocess, no machine path: the
+``ProgExt`` and xtb values are fake absolute paths, because what is under
+test is the text this module builds and the decisions it takes, not what a
+particular machine has installed.
+
+The expected keyword lines are the measured ones (ORCA 6.1.1, AIMNet2,
+SLURM 9383659), spelled out literally rather than derived from the table:
+a test that recomputes the table proves only that the table equals itself.
+"""
+import json
+
+import pytest
+
+from delfin.dashboard import mlip_method
+
+PROGEXT = '/opt/fake/orca-mlips-aimnet2'
+XTB = '/opt/fake/bin/xtb'
+
+
+# ------------------------------------------------------------------ the table
+
+def test_levels_are_exactly_dft_and_mlip():
+    assert mlip_method.LEVELS == ('DFT', 'MLIP')
+
+
+def test_step_one_offers_aimnet2_only():
+    assert mlip_method.MLIP_MODELS == {'AIMNet2': 'aimnet2'}
+
+
+def test_every_builder_job_type_is_covered():
+    assert list(mlip_method.MLIP_JOB_TYPES) == [
+        'SP', 'OPT', 'FREQ', 'OPT FREQ', 'OPTTS', 'OPTTS FREQ']
+
+
+@pytest.mark.parametrize('job_type,expected', [
+    ('SP', '! ExtOpt'),
+    ('OPT', '! Opt ExtOpt'),
+    ('FREQ', '! NumFreq ExtOpt'),
+    ('OPT FREQ', '! Opt NumFreq ExtOpt'),
+    ('OPTTS', '! OptTS ExtOpt'),
+    ('OPTTS FREQ', '! OptTS NumFreq ExtOpt'),
+])
+def test_keyword_line_is_the_measured_one(job_type, expected):
+    assert mlip_method.keyword_line(job_type) == expected
+
+
+def test_a_freq_job_never_asks_for_a_bare_freq():
+    """Beside ExtOpt a bare ``Freq`` computes no frequencies at all."""
+    for job_type in ('FREQ', 'OPT FREQ', 'OPTTS FREQ'):
+        words = mlip_method.keyword_line(job_type).split()
+        assert 'NumFreq' in words
+        assert 'Freq' not in words
+
+
+def test_keyword_line_ignores_case_and_padding():
+    assert mlip_method.keyword_line(' opt  freq ') == '! Opt NumFreq ExtOpt'
+
+
+def test_unknown_job_type_names_the_allowed_ones():
+    with pytest.raises(ValueError) as err:
+        mlip_method.keyword_line('GOAT')
+    text = str(err.value)
+    assert 'GOAT' in text
+    for allowed in mlip_method.MLIP_JOB_TYPES:
+        assert allowed in text
+
+
+@pytest.mark.parametrize('job_type,expected', [
+    ('OPTTS', ['Calc_Hess true', 'NumHess true']),
+    ('OPTTS FREQ', ['Calc_Hess true', 'NumHess true']),
+    ('OPT', []),
+    ('FREQ', []),
+    ('OPT FREQ', []),
+    ('SP', []),
+])
+def test_geom_lines_only_for_a_saddle_search(job_type, expected):
+    """Calc_Hess without NumHess dies in orca_propint, so both are needed."""
+    assert mlip_method.geom_lines(job_type) == expected
+
+
+def test_geom_lines_does_not_hand_out_its_own_list():
+    first = mlip_method.geom_lines('OPTTS')
+    first.append('Calc_Hess true')
+    assert mlip_method.geom_lines('OPTTS') == ['Calc_Hess true', 'NumHess true']
+
+
+# ---------------------------------------------------------------- %method block
+
+def test_method_block_text():
+    block = mlip_method.method_block(PROGEXT, '--device cpu')
+    assert block == (
+        '%method\n'
+        f'  ProgExt "{PROGEXT}"\n'
+        '  Ext_Params "--device cpu"\n'
+        'end'
+    )
+
+
+def test_method_block_squashes_whitespace_in_the_params():
+    block = mlip_method.method_block(PROGEXT, '  --device   cpu  ')
+    assert '  Ext_Params "--device cpu"\n' in block
+
+
+@pytest.mark.parametrize('relative', [
+    'orca-mlips-aimnet2',
+    './orca-mlips-aimnet2',
+    'bin/orca-mlips-aimnet2',
+    '',
+    '/',
+])
+def test_relative_progext_is_refused(relative):
+    with pytest.raises(ValueError) as err:
+        mlip_method.method_block(relative, '--device cpu')
+    assert 'absolute' in str(err.value)
+
+
+# ------------------------------------------------------------- check_method
+
+ETHANOL = ['C', 'C', 'O', 'H', 'H', 'H', 'H', 'H', 'H']
+FERROCENE = ['Fe'] + ['C'] * 10 + ['H'] * 10
+
+
+def test_ethanol_on_aimnet2_is_allowed():
+    verdict = mlip_method.check_method('AIMNet2', 'OPT', ETHANOL, 0, 1)
+    assert verdict.ok is True
+    assert verdict.errors == ()
+    assert verdict.warnings == ()
+
+
+def test_a_metal_is_refused_and_points_at_the_issue():
+    verdict = mlip_method.check_method('AIMNet2', 'OPT', FERROCENE, 0, 1)
+    assert verdict.ok is False
+    joined = ' '.join(verdict.errors)
+    assert 'Fe' in joined
+    assert 'https://github.com/ComPlat/DELFIN/issues/1143' in joined
+
+
+def test_every_uncovered_element_is_named_once():
+    verdict = mlip_method.check_method(
+        'AIMNet2', 'SP', ['Fe', 'Pt', 'Fe', 'C'], 0, 1)
+    joined = ' '.join(verdict.errors)
+    assert 'Fe, Pt' in joined
+    assert joined.count('Fe') == 1
+    assert 'Pt' in joined
+
+
+def test_element_case_does_not_matter():
+    verdict = mlip_method.check_method('AIMNet2', 'OPT', ['c', 'CL'], 0, 1)
+    assert verdict.ok is True
+
+
+def test_open_shell_is_a_warning_not_an_error():
+    verdict = mlip_method.check_method('AIMNet2', 'OPT', ['O', 'O'], 0, 3)
+    assert verdict.ok is True
+    assert any('multiplicity 3' in w for w in verdict.warnings)
+    assert any('closed-shell' in w for w in verdict.warnings)
+
+
+def test_the_unsupported_job_type_is_an_error():
+    verdict = mlip_method.check_method('AIMNet2', 'GOAT', ETHANOL, 0, 1)
+    assert verdict.ok is False
+    assert any('GOAT' in e for e in verdict.errors)
+
+
+def test_an_unknown_model_is_an_error_naming_the_known_one():
+    verdict = mlip_method.check_method('MACE', 'OPT', ETHANOL, 0, 1)
+    assert verdict.ok is False
+    assert any('AIMNet2' in e for e in verdict.errors)
+
+
+def test_states_are_tuples_so_a_caller_cannot_edit_them():
+    verdict = mlip_method.check_method('AIMNet2', 'OPT', FERROCENE, 0, 1)
+    assert isinstance(verdict.errors, tuple)
+    assert isinstance(verdict.warnings, tuple)
+
+
+# ------------------------------------------------------------------ solvent
+
+def test_no_solvent_is_the_gas_phase_and_says_nothing():
+    plan = mlip_method.solvent_params(None, XTB)
+    assert plan.alpb is None
+    assert plan.warnings == ()
+    params = mlip_method.ext_params('AIMNet2', plan, XTB)
+    assert '--solvent' not in params
+    assert params == '--device cpu'
+
+
+def test_water_with_xtb_becomes_alpb():
+    plan = mlip_method.solvent_params('water', XTB)
+    assert plan.alpb == 'water'
+    assert plan.warnings == ()
+    params = mlip_method.ext_params('AIMNet2', plan, XTB)
+    assert '--solvent water' in params
+    assert '--solvent-model alpb' in params
+    assert f'--xtb-cmd {XTB}' in params
+
+
+def test_water_without_xtb_falls_back_to_the_gas_phase():
+    plan = mlip_method.solvent_params('water', None)
+    assert plan.alpb is None
+    assert plan.xtb_missing is True
+    assert any('xtb not found' in w for w in plan.warnings)
+    # A wholly-MLIP job has no DFT part left to keep the solvent.
+    assert not any('DFT job keeps' in w for w in plan.warnings)
+    params = mlip_method.ext_params('AIMNet2', plan, None)
+    assert '--solvent' not in params
+
+
+def test_dichloroethane_runs_as_ch2cl2_and_says_so():
+    plan = mlip_method.solvent_params('1,2-dichloroethane', XTB)
+    assert plan.alpb == 'ch2cl2'
+    assert plan.stand_in
+    assert 'ch2cl2' in plan.stand_in.lower()
+    assert any(plan.stand_in == w for w in plan.warnings)
+    params = mlip_method.ext_params('AIMNet2', plan, XTB)
+    assert '--solvent ch2cl2' in params
+
+
+def test_ext_params_never_names_a_backend():
+    """The command already is the backend; --backend stops the plugin."""
+    plan = mlip_method.solvent_params('water', XTB)
+    params = mlip_method.ext_params('AIMNet2', plan, XTB)
+    assert '--backend' not in params
+    assert params.startswith('--device cpu')
+
+
+def test_ext_params_carries_the_device():
+    plan = mlip_method.solvent_params(None, None)
+    assert mlip_method.ext_params('AIMNet2', plan, None, 'cuda') == '--device cuda'
+
+
+def test_ext_params_refuses_an_unknown_model():
+    plan = mlip_method.solvent_params(None, None)
+    with pytest.raises(ValueError):
+        mlip_method.ext_params('MACE', plan, None)
+
+
+def test_solvent_params_only_maps_the_name_it_was_given():
+    plan = mlip_method.solvent_params('Water', XTB)
+    assert plan.alpb == 'water'
+
+
+# --------------------------------------------------------------- provenance
+
+def _record(job_type='OPT FREQ', model='AIMNet2', solvent=None, xtb=XTB):
+    plan = mlip_method.solvent_params(solvent, xtb)
+    return mlip_method.provenance(
+        model, job_type, PROGEXT, '1.2.3', 'cpu', plan,
+        licence={'name': 'MIT', 'file': 'LICENSE'},
+    )
+
+
+def test_provenance_is_json_able():
+    record = _record('OPT FREQ', 'AIMNet2', 'water')
+    assert json.loads(json.dumps(record)) == record
+
+
+def test_provenance_names_the_method_and_the_job():
+    record = _record('OPTTS FREQ')
+    assert record['method'] == 'MLIP'
+    assert record['model'] == 'AIMNet2'
+    assert record['backend'] == 'aimnet2'
+    assert record['orca_mlips_version'] == '1.2.3'
+    assert record['device'] == 'cpu'
+    assert record['job_type'] == 'OPTTS FREQ'
+    assert record['keyword_line'] == '! OptTS NumFreq ExtOpt'
+    assert record['geom_lines'] == ['Calc_Hess true', 'NumHess true']
+    assert record['progext'] == PROGEXT
+
+
+def test_provenance_note_says_the_energies_are_mlip_and_not_dft():
+    note = _record()['note']
+    assert 'MLIP' in note
+    assert 'not DFT' in note
+
+
+def test_provenance_note_never_calls_an_electronic_energy_a_free_energy():
+    for job_type in mlip_method.MLIP_JOB_TYPES:
+        note = _record(job_type)['note']
+        assert '\u0394G' not in note
+        assert 'dG' not in note
+    blob = json.dumps(_record('FREQ'))
+    assert '\u0394G' not in blob
+    assert 'dG' not in blob
+
+
+def test_the_freq_note_says_the_thermochemistry_is_mlip():
+    note = _record('FREQ')['note']
+    assert 'thermochemistry' in note
+    assert 'MLIP Hessian' in note
+    assert 'never to be reported as a DFT' in note
+
+
+def test_a_single_point_note_makes_no_thermochemistry_claim():
+    note = _record('SP')['note']
+    assert 'thermochemistry' not in note
+
+
+def test_provenance_records_a_real_solvent():
+    record = _record('OPT', 'AIMNet2', 'water')
+    solvent = record['solvent']
+    assert solvent['orca'] == 'water'
+    assert solvent['xtb_solvent'] == 'water'
+    assert solvent['xtb_used'] is True
+    assert solvent['model'] == 'ALPB (xTB)'
+    assert '--solvent water' in record['ext_params']
+
+
+def test_provenance_records_the_gas_phase_fallback_and_why():
+    record = _record('OPT', 'AIMNet2', 'water', xtb=None)
+    solvent = record['solvent']
+    assert solvent['xtb_used'] is False
+    assert solvent['model'] == 'none'
+    assert 'xtb was not found' in solvent['ran']
+    assert 'Solvation:' in record['note']
+
+
+def test_provenance_records_the_stand_in():
+    record = _record('OPT', 'AIMNet2', '1,2-dichloroethane')
+    assert record['solvent']['xtb_solvent'] == 'ch2cl2'
+    assert record['solvent']['stand_in']
+    assert record['solvent']['warnings']
+
+
+def test_provenance_carries_the_licence_it_was_given():
+    assert _record()['licence'] == {'name': 'MIT', 'file': 'LICENSE'}
+
+
+def test_provenance_refuses_an_unknown_job_type():
+    plan = mlip_method.solvent_params(None, None)
+    with pytest.raises(ValueError):
+        mlip_method.provenance('AIMNet2', 'NEB', PROGEXT, None, 'cpu', plan)
