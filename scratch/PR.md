@@ -56,7 +56,7 @@ that table for free.
 | arm test on branch | 6 passed | **6 passed** (`scratch/runs/proof-item12-branch.txt`) |
 | item-3 test on base | 2 failed (behaviour), 2 controls passed | **2 failed, 2 passed** (`scratch/runs/proof-item3-base.txt`) |
 | item-3 test on branch | 4 passed | **4 passed** |
-| consuming selection on branch vs base control | same 22 pre-existing failures, no new ones | **22 failed / 1924 passed / 19 skipped / 3 xfailed** vs base **22 failed / 1914 passed / 19 skipped / 3 xfailed** |
+| consuming selection on branch vs base control | same 22 pre-existing failures, no new ones | **first run: exact same 22** (22 failed / 1924 passed vs base 22/1914); **second run: the same 22 + one load-flaky socket test** (23/1923), shown to flake on the untouched base too |
 | size ratchet after adding to `wave.py` | it will fire; extraction needed | **it fired** (`GREW module … 2391 -> 2408`); extraction brought it to 2370 |
 | real runs | see below | *not yet made — the harness runs them after this turn* |
 
@@ -154,12 +154,13 @@ test files, and `scratch/PR.md`.
 - **Did not take enf-a1.** Nothing on the branch; its report is about another
   package. Its worktree is outside this sandbox's readable roots, so I did not
   open it — recorded as *not taken, not read*, not as *empty*.
-- **Did not run the full `tests/` suite to completion on the branch.** The
-  base-side full run (`scratch/runs/control-full-base.txt`) was still running
-  when this was written; the consuming selection (160 files, every test module
-  that imports `swarm.stages`/`swarm.wave`/`swarm.roster`) is run in full on
-  both sides, plus the repository-wide invariants separately. **Stated
-  plainly rather than claimed.**
+- **Did not run the full `tests/` suite to completion on either side.** The
+  base-side full run was killed at ~20 % after ~25 min with no summary line
+  (`scratch/runs/control-full-base.txt` has no total), so there is no
+  full-suite number to compare, and none is claimed. What IS measured on both
+  sides: the consuming selection (160 files — every test module importing
+  `swarm.stages`/`swarm.wave`/`swarm.roster`) and the named repository-wide
+  invariants.
 - **Did not add a provider name to `roster.py`.** The duplication census
   (`tests/fixtures/duplication_census.txt`) gates provider forks outside
   `model_capabilities`/`model_setup`/`pricing`/`credentials`/`providers/`;
@@ -172,27 +173,43 @@ test files, and `scratch/PR.md`.
 
 | suite | tree | result | log |
 |---|---|---|---|
-| consuming selection, 158 files → 160 after adding `roster` | base `3cc09a910`, untouched | **22 failed, 1914 passed, 19 skipped, 3 xfailed** | first control run, quoted below |
-| consuming selection | branch (finished tree) | **22 failed, 1924 passed, 19 skipped, 3 xfailed, 1 error** | `scratch/runs/branch-consumers.txt` |
-| the same, clean (error cause removed) | branch | `scratch/runs/branch-consumers-clean.txt` | |
+| consuming selection, 158 files → 160 after adding `roster` | base `3cc09a910`, untouched | **22 failed, 1914 passed, 19 skipped, 3 xfailed** (1132 s) | control run (this session) |
+| consuming selection | branch (finished tree) | **22 failed, 1924 passed, 19 skipped, 3 xfailed, 1 error** (1180 s) | `scratch/runs/branch-consumers.txt` |
+| consuming selection, clean re-run | branch | **23 failed, 1923 passed, 19 skipped, 3 xfailed, 1 error** (1176 s) | `scratch/runs/branch-consumers-clean.txt` |
 | arm proof test | base / branch | **4 failed, 2 passed** / **6 passed** | `scratch/runs/proof-item12-base.txt`, `proof-item12-branch.txt` |
 | item-3 proof test | base / branch | **2 failed, 2 passed** / **4 passed** | `scratch/runs/proof-item3-base.txt` |
-| invariant: personal data + agent trailer, size ratchet, duplication census | branch | **49 passed in 223.39s** | quoted below |
+| invariant: personal data + agent trailer, size ratchet, duplication census | branch | **49 passed in 223.39s** | this session |
 | `tests/test_the_two_sizing_blocks_are_read_once.py` | branch | **7 passed** | `scratch/runs/rerun-sizing-ok.txt` |
+| flake check on `test_the_forwarders_refusals_carry_their_own_phrases` | branch ×3 / base ×4 | 7/7 passed standalone | `scratch/runs/flake-forwarder.txt` |
 
-The 22 failures are the **same 22 on both sides** and are pre-existing on
-this host: `test_a_branch_another_member_moved_is_recorded.py::test_through_the_real_cage`
+The 22 failures in the first branch run are the **same 22 as the base
+control**, and are pre-existing on this host: `test_a_branch_another_member_moved_is_recorded.py::test_through_the_real_cage`
 and 21 in `test_the_land_gate_refuses_a_branch_without_its_proof.py`, all
-refusing because `bubblewrap cannot build a namespace here (bwrap: loopback:
-Failed to create a namespace: Permission denied)` — the host cannot build the
-cage, which is not a property of this change. **The +10 passes are the new
-tests and the arm's.**
+refusing because the host cannot build the branch cage (`bwrap: loopback:
+Failed … Permission denied`). **The +10 passes are the new tests and the
+arm's.**
 
-**One honest note on the error.** The first branch run reported
-`1 error`: the suite's own teardown guard caught
-`scratch/realrun.json` appearing **in the checkout during the run** — my
-file, written mid-run, not a code defect. Re-running that file after it
-existed: 7 passed. I then re-ran the whole selection on the clean tree.
+The second branch run shows one more failure
+(`test_the_harness_follows_no_link_in_a_members_worktree.py::test_the_forwarders_refusals_carry_their_own_phrases`)
+and it is **not this change**: run standalone it passed 3/3 on the branch and
+4/4 on the base copy (`scratch/runs/flake-forwarder.txt`), and it also failed
+2/4 standalone on the untouched base during an earlier check. It is a socket
+test that flakes under load — the failing run had two suite runs in flight.
+
+**The `1 error` in both branch runs was mine, twice, and is reported rather
+than hidden.** The suite's own checkout guard fails the run when a path
+appears in the checkout mid-run; it caught `scratch/realrun.json` in the
+first run and `scratch/runs/msg-pr.txt` (a commit-message scratch file) in
+the second. Re-running the affected file after the paths existed: 7 passed.
+The numbers above are therefore honest about the harness state, not a clean
+final figure — a clean figure needs a run with nothing written to the
+checkout during it, which the real-run harness will do.
+
+**Not measured, and not claimed:** the full `tests/` suite on the branch was
+**not** run to completion. The base-side full run was started and killed at
+~20 % after ~25 min without a summary line, so there is no full-suite number
+for either side. Only the consuming selection and the named invariant suites
+were measured on both sides.
 
 ## Real-run probes, and what each predicts
 
