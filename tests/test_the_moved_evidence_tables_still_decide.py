@@ -98,26 +98,36 @@ def test_the_failed_read_marker_table_is_unchanged():
 
 @pytest.mark.parametrize("key", PATH_INPUT_KEYS)
 def test_a_path_named_in_this_key_grounds_the_read(key):
-    """The key table's promise, measured where it is used."""
+    """The key table's promise, measured where it is used.
+
+    The behavioural assert comes FIRST on purpose: if a member is deleted, the
+    failure must be the production path dropping the read, not merely a tuple
+    comparison against a copy of the table in this file. A table-only pin would
+    still be red, but it would prove the table moved, not that a read stopped
+    being credited.
+    """
     from delfin.agent import subagent_evidence as ev
 
-    assert key in ev._PATH_INPUT_KEYS, (
-        f"{key!r} left the key table; a tool naming its target in it no "
-        f"longer has its read credited")
     assert _files_read({key: "target.py"}) == ["target.py"], (
-        f"a read declaring its target as {key!r} was not credited")
+        f"a read declaring its target as {key!r} was not credited; a tool "
+        f"naming its target in that key no longer grounds the claim it read")
+    assert key in ev._PATH_INPUT_KEYS, (
+        f"{key!r} left the key table")
 
 
 @pytest.mark.parametrize("marker", FAILED_READ_MARKERS)
 def test_this_output_says_the_read_returned_nothing(marker):
-    """The marker table's promise, measured where it is used."""
+    """The marker table's promise, measured where it is used.
+
+    Behaviour first, for the same reason as the key table above.
+    """
     from delfin.agent import subagent_evidence as ev
 
-    assert marker in ev._FAILED_READ_MARKERS, (
-        f"{marker!r} left the marker table; an output saying it now grounds "
-        f"the citation it refused")
     assert _files_read_after(marker) == [], (
-        f"an output of {marker!r} was counted as a file that was read")
+        f"an output of {marker!r} was counted as a file that was read; the "
+        f"refused read it records now grounds the citation it refused")
+    assert marker in ev._FAILED_READ_MARKERS, (
+        f"{marker!r} left the marker table")
 
 
 def test_a_key_outside_the_table_does_not_credit_a_file():
