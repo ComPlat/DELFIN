@@ -205,8 +205,16 @@ autonomy metric, dashboard login).
 | base (`origin/main`) | 18 | 2917 | 4 | 1 | `scratch/runs/base_chunk1.log` |
 
 Also identical: `diff scratch/runs/cmp_branch1.ids scratch/runs/cmp_base1.ids`
-is empty (19 ids each). So across the 400 files of chunks 0 and 1 -- 5,821
-tests passed, 51 failed, 8 errors -- the branch and the base agree exactly.
+is empty (19 ids each).
+
+| chunk 2 | failed | passed | skipped | xfailed | errors | log |
+|---|---|---|---|---|---|---|
+| branch (`HEAD`) | 42 | 3235 | 30 | 1 | 1 | `scratch/runs/full_chunked2.log` |
+| base (`origin/main`) | 42 | 3235 | 30 | 1 | 1 | `scratch/runs/base_chunk2.log` |
+
+Chunk 2's ids are identical too (43 each, `scratch/runs/cmp_{branch,base}2.ids`).
+So across the 600 files of chunks 0-2 -- 9,056 tests passed, 93 failed, 9
+errors -- the branch and the base agree exactly, id for id.
 
 ## Prior art
 
