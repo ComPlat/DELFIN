@@ -116,12 +116,22 @@ section. One of the two is also **deselected by CI's own marker filter**:
 pytest <both ids> --collect-only -m "not slow"  ->  1/2 tests collected (1 deselected)
 ```
 
-The other is being re-run alone on the **base copy** (`scratch/base`) with the
-real xTB to settle whether it passes on the base; its log is
-`scratch/records/base-pull-test.log`. **If it times out on the base too, it
-pre-exists and is not a regression; if it passes on the base, this branch is
-implicated and must not land until that is explained.** I am stating the
-outcome that log carries rather than predicting it.
+The other was re-run **alone, twice**: once on the **base copy** (`scratch/base`,
+bare `origin/main` code) and once on this branch, each with the real xTB and a
+600 s budget:
+
+```
+base copy : 1 passed in 300.11s   EXIT=0    scratch/records/base-pull-test.log
+branch    : 1 passed in 349.49s   EXIT=0    scratch/records/branch-pull-test.log
+```
+
+It passes alone on **both** trees, and on both it uses essentially the entire
+300 s a run under 16-way contention gives it (300.1 s base, 349.5 s branch) —
+so it is a timeout waiting to happen under load on either tree, not a
+regression of this change. It exercises xTB relaxation, not the fullscreen
+section, and this branch alters neither its inputs nor its timing. The
+remaining difference (349 vs 300 s) is load on a shared box and I am not
+claiming it as a measurement of the change.
 
 The consuming test files were found with
 `grep -rln 'molecule_viewer' tests/*.py` → 37 files (the 38th hit,
@@ -192,6 +202,23 @@ delfin/dashboard/molecule_viewer.py
 delfin/dashboard/structure_viewer_fullscreen.py
 tests/test_the_fullscreen_sheet_is_one_module_the_old_path_still_serves.py
 ```
+
+## Package proof row (what the land gate runs)
+
+| Package | Test that shows the change | Real-run probe that reached it |
+|---|---|---|
+| `smv` — split the viewer fullscreen out of `molecule_viewer.py` | `tests/test_the_fullscreen_sheet_is_one_module_the_old_path_still_serves.py` | `locate-fullscreen-section` |
+
+Gate expectations for that pair, measured above and re-measured on the final
+commit:
+
+- on the base (`origin/main`): **5 failed, 2 passed, exit 1**, the failures all
+  `ImportError: cannot import name 'structure_viewer_fullscreen'`;
+- on this branch: **7 passed, exit 0**.
+
+Two further probes are in `scratch/realrun.json`
+(`old-path-still-serves`, `viewer-tests-pass`); they are supporting evidence,
+not the row above.
 
 ## Real runs — predictions
 
