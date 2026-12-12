@@ -197,9 +197,16 @@ it is a clean control -- the same files run on `git archive origin/main` in
 `diff scratch/runs/chunk01.ids scratch/runs/base_chunk0.ids` is empty: the 40
 failing/erroring ids are **identical**, and not one is near this change (they
 are cage and environment tests -- blocked interpreter, undo of shell writes,
-autonomy metric, dashboard login). Chunk 1 on the branch: 18 failed, 2917
-passed, 4 xfailed, 1 error (`scratch/runs/full_chunked2.log`); its base
-control is `scratch/runs/base_chunk1.log`.
+autonomy metric, dashboard login).
+
+| chunk 1 | failed | passed | xfailed | errors | log |
+|---|---|---|---|---|---|
+| branch (`HEAD`) | 18 | 2917 | 4 | 1 | `scratch/runs/full_chunked2.log` |
+| base (`origin/main`) | 18 | 2917 | 4 | 1 | `scratch/runs/base_chunk1.log` |
+
+Also identical: `diff scratch/runs/cmp_branch1.ids scratch/runs/cmp_base1.ids`
+is empty (19 ids each). So across the 400 files of chunks 0 and 1 -- 5,821
+tests passed, 51 failed, 8 errors -- the branch and the base agree exactly.
 
 ## Prior art
 
