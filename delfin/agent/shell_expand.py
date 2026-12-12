@@ -19,8 +19,8 @@ filesystem.)
 * :func:`attached_option_path` -- ``-f/etc/x`` names ``/etc/x``.
 * :func:`listed_file_reads` -- an option whose value is a file the
   program prints back (``date -f``, ``file -f``, ``wc --files0-from``).
-* :func:`is_option_value` -- a delimiter (``cut -d/``, ``awk -F/``) is
-  text, not a path.
+* :func:`is_option_value` -- a one-character delimiter attached to its
+  option (``cut -d/``, ``awk -F/``) is text, not a path.
 """
 
 from __future__ import annotations
@@ -176,26 +176,37 @@ def visible(segment: str) -> str:
     return _DEFAULT.sub(lambda m: m.group(1), segment)
 
 
-def read_words(word: str, here: Optional[str] = None) -> list[str]:
+def read_words(word: str, here: Optional[str] = None,
+               quoted: Optional[dict] = None) -> list[str]:
     """The paths a program reads when the shell hands it *word*.
 
     Braces are expanded (:func:`brace_expand`; too many: :data:`UNLISTABLE`).
-    A glob becomes its matches -- each judged as the file it is, a link
-    where it points -- when there are 1 to :data:`GLOB_LIMIT` of them;
-    otherwise the directory it reads (:func:`glob_root`), as before. A
+    The word as written is kept beside its expansions. A glob becomes its
+    matches -- each judged as the file it is, a link where it points --
+    when there are 1 to :data:`GLOB_LIMIT` of them; with none, the
+    directory it reads (:func:`glob_root`), as before; with more,
+    :data:`UNLISTABLE`. A word in *quoted* (:func:`quoted_words`) is never
+    matched: the shell does not glob a quoted pattern, so it is judged as
+    the directory it names (:func:`glob_root`), as before. A
     relative glob is matched against *here*; with no *here* it stays the
     relative directory it reads. Matches come back absolute."""
+    quoted = quoted or {}
     if word.startswith(("~+", "~-")):      # $PWD, $OLDPWD
         word = (str(here) + word[2:]) if word[1] == "+" and here else UNLISTABLE
-    words = brace_expand(word)
-    if words is None:
-        return [UNLISTABLE]
+    # A quoted word expands as its raw token did (quoted_words); the word
+    # as the scanner sees it is judged too.
+    words = quoted[word] if word in quoted else brace_expand(word)
+    words = [word] + ([UNLISTABLE] if words is None else
+                      [w for w in words if w != word])
     out: list[str] = []
     for w in words:
         if not any(c in w for c in "*?["):
             out.append(w)
             continue
         pattern = os.path.expanduser(w)
+        if word in quoted:
+            out.append(glob_root(w))
+            continue
         if not os.path.isabs(pattern):
             if here is None:
                 out.append(glob_root(w))
@@ -205,7 +216,10 @@ def read_words(word: str, here: Optional[str] = None) -> list[str]:
             found = _glob.glob(pattern)
         except Exception:
             found = []
-        out.extend(found if 0 < len(found) <= GLOB_LIMIT else [glob_root(w)])
+        if len(found) > GLOB_LIMIT:
+            out.append(UNLISTABLE)      # too many to judge one by one
+        else:
+            out.extend(found or [glob_root(w)])
     return out
 
 
@@ -269,13 +283,109 @@ _DELIMITER_OPTS = {"cut": "d", "paste": "d", "join": "t", "sort": "t",
 
 
 def is_option_value(prog: str, args: list[str], i: int) -> bool:
-    """Whether ``args[i]`` is a delimiter option with its value attached
-    (``cut -d/``) or the value after a spaced one (``cut -d /``): text,
-    not a path."""
+    """Whether ``args[i]`` is a delimiter option with a one-character value
+    attached (``cut -d/``, ``awk -F,``, ``sort -t:``): text, not a path.
+    Only that exact form, and only where it is still an option (before any
+    ``--``; for awk, before the program). A spaced value (``cut -d /``) is
+    judged as a path, as every gate always has: the word after ``-d`` may
+    be the value of another option or an operand."""
     letters = _DELIMITER_OPTS.get(prog, "")
     a = args[i]
-    if not letters:
+    if not letters or len(a) != 3 or a[0] != "-" or a[1] not in letters:
         return False
-    if len(a) > 2 and a[0] == "-" and a[1] in letters:
-        return True
-    return i > 0 and args[i - 1] in ["-" + c for c in letters]
+    before = args[:i]
+    if "--" in before:
+        return False
+    return not (prog in ("awk", "gawk", "mawk", "nawk")
+                and any(w[:1] != "-" for w in before))
+
+
+_TOKEN = re.compile(r"""(?:[^\s'"\\]|\\.|'[^']*'|"(?:[^"\\]|\\.)*")+""")
+#: Brace syntax written inside quotes or after a backslash: literal text,
+#: carried through :func:`brace_expand` as these stand-ins.
+_LITERAL = {"{": "\ue000", "}": "\ue001", ",": "\ue002", ".": "\ue003"}
+_BACK = {v: k for k, v in _LITERAL.items()}
+
+
+def expand_word(token: str) -> Optional[list[str]]:
+    """The words bash makes of one raw shell *token* by brace expansion and
+    quote removal: a brace, comma or dot that is quoted or escaped stays
+    text (``{a,'b,c'}`` -> ``a``, ``b,c``). None when the token is not one
+    word or expands past :data:`BRACE_LIMIT`."""
+    import shlex
+    if not set(token) & set("'\"\\"):
+        return brace_expand(token)      # nothing quoted: a word as it is
+    out, quote, i = [], "", 0
+    while i < len(token):
+        c = token[i]
+        if not quote and c == "\\" and i + 1 < len(token):
+            nxt = token[i + 1]
+            out.append(_LITERAL.get(nxt, c + nxt))
+            i += 2
+            continue
+        if quote == '"' and c == "\\" and i + 1 < len(token):
+            out.append(c + token[i + 1])
+            i += 2
+            continue
+        if c in "'\"" and quote in ("", c):
+            quote = "" if quote else c
+            out.append(c)
+        else:
+            out.append(_LITERAL.get(c, c) if quote else c)
+        i += 1
+    try:
+        words = shlex.split("".join(out))
+    except ValueError:
+        return None
+    if len(words) != 1:
+        return None
+    expanded = brace_expand(words[0])
+    if expanded is None:
+        return None
+    return ["".join(_BACK.get(ch, ch) for ch in w) for w in expanded]
+
+
+def quoted_words(segment: str) -> dict:
+    """The words of *segment* written with a quote or a backslash, each as
+    the shell hands it over, mapped to what bash expands its raw token to
+    (:func:`expand_word`; None: unknown). Their glob characters may be
+    literal (``find -path './.git/*'``), so they are never matched."""
+    import shlex
+    out: dict = {}
+    for token in _TOKEN.findall(segment):
+        if set(token) & set("'\"\\"):
+            try:
+                words = shlex.split(token)
+            except ValueError:
+                continue
+            exp = expand_word(token)
+            for w in words:
+                old = out.get(w, [])
+                out[w] = None if exp is None or old is None else old + exp
+    return out
+
+
+#: find tests whose operand is a pattern, not a file.
+_FIND_PATTERNS = frozenset({
+    "-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename",
+    "-regex", "-iregex", "-lname", "-ilname"})
+
+
+def is_pattern_operand(prog: str, args: list[str], i: int) -> bool:
+    """Whether ``args[i]`` is the pattern of a find test (``-name``,
+    ``-path``, ``-regex`` ...; also after ``-not``/``!``): matched against
+    names, never opened."""
+    return prog == "find" and i > 0 and args[i - 1] in _FIND_PATTERNS
+
+
+def link_before_dotdot(path) -> bool:
+    """Whether a ``..`` in *path* (absolute) follows a symbolic link: there
+    bash's logical ``cd`` and the file system part ways, and which one a
+    later relative name lands in cannot be read off the text."""
+    parts = str(path).split("/")
+    for i, c in enumerate(parts):
+        if c == ".." and i > 1:
+            head = "/".join(parts[:i]) or "/"
+            if os.path.realpath(head) != os.path.normpath(head):
+                return True
+    return False

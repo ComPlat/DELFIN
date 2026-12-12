@@ -397,13 +397,15 @@ _RUNS_INSIDE: tuple[str, ...] = ("$(", "${", "`", "<(", ">(")
 _SED_ADDR = r"(?:\d+|\$|/(?:[^/\\\n]|\\.)*/)"
 #: One sed statement that can only select, print or substitute: an
 #: optional address or range, then p, d, n, q, Q or =, or one s-command with a
-#: punctuation delimiter and flags from g p i I M and digits -- never w
+#: punctuation delimiter that neither part holds unescaped, and flags from
+#: g p i I M and digits -- never w
 #: (writes a file) and never e (runs the pattern space as a command).
 #: Anything else -- w, W, r, R, e, a, i, c, braces, labels -- fails.
 _SED_PURE_STMT = re.compile(
     r"\s*(?:" + _SED_ADDR + r"(?:\s*,\s*" + _SED_ADDR + r")?)?\s*"
     r"(?:[pdnqQ=]"
-    r"|s(?P<d>[/|#,:@!])(?:[^\\\n]|\\.)*?(?P=d)(?:[^\\\n]|\\.)*?(?P=d)"
+    r"|s(?P<d>[/|#,:@!])(?:(?!(?P=d))[^\\\n]|\\.)*(?P=d)"
+    r"(?:(?!(?P=d))[^\\\n]|\\.)*(?P=d)"
     r"[gpiIM0-9]*)\s*")
 
 

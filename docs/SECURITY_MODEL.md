@@ -586,32 +586,76 @@ None of these applies to a swarm member (`DELFIN_SWARM_RUN`), whose cage
 decides, or to a locked scope.
 
 What every mode's scanners now read as bash does (`delfin/agent/shell_expand.py`,
-the walker `_ShellDirWalk`), so a check sees the path the shell opens:
-braces are expanded before a path is judged (`cat ~/.{netrc,x}` is
-`~/.netrc` and `~/.x`; `touch {a,../x}` writes `../x`; past 256 words the
-expansion is judged as `/`); a glob is judged by each of its matches (up
-to 200, else by the directory it reads); `$'\x2f'`, `$"..."` and
-`${X:-/p}` are read as the text they make; `~+` is the current directory;
-`builtin cd`, `command [-p] cd` and `pushd` move later relative names;
-a `cd` is logical (`..` taken off the path as written) as bash's is,
-unknown where bash's choice cannot be read off the text; `date -f F`,
-`file -f F` and `wc`/`du`/`sort --files0-from=F` read F; a delimiter
-(`cut -d/`, `awk -F/`, `tr / _`) is not a path; `cd /proc/self && cat
-environ` reads a process's environment; `git archive --remote` leaves the
-workspace.
+the walker `_ShellDirWalk`), so a check sees the path the shell opens.
+Where a reading cannot be proven exact it falls back to main's (the word
+as written, or a refusal):
+
+- Braces are expanded before a path is judged, quotes and backslashes
+  honoured (`cat ~/.{netrc,x}` is `~/.netrc` and `~/.x`; `touch {a,../x}`
+  writes `../x`; `{a,'b,c'}` is `a` and `b,c`); the word as written is
+  judged too. Past 256 words the expansion is judged as `/`.
+- An unquoted glob is judged by each of its matches, up to 200; past that
+  it is judged as `/` (refused to a plain read). With no match it is the
+  directory it reads, as on main. A quoted glob is never matched: it is
+  that directory. The pattern of a `find` test (`-name`, `-path`,
+  `-not -path`, `-regex`, `-wholename`, `-lname`, ...) is no path.
+- `$'\x2f'`, `$"..."` and `${X:-/p}` are read as the text they make; `~+`
+  is the current directory.
+- `builtin cd`, `command [-p] cd` and `pushd` move later relative names. A
+  `cd` is followed as written only when no symbolic link lies before a
+  `..` in it and it carries no option: a `cd` through such a link, a
+  `cd -P`/`-L` and a `pushd -n` are not modelled, and every relative name
+  after them is judged as `/` (reads) or as a path that is in no root
+  (writes). A relative write target with a link before a `..` is refused
+  the same way.
+- `date -f F`, `file -f F` and `wc`/`du`/`sort --files0-from=F` read F.
+- A one-character delimiter attached to its option (`cut -d/`, `awk -F,`,
+  `sort -t:`, before any `--`; for awk before the program) is not a path;
+  a spaced value (`cut -d /`) is judged as one, as on main. `tr / _` names
+  no file.
+- `cd /proc/self && cat environ` reads a process's environment; a
+  `/proc/...` path that climbs with `..` (`/proc/self/fd/3/..`) is not a
+  system path; `git archive --remote` leaves the workspace.
+- A bypass plain read refuses a recursion that follows the links inside
+  the tree (`grep -R`, `rg -L`, `find -L`/`-follow`, `du -L`, `tree -l`):
+  the gate judges names, and a link inside would read past them.
+- A child shell inherits no `PWD`, `OLDPWD` or `CDPATH` (`scrubbed_child_env`):
+  bash takes the real directory, and `cd -` and a relative `cd` are not
+  redirected.
 
 The session's scratch directory (`$TMPDIR` of every command, 0700, bound
 read-write in the cage, `_session_scratch_dir`) is a root of the shell in
 every mode, a swarm member's included: not a relaxation, a directory no
-other session reaches. It stays out of the file tools' roots. A refused
-read under `/tmp` names it. Not relaxed: the read-before-write of the
-edit tools, deletes the trash refusal cannot see (`find -delete`,
+other session reaches. Its real path is recorded when it is made
+(`bypass_scope.note_scratch`), and it counts only while it is still a real
+directory (no link) of this user at that path (`scratch_root`). Only what
+lies strictly inside it is free: the directory itself and the private
+directory holding it are judged like any `/tmp` path, so `rmdir`/`mv` of it
+asks or is refused. It stays out of the file tools' roots. A refused read
+under `/tmp` names it by its absolute path (never as `$TMPDIR`: a word that
+starts with a variable is not judged). Not relaxed: the read-before-write
+of the edit tools, deletes the trash refusal cannot see (`find -delete`,
 `git clean`, `git checkout --`, `git restore`), and `rm -rf` of the
 command's own `mktemp` directory under `/tmp` (outside the roots). Known
 gaps: a copy of an outside file into the roots (`cat OUT/f > x`) can then
 be sent outward -- the session's copies are not tracked; an inline Python
 payload that deletes outside the roots (`shutil.rmtree('../x')`) is opaque
 to the text gates in every mode, as on main; only a cage holds it.
+
+Known open items, the same on main and left to a separate change (the
+third review of this work; its S2, S6, S7 and M1-M8):
+
+- A word that starts with a variable (`$TMPDIR/../x`, `$PWD/../x`,
+  `$OLDPWD/x`, `$USER/../..`) is never judged, read or write (M1).
+- An unbalanced brace (`-{/{1..3}a`, `{{a,b}`) is judged as written, while
+  bash expands its balanced part (S2).
+- A file descriptor opened by a numbered redirection (`3< F`, `0< F`) and
+  read back through `/proc/self/fd/N` is not judged as a read of F.
+- `/proc/self/cwd/...`, `/proc/self/root/...` and the other per-process
+  links are judged by the text, not by where they point.
+- A write through `/dev/..` (`echo x > /dev/../OUT/f`) is taken for a
+  device.
+- An inline interpreter payload is opaque to the text gates (above).
 
 ### 3. Isolation of the shell command
 

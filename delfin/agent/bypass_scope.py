@@ -93,36 +93,76 @@ def _kept_from_every_read(resolved: Path) -> bool:
             or _kept.kept(resolved))
 
 
-def in_scratch(path: Any) -> bool:
-    """Whether *path* lies in the session's scratch directory (``$TMPDIR``
-    of every command, 0700, bound read-write in the cage): a root of the
-    shell in every mode, a swarm member's included -- not a relaxation, a
-    directory nobody else can reach. It stays out of the file tools'
-    roots (``_session_scratch_dir``). Never raises."""
+_SCRATCH_REAL: dict = {}
+
+
+def note_scratch(path: str) -> None:
+    """Record where the session scratch directory really is, when it is
+    made; :func:`scratch_root` trusts only that directory."""
+    _SCRATCH_REAL[path] = os.path.realpath(path)
+
+
+def scratch_root() -> Optional[str]:
+    """The session scratch directory, while it is still the one that was
+    made: a real directory (no link), owned by this user, at the real path
+    recorded when it was made. A directory swapped for a link, or one never
+    recorded, is no root. Never raises."""
     try:
+        import stat as _stat
         from .api_client import _session_scratch_dir
-        scratch = os.path.realpath(_session_scratch_dir())
-        real = os.path.realpath(str(path))
-        return real == scratch or real.startswith(scratch + os.sep)
+        path = _session_scratch_dir()
+        real = _SCRATCH_REAL.get(path)
+        st = os.lstat(path)
+        if (real is None or os.path.realpath(path) != real
+                or not _stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid()):
+            return None
+        return real
+    except Exception:
+        return None
+
+
+def in_scratch(path: Any) -> bool:
+    """Whether *path* lies strictly inside the session's scratch directory
+    (:func:`scratch_root`; 0700, bound read-write in the cage): a root of
+    the shell in every mode, a swarm member's included -- not a relaxation,
+    a directory nobody else can reach. The directory itself is not inside
+    it, so removing or moving it is judged like any path under /tmp
+    (:func:`is_scratch_or_above`). It stays out of the file tools' roots
+    (``_session_scratch_dir``). Never raises."""
+    root = scratch_root()
+    if root is None:
+        return False
+    try:
+        return os.path.realpath(str(path)).startswith(root + os.sep)
     except Exception:
         return False
 
 
+def is_scratch_or_above(path: Any) -> bool:
+    """Whether *path* is the scratch directory or the private directory
+    holding it: not scratch space to write freely -- an ``rmdir``/``rm``
+    there would let a link take the scratch directory's place."""
+    root = scratch_root()
+    try:
+        text = os.path.normpath(str(path))
+        return root is not None and text in (root, os.path.dirname(root))
+    except Exception:
+        return True
+
+
 def scratch_hint(path: Any) -> str:
     """The refusal's pointer to the scratch directory, for a path in a
-    shared temporary directory; else ``""``."""
+    shared temporary directory; else ``""``. It names the absolute path: a
+    word that starts with a variable is never judged by the scanners."""
     text = str(path)
     if not text.startswith(("/tmp/", "/var/tmp/")) and text not in (
             "/tmp", "/var/tmp"):
         return ""
-    try:
-        from .api_client import _session_scratch_dir
-        where = _session_scratch_dir()
-    except Exception:
+    where = scratch_root()
+    if where is None:
         return ""
-    return (f" For files of your own use the session's scratch directory "
-            f"{where} ($TMPDIR in every command): a command reads and writes "
-            "there without a question.")
+    return (f" For files of your own use the session scratch directory "
+            f"{where}: a command reads and writes there without a question.")
 
 
 def reads_anywhere(perms: Any, resolved: Path, shallow: bool = False) -> bool:
@@ -217,13 +257,18 @@ _WRITES_OR_RUNS = {
                     "files0-from")),
     "git": ("", ("output", "output-directory", "open-files-in-pager",
                    "ext-diff", "exec", "remote", "upload-pack")),
-    "tree": ("o", ("output",)),
     "file": ("Cfm", ("compile", "files-from", "magic-file")),
+    "tree": ("ol", ("output",)),
+    "rg": ("L", ()),
     "wc": ("", ("files0-from",)),
-    "du": ("", ("files0-from",)),
+    "du": ("L", ("files0-from", "dereference")),
+    # A recursion that follows every link inside the tree reads past the
+    # names the gate judged (a link in the scratch dir to $HOME).
+    **{g: ("R", ("dereference-recursive",))
+       for g in ("grep", "egrep", "fgrep", "zgrep")},
 }
 #: Programs that do not abbreviate long options: exact names only.
-_EXACT_LONG = {"rg": ("pre", "hostname-bin", "search-zip")}
+_EXACT_LONG = {"rg": ("pre", "hostname-bin", "search-zip", "follow")}
 #: The only long options a writer the write gate judges may carry: one
 #: that names a target any other way (``--target-dir``) is refused.
 _WRITER_LONG = {
@@ -235,7 +280,8 @@ _WRITER_LONG = {
     "touch": ("--no-create",),
 }
 _FIND_ACTS = frozenset({"-delete", "-exec", "-execdir", "-ok", "-okdir",
-                        "-fprint", "-fprint0", "-fprintf", "-fls"})
+                        "-fprint", "-fprint0", "-fprintf", "-fls",
+                        "-L", "-follow"})
 _AWK_ACTS = re.compile(r"system|getline|[>|]|@|close|fflush|ENVIRON")
 
 
@@ -368,8 +414,9 @@ def plain_read(cmd: str, perms: Any = None, start: Any = None) -> "bool | str":
             return False
         shallow = shallow and words[0] in _SHALLOW and not (
             words[0] == "ls" and any(
-                w == "--recursive" or (w[:1] == "-" and w[1:2] != "-"
-                                       and "R" in w) for w in words[1:]))
+                (len(w) > 2 and "--recursive".startswith(w.split("=")[0]))
+                or (w[:1] == "-" and w[1:2] != "-" and "R" in w)
+                for w in words[1:]))
     return "shallow" if shallow else True
 
 

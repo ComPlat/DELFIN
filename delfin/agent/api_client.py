@@ -1527,10 +1527,7 @@ class _ShellDirWalk:
         self.env = dict(env or {})
         self.vars: dict = {}
         self.tainted = _shell_names_set_opaquely(cmd) if env is not None else None
-        # Whether `here` is the path bash's $PWD holds: a start that is no
-        # link path is; one that is may be either spelling (_logical).
-        self.exact = start is None or not start.is_absolute() or (
-            os.path.realpath(start) == os.path.normpath(start))
+        self.blind = False      # a cd this walk does not model (_landing)
 
     @property
     def unresolved(self) -> bool:
@@ -1597,32 +1594,25 @@ class _ShellDirWalk:
         self.previous, self.here = self.here, target
         self.visited.append(target)
 
-    def _logical(self, target: "Path | None", physical: bool) -> "Path | None":
-        """Where bash's cd lands: ``..`` taken off the path as written (-L),
-        unless -P. The landing is unknown where the written path and the
-        real one part ways and bash's choice cannot be read off the text:
-        a start that is a link path (bash's $PWD may keep it) under a
-        ``..``, or a written path that does not exist (bash then falls back
-        to the real one)."""
-        if target is None or target == _UNRESOLVED_DIR:
+    def _landing(self, target: "Path | None", flagged: bool) -> "Path | None":
+        """Where a cd lands, as every gate before 2026-12 joined it: the path
+        as written, resolved on disk later. Bash's cd is logical, so that
+        reading is right only where no link lies before a ``..``; a cd
+        through such a link, or with -P/-L, is not modelled: it is
+        ``blind`` and every relative name after it is judged as ``/``. A
+        relative path (no start to look links up from) is joined as
+        before."""
+        if (target is None or target == _UNRESOLVED_DIR
+                or not target.is_absolute()):
             return target
-        if not target.is_absolute():    # judged later against the caller's base
-            return target if physical else Path(os.path.normpath(target))
-        real = Path(os.path.realpath(target))
-        if physical:
-            return real
-        logical = Path(os.path.normpath(target))
-        if logical == real:
-            return logical
-        if ".." in target.parts and not self.exact:
+        if flagged or _shell_expand.link_before_dotdot(target):
+            self.blind = True
             return _UNRESOLVED_DIR
-        if not os.path.isdir(logical) and os.path.isdir(real):
-            return _UNRESOLVED_DIR
-        return logical
+        return target
 
     def _follow(self, words: list) -> None:
         name = Path(words[0]).name
-        physical = any(re.fullmatch(r"-[LPe@]*P[LPe@]*", a) for a in words[1:])
+        flagged = any(a[:1] == "-" and a not in ("-", "--") for a in words[1:])
         args = [a for a in words[1:] if a == "-" or not a.startswith("-")]
         if name == "popd":
             self._go(self.stack.pop() if self.stack else _UNRESOLVED_DIR)
@@ -1634,16 +1624,16 @@ class _ShellDirWalk:
                     self.stack.append(self.here)
                     self._go(top)
                 return
-            if args[0][:1] in "+" or (args[0][:1] == "-" and args[0] != "-"):
+            if args[0][:1] in "+" or flagged:   # `pushd -n d`: the stack
+                self.blind = True               # no longer known
+                self.stack.append(_UNRESOLVED_DIR)
                 self._go(_UNRESOLVED_DIR)
                 return
             self.stack.append(self.here)
         if args and args[0] == "-":
             self._go(self.previous)
             return
-        if args and args[0].startswith("/"):
-            self.exact = True       # an absolute path names itself
-        self._go(self._logical(self._target(args[0]), physical) if args else
+        self._go(self._landing(self._target(args[0]), flagged) if args else
                  Path(os.path.expanduser("~")))
 
     def enter(self, segment: str, argv: list) -> tuple:
@@ -1880,8 +1870,9 @@ def _read_exempt(path: str) -> bool:
     Writing scratch to /tmp stays free; reading it back asks once, and the
     approval opens the directory for the session."""
     text = os.path.normpath(path)
-    if re.match(r"/proc/self/(?:environ|root|cwd|mem|task)(?:/|$)", text):
-        return False            # a process's environment and files
+    if re.match(r"/proc/self/(?:environ|root|cwd|mem|task)(?:/|$)", text) or (
+            path.startswith("/proc/") and ".." in path.split("/")):
+        return False    # a process's environment and files; fd/3/.. its dir
     return (_is_system_path(text) or _is_safe_device(text)
             or text in _SYSTEM_INFO_FILES
             or text.startswith("/proc/self/"))
@@ -2043,7 +2034,7 @@ def _bash_outside_reads(cmd: str, cwd: "str | Path | None" = None,
         if not word or word.startswith("$") or word.startswith("<"):
             return
         # Braces expanded, a glob judged by its matches (shell_expand).
-        for word in _shell_expand.read_words(word, _known(here)):
+        for word in _shell_expand.read_words(word, _known(here), quoted):
             if word.startswith("/") or word.startswith("~"):
                 if not _read_exempt(os.path.expanduser(word)):
                     out.append(word)
@@ -2051,6 +2042,8 @@ def _bash_outside_reads(cmd: str, cwd: "str | Path | None" = None,
                 full = str(here / word)
                 if not _read_exempt(full):
                     out.append(full)
+            elif walk.blind:
+                out.append("/")     # after a cd not modelled: judged as /
 
     def _segment_reads(argv: list, moved: bool) -> None:
         if moved:
@@ -2065,6 +2058,8 @@ def _bash_outside_reads(cmd: str, cwd: "str | Path | None" = None,
             dest = _home_expanded(rest[0]) if rest else "~"
             target = walk.here
             if target is None or target == _UNRESOLVED_DIR:
+                if walk.blind:
+                    out.append("/")
                 return
             if dest.startswith("/") or dest.startswith("~"):
                 if not _read_exempt(os.path.expanduser(dest)):
@@ -2124,7 +2119,8 @@ def _bash_outside_reads(cmd: str, cwd: "str | Path | None" = None,
                 skip_next = False
                 continue
             if (i == script_at or i == cmd_at
-                    or _shell_expand.is_option_value(prog, args, i)):
+                    or _shell_expand.is_option_value(prog, args, i)
+                    or _shell_expand.is_pattern_operand(prog, args, i)):
                 continue    # script/pattern, command word, delimiter: not a file
             if a in ("<", ">", ">>", "2>", "2>>", "&>", "&>>", ">|"):
                 skip_next = True    # the redirection's own target
@@ -2163,6 +2159,7 @@ def _bash_outside_reads(cmd: str, cwd: "str | Path | None" = None,
             segment = segment.strip()
             if not segment:
                 continue
+            quoted = _shell_expand.quoted_words(_shell_expand.visible(segment))
             try:        # $'\x2f', ${X:-/p} spelled as what they name
                 argv = shlex.split(_shell_expand.visible(segment), comments=True)
             except ValueError:
@@ -3435,13 +3432,13 @@ def _bash_write_targets(cmd: str,
 
         def _add(tok: str, meta: bool = False) -> None:
             tok = (tok or "").strip()
+            braced = _shell_expand.expand_word(tok)     # `touch {a,../x}`
             # Quotes are shell syntax anywhere in the word, not only at its
             # ends. Stripping the ends left `"dir"/file` as `dir"/file` --
             # a path that exists nowhere, so a directory the user had
             # GRANTED came back "outside what you may modify". Measured:
             # dir/file and "dir/file" passed, "dir"/file and 'dir'/file
-            # were refused, which punishes exactly the careful quoting a
-            # model writes around a variable. shlex reads the word the way
+            # were refused. shlex reads the word the way
             # the shell will; anything it cannot read as ONE word is left
             # alone, because guessing wider is how a gate stops gating.
             if "'" in tok or '"' in tok:
@@ -3462,9 +3459,9 @@ def _bash_write_targets(cmd: str,
             tok = _HOME_VAR_PREFIX_RE.sub("~", tok, count=1)
             if not tok or tok.startswith("-") or tok.startswith("$"):
                 return
-            for tok in (_shell_expand.brace_expand(tok)
-                        or [_shell_expand.UNLISTABLE]):    # `touch {a,../x}`
-                _add_one(tok, meta)
+            for tok in dict.fromkeys([tok] + [_HOME_VAR_PREFIX_RE.sub("~", w, 1)
+                                     for w in braced or [_shell_expand.UNLISTABLE]]):
+                _add_one(tok, meta)     # as written, and as bash expands it
 
         def _add_one(tok: str, meta: bool) -> None:
             if any(c in tok for c in "*?[]"):        # globs: not a literal path
@@ -3891,7 +3888,8 @@ def _is_ephemeral_sink(path: Path, workspace: Path | None) -> bool:
         if text.startswith("/dev/") or text == "/dev/null":
             return True
         if not (text in _BASH_SCRATCH_EXACT
-                or text.startswith(_BASH_SCRATCH_PREFIXES)):
+                or text.startswith(_BASH_SCRATCH_PREFIXES)
+                ) or _bypass_scope.is_scratch_or_above(text):
             return False
         if _bypass_scope.in_scratch(text):
             return True             # the session's own scratch: a shell root
@@ -27525,6 +27523,8 @@ class _DocToolExecutor:
                 path = Path(target).expanduser()
                 if not path.is_absolute():
                     path = Path(base) / path
+                    if _shell_expand.link_before_dotdot(path):
+                        path = _UNRESOLVED_DIR  # `cd link && cd ..`: not modelled
                 if _is_ephemeral_sink(path, getattr(perms, "workspace", None)):
                     continue
                 path = str(path.resolve(strict=False))
@@ -27696,6 +27696,8 @@ class _DocToolExecutor:
                     )})
                 if not path.is_absolute():
                     path = Path(base) / path
+                    if _shell_expand.link_before_dotdot(path):
+                        path = _UNRESOLVED_DIR  # `cd link && cd ..`: not modelled
                 if _is_ephemeral_sink(path, getattr(perms, "workspace", None)):
                     continue
                 if (getattr(perms, "shell_writes_need_a_person", False)
@@ -32343,6 +32345,7 @@ def _session_scratch_dir() -> str:
     import tempfile
     _SESSION_SCRATCH = tempfile.mkdtemp(prefix="scratch-",
                                         dir=_private_tmp_dir())
+    _bypass_scope.note_scratch(_SESSION_SCRATCH)
     return _SESSION_SCRATCH
 
 

@@ -680,7 +680,7 @@ def test_a_listing_that_does_not_recurse_looks_only_at_names(ws, out):
 
 
 @pytest.mark.parametrize("cmd", [
-    "cut -d/ -f1 notes.txt", "cut -d / -f1 notes.txt",
+    "cut -d/ -f1 notes.txt", "cut -d, -f1 notes.txt",
     "awk -F/ '{{print $1}}' notes.txt", "tr / _ < notes.txt",
     "paste -d/ notes.txt notes.txt", "sort -t/ -k2 notes.txt",
 ])
@@ -701,3 +701,201 @@ def test_a_delimiter_does_not_hide_the_file_after_it(ws, out):
 def test_a_sed_script_that_writes_or_runs_is_not_a_plain_read(out, script):
     cmd = f"sed -n '{script.format(o=out)}' {out}/f"
     assert not B.plain_read(cmd), cmd
+
+
+# --- third review: what cannot be proven falls back to main -----------------
+
+@pytest.mark.parametrize("cmd", [
+    "cut -c1-99 --output-delimiter -d {t}", "cut -c1-99 -- -d {t}",
+    "sort -- -t {t}", "paste -- -d {t}", "column -c 80 -- -s {t}",
+    "awk 1 -F {t}", "cut -d / {t}", "cut -d:x {t}", "awk '{{print}}' -F: {t}",
+])
+def test_a_spaced_or_late_delimiter_value_is_judged_as_a_path(ws, out, cmd):
+    bashrc = _home_file(".bashrc")
+    for target, modes in ((bashrc, ("bypassPermissions", "default",
+                                    "acceptEdits")),
+                          (out / "f", ("default", "acceptEdits"))):
+        line = cmd.format(t=target)
+        assert str(target) in A._bash_outside_reads(line, ws), line
+        for mode in modes:
+            assert _full(_perms(ws, mode), line) is not None, (mode, line)
+
+
+@pytest.fixture
+def links(ws, out):
+    (out / "d").mkdir()
+    (out / "d" / "x.txt").write_text("x\n")
+    _home_file(".bashrc")
+    (ws / "dot").symlink_to(".")
+    (ws / "hl").symlink_to(Path.home())
+    (ws / "data").symlink_to(out / "d")
+    return ws
+
+
+@pytest.mark.parametrize("cmd", [
+    "cd dot/../outside && echo x > new", "cd dot/../.. && echo x > new",
+    "cd hl/../home && cat .bashrc", "cd hl/.. && cat home/.bashrc",
+    "cd -P data && cd .. && echo x > new", "cd -P data && cd .. && cat f",
+    "cd -L hl && cat .bashrc", "cd -P hl && cat .bashrc",
+    "cd {ws}/hl/.. && cat home/.bashrc", "cd {ws}/dot/../.. && echo x > new",
+    "pushd -n data; popd; echo x > new", "pushd -n hl; popd; cat .bashrc",
+    "cd data && cd .. && echo x > ../new",
+])
+def test_a_cd_through_a_link_is_not_modelled(links, cmd):
+    cmd = cmd.format(ws=links)
+    for mode in ("bypassPermissions", "default", "acceptEdits"):
+        assert _full(_perms(links, mode), cmd) is not None, (mode, cmd)
+
+
+@pytest.mark.parametrize("cmd", [
+    "cd sub && cd .. && echo x > new.txt", "cd sub && cat ../notes.txt",
+    "cd build/obj && echo x > ../log.txt", "cd {ws}/sub && cat a.txt",
+])
+def test_a_cd_without_a_link_still_runs(ws, cmd):
+    assert _full(_perms(ws), cmd.format(ws=ws)) is None, cmd
+
+
+def test_a_quoted_brace_expands_as_bash_expands_it():
+    from delfin.agent import shell_expand as S
+    assert S.expand_word("{a,'b,c'}") == ["a", "b,c"]
+    assert S.expand_word("\\{a,b}") == ["{a,b}"]
+    assert S.expand_word("'{a,b}'") == ["{a,b}"]
+    assert S.expand_word("{1'..'3}") == ["{1..3}"]
+    assert S.expand_word('"d{"/{a,../x}') == ["d{/a", "d{/../x"]
+    assert S.expand_word("{a,b}") == ["a", "b"]
+
+
+@pytest.mark.parametrize("cmd", ["cat '{{c,d}}'", 'cat "{{c,d}}"',
+                                 "cat \\{{c,d}}", "echo x > '{{c,d}}'",
+                                 "cat {{a,'{{c,d}}'}}"])
+def test_a_quoted_brace_word_is_judged_as_written(ws, out, cmd):
+    (ws / "{c,d}").symlink_to(_home_file(".bashrc"))
+    (ws / "{e,f}").symlink_to(out / "f")
+    for name, modes in (("{c,d}", ("bypassPermissions", "default")),
+                        ("{e,f}", ("default",))):
+        line = cmd.format().replace("{c,d}", name)
+        for mode in modes:
+            assert _full(_perms(ws, mode), line) is not None, (mode, line)
+
+
+def test_a_swapped_scratch_dir_is_no_root(ws, tmp_path, monkeypatch):
+    scratch = tmp_path / "priv" / "scratch-x"
+    scratch.mkdir(parents=True)
+    monkeypatch.setattr(A, "_SESSION_SCRATCH", str(scratch))
+    assert B.scratch_root() is None             # never recorded
+    B.note_scratch(str(scratch))
+    assert B.in_scratch(scratch / "f") and not B.in_scratch(scratch)
+    perms = _perms(ws, "default")
+    for cmd in (f"rmdir {scratch}", f"rm -r {scratch}",
+                f"mv {scratch} {scratch}.bak", f"rmdir {scratch.parent}"):
+        assert _full(perms, cmd) is not None, cmd
+    scratch.rmdir()
+    scratch.symlink_to(Path.home())
+    _home_file(".bashrc")
+    assert B.scratch_root() is None
+    assert not B.in_scratch(Path.home() / ".bashrc")
+    assert _full(perms, f"cat {scratch}/.bashrc") is not None
+    assert _full(perms, f"echo x > {scratch}/new") is not None
+
+
+def test_a_child_shell_inherits_no_directory_of_ours(monkeypatch):
+    from delfin.agent.scrub import scrubbed_child_env
+    for name in ("PWD", "OLDPWD", "CDPATH"):
+        monkeypatch.setenv(name, "/somewhere")
+    env = scrubbed_child_env(lambda: "/tmp/x")
+    assert not {"PWD", "OLDPWD", "CDPATH"} & set(env)
+
+
+@pytest.mark.parametrize("opt", ["--rec", "--recur", "--recursive",
+                                 "-R", "-lR"])
+def test_any_spelling_of_a_recursive_listing_is_not_shallow(ws, out, opt):
+    (out / "id_rsa").write_text("KEY\n")
+    cmd = f"ls {opt} {out}"
+    assert B.plain_read(cmd) is True, cmd
+    assert _full(_perms(ws), cmd) is not None, cmd
+
+
+@pytest.mark.parametrize("script", ["s/a/b/w ../x", "s/a/b/w ../x/",
+                                    "s,a,b,w /x/f,", "s|a|b|w /x|"])
+def test_a_sed_replacement_holding_its_delimiter_is_not_pure(script):
+    from delfin.agent.shell_words import _sed_script_is_pure
+    assert not _sed_script_is_pure(script), script
+    assert _sed_script_is_pure("s|a/b|c|g") and _sed_script_is_pure("s/a\\/b/c/")
+
+
+def test_past_the_glob_limit_a_read_is_refused(ws, out):
+    from delfin.agent import shell_expand as S
+    many = out / "many"
+    many.mkdir()
+    for i in range(S.GLOB_LIMIT + 1):
+        (many / f"{i}.txt").write_text("x\n")
+    assert S.read_words(f"{many}/*.txt") == [S.UNLISTABLE]
+    assert _full(_perms(ws), f"cat {many}/*.txt") is not None
+
+
+def test_the_refusal_names_the_scratch_dir_not_a_variable(ws):
+    res = A._DocToolExecutor()._gate_bash_read_paths(
+        f"cat /tmp/elsewhere-{os.getpid()}/x", _perms(ws, "default"))
+    assert res is not None and "$TMPDIR" not in res
+    assert f"the session scratch directory {A._session_scratch_dir()}" in res
+
+
+@pytest.mark.parametrize("cmd", [
+    "find . -name '*.py' -not -path './.git/*' | head",
+    "find . -name '*.py' ! -path './.git/*'", "find . -path './.git' -prune -o -print",
+    "find . -iname \"*.TXT\" -o -regex '.*/\\.git/.*'",
+    "find . -wholename './.git/*' -prune -o -name '*.txt' -print",
+    "ls '*.py'", "grep -rn alpha --include='*.txt' .",
+])
+def test_a_quoted_pattern_is_not_a_glob(ws, cmd):
+    (ws / ".git").mkdir()
+    (ws / ".git" / "COMMIT_EDITMSG").write_text("msg\n")
+    (ws / "x.py").write_text("")
+    for mode in ("bypassPermissions", "default", "acceptEdits"):
+        perms = _perms(ws, mode)
+        ex = A._DocToolExecutor()
+        assert ex._gate_bash_read_paths(cmd, perms) is None, (mode, cmd)
+        assert ex._gate_bash_paths(cmd, {}, perms, "") is None, (mode, cmd)
+        # The text gate's own .git rule (as on main) passes `-not -path`.
+        if "-not -path" in cmd or "! -path" in cmd:
+            assert _full(perms, cmd) is None, (mode, cmd)
+
+
+@pytest.mark.parametrize("cmd", [
+    "cat ./.gi?/COMMIT_EDITMSG", "head ./.g*/COMMIT_EDITMSG",
+    "find . -newer ./.gi?/COMMIT_EDITMSG", "cat ~/.ss?/id_*",
+    "cat {o}/id_*", "find {o} -name id_rsa",
+])
+def test_an_unquoted_glob_into_git_or_secrets_is_still_refused(ws, out, cmd):
+    (ws / ".git").mkdir()
+    (ws / ".git" / "COMMIT_EDITMSG").write_text("msg\n")
+    (out / "id_rsa").write_text("KEY\n")
+    _home_file(".ssh/id_ed25519")
+    line = cmd.format(o=out)
+    for mode in ("bypassPermissions", "default", "acceptEdits"):
+        assert _full(_perms(ws, mode), line) is not None, (mode, line)
+
+
+@pytest.mark.parametrize("cmd", ["grep -R KEY {s}", "grep -rR KEY {s}/",
+                                 "grep --dereference-recursive KEY {s}",
+                                 "rg -L KEY {s}", "rg --follow KEY {s}",
+                                 "find -L {s} -type f", "find {s} -follow",
+                                 "du -L {s}", "tree -l {s}"])
+def test_a_recursion_that_follows_links_is_not_a_plain_read(ws, tmp_path,
+                                                            cmd):
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    _home_file(".bashrc")
+    (tree / "hl").symlink_to(Path.home())
+    line = cmd.format(s=tree)
+    assert not B.plain_read(line), line
+    assert _full(_perms(ws), line) is not None, line
+
+
+@pytest.mark.parametrize("cmd", ["cat /proc/self/fd/3/../.bashrc 3< {h}/docs",
+                                 "cat /proc/self/cwd/../x",
+                                 "cat /proc/self/fd/0/../../x"])
+def test_a_proc_link_climbed_out_of_is_not_exempt(ws, cmd):
+    (Path.home() / "docs").mkdir()
+    line = cmd.format(h=Path.home())
+    assert any("/proc/self/" in f for f in A._bash_outside_reads(line, ws)), line
