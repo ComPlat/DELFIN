@@ -21,6 +21,8 @@ from pathlib import Path
 
 import pytest
 
+from conftest import child_env
+
 SCRIPT = (Path(__file__).resolve().parents[1] / "delfin" / "analysis_tools"
           / "pre_gxtb_sp_workflow" / "prescreen.py")
 
@@ -218,7 +220,10 @@ def test_unimportable_delfin_falls_back_to_cpu(tmp_path, cluster):
         (lone / name).write_text((SCRIPT.parent / name).read_text())
     src = _ensemble(tmp_path)
     run = tmp_path / "run"
-    env = dict(os.environ)
+    # child_env is the suite's one sanctioned base for a child start:
+    # private HOME/scratch instead of the real one, no credentials. The
+    # -I -S flags keep site and PYTHONPATH out so the import really fails.
+    env = child_env(tmp_path)
     env.pop("PYTHONPATH", None)
     out = subprocess.run([sys.executable, "-I", "-S", str(staged), "prepare",
                           "--ensemble", str(src),
