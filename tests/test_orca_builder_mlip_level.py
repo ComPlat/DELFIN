@@ -216,3 +216,185 @@ def test_template_round_trip_with_level_mlip(refs):
     assert skipped == []
     assert refs['orca_method'].value == 'PBE0'
     assert refs['orca_method'].options != ['AIMNet2']
+
+
+# -- review A: the preview follows the Level, and SAVE writes what it shows --
+
+
+def test_save_at_mlip_writes_method_block_and_no_basis(refs):
+    refs['orca_level'].value = 'MLIP'
+    refs['orca_job_type'].value = 'OPT FREQ'
+    refs['orca_job_name'].value = 'mlip-preview-a'
+    refs['orca_preview'].value = ''
+    refs['orca_save_btn'].click()
+    job_dir = refs['mlip_calc_dir'] / 'mlip-preview-a'
+    text = (job_dir / 'mlip-preview-a.inp').read_text()
+    assert '! Opt NumFreq ExtOpt' in text
+    assert 'ProgExt "' in text
+    assert '--device cpu' in text
+    assert 'Basis' not in text
+    # Back at DFT, no %method and no ExtOpt survive.
+    refs['orca_level'].value = 'DFT'
+    refs['orca_job_name'].value = 'mlip-preview-a-dft'
+    refs['orca_save_btn'].click()
+    dft_text = (job_dir.parent / 'mlip-preview-a-dft'
+                / 'mlip-preview-a-dft.inp').read_text()
+    assert 'ExtOpt' not in dft_text
+    assert '%method' not in dft_text
+    assert 'ProgExt' not in dft_text
+
+
+# -- review B: no empty %geom accumulates, and the matcher knows one form --
+def test_refresh_does_not_accumulate_geom_blocks(refs):
+    refs['orca_level'].value = 'MLIP'
+    refs['orca_job_type'].value = 'OPT'
+    refs['orca_preview'].value = ''
+    refs['orca_level'].value = 'DFT'
+    # Three refreshes through the same path the dropdowns drive.
+    for _ in range(3):
+        refs['orca_charge'].value = refs['orca_charge'].value + 0
+        refs['orca_pal'].value = 4
+        refs['orca_maxcore'].value = 800
+        refs['orca_level'].value = 'MLIP'
+        refs['update_orca_preview']()
+        refs['orca_level'].value = 'DFT'
+    text = refs['orca_preview'].value
+    assert text.count('%geom') == 0
+    # And exactly one at OPTTS, where the measured Hessian lines belong.
+    refs['orca_level'].value = 'MLIP'
+    refs['orca_job_type'].value = 'OPTTS'
+    refs['update_orca_preview']()
+    assert refs['orca_preview'].value.count('%geom') == 1
+
+
+# -- review C: reset at MLIP does not raise, and lands on DFT --
+def test_reset_at_mlip_restores_dft(refs):
+    refs['orca_level'].value = 'MLIP'
+    refs['reset_orca_builder']()
+    assert refs['orca_level'].value == 'DFT'
+    assert refs['orca_method'].value == 'PBE0'
+    assert refs['orca_basis'].disabled is False
+    assert 'PBE0' in list(refs['orca_method'].options)
+
+
+# -- review D: an MLIP template twice keeps the DFT functional a functional --
+def test_mlip_template_twice_then_dft_restores_the_functional(refs):
+    refs['orca_method'].value = 'PBE0'
+    refs['apply_template_payload'](
+        {'level': 'MLIP', 'method': 'AIMNet2', 'job_type': 'OPT'})
+    refs['apply_template_payload'](
+        {'level': 'MLIP', 'method': 'AIMNet2', 'job_type': 'OPT'})
+    assert refs['editor_state']['dft_functional'] != 'AIMNet2'
+    refs['orca_level'].value = 'DFT'
+    assert refs['orca_method'].value == 'PBE0'
+
+
+# -- review E: a DFT suffix typed after the auto line is dropped at MLIP --
+def test_dft_suffix_is_dropped_at_mlip_with_a_note(refs):
+    refs['orca_level'].value = 'DFT'
+    refs['orca_preview'].value = '! Opt TightSCF def2/J\n\n* xyz 0 1\n O 0 0 0\n H 0 0 0\n*\n'
+    refs['orca_level'].value = 'MLIP'
+    line = next(line for line in refs['orca_preview'].value.splitlines()
+                if line.startswith('!'))
+    assert 'def2/J' not in line
+    assert 'TightSCF' not in line
+    assert 'ExtOpt' in line
+    note = refs['orca_level_note'].value
+    assert 'def2/J' in note or 'TightSCF' in note
+
+
+# -- review F/G: the Level note carries the solvent meaning and the hint --
+def test_level_note_names_alpb_solvent_at_mlip(refs):
+    refs['orca_solvation_type'].value = 'CPCM'
+    refs['orca_solvent'].value = 'water'
+    refs['orca_level'].value = 'MLIP'
+    note = refs['orca_level_note'].value
+    assert 'xTB-ALPB' in note
+
+
+def test_level_note_names_the_install_hint_without_progext(refs, monkeypatch):
+    monkeypatch.setattr(tab_orca_builder, 'resolve_progext',
+                        lambda _backend: '')
+    refs['editor_state']['mlip_paths'] = None
+    refs['orca_level'].value = 'MLIP'
+    note = refs['orca_level_note'].value
+    assert 'orca-mlips not found' in note
+    assert 'DELFIN_ORCA_MLIPS_PYTHON' in note
+
+
+# -- review H: the job type survives the Level switch --
+def test_job_type_survives_the_level_round_trip(refs):
+    refs['orca_job_type'].value = 'OPT FREQ'
+    refs['orca_level'].value = 'MLIP'
+    assert refs['orca_job_type'].value == 'OPT FREQ'
+    refs['orca_level'].value = 'DFT'
+    assert refs['orca_job_type'].value == 'OPT FREQ'
+    assert refs['orca_job_type'].value in list(refs['orca_job_type'].options)
+
+
+# -- review I: provenance before the .inp, so a refusal leaves no orphan --
+def test_save_refusal_leaves_no_input_behind(refs, monkeypatch):
+    monkeypatch.setattr(tab_orca_builder, 'resolve_progext',
+                        lambda _backend: '')
+    refs['editor_state']['mlip_paths'] = None
+    refs['orca_level'].value = 'MLIP'
+    refs['orca_job_name'].value = 'mlip-orphan'
+    refs['orca_save_btn'].click()
+    job_dir = refs['mlip_calc_dir'] / 'mlip-orphan'
+    assert not (job_dir / 'mlip-orphan.inp').exists()
+    assert not (job_dir / 'mlip_method_provenance.json').exists()
+
+
+# -- review J: the refusal messages are said, not silent --
+def test_metal_refusal_prints_the_message(refs, capsys):
+    refs['orca_coords'].value = IRON
+    refs['editor_state']['mlip_paths'] = None
+    refs['orca_level'].value = 'MLIP'
+    refs['orca_job_name'].value = 'mlip-iron-said'
+    refs['orca_save_btn'].click()
+    out = capsys.readouterr().out
+    assert 'Error' in out
+    assert 'AIMNet2' in out or 'element' in out
+    assert not (refs['mlip_calc_dir'] / 'mlip-iron-said'
+                / 'mlip-iron-said.inp').exists()
+
+
+def test_missing_progext_refusal_prints_the_hint(refs, monkeypatch, capsys):
+    monkeypatch.setattr(tab_orca_builder, 'resolve_progext',
+                        lambda _backend: '')
+    refs['editor_state']['mlip_paths'] = None
+    refs['orca_level'].value = 'MLIP'
+    refs['orca_job_name'].value = 'mlip-noprogram-said'
+    refs['orca_save_btn'].click()
+    out = capsys.readouterr().out
+    assert 'orca-mlips not found' in out
+    assert 'DELFIN_ORCA_MLIPS_PYTHON' in out
+
+
+# -- review J: the template round trip goes through collect -> apply --
+def test_template_round_trip_through_collect_and_apply(refs):
+    refs['orca_level'].value = 'MLIP'
+    refs['orca_job_type'].value = 'OPT FREQ'
+    refs['orca_solvent'].value = 'water'
+    payload = refs['collect_template_payload']()
+    assert payload['level'] == 'MLIP'
+    # A fresh tab state, then apply: level first, method valid after it.
+    refs['orca_level'].value = 'DFT'
+    skipped = refs['apply_template_payload'](payload)
+    assert skipped == []
+    assert refs['orca_level'].value == 'MLIP'
+    assert refs['orca_method'].value == 'AIMNet2'
+    assert refs['orca_job_type'].value == 'OPT FREQ'
+
+
+# -- review J: CHECK INP says it skips MLIP inputs --
+def test_check_inp_skips_mlip_inputs_with_a_note(refs):
+    refs['orca_level'].value = 'MLIP'
+    refs['orca_check_btn'].click()
+    out = ''
+    # The note is printed through the guarded output; read it back.
+    if hasattr(refs['orca_output'], 'outputs'):
+        for out_item in refs['orca_output'].outputs:
+            out += str(out_item)
+    assert 'CHECK INP prueft keine MLIP-Eingaben' in out or \
+        'CHECK INP pr\u00fcft keine MLIP-Eingaben' in out
