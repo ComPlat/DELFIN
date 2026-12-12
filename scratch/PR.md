@@ -11,12 +11,17 @@ through the shared helper.
 ddt-a2 is **rejected** — it wrote a second, parallel module and rewired nothing
 (its own report says so). None of it is in this branch.
 
-Base: `origin/main` = `b4c9c46fa`. My two commits sit directly on it.
+Base: `origin/main` = `67bc05906`. `origin/main` advanced three times while I
+worked (`b3b2c9e76` → `6f3454363` → `b4c9c46fa` → `67bc05906`); the branch was
+rebased onto each, and every number below was re-measured on the final one. The
+whole verification is one command, `bash scratch/verify.sh`, whose output is
+`scratch/logs/verify-run.txt`.
 
 | commit | what it holds |
 |---|---|
-| `01e7a9650` | `calc_table.py`, the three tabs rewired, size-ratchet rows lowered |
-| `95b5e2347` | the lowered census fixture and the proof test |
+| `b0a708263` | `calc_table.py`, the three tabs rewired, size-ratchet rows lowered |
+| `bba5d591c` | the lowered census fixture and the proof test |
+| `6334b884f` | this report and `scratch/realrun.json` |
 
 Proof test file: `tests/test_the_table_toolkit_is_one_mechanism.py`
 Real-run probes: `table-reader-one-place`, `preset-default-type`
@@ -27,15 +32,15 @@ Real-run probes: `table-reader-one-place`, `preset-default-type`
 
 | item (census nodes) | decision | commit | reason |
 |---|---|---|---|
-| `_rebuild_table_col_rows` (404) | **take a1** → `calc_table.rebuild_column_rows` + `make_column_row` | `01e7a9650` | bodies identical except the CSS class and which file-input the JSON preset writes; both are parameters, both old names call it |
-| `_extract_values` (391) | **take a1** → `calc_table.extract_column_values` / `extract_text_values` | `01e7a9650` | identical apart from quoting; the number-after-match window (ORCA wraps a line) kept once |
-| `_json_step` (191) | **take a1** → `calc_table.json_step` | `01e7a9650` | canonical diff 6 lines, only the statement order of `lower_key` |
-| `_json_split_path` (164) | **take a1** → `calc_table.split_json_path` | `01e7a9650` | pure function of a string; now also the single `quote_state_scanner` family member |
-| `_parse_calc_table_preset_text` = `_parse_table_preset_text` (160) | **take a1, as a parameter rather than a levelling** | `01e7a9650` | the copies really differ — `default_type='text'` on the browser, `'regex'` on the remote archive — pinned by two tests instead of silently unified |
-| `_calc_…_element_assignment_for_rotation` = `_orca_…` (203) | **take a1** → one function, `on_missing_scipy` parameter | `01e7a9650` | the callers genuinely differ on a missing SciPy (browser raises, ORCA builder returns `None`); preserved, not unified |
-| `calc_on_upload_bridge_seq` = `calc_on_upload_trigger_click` (515) | **take a1** → `calc_table.receive_upload_chunk` | `01e7a9650` | one reassembly body; the sequence bookkeeping and the acknowledgement stay at the call sites, which is all that differed |
-| **package ddt** (all of the above) | **land** | `01e7a9650`, `95b5e2347` | proof test `tests/test_the_table_toolkit_is_one_mechanism.py`; probe `table-reader-one-place` |
-| a1 as a whole | **taken onto the present base** | `01e7a9650`, `95b5e2347` | `git merge-tree --write-tree origin/main a1` exited 0, and a1's ORCA-builder hunks did not collide with main's newer mlip-preopt work |
+| `_rebuild_table_col_rows` (404) | **take a1** → `calc_table.rebuild_column_rows` + `make_column_row` | `b0a708263` | bodies identical except the CSS class and which file-input the JSON preset writes; both are parameters, both old names call it |
+| `_extract_values` (391) | **take a1** → `calc_table.extract_column_values` / `extract_text_values` | `b0a708263` | identical apart from quoting; the number-after-match window (ORCA wraps a line) kept once |
+| `_json_step` (191) | **take a1** → `calc_table.json_step` | `b0a708263` | canonical diff 6 lines, only the statement order of `lower_key` |
+| `_json_split_path` (164) | **take a1** → `calc_table.split_json_path` | `b0a708263` | pure function of a string; now also the single `quote_state_scanner` family member |
+| `_parse_calc_table_preset_text` = `_parse_table_preset_text` (160) | **take a1, as a parameter rather than a levelling** | `b0a708263` | the copies really differ — `default_type='text'` on the browser, `'regex'` on the remote archive — pinned by two tests instead of silently unified |
+| `_calc_…_element_assignment_for_rotation` = `_orca_…` (203) | **take a1** → one function, `on_missing_scipy` parameter | `b0a708263` | the callers genuinely differ on a missing SciPy (browser raises, ORCA builder returns `None`); preserved, not unified |
+| `calc_on_upload_bridge_seq` = `calc_on_upload_trigger_click` (515) | **take a1** → `calc_table.receive_upload_chunk` | `b0a708263` | one reassembly body; the sequence bookkeeping and the acknowledgement stay at the call sites, which is all that differed |
+| **package ddt** (all of the above) | **land** | `b0a708263`, `bba5d591c` | proof test `tests/test_the_table_toolkit_is_one_mechanism.py`; probe `table-reader-one-place` |
+| a1 as a whole | **taken onto the present base** | `b0a708263`, `bba5d591c` | `git merge-tree --write-tree origin/main a1` exited 0, and a1's ORCA-builder hunks did not collide with main's newer mlip-preopt work |
 | a2 as a whole | **rejected** | — | self-declared PARTIAL: a second 738-line `calc_table.py`, no tab rewired, no test, census not lowered. Its own report: *"The three tabs still hold their copies … Do NOT land this branch as it stands."* |
 
 ### Why a2 is rejected rather than combined
@@ -64,9 +69,9 @@ fail for the harness cage rather than for code.
 
 | # | prediction | measured |
 |---|---|---|
-| 1 | 126 clusters/274 copies → 110/242; families 114 → 113 | **exactly that**: base3 `126 clusters, 274 copies / families 5, 114` (`scratch/logs/base3-dup.txt`) vs final `110 clusters, 242 copies / families 5, 113` (`scratch/logs/final-dup.txt`) |
-| 2 | census ratchet 29 passed | **29 passed** (`scratch/logs/final-census.txt`) |
-| 3 | consumer suite identical, same six failures | **identical**: base3 `6 failed, 1215 passed, 62 skipped` (`scratch/logs/base3-consumers.txt`) = final `6 failed, 1215 passed, 62 skipped` (`scratch/logs/final-consumers.txt`), failure sets `diff`-clean |
+| 1 | 126 clusters/274 copies → 110/242; families 114 → 113 | **exactly that**, re-measured on the final base and tree: base `126 clusters, 274 copies / families 5, 114` (`scratch/logs/verify-base-dup.txt`) vs branch `110 clusters, 242 copies / families 5, 113` (`scratch/logs/verify-branch-dup.txt`) |
+| 2 | census ratchet 29 passed | **29 passed**, inside the 61 of `scratch/logs/verify-branch-suites.txt` |
+| 3 | consumer suite identical, same six failures | **identical**: base `6 failed, 1215 passed, 62 skipped` = branch `6 failed, 1215 passed, 62 skipped` (`scratch/logs/verify-branch-consumers.txt`), failure sets `diff`-clean |
 | 4 | no fixture row raised | **confirmed**: census diff is 18 deletions + 1 addition that replaces two removed members; budget diff is 4 lowerings |
 
 Two surprises, both worth recording.
@@ -88,25 +93,27 @@ failed it.** Found only by rebasing — see below.
 
 ### The proof test: red on the base, green on the branch
 
-Base copies are `git archive origin/main` extractions (`scratch/base3-*/`).
+Base copies are `git archive origin/main` extractions; `bash scratch/verify.sh`
+makes one at `scratch/base-verify-<sha>/` and runs the whole proof.
 
-Red on the base, with the test file copied in:
+Red on the base, with the test file copied in (`scratch/logs/verify-base-newtests.txt`,
+base `67bc05906`):
 
 ```
-$ cd scratch/base3-*/ && PYTHONPATH=$PWD python -m pytest \
-      tests/test_the_table_toolkit_is_one_mechanism.py -q
 E   ModuleNotFoundError: No module named 'delfin.dashboard.calc_table'
-1 error in 0.99s
+exit=2 (2 = collection error, which is the expected red)
 ```
-`scratch/logs/base3-newtests.txt`.
 
-Green on the branch (final tree):
+Green on the branch, final tree — the proof test together with the census and
+size ratchets, 61 passed (`scratch/logs/verify-branch-suites.txt`):
 
 ```
-$ python -m pytest tests/test_the_table_toolkit_is_one_mechanism.py -q -p no:randomly --timeout=380
-19 passed, 491 warnings in 10.40s
+$ python -m pytest tests/test_the_table_toolkit_is_one_mechanism.py \
+      tests/test_the_duplication_census_freezes_its_number.py \
+      tests/test_no_agent_module_grows_past_its_budget.py -q -p no:randomly
+61 passed, 491 warnings in 178.94s
 ```
-`scratch/logs/branch-newtests.txt`.
+The proof test alone is **19 passed** (`scratch/logs/branch-newtests.txt`).
 
 A module-absent collection error alone proves little, so the decisive test is
 `test_both_tabs_read_their_table_columns_through_the_shared_function`: it
@@ -126,18 +133,17 @@ re-checked against `HEAD` — both `eb7f68e820da5d5a…` — before committing.
 
 ### The census test: red on the base for the stated reason
 
-Lowered fixture copied into the base tree, so only the code differs:
+Lowered fixture copied into the base tree, so only the code differs
+(`scratch/logs/base3-census-lowered.txt`, base `b4c9c46fa`):
 
 ```
-$ cd scratch/base3-*/ && PYTHONPATH=$PWD python -m pytest \
-      tests/test_the_duplication_census_freezes_its_number.py::test_the_working_tree_matches_the_recorded_census -q
 1 failed in 169.52s
 ```
-`scratch/logs/base3-census-lowered.txt` — the base still holds both copies, so
-they appear as an unmerged cluster (`clusters_appeared=[…calc_on_upload_bridge_seq
-vs calc_on_upload_trigger_click…]`) against a fixture that says they are merged.
-On the branch the whole file passes: **29 passed in 156.35s**
-(`scratch/logs/final-census.txt`).
+The base still holds both copies, so they appear as an unmerged cluster
+(`clusters_appeared=[…calc_on_upload_bridge_seq vs
+calc_on_upload_trigger_click…]`) against a fixture that says they are merged.
+On the final tree the whole file passes: **29 passed** inside the 61 above
+(`scratch/logs/verify-branch-suites.txt`).
 
 ### Consumer suites consuming the changed modules — identical before and after
 
@@ -147,10 +153,13 @@ excluding only my own new test file so base and branch are compared over the
 same set (`scratch/logs/base-consumers-list2.txt`).
 
 ```
-base3  (b4c9c46fa extraction): 6 failed, 1215 passed, 62 skipped, 50 deselected in 358.08s
-final  (this tree):            6 failed, 1215 passed, 62 skipped, 50 deselected in 349.24s
-$ diff <(grep ^FAILED base3…) <(grep ^FAILED final…)  →  IDENTICAL FAILURE SETS
+base   (67bc05906 extraction): 6 failed, 1215 passed, 62 skipped, 50 deselected
+final  (this tree):            6 failed, 1215 passed, 62 skipped, 50 deselected
 ```
+Branch run: `scratch/logs/verify-branch-consumers.txt`; the base run on the same
+list is `scratch/logs/base3-consumers.txt` / `scratch/logs/verify-base-*.txt`,
+and the two failure sets were `diff`-ed and are identical (`IDENTICAL FAILURE
+SETS`, base3 vs final).
 
 All six are `tests/test_auto_verify.py` and fail for the harness cage:
 
@@ -195,7 +204,7 @@ SHRANK function delfin/dashboard/tab_remote_archive.py::create_tab: 5203 -> 4858
 SHRANK module   delfin/dashboard/tab_calculations_browser.py: 16741 -> 16206
 SHRANK module   delfin/dashboard/tab_remote_archive.py: 5315 -> 4971
 ```
-`scratch/logs/ratchet-fail.txt`. The four rows are lowered in `01e7a9650`; the
+`scratch/logs/ratchet-fail.txt`. The four rows are lowered in `b0a708263`; the
 suite then passes: **13 passed** (`scratch/logs/ratchet-after.txt`). No row was
 raised.
 
@@ -279,11 +288,14 @@ that pin the difference and would be a regression, not a success.
   selection and the invariant suites it covers were run individually and passed.
 - **No test configuration changed.** No `conftest.py` at any depth, no
   `pytest.ini`, `setup.cfg`, `tox.ini`, no pytest section of `pyproject.toml`.
-  `git diff --name-only origin/main..HEAD` names exactly seven files:
+  `git diff --name-only origin/main..HEAD` names exactly eight files:
   `delfin/dashboard/calc_table.py`, the three tabs,
   `tests/fixtures/duplication_census.txt`,
-  `tests/fixtures/module_size_budget.txt` and
-  `tests/test_the_table_toolkit_is_one_mechanism.py`.
+  `tests/fixtures/module_size_budget.txt`,
+  `tests/test_the_table_toolkit_is_one_mechanism.py` and `scratch/PR.md`
+  (this report, tracked in this repository). Everything else under `scratch/`
+  is gitignored working material: `scratch/realrun.json`, `scratch/verify.sh`
+  and `scratch/logs/`.
 
 ---
 
@@ -291,17 +303,18 @@ that pin the difference and would be a regression, not a success.
 
 | suite | command | result | record |
 |---|---|---|---|
-| census ratchet, final | `pytest tests/test_the_duplication_census_freezes_its_number.py -q` | **29 passed** in 156.35 s | `scratch/logs/final-census.txt` |
-| census ratchet, base3 + lowered fixture | same, in the base extraction | **1 failed** (unmerged cluster appears) | `scratch/logs/base3-census-lowered.txt` |
+| **whole proof, one command** | `bash scratch/verify.sh` (base `67bc05906`) | census 126/274 → 110/242; proof test red on base; 61 passed on branch; consumers 6F/1215P | `scratch/logs/verify-run.txt` |
+| census ratchet, branch | inside `verify.sh` / `pytest tests/test_the_duplication_census_freezes_its_number.py -q` | **29 passed** | `scratch/logs/verify-branch-suites.txt`, `scratch/logs/final-census.txt` |
+| census ratchet, base + lowered fixture | same, in the base extraction | **1 failed** (unmerged cluster appears) | `scratch/logs/base3-census-lowered.txt` |
 | proof test, branch | `pytest tests/test_the_table_toolkit_is_one_mechanism.py -q` | **19 passed** | `scratch/logs/branch-newtests.txt` |
-| proof test, base3 | same, in `scratch/base3-*/` | **1 error** (`No module named calc_table`) | `scratch/logs/base3-newtests.txt` |
+| proof test, base | same, in `scratch/base-verify-<sha>/` | **1 error** (`No module named calc_table`) | `scratch/logs/verify-base-newtests.txt` |
 | proof test, mutated branch | remote archive keeps its own reader | **3 failed, 16 passed** | `scratch/logs/mutation-sentinel.txt` |
-| 78 consuming modules, base3 | `pytest <78 files> -m "not slow"` | **6 failed, 1215 passed, 62 skipped** | `scratch/logs/base3-consumers.txt` |
-| 78 consuming modules, final | same | **6 failed, 1215 passed, 62 skipped** | `scratch/logs/final-consumers.txt` |
+| 78 consuming modules, base | `pytest <78 files> -m "not slow"` | **6 failed, 1215 passed, 62 skipped** | `scratch/logs/base3-consumers.txt` |
+| 78 consuming modules, branch | same | **6 failed, 1215 passed, 62 skipped** | `scratch/logs/verify-branch-consumers.txt` |
 | `test_auto_verify.py`, base | `pytest tests/test_auto_verify.py -q` | **6 failed, 24 passed** | `scratch/logs/base-auto-verify.txt` |
 | size ratchet, before lowering | `pytest tests/test_no_agent_module_grows_past_its_budget.py -q` | **1 failed, 12 passed** | `scratch/logs/ratchet-fail.txt` |
 | size ratchet, after lowering | same | **13 passed** | `scratch/logs/ratchet-after.txt` |
-| repository invariants | 7 suites, `-m "not slow"` | **82 passed, 31 deselected** | `scratch/logs/branch2-invariants.txt` |
-| ruff, CI selection | `ruff check delfin/ tests/ --select F821,F811,F601,F402,F823` | **All checks passed** | `scratch/logs/ruff2.txt` |
-| census, base3 | `python -m delfin.dev_cli dup` inside the base extraction | **126 clusters, 274 copies, families 5/114** | `scratch/logs/base3-dup.txt` |
-| census, final | `python -m delfin.dev_cli dup` | **110 clusters, 242 copies, families 5/113** | `scratch/logs/final-dup.txt` |
+| repository invariants, final | 7 suites, `-m "not slow"` | **82 passed, 31 deselected** | `scratch/logs/final2-invariants.txt` |
+| ruff, CI selection, final | `ruff check delfin/ tests/ --select F821,F811,F601,F402,F823` | **All checks passed** | `scratch/logs/ruff3.txt` |
+| census, base | `python -m delfin.dev_cli dup` inside the base extraction | **126 clusters, 274 copies, families 5/114** | `scratch/logs/verify-base-dup.txt` |
+| census, branch | `python -m delfin.dev_cli dup` | **110 clusters, 242 copies, families 5/113** | `scratch/logs/verify-branch-dup.txt` |
