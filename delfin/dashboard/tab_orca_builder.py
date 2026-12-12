@@ -34,6 +34,12 @@ from delfin.mlp_tools.orca_mlips import resolve_progext, detect_orca_mlips
 from delfin.qm_runtime import find_tool_executable
 from delfin.utils import get_git_commit_info
 from delfin.agent.state_file import write_json_atomic
+from .mlip_method import (
+    LEVELS, MLIP_MODELS, MLIP_JOB_TYPES,
+    check_method, ext_params, geom_lines,
+    keyword_line as mlip_keyword_line, method_block,
+    provenance as mlip_method_provenance, solvent_params,
+)
 from .mlip_preopt import (
     build_inputs, check, preview_text as mlip_preview_text,
     provenance as mlip_provenance,
@@ -324,6 +330,13 @@ def create_tab(ctx):
     orca_multiplicity = widgets.BoundedIntText(value=1, min=1, max=20,
                                                description='Multiplicity:',
                                                layout=widgets.Layout(width='250px'), style=ws)
+    # The Level selector stands in front of the method: at MLIP the whole
+    # job runs on the model, so the functional is not part of the input and
+    # the DFT-only dropdowns are greyed out rather than hidden -- what the
+    # job will not use is still said, and switching back restores it.
+    orca_level = widgets.Dropdown(
+        options=list(LEVELS), value='DFT', description='Level:',
+        layout=widgets.Layout(width='250px'), style=ws)
     orca_method = widgets.Dropdown(options=method_options, value='PBE0',
                                    description='Method:',
                                    layout=widgets.Layout(width='250px'), style=ws)
@@ -500,6 +513,9 @@ def create_tab(ctx):
         'numbering_check_block_idx': 1,
         'numbering_view_step': 0,
         'mlip_paths': None,
+        # Level switch: the DFT choices, kept so MLIP can restore them.
+        'dft_functional': orca_method.value,
+        'dft_job_types': list(orca_job_type.options),
     }
 
     # -- the structure editor -------------------------------------------
@@ -877,6 +893,14 @@ def create_tab(ctx):
         orca_apply_numbering_btn.disabled = not has_fix
 
     def _build_keyword_line():
+        if orca_level.value == 'MLIP':
+            # The measured MLIP line for the job type: no functional, no
+            # basis, no dispersion -- none of it is part of an all-MLIP
+            # input, and putting it there would silently run DFT words.
+            try:
+                return mlip_keyword_line(orca_job_type.value)
+            except ValueError:
+                return '! ExtOpt'
         keywords = [orca_method.value, orca_job_type.value, orca_basis.value]
         if orca_dispersion.value != 'None':
             keywords.append(orca_dispersion.value)
@@ -888,6 +912,47 @@ def create_tab(ctx):
         if orca_solvation_type.value != 'None':
             keywords.append(f'{orca_solvation_type.value}({orca_solvent.value})')
         return '! ' + ' '.join(keywords)
+
+    # -- Level: DFT vs MLIP ----------------------------------------------
+    # At MLIP the whole job runs on the model, so the functional is not part
+    # of the input: the method shows the model only, the DFT-only dropdowns
+    # are greyed out rather than hidden, and a switch back restores the
+    # functional the user had. The pre-opt checkbox stays off: no
+    # Voroptimierung is needed when the whole job already runs on the MLIP.
+
+    _MLIP_LEVEL_NOTE = ('Bei Level MLIP l\u00e4uft der ganze Job auf dem '
+                        'MLIP - keine Voroptimierung n\u00f6tig.')
+
+    def _mlip_job_type_options():
+        """Job types MLIP covers, filtered to the ones the builder offers."""
+        return [jt for jt in MLIP_JOB_TYPES
+                if jt in list(orca_job_type.options)]
+
+    def _set_level(level):
+        """Apply one Level: method options, greyed-out DFT fields, note."""
+        if level == 'MLIP':
+            state['dft_functional'] = orca_method.value
+            orca_method.options = list(MLIP_MODELS)
+            orca_method.value = next(iter(MLIP_MODELS))
+            orca_job_type.options = _mlip_job_type_options()
+            orca_job_type.value = (
+                orca_job_type.value
+                if orca_job_type.value in MLIP_JOB_TYPES else 'OPT')
+            for w in (orca_basis, orca_dispersion, orca_ri,
+                      orca_aux_basis, orca_autoaux):
+                w.disabled = True
+            orca_mlip_preopt.disabled = True
+            orca_mlip_preopt.value = False
+            orca_mlip_note.value = _MLIP_LEVEL_NOTE
+        else:
+            orca_method.options = method_options
+            orca_method.value = state.get('dft_functional', 'PBE0')
+            orca_job_type.options = list(state['dft_job_types'])
+            for w in (orca_basis, orca_dispersion, orca_ri,
+                      orca_aux_basis, orca_autoaux):
+                w.disabled = False
+            orca_mlip_preopt.disabled = False
+            orca_mlip_note.value = ''
 
     def _build_output_block():
         lines = []
@@ -1092,6 +1157,37 @@ def create_tab(ctx):
             progext=paths['progext'], xtb_cmd=paths['xtb_cmd'],
             device='cpu', backend='aimnet2')
 
+    def _mlip_method_check():
+        """check_method for the current job, or None at DFT.
+
+        Errors block save/submit; warnings are shown but do not block.
+        """
+        if orca_level.value != 'MLIP':
+            return None
+        elements = _input_structure_elements()
+        verdict = check_method(
+            orca_method.value, orca_job_type.value, elements,
+            orca_charge.value, orca_multiplicity.value)
+        if not verdict.ok:
+            for error in verdict.errors:
+                print(f'Error: {error}')
+            return None
+        for warning in verdict.warnings:
+            print(f'Warning: {warning}')
+        return verdict
+
+    def _mlip_method_provenance_record(job_type):
+        """The mlip_method provenance record for the input being saved."""
+        paths = _mlip_paths(fresh=True)
+        detected = detect_orca_mlips()
+        solvent_info = solvent_params(
+            orca_solvent.value if orca_solvation_type.value != 'None' else None,
+            paths.get('xtb_cmd'))
+        return mlip_method_provenance(
+            orca_method.value, job_type, paths['progext'],
+            detected.get('version') or None, 'cpu', solvent_info,
+            xtb_cmd=paths.get('xtb_cmd'))
+
     def _mlip_provenance_record():
         parsed = read_final_input(_mlip_final_text())
         paths = _mlip_paths()
@@ -1122,6 +1218,27 @@ def create_tab(ctx):
         return (f'# Held in the editor on {blocks[shown][0]}, while this\n'
                 f'# input reads {blocks[0][0]}. Check the atom numbers.\n')
 
+    def _build_method_block():
+        """The %method block at MLIP, or '' at DFT or without a usable ProgExt.
+
+        ProgExt must be absolute (orca-mlips resolves it from its own working
+        directory), so an unusable one is not written at all: ORCA would fail
+        on the input rather than silently run something else. SAVE and
+        SUBMIT refuse first -- this helper builds only what is safe.
+        """
+        if orca_level.value != 'MLIP':
+            return ''
+        paths = _mlip_paths(fresh=True)
+        progext = paths.get('progext')
+        if not _mlip_progext_usable(progext):
+            return ''
+        solvent_info = solvent_params(
+            orca_solvent.value if orca_solvation_type.value != 'None' else None,
+            paths.get('xtb_cmd'))
+        params = ext_params('AIMNet2', solvent_info,
+                            paths.get('xtb_cmd'), 'cpu')
+        return method_block(progext, params)
+
     def _build_geom_block():
         """One %geom, carrying whatever wants to be in it.
 
@@ -1131,6 +1248,22 @@ def create_tab(ctx):
         """
         wants_ts = 'OPTTS' in str(orca_job_type.value or '').upper()
         held = _build_constraints_block()
+        if orca_level.value == 'MLIP':
+            # Measured on real ORCA 6.1.1 (SLURM 9383659): Calc_Hess alone
+            # aborts in orca_propint -- both lines are required, in ONE block.
+            ts_lines = geom_lines(orca_job_type.value) \
+                if orca_job_type.value in MLIP_JOB_TYPES else []
+            if held:
+                body = held.split('%geom Constraints\n', 1)
+                note = body[0] if len(body) == 2 else ''
+                inside = ['  Constraints'] + [
+                    line for line in body[1].splitlines()
+                    if line.strip() and line.strip() != 'end'] + ['  end'] \
+                    if len(body) == 2 else []
+                head = ''.join(f'\n  {line}\n' for line in ts_lines)
+                return note + '%geom\n' + head + '\n'.join(inside) + '\nend'
+            return '%geom\n' + ''.join(
+                f'  {line}\n' for line in ts_lines) + 'end'
         if not wants_ts:
             return held
         note = ''
@@ -1236,10 +1369,13 @@ def create_tab(ctx):
         maxcore_line = f'%maxcore {orca_maxcore.value}'
         output_block = _build_output_block()
         constraints_block = _build_geom_block()
+        method_block_text = _build_method_block()
         coord_block = _build_coord_block()
         inp = f'{keyword_line}\n\n{pal_block}\n\n{maxcore_line}\n'
         if output_block:
             inp += f'\n{output_block}\n'
+        if method_block_text:
+            inp += f'\n{method_block_text}\n'
         if constraints_block:
             inp += f'\n{constraints_block}\n'
         inp += f'\n{coord_block}\n'
@@ -1284,6 +1420,7 @@ def create_tab(ctx):
             orca_coords.value = ''
             orca_charge.value = 0
             orca_multiplicity.value = 1
+            orca_level.value = 'DFT'
             orca_method.value = 'PBE0'
             orca_job_type.value = 'OPT'
             orca_basis.value = 'def2-SVP'
@@ -2317,6 +2454,16 @@ def create_tab(ctx):
         # Ticked and allowed -> two inputs are saved, not the preview: the
         # MLIP run first, then the user's own job reading its geometry. The
         # MLIP part is never written into the preview itself.
+        # Level MLIP: the whole job runs on the model, so refuse what the
+        # model cannot run before anything is written, and record what
+        # the job was built with beside it.
+        if orca_level.value == 'MLIP':
+            if _mlip_method_check() is None:
+                return None
+            paths = _mlip_paths(fresh=True)
+            if not _mlip_progext_usable(paths.get('progext')):
+                print('Error: ' + _mlip_install_hint())
+                return None
         mlip_inputs = None
         if orca_mlip_preopt.value and not orca_mlip_preopt.disabled:
             # Look again for what was missing: xtb installed after the tick
@@ -2345,6 +2492,16 @@ def create_tab(ctx):
 
         inp_path = job_dir / f'{safe_job_name}.inp'
         inp_path.write_text(inp_content)
+
+        if orca_level.value == 'MLIP':
+            try:
+                record = _mlip_method_provenance_record(
+                    orca_job_type.value)
+            except ValueError as exc:
+                print(f'Error: MLIP provenance could not be built: {exc}')
+                return None
+            write_json_atomic(job_dir / 'mlip_method_provenance.json',
+                              record)
 
         if mlip_inputs is not None:
             mlip_inp = job_dir / mlip_inputs.mlip_name
@@ -2589,6 +2746,12 @@ def create_tab(ctx):
             _mlip_refresh(fresh=True)
             print('Note: the MLIP pre-run itself ('
                   f'{_mlip_safe_job_name()}_mlip.inp) is not checked here.')
+        if orca_level.value == 'MLIP':
+            # orca-mlips is not started by CHECK INP: the check runs ORCA
+            # directly, and an ExtOpt input is plugin-driven from its first
+            # keyword. Say so rather than pretend to have checked it.
+            print('Note: CHECK INP prueft keine MLIP-Eingaben.')
+            return None, 'MLIP inputs are not checked.'
         return body, ''
 
     def _run_the_check(body, room):
@@ -2814,6 +2977,8 @@ def create_tab(ctx):
                 print(f'Time Limit: {orca_slurm_time.value}')
                 if orca_solvation_type.value != 'None':
                     print(f'Solvation: {orca_solvation_type.value}({orca_solvent.value})')
+                if orca_level.value == 'MLIP':
+                    print('Level: MLIP (AIMNet2, cpu) - Energien sind MLIP-Energien, kein DFT')
                 if orca_mlip_preopt.value and not orca_mlip_preopt.disabled:
                     plan = mlip_solvent(
                         read_final_input(_mlip_final_text()),
@@ -2882,6 +3047,25 @@ def create_tab(ctx):
     orca_job_type.observe(_mlip_refresh, names='value')
     orca_job_name.observe(_mlip_refresh, names='value')
     orca_mlip_preopt.observe(_mlip_on_toggle, names='value')
+
+    def _on_level_change(change=None):
+        new_level = change.get('new') if isinstance(change, dict) else None
+        if not new_level or state.get('is_resetting'):
+            return
+        _set_level(new_level)
+        # A hand-written '!' line stays the user's own (existing rule); say
+        # so, otherwise the switch looks like it did nothing.
+        last_auto = state.get('last_auto_keywords')
+        current = orca_preview.value.strip()
+        if current:
+            m = re.search(r'^(!.*)$', current, re.MULTILINE)
+            if m and last_auto and not m.group(1).startswith(last_auto):
+                orca_mlip_note.value = _mlip_note_text(
+                    '', 'Level changed, but the hand-written keyword line '
+                        'was kept.')
+        update_orca_preview()
+        state['last_auto_keywords'] = _build_keyword_line()
+    orca_level.observe(_on_level_change, names='value')
     orca_mol_prev_btn.on_click(on_mol_prev)
     orca_mol_next_btn.on_click(on_mol_next)
     orca_editor_coords.observe(_orca_editor_wrote, names='value')
@@ -2900,7 +3084,7 @@ def create_tab(ctx):
     # intentionally NOT stored (they are system specific). This list is the
     # single source for the structured collect/apply.
     _TEMPLATE_FIELDS = [
-        ('method', orca_method), ('job_type', orca_job_type), ('basis', orca_basis),
+        ('level', orca_level), ('method', orca_method), ('job_type', orca_job_type), ('basis', orca_basis),
         ('dispersion', orca_dispersion), ('ri', orca_ri), ('aux_basis', orca_aux_basis),
         ('autoaux', orca_autoaux), ('solvation_type', orca_solvation_type),
         ('solvent', orca_solvent), ('print_mos', orca_print_mos),
@@ -3008,8 +3192,15 @@ def create_tab(ctx):
             return skipped
         state['is_resetting'] = True
         try:
+            # The level comes first: at MLIP the method dropdown offers
+            # AIMNet2 only, so applying the method before the level would
+            # refuse a valid MLIP template method (and at DFT, vice versa).
+            level = payload.get('level', 'DFT')
+            if level in list(orca_level.options):
+                orca_level.value = level
+            _set_level(orca_level.value)
             for key, widget in _TEMPLATE_FIELDS:
-                if key not in payload:
+                if key == 'level' or key not in payload:
                     continue
                 val = payload[key]
                 if isinstance(widget, widgets.Dropdown):
@@ -3041,7 +3232,6 @@ def create_tab(ctx):
             orca_preview.value = ''
             update_orca_preview()
         return skipped
-
     def _on_template_save_click(_btn=None):
         _show_delete_dialog(False)
         orca_template_name.value = orca_template_dd.value or ''
@@ -3176,7 +3366,7 @@ def create_tab(ctx):
         orca_template_delete_dialog,
         orca_template_status,
         _row([orca_charge, orca_multiplicity]),
-        _row([orca_method, orca_job_type, orca_mlip_preopt]),
+        _row([orca_level, orca_method, orca_job_type, orca_mlip_preopt]),
         orca_mlip_note,
         _row([orca_basis, orca_dispersion]),
         _row([orca_ri, orca_aux_basis]),
@@ -3500,11 +3690,18 @@ def create_tab(ctx):
         'orca_charge': orca_charge,
         'orca_multiplicity': orca_multiplicity,
         'orca_method': orca_method,
+        'orca_level': orca_level,
         'orca_job_type': orca_job_type,
         'orca_job_name': orca_job_name,
         'orca_basis': orca_basis,
         'orca_dispersion': orca_dispersion,
+        'orca_ri': orca_ri,
+        'orca_aux_basis': orca_aux_basis,
+        'orca_autoaux': orca_autoaux,
         'orca_solvent': orca_solvent,
+        'orca_solvation_type': orca_solvation_type,
+        'apply_template_payload': _apply_template_payload,
+        'collect_template_payload': _collect_template_payload,
         'orca_template_dd': orca_template_dd,
         'orca_template_name': orca_template_name,
         'orca_template_save_btn': orca_template_save_btn,
