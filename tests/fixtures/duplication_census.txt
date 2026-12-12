@@ -27,16 +27,21 @@
 #                                             ONLY: a family is a guess from a
 #                                             predicate and does not fail CI.
 #   fork         <count>   <file>            branches on a provider name in
-#                                             that file. REPORTED ONLY.
+#                                             that file. GATED outside the
+#                                             provider table (model_capabilities,
+#                                             model_setup, pricing, credentials,
+#                                             providers/): may only go down.
 #
-# THE GATED NUMBER MAY ONLY GO DOWN, and the gate is the clone clusters. A new
+# THE GATED NUMBERS MAY ONLY GO DOWN: the clone clusters, and the provider
+# forks outside the provider table (one path for every provider, 2026-12-11).
+# A fork that rose fails; a fork that fell must lower its row. A new
 # clone cluster fails the test, which names every member; a cluster that was
 # merged away has to remove its row, because a fixture row that no longer
 # matches is a stale entry that would let the number drift back up.
 #
-# Family members and fork counts are RECORDED AND PRINTED, and never fail the
-# test. Their predicates were measured to admit functions that are not the
-# mechanism they name, and swarm/prior_art.py already answers "is this the same
+# Family members, and fork counts inside the provider table, are RECORDED AND
+# PRINTED, and never fail the test. The family predicates were measured to
+# admit functions that are not the mechanism they name, and swarm/prior_art.py already answers "is this the same
 # mechanism" from the body's rare literals, mechanically and across revisions.
 # A row a reviewer cannot defend is a row they silence, and every silenced row
 # weakens the real findings beside it.
