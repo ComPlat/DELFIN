@@ -2454,16 +2454,24 @@ def create_tab(ctx):
         new_method = _build_method_block()
         held_method = re.search(r'%method\b.*?\nend|%method\b.*?end',
                                 text, flags=re.DOTALL | re.IGNORECASE)
-        if held_method:
+        # Only the block the tab itself wrote may be moved or taken out:
+        # a %method the user typed -- their own ProgExt plugin at DFT, or
+        # hand-set Ext_Params at MLIP -- is theirs, whatever the Level says.
+        if held_method and held_method.group(0) == state.get('last_auto_method'):
             if new_method:
                 text = (text[:held_method.start()] + new_method
                         + text[held_method.end():])
-            elif 'ProgExt' in held_method.group(0):
+                state['last_auto_method'] = new_method
+            else:
                 text = (text[:held_method.start()].rstrip('\n') + '\n\n'
                         + text[held_method.end():].lstrip('\n'))
+                state['last_auto_method'] = ''
+        elif held_method:
+            pass  # hand-written: survives every refresh
         elif new_method:
             text = re.sub(r'(\n\* xyz(?:file)? )',
                           f'\n{new_method}\n\\1', text, count=1)
+            state['last_auto_method'] = new_method
 
         xyz_blocks = parse_xyz_blocks(orca_coords.value)
         if xyz_blocks:
@@ -3151,6 +3159,8 @@ def create_tab(ctx):
                 notes.append(_mlip_install_hint())
             elif solvent_info.warnings:
                 notes.extend(solvent_info.warnings)
+            elif orca_solvation_type.value == 'None':
+                notes.append('MLIP: Gasphase (kein L\u00f6sungsmittel)')
             else:
                 notes.append(
                     'MLIP: L\u00f6sungsmittel als xTB-ALPB')
@@ -3158,13 +3168,14 @@ def create_tab(ctx):
         update_orca_preview()
         # A dropped suffix was noted while the preview was rebuilt; it is
         # in the state now and joins the others.
-        drop = state.get('mlip_level_note_suffix')
+        drop = state.pop('mlip_level_note_suffix', None)
         if drop:
             notes.append(f'Level MLIP: the extra keywords "{drop}" were '
                          'dropped from the keyword line.')
         shown = ' '.join(n for n in notes if n)
-        if shown:
-            orca_level_note.value = _mlip_note_text('', shown)
+        # Always written -- even empty: a stale MLIP note must not
+        # survive a switch back to DFT just because nothing new was said.
+        orca_level_note.value = _mlip_note_text('', shown)
         state['last_auto_keywords'] = _build_keyword_line()
     orca_level.observe(_on_level_change, names='value')
     orca_mol_prev_btn.on_click(on_mol_prev)
