@@ -3809,6 +3809,7 @@ def create_tab(ctx):
         'orca_mlip_preopt': orca_mlip_preopt,
         'orca_mlip_combined': orca_mlip_combined,
         'orca_mlip_note': orca_mlip_note,
+        'orca_level_note': orca_level_note,
         'orca_mlip_header': orca_mlip_header,
         'orca_slurm_time': orca_slurm_time,
         'orca_check_btn': orca_check_btn,
