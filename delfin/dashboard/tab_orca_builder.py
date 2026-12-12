@@ -1109,6 +1109,14 @@ def create_tab(ctx):
         reasons are shown; allowed -> the box is enabled and stays unticked
         until the user ticks it.
         """
+        if orca_level.value == 'MLIP':
+            # The level wins: the whole job runs on the model, so no
+            # Voroptimierung is possible and a later refresh must not
+            # re-enable the checkbox just because the structure is allowed.
+            orca_mlip_preopt.disabled = True
+            orca_mlip_preopt.value = False
+            _mlip_show(None)
+            return
         paths = _mlip_paths(fresh=fresh)
         if not _mlip_progext_usable(paths['progext']):
             # Not disabled: the next tick looks for orca-mlips again.

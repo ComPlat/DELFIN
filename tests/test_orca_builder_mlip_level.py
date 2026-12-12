@@ -75,11 +75,11 @@ def test_level_defaults_to_dft(refs):
 def test_mlip_offers_aimnet2_only_and_restores_the_functional(refs):
     refs['editor_state']['dft_functional'] = refs['orca_method'].value
     refs['orca_level'].value = 'MLIP'
-    assert refs['orca_method'].options == ['AIMNet2']
+    assert list(refs['orca_method'].options) == ['AIMNet2']
     assert refs['orca_method'].value == 'AIMNet2'
     refs['orca_level'].value = 'DFT'
     assert refs['orca_method'].value == 'PBE0'
-    assert 'PBE0' in refs['orca_method'].options
+    assert 'PBE0' in list(refs['orca_method'].options)
 
 
 def test_dft_only_dropdowns_are_disabled_at_mlip_and_back(refs):
@@ -154,6 +154,10 @@ def test_preopt_checkbox_disabled_and_unticked_at_mlip(refs):
     assert refs['orca_mlip_preopt'].value is False
     assert refs['orca_mlip_preopt'].disabled is True
     assert 'Voroptimierung' in refs['orca_mlip_note'].value
+    # A refresh (job type change, preview edit) must not re-enable the
+    # checkbox behind the level's back.
+    refs['orca_job_type'].value = 'SP'
+    assert refs['orca_mlip_preopt'].disabled is True
     refs['orca_level'].value = 'DFT'
     assert refs['orca_mlip_preopt'].disabled is False
 
