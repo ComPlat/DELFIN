@@ -1265,6 +1265,11 @@ def create_tab(ctx):
             # aborts in orca_propint -- both lines are required, in ONE block.
             ts_lines = geom_lines(orca_job_type.value) \
                 if orca_job_type.value in MLIP_JOB_TYPES else []
+            if not ts_lines and not held:
+                # No Hessian lines and no holds: an empty "%geom\nend" is
+                # not written at all -- ORCA reads it, but a refresh that
+                # keeps inserting one accumulates blocks that mean nothing.
+                return ''
             if held:
                 body = held.split('%geom Constraints\n', 1)
                 note = body[0] if len(body) == 2 else ''
@@ -2399,8 +2404,8 @@ def create_tab(ctx):
         # preview is the user's to edit, so the block is replaced where it is
         # rather than the whole input written again.
         new_geom = _build_geom_block()
-        held = re.search(r'%geom\b.*?\n\s*end\s*\nend', text,
-                         flags=re.DOTALL | re.IGNORECASE)
+        held = re.search(r'%geom\b.*?\n\s*end\s*\n\s*end|%geom\b.*?end',
+                         text, flags=re.DOTALL | re.IGNORECASE)
         if held:
             if new_geom:
                 text = (text[:held.start()] + new_geom + text[held.end():])
@@ -2410,6 +2415,26 @@ def create_tab(ctx):
         elif new_geom:
             text = re.sub(r'(\n\* xyz(?:file)? )',
                           f'\n{new_geom}\n\\1', text, count=1)
+
+        # The %method block follows the Level the same way, so switching
+        # DFT<->MLIP really moves the job between the methods: at MLIP the
+        # block is written (or replaced where the user moved it), at DFT a
+        # block that points at ProgExt is taken out again -- a DFT input
+        # with a leftover %method would hand ORCA a plugin it never asked
+        # for. A %method the user wrote for something else is theirs.
+        new_method = _build_method_block()
+        held_method = re.search(r'%method\b.*?\nend|%method\b.*?end',
+                                text, flags=re.DOTALL | re.IGNORECASE)
+        if held_method:
+            if new_method:
+                text = (text[:held_method.start()] + new_method
+                        + text[held_method.end():])
+            elif 'ProgExt' in held_method.group(0):
+                text = (text[:held_method.start()].rstrip('\n') + '\n\n'
+                        + text[held_method.end():].lstrip('\n'))
+        elif new_method:
+            text = re.sub(r'(\n\* xyz(?:file)? )',
+                          f'\n{new_method}\n\\1', text, count=1)
 
         xyz_blocks = parse_xyz_blocks(orca_coords.value)
         if xyz_blocks:
