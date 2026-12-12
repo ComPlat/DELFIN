@@ -93,8 +93,6 @@ def test_the_redox_headers_name_the_fc_reference():
 
 
 def test_the_texmf_tree_is_removed_after_the_pdf_run(tmp_path, monkeypatch):
-    import shutil
-
     seen = {}
 
     def fake_run(argv, cwd=None, env=None, **kwargs):

@@ -34,9 +34,23 @@ only "failed" fails here too; the argv test keeps the security pins
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 
 from delfin.dashboard import tab_results_overview as tab
+
+
+def _pdflatex_on_path(monkeypatch):
+    """Pretend pdflatex is on PATH, so the export reaches subprocess.run.
+
+    The export checks ``shutil.which("pdflatex")`` before it calls pdflatex;
+    on a host without TeX (CI, compute nodes) that check ends the export
+    early and a stubbed ``subprocess.run`` is never reached. The tests that
+    pin what happens AFTER the check bind to the stub, not to the host.
+    """
+    monkeypatch.setattr(
+        shutil, "which",
+        lambda name: "/usr/bin/pdflatex" if name == "pdflatex" else None)
 
 
 class _Ctx:
@@ -75,8 +89,6 @@ def test_a_missing_binary_is_reported_as_not_on_path(tmp_path, monkeypatch):
     executable?", which is the wrong advice when the binary is there and its
     format file is not.
     """
-    import shutil
-
     monkeypatch.setattr(shutil, "which", lambda _name: None)
     panel = _panel_with_one_row(tmp_path)
     panel._on_export_latex()
@@ -91,6 +103,7 @@ def test_no_log_reports_the_exit_code_and_stderr(tmp_path, monkeypatch):
     # text, and on a machine without TeX Live the seed would (correctly)
     # report its own problem instead.
     monkeypatch.setattr(tab, "_seed_pdflatex_format", lambda _tree: "")
+    _pdflatex_on_path(monkeypatch)
 
     def fake_run(argv, cwd=None, **kwargs):
         return subprocess.CompletedProcess(
@@ -123,6 +136,7 @@ def test_the_export_hands_pdflatex_a_tree_with_the_format(tmp_path,
     fake_fmt.write_bytes(b"FAKEFMT\n")
     monkeypatch.setattr(tab, "_pdflatex_format_candidates",
                         lambda: [str(fake_fmt)])
+    _pdflatex_on_path(monkeypatch)
     seen = {}
 
     def fake_run(argv, cwd=None, env=None, **kwargs):
@@ -175,8 +189,6 @@ def test_the_format_seed_reports_when_no_candidate_exists(tmp_path):
 
 def test_the_security_pins_survive_in_the_argv(tmp_path, monkeypatch):
     """The shell-escape ban and the openin restriction stay in the call."""
-    import shutil
-
     calls = []
 
     def fake_run(argv, cwd=None, **kwargs):
@@ -190,8 +202,7 @@ def test_the_security_pins_survive_in_the_argv(tmp_path, monkeypatch):
     # binary missing -- which is TRUE on the compute nodes (no pdflatex
     # there) and would make this argv contract untestable outside a
     # TeX-Live machine. The stub binds the test to the argv, not the host.
-    monkeypatch.setattr(shutil, "which",
-                        lambda name: "/usr/bin/pdflatex" if name == "pdflatex" else None)
+    _pdflatex_on_path(monkeypatch)
     # The format seed is the second host dependency: without a real TeX Live
     # its kpsewhich probe finds nothing, fmt_problem makes the export skip
     # pdflatex entirely, and this argv pin never sees a pdflatex call. The
@@ -217,8 +228,6 @@ def test_the_real_pdflatex_compiles_under_the_export_environment(tmp_path):
     environment, not a stub. It is skipped where pdflatex is absent -- the
     sibling tests above then carry the contract on their own.
     """
-    import shutil
-
     import pytest
 
     if shutil.which("pdflatex") is None:
