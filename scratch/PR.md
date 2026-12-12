@@ -149,8 +149,15 @@ watch, not act"). They fail identically on the base copy.
 
 `pytest -q -m "not slow" tests/` on the finished tree, run in an isolated
 `git archive HEAD` copy (`scratch/trees/final`) so the checkout stayed free for
-edits. Result: **`scratch/runs/fullsuite_final.log`** -- the numbers are
-quoted there and in the run's own summary line, not restated here.
+edits.
+
+**STATUS AT THE END OF THIS TURN: STILL RUNNING, NOT A RESULT YET.** The run
+reached 4% in about 20 minutes with 7 failures shown; at that rate it needs
+several hours. It writes to `scratch/runs/fullsuite_final.log`; do not quote a
+number from it until its closing summary line is there. The suites that decide
+this package's claims -- the 107 files that import the changed module, the six
+repository invariants, the RT-36 suite and the new test -- all completed and
+are reported above with counts.
 
 Earlier attempt, for the record: a first full-suite run in the live checkout
 was interrupted at 11% after ~26 minutes because it held the tree while the
