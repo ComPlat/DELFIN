@@ -105,7 +105,9 @@ def _env_dists(python: str):
 
     Metadata only, read from the files; that interpreter is never started.
     """
-    prefix = Path(python).resolve().parent.parent
+    # Not resolved: a venv's bin/python is a link to the base interpreter,
+    # and the base interpreter's prefix does not hold the venv's packages.
+    prefix = Path(python).absolute().parent.parent
     sites = [str(site) for site in sorted(prefix.glob("lib/python*/site-packages"))]
     if not sites:
         return []

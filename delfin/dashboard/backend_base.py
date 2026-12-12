@@ -47,8 +47,15 @@ class JobBackend(ABC):
 
     @abstractmethod
     def submit_orca(self, job_dir, job_name, inp_file,
-                    time_limit='48:00:00', pal=40, maxcore=6000) -> SubmitResult:
-        """Submit a standalone ORCA job."""
+                    time_limit='48:00:00', pal=40, maxcore=6000,
+                    pre_inp_file=None) -> SubmitResult:
+        """Submit a standalone ORCA job.
+
+        ``pre_inp_file`` names a second ORCA input to run first, in the same
+        job and directory: an MLIP pre-optimisation that writes the geometry
+        ``inp_file`` reads.  The main input starts only if the pre-run
+        succeeds.  Resource parsing stays on the main input.
+        """
 
     def submit_hyperpol_xtb(self, job_dir, job_name, xyz_file, label,
                             time_limit='48:00:00', pal=4, maxcore=1000,
