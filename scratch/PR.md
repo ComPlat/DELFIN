@@ -210,3 +210,13 @@ pair is a before/after:
 The `refused-once` probe is the one that covers the defect this bundle fixed:
 on the integrator's branch it would have ended in the `NameError`, and on this
 branch it must report one event after two starts.
+
+**Status of both requests: made, not yet answered.** `scratch/realrun.json`
+holds the three probes above and `scratch/landtest.json` asks the land stage
+for the caged test duty. Neither has run at the time this file was written, so
+the prediction table's right-hand column says `(filled after the run)` and the
+real-run table above holds predictions only. Nothing here claims a real-run
+result or a duty result that was not measured. The duty runs first; its
+findings are fixed (or explained in one line, for a finding that is not a
+defect) before this branch is final, and the real-run table is filled from
+`scratch/realrun/summary.md` when those runs are made.
