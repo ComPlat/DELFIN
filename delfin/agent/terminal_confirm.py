@@ -1086,31 +1086,23 @@ class TerminalConfirmBroker:
         It also says what was asked -- the command or the path, clipped --
         and the reason a refusal gave: the first analysis of a round's
         dialogs (2026-09-26) could match 4 of 12 records to their command
-        only by timestamps, and 4 not at all.
+        only by timestamps, and 4 not at all. Written by dialog_audit, the
+        one writer of dialog records; inside a gate question it carries the
+        gate's kind and mode, and the gate writes no second record.
         """
-        try:
-            from . import audit_log as _audit
-            decision = req.decision
-            args = req.args if isinstance(getattr(req, "args", None), dict) else {}
-            subject = str(args.get("command") or args.get("path")
-                          or args.get("file") or "")
-            reason = ""
-            if decision is False:
-                reason = str(getattr(self, "last_refusal_reason", "") or "")
-            _audit.append({
-                "subject": " ".join(subject.split())[:200],
-                "reason": reason[:200],
-                "event": "dialog",
-                "session_id": self.session_id,
-                "session_key": self.session_key,
-                "tool": str(getattr(req, "tool", "") or ""),
-                "answer": ("expired" if req.expired else
-                           "approved" if decision is True else
-                           "denied" if decision is False else "answered"),
-                "by": by,
-            })
-        except Exception:
-            pass
+        decision = req.decision
+        reason = ""
+        if decision is False:
+            reason = str(getattr(self, "last_refusal_reason", "") or "")
+        from . import dialog_audit as _dialog_audit
+        _dialog_audit.record(
+            answer=("timeout" if req.expired else "approved" if decision is True
+                    else "denied" if decision is False else "answered"),
+            tool=str(getattr(req, "tool", "") or ""),
+            args=req.args if isinstance(getattr(req, "args", None), dict) else {},
+            by=by, kind=str(req.kind or ""), session_id=self.session_id,
+            session_key=self.session_key, reason=reason,
+            perms=self.permissions())
 
     @staticmethod
     def _refusal_for(req: ConfirmRequest, why: str = STOPPED,

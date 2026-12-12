@@ -45,6 +45,7 @@ from . import tool_context as _tool_context
 # replaces scrub._redact_tool_result reaches every call site; the names
 # are re-exported for the callers that import them from api_client.
 from . import scrub as _scrub
+from . import dialog_audit as _dialog_audit
 from .scrub import (  # noqa: F401  re-exported
     _SECRET_ENV_MARKERS,
     _SECRET_ENV_NAMES,
@@ -11786,9 +11787,11 @@ def _ask_confirm(perms, name: str, args: dict, preview: str, *,
             pass
         return False
     preview = _with_consequence(perms, name, args, preview, cwd)
-    ok = bool(perms.confirm_callback(name, args, preview))
-    if (not ok and isinstance(away, dict) and token
-            and _DocToolExecutor._confirm_timed_out(perms)):
+    with _dialog_audit.asking(perms, name, args, kind) as asked:  # one record
+        ok = bool(perms.confirm_callback(name, args, preview))
+        asked["answer"] = ("approved" if ok else "timeout" if
+                           _DocToolExecutor._confirm_timed_out(perms) else "denied")
+    if asked["answer"] == "timeout" and isinstance(away, dict) and token:
         away[kind] = token
     elif not ok and token:
         _note_refusal_in_turn(perms)
@@ -19747,6 +19750,7 @@ class _DocToolExecutor:
         result: str,
     ) -> None:
         """Append one audit-log line if ``name`` is a tracked tool."""
+        confirmed = _dialog_audit.take_confirmed()   # read once per call
         if name not in self._AUDITED_TOOLS:
             return
         from . import audit_log as _al
@@ -19802,6 +19806,7 @@ class _DocToolExecutor:
             if exit_code != 0:
                 decision = "error"
                 reason = reason or f"exited with code {exit_code}"
+        decision = "confirmed" if confirmed and decision == "ok" else decision
 
         if name in ("bash_status", "bash_output"):
             self._audit_job_completion(
@@ -19819,7 +19824,8 @@ class _DocToolExecutor:
         _touched = payload.get("files_touched")
         if payload.get("check_only"):
             _touched = None
-        if name == "apply_patch" and decision == "ok" and isinstance(_touched, list):
+        if (name == "apply_patch" and decision in ("ok", "confirmed")
+                and isinstance(_touched, list)):
             for _rel in _touched:
                 _al.append(_al.make_record(
                     tool=name, decision=decision, mode=mode,
