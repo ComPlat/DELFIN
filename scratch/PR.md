@@ -10,23 +10,38 @@ now, and `molecule_viewer.py` is **7,289 lines** (measured this session,
 unchanged; one new test is red on the base for the reason it names and green
 here.
 
-Base: `origin/main` = **`6f3454363`**. Branch `wave/d-split-molecule-viewer/smv-int`,
+Base: `origin/main` = **`c7a2bf67e`**. Branch `wave/d-split-molecule-viewer/smv-int`,
 rebased each time onto the then-current `origin/main` (built on `56492934e`,
-rebased to `b3b2c9e76`, **finally rebased onto `6f3454363`** after main advanced
-five more commits). The last rebase matters: against the older base the diff
-appeared to delete 67 `tests/fixtures/module_size_budget.txt` rows and several
-`test_no_agent_module_grows_past_its_budget.py` tests that another package had
-landed on main — not my deletions, just a stale base. On the final tree
-`git merge-base --is-ancestor origin/main HEAD` → **YES** and
-`git diff --name-only origin/main..HEAD` is exactly four files:
+rebased to `b3b2c9e76`, to `6f3454363`, and **finally onto `c7a2bf67e`** after
+main landed the gibbs-profile package). The last rebase matters: against an
+older base the diff appeared to delete 67 `tests/fixtures/module_size_budget.txt`
+rows and several `test_no_agent_module_grows_past_its_budget.py` tests that
+another package had landed on main — not my deletions, just a stale base. On the
+final tree `git merge-base --is-ancestor origin/main HEAD` → **YES** and
+`git diff --name-only origin/main..HEAD` is exactly six files:
 
 ```
 delfin/dashboard/molecule_viewer.py
 delfin/dashboard/structure_viewer_fullscreen.py
 scratch/PR.md
+scratch/realrun.json
 tests/fixtures/module_size_budget.txt
 tests/test_the_fullscreen_sheet_is_one_module_the_old_path_still_serves.py
 ```
+
+The `module_size_budget.txt` change survives the rebase cleanly alongside main's
+own: `3741 delfin/agent/repl.py` (main's) and `7289
+delfin/dashboard/molecule_viewer.py` (mine) are both present.
+
+**Runs recorded on the final rebased tree** (`scratch/records/rebased-final.log`):
+new test **7 passed**; budget ratchet **13 passed**; the four viewer consumer
+files **40 passed**.
+
+**The base copy's red proof was rebuilt at the current tip `c7a2bf67e`** and run
+there, not only at the earlier `6f3454363`:
+`scratch/records/newtest-base-c7a2bf67e.log` → that copy is **8,037** lines with
+the new module **ABSENT**, and the test is **5 failed, 2 passed, exit 1** — the
+same five failures and the same two passing controls as at `6f3454363`.
 
 **Correction to an earlier claim in this file:** I first reported "no
 `dashboard/` row exists in `tests/fixtures/module_size_budget.txt`" (measured
@@ -270,11 +285,12 @@ tests/test_the_fullscreen_sheet_is_one_module_the_old_path_still_serves.py
 Gate expectations for that pair, measured above and re-measured on the final
 commit:
 
-- on the base (`origin/main`): **5 failed, 2 passed, exit 1**, the failures all
-  `ImportError: cannot import name 'structure_viewer_fullscreen'`;
+- on the base (`origin/main` = `c7a2bf67e`): **5 failed, 2 passed, exit 1**, the
+  failures all `ImportError: cannot import name 'structure_viewer_fullscreen'`;
 - on this branch: **7 passed, exit 0**.
 
-Recorded on the finished tree: `scratch/records/final-redgreen.log`.
+Recorded on the finished tree: `scratch/records/final-redgreen.log`
+(branch side) and `scratch/records/newtest-base-c7a2bf67e.log` (base side).
 
 The probe's log carries real **tool calls** on the files this branch changed,
 not just prose about them (extracted from the `.jsonl` records):
