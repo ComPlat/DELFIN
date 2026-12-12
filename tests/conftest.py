@@ -1598,6 +1598,114 @@ def _isolate_user_state(tmp_path, monkeypatch, _user_state_targets,
     monkeypatch.setattr(_trust_store, "store_dir", _store_dir)
 
 
+@pytest.fixture(autouse=True)
+def _the_host_qm_tools_root_stays_out_of_the_test(request, tmp_path, monkeypatch):
+    """Point DELFIN's user QM tool root at the test's own directory.
+
+    ``qm_runtime.get_user_qm_tools_root()`` answers ``~/.delfin/qm_tools``
+    -- the copy the dashboard's install buttons write into -- and the
+    resolver asks it on every lookup: ``get_qm_tools_root`` prefers it as
+    soon as its ``bin`` holds anything (qm_runtime.py:179), and
+    ``iter_qm_tools_bin_dirs`` searches it for every tool
+    (qm_runtime.py:196). Measured 2026-12-12 on ``0b423a7f`` with a
+    probe plugin over the 37 suites that consume tool resolution: 1054
+    tests asked the getter and 42 of them were handed the host's real
+    home path -- on a machine whose user had installed xtb there those
+    tests resolved that binary, on CI and a bare checkout they resolved
+    the PATH copy, and both runs were green without either saying which
+    tool it had measured. The general ``_isolate_user_state`` redirect
+    above covers the writable ``~/.delfin`` sinks; the tool root is read
+    during resolution, not written, and is not in that table.
+
+    Input: none (autouse). Output: inside the test,
+    ``get_user_qm_tools_root()`` answers ``<tmp_path>/qm_tools_root``,
+    which does not exist unless the test creates it -- so
+    ``get_qm_tools_root()`` falls back to the packaged copy, the same
+    answer on every host. ``runtime_setup.get_user_qm_tools_dir()``, the
+    second spelling of the same path (the installer route the settings
+    tab renders and stages into), answers the same directory, because a
+    redirect that covered only the resolver left the Prepare button
+    copying into the user's real copy. A test that needs tools asks for
+    the named ``qm_tools_root`` fixture (its ``bin/`` ready for stubs); a
+    test that genuinely wants the host's copy says so with
+    ``@pytest.mark.real_qm_tools_root``. A test that moves
+    ``Path.home()`` itself keeps its own home (the same step-aside as
+    ``_isolate_user_state``), and a test that patches either getter or
+    sets ``DELFIN_QM_TOOLS_ROOT`` itself still wins -- its patch lands
+    after this fixture's.
+
+    The two root variables are removed from the environment for every
+    test: the installer's ``delfin_env.sh`` exports
+    ``DELFIN_QM_TOOLS_ROOT`` into every login shell on a workstation that
+    installed tools, and a suite started from such a shell would hand it
+    to every test -- the same shape of host leak the session-level
+    marker purge in ``pytest_configure`` removes.
+
+    The resolver cache is cleared around the test: it keys on the
+    environment (``_resolver_env_key``), and a per-test root changes the
+    lookup inputs without changing any environment variable -- the case
+    ``clear_resolver_cache``'s own docstring names.
+    """
+    import pathlib
+
+    # Fail CLOSED: an isolation guard that silently steps aside when it
+    # cannot run is the failure, not the fallback. The import below is of
+    # the suite's own product; if it breaks, the run is already broken and
+    # every test would otherwise be handed the host's tool root unannounced.
+    from delfin import qm_runtime
+    from delfin import runtime_setup
+
+    if request.node.get_closest_marker("real_qm_tools_root"):
+        yield None
+        return
+
+    real_home = pathlib.Path.home()
+    test_root = tmp_path / "qm_tools_root"
+    original = qm_runtime.get_user_qm_tools_root
+    # The same formula exists a second time, in the installer route:
+    # runtime_setup.get_user_qm_tools_dir() (runtime_setup.py:500) is what
+    # the settings tab renders ("Installs into ...", tab_settings.py:4345)
+    # and what stage_packaged_qm_tools() copies into when the Prepare
+    # button is pressed (tab_settings.py:2170). Redirecting only the
+    # resolver left that spelling pointing at the user's real copy.
+    original_dir = runtime_setup.get_user_qm_tools_dir
+
+    def _user_root(_o=original):
+        # A test that moved Path.home asked for a home of its own; that
+        # home's qm_tools is what it means, so the original resolver wins.
+        if pathlib.Path.home() != real_home:
+            return _o()
+        return test_root
+
+    def _user_dir(target_dir=None, _o=original_dir):
+        # An explicit target still wins -- the installer tests all pass
+        # one, and they must keep landing where they say they do.
+        if target_dir or pathlib.Path.home() != real_home:
+            return _o(target_dir)
+        return test_root
+
+    monkeypatch.delenv("DELFIN_QM_TOOLS_ROOT", raising=False)
+    monkeypatch.delenv("DELFIN_QM_ROOT", raising=False)
+    monkeypatch.setattr(qm_runtime, "get_user_qm_tools_root", _user_root)
+    monkeypatch.setattr(runtime_setup, "get_user_qm_tools_dir", _user_dir)
+    qm_runtime.clear_resolver_cache()
+    yield test_root
+    qm_runtime.clear_resolver_cache()
+
+
+@pytest.fixture
+def qm_tools_root(tmp_path, _the_host_qm_tools_root_stays_out_of_the_test):
+    """The test's own QM tool root, ``bin/`` created, for stub binaries.
+
+    The resolver searches this directory before PATH for every tool it
+    prefers from qm_tools (xtb, crest, ...), so a stub placed here is
+    what ``resolve_tool`` finds, whatever the host has installed.
+    """
+    root = tmp_path / "qm_tools_root"
+    (root / "bin").mkdir(parents=True, exist_ok=True)
+    return root
+
+
 # ---------------------------------------------------------------------------
 # The sandbox-escape gate
 # ---------------------------------------------------------------------------
@@ -2021,6 +2129,14 @@ def pytest_configure(config):
         "fake_agent_cli: discovery of an external agent CLI by name finds a "
         "stub (argv logged to <stub dir>/calls.log, exit 0); the real binaries "
         "and non-loopback connections stay refused (tests/external_agent_guard.py)",
+    )
+    config.addinivalue_line(
+        "markers",
+        "real_qm_tools_root: keep the host's ~/.delfin/qm_tools as the user "
+        "QM tool root for this test, instead of the per-test directory the "
+        "autouse fixture _the_host_qm_tools_root_stays_out_of_the_test "
+        "points it at. For the few tests that must see the host's copy; "
+        "they may not ASSERT host state, only tolerate it.",
     )
     import os
     for name in _LIFELINE_NAMES:
