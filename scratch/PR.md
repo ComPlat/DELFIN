@@ -211,6 +211,14 @@ id diff land in `scratch/runs/aligned/summary.txt` and
 A chunk is not one pytest process, so a test that relies on state left by a
 test outside its chunk can behave differently. Stated, not hidden.
 
+### Aligned run, chunk by chunk (the one that decides)
+
+`scratch/runs/aligned/summary.txt`, updated as chunks finish:
+
+| chunk | branch | base (`merge-base`) | new on branch | gone on branch |
+|---|---|---|---|---|
+| 0 | 33 failed, 2904 passed, 161 skipped, 7 errors | same | **0** | **0** |
+
 ### Where the numbers stood
 
 | chunk | branch | base (`origin/main`) | ids |
