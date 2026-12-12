@@ -59,6 +59,19 @@ set -euo pipefail
 #   DELFIN_WORKFLOW_LABEL, DELFIN_PAL, DELFIN_MAXCORE, DELFIN_ORCA_BASE,
 #   BUILD_MULTIPLICITY, GUPPY_*, DELFIN_CO2_SPECIES_DELTA, etc.
 #
+# DELFIN_PRE_INP_FILE (ORCA mode only, optional):
+#   A second ORCA input to run FIRST, in the same run directory and with the
+#   same ORCA binary and MPI setup as the main input.  It is how an MLIP
+#   pre-optimised job works: run 1 optimises the structure with an external
+#   potential and writes <base>.xyz, run 2 (DELFIN_INP_FILE) reads that
+#   geometry.  Two ORCA runs, not one input with $new_job -- ORCA carries
+#   %method ProgExt into the second job of a $new_job file, so the DFT job
+#   called orca-mlips again and reported the MLIP energy.
+#   If the pre-input run fails (non-zero exit, or no 'ORCA TERMINATED
+#   NORMALLY' in its .out) the main input is NOT started: the wrapper says
+#   so, syncs the results back and exits non-zero.
+#   Unset, the wrapper behaves exactly as before.
+#
 # WHERE DELFIN RUNS FROM (set by the submitting dashboard):
 #   DELFIN_VENV              The venv/conda prefix the dashboard runs in
 #   DELFIN_REPO              Its git checkout, for editable installs
@@ -136,6 +149,9 @@ fi
 # ======================================================================
 MODE="${DELFIN_MODE:-auto}"
 INP_FILE="${DELFIN_INP_FILE:-}"
+# The run that goes before the main one (an MLIP pre-optimisation), or empty
+# -- then nothing about this script changes.  See the header.
+PRE_INP_FILE="${DELFIN_PRE_INP_FILE:-}"
 OVERRIDE="${DELFIN_OVERRIDE:-}"
 DISPLAY_JOB_NAME="${DELFIN_JOB_NAME:-${SLURM_JOB_NAME:-delfin_job}}"
 
@@ -766,6 +782,10 @@ if [ "$MODE" = "auto" ]; then
 fi
 export DELFIN_MODE="$MODE"
 export DELFIN_INP_FILE="$INP_FILE"
+# The wrapper runs the pre-input itself (Section 19b), from the shell
+# variable PRE_INP_FILE.  local_runner must NOT see it: it would run the
+# pre-input a second time before the main input.
+unset DELFIN_PRE_INP_FILE
 export DELFIN_OVERRIDE="${OVERRIDE}"
 export DELFIN_XYZ_FILE="${DELFIN_XYZ_FILE:-}"
 
@@ -800,6 +820,25 @@ copy_workspace_to_scratch() {
         for optional_file in input.txt input.xyz start.txt co2.xyz; do
             [ -e "$ORIGIN_DIR/$optional_file" ] && printf '%s\n' "$optional_file" >> "$manifest_file"
         done
+        # The MLIP pre-optimisation input and the files its `* xyzfile` names.
+        # A missing geometry file is NOT an error: the main input reads
+        # <base>_mlip.xyz, which the pre-run writes and nothing has written
+        # yet, so testing for it would refuse to stage a job that is fine.
+        # Control.txt's own input_file is already in the manifest above, so a
+        # fresh ORCA job keeps staging what it staged before.
+        if [ -n "${PRE_INP_FILE:-}" ]; then
+            printf '%s\n' "$PRE_INP_FILE" >> "$manifest_file"
+            while IFS= read -r _dep; do
+                [ -n "$_dep" ] || continue
+                case "$_dep" in
+                    /*) continue ;;
+                esac
+                [ -e "$ORIGIN_DIR/$_dep" ] && printf '%s\n' "$_dep" >> "$manifest_file"
+            done < <(awk '
+                tolower($1) == "*" && tolower($2) == "xyzfile" { print $5 }
+            ' "$ORIGIN_DIR/$PRE_INP_FILE" 2>/dev/null || true)
+            unset _dep
+        fi
         awk 'NF && !seen[$0]++' "$manifest_file" > "${manifest_file}.tmp" && mv "${manifest_file}.tmp" "$manifest_file"
 
         if [ -s "$manifest_file" ]; then
@@ -836,6 +875,14 @@ copy_workspace_to_scratch() {
             --exclude='.git/' --exclude='.venv/' --exclude='__pycache__/' \
             --exclude='.ipynb_checkpoints/' --exclude='.orca_iso*' \
             "$ORIGIN_DIR"/ "$RUN_DIR"/ 2>/dev/null || true
+    fi
+
+    # The full profile's rsync keeps everything, but the pre-input's own
+    # geometry file may legitimately not exist yet (the pre-run writes it),
+    # so it is copied only when there is something to copy.
+    if [ -n "${PRE_INP_FILE:-}" ] && [ -f "$ORIGIN_DIR/$PRE_INP_FILE" ]; then
+        mkdir -p "$RUN_DIR/$(dirname "$PRE_INP_FILE")"
+        cp -a "$ORIGIN_DIR/$PRE_INP_FILE" "$RUN_DIR/$PRE_INP_FILE"
     fi
 }
 
@@ -1385,6 +1432,60 @@ _postprocess_nmr_if_needed() {
 }
 
 # ======================================================================
+# Section 18b: the run that goes before the main one (MLIP pre-opt)
+# ======================================================================
+# ORCA mode only, and only when DELFIN_PRE_INP_FILE names something.  The
+# pre-input runs exactly as the main input does: same binary, same MPI
+# environment (this process's), same output naming <pre stem>.out, same
+# working directory.  Its geometry is the whole reason the main input exists,
+# so a failed pre-run stops the job before the main input is started.
+#
+# Judged the way the main run is judged by local_runner: a non-zero exit, or
+# no 'ORCA TERMINATED NORMALLY' in the last part of the .out.  A killed ORCA
+# can exit 0 without having finished, so the marker is the real check.
+_run_pre_input_if_any() {
+    if [ "${DELFIN_MODE:-}" != "orca" ]; then return 0; fi
+    if [ -z "${PRE_INP_FILE:-}" ]; then return 0; fi
+
+    local pre_inp="$PRE_INP_FILE"
+    if [ ! -f "$pre_inp" ]; then
+        echo "[pre] ERROR: DELFIN_PRE_INP_FILE names '$pre_inp', which does not exist."
+        return 1
+    fi
+    local stem="${pre_inp%.inp}"
+    local pre_out="${stem}.out"
+    local orca_bin
+    orca_bin="$(command -v orca || true)"
+    if [ -z "$orca_bin" ]; then
+        echo "[pre] ERROR: ORCA executable not found, so '$pre_inp' cannot be started."
+        return 1
+    fi
+
+    echo "========================================"
+    echo "[pre] MLIP pre-optimisation: $pre_inp -> $pre_out"
+    echo "[pre] The main input ($INP_FILE) starts only if this run succeeds."
+    echo "========================================"
+
+    local pre_rc=0
+    "$orca_bin" "$pre_inp" > "$pre_out" 2>&1 || pre_rc=$?
+
+    local terminated=0
+    if [ -f "$pre_out" ] && tail -c 8192 "$pre_out" 2>/dev/null \
+            | grep -q 'ORCA TERMINATED NORMALLY'; then
+        terminated=1
+    fi
+    if [ "$pre_rc" -ne 0 ] || [ "$terminated" -ne 1 ]; then
+        echo "[pre] ERROR: the MLIP pre-optimisation FAILED (exit $pre_rc,"
+        echo "[pre]        'ORCA TERMINATED NORMALLY' $( [ "$terminated" -eq 1 ] && echo found || echo missing ) in $pre_out)."
+        echo "[pre] The main input $INP_FILE was NOT started: it reads the"
+        echo "[pre] geometry this run was to produce."
+        return 1
+    fi
+    echo "[pre] MLIP pre-optimisation finished; starting the main input."
+    return 0
+}
+
+# ======================================================================
 # Section 19: Job banner
 # ======================================================================
 echo "========================================"
@@ -1425,6 +1526,32 @@ echo ""
 
 purge_xtb_goat_out_files
 touch "$SYNC_STAMP_MINIMAL" 2>/dev/null || true
+
+# ======================================================================
+# Section 19b: the pre-run, if the job has one
+# ======================================================================
+# `set -e` is ON here, so the call is guarded: _run_pre_input_if_any returns
+# non-zero for a failed pre-run and that must not kill the wrapper before the
+# results are synced back and the completion marker is written -- the same
+# reason the main run's exit code is handled below rather than left to `set -e`.
+if _run_pre_input_if_any; then
+    :
+else
+    _PRE_RC=$?
+    echo ""
+    echo "========================================"
+    echo "MLIP pre-optimisation FAILED (exit $_PRE_RC) -- the main input was not started."
+    echo "Job finished: $(date)"
+    echo "========================================"
+    # Results come back the way they do after a failed main run: the pre-run's
+    # own .out/.xyz/.hess are what explains the failure, so they have to reach
+    # the job directory.  Everything here is best-effort, as in the failure
+    # paths above.
+    sync_results_back "pre-input-failed" "full" || true
+    rm -rf "$DELFIN_SCRATCH" "$ORCA_TMPDIR" "${VENV_LOCAL:-}" "${ORCA_LOCAL:-}" "${OMPI_LOCAL:-}" 2>/dev/null || true
+    echo "DELFIN WRAPPER COMPLETED (exit $_PRE_RC)"
+    exit "$_PRE_RC"
+fi
 
 # ======================================================================
 # Section 20: Run DELFIN (always via local_runner.py)
