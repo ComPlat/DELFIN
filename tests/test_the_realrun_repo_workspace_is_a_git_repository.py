@@ -137,6 +137,88 @@ def test_the_repo_workspace_is_isolated_from_the_members_repository(source, tmp_
         "a commit in the probe's workspace moved the member's repository: "
         f"{before!r} -> {after!r}")
 
+    # The same attempt with no remote at all: a push aimed at the source by
+    # path. This SUCCEEDS at the git level and that is not a defect here: a
+    # probe may name any path, and git has no notion of "not yours". What the
+    # workspace guarantees is that NOTHING POINTS OUT by default -- asserted
+    # above as no remote and no ref -- and what refuses the write is the cage,
+    # which binds the member's tree nowhere and the workspace's own metadata
+    # read-only (`branch_cage.argv`). Claiming a refusal HERE would be claiming
+    # a guarantee this layer does not make, and an earlier version of this test
+    # did exactly that and failed (measured: the push landed).
+    #
+    # So the assertion is the isolation that is this function's job: the
+    # workspace owns its objects, and its gitdir is inside itself, so a commit
+    # there can never be a commit in the member's repository.
+    import os
+    gitdir = _git("rev-parse", "--absolute-git-dir", cwd=ws).stdout.strip()
+    assert os.path.commonpath([gitdir, str(ws)]) == str(ws), (
+        f"the workspace's gitdir is outside it ({gitdir}), so its objects and "
+        "refs are not its own")
+    objects = _git("rev-parse", "--absolute-git-dir", cwd=source).stdout.strip()
+    assert objects != gitdir, "the workspace shares the member's gitdir"
+    alternates = (Path(gitdir) / "objects" / "info" / "alternates")
+    assert not alternates.exists(), (
+        "the workspace's object store borrows from another repository: "
+        f"{alternates.read_text()[:200]}")
+
+
+def test_the_cage_pins_the_workspace_metadata_so_a_probe_cannot_move_a_ref(
+        source, tmp_path):
+    """A push that names the member's path is refused by the CAGE, not by the
+    workspace, so this asserts the layer that runs.
+
+    Measured: a push from the workspace to ``str(source)`` SUCCEEDS at the git
+    level -- git has no notion of "not your repository" -- so isolation here is
+    "nothing points out" (the test above) plus the cage binding the workspace's
+    own metadata READ-ONLY (``_git_metadata`` into the read-only list, which
+    sorts after the writable worktree bind). Without that second pin a probe
+    could rewrite the workspace's refs and config, which is the write the cage
+    exists to refuse.
+
+    Pure function, no ``bwrap`` needed: ``branch_cage.argv`` builds the argv and
+    this reads it, so the test asks no host what it has installed.
+    """
+    from delfin.agent.swarm import branch_cage
+
+    sha = _git("rev-parse", "HEAD", cwd=source).stdout.strip()
+    ws = tmp_path / "ws"
+    realrun._workspace(ws, source, sha)
+    home = tmp_path / "home"
+    home.mkdir()
+
+    args = branch_cage.argv(["git", "status"], worktree=str(ws), home=str(home))
+    binds, i = [], 0
+    while i < len(args):
+        if args[i] in ("--bind", "--ro-bind"):
+            binds.append((args[i], args[i + 1]))
+            i += 3
+        else:
+            i += 1
+
+    real_ws = str(ws.resolve())
+    gitdir = str(Path(real_ws, ".git"))
+
+    # The worktree is writable, so a probe can commit into it...
+    assert (("--bind", real_ws) in binds), (
+        "the probe's workspace is not writable in the cage: "
+        f"{[b for b in binds if real_ws in b[1]]}")
+    # ...and its metadata is pinned read-only AFTER that writable bind, so the
+    # later bind wins and the probe cannot move a ref or rewrite the config.
+    pinned = [n for n, b in enumerate(binds) if b == ("--ro-bind", gitdir)]
+    assert pinned, (
+        "the cage does not pin the workspace's .git read-only, so a probe could "
+        f"rewrite its refs and config: {binds}")
+    writable_at = [n for n, b in enumerate(binds) if b == ("--bind", real_ws)]
+    assert pinned[0] > writable_at[0], (
+        "the read-only .git bind comes before the writable workspace bind, so "
+        "bwrap would cover the pin with the writable tree instead of the other "
+        "way round")
+    # The member's repository is bound NOWHERE: neither its tree nor its gitdir
+    # appears, so there is no path from inside the cage to write it.
+    assert not [b for b in binds if b[1] == str(source.resolve())], (
+        "the cage binds the member's repository read-write into the probe")
+
 
 def test_the_repo_workspace_survives_being_copied_where_the_probe_runs(source, tmp_path):
     """``_one`` builds the code copy under a temporary directory and copies it
