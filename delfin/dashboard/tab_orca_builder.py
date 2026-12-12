@@ -1076,14 +1076,17 @@ def create_tab(ctx):
         Every writer goes through here, so the widget says everything
         known at the moment: the base note for the level, what the
         solvent choice means at MLIP, whether the program that would run
-        the job exists, and a suffix dropped by the last preview rebuild
-        (shown once, from the state). At DFT the note is empty -- a
-        stale MLIP note must not survive the switch back. As an observer
-        callback it receives the change Bunch in ``_change`` and ignores
-        it; ``extra`` carries what the caller already knew.
+        the job exists, and a suffix dropped by the preview rebuild --
+        shown while the state carries it. A rebuild clears the suffix
+        before it writes, so a dropped keyword is named once, by the
+        rebuild that dropped it. At DFT the note is empty and the
+        suffix is cleared -- a stale MLIP note must not survive the
+        switch back. As an observer callback it receives the change
+        Bunch in ``_change`` and ignores it.
         """
         if orca_level.value != 'MLIP':
             orca_level_note.value = ''
+            state['mlip_level_note_suffix'] = ''
             return
         if not isinstance(extra, str):
             extra = ''
@@ -1100,9 +1103,11 @@ def create_tab(ctx):
         elif orca_solvation_type.value == 'None':
             notes.append('MLIP: Gasphase (kein L\u00f6sungsmittel)')
         else:
-            notes.append('MLIP: L\u00f6sungsmittel als xTB-ALPB')
-        notes.append(extra)
-        drop = state.pop('mlip_level_note_suffix', None)
+            notes.append(f'MLIP: L\u00f6sungsmittel '
+                         f'{orca_solvent.value} als xTB-ALPB')
+        if extra:
+            notes.append(extra)
+        drop = state.get('mlip_level_note_suffix')
         if drop:
             notes.append(f'Level MLIP: the extra keywords "{drop}" were '
                          'dropped from the keyword line.')
@@ -2460,13 +2465,13 @@ def create_tab(ctx):
             if not last_auto or old_line.startswith(last_auto):
                 manual_suffix = old_line[len(last_auto):] if last_auto else ''
                 if manual_suffix.strip() and orca_level.value == 'MLIP':
-                    # A DFT suffix typed after the auto line -- a basis, a
-                    # dispersion, TightSCF -- means nothing to the MLIP:
-                    # carried onto the new '!' line it writes an input ORCA
-                    # reads as a DFT one. Dropped, and said -- not silently.
-                    state['mlip_level_note_suffix'] = manual_suffix.strip()
-                    _mlip_level_note_compose()
-                    manual_suffix = ''
+                      # A DFT suffix typed after the auto line -- a basis, a
+                      # dispersion, TightSCF -- means nothing to the MLIP:
+                      # carried onto the new '!' line it writes an input ORCA
+                      # reads as a DFT one. Dropped, and said -- not silently.
+                      state['mlip_level_note_suffix'] = manual_suffix.strip()
+                      _mlip_level_note_compose()
+                      manual_suffix = ''
                 text = re.sub(r'^!.*$', lambda _m: new_kw + manual_suffix,
                               text, count=1, flags=re.MULTILINE)
         state['last_auto_keywords'] = new_kw
