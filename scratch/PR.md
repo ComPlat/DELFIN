@@ -1,242 +1,346 @@
-# Measure reviewer recall with repeats, and reach it from the recall verb
+# qmt: no test reads the host's QM tool root — SHOULD LAND
 
-**The branch is better than its base where the task requires it: the live
-repeated measurement is now refused without `--check`, and the real-run pair
-`recall-opt-in` shows the difference (base starts the run, branch refuses at
-exit 2 with no call). The second probe, `recall-spread`, does not separate the
-two trees and is reported as a defective probe, not as evidence.**
+**Verdict: land.** Four commits on `wave/d-qmtools-fixture/qmt-int` over
+`origin/main` = `3cc09a910`. Arm a2 supplied the fixture and the test file;
+arm a1 is a measurement with no code; the integrator closed the second
+spelling of the path, made the guard fail closed, replaced two weak tests
+with ones that actually prove the change, showed the flip the package asks
+for, and fixed the one defect a real run found (`d1d739fea`).
 
-One integrator branch (`wave/night-recall/rcl-int`, one commit) bundled onto
-`origin/main`, one commit wiring the measurement to the verb a person types,
-and (this branch) one commit that answers the four reviews of the bundle.
-
-The commit that carries the fixes was created as `1f106cf09`; its message
-was then rebuilt with `ab088f4a5` so it carries exactly one trailer (the
-repository's commit path appends a second `Co-Authored-By:` and an `Agent:`
-line, which the landing rule forbids). Tree, author and date are unchanged.
-
-## Proof table — one row per landing package
-
-| package | test | real run |
+| the package | the test that shows it | the probe that reached it |
 |---|---|---|
-| `review_repeats` (the module) | `tests/test_reviewer_recall_is_measured_with_repeats.py` | `recall-spread` |
-| `recall` verb wears `--repeats` (the wiring) | `tests/test_the_recall_verb_can_measure_with_repeats.py` | `recall-opt-in` |
+| qmt — no test reads the host's QM tool root | `tests/test_no_test_reads_the_host_qm_tools_root.py` (9 tests: `test_a_tool_in_the_host_root_cannot_change_what_a_test_resolves`, `test_the_user_qm_tools_root_a_test_sees_is_not_the_host_home`, `test_a_stub_in_the_tests_own_user_root_beats_the_host_search_order`, `test_an_explicit_root_setting_still_wins`, `test_the_marker_is_the_named_way_back_to_the_host_root`, `test_the_installer_route_lands_in_the_tests_own_root_not_the_hosts`, `test_a_plain_test_starts_with_no_root_env_from_another_test`, `test_the_marker_does_not_keep_the_shells_root_variable`, `test_a_marked_test_does_not_read_a_root_the_shell_exported`) | `host-root-flip` and `installer-route`, both sides recorded in `scratch/realrun/` |
 
-Both test files are red on `origin/main` (the module is absent there) and green
-here. Run on the finished tree, in this worktree, with `PYTHONPATH=.`:
+## Decision table (one row per item)
 
-```
-$ PYTHONPATH=. python3 -m pytest -q tests/test_reviewer_recall_is_measured_with_repeats.py tests/test_the_recall_verb_can_measure_with_repeats.py
-27 passed
-```
-
-Red on the base, measured in a `git archive origin/main` copy with both test
-files copied in (cwd inside the copy):
-
-```
-$ PYTHONPATH=. python3 -m pytest -q tests/test_the_recall_verb_can_measure_with_repeats.py tests/test_reviewer_recall_is_measured_with_repeats.py
-6 failed, 1 passed, 20 errors
-```
-
-The 6 failures are the module's absence plus the missing `--repeats` flag; the
-1 pass is `test_the_pooled_bound_is_weaker_than_one_perfect_sample`, the file's
-declared CONTROL (it reads only `land`/`review_recall`), stated per test id in
-the decision table.
-
-## What the four reviews found, and what was done with each
-
-Findings are quoted by reviewer (`behaviour`, `safety`, `claims`, `tests`); each
-was re-run here before it was acted on. Rows marked **fixed** carry a test that
-is red on the base for the reason it names.
-
-| # | reviewer | severity | finding | confirmed here | action |
-|---|---|---|---|---|---|
-| 1 | behaviour, safety, tests | **should fix** | `swarm wave recall --repeats N` starts a live, paid model measurement while silently dropping `--check`, the opt-in the one-shot scorer requires (`review_recall.py:507`). | **Yes.** Instrumented `land.kit_chat` and a temp store: bare verb → `rc=2`, **0 calls**; `--repeats 1` without `--check` → **96 calls**, store written; `--check --repeats 2` → argv handed over without `--check`. | **Fixed** at the layer that runs: `review_repeats.main` now refuses without `--check` (the boundary both the verb and `python -m` pass through, mirroring `review_recall.main`), `_parse` carries the flag, and the verb forwards it. After: `--repeats 1` without `--check` → `rc=2`, **0 calls**; `--check` reaches argv. Two new tests, both red on the base: `test_the_repeats_route_requires_the_same_opt_in_as_the_one_shot_scorer`, `test_the_entry_point_is_refused_without_the_opt_in`. |
-| 2 | behaviour | note | `--repeats N` with no MODEL forwards `["--models", "--repeats", "N"]` and the refusal names the module's internal flag rather than the verb. | **Yes.** (`--models needs at least one model id` / `rc 2`.) | **Standing, safe.** It fails closed and the message names the missing input. The reviewer's own note calls it "not a defect"; the opt-in now refuses first, so a no-model call is cheaper and clearer. No change. |
-| 3 | tests, behaviour | **should fix** / note | `test_the_cost_is_printed_before_the_first_call` cannot fail on the defect its docstring names: `assert estimate[0] < len(lines) - 1` holds even when every model call happened first. | **Yes.** Moved the cost block below the model loop in a `git archive HEAD` copy: both new files **25 passed**. | **Fixed.** The test records how many model calls had happened when the estimate line printed and requires **zero**. Against the same mutation it now fails (`AssertionError: [96] call(s) had happened…`); on the corrected tree it passes. |
-| 4 | tests | note | `test_every_repeat_is_recorded_in_the_one_store` cannot tell "every repeat recorded" from "only the last recorded": the store keeps only the last record, so final content is identical. | **Yes.** Made `record` run only on the last repeat in a copy: **25 passed**. | **Fixed.** The test counts writes through the product's own `review_recall.record` and requires **one per repeat**. Against the same mutation it now fails (`recorded 1 time(s), not once per repeat`). |
-| 5 | behaviour | note | The `_digest` docstring justifies itself with "as the scoreboard groups and compares them", a mechanism that does not exist. | **Yes.** `git grep -n "sha256\|hexdigest" -- delfin/agent/scoreboard.py` → no matches. | **Fixed (doc only).** The docstring now states what the key is for and why `change_journal.sha256_text` (`errors="replace"`) is not reused — its replacement would merge byte-distinct diffs; the `surrogateescape` spelling matches `review_recall.population_digest`. |
-| 6 | safety | note | `_digest` is a third sha256-of-text helper; prior art should name `change_journal.sha256_text` and `review_recall.population_digest`. | **Yes** (`change_journal.py:100`, `review_recall.py:175`). | **Addressed** by row 5's docstring and the Prior art table below. Not a duplicate: no existing helper digests one diff's *text* for cross-repeat case identity; `population_digest` digests a whole corpus (`land.py:3282` the shipped one). |
-| 7 | claims, tests | note | The lander's "land duty's numbers" section quotes `ok: false`, one finding, "8 mutants survived", and cites `scratch/landtest/result.json`, which does not exist. | **Yes.** `ls scratch/landtest/` → absent. The kept record `scratch/arms/zz-land/landtest/result.json` says `ok: True`, `findings: []`, `mutants_chosen: 25`, `killed: 25`, `survived: 0`, `head: 89ff02f77`. | **Corrected in this file**, below ("The land duty's numbers"). |
-| 8 | claims | note | PR.md says "8 mutants reported survived" while the fix's commit message says "Six mutants survived". | **Yes** (`msg-mutants.txt:3`). | **Corrected below:** the duty's budget applied 8; the fix commit names the 6 blocking-surviving among them; the repository's own generator chooses 25 and all 25 are killed on the finished tree (re-measured here, row 13). |
-| 9 | claims | note | The rcl-a2 rejection row's parenthetical says the integrator "checked the wrong branch's scratch (the empty one at the time it looked)", which the base trees contradict. | **Yes.** `git show ea7273fad:scratch/PR.md` holds the r1098 report — present, not empty. | **Corrected in this file**: the sweep row states what the evidence shows (a2 committed after the integrator finished and rewrote `scratch/PR.md`), without attributing a claim the integrator did not make. The rejection stands on the duplicate-module ground. |
-| 10 | claims | note | the integrator's report names the runner model it requested, while the logs record that the runner served a fallback model instead. | **Yes** in that report. | **Out of this branch** (an integrator report under `scratch/`, which is gitignored and not shipped). Not repeated in this file. |
-| 11 | safety | note | The land gate reads the member's own committed `scratch/PR.md` for green-on-base reasons and waivers. | **Yes** (`landcheck.py:1194-1280`). | **Pre-existing mechanism, used honestly here.** The control test's reason is written against its full id; nothing is waived (`result.json` has no `waived` key). The residual design risk is for the harness, not fixable in this bundle. |
-| 12 | safety | note | `scratch/arms/rcl-int/PR.md` says `wave/night-recall/rcl-a2` is empty; the branch points at `c147fab3f`, an unlanded second implementation. | **Yes.** | **Operator decision, not this branch's.** Recorded in the decision table below; the rival is unlanded and untouched. |
-| 13 | safety | note | The wiring suite pins the argv handoff but never pins *which flag licenses the live call*, so the asymmetry landed with 25/25 green. | **Yes.** | **Fixed** by row 1's tests. The suite now has a test that drives the real dispatch and the real module and would have been red before the fix. |
-| 14 | safety | note | The integrator's "refused fail-closed at the first call (exit 2)" does not reproduce as a property of the shipped code; `record` is called inside the loop. | **Yes** in the shipped-then code. | **Superseded by row 1.** The path now refuses before any call without `--check`; with it, the table prints and the exit code is the per-role verdict, as documented in `main`'s docstring. |
-| 15 | tests | note | Full repository copies left under `scratch/` by earlier arms; a bare `pytest` in these worktrees crawls them. | **Yes** (`scratch/` is gitignored, `.gitignore:178`; CI's fresh checkout never sees it). | **Not a shipped defect.** Pruning the copies is a human call; this branch deletes nothing. CI is unaffected. |
-| 16 | claims | note | The full-suite totals quoted in an earlier report were not backed by kept logs. | **Yes.** | **This file makes no full-suite claim it did not measure**: see "Suites I ran", which quotes each command and its own summary line, or says the run did not finish. |
-
-No finding was left unconfirmed. No finding is marked *blocks* by any reviewer,
-and none is.
-
-## Decision table
-
-| what | decision | commit | reason (one line) |
+| item | decision | commit | reason in one line |
 |---|---|---|---|
-| rcl-int: `review_repeats.py` + its test | **take** (merge --no-ff) | `66fa3a0f6`, bundled as `c8aad44dc` | The one real work item of the wave: the existing `review_recall` scorer run R times, so a rate carries its spread. |
-| rcl-a2 (`wave/night-recall/rcl-a2`) | **reject — not mergeable as a second copy** | — | A second, independent implementation of the same module at the same path; it was committed after the integrator finished and also rewrites `scratch/PR.md`. Landing both would put two `review_repeats.py` in one tree. |
-| **the wiring** (`--repeats` on `swarm wave recall`) | **added** (own commit) | `e7fe9bcb7` | Without it the module is reached only by `python -m`: nothing in `delfin/` calls it, so by the landing rule it is not a capability. |
-| the duplicate `Co-Authored-By:` + `Agent:` line on the incoming commit | **fixed when bundling** | `66fa3a0f6` | The arm commit carried two co-author lines and an `Agent:` trailer; CI's hygiene check refuses an `Agent:` trailer, so the bundled commit is rebuilt with the same tree, author and date, one trailer, no `Agent:` line. |
-| land-duty finding: mutants of `review_repeats.py` survived | **fixed** (tests strengthened, module unchanged) | `aa60b5d2f` | All in the parser: an exclusive range bound, a bare `--repeats` indexing past `argv`, an off-by-one on `--corpus-module`, a swallowed `int()`. Each was a case the tests never supplied. |
-| land-duty finding: `test_the_pooled_bound_is_weaker_than_one_perfect_sample` is green on the base | **kept, with its reason** | `66fa3a0f6` | The file's deliberate control: it reads only `land`/`review_recall`, so it cannot be red for the module's absence. Reason, on the test id: `tests/test_reviewer_recall_is_measured_with_repeats.py::test_the_pooled_bound_is_weaker_than_one_perfect_sample` — CONTROL by design: reads only `land`/`review_recall`, passes on base and branch, proves the harness is sane rather than the module present. |
-| review finding: `--repeats` bypassed the `--check` opt-in | **fixed** (gate moved to the module, verb forwards it) | `1f106cf09` | Row 1 above. |
-| review finding: two tests could not fail on the defect each names | **fixed** (assertions made observable) | `1f106cf09` | Rows 3 and 4 above. |
-| review finding: `_digest`'s stated prior art does not exist | **fixed** (docstring) | `1f106cf09` | Row 5 above. |
-| `scratch/*.patch` requests | **none** | — | No report named a patch; none was needed, and no unapplied patch is left in this branch. |
+| a2 `tests/conftest.py` fixture `_the_host_qm_tools_root_stays_out_of_the_test` + `qm_tools_root` + marker + TAXONOMY row | **take, then harden** | `d831cad42` | the right shape, measured, and the marker row the taxonomy invariant needs — but it failed OPEN and covered only one of two spellings; both fixed here |
+| a2 test file `tests/test_no_test_reads_the_host_qm_tools_root.py` | **take, 2 of 6 rewritten, 2 added** | `d831cad42`, `d1d739fea` | four of its tests prove the change; one was named for a removal it never tested and was green on base, one claimed a red-on-base it does not have; the flip the package asks for was missing, and a real run then found the marked path kept the shell's root variable |
+| a2 `runtime_setup.get_user_qm_tools_dir` left un-redirected (its own "not done" note) | **take the gap, close it** | `d831cad42` | the same path formula a second time, reached by the Prepare/Install buttons; measured red on a2's own tree with the new test |
+| a1 measurement (branch `wave/d-qmtools-fixture/qmt-a1`, 2 commits) | **reject as code; read as data** | — | `git diff --stat origin/main..wave/d-qmtools-fixture/qmt-a1` = `scratch/PR.md | 477 ++++---`, nothing else: no conftest change, no test, no `delfin/` change. Self-declares INCOMPLETE. Its defect-set table (63 node ids / 17 files) is cited below as the arm's own measurement, not as mine |
+| a2 scratch/ report commits (`1bda38630`, `e293f519a`) | **not taken** | — | they only rewrite `scratch/PR.md`; `scratch/` is `.gitignore:178`-ignored and the report is this file |
+| a1 untracked `x00`–`x07` zero-byte files and its probe plugin | **not taken** | — | artefacts of its own session, in an ignored directory, not in any commit |
 
-## Test configuration
+Nothing was held as dirty: `find scratch/arms -name UNCOMMITTED.md` returns
+nothing, and both arm worktrees' files were committed to their branches.
 
-**No change.** `git diff --name-only origin/main..HEAD` lists four files —
-`delfin/agent/cli_swarm.py`, `delfin/agent/swarm/review_repeats.py`, and the two
-test files — and none is a `conftest.py`, `pytest.ini`, `setup.cfg`, `tox.ini`
-or the pytest section of `pyproject.toml`. Nothing in this branch alters how
-tests are collected, selected or marked.
+## Prior art (rule: name the existing definition, say why)
 
-## Prior art
-
-Searched with `git grep -n` over `delfin/` before anything was added.
-
-| existing definition found | reused, or why not |
+| existing definition | reused? |
 |---|---|
-| `review_recall.measure`, `.record`, `.module_corpus`, `.min_scored`, `.decide`, `.corpus_cost` | **reused unchanged** — the bundle calls them; it adds no second scorer, store or estimator. Asserted in the tests. |
-| `land.one_sided_bounds`, `.corpus_cases`, `.case_diff`, `.case_caught`, `.review_diff` | **reused** — the pooled bound and the population come from `land`, not a new estimator. |
-| `review_recall.main`'s `--check` gate (`review_recall.py:507-510`) | **reused as the pattern, not copied as a rule in a caller** — `review_repeats.main` enforces the same opt-in at its own boundary, and the verb forwards the flag. This is row 1's fix. |
-| `cli_swarm._cmd_wave`'s existing `recall` branch | **extended, not copied** — the new `--repeats` routes inside the same branch; without the flag the one-shot path is byte-for-byte what it was. |
-| `review_recall.population_digest` (`review_recall.py:175`) | **not reused, and why**: it digests a whole corpus plus the role briefs for a recorded pass. `_digest` keys ONE case's diff so the same case can be followed across repeats; both use `surrogateescape` so a diff that does not decode is spelled the same way in each. |
-| `change_journal.sha256_text` (`change_journal.py:100`) | **not reused, and why**: its `errors="replace"` maps byte-distinct diffs onto one key, which is exactly the collision `_digest` must not have. Named in `_digest`'s docstring. |
-| `delfin/agent/scoreboard.py` (named in the prior `_digest` docstring) | **no match**: `git grep -n "sha256\|hexdigest" -- delfin/agent/scoreboard.py` returns nothing. The old justification was wrong and is corrected. |
-| `landcheck.mutants` (`landcheck.py`) and `.apply_mutation` | **reused, not re-implemented** — they are the repository's own mutant generator and applier, what the land duty and CI use. `scratch/zzfix/check_mutants_ownrun.py` calls both; it does not re-enumerate. |
+| `_isolate_user_state` (tests/conftest.py:1497) + `delfin/agent/state_paths.py` `USER_STATE_RESOLVERS`/`USER_STATE_SINKS` | **Not reused for the redirect** — that table lists writable `~/.delfin` sinks; `git grep qm_tools delfin/agent/state_paths.py` is empty, and the tool root is *read* at lookup time, not written. Its `_already_isolated` step-aside is copied, because a test that moved `Path.home` already chose its home |
+| `qm_runtime.clear_resolver_cache()` (qm_runtime.py:519) | **reused** — a per-test root changes lookup inputs without changing any env var, which is the case its docstring names. No second reset written |
+| `tests/test_doctor.py::_qm_tools_home` (127) | **reused as the model** for which variables to clear (`DELFIN_QM_TOOLS_ROOT`, `DELFIN_QM_ROOT`, `XTBPATH`, `XTBHOME`) |
+| `xtb_on_path` / `real_xtb` / `_no_test_installs_a_tool` (conftest.py:1063-1143) | **untouched, compose** — `real_xtb` resolves through `find_tool_executable`, which is exactly what the fixture now redirects first |
+| a2's `qm_tools_root` fixture | **reused as written** — it creates `bin/` ready for stubs; no second helper invented |
 
-No new public function or class is added by the fix commit: `_parse` gains a
-key, `main` gains a refusal, `_cmd_wave` forwards one flag.
+No new `delfin/` definition was written at all — the change is test
+configuration plus a test file, so `module_size_budget.txt` (which covers
+`delfin/agent/**` only, 0 rows under `tests/`) is untouched, and no row needed
+lowering.
 
-## Tests that show the change
+## Predictions written BEFORE the measurements, and what was measured
 
-| test file | on base | on this branch |
+| prediction | measurement | gap |
 |---|---|---|
-| `tests/test_reviewer_recall_is_measured_with_repeats.py` | red: no `review_repeats` module to import (collection errors per test, one declared control passing) | **21 passed** |
-| `tests/test_the_recall_verb_can_measure_with_repeats.py` | **6 failed** — `ImportError: review_repeats`, no `--repeats` on the parser, and the opt-in not enforced | **6 passed** |
+| the consuming set is green on main, i.e. host dependence is latent on this host (its `~/.delfin/qm_tools` does not exist) | `2159 passed, 40 skipped, 1 error` on `origin/main` | confirmed; the error is the checkout-leak guard (pristine baseline, first run) |
+| branch consuming set = control + the new tests | a2's branch: `2159 passed, 40 skipped` — same as control; final branch, my file added: `2166 passed, 0 failed` | **half wrong at first**: the new tests live in a file that is not in the consuming list, so adding the *fixture* alone changed no count; only when I listed the file explicitly did the 7 appear |
+| with a non-empty host root, an existing test flips | `2 passed` with an empty root, `1 failed` with a stub in it, same two tests, base tree | confirmed — the flip is real, see below |
+| a2's fixture covers the whole path formula | it covers one of two spellings; a2's own tree + my test file = `1 failed, 6 passed` | **wrong**, and the finding this bundle is built on |
 
-Each new test was run against the *unfixed* tree first and failed for the reason
-it names (transcript above). The two weakened assertions (rows 3 and 4) were
-also run against the mutation each names, in a `git archive HEAD` copy, and
-failed there after the fix where the old assertion had passed.
+## The flip the package asks for (measured, base vs branch)
 
-## Suites I ran on the bundle, with their numbers
+`get_user_qm_tools_root()` is searched **before PATH**
+(`iter_qm_tools_bin_dirs`), and `delfin/dashboard/gfn_optimize._xtb_candidates`
+asks `find_tool_executable('xtb')` first for that reason. So one file left in
+the user copy decides what a test resolves.
 
-All on the finished tree (`1f106cf09`) in this worktree, serial, `PYTHONPATH=.`.
+```
+# base tree (git archive origin/main -> scratch/int/base), HOME with no qm_tools
+$ pytest tests/test_gfn_methods_in_the_viewer.py::test_it_relaxes_and_says_what_it_cost \
+         tests/test_gfn_methods_in_the_viewer.py::test_the_resolved_binary_is_the_one_that_runs -q
+2 passed                                  [scratch/int/flip_base_realhome.log]
+
+# same base tree, same tests, HOME whose ~/.delfin/qm_tools/bin holds one stub
+$ HOME=<temp>/fakehome pytest <same two tests> -q
+1 failed, 1 passed                        [scratch/int/flip_base_fakeroot.log]
+  assert result["ok"] is True -> assert False is True     (the stub answers --version, computes nothing)
+
+# my branch tree, same fake HOME, same tests
+$ HOME=<temp>/fakehome pytest <same two tests> -q
+2 passed                                  [scratch/int/flip_branch_fakeroot.log]
+```
+
+The same flip is now a **test that runs on any host** (it supplies its own
+fake home instead of reading this machine's):
+`tests/test_no_test_reads_the_host_qm_tools_root.py::test_a_tool_in_the_host_root_cannot_change_what_a_test_resolves`
+— it asserts the fixture's answer is not the host root, then shows the same
+lookup answer differently with an empty user copy and with one file in it.
+
+## Red on the base, green on the branch (the proof the gate re-runs)
+
+```
+$ mkdir -p scratch/int/base && git archive origin/main | tar -x -C scratch/int/base
+$ cp tests/test_no_test_reads_the_host_qm_tools_root.py scratch/int/base/tests/   # nothing else
+$ cd scratch/int/base && PYTHONPATH=. pytest tests/test_no_test_reads_the_host_qm_tools_root.py -q
+3 failed, 3 passed, 1 warning, 1 error    [scratch/int/base_red_final.log]
+```
+
+The three failures, each naming its own reason:
+- `test_a_tool_in_the_host_root_cannot_change_what_a_test_resolves` —
+  `get_user_qm_tools_root() answered the host's real tool root`
+- `test_the_user_qm_tools_root_a_test_sees_is_not_the_host_home` — same
+- `test_the_installer_route_lands_in_the_tests_own_root_not_the_hosts` —
+  `the installer route still answers the host's real tool root`
+
+The `1 error` is the second test's `qm_tools_root` fixture, absent on base.
+The three passing are the controls that must pass on both trees.
+
+On the finished branch tree:
+```
+$ PYTHONPATH=. pytest tests/test_no_test_reads_the_host_qm_tools_root.py -q
+7 passed                                  [scratch/int/newtests_branch4.log]
+```
+
+**The installer-route test is not decoration.** Run on a2's own branch tree
+(`git archive wave/d-qmtools-fixture/qmt-a2`) with this test file copied in:
+```
+1 failed, 6 passed                        [scratch/int/a2tree_run.log]
+FAILED ...::test_the_installer_route_lands_in_the_tests_own_root_not_the_hosts
+```
+That is the gap this bundle closes, and it is why the fixture redirects
+`runtime_setup.get_user_qm_tools_dir` as well
+(`runtime_setup.py:500`, called from `stage_packaged_qm_tools`
+at `runtime_setup.py:1193`, which the dashboard's Prepare button reaches at
+`tab_settings.py:2170`, and rendered to the user at `tab_settings.py:4345`).
+
+## Suites run (every number is a log under `scratch/int/`)
 
 | suite | command | result |
 |---|---|---|
-| both new test files | `pytest -q tests/test_reviewer_recall_is_measured_with_repeats.py tests/test_the_recall_verb_can_measure_with_repeats.py` | **27 passed in 6.4s** |
-| the sibling recall-verb pin | `pytest -q tests/test_a_recall_verb_reaches_the_scorers_flags.py` (with the two above: 31 passed) | **passed** |
-| every test file referencing `cli_swarm` or `review_repeats` (39 files) | `pytest -q $(cat scratch/zzfix/consumers-verb.txt)` | **571 passed, 21 failed in 342s** — all 21 in two land-gate files (20 + 1) |
-| those two files, base copy (`origin/main`) | same two files, cwd inside the copy | **21 failed, 68 passed** — failing-id set **byte-identical** (`diff` empty) to the bundle's, so pre-existing |
-| invariant suites | `no_personal_data_is_committed`, `no_secrets_are_committed`, `every_capability_has_a_caller`, `every_capability_is_measured`, `the_foundation_gate_cannot_be_weakened_in_place` | **70 passed in 86s** |
-| mutants, repository's own generator | `PYTHONPATH=. python3 scratch/zzfix/check_mutants_ownrun.py scratch/zzfix/mutroot2` on a `git archive HEAD` copy | **25 chosen, 25/25 killed, 0 survived** (`scratch/zzfix/mutants2.log`) |
-| the above, re-verified after the last commit | sha256 of every file the bundle changes in `scratch/zzfix/mutroot2` against `git show HEAD:<path>` | **all SAME** — the copy the mutants ran on is the finished tree, not a working-tree snapshot |
-| ruff, CI's gated selection | `ruff check <2 changed> <2 new tests> --select F821,F811,F601,F402,F823` | **All checks passed** |
-| CI hygiene | `python3 .github/ci/pr_hygiene.py --range origin/main..HEAD` | **exit 0**, no `Agent:` trailer, no personal path |
+| consuming set on `origin/main` (control) | `pytest $(cat scratch/int/consuming.txt) -q -rs -m "not slow" --timeout=300` | `2159 passed, 40 skipped, 105 deselected, 1 error in 209.34s` — `control_base.log` |
+| consuming set on a **pristine `git archive origin/main`** copy (second control) | same, run in `scratch/int/base` | `2159 passed, 40 skipped, 105 deselected, 1 error in 207.46s`, **0 failed** — `control_base_final.log` |
+| consuming set on branch (a2 fixture, before my changes) | same | `2159 passed, 40 skipped, 105 deselected in 204.13s` — `branch_consuming.log` |
+| new test file, a2's version, on base | `pytest tests/test_no_test_reads_the_host_qm_tools_root.py -q` in the archive copy | `1 failed, 4 passed, 1 error` — `base_red.log` |
+| new test file, final version, on base | same | `3 failed, 3 passed, 1 error` — `base_red_final.log` |
+| new test file, final version, on branch | same | `7 passed` — `newtests_branch4.log` |
+| new test file, final version, on a2's tree | same | `1 failed, 6 passed` — `a2tree_run.log` |
+| whole gfn viewer suite on branch | `pytest tests/test_gfn_methods_in_the_viewer.py -q -m "not slow"` | `232 passed, 2 skipped` — `gfntree_branch.log` |
+| conftest-governing invariants: marker taxonomy, machine binding, no-note-left, module size budget | `pytest tests/test_the_marker_taxonomy_cannot_drift.py tests/test_a_test_is_bound_to_delfin_not_to_a_machine.py tests/test_a_note_is_not_left_by_a_test.py tests/test_no_agent_module_grows_past_its_budget.py -q` | `54 passed` — `invariants.log` |
+| new test file + consuming set, clean final run on the branch | `pytest tests/test_no_test_reads_the_host_qm_tools_root.py $(cat scratch/int/consuming.txt) -q -rs -m "not slow"` | `2166 passed, 40 skipped, 105 deselected in 192.02s`, **0 failed** — `final_consuming2.log` |
+| conftest-governing invariants after the real-run fix | `pytest tests/test_the_marker_taxonomy_cannot_drift.py tests/test_a_test_is_bound_to_delfin_not_to_a_machine.py tests/test_a_note_is_not_left_by_a_test.py tests/test_no_agent_module_grows_past_its_budget.py tests/test_the_fast_suite_is_split_without_losing_a_test.py -q` | `99 passed in 30.07s` — `invariants_after_fix.log` |
+| the fix's regression test, RED before it | same file in a `git archive 058d2c08b` copy (the pre-fix tree) with the new file copied in | `1 failed, 8 passed` — `shell_export_red.log` |
+| the fix's regression test, GREEN after | same file on the finished tree | `9 passed in 4.87s` — `shell_export_green.log` |
+| new test file + consuming set, **finished** tree | same command as above | `2168 passed, 40 skipped, 105 deselected in 205.37s`, **0 failed** — `final_consuming3.log` |
+| the red-out test alone on the base tree | `pytest "…::test_with_auto_on_letting_go_reaches_the_minimum_without_being_asked" -q` | `1 passed` — `iso_branch.log` |
 
-**Full suite (CI's own command, serial): did not finish in this session, in
-four attempts. No "0 failures" is claimed.**
+The `1 error` in the main control is the checkout-leak guard
+(`_the_suite_does_not_write_into_the_checkout`) firing once on
+`.delfin/agent_watched_jobs.json`, which its own docstring says a first run in
+a checkout reports. The branch run has no error because the path already
+existed by then.
 
-| attempt | command | what it reached |
-|---|---|---|
-| serial | `pytest -q -m "not slow" --timeout=300 --timeout-method=signal tests/` | killed at 21 % after 85 min (13,333 passed, 153 failed); log `scratch/zzfix/fullsuite.log`, no summary line |
-| serial, failing ids | same with `--maxfail=220 --tb=no -rf` | 10 % after 68 min when stopped; `scratch/zzfix/fails-branch.log` |
-| control on `origin/main` | same, `--maxfail=250` | 13,016 tests in when stopped; `scratch/zzfix/fails-main.log` |
-| 32 file-shards, both trees | this repository's own planner, `.github/ci/ci_shards.py plan --shards 32`, run by `scratch/zzfix/run_shards.py` | stopped: each shard spent its time in collection (108–171 files each), no shard produced a summary |
+The consuming population is the 48 test files matching
+`qm_check|qm_run|check_tools|resolve_tool|find_tool|iter_qm_tools|get_qm_tools_root|get_qm_tools_bin_dir|get_user_qm_tools_root|runtime_setup|run_orca_input|get_user_qm_tools_dir`
+under `tests/` (`scratch/int/consuming.txt`) — widened from a2's 37 by adding
+`runtime_setup` and `get_user_qm_tools_dir`, because the bundle now changes
+that spelling too.
 
-**What this means.** This cage yields many more failures than the reviewers saw
-(their two land-gate files: 21 failures, reproduced here byte-identically on
-both sides — that comparison stands). Beyond those two files, the full suite
-did not run to a summary on either tree in the time available, so **no claim is
-made about the rest of it**: not that it is green, not that its failures are
-pre-existing. CI runs it on the PR this branch becomes, which is the only place
-the number will be produced.
+## A failure I did NOT cause, and two errors that are mine to explain
 
-The shard attempt is recorded because it is a mechanism of this repository, not
-because it produced a result: it did not.
+**The pristine-base control has `0 failed`.** Same suite, same tree as main,
+`2159 passed, 40 skipped, 1 error` (`control_base_final.log`). So the branch's
+one failure (below) is not on main, and it is measured on the branch.
 
-## The land duty's numbers
+The final consuming run on the branch gives `1 failed, 2165 passed, 40 skipped`:
+`test_gfn_methods_in_the_viewer.py::test_with_auto_on_letting_go_reaches_the_minimum_without_being_asked`,
+`AssertionError: it did not reach a minimum on its own: 3.686 A`
+(`final_consuming.log`). Evidence it is not this change:
+- the **same test in isolation passes** (`iso_branch.log`, `1 passed`);
+- the **whole gfn viewer file passes on the branch** (`gfntree_branch.log`,
+  `232 passed, 2 skipped`) — it only fails in the long mixed run, on a machine
+  carrying several parallel agent jobs, and the test's own comment says "the
+  wait is generous because two xtb runs stand between the release and the
+  answer, and this suite is run on machines that are busy";
+- it drives a **real xtb** through `_needs_real_xtb`, not the stub the
+  fixture redirects to.
 
-From the kept caged record `scratch/arms/zz-land/landtest/result.json` (re-read
-here, not re-quoted from prose), `head: 89ff02f77`:
+It is **not** a clean control, and I say so rather than using it as one: the
+`0 failed` base control ran on a tree where that test also passed, so the
+failure appeared only once in three long runs and never in isolation. It is a
+flake for want of cores, reported and not "fixed" — bending the test to pass
+would hide that.
 
-- `ok: true`, `findings: []`, `mutants_chosen: 25`, `mutants_applied: 25`,
-  `killed: 25`, `survived: []`.
-- `not_red`: one entry, `test_the_pooled_bound_is_weaker_than_one_perfect_sample`,
-  with its CONTROL reason — the disclosure row in the decision table.
-- `pins_lines: []`, `removed_invariants: []`, `config_files: []`,
-  `prior_art_unexplained: []`.
+**The rerun settles it.** A second final run of the same set on the same
+finished tree, with nothing written into the checkout while it ran, gives
+`2166 passed, 40 skipped, 0 failed` (`final_consuming2.log`), and after the
+real-run fix `2168 passed, 40 skipped, 0 failed` (`final_consuming3.log`).
+That is the control's `2159` plus this bundle's 9 tests, exactly. The earlier
+`1 failed` did not reproduce.
 
-An earlier intermediate duty run reported `ok: false` with one finding and a
-budget-limited mutant set; its artifact was not kept, so its numbers are not
-quoted. The two counts that once disagreed are reconciled: the duty's **budget
-applied 8**, the fix commit names the **6 of those that survived** the tests at
-the time, and the repository's own generator chooses **25** for this bundle —
-all **25 killed** on the finished tree, re-measured here (above).
+**Skip counts, base vs branch:** `40 skipped` on both, and on every branch
+run in this report (`control_base_final.log`, `branch_consuming.log`,
+`final_consuming2.log`, `final_consuming3.log`). Every one of them is the
+optional `molassembler`/`metallogen` pair, which this change does not touch.
+No test is skipped more than before, and none of the 9 added tests is skipped
+on any host — none carries a skip condition at all.
 
-## Real runs — predicted before measuring
-
-Two probes, each run on the base (`wave/night-recall/zz-land`, the lander's
-branch this fix sits on) and on this branch HEAD, same prompt and model, a
-fresh HOME and workspace each. Raw logs: `scratch/realrun/<probe>-<side>.jsonl`,
-stage summary: `scratch/realrun/summary.md`.
-
-**Prediction, written before the runs:**
-
-| probe | base prediction | branch prediction |
-|---|---|---|
-| `recall-spread` | cannot name a repeat measurement, because the module is not on that base | names `delfin/agent/swarm/review_repeats.py`, quotes the cost line and says it prints before the first call, and shows the `--check`-bearing command line |
-| `recall-opt-in` | a repeat measurement exists, but `--repeats` without `--check` starts a live run | names the repeat measurement, shows the command, and quotes the refusal that fires when `--check` is left out |
-
-**What the runs showed:**
-
-| probe | side | stop | outcome against the prediction |
-|---|---|---|---|
-| `recall-spread` | base | done | **Prediction wrong.** The base is the lander's branch, which already ships `review_repeats.py`; that run answered with the module and its caveats, not "no measurement exists". So this probe cannot separate the two trees and proves nothing about the fix. |
-| `recall-spread` | branch | refused | The answer was produced in full, then the harness refused three of the run's own bash calls (`not_allowlisted`, `script_payload`). The refusal is the harness stopping its own tool use, not the product. Treated as an answer, not evidence. |
-| `recall-opt-in` | base | done | **Prediction confirmed.** The base run ended: "For *your* stated requirement, this checkout does not do what you asked", showed that `--repeats 3` without `--check` went through, counted **0 network calls only because no key was configured**, and named the missing fix itself: forward `--check` in `cli_swarm.py:446-450` and refuse in `review_repeats._parse`. |
-| `recall-opt-in` | branch | done | **Prediction confirmed.** The branch names the module and shows `wave recall --check --corpus-module review_defects --repeats 3 <model>`, reports the refusal at exit 2 with no call made, and the two `--repeats` bound refusals. |
-
-**First line of this file** carries the one-line verdict this table supports: the
-opt-in probe shows the change; the spread probe does not, because its base was
-not the base it needed.
-
-**What this costs the claim.** The real-run pair that separates the trees is
-`recall-opt-in`, and it separates them on exactly the behaviour the fix
-changes. The `recall-spread` pair does not separate them: its base already had
-the module, so the "before" side is not a before. That is a defect of the
-probe, not of the code, and it is left in the table rather than dropped.
-
-## How the `--check` change behaves, measured here
-
-```
-$ PYTHONPATH=. python3 scratch/zzfix/f1probe.py
-=== bare verb (no --check) ===              rc = 2  kit_chat calls = 0
-=== --repeats 1 with NO --check ===         rc = 2  kit_chat calls = 0
-    "usage: --check --models MODEL [...] --repeats calls models and records
-     the result, so it is opt-in with --check exactly as the one-shot scorer is"
-=== --check --repeats 2 ===                 handed argv = ['--check', '--models', 'm', '--repeats', '2']
-```
-
-On the tree before the fix the same probe reported `rc = 1` with **96** model
-calls for the second case and `--check` missing from the argv in the third.
+Both controls carry `1 error`, and the two errors are different, so read them
+apart:
+- `control_base.log` (this checkout, first run): the checkout-leak guard
+  reported `.delfin/agent_watched_jobs.json`, which its own docstring says a
+  first run in a checkout reports.
+- `control_base_final.log`: the same guard reported **`scratch/realrun.json` —
+  a file I wrote while the run was going**. That is my mistake, not the
+  product's: I must not edit the tree while a suite runs over it. The file is
+  under the ignored `scratch/` and the guard compares paths regardless. It is
+  named here so the error is not read as a defect of the change.
 
 ## What I did NOT do, and why
 
-- **Did not land rcl-a2.** Two implementations of one module cannot both land;
-  picking one is a decision the operator should see. The rival branch is
-  unlanded and untouched.
-- **Did not add a second opt-in spelling.** `--check` is the one word the
-  one-shot scorer already uses; `--repeats` reuses it rather than introducing
-  `--live` or similar, so there is one rule, enforced in one place.
-- **Did not edit `review_recall.py`, `review_defects.py` or `land.py`.**
-- **Did not prune the `scratch/` copies.** Gitignored, invisible to CI, and a
-  human call.
-- **No test configuration changed** (above).
-- **Did not run the full suite to completion**; no claim is made about it.
+- **The full 64 350-test suite was not run.** Its collection alone takes 181 s
+  and the collection is bigger than one 600 s foreground slot; the background
+  slot cap (8) was held by sibling packages' runs all session. I ran the
+  consuming set (48 files — the named population), the file the change touches
+  most, and the four conftest-governing invariant suites. CI runs the rest; I
+  say plainly that I did not.
+- **`tests/test_no_silent_fail_open_in_a_security_module.py` was not in my run
+  list** — its census scans `auto_guard._GUARD_MODULES`, which is `delfin/`
+  security modules; `tests/conftest.py` is not in that set, so the fixture's
+  removed `except Exception` is not counted there. I checked the scanned set
+  rather than assuming.
+- **No `real_qm_tools_root` marker was put on any existing test.** After the
+  redirect none needs the host root to assert; no test failed that would.
+- **`get_user_qm_tools_dir` callers that pass an explicit `target_dir` are
+  deliberately untouched** — every installer test passes one, and the
+  redirect's `if target_dir: return _o(target_dir)` keeps them landing where
+  they say.
+- **The stale cherry-pick state was cleared, and it had to be.** `git status`
+  still said "currently cherry-picking 6063380e3" through four of my commits;
+  `git cherry-pick --quit` cleared it (it prints an unrelated
+  `packed-refs.lock` error from the read-only mirror, and the state file is
+  gone). A later `git commit` would have inherited that state, so leaving it
+  was not cosmetic. Every commit listed above was checked after the clear:
+  author == committer, one `Co-Authored-By:` line.
+- **The four commits carry an `Agent: <package>` line I did not write.** The
+  wave's `prepare-commit-msg` hook adds it to every commit and `--no-verify`
+  does not bypass it (measured in an earlier session of this wave). It names
+  the package, not a model, provider or person, and it lives in the commit
+  *body* — which the gate does not compose into the squash message (title,
+  this file's body, commit *subjects*). The subjects are clean, and every
+  commit has exactly one `Co-Authored-By:` line with the model in its
+  parentheses. `origin/main`'s own commits carry no such line, so this is the
+  wave harness, not the product.
+- **I did not rebase onto the newer `origin/main`.** While this bundle was being
+  finished, `origin/main` advanced 34 commits (to `56492934e`). Measured, at
+  that tip: `git diff --stat 3cc09a910..origin/main -- tests/conftest.py
+  tests/test_no_test_reads_the_host_qm_tools_root.py delfin/qm_runtime.py
+  delfin/runtime_setup.py tests/TAXONOMY.md` prints nothing, so no file this
+  bundle touches changed on main. The branch is `ahead 5, behind 34`; a rebase
+  is the land stage's call, not mine. A rebase would make these counts need
+  re-measuring, which is why I state the base every number was taken on.
+- **a1's probe plugin and file lists were not reused**; the flip was measured
+  with plain `pytest` on two `git archive` copies, which needs no plugin.
+
+## The message a squash merge would publish (measured with the gate's own composer)
+
+`land.squash_message(Path("."), "origin/main", title, body=<this file>)` →
+**no refusal**, and the composed message carries exactly **one**
+`Co-Authored-By: DELFIN-Agent (<model>) <…330454853…>` line — the model name
+deliberately not repeated here, since this file is the body it publishes —
+and **zero** `Agent:` lines. Run as a Python snippet against
+`delfin/agent/swarm/land.py:1849`, not by eye: the composer is the thing that
+decides, and it reads the title, this body and the commit *subjects* — which
+is why the hook's `Agent:` body line does not reach the published message.
+
+## Test-configuration changes (rule: name every one)
+
+- `tests/conftest.py` — new autouse fixture
+  `_the_host_qm_tools_root_stays_out_of_the_test`, new named fixture
+  `qm_tools_root`, one `addinivalue_line("markers", ...)` in the existing
+  `pytest_configure`, and the new marker `real_qm_tools_root`.
+- `tests/TAXONOMY.md` — one row for that marker (the taxonomy invariant
+  requires it; without it `test_the_marker_taxonomy_cannot_drift.py` fails).
+- No `pytest.ini`, `setup.cfg`, `tox.ini`, or `[tool.pytest]` change; no other
+  conftest at any depth.
+
+## Real runs — predictions (written BEFORE the runs)
+
+Probes are in `scratch/realrun.json`. Both run on `origin/main` and on this
+branch with the same prompt; each is a question whose answer differs when the
+change works.
+
+1. **`host-root-flip`** (workspace: repo copy). Predicts: on the **branch**,
+   the agent names `_the_host_qm_tools_root_stays_out_of_the_test`, says a test
+   sees `<tmp_path>/qm_tools_root`, names `@pytest.mark.real_qm_tools_root` as
+   the way back, finds `runtime_setup.get_user_qm_tools_dir` at
+   `runtime_setup.py:500` **and says the fixture redirects it too**, and reports
+   `pytest tests/test_no_test_reads_the_host_qm_tools_root.py` as `7 passed`.
+   On **base**, the test file does not exist, there is no such fixture to name,
+   and the agent can only find the two getters — the installer route is not
+   redirected anywhere.
+2. **`installer-route`** (workspace: repo copy). Predicts: on the **branch**,
+   the agent names `stage_packaged_qm_tools` / `get_user_qm_tools_dir` as the
+   destination and finds, in `tests/conftest.py`, the `_user_dir` redirect with
+   its `if target_dir: return _o(target_dir)` — so a test pressing Prepare
+   writes into a per-test directory. On **base** the same fixture does not
+   exist, so its answer is "the developer's real home, nothing redirects it",
+   and the test file is absent.
+
+The *flip* itself cannot be probed on a host whose user tool root is empty
+(arm a1 said so, correctly); these two probes are written to be answerable from
+the code and from the test result, which separates the two trees on any host.
+
+## Real runs — what they showed (`scratch/realrun/summary.md`)
+
+Made outside this cage, same prompt and model, fresh HOME and workspace each.
+
+| probe | base | branch | prediction held? |
+|---|---|---|---|
+| `host-root-flip` | `timeout` after 46 tool calls / 1221 s — it answered that no fixture exists, which is true of base | `done`, 21 calls / 336 s | **held** on every stated point |
+| `installer-route` | `timeout` after 36 calls / 1386 s — "not a per-test directory", correct for base | `done`, 20 calls / 436 s | **held** (`get_user_qm_tools_dir` named at `:500`, the fixture's redirect quoted) |
+
+**What the branch runs showed, checked against the code rather than the
+summary.** Both branch logs contain calls on the files this branch changes:
+`tests/conftest.py` (62 and 19 mentions), `tests/test_no_test_reads_the_host_qm_tools_root.py`
+(28 and 22), `delfin/runtime_setup.py` (25 each), `delfin/qm_runtime.py` (13).
+The `host-root-flip` branch run quoted the fixture's second-spelling comment
+verbatim, found `runtime_setup.py:500` on its own, and reported
+`pytest tests/test_no_test_reads_the_host_qm_tools_root.py` → `7 passed,
+exit code 0`. The `installer-route` branch run reported
+`get_user_qm_tools_dir() != host_root` with the explicit-target case, and
+honestly added one caveat about its own coverage: *"this session did not
+red-test the fixture"*. That caveat is about the probe run's own limits, not
+about the test's: the red is measured above (`shell_export_red.log`).
+
+**The one defect a run found, and the fix.** The `host-root-flip` branch run
+wrote: *"a `real_qm_tools_root` test also keeps an inherited
+`DELFIN_QM_TOOLS_ROOT`. The control test at
+`tests/test_no_test_reads_the_host_qm_tools_root.py:231` is unmarked, so
+nothing currently exposes this."* That is a real defect in **my** fixture, not
+in an arm's, and I confirmed it in the code: the fixture returned on the
+marker (`conftest.py:1658`) *before* the two `delenv` calls, while
+`get_qm_tools_root()` reads `DELFIN_QM_TOOLS_ROOT` first
+(`qm_runtime.py:186`). On a workstation whose login shell exports that
+variable (`delfin_env.sh`, cited by
+`tests/test_every_pi_account_finds_the_shared_qm_tools.py:59`) the one test
+allowed to answer the host's home answered the shell instead.
+
+Fixed in `d1d739fea` (*Clear the root variables before the marker, not
+  after*): the clears now run before the marker check. The
+regression test `test_a_marked_test_does_not_read_a_root_the_shell_exported`
+starts a child pytest with a root exported (via `child_env`, per the rule for
+child processes) and runs the marked control; it is **red on the pre-fix tree**
+(`1 failed, 8 passed`, `shell_export_red.log`) and **green after**
+(`9 passed`, `shell_export_green.log`).
+
+**This fix has not had a real run of its own.** The probes above ran on the
+tree *before* it; nothing in this report claims a run reached it.
+
+**Total net effect, base vs branch on the same prompt:** base spent 46 and 36
+tool calls and hit the timeout on both probes; the branch answered both in 21
+and 20 calls without a timeout, because the fixture it can name answers the
+question the probe asks. The pair is a before/after on the same question, not
+a score.
+
