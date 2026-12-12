@@ -935,13 +935,24 @@ def create_tab(ctx):
     def _set_level(level):
         """Apply one Level: method options, greyed-out DFT fields, note."""
         if level == 'MLIP':
-            state['dft_functional'] = orca_method.value
+            # Only a real functional is worth remembering for the way back:
+            # applying an MLIP template twice would otherwise store AIMNet2
+            # as the DFT functional, and switching back to DFT would then
+            # try to set it against the functional list.
+            if orca_method.value in method_options:
+                state['dft_functional'] = orca_method.value
             orca_method.options = list(MLIP_MODELS)
             orca_method.value = next(iter(MLIP_MODELS))
-            orca_job_type.options = _mlip_job_type_options()
-            orca_job_type.value = (
-                orca_job_type.value
-                if orca_job_type.value in MLIP_JOB_TYPES else 'OPT')
+            # Reassigning options is what resets value: when the list is
+            # unchanged, leave it alone, and when it does change, put the
+            # old value back if MLIP still covers it. OPT FREQ survives the
+            # round trip instead of falling back to OPT.
+            mlip_types = _mlip_job_type_options()
+            if mlip_types != list(orca_job_type.options):
+                old = orca_job_type.value
+                orca_job_type.options = mlip_types
+                orca_job_type.value = (
+                    old if old in mlip_types else 'OPT')
             for w in (orca_basis, orca_dispersion, orca_ri,
                       orca_aux_basis, orca_autoaux):
                 w.disabled = True
@@ -951,7 +962,12 @@ def create_tab(ctx):
         else:
             orca_method.options = method_options
             orca_method.value = state.get('dft_functional', 'PBE0')
-            orca_job_type.options = list(state['dft_job_types'])
+            dft_types = list(state['dft_job_types'])
+            if dft_types != list(orca_job_type.options):
+                old = orca_job_type.value
+                orca_job_type.options = dft_types
+                if old in dft_types:
+                    orca_job_type.value = old
             for w in (orca_basis, orca_dispersion, orca_ri,
                       orca_aux_basis, orca_autoaux):
                 w.disabled = False
@@ -1437,7 +1453,12 @@ def create_tab(ctx):
             orca_coords.value = ''
             orca_charge.value = 0
             orca_multiplicity.value = 1
+            # The level first: its observer returns early under
+            # is_resetting, so _set_level has to run by hand -- otherwise
+            # orca_method still offers AIMNet2 only, and restoring the DFT
+            # method below raises a TraitError instead of resetting.
             orca_level.value = 'DFT'
+            _set_level('DFT')
             orca_method.value = 'PBE0'
             orca_job_type.value = 'OPT'
             orca_basis.value = 'def2-SVP'
