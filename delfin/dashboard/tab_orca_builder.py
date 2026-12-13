@@ -21,6 +21,7 @@ from . import structure_editor as _structure_editor
 from .orca_builder_preopt_row import PREOPT_CSS, preopt_widgets
 from .orca_builder_mlip_blocks import GoatBlocks
 from .orca_builder_mlip_level import LevelNote, LevelSwitch
+from .orca_builder_templates import Templates
 from . import upload_limits as _upload_limits
 
 from IPython import get_ipython
@@ -3221,166 +3222,39 @@ def create_tab(ctx):
         ),
     )
 
-    def _set_template_status(message='', color='#555'):
-        orca_template_status.value = (
-            f'<span style="color:{color};">{message}</span>' if message else ''
-        )
-
-    def _show_save_dialog(show):
-        orca_template_save_dialog.layout.display = 'flex' if show else 'none'
-
-    def _show_delete_dialog(show):
-        orca_template_delete_dialog.layout.display = 'flex' if show else 'none'
-
-    def _refresh_template_dd(select=None):
-        names = sorted(load_orca_templates().keys())
-        current = select if select is not None else orca_template_dd.value
-        orca_template_dd.options = names
-        if names:
-            orca_template_dd.value = current if current in names else names[0]
-        orca_template_load_btn.disabled = not names
-        orca_template_delete_btn.disabled = not names
-
-    def _collect_template_payload():
-        payload = {key: widget.value for key, widget in _TEMPLATE_FIELDS}
-        # Also capture whatever the user typed directly into the editable INP
-        # preview (manual keyword suffixes, %-blocks, extra lines), minus the
-        # coordinate block, so hand edits survive a save/load round-trip.
-        payload['inp_body'] = strip_coord_block(orca_preview.value)
-        return payload
-
-    def _apply_template_payload(payload):
-        skipped = []
-        if not isinstance(payload, dict):
-            return skipped
-        state['is_resetting'] = True
-        try:
-            # The level comes first: at MLIP the method dropdown offers
-            # AIMNet2 only, so applying the method before the level would
-            # refuse a valid MLIP template method (and at DFT, vice versa).
-            level = payload.get('level', 'DFT')
-            if level in list(orca_level.options):
-                orca_level.value = level
-            _set_level(orca_level.value)
-            for key, widget in _TEMPLATE_FIELDS:
-                if key == 'level' or key not in payload:
-                    continue
-                val = payload[key]
-                if isinstance(widget, widgets.Dropdown):
-                    if val not in widget.options:
-                        skipped.append(f'{key}={val!r}')
-                        continue
-                    widget.value = val
-                elif isinstance(widget, widgets.Checkbox):
-                    widget.value = bool(val)
-                elif isinstance(widget, widgets.IntText):
-                    try:
-                        widget.value = int(val)
-                    except (TypeError, ValueError):
-                        skipped.append(f'{key}={val!r}')
-                else:
-                    widget.value = '' if val is None else str(val)
-        finally:
-            state['is_resetting'] = False
-        # The note belongs to the template's own level: an MLIP template
-        # must show the MLIP note, a DFT one must clear it -- even though
-        # the apply runs under is_resetting and the observers stay quiet.
-        state['mlip_level_note_suffix'] = ''
-        # _on_level_change() without a change Bunch returns at once -- the
-        # note must follow the template's own level, whatever it was.
-        _mlip_level_note_compose()
-        body = payload.get('inp_body')
-        if isinstance(body, str) and body.strip():
-            # Restore the manually edited settings body verbatim and append a
-            # fresh coordinate block from the CURRENT coordinates (empty until
-            # the user pastes new ones). Set last_auto_keywords so subsequent
-            # field edits keep detecting the manual keyword suffix correctly.
-            state['last_auto_keywords'] = _build_keyword_line()
-            # The body is what the tab itself wrote when the template was
-            # saved, coordinate block aside -- so what the tab would build
-            # from the applied fields is the auto one. A stored body can carry
-            # a block the fields no longer generate (a %goat from a GOAT
-            # template whose job type is now OPT, a %method from an MLIP one
-            # now at DFT): that block is a leftover of the old settings, not
-            # the user's hand work, and it has to be removable the way a
-            # generated one is. Anything else in the body is the user's own.
-            state['last_auto_method'] = _build_method_block()
-            state['last_auto_goat'] = _build_goat_block()
-            body = _adopt_stored_blocks_as_auto(body.rstrip())
-            orca_preview.value = f'{body}\n\n{_build_coord_block()}\n'
-        else:
-            # No stored body (older template) -> full regen from the fields.
-            orca_preview.value = ''
-            update_orca_preview()
-        return skipped
-    def _on_template_save_click(_btn=None):
-        _show_delete_dialog(False)
-        orca_template_name.value = orca_template_dd.value or ''
-        _show_save_dialog(True)
-
-    def _on_template_save_confirm(_btn=None):
-        name = (orca_template_name.value or '').strip()
-        if not name:
-            _set_template_status('Template name must not be empty.', '#d32f2f')
-            return
-        try:
-            save_orca_template(name, _collect_template_payload())
-        except Exception as exc:
-            _set_template_status(f'Could not save template: {html.escape(str(exc))}', '#d32f2f')
-            return
-        _show_save_dialog(False)
-        _refresh_template_dd(select=name)
-        _set_template_status(f"Template '{html.escape(name)}' saved.", '#2e7d32')
-
-    def _on_template_save_cancel(_btn=None):
-        _show_save_dialog(False)
-
-    def _on_template_load_click(_btn=None):
-        name = orca_template_dd.value
-        if not name:
-            _set_template_status('No template selected.', '#d32f2f')
-            return
-        templates = load_orca_templates()
-        if name not in templates:
-            _refresh_template_dd()
-            _set_template_status(f"Template '{html.escape(str(name))}' no longer exists.", '#d32f2f')
-            return
-        skipped = _apply_template_payload(templates[name])
-        if skipped:
-            _set_template_status(
-                f"Loaded template '{html.escape(name)}' "
-                f"(skipped invalid: {html.escape(', '.join(skipped))}).",
-                '#ef6c00',
-            )
-        else:
-            _set_template_status(f"Loaded template '{html.escape(name)}'.", '#2e7d32')
-
-    def _on_template_delete_click(_btn=None):
-        name = orca_template_dd.value
-        if not name:
-            _set_template_status('No template selected.', '#d32f2f')
-            return
-        _show_save_dialog(False)
-        orca_template_delete_prompt.value = (
-            f"Delete template '<b>{html.escape(str(name))}</b>'? This cannot be undone."
-        )
-        _show_delete_dialog(True)
-
-    def _on_template_delete_confirm(_btn=None):
-        name = orca_template_dd.value
-        _show_delete_dialog(False)
-        if not name:
-            return
-        try:
-            delete_orca_template(name)
-        except Exception as exc:
-            _set_template_status(f'Could not delete template: {html.escape(str(exc))}', '#d32f2f')
-            return
-        _refresh_template_dd()
-        _set_template_status(f"Deleted template '{html.escape(str(name))}'.", '#2e7d32')
-
-    def _on_template_delete_cancel(_btn=None):
-        _show_delete_dialog(False)
+    # Save / load / delete of a job template, in their own module.
+    _templates = Templates(
+        state=state, widgets=widgets, template_fields=_TEMPLATE_FIELDS,
+        load_orca_templates=lambda: load_orca_templates(),
+        save_orca_template=lambda *a, **k: save_orca_template(*a, **k),
+        delete_orca_template=lambda *a, **k: delete_orca_template(*a, **k),
+        orca_template_status=orca_template_status,
+        orca_template_dd=orca_template_dd,
+        orca_template_name=orca_template_name,
+        orca_template_save_dialog=orca_template_save_dialog,
+        orca_template_load_btn=orca_template_load_btn,
+        orca_template_delete_btn=orca_template_delete_btn,
+        orca_template_delete_dialog=orca_template_delete_dialog,
+        orca_template_delete_prompt=orca_template_delete_prompt,
+        orca_preview=orca_preview, orca_level=orca_level,
+        level_switch=_level, level_note=_note, blocks=_blocks,
+        build_keyword_line=lambda: _build_keyword_line(),
+        build_coord_block=lambda: _build_coord_block(),
+        update_orca_preview=lambda: update_orca_preview(),
+        strip_coord_block=strip_coord_block)
+    _set_template_status = _templates._set_template_status
+    _show_save_dialog = _templates._show_save_dialog
+    _show_delete_dialog = _templates._show_delete_dialog
+    _refresh_template_dd = _templates._refresh_template_dd
+    _collect_template_payload = _templates._collect_template_payload
+    _apply_template_payload = _templates._apply_template_payload
+    _on_template_save_click = _templates._on_template_save_click
+    _on_template_save_confirm = _templates._on_template_save_confirm
+    _on_template_save_cancel = _templates._on_template_save_cancel
+    _on_template_load_click = _templates._on_template_load_click
+    _on_template_delete_click = _templates._on_template_delete_click
+    _on_template_delete_confirm = _templates._on_template_delete_confirm
+    _on_template_delete_cancel = _templates._on_template_delete_cancel
 
     orca_template_save_btn.on_click(_on_template_save_click)
     orca_template_save_confirm_btn.on_click(_on_template_save_confirm)
