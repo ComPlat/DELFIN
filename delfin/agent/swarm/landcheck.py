@@ -2647,7 +2647,7 @@ def _measure(wt, base: str, result: dict, *, timeout: int, cap: float,
         """
         if not tests:
             return {}
-        got = caged_pytest(land.PYCI, Path(tree), list(tests), tag=tag,
+        got = caged_pytest(land.test_python(wt), Path(tree), list(tests), tag=tag,
                            limit=limit)
         missing = [n for n in expect if not subtree_case(got, n)]
         if missing:
