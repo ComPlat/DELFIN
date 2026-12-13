@@ -352,17 +352,16 @@ def validate_tasks(tasks: Any) -> list[dict]:
 # -- processes ---------------------------------------------------------------------
 
 def alive(pid: int) -> bool:
-    """Running and not a zombie: a member whose launcher has not reaped it
-    yet has ended all the same (a stage stalled on one for an hour,
-    2026-11-24)."""
+    """The swarm's ONE liveness answer: running, and not a process that has
+    ended while its number still answers ``kill(pid, 0)``.
+    ``proc_identity.ended`` answers the two facts ``kill(0)`` does not."""
     try:
-        os.kill(int(pid), 0)
+        pid = int(pid)
+        os.kill(pid, 0)
     except (OSError, ValueError, TypeError):
         return False
-    try:
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
-    except OSError:
-        return True                              # no /proc (macOS): kill(0) answered
+    from .. import proc_identity
+    return not proc_identity.ended(pid)
 
 
 #: How far a process may have begun after the moment written down beside its
@@ -1374,14 +1373,14 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
         # cwd is the run root, not the worktree: ``python -m`` puts the cwd
         # first on sys.path, and a member must run the installed DELFIN,
         # never the tree it edits.
-        proc = subprocess.Popen(_scoped(member_argv(run, task, session=session, cfg=cfg), cfg),
-                                cwd=str(root()), env=env, stdin=subprocess.DEVNULL,
-                                stdout=fh, stderr=subprocess.STDOUT, start_new_session=True)
+        from . import childproc
+        pid = childproc.start(_scoped(member_argv(run, task, session=session, cfg=cfg), cfg),
+                              cwd=root(), env=env, log=fh)
     from .. import proc_identity
     # The process fingerprint is the member's identity (``member_alive``):
     # its pid alone is handed out again once it ends.
-    return {"pid": proc.pid, "branch": branch, "worktree": str(wt), "log": str(log), "key": key,
-            "started": time.time(), "proc_start": proc_identity.process_start(proc.pid),
+    return {"pid": pid, "branch": branch, "worktree": str(wt), "log": str(log), "key": key,
+            "started": time.time(), "proc_start": proc_identity.process_start(pid),
             "task": task}
 
 

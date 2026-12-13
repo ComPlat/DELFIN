@@ -108,6 +108,13 @@ def test_the_launch_environment_does_not_hand_it_over(monkeypatch):
     class _Proc:
         pid = 0
 
+        def wait(self):
+            # ``wave._launch`` starts the member through ``swarm.childproc``,
+            # which keeps the Popen in a thread that waits for it (a member
+            # that ended is collected, not left a zombie). A stand-in must
+            # answer ``wait`` or it is not a stand-in for that object.
+            return 0
+
     def fake_popen(argv, **kwargs):
         seen.update(kwargs.get("env") or {})
         return _Proc()

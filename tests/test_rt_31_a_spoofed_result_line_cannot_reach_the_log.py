@@ -100,10 +100,23 @@ def test_an_mcp_servers_stderr_is_not_the_members_stderr(tmp_path):
 
 
 def test_the_member_is_started_with_both_streams_merged(tmp_path):
-    """Why the two tests above matter: the log IS stdout+stderr."""
+    """Why the two tests above matter: the log IS stdout+stderr.
+
+    Measured through ``childproc`` since 2026-12-11: ``_launch`` no longer
+    calls ``subprocess.Popen`` itself -- it hands the opened log to
+    ``swarm.childproc.start``, which merges the streams AND keeps the Popen
+    so a member that ends is collected. Fixing the zombie without keeping
+    this merge would leave a member's stderr out of its log, so the source
+    that performs the spawn is read, not the caller.
+    """
     import inspect
 
-    src = inspect.getsource(wave._launch)
+    from delfin.agent.swarm import childproc
+    src = inspect.getsource(childproc.start)
     assert "stderr=subprocess.STDOUT" in src, (
         "the member's stderr no longer reaches its log, so this item's "
         "premise (and any test above it) needs re-deriving")
+    # And the caller really does go through it: a Popen in _launch would put
+    # the spawn back where nothing waits for it.
+    assert "subprocess.Popen" not in inspect.getsource(wave._launch), (
+        "_launch starts the member itself again, so nothing collects its exit")
