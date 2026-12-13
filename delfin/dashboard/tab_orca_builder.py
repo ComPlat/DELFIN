@@ -927,7 +927,7 @@ def create_tab(ctx):
     # of the input: the method shows the model only, the DFT-only dropdowns
     # are greyed out rather than hidden, and a switch back restores the
     # functional the user had. The pre-opt checkbox stays off: no
-    # Voroptimierung is needed when the whole job already runs on the MLIP.
+    # pre-optimisation is needed when the whole job already runs on the MLIP.
 
     _MLIP_LEVEL_NOTE = ('MLIP level: the whole job runs on AIMNet2 — '
                         'no pre-optimisation, basis or RI needed.')
@@ -1237,7 +1237,7 @@ def create_tab(ctx):
         """
         if orca_level.value == 'MLIP':
             # The level wins: the whole job runs on the model, so no
-            # Voroptimierung is possible and a later refresh must not
+            # pre-optimisation is possible and a later refresh must not
             # re-enable the checkbox just because the structure is allowed.
             orca_mlip_preopt.disabled = True
             orca_mlip_preopt.value = False
@@ -3156,7 +3156,7 @@ def create_tab(ctx):
             # orca-mlips is not started by CHECK INP: the check runs ORCA
             # directly, and an ExtOpt input is plugin-driven from its first
             # keyword. Say so rather than pretend to have checked it.
-            print('Note: CHECK INP prueft keine MLIP-Eingaben.')
+            print('Note: CHECK INP does not check MLIP inputs.')
             return None, 'MLIP inputs are not checked.'
         return body, ''
 
@@ -3385,10 +3385,10 @@ def create_tab(ctx):
                     print(f'Solvation: {orca_solvation_type.value}({orca_solvent.value})')
                 if orca_level.value == 'MLIP':
                     if str(orca_job_type.value or '').strip().upper() == 'GOAT':
-                        print('Level: MLIP (AIMNet2, cpu) – GOAT läuft komplett '
-                              'auf dem MLIP; Energien sind MLIP-Energien, kein DFT')
+                        print('Level: MLIP (AIMNet2, cpu) – GOAT runs entirely '
+                              'on the MLIP; energies are MLIP energies, not DFT')
                     else:
-                        print('Level: MLIP (AIMNet2, cpu) - Energien sind MLIP-Energien, kein DFT')
+                        print('Level: MLIP (AIMNet2, cpu) – energies are MLIP energies, not DFT')
                 if orca_mlip_preopt.value and not orca_mlip_preopt.disabled:
                     plan = mlip_solvent(
                         read_final_input(_mlip_final_text()),
