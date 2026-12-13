@@ -20,7 +20,13 @@ def _shell_segments(cmd: str) -> list[str]:
 
     Splitting inside quotes cut `sh -c "a; b"` into pieces with a stray
     quote each, and the stray quote then became part of a "path"."""
-    out: list[str] = []
+    return [seg for seg, _ in _shell_segments_ops(cmd)]
+
+
+def _shell_segments_ops(cmd: str) -> list:
+    """``(segment, operator after it)`` for each of :func:`_shell_segments`:
+    ``;``, ``&``, ``&&``, ``|``, ``||``, ``|&``, a newline, or "" at the end."""
+    out: list = []
     cur: list[str] = []
     quote = ""
     i = 0
@@ -46,13 +52,16 @@ def _shell_segments(cmd: str) -> list[str]:
                             or (i + 1 < len(text) and text[i + 1] == ">")):
             cur.append(ch)          # 2>&1, &>file: a redirection, not a split
         elif ch in ";&|\n":
-            out.append("".join(cur))
+            if not "".join(cur).strip() and out:
+                out[-1][1] += ch        # `&&`, `||`, `|&`, `;\n`
+            else:
+                out.append(["".join(cur), ch])
             cur = []
         else:
             cur.append(ch)
         i += 1
-    out.append("".join(cur))
-    return [seg for seg in out if seg.strip()]
+    out.append(["".join(cur), ""])
+    return [(seg, op) for seg, op in out if seg.strip()]
 
 
 

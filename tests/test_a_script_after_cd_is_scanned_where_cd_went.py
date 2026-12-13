@@ -253,7 +253,8 @@ R = A._bash_outside_reads
 
 @pytest.mark.parametrize("cmd,want", [
     ("(cd /x && echo y > f)", ["/x/f"]),
-    ("( cd /x; echo y > f )", ["/x/f"]),
+    # /x does not exist: the cd fails, `;` runs echo where the shell stayed.
+    ("( cd /x; echo y > f )", [str(A._UNRESOLVED_DIR / "f")]),
     ("(cd /x) && echo y > f", ["f"]),
     ("pushd /x && pushd /y && popd && echo y > f", ["/x/f"]),
     ("pushd /x && popd && echo y > f", ["f"]),

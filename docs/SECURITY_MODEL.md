@@ -215,7 +215,7 @@ call, before it runs. It applies, among others:
 - the script content scan (`api_client._scan_bash_script_payloads`): a
   script, a `python -m` module or a makefile the command runs is read where
   the shell will be when it runs it, following `cd`, `pushd`/`popd`,
-  subshells and `-C` (`api_client._ShellDirWalk`). Where that directory
+  subshells and `-C` (`shell_walk._ShellDirWalk`). Where that directory
   cannot be known (`cd $VAR` with the variable unset, `cd -` with no earlier
   `cd`) the command is asked in every mode and refused with nobody to ask
   (`script_dir_unknown`);
@@ -601,22 +601,30 @@ as written, or a refusal):
 - Braces are expanded before a path is judged, quotes and backslashes
   honoured (`cat ~/.{netrc,x}` is `~/.netrc` and `~/.x`; `touch {a,../x}`
   writes `../x`; `{a,'b,c'}` is `a` and `b,c`); the word as written is
-  judged too. Past 256 words the expansion is judged as `/`.
+  judged too. One expansion serves every scanner (`shell_reach.brace_expand`,
+  re-exported by `shell_expand`). Past 256 words the place is unknown: a
+  write there is refused, a read asked (refused with nobody to ask).
 - An unquoted glob is judged by each of its matches, up to 200; past that
   it is judged as `/` (refused to a plain read). With no match it is the
   directory it reads, as on main. A quoted glob is never matched: it is
   that directory. The pattern of a `find` test (`-name`, `-path`,
   `-not -path`, `-regex`, `-wholename`, `-lname`, ...) is no path.
-- `$'\x2f'`, `$"..."` and `${X:-/p}` are read as the text they make; `~+`
-  is the current directory.
-- `builtin cd`, `command [-p] cd` and `pushd` move later relative names. A
-  `cd` is followed as written only when no symbolic link lies before a
-  `..` in it and it carries no option: a `cd` through such a link, a
-  `cd -P`/`-L` and a `pushd -n` are not modelled, and every relative name
-  after them is judged as `/` (reads) or as a path that is in no root
-  (writes). A relative write target with a link before a `..` is refused
-  the same way.
-- `date -f F`, `file -f F` and `wc`/`du`/`sort --files0-from=F` read F.
+- `$'\x2f'` and `$"..."` are read as the text they make; `${X:-/p}` is
+  judged twice, as `/p` and as `$X` (unknown unless the command sets X
+  literally); `~+` is the current directory.
+- `builtin cd`, `command [-p] cd` and `pushd` move later relative names
+  (`shell_walk._ShellDirWalk`). A `cd` lands where bash lands: the logical
+  directory (`lnk/..` is the directory holding lnk), the physical one
+  under `-P`, `set -P` or `set -o physical`. Where a link before a `..`
+  leads somewhere that is not below the logical reading (`hl/..` with
+  `hl -> ~`), which reading runs cannot be read off the text, and the cd
+  is unresolved; so is a cd into or out of a `$(mktemp -d)` directory,
+  `popd`/`pushd` with an option, and a CDPATH the command sets other than
+  literally. Every relative name after an unresolved cd is a place in no
+  root. A relative write target with a link before a `..` is refused the
+  same way.
+- `date -f F`, `file -f F` and `wc`/`du`/`sort --files0-from=F` read F
+  (`shell_reach.list_file_values`; a long option by any unique prefix).
 - A one-character delimiter attached to its option (`cut -d/`, `awk -F,`,
   `sort -t:`, before any `--`; for awk before the program) is not a path;
   a spaced value (`cut -d /`) is judged as one, as on main. `tr / _` names

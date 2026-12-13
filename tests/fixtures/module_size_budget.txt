@@ -4,7 +4,7 @@
 # 300 lines needs a row; every number may only go DOWN. Lower a row when its
 # item shrinks; never raise one -- extract code instead.
 # Columns are TAB-separated: kind, lines, name.
-module	40184	delfin/agent/api_client.py
+module	39871	delfin/agent/api_client.py
 module	10571	delfin/agent/engine.py
 module	9176	delfin/agent/cli.py
 module	7408	delfin/agent/office.py
@@ -57,7 +57,7 @@ function	391	delfin/agent/cli.py::cmd_bench
 function	389	delfin/agent/api_client.py::_bash_isolation_argv
 function	385	delfin/agent/bench_ab.py::run
 function	384	delfin/agent/api_client.py::_DocToolExecutor._execute_pinned
-function	383	delfin/agent/api_client.py::_bash_write_targets
+function	377	delfin/agent/api_client.py::_bash_write_targets
 function	377	delfin/agent/web_tools.py::web_search
 function	364	delfin/agent/cli.py::_run_once
 function	359	delfin/agent/engine.py::AgentEngine.__init__
