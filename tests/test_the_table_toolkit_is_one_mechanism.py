@@ -28,7 +28,28 @@ import re
 
 import pytest
 
-import delfin.dashboard.calc_table as calc_table
+try:
+    import delfin.dashboard.calc_table as calc_table
+except ImportError:             # the base has no such module
+    calc_table = None
+
+#: What is missing, and why every test below is red on such a tree.
+_MISSING = ('delfin/dashboard/calc_table.py is missing: this file proves that '
+            'module, so every test in it is red on a tree without it')
+
+
+@pytest.fixture(autouse=True)
+def _the_toolkit_is_there():
+    """Fail each test, not the file, when the module under proof is absent.
+
+    A module-level import let the whole file go uncollectable on the base:
+    pytest exits 4 and writes no case at all, which a "red on the base" check
+    can only read as "never ran" -- the one answer that proves nothing either
+    way. Failing per test gives every test in the file its own red case, named
+    for what is missing.
+    """
+    if calc_table is None:
+        pytest.fail(_MISSING)
 
 #: A ``DELFIN_Data.json`` shaped like the real one, with two transitions so a
 #: wildcard path and a filter path give different, checkable answers.
