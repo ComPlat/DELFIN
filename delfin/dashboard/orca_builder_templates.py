@@ -14,11 +14,15 @@ patchable names: one binding, in the module the tests reach for.
 
 import html
 
+from .orca_builder_views import BuilderView
 
 
-
-class Templates:
+class Templates(BuilderView):
     """Save / load / delete of the builder's job templates."""
+
+    #: The tab's list under the name the moved bodies read it by. Only this
+    #: one differs in SPELLING; the keywords stay as the tab passes them.
+    aliases = {'template_fields': '_TEMPLATE_FIELDS'}
 
     def __init__(self, *, state, widgets, template_fields, load_orca_templates,
                  save_orca_template, delete_orca_template,
@@ -29,31 +33,24 @@ class Templates:
                  orca_preview, orca_level, level_switch, level_note, blocks,
                  build_keyword_line, build_coord_block, update_orca_preview,
                  strip_coord_block):
-        self.state = state
-        self.widgets = widgets
-        self._TEMPLATE_FIELDS = template_fields
-        self.load_orca_templates = load_orca_templates
-        self.save_orca_template = save_orca_template
-        self.delete_orca_template = delete_orca_template
-        self.orca_template_status = orca_template_status
-        self.orca_template_dd = orca_template_dd
-        self.orca_template_name = orca_template_name
-        self.orca_template_save_dialog = orca_template_save_dialog
-        self.orca_template_load_btn = orca_template_load_btn
-        self.orca_template_delete_btn = orca_template_delete_btn
-        self.orca_template_delete_dialog = orca_template_delete_dialog
-        self.orca_template_delete_prompt = orca_template_delete_prompt
-        self.orca_preview = orca_preview
-        self.orca_level = orca_level
-        self.update_orca_preview = update_orca_preview
-        # A pure text helper of the tab's own module (it cannot be imported
-        # from here -- the tab imports this module, so that way is circular).
-        self.strip_coord_block = strip_coord_block
-        # The two input builders a template re-applies, from the tab.
+        # Everything else is bound once, in BuilderView, under the spelling
+        # the bodies moved out of the tab call it by (`aliases` above).
+        # ``strip_coord_block`` is a pure text helper of the tab's own module
+        # (it cannot be imported here -- the tab imports this module, so that
+        # way is circular). ``orca_template_save_btn`` is named by the tab's
+        # signature for symmetry, read by no method below, and not kept either
+        # -- exactly as before this refactor.
+        self._keep_scope(
+            locals(), drop=('level_switch', 'level_note', 'blocks',
+                            'build_keyword_line', 'build_coord_block',
+                            'orca_template_save_btn'))
+        # The four below are bound after it, in the order they held before this
+        # refactor. The two input builders a template re-applies keep their
+        # underscore, and a template applies a level and records which blocks
+        # were the tab's own -- so those two are reached through the objects
+        # that own them rather than kept whole.
         self._build_keyword_line = build_keyword_line
         self._build_coord_block = build_coord_block
-        # A template applies a level and records which blocks were the tab's
-        # own, so those two are reached through the objects that own them.
         self._set_level = level_switch._set_level
         self._mlip_level_note_compose = level_note._mlip_level_note_compose
         self._adopt_stored_blocks_as_auto = blocks._adopt_stored_blocks_as_auto

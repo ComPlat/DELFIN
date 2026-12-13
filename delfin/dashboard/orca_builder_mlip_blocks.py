@@ -24,15 +24,25 @@ from .mlip_preopt import (
     build_inputs, check, preview_text as mlip_preview_text,
     provenance as mlip_provenance, read_final_input,
 )
+from .orca_builder_views import BuilderView
 
 
-class GoatBlocks:
+class GoatBlocks(BuilderView):
     """The block tracking and the planned worker count of one builder tab.
 
     ``generate_orca_input``, ``mlip_paths`` and ``mlip_progext_usable`` are
     the tab's own, passed in because the blocks are built from the same final
     input and the same resolved tool paths as everything else the tab writes.
     """
+
+    #: The tab calls these without an underscore; the bodies moved out of it
+    #: read them with one. Keeping both as they are is the price of moving the
+    #: bodies verbatim, so it is written down here instead.
+    aliases = {'mlip_paths': '_mlip_paths',
+               'mlip_progext_usable': '_mlip_progext_usable',
+               'input_structure_elements': '_input_structure_elements',
+               'mlip_note_text': '_mlip_note_text',
+               'mlip_install_hint': '_mlip_install_hint'}
 
     def __init__(self, *, state, orca_level, orca_job_type, orca_job_name,
                  orca_preview, orca_solvent, orca_solvation_type, orca_pal,
@@ -43,39 +53,17 @@ class GoatBlocks:
                  input_structure_elements,
                  resolve_progext, detect_orca_mlips, get_git_commit_info,
                  mlip_note_text, mlip_install_hint):
-        self.state = state
-        self.orca_level = orca_level
-        self.orca_job_type = orca_job_type
-        self.orca_job_name = orca_job_name
-        self.orca_preview = orca_preview
-        self.orca_solvent = orca_solvent
-        self.orca_solvation_type = orca_solvation_type
-        self.orca_pal = orca_pal
-        self.orca_method = orca_method
-        self.orca_charge = orca_charge
-        self.orca_multiplicity = orca_multiplicity
-        self.orca_mlip_preopt = orca_mlip_preopt
-        self.orca_mlip_note = orca_mlip_note
-        self.orca_mlip_combined = orca_mlip_combined
-        self.orca_mlip_header = orca_mlip_header
-        self.generate_orca_input = generate_orca_input
-        # Stored under the names the moved bodies already call: their own
-        # `_mlip_paths` / `_mlip_progext_usable`, now reached through self.
-        self._mlip_paths = mlip_paths
-        self._mlip_progext_usable = mlip_progext_usable
-        self._input_structure_elements = input_structure_elements
-        # Injected, never imported here: the tab imports these names
+        # Every name bound once, in BuilderView. The five the tab's moved
+        # bodies read with an underscore keep it (`aliases`), because that is
+        # what those bodies call through self; the keywords stay as the tab
+        # passes them, three of them taken apart rather than stored.
+        #
+        # ``resolve_progext`` / ``detect_orca_mlips`` / ``get_git_commit_info``
+        # are injected, never imported here: the tab imports those names
         # unqualified precisely so a test can monkeypatch them on
         # tab_orca_builder, and a second binding in this module would sit
         # outside that patch (the tab's import carries the same note).
-        self.resolve_progext = resolve_progext
-        self.detect_orca_mlips = detect_orca_mlips
-        self.get_git_commit_info = get_git_commit_info
-        # The Level note's two text helpers, owned by LevelNote: the pre-opt
-        # note and the Level note word their reasons the same way, so they
-        # share one implementation rather than a copy.
-        self._mlip_note_text = mlip_note_text
-        self._mlip_install_hint = mlip_install_hint
+        self._keep_scope(locals())
 
     # ---- the methods below are the tab's, unchanged -----------------------
 
