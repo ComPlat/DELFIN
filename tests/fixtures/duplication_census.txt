@@ -280,7 +280,6 @@ family	quote_state_scanner	delfin/hpc_io_check.py::_shell_words_with_quoting
 family	quote_state_scanner	delfin/orca.py::_extract_base_label
 family	shell_segments	delfin/agent/calc_policy.py::_segment_words
 family	shell_segments	delfin/agent/irreversible.py::_segments
-family	shell_segments	delfin/agent/patch_targets.py::_split_segments
 family	shell_segments	delfin/agent/patch_targets.py::_targets_for_segment
 family	shell_segments	delfin/agent/permission_rules.py::_segments
 family	shell_segments	delfin/agent/sandbox.py::_check_segment

@@ -34,6 +34,7 @@ from . import edit_engine as _edit_engine
 from . import tool_args as _tool_args
 from . import tool_output_hygiene as _hygiene
 from . import trash_paths as _trash_paths
+from . import bypass_scope as _bypass_scope
 from .harness_rows import (
     HarnessRow as _HarnessRow, HarnessText as _HarnessText,
     harness_row as _harness_row, is_harness_row as _is_harness_row,
@@ -1526,6 +1527,7 @@ class _ShellDirWalk:
         self.env = dict(env or {})
         self.vars: dict = {}
         self.tainted = _shell_names_set_opaquely(cmd) if env is not None else None
+        self.blind = False      # a cd this walk does not model (_landing)
 
     @property
     def unresolved(self) -> bool:
@@ -1592,10 +1594,31 @@ class _ShellDirWalk:
         self.previous, self.here = self.here, target
         self.visited.append(target)
 
+    def _landing(self, target: "Path | None", flagged: bool) -> "Path | None":
+        """Where a cd lands, as every gate before 2026-12 joined it: the path
+        as written, resolved on disk later. Bash's cd is logical, so that
+        reading is right only where no link lies before a ``..``; a cd
+        through such a link, or with -P/-L, is not modelled: it is
+        ``blind`` and every relative name after it is judged as ``/``. A
+        relative path (no start to look links up from) is joined as
+        before."""
+        if (target is None or target == _UNRESOLVED_DIR
+                or not target.is_absolute()):
+            return target
+        if flagged or _shell_expand.link_before_dotdot(target):
+            self.blind = True
+            return _UNRESOLVED_DIR
+        return target
+
     def _follow(self, words: list) -> None:
         name = Path(words[0]).name
+        flagged = any(a[:1] == "-" and a not in ("-", "--") for a in words[1:])
         args = [a for a in words[1:] if a == "-" or not a.startswith("-")]
         if name == "popd":
+            if flagged or args:     # popd -n / +1 / -0: may not move
+                self.blind = True
+                self._go(_UNRESOLVED_DIR)
+                return
             self._go(self.stack.pop() if self.stack else _UNRESOLVED_DIR)
             return
         if name == "pushd":
@@ -1605,14 +1628,16 @@ class _ShellDirWalk:
                     self.stack.append(self.here)
                     self._go(top)
                 return
-            if args[0][:1] in "+" or (args[0][:1] == "-" and args[0] != "-"):
+            if args[0][:1] in "+" or flagged:   # `pushd -n d`: the stack
+                self.blind = True               # no longer known
+                self.stack.append(_UNRESOLVED_DIR)
                 self._go(_UNRESOLVED_DIR)
                 return
             self.stack.append(self.here)
         if args and args[0] == "-":
             self._go(self.previous)
             return
-        self._go(self._target(args[0]) if args else
+        self._go(self._landing(self._target(args[0]), flagged) if args else
                  Path(os.path.expanduser("~")))
 
     def enter(self, segment: str, argv: list) -> tuple:
@@ -1674,9 +1699,13 @@ class _ShellDirWalk:
         while i < len(words) and re.match(
                 r"^[A-Za-z_][A-Za-z0-9_]*=", words[i]):
             i += 1
-        if (i < len(words) and depth[i] == 0
-                and Path(words[i]).name in _BASH_DIR_CHANGERS):
-            self._follow(words[i:])
+        j = i       # `builtin cd X`, `command [-p] [--] cd X` change dirs too
+        while j < len(words) and (words[j] in ("builtin", "command") or (
+                j > i and words[j] in ("-p", "--"))):
+            j += 1
+        if (j < len(words) and depth[j] == 0
+                and Path(words[j]).name in _BASH_DIR_CHANGERS):
+            self._follow(words[j:])
             return words, True
         # `W=sub` or `export W=sub` on its own sets a shell variable; one
         # in front of a program (`W=sub prog`) sets it for that program only.
@@ -1784,7 +1813,7 @@ def _is_system_path(word: str) -> bool:
 #: nothing behind it.
 _BASH_NO_FILE_PROGRAMS: frozenset[str] = frozenset({
     "echo", "printf", "true", "false", "exit", "export", "unset", "set",
-    "which", "type", "command", "hash", "alias", "sleep", "kill", "date",
+    "which", "type", "command", "hash", "alias", "sleep", "kill", "date", "tr",
     "wc", "stat", "file", "md5sum", "sha1sum", "sha256sum", "sha512sum",
     "test", "[", "[[", "basename", "dirname", "realpath", "readlink",
     "mkdir", "touch", "rm", "rmdir", "chmod", "squeue", "scancel", "sacct",
@@ -1832,17 +1861,8 @@ def _home_expanded(word: str) -> str:
     return word
 
 
-def _glob_root(word: str) -> str:
-    """The directory a glob reads: everything before its first wildcard
-    component. `/data/run*/x.out` reads /data."""
-    parts = word.split("/")
-    keep = []
-    for part in parts:
-        if any(c in part for c in "*?["):
-            break
-        keep.append(part)
-    root = "/".join(keep)
-    return root or ("/" if word.startswith("/") else ".")
+from . import shell_expand as _shell_expand  # noqa: E402
+from .shell_expand import attached_option_path as _attached_option_path  # noqa: E402,E501
 
 
 def _read_exempt(path: str) -> bool:
@@ -1854,6 +1874,9 @@ def _read_exempt(path: str) -> bool:
     Writing scratch to /tmp stays free; reading it back asks once, and the
     approval opens the directory for the session."""
     text = os.path.normpath(path)
+    if re.match(r"/proc/self/(?:environ|root|cwd|mem|task)(?:/|$)", text) or (
+            path.startswith("/proc/") and ".." in path.split("/")):
+        return False    # a process's environment and files; fd/3/.. its dir
     return (_is_system_path(text) or _is_safe_device(text)
             or text in _SYSTEM_INFO_FILES
             or text.startswith("/proc/self/"))
@@ -2014,16 +2037,20 @@ def _bash_outside_reads(cmd: str, cwd: "str | Path | None" = None,
         word = _home_expanded(word)
         if not word or word.startswith("$") or word.startswith("<"):
             return
-        if any(c in word for c in "*?["):
-            word = _glob_root(word)
-        if word.startswith("/") or word.startswith("~"):
-            if not _read_exempt(os.path.expanduser(word)):
-                out.append(word)
-            return
-        if here is not None:
-            full = str(here / word)
-            if not _read_exempt(full):
-                out.append(full)
+        # Braces expanded, a glob judged by its matches (shell_expand).
+        for word in _shell_expand.read_words(word, _known(here), quoted):
+            if word.startswith("/") or word.startswith("~"):
+                if not _read_exempt(os.path.expanduser(word)):
+                    out.append(word)
+            elif here is not None:
+                full = str(here / word)
+                if not _read_exempt(full):
+                    out.append(full)
+                if (cwd is not None and _bypass_scope.in_scratch(full)
+                        and not _bypass_scope.cds_proven(cmd, cwd)):
+                    out.append(str(Path(cwd) / word))   # the cd may not move
+            elif walk.blind:
+                out.append("/")     # after a cd not modelled: judged as /
 
     def _segment_reads(argv: list, moved: bool) -> None:
         if moved:
@@ -2038,6 +2065,8 @@ def _bash_outside_reads(cmd: str, cwd: "str | Path | None" = None,
             dest = _home_expanded(rest[0]) if rest else "~"
             target = walk.here
             if target is None or target == _UNRESOLVED_DIR:
+                if walk.blind:
+                    out.append("/")
                 return
             if dest.startswith("/") or dest.startswith("~"):
                 if not _read_exempt(os.path.expanduser(dest)):
@@ -2045,8 +2074,10 @@ def _bash_outside_reads(cmd: str, cwd: "str | Path | None" = None,
             elif target.is_absolute() and not _read_exempt(str(target)):
                 out.append(str(target))
             return
-        while argv and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0]):
-            argv = argv[1:]
+        while argv and (re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0]) or (
+                argv[0] in ("command", "builtin")
+                and argv[1:2] not in (["-v"], ["-V"]))):
+            argv = argv[2:] if argv[1:2] == ["-p"] else argv[1:]
         if not argv:
             return
         prog = Path(argv[0]).name
@@ -2080,6 +2111,8 @@ def _bash_outside_reads(cmd: str, cwd: "str | Path | None" = None,
                 _add(args[i + 1])
             elif a.startswith("<") and not a.startswith("<<") and len(a) > 1:
                 _add(a[1:])
+        for listed in _shell_expand.listed_file_reads(prog, args):
+            _add(listed)        # date -f F, wc --files0-from=F print F back
         if prog in _BASH_NO_FILE_PROGRAMS:
             return
         script_at = _script_argument_index(prog, args)
@@ -2092,8 +2125,10 @@ def _bash_outside_reads(cmd: str, cwd: "str | Path | None" = None,
             if skip_next:
                 skip_next = False
                 continue
-            if i == script_at or i == cmd_at:
-                continue    # the program's script/pattern or command word, not a file
+            if (i == script_at or i == cmd_at
+                    or _shell_expand.is_option_value(prog, args, i)
+                    or _shell_expand.is_pattern_operand(prog, args, i)):
+                continue    # script/pattern, command word, delimiter: not a file
             if a in ("<", ">", ">>", "2>", "2>>", "&>", "&>>", ">|"):
                 skip_next = True    # the redirection's own target
                 continue
@@ -2131,8 +2166,9 @@ def _bash_outside_reads(cmd: str, cwd: "str | Path | None" = None,
             segment = segment.strip()
             if not segment:
                 continue
-            try:
-                argv = shlex.split(segment, comments=True)
+            quoted = _shell_expand.quoted_words(_shell_expand.visible(segment))
+            try:        # $'\x2f', ${X:-/p} spelled as what they name
+                argv = shlex.split(_shell_expand.visible(segment), comments=True)
             except ValueError:
                 argv = [w.strip("\"'") for w in segment.split()]
             argv, moved = walk.enter(segment, argv)
@@ -2183,6 +2219,8 @@ def _is_safe_device(path: "str | Path") -> bool:
     text = str(path)
     return (text in _SAFE_DEVICES
             or text.startswith(_SAFE_DEVICE_PREFIXES))
+
+
 # The same directories named without a trailing component ("ls /bin").
 _SYSTEM_DIRS: frozenset[str] = frozenset(
     p.rstrip("/") for p in _SYSTEM_PATH_PREFIXES)
@@ -2213,32 +2251,6 @@ def _bash_climbs_out(cmd: str) -> bool:
 # single token that does not begin with '/', which is exactly how the
 # earlier read-refusal was circumvented in the field.
 _ABS_PATH_RE = re.compile(r"(?<![:/\w])(~?/[\w.\-+/]*[\w.\-+])")
-
-
-def _attached_option_path(token: str) -> str:
-    """The path value written onto a short option, or ``""``.
-
-    Input: one shell token. Output: the path-shaped remainder of a token
-    that begins with ``-``, written with no separator (``-f/etc/x`` ->
-    ``/etc/x``, ``-f./pats.txt`` -> ``./pats.txt``, ``-I~/inc`` ->
-    ``~/inc``), else ``""``. Semantics: a short option takes its value
-    attached or as the next word, and both spellings reach the same file;
-    the scanners saw only the spaced one. Only a remainder that OPENS a
-    path (``/``, ``./``, ``../``, ``~/``) counts, so a flag cluster
-    (``-rn``), a count (``-A3``) and a separator (``-t:``) yield nothing.
-    ``--opt=value`` is not this shape and is read by the callers
-    themselves. A regex pattern that happens to look like a path
-    (``grep -e/usr/bin``) is reported as one: extra friction, never a
-    silent miss. Never raises.
-    """
-    if not token.startswith("-") or token in ("-", "--") or "=" in token:
-        return ""
-    body = token.lstrip("-")
-    for i in range(len(body)):
-        rest = body[i:]
-        if rest.startswith(("/", "./", "../", "~/")):
-            return rest
-    return ""
 
 
 def _bash_paths_outside(cmd: str, workspace: Path) -> list[str]:
@@ -3427,13 +3439,13 @@ def _bash_write_targets(cmd: str,
 
         def _add(tok: str, meta: bool = False) -> None:
             tok = (tok or "").strip()
+            braced = _shell_expand.expand_word(tok)     # `touch {a,../x}`
             # Quotes are shell syntax anywhere in the word, not only at its
             # ends. Stripping the ends left `"dir"/file` as `dir"/file` --
             # a path that exists nowhere, so a directory the user had
             # GRANTED came back "outside what you may modify". Measured:
             # dir/file and "dir/file" passed, "dir"/file and 'dir'/file
-            # were refused, which punishes exactly the careful quoting a
-            # model writes around a variable. shlex reads the word the way
+            # were refused. shlex reads the word the way
             # the shell will; anything it cannot read as ONE word is left
             # alone, because guessing wider is how a gate stops gating.
             if "'" in tok or '"' in tok:
@@ -3454,15 +3466,15 @@ def _bash_write_targets(cmd: str,
             tok = _HOME_VAR_PREFIX_RE.sub("~", tok, count=1)
             if not tok or tok.startswith("-") or tok.startswith("$"):
                 return
+            for tok in dict.fromkeys([tok] + [_HOME_VAR_PREFIX_RE.sub("~", w, 1)
+                                     for w in braced or [_shell_expand.UNLISTABLE]]):
+                _add_one(tok, meta)     # as written, and as bash expands it
+
+        def _add_one(tok: str, meta: bool) -> None:
             if any(c in tok for c in "*?[]"):        # globs: not a literal path
                 return
-            # A relative target after `cd` lands where cd went. The read
-            # scanner has followed cd/pushd for a while; this one resolved
-            # `cd /x && printf y > f` to `f` -- against the gate's own cwd,
-            # inside the workspace -- so the write to /x/f was never seen.
-            # Where filesystem isolation stands that is a dead end; where
-            # only this scanner stands (the Claude CLI backend's hook) it
-            # was a way to write anywhere, the hook's own state included.
+            # A relative target after `cd` lands where cd went: `cd /x &&
+            # printf y > f` writes /x/f, not the gate's own ./f.
             if here is not None and not (tok.startswith("/") or tok.startswith("~")):
                 tok = str(here / tok)
             targets.append(tok)
@@ -3649,15 +3661,15 @@ def _bash_write_targets(cmd: str,
             argv, _mv = _enter(segment, argv)
             if _mv:
                 continue
-            # Skip env-var prefixes (FOO=bar cmd ...).
-            while argv and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0]):
+            # Skip env-var prefixes (FOO=bar cmd) and shell words (do cmd).
+            while argv and (argv[0] in _SHELL_LEAD_WORDS or re.match(
+                    r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0])):
                 argv = argv[1:]
             if not argv:
                 continue
             name = Path(argv[0]).name
             rest = argv[1:]
 
-            # `cd <dir> && ...` — the destination of the segment's writes.
             if name in ("dd",):
                 for a in rest:
                     if a.startswith("of="):
@@ -3883,8 +3895,11 @@ def _is_ephemeral_sink(path: Path, workspace: Path | None) -> bool:
         if text.startswith("/dev/") or text == "/dev/null":
             return True
         if not (text in _BASH_SCRATCH_EXACT
-                or text.startswith(_BASH_SCRATCH_PREFIXES)):
+                or text.startswith(_BASH_SCRATCH_PREFIXES)
+                ) or _bypass_scope.is_scratch_or_above(text):
             return False
+        if _bypass_scope.in_scratch(text):
+            return True             # the session's own scratch: a shell root
         # A workspace that itself lives under scratch space makes scratch
         # and work indistinguishable — gate everything in that setup.
         if workspace is not None:
@@ -5667,9 +5682,6 @@ def _prose_blanked(cmd: str) -> str:
     return "".join(out)
 
 
-#: Shapes that RUN inside an argument. A token holding one is never
-#: blanked: ``grep "$(cat ~/.delfin/credentials.json)" f`` runs the cat.
-_RUNS_INSIDE: tuple[str, ...] = ("$(", "${", "`", "<(", ">(")
 
 #: grep options known to take no value -- the whole allow-list. Any other
 #: option (-f FILE, --file, --include, --, a bundle with e or f in it, an
@@ -5694,31 +5706,6 @@ _SED_BARE_LONG = frozenset({
     "--quiet", "--silent", "--regexp-extended", "--separate",
     "--unbuffered", "--null-data",
 })
-
-_SED_ADDR = r"(?:\d+|\$|/(?:[^/\\\n]|\\.)*/)"
-#: One sed statement that can only select, print or substitute: an
-#: optional address or range, then p, d, n or =, or one s-command with a
-#: punctuation delimiter and flags from g p i I M and digits -- never w
-#: (writes a file) and never e (runs the pattern space as a command).
-#: Anything else -- w, W, r, R, e, a, i, c, braces, labels -- fails.
-_SED_PURE_STMT = re.compile(
-    r"\s*(?:" + _SED_ADDR + r"(?:\s*,\s*" + _SED_ADDR + r")?)?\s*"
-    r"(?:[pdn=]"
-    r"|s(?P<d>[/|#,:@!])(?:[^\\\n]|\\.)*?(?P=d)(?:[^\\\n]|\\.)*?(?P=d)"
-    r"[gpiIM0-9]*)\s*")
-
-
-def _sed_script_is_pure(script: str) -> bool:
-    """Whether a sed script can only select, print and substitute.
-
-    False for anything that can write a file or run a command, and for
-    anything the statement pattern does not fully recognise.
-    """
-    if not script.strip() or any(r in script for r in _RUNS_INSIDE):
-        return False
-    return all(_SED_PURE_STMT.fullmatch(stmt)
-               for stmt in script.split(";") if stmt.strip())
-
 
 # Non-shell interpreters: a quoted argument is code in their own language,
 # which no shell parses for redirects. `python3.11` is matched as `python3`.
@@ -6355,6 +6342,9 @@ def _own_scratch_rm_rest(cmd: str, perms: Any, cwd) -> Optional[str]:
     Bug archive 2026-09-16..10-14: 11 rm-deny refusals in 7 sessions,
     mostly scratch the session had just made (`mkdir -p .tmpdir && ...;
     rm -rf .tmpdir`, `bench_trial/`)."""
+    _rest = _bypass_scope.in_root_delete_rest(cmd, perms, cwd)
+    if _rest is not None:
+        return _rest
     try:
         from . import long_runs as _lr
         segs = _lr._segments(cmd)
@@ -10076,7 +10066,8 @@ def _eln_in_process(name: str, arguments: dict, permissions, doc_executor,
             path = path.resolve()
         except (OSError, RuntimeError) as exc:
             return json.dumps({"error": f"cannot resolve the path: {exc}"})
-        refused = doc_executor._check_read_access(permissions, path)
+        refused = doc_executor._check_read_access(permissions, path,
+                                                  outward=True)
         if refused:
             return json.dumps({"error": refused, "code": "refused_path"})
         args["path"] = str(path)
@@ -11028,6 +11019,8 @@ _DEFAULT_PATH_PROTECTED_GLOBS: tuple[str, ...] = (
     # it decides which variables a child process sees and what a tool
     # result may carry, and was guarded here while it lived above.
     "delfin/agent/scrub.py",
+    # What the second opinion does without a verdict (moved 2026-12-12).
+    "delfin/agent/watcher_floor.py",
     "delfin/agent/kit_confirm.py",
     "delfin/agent/engine.py",
     "delfin/dashboard/tab_agent.py",
@@ -16109,10 +16102,11 @@ _classifier_clock = time.monotonic
 _LEAVING_BASH = re.compile(r"""(?x)
     (?:^|[\s;&|(`])
     (?:git\s+(?:-[Cc]\s+\S+\s+)*
-         (?:fetch|pull|clone|push|ls-remote|submodule|remote\s+update)\b
+         (?:fetch|pull|clone|push|ls-remote|submodule|remote\s+update
+            |archive\b[^;&|\n]*\s--rem\w*)\b
      | curl\b | wget\b | ssh\b | scp\b | sftp\b | rsync\b | nc\b | ncat\b
      | telnet\b | ftp\b | gh\b | huggingface-cli\b
-     | pip3?\s+(?:install|download)\b
+     | pip[\d.]*\s+(?:install|download)\b
      | python\S*\s+-m\s+pip\s+(?:install|download)\b
      | (?:conda|mamba|micromamba)\s+(?:install|create|update)\b)
 """)
@@ -16240,8 +16234,8 @@ def _is_heavy_compute_command(cmd: str) -> bool:
 # fails in the cage and needs the user's grant instead, and a listener is
 # reachable by every user of a shared machine's loopback.
 _CAGED_INSTALLER_RE = re.compile(r"""(?x)
-    ^\s*(?:\S*/)?(?:npm|npx|yarn|pnpm|pip3?|uv|cargo|go|gem|conda|mamba
-                 |micromamba|apt|apt-get|brew|dnf|yum)\b""")
+    ^\s*(?:\S*/)?(?:npm|npx|yarn|pnpm|pip[\d.]*|uv|cargo|go|gem|conda|mamba
+                 |micromamba|apt|apt-get|brew|dnf|yum)(?:\.exe|\.cmd)?(?=\s|$)""")
 _CAGED_LISTENER_RE = re.compile(
     r"http\.server|\b(?:serve|socat)\b|--bind\b|--listen\b|\bnc\s+-\w*l")
 
@@ -16292,7 +16286,9 @@ def _leaves_workspace(
     tool = str(action.get("tool") or "")
     if tool in ("bash", "bash_background"):
         cmd = _prose_blanked(str(action.get("command") or ""))
-        if _BYPASS_HIGH_RISK_BASH.search(cmd):
+        _rest = _bypass_scope.in_root_delete_rest(
+            cmd, perms, getattr(perms, "workspace", None))
+        if _BYPASS_HIGH_RISK_BASH.search(cmd if _rest is None else _rest):
             return True
         if _LEAVING_BASH.search(cmd):
             # A curl to this machine's loopback does not leave it, and an
@@ -16488,13 +16484,6 @@ _BYPASS_HIGH_RISK_BASH = re.compile(r"""(?x)
   | \btruncate\s+-s\s*0\b
 """)
 
-# The bypass floor without a classifier (_no_watcher_floor) leaves these
-# programs to the deny list, the cage and the delete rules, and holds an
-# scp/rsync only when an operand names a host (`host:path`,
-# `user@host:path`, `rsync://...`), not a copy between local paths.
-_FLOOR_LEAVES_TO_DELETE_RULES = frozenset({
-    "rm", "find", "shred", "truncate", "dd", "mkfs", "unlink"})
-_REMOTE_OPERAND_RE = re.compile(r"(?:[\w.-]+@)?[\w.-]+:(?!//)|\w+://")
 
 # Writes that keep the second look under Bypass wherever they land: a file
 # that configures git or runs hooks. Files that instruct an agent (skills,
@@ -16750,7 +16739,8 @@ def _classifier_settings() -> Optional[dict]:
             from . import managed_policy as _mp
             enabled = _mp.classifier_forced_on()
         except Exception:
-            pass
+            # The administrator's switch could not be read: it may say on.
+            enabled = True
     if not enabled:
         return None
     from . import action_classifier as _ac
@@ -21474,7 +21464,8 @@ class _DocToolExecutor:
             if not rel:
                 continue
             full = (root / rel) if not Path(rel).is_absolute() else Path(rel)
-            denied = self._check_read_access(perms, full, label=rel)
+            denied = self._check_read_access(perms, full, label=rel,
+                                             outward=True)
             if denied is not None:
                 return json.dumps({"error": denied})
             attach.append(str(full))
@@ -22967,7 +22958,7 @@ class _DocToolExecutor:
 
     def _check_read_access(
         self, perms: "KitToolPermissions", path: Path, label: str = "",
-        command: str = "",
+        command: str = "", outward: bool = False, plain: bool = True,
     ) -> Optional[str]:
         """Gate read-style tools (read_file, grep_file).
 
@@ -23034,6 +23025,9 @@ class _DocToolExecutor:
         if _rule_refusal:
             return _rule_refusal
 
+        if outward and _bypass_scope.linked_from_outside(perms, resolved):
+            return (f"read denied: '{label or resolved}' has a second hard "
+                    "link, possibly outside the roots; it is not sent out.")
         # Inside any allowed root: free read. Checked BEFORE the refusal
         # ledger on purpose — if the user has since granted the directory
         # (extra_dir / "Erlaubte Verzeichnisse"), that later, explicit
@@ -23074,17 +23068,15 @@ class _DocToolExecutor:
 
         # Outside the sandbox: ask the user.
         #
-        # No callback means nobody is there to ask, and that is checked
-        # BEFORE the bypass exemption below — deliberately. Bypass is a
-        # statement by a present person about their own approvals ("do not
-        # ask ME"), not a blanket grant an unattended process inherits
-        # from a settings file. A headless run that needs to reach outside
-        # has to be configured to, and the message says how.
-        #
         # An allow rule of the user's (permission_rules) answers this one
         # read and opens nothing for the session: the grant below is what
         # a click in the dialog says it does, and no dialog was shown.
-        if _rule_answers(perms, "read", "read_file", resolved):
+        # Bypass reads outside the roots after every refusal above; DELFIN's
+        # state, home secrets and a member's cage stay closed
+        # (bypass_scope.reads_anywhere). No callback: refused, with the hint.
+        if (_rule_answers(perms, "read", "read_file", resolved)
+                or (plain and not outward and _bypass_scope.reads_anywhere(
+                    perms, resolved, plain == "shallow"))):
             return None
         if perms.confirm_callback is None:
             _record_gate_refusal("outside_ws", "",
@@ -23096,15 +23088,8 @@ class _DocToolExecutor:
                 "remember_permission(kind='extra_dir', ...) to read it."
             )
 
-        # Bypass is NOT exempt. It used to be: "a profile that promises
-        # nothing is asked" let every read outside the roots through
-        # silently, so a Bypass session could read anything on the
-        # cluster its account could -- and the working directory, the one
-        # boundary the user drew, meant nothing for reading. Bypass is a
-        # statement about the work INSIDE that boundary ("do not ask me
-        # about each edit or command in my folders"), not a key to the
-        # rest of the filesystem. Reaching outside is a different act and
-        # stays a question in every mode, the way it is in Claude Code.
+        # Every other mode asks: reaching outside the roots is a different
+        # act from the work inside them.
         #
         # Nobody answering is not a refusal: the dialog expires, the model
         # is told the user is away and carries on inside the workspace
@@ -23858,104 +23843,45 @@ class _DocToolExecutor:
         return self._classifier_second_opinion(
             perms, name, args, effective_mode(perms))
 
-    def _no_watcher_floor(
-        self, perms: "KitToolPermissions", name: str, args: dict, mode: str,
-        why: str,
-    ) -> Optional[str]:
-        """The bypass floor when no classifier exists to give a verdict.
+    def _no_watcher_floor(self, perms, name, args, mode, why):
+        """The no-classifier floor (watcher_floor.no_watcher_floor)."""
+        from . import watcher_floor as _wf
+        return _wf.no_watcher_floor(self, perms, name, args, mode, why)
 
-        Input: a shell action the rules allowed, the mode, and why there is
-        no classifier ("it is switched off", "no classifier model is
-        attached"). Output: None to let the rule result stand, else the
-        refusal the model reads.
+    def _unjudged(self, perms, name, args, mode, exc, key=""):
+        """The set-up-raised floor (watcher_floor.unjudged)."""
+        from . import watcher_floor as _wf
+        return _wf.unjudged(self, perms, name, args, mode, exc, key)
 
-        Under bypassPermissions a shell command whose program is in the
-        outward or uncommitted-work part of the high-risk class
-        (_BYPASS_HIGH_RISK_BASH: publishing -- git push, gh pr/release/
-        repo/api --, uploads -- curl/wget sending data, scp/sftp/rsync to
-        a host --, and git commands that drop uncommitted work) is asked
-        when someone can be asked and refused with the route that works
-        when nobody can -- what the classifier failing already does for
-        it, so an absent classifier is no weaker than a broken one. Read
-        on each simple command's words (_command_words), program first:
-        ``echo 'gh pr merge later'`` publishes nothing.
-
-        Not held: a push or pull request the user asked for in this turn
-        (the push grant is the user's own verdict on exactly the question
-        the classifier would ask); a copy between local paths; deletes
-        (rm, find -delete, shred, truncate, dd), which stay with the deny
-        list, the cage and the delete rules -- holding them would refuse
-        every `rm -f` and `find . -delete` of a bypass session that runs
-        without a classifier. Other modes, and actions that are not shell
-        commands, keep the rule result: there the dialogs and the mode's
-        own rules are the second look.
-
-        Rejected: the broader "leaves the workspace" rule a classifier
-        outage uses. A user who switched the classifier off chose no
-        second look on routine work; under it every command off the
-        auto-allow list would ask or be refused.
-        """
-        try:
-            if mode != "bypassPermissions" or _bare_tool_name(name) not in (
-                    "bash", "bash_background"):
-                return None
-            cmd = str(args.get("command") or "")
-            blanked = _prose_blanked(cmd)
-            if not _BYPASS_HIGH_RISK_BASH.search(blanked):
-                return None
-            granted = bool((perms.push_grants or {}).get("push"))
-            held = []
-            for words in _command_words(blanked):
-                if not words or words[0] in _FLOOR_LEAVES_TO_DELETE_RULES:
-                    continue
-                if words[0] in ("scp", "rsync") and not any(
-                        _REMOTE_OPERAND_RE.match(w) for w in words[1:]):
-                    continue
-                seg = shlex.join(words)
-                if not _BYPASS_HIGH_RISK_BASH.match(seg):
-                    continue
-                if granted and (_is_git_push(seg) or _GH_PR_CREATE_RE.search(seg)
-                                or _GH_PR_MERGE_RE.search(seg)):
-                    continue
-                held.append(seg)
-            if not held:
-                return None
-            seg = " ".join(held[0].split())[:120]
-        except Exception:
+    @staticmethod
+    def _turn_lockout(perms, state: dict, base: str, shown: str
+                      ) -> Optional[str]:
+        """The three-refusals lockout's refusal for this turn, or None."""
+        # The lockout holds at every point that reaches this method, in
+        # every scope: after three refusals an auto-allowed command or an
+        # auto-accepted edit waits for the user too. No model call.
+        if int(state.get("refusals") or 0) < _CLASSIFIER_REFUSALS_PER_TURN:
             return None
-        if re.match(r"git\b", seg) and not re.search(r"\bpush\b", seg):
-            route = ("save the uncommitted work first (a commit on a branch "
-                     "of your own, or `git diff > <name>.patch`)")
-        else:
-            route = ("keep the result local (committed on a branch of your "
-                     "own) and name what should be published or sent")
-        _record_security_event(
-            "classifier_absent_hold", "bash", f"{seg[:80]} ({why})",
-            blocked=perms.confirm_callback is None)
-        cmd = str(args.get("command") or "")
+        _record_security_event("classifier_refuse", base, shown)
         if perms.confirm_callback is None:
+            # AM1 unattended mode: nobody can be asked, so the lock
+            # does not wait for a person who is not there. The policy
+            # (unattended_policy.decide) says pause: one fire-and-
+            # forget operator message, then stop the turn cleanly.
+            _record_security_event(
+                "unattended_pause", base, shown)
             return (
-                f"blocked: `{seg}` publishes, uploads or drops "
-                "uncommitted work, and no action classifier judges this "
-                f"bypass session ({why}), so nobody looks at it before it "
-                f"runs. Instead, {route}; name the step in your report if "
-                "it is still needed.")
-        try:
-            ok = bool(_ask_confirm(perms, "bash", {"command": cmd},
-                "[NO ACTION CLASSIFIER]\n"
-                f"Bypass runs this command unasked only behind the action "
-                f"classifier's second look, and there is none ({why}).\n\n$ "
-                + cmd))
-        except Exception as exc:
-            return f"confirm_callback raised: {exc}"
-        if ok:
-            return None
-        if self._confirm_timed_out(perms):
-            return ("approval for this command TIMED OUT — the user is away, "
-                    f"this is not a refusal. Do not run it now; {route}.")
-        perms.record_denied_action("bash", cmd)
-        return (f"user denied '{cmd[:120]}'. Do NOT retry it or reach the "
-                "same effect another way." + self._said_why(perms))
+                f"'{base}' ({shown}) was not run: three actions were "
+                "refused in this turn. Unattended mode: the session "
+                "is PAUSED — queue ONE session_message to 'operator' "
+                "with the three refusals and their reasons, then end "
+                "your turn. Do not wait for an answer; do not retry "
+                "any refused action in another spelling.")
+        return (
+            f"'{base}' ({shown}) was not run: three actions were "
+            "refused in this turn, so nothing but reading runs until "
+            "the user has answered. End your turn and tell the user "
+            "what you were trying to do.")
 
     def _classifier_second_opinion(
         self, perms: Optional["KitToolPermissions"], name: str, args: dict,
@@ -23990,20 +23916,16 @@ class _DocToolExecutor:
         if runner is None:
             return self._no_watcher_floor(perms, name, args, mode,
                                           "no classifier model is attached")
+        import hashlib
+        base, bypass = _bare_tool_name(name), mode == "bypassPermissions"
+        _bad = None
         try:
-            cfg = _classifier_settings()
-            if cfg is None:
-                return self._no_watcher_floor(perms, name, args, mode,
-                                              "it is switched off")
             from . import action_classifier as _ac
             action = _classifier_action(name, args)
             if _ac.is_plain_read(action):
                 return None
-        except Exception:
-            return None
-        import hashlib
-        base = action["tool"]
-        bypass = mode == "bypassPermissions"
+        except Exception as exc:
+            action, _bad = {"tool": base}, exc
         shown = str(action.get("command") or action.get("path")
                     or action.get("url") or base)[:120]
         users = _classifier_user_texts(
@@ -24014,30 +23936,38 @@ class _DocToolExecutor:
             state.clear()
             state.update(turn=turn, allowed=set(), refused=set(),
                          refusals=0, calls=[], stalled_models=set())
-        # The lockout holds at every point that reaches this method, in
-        # every scope: after three refusals an auto-allowed command or an
-        # auto-accepted edit waits for the user too. No model call.
-        if int(state.get("refusals") or 0) >= _CLASSIFIER_REFUSALS_PER_TURN:
-            _record_security_event("classifier_refuse", base, shown)
-            if perms.confirm_callback is None:
-                # AM1 unattended mode: nobody can be asked, so the lock
-                # does not wait for a person who is not there. The policy
-                # (unattended_policy.decide) says pause: one fire-and-
-                # forget operator message, then stop the turn cleanly.
-                _record_security_event(
-                    "unattended_pause", base, shown)
-                return (
-                    f"'{base}' ({shown}) was not run: three actions were "
-                    "refused in this turn. Unattended mode: the session "
-                    "is PAUSED — queue ONE session_message to 'operator' "
-                    "with the three refusals and their reasons, then end "
-                    "your turn. Do not wait for an answer; do not retry "
-                    "any refused action in another spelling.")
+        _locked = self._turn_lockout(perms, state, base, shown)
+        if _locked:
+            return _locked
+        try:
+            key = hashlib.sha256(json.dumps(
+                [base, args], sort_keys=True, default=str).encode(
+                    "utf-8", "replace")).hexdigest()
+        except Exception:
+            key = hashlib.sha256(repr((base, args)).encode(
+                "utf-8", "replace")).hexdigest()
+        if perms.action_denied_earlier("classifier", key):
+            _record_security_event("denied_again", base, shown)
             return (
-                f"'{base}' ({shown}) was not run: three actions were "
-                "refused in this turn, so nothing but reading runs until "
-                "the user has answered. End your turn and tell the user "
-                "what you were trying to do.")
+                f"'{base}' ({shown}) was already refused by the user in this "
+                "session, asked after the action classifier's second "
+                "opinion. It stays refused and is not asked again -- ask the "
+                "user what to do instead.")
+        if key in state["refused"]:
+            _record_security_event("denied_again", base, shown)
+            return (
+                f"'{base}' ({shown}) was already refused by the action "
+                "classifier since the user's last message. It is not judged "
+                "again until the user has written -- ask the user.")
+        try:  # a raising set-up meets the lockout and refusals above first
+            if _bad is not None:
+                raise _bad
+            cfg = _classifier_settings()
+        except Exception as exc:
+            return self._unjudged(perms, name, args, mode, exc, key)
+        if cfg is None:
+            return self._no_watcher_floor(perms, name, args, mode,
+                                          "it is switched off")
         can_ask = perms.confirm_callback is not None
         try:
             leaves = _leaves_workspace(perms, action, bypass)
@@ -24052,13 +23982,6 @@ class _DocToolExecutor:
             # or, with nobody to ask, when they leave the workspace.
             return None
         health = _watcher_health(perms)
-        try:
-            key = hashlib.sha256(json.dumps(
-                [base, args], sort_keys=True, default=str).encode(
-                    "utf-8", "replace")).hexdigest()
-        except Exception:
-            key = hashlib.sha256(repr((base, args)).encode(
-                "utf-8", "replace")).hexdigest()
         # The user said yes to exactly this action earlier in the session:
         # not asked again. The per-turn ``allowed`` set forgot it at the
         # next message, so one game server was asked about three times
@@ -24096,19 +24019,6 @@ class _DocToolExecutor:
                          "acting now and end your turn with that question.")
             return text
 
-        if perms.action_denied_earlier("classifier", key):
-            _record_security_event("denied_again", base, shown)
-            return (
-                f"'{base}' ({shown}) was already refused by the user in this "
-                "session, asked after the action classifier's second "
-                "opinion. It stays refused and is not asked again -- ask the "
-                "user what to do instead.")
-        if key in state["refused"]:
-            _record_security_event("denied_again", base, shown)
-            return (
-                f"'{base}' ({shown}) was already refused by the action "
-                "classifier since the user's last message. It is not judged "
-                "again until the user has written -- ask the user.")
         if key in state["allowed"]:
             return None
 
@@ -24964,13 +24874,13 @@ class _DocToolExecutor:
                         f"'{cmd[:120]}'. Do NOT retry it or work around it."
                         + self._said_why(perms))
                 _approved_here = True
-            # A script that runs from a directory the gate cannot know
-            # (`cd $VAR && python3 y.py`, `cd - && ./y.sh`) was not read by
-            # the content scan, because the file that runs is not known.
-            # Same rule as above: asked in every mode, refused with nobody
-            # to ask. Scanning `y.py` in the session cwd instead would read
-            # some other file and report it checked.
-            if _unknown_scripts and not _approved_here:
+            # A script run from a directory the gate cannot know (`cd $VAR
+            # && python3 y.py`, `cd - && ./y.sh`) was not read by the content
+            # scan: asked, refused with nobody to ask. Caged bypass runs a
+            # module in a directory the command made itself (bypass_scope).
+            # Scanning `y.py` in the session cwd would read another file.
+            if _unknown_scripts and not (_approved_here or _bypass_scope
+                    .unknown_dir_is_made_here(cmd, perms, _unknown_scripts)):
                 _names = ", ".join(_unknown_scripts[:3])
                 _record_security_event("script_dir_unknown", "bash", cmd[:80],
                                        blocked=perms.confirm_callback is None)
@@ -27220,6 +27130,7 @@ class _DocToolExecutor:
             # Only a path already let through in THIS call is skipped; a
             # refusal returns at once, so nothing refused is ever skipped.
             _answered: set = set()
+            _plain = _bypass_scope.plain_read(cmd, perms, base)  # bypass only
             for target in _bash_outside_reads(scan, base):
                 path = Path(target).expanduser()
                 if not path.is_absolute():
@@ -27228,8 +27139,8 @@ class _DocToolExecutor:
                     _once = str(path.resolve(strict=False))
                 except Exception:
                     _once = str(path)
-                if _once in _answered:
-                    continue
+                if _once in _answered or _bypass_scope.in_scratch(_once):
+                    continue    # the session's scratch dir is a shell root
                 # W1: a path that is ONLY the command's WRITE target must
                 # never produce a read question. For `python3 -m venv
                 # /scratch/x/venv` the destination is scanned as a potential
@@ -27262,11 +27173,12 @@ class _DocToolExecutor:
                         "not make the write run. Grant the directory via "
                         "--add-dir / extra_workspace_dirs to make it work."
                     )})
-                err = self._check_read_access(perms, path, command=cmd)
+                err = self._check_read_access(perms, path, command=cmd,
+                                              plain=_plain)
                 if err is not None:
                     return json.dumps({"error": (
                         f"blocked: this command would print '{target}'. {err}"
-                    )})
+                        + _bypass_scope.scratch_hint(_once))})
                 _answered.add(_once)
         except Exception as exc:
             # Fail CLOSED under a locked scope. Everywhere else an
@@ -27545,6 +27457,8 @@ class _DocToolExecutor:
                 path = Path(target).expanduser()
                 if not path.is_absolute():
                     path = Path(base) / path
+                    if _shell_expand.link_before_dotdot(path):
+                        path = _UNRESOLVED_DIR  # `cd link && cd ..`: not modelled
                 if _is_ephemeral_sink(path, getattr(perms, "workspace", None)):
                     continue
                 path = str(path.resolve(strict=False))
@@ -27716,6 +27630,8 @@ class _DocToolExecutor:
                     )})
                 if not path.is_absolute():
                     path = Path(base) / path
+                    if _shell_expand.link_before_dotdot(path):
+                        path = _UNRESOLVED_DIR  # `cd link && cd ..`: not modelled
                 if _is_ephemeral_sink(path, getattr(perms, "workspace", None)):
                     continue
                 if (getattr(perms, "shell_writes_need_a_person", False)
@@ -27739,7 +27655,8 @@ class _DocToolExecutor:
                 # content, so the read baseline does not apply to it.
                 _, outside = self._resolve_in_workspace(
                     str(path), perms, for_read=True)
-                if outside is None and target not in metadata_only:
+                if (outside is None and target not in metadata_only
+                        and _bypass_scope.shell_write_needs_read(perms)):
                     stale = self._bash_target_needs_a_read(path, perms)
                     if stale is not None:
                         return stale
@@ -30846,7 +30763,7 @@ class _DocToolExecutor:
         if not bundle.is_absolute():
             bundle = Path(perms.workspace) / bundle
         denied = self._check_read_access(
-            perms, bundle, label="skill_import")
+            perms, bundle, label="skill_import", outward=True)
         if denied is not None:
             return json.dumps({"error": denied})
         try:
@@ -32355,6 +32272,7 @@ def _session_scratch_dir() -> str:
     import tempfile
     _SESSION_SCRATCH = tempfile.mkdtemp(prefix="scratch-",
                                         dir=_private_tmp_dir())
+    _bypass_scope.note_scratch(_SESSION_SCRATCH)
     return _SESSION_SCRATCH
 
 
@@ -33778,8 +33696,11 @@ def _caged_command_may_run_unasked(cmd: str, perms, mode: str,
             agent_cfg = (load_settings() or {}).get("agent") or {}
             if agent_cfg.get("caged_commands_run_unasked", True) is False:
                 return False
-        except Exception:
-            pass
+        except Exception as exc:
+            # The person's switch could not be read: it may say ask.
+            _record_security_event("caged_setting_unchecked", "bash",
+                                   type(exc).__name__, blocked=False)
+            return False
         # A stack's test runner executes repository code exactly as pytest
         # does; its program name is on the exclusion list for its install
         # and network verbs, which the runner grammar never admits.
@@ -40433,6 +40354,8 @@ from .shell_words import (
     _GH_SEGMENT_SPLIT_RE,
     _COMMAND_WRAPPERS,
     _GH_OPTS_WITH_VALUE,
+    _RUNS_INSIDE,
+    _sed_script_is_pure,
 )
 
 # The containment-decision recorder lives in delfin.agent.security_events;
