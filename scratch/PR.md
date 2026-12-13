@@ -9,7 +9,8 @@ is md5-identical on the two trees), so the comparison is like for like.
 
 Branch: `wave/w-check-run-truth/crt-int`, based on `origin/main` = `d71d18d81`.
 Commits: `c6d2cc568` (the two arms' fixes, a1's structure), `3c9f0ade2` (the two
-gaps both arms left). Both were re-created from their exact trees after the
+gaps both arms left), `9a559a8d7` (this report, replacing the other package's
+report the base tree carried in the same tracked file). Both were re-created from their exact trees after the
 first pair carried a duplicated `Co-Authored-By` line; the tree hash before and
 after the rewrite is identical (`0ce2b50c…`), so every number below was measured
 on the code this branch now carries.
