@@ -272,7 +272,23 @@ def stage_partition(stage_script: Path, job_dir: Path, manual: str | None,
         return chosen, "auto", ""
     print(f"WARNING: no partition candidate for {stage_script.name}; "
           f"partition '{FALLBACK_PARTITION}' used ({reason})", file=sys.stderr)
-    return FALLBACK_PARTITION, "fallback", reason or "no partition candidate"
+    note = reason or _no_candidate_note()
+    return FALLBACK_PARTITION, "fallback", note
+
+
+def _no_candidate_note() -> str:
+    """Why no partition could be chosen when the probe came back empty:
+    either nothing is configured, or every candidate failed sbatch
+    --test-only."""
+    try:
+        from delfin.slurm_submit import configured_partitions
+    except Exception:
+        return "no partition candidate"
+    candidates = configured_partitions()
+    if not candidates:
+        return "no partition candidates configured"
+    return ("every candidate rejected by sbatch --test-only: "
+            + ", ".join(candidates))
 
 
 def write_submission(root: Path, ids: dict, parts: dict) -> None:
