@@ -901,9 +901,9 @@ def test_level_note_solvent_part_follows_the_solvation_choice(refs):
     refs['orca_solvent'].value = 'methanol'
     note = refs['orca_level_note'].value
     assert 'Solvent: methanol via xTB ALPB.' in note
-    # xtb missing: the job still runs, in the gas phase, and says so.
-    refs['editor_state']['mlip_paths'] = None
+    # Solvation off: the note recomposes and reads gas phase.
+    refs['orca_solvation_type'].value = 'None'
     note = refs['orca_level_note'].value
-    assert 'gas phase' in note or 'Solvent: gas phase.' in note
+    assert 'Solvent: gas phase.' in note
 
 
