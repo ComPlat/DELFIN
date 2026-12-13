@@ -77,10 +77,6 @@ _POSITIVE_VERDICTS: tuple[str, ...] = tuple(
 _NEGATIVE_VERDICTS: tuple[str, ...] = tuple(
     (pattern.upper() for pattern in _GEOMETRY_FAILED_PATTERNS)
 ) + (_ORCA6_GAVE_UP.upper(),)
-_VERDICTS: tuple[tuple[str, bool], ...] = (
-    tuple((pattern, True) for pattern in _POSITIVE_VERDICTS)
-    + tuple((pattern, False) for pattern in _NEGATIVE_VERDICTS)
-)
 
 
 def parse_optimization_converged(content: Optional[str]) -> Optional[bool]:
