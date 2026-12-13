@@ -405,6 +405,30 @@ def test_the_scrub_primitive_fails_closed_where_the_plain_one_fails_open():
     assert PROVIDER_TOKEN not in certified
 
 
+def test_a_scrubber_that_raises_is_a_refusal_rather_than_a_write(monkeypatch):
+    """A scrubber that RAISES is the same refusal, not a value to store.
+
+    Distinct from the uncertified case beside it: ``scrub_secrets_certified``
+    answering ``(WITHHELD, False)`` takes the ``if not certified`` branch,
+    while a scrubber that RAISES reaches the ``except`` that turns any error
+    into the same refusal. Measured on this bundle: replacing that ``raise``
+    with ``pass`` left all thirty tests in this file and its sibling green,
+    so the handler was reachable by no test.
+
+    The input that makes this fail: ``scrub_secrets_certified`` raising
+    anything at all -- a redactor that is down, not one that answered.
+    """
+    import delfin.agent.output_guard as og
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("scrubber down")
+
+    monkeypatch.setattr(og, "scrub_secrets_certified", _boom)
+
+    with pytest.raises(state_paths.SecretsUnscannable):
+        state_paths.without_secrets_in({"fields": {"role": [{"value": "x"}]}})
+
+
 def test_the_primitive_scrubs_every_string_at_any_depth():
     """A top-level-only scrub is the defect this walks around."""
     value = {"outer": [{"value": f"key = {GH_TOKEN}"}], "n": 3, "flag": None}
