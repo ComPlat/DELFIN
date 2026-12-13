@@ -929,8 +929,9 @@ def create_tab(ctx):
     # functional the user had. The pre-opt checkbox stays off: no
     # pre-optimisation is needed when the whole job already runs on the MLIP.
 
-    _MLIP_LEVEL_NOTE = ('MLIP level: the whole job runs on AIMNet2 — '
-                        'no pre-optimisation, basis or RI needed.')
+    # No base sentence: the greyed-out fields say enough. The Level note
+    # only speaks when there is something to report (a solvent, a dropped
+    # keyword, a planned %pal, a missing runner).
 
     def _mlip_job_type_options():
         """The job types MLIP covers: the measured table, in its order.
@@ -985,9 +986,6 @@ def create_tab(ctx):
                 w.disabled = True
             orca_mlip_preopt.disabled = True
             orca_mlip_preopt.value = False
-            state['mlip_level_note'] = _MLIP_LEVEL_NOTE
-            # One note only: the shared Level note carries the reason, so
-            # the pre-opt note would repeat it a second line down.
             orca_mlip_note.value = ''
             orca_mlip_note.layout.display = 'none'
         else:
@@ -1145,7 +1143,8 @@ def create_tab(ctx):
             return
         if not isinstance(extra, str):
             extra = ''
-        notes = [_MLIP_LEVEL_NOTE]
+        # No base sentence: the greyed-out fields carry the level's meaning.
+        notes = []
         paths = _mlip_paths()
         solvent_info = solvent_params(
             orca_solvent.value
@@ -1153,12 +1152,18 @@ def create_tab(ctx):
             paths.get('xtb_cmd'))
         if not _mlip_progext_usable(paths.get('progext')):
             notes.append(_mlip_install_hint())
+        elif solvent_info.stand_in:
+            # A stand-in liquid runs instead (e.g. 1,2-dichloroethane on
+            # CH2Cl2): one short form, not the long two-sentence warning.
+            notes.append('Solvent: 1,2-dichloroethane → CH2Cl2 stand-in '
+                         'via xTB ALPB.')
         elif solvent_info.warnings:
             notes.extend(solvent_info.warnings)
-        elif orca_solvation_type.value == 'None':
-            notes.append('Solvent: gas phase.')
-        else:
+        elif orca_solvation_type.value != 'None' and solvent_info.alpb:
             notes.append(f'Solvent: {orca_solvent.value} via xTB ALPB.')
+        elif orca_solvation_type.value != 'None' and solvent_info.xtb_missing:
+            notes.append(f'Solvent: {orca_solvent.value} requested, '
+                         'xTB not found — gas phase.')
         if extra:
             notes.append(extra)
         # At MLIP+GOAT the input's %pal carries the planned worker count, not

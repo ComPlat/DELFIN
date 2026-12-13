@@ -152,12 +152,11 @@ def test_cpcm_water_becomes_alpb_through_xtb(refs, tmp_path):
     assert f'--xtb-cmd {tmp_path / "tools" / "xtb"}' in gen
 
 
-def test_preopt_checkbox_disabled_and_unticked_at_mlip(refs):
+def test_level_note_names_the_solvent_only_when_chosen(refs):
     refs['orca_level'].value = 'MLIP'
-    assert refs['orca_mlip_preopt'].value is False
-    assert refs['orca_mlip_preopt'].disabled is True
-    # The Level note lives in its own widget next to the row.
-    assert 'MLIP level' in refs['orca_level_note'].value
+    # Gas phase, nothing to report: the note is empty — the greyed-out
+    # fields carry the level's meaning, no base sentence.
+    assert refs['orca_level_note'].value == ''
     # A refresh (job type change, preview edit) must not re-enable the
     # checkbox behind the level's back.
     refs['orca_job_type'].value = 'SP'
@@ -466,10 +465,11 @@ def test_mlip_template_without_body_then_dft_leaves_no_method(refs):
     assert 'ProgExt' not in refs['orca_preview'].value
 
 
-def test_base_note_appears_once_on_switch_to_mlip(refs):
+def test_level_note_is_empty_at_mlip_gas_phase(refs):
     refs['orca_level'].value = 'MLIP'
     note = refs['orca_level_note'].value
-    assert note.count('MLIP level') == 1
+    assert note == ''
+    assert 'MLIP level' not in note
 
 
 def test_level_note_is_empty_after_mlip_to_dft(refs):
@@ -479,6 +479,8 @@ def test_level_note_is_empty_after_mlip_to_dft(refs):
 
 
 def test_level_note_is_empty_after_reset(refs):
+    refs['orca_solvation_type'].value = 'CPCM'
+    refs['orca_solvent'].value = 'water'
     refs['orca_level'].value = 'MLIP'
     assert refs['orca_level_note'].value
     refs['reset_orca_builder']()
@@ -874,14 +876,17 @@ def test_level_note_follows_the_row_and_slot_is_gone(refs):
 
 
 def test_level_note_is_the_only_note_at_mlip(refs):
+    refs['orca_solvation_type'].value = 'CPCM'
+    refs['orca_solvent'].value = 'water'
     refs['orca_level'].value = 'MLIP'
-    # One note only: the pre-opt note is hidden, the shared note says why.
+    # One note only: the pre-opt note is hidden, the shared note carries
+    # the solvent.
     assert refs['orca_mlip_note'].layout.display == 'none'
     assert refs['orca_mlip_note'].value == ''
     note = refs['orca_level_note'].value
-    assert 'MLIP level' in note
-    assert 'no pre-optimisation, basis or RI needed' in note
-    # One line: the reason and the solvent part, no further sentence.
+    assert 'MLIP level' not in note
+    assert 'Solvent: water via xTB ALPB.' in note
+    # One line: the solvent part and the one-shot sentences, no base reason.
     assert note.count('<br>') == 0
     # Back at DFT the shared note empties and the pre-opt note returns.
     refs['orca_level'].value = 'DFT'
@@ -901,9 +906,31 @@ def test_level_note_solvent_part_follows_the_solvation_choice(refs):
     refs['orca_solvent'].value = 'methanol'
     note = refs['orca_level_note'].value
     assert 'Solvent: methanol via xTB ALPB.' in note
-    # Solvation off: the note recomposes and reads gas phase.
+    # Solvation off: the note recomposes and is empty — gas phase says
+    # nothing, the greyed-out fields carry the level's meaning.
     refs['orca_solvation_type'].value = 'None'
     note = refs['orca_level_note'].value
-    assert 'Solvent: gas phase.' in note
+    assert note == ''
+    assert 'Solvent:' not in note
+
+
+def test_level_note_names_the_stand_in_liquid_at_mlip(refs):
+    refs['orca_solvation_type'].value = 'CPCM'
+    refs['orca_solvent'].value = 'dichloromethane'
+    refs['orca_level'].value = 'MLIP'
+    note = refs['orca_level_note'].value
+    # ALPB has no dichloromethane: the short stand-in form, one line.
+    assert 'Solvent: 1,2-dichloroethane → CH2Cl2 stand-in via xTB ALPB.' in note
+    assert note.count('<br>') == 0
+
+
+def test_level_note_names_the_solvent_requested_when_xtb_is_missing(refs):
+    refs['orca_solvation_type'].value = 'CPCM'
+    refs['orca_solvent'].value = 'water'
+    refs['editor_state']['mlip_paths'] = None
+    refs['orca_level'].value = 'MLIP'
+    note = refs['orca_level_note'].value
+    assert 'Solvent: water requested, xTB not found — gas phase.' in note
+    assert 'MLIP level' not in note
 
 
