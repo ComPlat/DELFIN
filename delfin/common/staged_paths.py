@@ -72,6 +72,13 @@ def remap_staged(path: Optional[str], map_text: Optional[str] = None) -> str:
     for src, dst in parse_staged_path_map(map_text):
         if _under(text, src):
             return dst + text[len(src):]
+        # B4: the job script writes the src as given, its realpath spelling
+        # (readlink -f resolves a symlinked parent dir), and -- for xtb --
+        # the qm_tools symlink form. A path spelled the first way matches a
+        # src recorded the second way only through realpath comparison: the
+        # tail under dst is what the staged tree holds.
+        if _under(os.path.realpath(text), os.path.realpath(src)):
+            return dst + os.path.realpath(text)[len(os.path.realpath(src)):]
     return text
 
 

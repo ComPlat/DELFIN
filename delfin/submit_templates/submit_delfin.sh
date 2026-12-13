@@ -449,9 +449,39 @@ fi
 
 # Unpack a tree tar into the SSD and report it, with the same free-space
 # check as the DELFIN venv. Prints nothing on success -- the caller logs.
+# B1: is this job an MLIP job at all? An input naming ProgExt or
+# --xtb-cmd opts in; so does a CONTROL.txt whose global_opt_method starts
+# mlip: with GOAT on -- the keys delfin/mlp_tools/goat_gpu_submit.py
+# mlip_goat_method reads, values in delfin/common/control_validator.py:1124.
+job_uses_mlip_tools() {
+    local src_dir="$1" inp
+    if [ -n "${PRE_INP_FILE:-}" ] && [ -f "$ORIGIN_DIR/$PRE_INP_FILE" ]; then
+        grep -q 'ProgExt "\|--xtb-cmd ' "$ORIGIN_DIR/$PRE_INP_FILE" 2>/dev/null && return 0
+    fi
+    for inp in "$src_dir"/*.inp; do
+        [ -f "$inp" ] || continue
+        grep -q 'ProgExt "\|--xtb-cmd ' "$inp" 2>/dev/null && return 0
+    done
+    return 1
+}
+
+job_mlip_control_paths() {
+    local control="$ORIGIN_DIR/CONTROL.txt" method goat
+    [ -f "$control" ] || return 1
+    method="$(sed -n 's/^global_opt_method=//p' "$control" | head -n 1)"
+    case "$method" in mlip:*) ;; *) return 1 ;; esac
+    goat="$(sed -n 's/^global_optimizer=//p' "$control" | head -n 1)"
+    if [ "$goat" != "GOAT" ]; then
+        goat="$(sed -n 's/^XTB_GOAT=//p' "$control" | head -n 1)"
+    fi
+    case "$goat" in yes|YES|true|TRUE|1|on|ON) ;; *) return 1 ;; esac
+    return 0
+}
+
 stage_tree_to_ssd() {
-    local src="$1" tar_path label="$3" kb_needed
-    tar_path="$(ensure_venv_tar "$src")" || return 1
+    local src="$1" tar_path label="$3" kb_needed cache_dir
+    cache_dir="${4:-${DELFIN_VENV_CACHE_DIR:-$HOME/.cache/delfin/venv}}"
+    tar_path="$(DELFIN_VENV_CACHE_DIR=$cache_dir ensure_venv_tar "$src")" || return 1
     if [ ! -f "$tar_path" ]; then
         return 1
     fi
@@ -476,12 +506,15 @@ stage_tree_to_ssd() {
 # that path again, undoing the whole staging. Only lines that name the
 # staged source are touched.
 rewrite_mlips_shebangs() {
-    local staged_venv="$1" src_venv="$2" script
+    local staged_venv="$1" src_venv="$2" script src_real
+    src_real="$(readlink -f "$src_venv" 2>/dev/null || echo "$src_venv")"
     for script in "$staged_venv"/bin/*; do
-        [ -f "$script" ] || continue
+                                [ -f "$script" ] || continue
         head -c 2 "$script" 2>/dev/null | grep -q '#!' || continue
         if head -n 1 "$script" | grep -q '^#!'"$src_venv"; then
             sed -i "1s|^#!$src_venv|#!$staged_venv|" "$script" 2>/dev/null || true
+        elif head -n 1 "$script" | grep -q '^#!'"$src_real"; then
+            sed -i "1s|^#!$src_real|#!$staged_venv|" "$script" 2>/dev/null || true
         fi
     done
 }
@@ -495,16 +528,15 @@ rewrite_inp_tool_paths() {
     local run_dir="$1"
     [ -n "$run_dir" ] || return 0
     [ -n "${STAGED_MAP_TEXT:-}" ] || return 0
-    local inp pair src dst
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "WARNING: python3 not found; INP paths stay unstaged."
+        return 0
+    fi
+    local inp
     for inp in "$run_dir"/*.inp; do
         [ -f "$inp" ] || continue
-        for pair in ${STAGED_MAP_TEXT//;/ }; do
-            src="${pair%%=>*}"
-            dst="${pair##*=>}"
-            [ -n "$src" ] && [ -n "$dst" ] || continue
-            sed -i -e '/ProgExt "/s|'"$src"'|'"$dst"'|g' \
-                   -e '/--xtb-cmd /s|'"$src"'|'"$dst"'|g' "$inp" 2>/dev/null || true
-        done
+        DELFIN_STAGED_PATH_MAP="$STAGED_MAP_TEXT" python3 -m delfin.common.rewrite_inp_tool_paths "$inp" 2>/dev/null \
+            || echo "WARNING: rewriting $inp failed; it runs from HOME."
     done
 }
 
@@ -522,13 +554,37 @@ if [ "${DELFIN_STAGE_VENV:-1}" = "1" ] && [ -n "${STAGE_BASE:-}" ] && [ -d "${ST
             [ -d "$_candidate" ] && MLIPS_VENV_SRC="$_candidate" && break
         done
     fi
+    # B1 gate: decide which tree the job needs before touching anything.
+                                _mlips_wanted=0
+    _xtb_wanted=0
+    if [ -n "${PRE_INP_FILE:-}" ] && [ -f "$ORIGIN_DIR/$PRE_INP_FILE" ]; then
+        grep -q 'ProgExt "' "$ORIGIN_DIR/$PRE_INP_FILE" 2>/dev/null && _mlips_wanted=1
+        grep -q -- '--xtb-cmd ' "$ORIGIN_DIR/$PRE_INP_FILE" 2>/dev/null && _xtb_wanted=1
+    fi
+    for _inp in "$ORIGIN_DIR"/*.inp; do
+        [ -f "$_inp" ] || continue
+        grep -q 'ProgExt "' "$_inp" 2>/dev/null && _mlips_wanted=1
+        grep -q -- '--xtb-cmd ' "$_inp" 2>/dev/null && _xtb_wanted=1
+    done
+    if job_mlip_control_paths; then
+        _mlips_wanted=1
+        _xtb_wanted=1
+    fi
+    [ "${DELFIN_XTB_ENV:-}" ] && _xtb_wanted=1
+    if [ "$_mlips_wanted" != "1" ] && [ "$_xtb_wanted" != "1" ]; then
+        echo "Job uses no MLIP tools; no MLIP staging."
+    fi
     if [ -n "$MLIPS_VENV_SRC" ] && [ -d "$MLIPS_VENV_SRC" ]; then
-        _mlips_dst="$(stage_tree_to_ssd "$MLIPS_VENV_SRC" "delfin_mlips_venv_${SLURM_JOB_ID:-$$}" "the orca-mlips venv")" || _mlips_dst=""
+        _mlips_dst="$(stage_tree_to_ssd "$MLIPS_VENV_SRC" "delfin_mlips_venv_${SLURM_JOB_ID:-$$}" "the orca-mlips venv" "${DELFIN_VENV_CACHE_DIR:-$HOME/.cache/delfin/venv}/orca-mlips")" || _mlips_dst=""
         if [ -n "$_mlips_dst" ]; then
             rewrite_mlips_shebangs "$_mlips_dst" "$MLIPS_VENV_SRC"
             MLIPS_VENV_LOCAL="$_mlips_dst"
             echo "orca-mlips venv staged to local SSD: $_mlips_dst"
+            _mlips_real="$(readlink -f "$MLIPS_VENV_SRC" 2>/dev/null || echo "$MLIPS_VENV_SRC")"
             STAGED_MAP_TEXT="${MLIPS_VENV_SRC}=>${_mlips_dst};"
+            if [ "$_mlips_real" != "$MLIPS_VENV_SRC" ]; then
+                STAGED_MAP_TEXT="${STAGED_MAP_TEXT}${_mlips_real}=>${_mlips_dst};"
+            fi
         else
             echo "WARNING: orca-mlips venv staging failed; running it from $MLIPS_VENV_SRC."
         fi
@@ -539,7 +595,7 @@ if [ "${DELFIN_STAGE_VENV:-1}" = "1" ] && [ -n "${STAGE_BASE:-}" ] && [ -d "${ST
     # $ORIGIN-based, so the copy is relocatable as a whole; share/xtb
     # moves with it and XTBPATH names it the way runtime_setup does.
     XTB_ENV_SRC="${DELFIN_XTB_ENV:-}"
-    if [ -z "$XTB_ENV_SRC" ]; then
+    if [ -z "$XTB_ENV_SRC" ] && [ "${_xtb_wanted:-0}" = "1" ]; then
         _xtb_bin=""
         if [ -n "${DELFIN_XTB_BINARY:-}" ] && [ -x "${DELFIN_XTB_BINARY}" ]; then
             _xtb_bin="$DELFIN_XTB_BINARY"
@@ -553,11 +609,18 @@ if [ "${DELFIN_STAGE_VENV:-1}" = "1" ] && [ -n "${STAGE_BASE:-}" ] && [ -d "${ST
         fi
     fi
     if [ -n "$XTB_ENV_SRC" ] && [ -d "$XTB_ENV_SRC" ]; then
-        _xtb_dst="$(stage_tree_to_ssd "$XTB_ENV_SRC" "delfin_xtb_env_${SLURM_JOB_ID:-$$}" "the xtb env")" || _xtb_dst=""
+        _xtb_dst="$(stage_tree_to_ssd "$XTB_ENV_SRC" "delfin_xtb_env_${SLURM_JOB_ID:-$$}" "the xtb env" "${DELFIN_VENV_CACHE_DIR:-$HOME/.cache/delfin/venv}/xtb")" || _xtb_dst=""
         if [ -n "$_xtb_dst" ]; then
             XTB_ENV_LOCAL="$_xtb_dst"
             echo "xtb env staged to local SSD: $_xtb_dst"
+            _xtb_env_real="$(readlink -f "$XTB_ENV_SRC" 2>/dev/null || echo "$XTB_ENV_SRC")"
             STAGED_MAP_TEXT="${STAGED_MAP_TEXT:+${STAGED_MAP_TEXT}}${XTB_ENV_SRC}=>${_xtb_dst};"
+            if [ "$_xtb_env_real" != "$XTB_ENV_SRC" ]; then
+                STAGED_MAP_TEXT="${STAGED_MAP_TEXT}${_xtb_env_real}=>${_xtb_dst};"
+            fi
+            if [ -n "${DELFIN_XTB_BINARY:-}" ] && [ -L "${DELFIN_XTB_BINARY}" ]; then
+                STAGED_MAP_TEXT="${STAGED_MAP_TEXT}${DELFIN_XTB_BINARY}=>${_xtb_dst}/bin/xtb;"
+            fi
             if [ -d "$_xtb_dst/share/xtb" ]; then
                 export XTBPATH="$_xtb_dst/share/xtb"
                 export XTBHOME="$_xtb_dst"
