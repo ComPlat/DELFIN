@@ -143,9 +143,11 @@ def test_no_agent_module_redefines_a_policy_threshold():
     and ``api_client.py`` (``_WHOLE_REQUEST_COMPACT_PCT``). Rewiring those
     is the operator patch in ``scratch/PR.md``; this branch may not edit
     them. So the scan covers the non-protected consumers, and the protected
-    debt is recorded as an exact expected list and asserted to still be
-    present. A test that tolerated any literal would measure nothing; one
-    that tolerated none would be red for a reason no branch can fix.
+    debt is recorded as a named set: every binding found must be one of the
+    known ones, so a NEW duplicate fails while the patch that removes the
+    debt does not turn this case red for succeeding. A test that tolerated
+    any literal would measure nothing; one that demanded a fixed list would
+    be red for a reason no branch can fix.
     """
     from pathlib import Path
     root = Path(itc.__file__).resolve().parents[2]
@@ -171,16 +173,25 @@ def test_no_agent_module_redefines_a_policy_threshold():
         "policy thresholds re-defined instead of imported:\n"
         + "\n".join(offenders))
 
-    assert _threshold_bindings(
-        [root / "delfin/agent/engine.py", root / "delfin/agent/api_client.py"]
-    ) == [
+    # The protected debt is a SET OF BINDINGS, not a fixed list. Asserting
+    # equality made this case a landmine: applying the operator patch that
+    # removes the debt -- the outcome the audit asks for -- turned it red for
+    # doing exactly what was wanted. Membership keeps the assertion real: a
+    # NEW duplicate in a protected file, or a binding nobody named, still
+    # fails; a binding the patch has already removed is simply gone.
+    _KNOWN_DEBT = {
         "engine.py: self.auto_compact_pct: float = 0.95",
         "engine.py: _SLIDING_WINDOW_PCT = 0.70",
         "engine.py: pct = float(self.auto_compact_pct or 0.95)",
         "api_client.py: _WHOLE_REQUEST_COMPACT_PCT = 0.95",
-    ], (
-        "a protected file's threshold binding changed: update scratch/PR.md's "
-        "patch for it, then remove this expectation")
+    }
+    found = set(_threshold_bindings(
+        [root / "delfin/agent/engine.py", root / "delfin/agent/api_client.py"]))
+    unexpected = found - _KNOWN_DEBT
+    assert unexpected == set(), (
+        "a protected file binds a threshold nobody named: update "
+        "scratch/PR.md's patch for it, then add it to _KNOWN_DEBT: "
+        + ", ".join(sorted(unexpected)))
 
 
 def _threshold_bindings(paths):
