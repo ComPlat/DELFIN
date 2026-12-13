@@ -480,10 +480,10 @@ def branch_moved_by_another(run: str, tid: str) -> str:
     The member cage (``api_client._member_git_binds``) makes the directory of
     a member's branch ref writable, because git writes a ref through a lock
     file beside it -- and that directory, ``refs/heads/wave/<run>/``, holds
-    every member of the run. A member can therefore move or delete a
-    sibling's branch (measured 2026-12-05: ``git update-ref`` on a sibling's
-    ref from inside the cage). No mount can narrow that to one file, so it is
-    DETECTED instead: a member's ``logs/HEAD`` lives in its own worktree
+    every member of the run. The cage holds each sibling ref that exists when
+    a command starts read-only over itself (RT-36), but a ref created later
+    (or by the member itself) has no such bind, so a move is also
+    DETECTED: a member's ``logs/HEAD`` lives in its own worktree
     directory, which no other member can write, and git appends to it every
     time the branch HEAD is on moves -- by a commit, an amend, a reset, or an
     update-ref of that branch. So while HEAD is on the member's branch, the
