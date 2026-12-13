@@ -22,20 +22,18 @@ deliberately boring:
   into a message: not the name, not a prefix of it, not a length.
 
 Why a module of its own rather than a function in ``credentials.py``: the
-store module is where the function belongs, and an arm of this wave may not
-edit that file (its path is refused by the writing guard as a secrets file --
-see ``scratch/arms/dcr-a1/credentials_reexport.patch``, which adds the
-re-export for a person to apply). The store module keeps its own public
-surface unchanged: ``load_credential`` is still the lookup underneath, and
-every old name at every call site still exists and still returns what it
-returned.
+store module is where the function belongs, but its path is refused by the
+writing guard as a secrets file, so the reader lives beside it and imports
+it. The store module keeps its own public surface unchanged: ``load_credential``
+is still the lookup underneath, and every old name at every call site still
+exists and still returns what it returned. Every caller imports the reader
+from here; none needs it re-exported out of the store module.
 
 What is NOT here, by measurement rather than by omission: a reader that also
 enumerates values (``web_tools._known_secret_values``), a token this process
 GENERATES (``cli_voila._launch_token``), and the places that read a
 credential-shaped variable from the environment and only from the
-environment. Those are different mechanisms and are named in
-``scratch/arms/dcr-a1/PR.md`` rather than folded in.
+environment. Those are different mechanisms and stay where they are.
 """
 from __future__ import annotations
 
