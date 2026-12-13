@@ -1,0 +1,114 @@
+"""The one way a credential is read out of its store, by NAME.
+
+Every module that needs a key used to read it itself: a one-line wrapper in
+one place, a ``try``/``except`` with an environment fallback in another, a
+``.strip()`` or a ``str(... or "")`` in a third. ``delfin/agent/dup_census.py``
+counts forty-one such places under the family ``credential_read``
+(``tests/fixtures/duplication_census.txt``), and the copies were not only
+redundant: each one was its own chance to put the value into a message, a log
+record or a ``repr``.
+
+:func:`read_credential` is that one place. It is deliberately small and
+deliberately boring:
+
+* the lookup is :func:`delfin.agent.credentials.load_credential`, so the
+  precedence is the product's own -- environment, then keyring, then
+  ``~/.delfin/credentials.json``, then ``""``;
+* it never raises and never logs. A credential that cannot be read is the
+  empty string, so no exception text and no log record can carry the value,
+  and a caller decides what "absent" means for it -- a refusal, a skipped
+  engine, a ``FAIL`` row;
+* the value is only ever the RETURN value. Nothing in this module formats it
+  into a message: not the name, not a prefix of it, not a length.
+
+Why a module of its own rather than a function in ``credentials.py``: the
+store module is where the function belongs, and an arm of this wave may not
+edit that file (its path is refused by the writing guard as a secrets file --
+see ``scratch/arms/dcr-a1/credentials_reexport.patch``, which adds the
+re-export for a person to apply). The store module keeps its own public
+surface unchanged: ``load_credential`` is still the lookup underneath, and
+every old name at every call site still exists and still returns what it
+returned.
+
+What is NOT here, by measurement rather than by omission: a reader that also
+enumerates values (``web_tools._known_secret_values``), a token this process
+GENERATES (``cli_voila._launch_token``), and the places that read a
+credential-shaped variable from the environment and only from the
+environment. Those are different mechanisms and are named in
+``scratch/arms/dcr-a1/PR.md`` rather than folded in.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+
+def read_credential(name: str, *, path: Path | None = None,
+                    store_only: bool = False, strip: bool = False,
+                    env_fallback: bool = False) -> str:
+    """One credential, by *name*, as text. ``""`` when it is not configured.
+
+    *path* names the store file (tests and per-person calls); ``None`` is
+    ``~/.delfin/credentials.json``, the product's own answer.
+
+    *store_only* skips the environment. A device manifest that says
+    ``secret_ref: cred:<name>`` names the store, and there the environment
+    must not shadow what the manifest asked for -- the Shelly driver read the
+    store alone before this function existed and still does.
+
+    *strip* trims surrounding whitespace, which the call sites that
+    hand-verified the text already did (a key pasted into a store arrives
+    with a newline often enough to matter).
+
+    *env_fallback* says what this call site did when the store raised: some
+    answered the environment variable instead, some answered ``""``. Both
+    keep their answer, because it is part of what the call site promises --
+    ``doctor._stored_key`` and ``web_tools._credential`` do not mean the same
+    thing by "no value" and must not start meaning the same thing. In
+    practice ``load_credential`` reads the environment first, so the fallback
+    only fires when the store call itself is broken.
+
+    Never raises, never logs, and never puts the value in a message: a
+    lookup that fails is *absent*, which is the empty string. The distinction
+    between "absent" and "unreadable" belongs to the writer
+    (``credentials.set_credential``, which quarantines instead of
+    overwriting) and to the audit paths that ask for it explicitly; a reader
+    that turned a damaged store into an exception would give every one of
+    these forty call sites a new failure mode to handle, and several of them
+    are the paths that must keep working while the store is broken.
+    """
+    if not name or not isinstance(name, str):
+        return ""
+    # Imported here rather than at module import: ``credentials`` resolves
+    # its store path from ``Path.home()`` at import time, and both the
+    # suites and ``conftest.child_env`` redirect it by patching the module
+    # attribute. A call-time lookup is what honours that patch -- and it is
+    # what lets a test replace ``credential_read.read_credential`` itself
+    # and have every member see the replacement.
+    from .credentials import load_credential, _stored_value
+
+    # The store path is passed only when this call site named one. Every
+    # reader here used to be called as ``load_credential(name)``, and sixteen
+    # places in the suites replace that name with a stand-in -- three of them
+    # one-argument. Spelling it ``path=None`` unconditionally would hand those
+    # stand-ins a keyword they do not take. The ``TypeError`` then looked
+    # like a broken store and the reader answered "absent" -- measured:
+    # `tests/test_the_doctor_asks_whether_the_model_answers.py` went from
+    # green to 7 failed, every one reporting a key that was missing.
+    try:
+        if store_only:
+            value = (_stored_value(name) if path is None
+                     else _stored_value(name, path))
+        else:
+            value = (load_credential(name) if path is None
+                     else load_credential(name, path=path))
+    except Exception:  # noqa: BLE001 -- any failure is "absent"; a raise here could carry the value
+        if env_fallback:
+            import os
+            return os.environ.get(name, "")
+        return ""
+    if not isinstance(value, str):
+        return ""
+    return value.strip() if strip else value
+
+
+__all__ = ["read_credential"]

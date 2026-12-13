@@ -1041,51 +1041,49 @@ _RESET_ATTEMPTS = 3
 # the keyless chain and is named in the error.
 
 def _credential(name: str) -> str:
-    try:
-        from .credentials import load_credential
-        return str(load_credential(name) or "").strip()
-    except Exception:  # best-effort: decides which keyed engine runs, not whether a request may leave: the egress gate runs regardless
-        return ""
+    """One credential, by NAME, through the shared reader.
+
+    A thin call and not a copy: this wrapper exists so the tests and the
+    engines below name one seam, and the reading itself is
+    :func:`delfin.agent.credential_read.read_credential`. Best effort by
+    contract -- it decides which keyed engine runs, not whether a request
+    may leave; the egress gate runs regardless. ``env_fallback`` keeps this
+    call site's own answer to a broken store: it has always read the
+    environment rather than fail.
+    """
+    from .credential_read import read_credential
+    return read_credential(name, strip=True, env_fallback=True)
 
 
 def _google_cse_search(query: str, max_results: int, timeout_s: int) -> list[dict]:
+    from .keyed_search import json_hits
     key, cx = _credential("GOOGLE_CSE_API_KEY"), _credential("GOOGLE_CSE_CX")
     if not key or not cx:
         return []
     url = ("https://www.googleapis.com/customsearch/v1?"
            + urllib.parse.urlencode({"key": key, "cx": cx, "q": query,
                                      "num": max(1, min(int(max_results), 10))}))
-    body, _ctype = _fetch_bytes(url, timeout_s)[:2]
-    data = json.loads(body.decode("utf-8", errors="replace"))
-    hits = []
-    for item in data.get("items") or []:
-        link = str(item.get("link") or "")
-        if link.startswith(("http://", "https://")):
-            hits.append({"title": str(item.get("title") or "").strip(),
-                         "url": link,
-                         "snippet": str(item.get("snippet") or "").strip()[:300],
-                         "index": "google"})
-    return hits[:max_results]
+    return json_hits("google", url, timeout_s, _fetch_bytes,
+                      rows_of="items",
+                      link_fields=("link",), text_fields=("title", "snippet"),
+                      limit=max_results)
 
 
 def _brave_search(query: str, max_results: int, timeout_s: int) -> list[dict]:
+    from .keyed_search import json_hits
     key = _credential("BRAVE_SEARCH_API_KEY")
     if not key:
         return []
     url = ("https://api.search.brave.com/res/v1/web/search?"
            + urllib.parse.urlencode({"q": query, "count": max(1, min(int(max_results), 20))}))
-    body, _ctype = _fetch_bytes(url, timeout_s, headers={
-        "Accept": "application/json", "X-Subscription-Token": key})[:2]
-    data = json.loads(body.decode("utf-8", errors="replace"))
-    hits = []
-    for item in ((data.get("web") or {}).get("results") or []):
-        link = str(item.get("url") or "")
-        if link.startswith(("http://", "https://")):
-            hits.append({"title": str(item.get("title") or "").strip(),
-                         "url": link,
-                         "snippet": str(item.get("description") or "").strip()[:300],
-                         "index": "brave"})
-    return hits[:max_results]
+    # The key travels as a header here and as a query parameter for Google --
+    # the one difference the shared reader cannot normalise, so it is passed.
+    return json_hits("brave", url, timeout_s, _fetch_bytes,
+                      rows_of="web.results",
+                      link_fields=("url",), text_fields=("title", "description"),
+                      limit=max_results,
+                      headers={"Accept": "application/json",
+                               "X-Subscription-Token": key})
 
 
 _KEYED_ENGINES = (("google", _google_cse_search), ("brave", _brave_search))

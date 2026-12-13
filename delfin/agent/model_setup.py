@@ -49,11 +49,9 @@ _HELP_CACHE: dict[tuple[str, int], str] = {}
 
 
 def _key(name: str) -> str:
-    try:
-        from .credentials import load_credential
-        return load_credential(name) or ""
-    except Exception:
-        return os.environ.get(name, "")
+    """One provider key, through the shared reader (env, then the store)."""
+    from .credential_read import read_credential
+    return read_credential(name, env_fallback=True)
 
 
 #: The CLI program's major version below which it is taken as too old without

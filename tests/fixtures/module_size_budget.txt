@@ -26,7 +26,7 @@ module	2306	delfin/agent/bench_ab.py
 module	2291	delfin/agent/session_store.py
 module	2154	delfin/agent/service/worker.py
 module	1920	delfin/agent/swarm/guard.py
-module	1901	delfin/agent/web_tools.py
+module	1899	delfin/agent/web_tools.py
 module	1836	delfin/agent/benchmark_runner.py
 module	1757	delfin/agent/audit_log.py
 module	1728	delfin/agent/mcp_client.py
