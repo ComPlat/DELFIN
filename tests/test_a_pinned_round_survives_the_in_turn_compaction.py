@@ -36,6 +36,7 @@ import pytest
 
 from delfin.agent import api_client
 from delfin.agent import in_turn_compaction as itc
+from tests.core_parity_record import neutralise_host_trust_store
 
 HEADER = itc._SUMMARY_HEADER
 
@@ -231,6 +232,15 @@ def test_the_pin_stops_at_the_wire_boundary_today(tmp_path, monkeypatch):
     ws = tmp_path / "ws"
     ws.mkdir()
     (ws / "f.txt").write_text("x")
+    # The product's client is built for real here, and its constructor reads
+    # SSL_CERT_FILE / SSL_CERT_DIR from the ambient shell. A shell carrying a
+    # CA path from an earlier run makes the constructor raise
+    # FileNotFoundError before a single request, so the case would report the
+    # host's leftover state instead of the wire boundary it is named for.
+    # No socket is opened (the model client is replaced below), so the
+    # pointer is an accident of construction; the repo's own helper removes
+    # it for the duration.
+    neutralise_host_trust_store(monkeypatch)
     seen: list[list] = []
 
     class _Stream:
