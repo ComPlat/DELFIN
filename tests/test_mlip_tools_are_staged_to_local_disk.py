@@ -16,6 +16,7 @@ import os
 import pathlib
 import re
 import subprocess
+import sys
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 TEMPLATE = REPO / "delfin" / "submit_templates" / "submit_delfin.sh"
@@ -39,6 +40,10 @@ def _bash(tmp_path, body, env_extra=None):
         "DELFIN_VENV_CACHE_DIR": str(tmp_path / "cache"),
         "SLURM_JOB_ID": "7",
         "STAGE_BASE": str(tmp_path / "ssd"),
+        # The job resolves this in Section 9, before the rewrite runs; a
+        # slice without it would fall back to a node python3 that may not
+        # even be 3.10.
+        "PYTHON_BIN": sys.executable,
     }
     env.update(env_extra or {})
     return subprocess.run(
