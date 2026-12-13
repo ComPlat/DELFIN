@@ -137,13 +137,21 @@ _JS_ZOOM = r"""
 
   svg.addEventListener("pointerdown", function (ev) {
     var bar = barAt(ev.target);
-    var start = toUser(ev.clientX, ev.clientY);
     if (!bar) {
-      drag = { mode: "pan", start: start, box: box() };
+      // A pan is a PIXEL delta: it is scaled by the viewBox at drag start
+      // and by the SVG's rendered size, both read once here. Measuring the
+      // pointer in user coordinates against the CURRENT viewBox instead
+      // makes every move cancel part of the one before it -- the box the
+      // second move reads is the box the first one already shifted -- so
+      // the view travels about half the dragged distance and stutters.
+      var r = svg.getBoundingClientRect();
+      drag = { mode: "pan", cx: ev.clientX, cy: ev.clientY, box: box(),
+               rect: { width: r.width, height: r.height } };
       svg.classList.add("gibbs-panning");
       if (svg.setPointerCapture) { svg.setPointerCapture(ev.pointerId); }
       return;
     }
+    var start = toUser(ev.clientX, ev.clientY);
     if (svg.classList.contains("gibbs-pathway-mode")) { return; }
     drag = { mode: "bar", bar: bar, start: start, moved: false,
              name: bar.getAttribute("data-state"),
@@ -153,13 +161,15 @@ _JS_ZOOM = r"""
 
   svg.addEventListener("pointermove", function (ev) {
     if (!drag) { return; }
-    var p = toUser(ev.clientX, ev.clientY);
     if (drag.mode === "pan") {
-      setBox({ x: drag.box.x - (p.x - drag.start.x),
-               y: drag.box.y - (p.y - drag.start.y),
+      setBox({ x: drag.box.x
+                  - (ev.clientX - drag.cx) * drag.box.w / drag.rect.width,
+               y: drag.box.y
+                  - (ev.clientY - drag.cy) * drag.box.h / drag.rect.height,
                w: drag.box.w, h: drag.box.h });
       return;
     }
+    var p = toUser(ev.clientX, ev.clientY);
     var dx = p.x - drag.start.x;
     if (Math.abs(dx) > 2) { drag.moved = true; }
     drag.bar.setAttribute("x", String(drag.x0 + dx));
