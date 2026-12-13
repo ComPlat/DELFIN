@@ -121,6 +121,62 @@ def test_an_error_terminated_run_is_not_ok(tmp_path):
     assert report["convergence"]["scf_converged"] is False
 
 
+# Every wording ORCA uses for a failed SCF that the rest of DELFIN already
+# treats as a failure (`delfin.orca_knowledge.experience._ERROR_SIGNATURES`,
+# `delfin.orca_recovery`, `delfin.api`), each preceded by the *converged*
+# banner of an earlier geometry step. The LeanSCF line is the one the
+# repository's own fixture carries
+# (tests/fixtures/orca_experience/scf_failure/run2.out:12).
+_LEANSCF_FAILURES = [
+    ("unfortunately, the SCF has not converged. There may be a way out but "
+     "we have to stop here"),
+    "SCF convergence could not be reached",
+    "SCF iterations did not converge",
+    "SCF failed",
+]
+
+
+@pytest.mark.parametrize("failure", _LEANSCF_FAILURES)
+def test_a_leanscf_failure_after_a_converged_step_is_not_converged(
+        tmp_path, failure):
+    """A converged geometry step must not outvote the SCF that then failed.
+
+    The run below prints "SCF CONVERGED" once, for its first geometry step,
+    and then ORCA's own wording for the failure that stopped it. Reading the
+    first marker -- or any marker by substring presence -- answers
+    "converged"; the run's final word is the failure.
+    """
+    from delfin.orca_read import _scf_converged_text
+
+    out = ("SCF CONVERGED AFTER   5 CYCLES\n"      # the step that converged
+           + failure + "\n"
+           + _TERM)
+    d = _write_run(tmp_path, "leanscf", out, inp_text="#\n")
+    report = check_run(d, "leanscf", job_type="sp")
+    assert report["convergence"]["scf_converged"] is False
+    assert report["ok"] is False, _outcome_line(report)
+    # The OPI gate, chain state and the adapters read this two-valued
+    # function; it must not trust a run whose final SCF failed either.
+    assert _scf_converged_text(out) is False
+
+
+def test_a_leanscf_failure_without_an_earlier_convergence_is_not_converged(
+        tmp_path):
+    """Control-free case: the failure wording alone is a stated failure.
+
+    The checker distinguishes "converged", "failed" and "not stated"; a file
+    whose only SCF statement is the LeanSCF error must land in "failed", not
+    in "not stated" -- the run did state an outcome.
+    """
+    out = ("[file orca_leanscf/orca_leanscf.cpp, line 306, Process 0]: Error "
+           "(ORCA_LEANSCF): unfortunately, the SCF has not converged. There "
+           "may be a way out but we have to stop here\n" + _TERM)
+    d = _write_run(tmp_path, "leanscf_only", out, inp_text="#\n")
+    report = check_run(d, "leanscf_only", job_type="sp")
+    assert report["convergence"]["scf_converged"] is False
+    assert report["ok"] is False, _outcome_line(report)
+
+
 def test_no_output_at_all_is_not_a_pass(tmp_path):
     d = tmp_path / "ghost"
     d.mkdir()
@@ -357,6 +413,25 @@ def test_a_unitless_value_still_needs_a_real_source(tmp_path):
                         reported={"cycles": {"value": 8,
                                              "source": str(d / "absent.out")}})
     assert report2["ok"] is False
+
+
+def test_a_unitless_energy_is_still_verified_against_the_file(tmp_path):
+    """Omitting the unit must not turn a real number into an unverified one.
+
+    ``unit`` is optional in the ``reported`` schema, so an agent that leaves
+    it out still reports a number the checker can hold to the file. The value
+    is tried against every quantity the run computes; the run's energy is one
+    of them, and this number is that energy.
+    """
+    d = _good_energy_run(tmp_path)
+    report = check_run(d, "good_sp", job_type="sp",
+                       reported={"e_tot": {
+                           "value": -76.321269021507,
+                           "source": str(d / "good_sp.out")}})
+    trace = report["traceability"]["e_tot"]
+    assert trace["verdict"] == "verified", trace
+    assert trace["verified"] is True
+    assert report["ok"] is True, _outcome_line(report)
 
 
 def test_the_verifier_fails_closed(monkeypatch, tmp_path):

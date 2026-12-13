@@ -216,12 +216,21 @@ def _terminated_normally_text(out_path: Path) -> bool:
 
 #: (marker, outcome) pairs for the SCF block, both spellings ORCA prints.
 #: A converged block prints "SCF CONVERGED AFTER <n> ITERATIONS"; failures
-#: print "SCF NOT CONVERGED AFTER <n> CYCLES" and/or the error-termination
-#: line "ORCA finished by error termination in SCF".
+#: print "SCF NOT CONVERGED AFTER <n> CYCLES", the error-termination line
+#: "ORCA finished by error termination in SCF", or one of the LeanSCF
+#: wordings below -- the same spellings ``delfin.orca_knowledge.experience``
+#: and ``delfin.orca_recovery`` already treat as an SCF failure, so all three
+#: readers agree on what an SCF failure looks like. Without them a LeanSCF job
+#: that printed a converged geometry step first and then failed was read from
+#: its early success alone.
 _SCF_OUTCOME_MARKERS = (
     ("SCF NOT CONVERGED", False),
     ("SCF CONVERGED", True),
     ("error termination in SCF", False),
+    ("unfortunately, the SCF has not converged", False),
+    ("SCF convergence could not be reached", False),
+    ("SCF iterations did not converge", False),
+    ("SCF failed", False),
 )
 
 _SCF_OUTCOME_RES = tuple(

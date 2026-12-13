@@ -315,8 +315,10 @@ def tool_result_checks(work_dir: str, base_name: str, job_type: str,
             its unit (Eh/eV/kcal per mol/cm**-1/Angstrom/Debye). A value
             with no source is flagged "not_computed"; a value whose cited
             source is missing, or that does not appear in it, fails
-            traceability. A unit-less value is checked for source
-            existence only.
+            traceability. A unit-less value is tried against every
+            quantity the run computes and is "verified" when one of them
+            holds it; when the run computes none of them its entry is
+            reported "unverified" and the overall verdict is unchanged.
         s2_bound: for an unrestricted run (UKS), the largest acceptable
             ``<S**2>`` deviation.
         references: optional JSON object ``{label: {"expected": n,

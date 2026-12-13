@@ -181,7 +181,7 @@ def test_uks_s2_deviation_within_bound_passes(tmp_path):
     report = check_run(d, "o2_triplet", job_type="sp",
                        s2_bound=0.05,
                        reported={"e_tot": {"value": -150.051820514846,
-                                           "source": str(d / "out")}})
+                                           "source": str(d / "o2_triplet.out")}})
     spin = report["spin"]
     assert spin["multiplicity"] == 3
     assert spin["s2_deviation"] == pytest.approx(0.007206, abs=1e-5)

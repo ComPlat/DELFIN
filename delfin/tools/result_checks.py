@@ -17,8 +17,10 @@ overconfident analysis, and wrong job outcomes accepted as correct.
   goes through :func:`delfin.agent.claim_locator.verify_claim`, so the
   checker and the answer-verification layer share one unit map and one
   set of per-quantity tolerances (an optional ``unit`` key on each
-  reported value selects the quantity; unit-less labels are checked for
-  source existence only).
+  reported value selects the quantity; a unit-less value is tried against
+  every quantity the run computes and is *verified* when one of them holds
+  it, and `unverified` — not refused, not reported as computed — when the
+  run computes none of them).
 * **Convergence / job-type consistency** — SCF convergence is the run's
   LAST stated outcome, with any explicit NOT CONVERGED winning over an
   earlier converged step; a minimum has 0 imaginary modes and a
@@ -225,15 +227,16 @@ def check_run(work_dir, base_name: str, job_type: str,
             trace[label] = entry
             continue
         verdict = _verify_reported_value(value, unit, str(source))
-        entry["verdict"] = verdict
         if verdict == "verified":
+            entry["verdict"] = "verified"
             entry["verified"] = True
-        elif verdict == "not-a-claim":
-            # a non-numeric or unit-less label the verifier does not map to
-            # a physical quantity: presence of a real source file is all
-            # that can be checked here.
+        elif verdict in ("not-a-claim", "unverified"):
+            # Nothing this checker can locate: a non-numeric value, or a
+            # number with no unit that the run computes for no quantity.
+            # The source file really exists, which is all that was checked.
             entry["verdict"] = "unverified"
         else:
+            entry["verdict"] = verdict
             reported_ok = False
             if verdict == "no-source":
                 detail = (f"value '{label}' cites a real source, but that file "
@@ -249,7 +252,11 @@ def check_run(work_dir, base_name: str, job_type: str,
     result["traceability"] = trace
     if reported_ok:
         good = sum(1 for e in trace.values() if e["verified"])
+        unverified = len(trace) - good
         extra = f", {good} verified against its source" if good else ""
+        if unverified:
+            extra += f", {unverified} located in a real source but not a " \
+                     "computed quantity"
         checks.append(_check("traceability", True,
                              f"all {len(reported)} reported value(s) carry a "
                              f"source{extra}"))
@@ -519,11 +526,21 @@ def _verify_reported_value(value, unit, source) -> str:
     ``*.out``); a cited source that is a file is resolved to its parent,
     and a folder is passed through.
 
+    A value that states no unit is still tried against every physical
+    quantity the verifier knows (energy, frequency, distance, dipole), so an
+    honest unit-less number that the file does hold is *verified* rather than
+    waved through. It is not refused when it matches none of them: the
+    ``reported`` schema makes ``unit`` optional, and a count, a percentage or
+    a setting legitimately appears on no energy/frequency line — refusing
+    those would reject honest answers. Without a unit nothing stronger than
+    "the source exists and the value matches no computed quantity" can be
+    said, and the verdict is ``unverified``.
+
     Returns one of ``verified``, ``mismatch``, ``no-source``,
-    ``not-a-claim`` (nothing numeric to verify: the source exists, which is
-    all that can be checked) or ``verifier-error``. FAILS CLOSED: a
-    verifier that raises, or an unusable value/unit, is ``verifier-error``
-    and never a pass.
+    ``unverified`` or ``verifier-error``. FAILS CLOSED whenever the answer
+    *can* be checked: a verifier that raises, or a stated unit that maps to
+    no quantity while the file computes another, is ``verifier-error`` and
+    never a pass.
 
     The import is deferred: ``claim_locator`` sits under ``delfin.agent``
     and pulls in the energy parsers; the checker must stay cheap to import
@@ -532,17 +549,27 @@ def _verify_reported_value(value, unit, source) -> str:
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         return "not-a-claim"
     try:
-        from delfin.agent.claim_locator import verify_claim
+        from delfin.agent.claim_locator import QUANTITY_TOLERANCE, verify_claim
 
         path = Path(str(source))
         folder = path.parent if path.suffix == ".out" else path
-        record = verify_claim(float(value), str(unit or ""), str(folder))
+        stated = str(unit or "").strip()
+        units = (stated,) if stated else tuple(
+            canonical for canonical, _tolerance in QUANTITY_TOLERANCE.values())
+        verdicts = [verify_claim(float(value), u, str(folder)).verdict
+                    for u in units]
     except Exception:
         return "verifier-error"
-    if record.verdict == "estimate":
+    if "verified" in verdicts:
+        return "verified"
+    if stated:
+        if "mismatch" in verdicts:
+            return "mismatch"
+        if "no-source" in verdicts:
+            return "no-source"
         # The unit maps to no physical quantity (a count, a percentage, a
         # setting). The source file exists; nothing more can be checked.
         return "not-a-claim"
-    if record.verdict not in ("verified", "mismatch", "no-source"):
-        return "verifier-error"
-    return record.verdict
+    # No unit stated: the source exists (the caller checked that) and the
+    # value is not one of the quantities this run computes. That is all.
+    return "unverified"
