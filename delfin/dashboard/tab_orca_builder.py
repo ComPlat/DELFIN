@@ -18,6 +18,7 @@ import uuid
 import numpy as np
 
 from . import structure_editor as _structure_editor
+from .orca_builder_preopt_row import PREOPT_CSS, preopt_widgets
 from . import upload_limits as _upload_limits
 
 from IPython import get_ipython
@@ -424,26 +425,8 @@ def create_tab(ctx):
     # The preview stays the user's own job: the MLIP part is never written
     # into it.  What the MLIP step reads lives in the combined box below,
     # which is filled only while the checkbox is ticked and allowed.
-    # indent=False puts the label beside the box instead of in the 120px
-    # description column the dropdowns use, which cut it to 'MLIP pre-optim...'.
-    # Same width as Method / Job Type; the box itself is enlarged in orca_css.
-    orca_mlip_preopt = widgets.Checkbox(
-        value=False, description='MLIP pre-optimisation', indent=False,
-        layout=widgets.Layout(width='250px'),
-    )
-    orca_mlip_preopt.add_class('orca-mlip-preopt')
-    orca_mlip_note = widgets.HTML(value='')
-    orca_mlip_note.add_class('orca-mlip-note')
-    # Variant A: the checkbox stands in a row of its own under the
-    # Method | Job Type row.  The empty left slot keeps its field width --
-    # the same width as orca_method -- so the checkbox starts on the same
-    # x as Job Type, Dispersion and Solvent below it.  The slot is
-    # reserved for the "Level: DFT|MLIP" selector of the mlip-method
-    # branch; until that lands it holds nothing and says nothing.
-    orca_preopt_slot = widgets.Box(
-        layout=widgets.Layout(width=orca_method.layout.width,
-                              min_width='250px'))
-    orca_preopt_slot.add_class('orca-preopt-slot')
+    orca_mlip_preopt, orca_preopt_slot, orca_mlip_note = preopt_widgets(
+        widgets, orca_method.layout.width)
     orca_mlip_combined = widgets.Textarea(
         value='',
         layout=widgets.Layout(width='100%', height='620px', box_sizing='border-box'),
@@ -3261,34 +3244,7 @@ def create_tab(ctx):
         .orca-split-root, .orca-split-root * {
             box-sizing: border-box;
         }
-        .orca-mlip-preopt {
-            align-items: center;
-        }
-        .orca-mlip-preopt input[type="checkbox"] {
-            transform: scale(1.3);
-            margin: 0 8px 0 4px;
-        }
-        .orca-mlip-preopt label {
-            overflow: visible !important;
-            text-overflow: clip !important;
-            white-space: nowrap;
-        }
-        /* indent=False keeps the label beside the box instead of the 120px
-           description column, which would cut it to 'MLIP pre-optim...'.
-           The padding shifts the whole widget right so the BOX starts
-           where the Job Type dropdown box starts -- the 120px the
-           dropdowns spend on their label -- and the label stays whole. */
-        .orca-mlip-preopt {
-            padding-left: 120px !important;
-        }
-        /* The note hangs under the checkbox, not the left slot: the row
-           gap (8px) plus the slot width (250px) puts it on the same x as
-           the checkbox itself.  Long text wraps instead of scrolling. */
-        .orca-mlip-note {
-            margin-left: 258px !important;
-            max-width: calc(100% - 258px) !important;
-            white-space: normal !important;
-        }
+""" + PREOPT_CSS + """
         .orca-split-root {
             width: 100% !important;
             overflow-x: hidden !important;
