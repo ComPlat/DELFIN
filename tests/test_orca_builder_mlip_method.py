@@ -453,9 +453,9 @@ def test_goat_workers_follow_pal_below_the_orca_mlips_cap():
 
 def test_goat_workers_are_capped_at_the_orca_mlips_worker_cap():
     """One worker is one model process: 40 of them ran a GPU out of memory."""
-    from delfin.mlp_tools.mlip_goat import orca_mlips_worker_cap
+    from delfin.mlp_tools.mlip_goat import gpu_memory_gib, orca_mlips_worker_cap
 
-    cap = orca_mlips_worker_cap()
+    cap = orca_mlips_worker_cap(gpu_memory_gib())
     assert cap >= 4
     assert mlip_method.goat_block(32) == f'%goat\n    nworkers {cap}\nend'
     assert mlip_method.goat_block(10_000) == f'%goat\n    nworkers {cap}\nend'
