@@ -389,3 +389,33 @@ def _lines_from(text: str, start: int):
         yield pos, text[pos:nl]
         pos = nl + 1
 
+
+#: Shapes that RUN inside an argument. A token holding one is never
+#: blanked: ``grep "$(cat ~/.delfin/credentials.json)" f`` runs the cat.
+_RUNS_INSIDE: tuple[str, ...] = ("$(", "${", "`", "<(", ">(")
+
+_SED_ADDR = r"(?:\d+|\$|/(?:[^/\\\n]|\\.)*/)"
+#: One sed statement that can only select, print or substitute: an
+#: optional address or range, then p, d, n, q, Q or =, or one s-command with a
+#: punctuation delimiter that neither part holds unescaped, and flags from
+#: g p i I M and digits -- never w
+#: (writes a file) and never e (runs the pattern space as a command).
+#: Anything else -- w, W, r, R, e, a, i, c, braces, labels -- fails.
+_SED_PURE_STMT = re.compile(
+    r"\s*(?:" + _SED_ADDR + r"(?:\s*,\s*" + _SED_ADDR + r")?)?\s*"
+    r"(?:[pdnqQ=]"
+    r"|s(?P<d>[/|#,:@!])(?:(?!(?P=d))[^\\\n]|\\.)*(?P=d)"
+    r"(?:(?!(?P=d))[^\\\n]|\\.)*(?P=d)"
+    r"[gpiIM0-9]*)\s*")
+
+
+def _sed_script_is_pure(script: str) -> bool:
+    """Whether a sed script can only select, print and substitute.
+
+    False for anything that can write a file or run a command, and for
+    anything the statement pattern does not fully recognise.
+    """
+    if not script.strip() or any(r in script for r in _RUNS_INSIDE):
+        return False
+    return all(_SED_PURE_STMT.fullmatch(stmt)
+               for stmt in script.split(";") if stmt.strip())

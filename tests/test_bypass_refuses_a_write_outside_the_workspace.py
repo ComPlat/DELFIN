@@ -148,15 +148,19 @@ def test_a_write_inside_the_workspace_still_runs_in_bypass(env, cmd):
 
 
 def test_a_mode_change_needs_no_read_but_a_content_write_still_does(env):
-    """``chmod +x`` on an unread file runs; ``sed -i`` on it still asks for
-    the read baseline that protects its content."""
+    """``chmod +x`` on an unread file runs; outside bypass ``sed -i`` on it
+    still asks for the read baseline that protects its content (in bypass
+    the shell needs none: tests/test_bypass_lets_legitimate_work_run.py)."""
     ws, _home, _other = env
     perms = _bypass(ws)
     assert _native("chmod +x run.sh", perms) is None
-    got = _native("sed -i s/hi/ho/ run.sh", perms)
+    perms = KitToolPermissions(workspace=ws, mode="acceptEdits",
+                               confirm_callback=None)
+    got = _doc_executor._gate_bash_paths("sed -i s/hi/ho/ run.sh", {}, perms, "")
     assert got is not None and "read_file" in got
     # A content write in the same line is not excused by the chmod.
-    got = _native("chmod +x run.sh && sed -i s/hi/ho/ run.sh", perms)
+    got = _doc_executor._gate_bash_paths(
+        "chmod +x run.sh && sed -i s/hi/ho/ run.sh", {}, perms, "")
     assert got is not None and "read_file" in got
 
 
