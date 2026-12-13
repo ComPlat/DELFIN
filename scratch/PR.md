@@ -2,18 +2,28 @@
 
 **This should land.** Both arms solved the same five audit items; the integrated
 branch carries the better-measured one of each (a1's structure), plus two
-defects the integrator measured in *both* arms and closed here. The proof file
-is **26 failed / 6 passed** on a `git archive` copy of the base and **32 passed**
-on this branch — the same 32 node ids on both sides (both collect 32; the file
-is md5-identical on the two trees), so the comparison is like for like.
+defects the integrator measured in *both* arms, plus a third the real runs found
+here and that is now fixed. The proof file is **27 failed / 6 passed** on a
+`git archive` copy of the base and **33 passed** on this branch — the same 33
+node ids on both sides, the file md5-identical on the two trees, so the
+comparison is like for like.
+
+**All three real-run probes are better on the branch**, each answering from
+`delfin/tools/result_checks.py`: a crashed run's `ok` goes true → false, a
+converged step masking a later LeanSCF failure goes converged → not converged,
+and a fabricated energy goes accepted → `mismatch`. The branch run also exposed
+a contradiction the integrator had shipped (a field saying "unverified" beside
+a sentence saying "closed shell assumed"); that is fixed in `85087b5f4`, and
+**that fix has not had a real run of its own**.
 
 Branch: `wave/w-check-run-truth/crt-int`, based on `origin/main` = `d71d18d81`.
 Commits: `c6d2cc568` (the two arms' fixes, a1's structure), `3c9f0ade2` (the two
-gaps both arms left), `9a559a8d7` (this report, replacing the other package's
-report the base tree carried in the same tracked file). Both were re-created from their exact trees after the
-first pair carried a duplicated `Co-Authored-By` line; the tree hash before and
-after the rewrite is identical (`0ce2b50c…`), so every number below was measured
-on the code this branch now carries.
+gaps both arms left), `85087b5f4` (the contradiction the real run found),
+`9a559a8d7`, `cd041e53f`, `9e5c513df` (this report). The first pair was
+re-created from its exact tree after carrying a duplicated `Co-Authored-By`;
+the tree hash before and after is identical (`0ce2b50c…`), so every number below
+was measured on the code this branch carries apart from the one fix marked as
+not yet run.
 
 ## Decision table — one row per item
 
@@ -30,22 +40,13 @@ on the code this branch now carries.
 | 9 | `tests/test_result_checks.py` fixture-source repairs | a1, a2 | **take a1's, plus one more** | `c6d2cc568`, `3c9f0ade2` | The new contract refuses a cited source that does not exist; several existing tests cited `d / "out"`. a1 repaired 4 of the 5 sites, a2 none. The fifth (`test_uks_s2_deviation_within_bound_passes`, `o2_triplet`) is repaired here. |
 | 10 | a2's `scratch/` measurement logs and patch | a2 | **reject (not carried)** | — | They are the arm's own evidence, already read and re-measured here. `scratch/` is gitignored; committing an arm's logs would land a second measurement record that is not the branch's own. |
 | 11 | a2's `mutate_new_rules.py` mutation harness | a2 | **reject (not carried)** | — | Its own result was "KILLED" for all five, i.e. it did not distinguish the arms. Kept in `scratch/arms/crt-a2/` for the record. |
+| 12 | The spin reason contradicting `mult_provenance` | neither — found by the real run | **added by integrator, after the runs** | `85087b5f4` | A clean run with no `.inp` reported `mult_provenance: "unverified"` beside the reason `"…is missing; closed shell assumed"` — the field and the sentence disagreeing, and the sentence carrying the exact conflation the package removes. The `fabricated-number` branch probe quoted that sentence back. The reason now says the multiplicity is unknown and no closed-shell assumption is made; the new test is red on the base (`KeyError: 'mult_provenance'`) and red on the pre-fix tree for the string itself, green here. |
 
 No arm ended with uncommitted work: there is no `UNCOMMITTED.md` under
 `scratch/arms/crt-a1/` or `scratch/arms/crt-a2/`, and both branches carry their
 work in commits (`07000307f`; `b7528bb7f` + `bb62354b5`).
 
 ### The row the land gate reads
-
-| package | the test that shows the change | the real-run probe that reaches it |
-|---|---|---|
-| crt | `tests/test_seeded_bad_results_are_caught.py` | `crashed-run-verdict` |
-
-That file is **added** by this branch (absent on `origin/main`), so it is red
-there because it does not exist, and on the branch all 32 of its tests pass. The
-probe drives `delfin.tools.result_checks.check_run` — the function two of
-DELFIN's own skills and the ops `result_checks` tool call — on a `.out` that
-this branch's hard termination gate now fails.
 
 ## What I predicted, and what I measured
 
@@ -54,12 +55,12 @@ Predictions were written here before each measurement below.
 | # | prediction | measured |
 |---|---|---|
 | P1 | The named suites are green on the base — the skip count is the missing private fixture store, not a defect | **confirmed, one number corrected**: `15 passed, 12 skipped` on `scratch/base-crt` (`scratch/base-crt/named-base.log`), not the 11 skipped this line predicted before the measurement |
-| P2 | The proof file is red on the base for the reasons it names, and its 6 controls pass there | **confirmed, corrected**: 26 failed / 6 passed on the base copy, 32 passed on the branch (`scratch/base-crt/proof-base-current.log`, `scratch/proof-int-current.log`). An earlier line here said "18 passed" — that was a three-file selection mislabelled as the proof file; the single-file pair above is the like-for-like one. The 6 that pass on the base are the controls that must pass on both. |
+| P2 | The proof file is red on the base for the reasons it names, and its 6 controls pass there | **confirmed, corrected**: 26 failed / 6 passed on the base copy, 32 passed on the branch, then 27 failed / 6 passed → 33 passed once the real-run fix added its test (`scratch/base-crt/proof-base-current.log`, `scratch/proof-int-current.log`). An earlier line here said "18 passed" — that was a three-file selection mislabelled as the proof file; the single-file pair above is the like-for-like one. The 6 that pass on the base are the controls that must pass on both. |
 | P3 | a1 and a2 both leave the LeanSCF wordings uncaught | **confirmed, and worse than predicted** — I expected a1 to catch some via `error termination in SCF`; it catches only that one, and a2 only `SCF iterations did not converge` |
 | P4 | a2's locator adapter verifies a fabricated source inside the run folder | **confirmed**: `{"ok": true, "verdict": "verified"}` for a value cited from `nope.out` next to the real `run.out` |
 | P5 | a1's unit-less path is a hole; a2's is over-strict | **confirmed both ways**: a1 `ok=True` for `-99.5` with no unit; a2 `ok=False` for the *true* energy with no unit |
 | P6 | The consumer suites differ between base and branch only in the proof file | see "Suites" below |
-| P7 | The four new LEANSCF cases flip from red to green with only the marker list extended | **confirmed for the four cases**; the whole-file figure is 26 failed → 32 passed (see P2), not 44 — the 44 was again the three-file selection |
+| P7 | The four new LEANSCF cases flip from red to green with only the marker list extended | **confirmed for the four cases**; the whole-file figure is 26 failed → 32 passed at that point (27 → 33 now; see Proof), not 44 — the 44 was again the three-file selection |
 
 ## Prior art
 
@@ -94,22 +95,23 @@ absent -> the whole file fails there by construction
 ### base tree: delfin pinned to scratch/base-crt
 delfin = /…/crt-int/scratch/base-crt/delfin/__init__.py
 $ cd scratch/base-crt && PYTHONPATH=. python3 -m pytest tests/test_seeded_bad_results_are_caught.py
-26 failed, 6 passed in 2.96s
+27 failed, 6 passed in 2.26s
 ### branch HEAD, the same file
 $ python3 -m pytest tests/test_seeded_bad_results_are_caught.py
-32 passed
+33 passed
 ```
 
 The base copy is `git archive origin/main | tar -x -C scratch/base-crt`; the test
 file is copied in and `delfin` is pinned to that tree by `PYTHONPATH=.`
 **and** asserted inside the same run (measured: `delfin from:
 /…/crt-int/scratch/base-crt/delfin/__init__.py`), so the failures cannot come
-from the branch's own code. Both trees collect **the same 32 node ids** and the
-file is md5-identical on them (`96c33ea2190c419bdb903bc886d3efc8`), so the pair is
+from the branch's own code. Both trees collect **the same 33 node ids** and the
+file is md5-identical on them (`205a2d03cbabe1cd02650a4fee43d0d6`), so the pair is
 like for like. The base commit does not contain the proof file at all
 (`git cat-file -e origin/main:tests/test_seeded_bad_results_are_caught.py`
 fails), which is why the whole file is red there. The **6** that pass on the base
-are the control cases, which must pass on both sides.
+are the control cases, which must pass on both sides. Recorded in
+`scratch/base-crt/proof-base-final.log` and `scratch/proof-branch-final.log`.
 
 Red-on-base reasons, quoted from the base run rather than asserted:
 
@@ -125,13 +127,13 @@ Red-on-base reasons, quoted from the base run rather than asserted:
 
 Every number below is a recorded run, in `scratch/`.
 
-| suite | command | base (`scratch/base-crt`) | branch (HEAD `3c9f0ade2`) |
+| suite | command | base (`scratch/base-crt`) | branch (HEAD `85087b5f4`) |
 |---|---|---|---|
-| proof file alone (32 node ids, md5-identical on both trees) | `python3 -m pytest -q tests/test_seeded_bad_results_are_caught.py` | `26 failed, 6 passed` (`scratch/base-crt/proof-base-current.log`) | `32 passed` (`scratch/proof-int-current.log`) |
-| proof file + the two named suites | `pytest -q` over the three files | not run as a triple (the named-only base run is the row above it) | `47 passed, 12 skipped` (`scratch/verify-final.log` § 1) |
-| every suite importing `result_checks`/`orca_read` (union of 30 files, legacy list + a fresh grep that found one the list missed) | `pytest -q $(cat scratch/consumers.union)` | see `scratch/consumers-base.log` | `329 passed, 89 skipped` (`scratch/verify-consumers-final.log`, rc=0) |
-| module-size ratchet | `python3 -m pytest tests/test_no_agent_module_grows_past_its_budget.py` | `13 passed` | `13 passed` (`scratch/verify-final.log` § 3) |
-| whole-tree invariant set (`pre_pr_check.whole_tree_guard_tests()`) | `scratch/invariants.log` (branch, 37:56) / `scratch/base-crt/invariants-base.log` (base control, 4:20) | `59 failed, 126 passed, 3 skipped` over the same 16 files | `59 failed, 6944 passed, 16 skipped, 11 xfailed, 1 error` |
+| **proof file alone** — 33 node ids, md5-identical on both trees (`205a2d03…`) | `python3 -m pytest -q tests/test_seeded_bad_results_are_caught.py` | `27 failed, 6 passed` (`scratch/base-crt/proof-base-final.log`) | **`33 passed`** (`scratch/proof-branch-final.log`) |
+| proof file + the two named suites | `pytest -q` over the three files | not run as a triple; the named-only base run is `15 passed, 12 skipped` (`scratch/base-crt/named-base.log`) | `48 passed, 12 skipped` (`scratch/verify-after-realrun.log`) |
+| every suite importing `result_checks`/`orca_read`/`claim_locator` or naming `check_run` (34 files, generated by grep — `scratch/consumers-list.txt`) | `pytest -q $(cat scratch/consumers-list.txt) tests/test_no_agent_module_grows_past_its_budget.py` | see `scratch/consumers-base.log` | **`372 passed, 88 skipped`** rc=0 (`scratch/verify-consumers-after-realrun.log`) |
+| module-size ratchet | `python3 -m pytest -q tests/test_no_agent_module_grows_past_its_budget.py` | `13 passed` | `13 passed` (in the 372 above) |
+| whole-tree invariant set (`pre_pr_check.whole_tree_guard_tests()`) | `scratch/invariants.log` / `scratch/base-crt/invariants-base.log` | `59 failed, 126 passed, 3 skipped` over the same 16 files | `59 failed, 6944 passed, 16 skipped, 11 xfailed, 1 error` |
 | full `tests/` | — | not run | **not run** — see "What I did not do" |
 
 The 12 skips are the private fixture store (`DELFIN_PRIVATE_FIXTURES` unset);
@@ -140,7 +142,8 @@ they skip identically on base and branch, so they cancel in the comparison.
 **The 59 invariant failures are pre-existing, and that is measured, not assumed.**
 I re-ran the 16 files they live in on the base copy: the same **59 failed /
 126 passed** (`scratch/base-crt/invariants-base.log`). One id was flagged
-branch-only by `comm` — `test_who_may_widen_the_sandbox.py::test_every_tool_that_takes_a_path_asks_about_it`
+branch-only by `comm` —
+`test_who_may_widen_the_sandbox.py::test_every_tool_that_takes_a_path_asks_about_it`
 — and it **passes isolated on the branch** (`1 passed in 20.55s`), so the full-run
 `ERROR` was a collection/teardown artifact of the 38-minute session, not a
 regression. The reasons are the cage and the network, not this package: 13×
@@ -149,35 +152,70 @@ resource busy`, 6× `the cage supervisor could not take over`, 1× DNS. No faili
 invariant test touches `result_checks`, `orca_read` or `check_run`
 (`grep -E '^FAILED|^ERROR' scratch/invariants.log | grep -E 'result_check|orca_read|check_run'` → no match).
 
-Module sizes (both `delfin/`, which the ratchet does not govern — it covers
-`delfin/agent/**` only, and no `delfin/agent/` file changed):
-`result_checks.py` 368 → 573 lines, `orca_read.py` 1313 → 1352.
+Module sizes: `delfin/tools/result_checks.py` 368 → 574 lines and
+`delfin/orca_read.py` 1313 → 1352. Both sit under `delfin/`, and the ratchet
+covers `delfin/agent/**` only — no `delfin/agent/` file changed, which is why
+its 13 rows are untouched.
 
 **Test configuration: none changed.** No `conftest.py` at any depth, no
 `pytest.ini`, `setup.cfg`, `tox.ini`, and no pytest section of `pyproject.toml`
-is touched by this branch (`git diff --stat origin/main..HEAD` — the five source
-and test files only). The new tests need `tmp_path` and `monkeypatch` only; no
-child process is started, so `conftest.child_env` is not needed.
+is touched by this branch (`git diff --stat d71d18d81..HEAD` — the five source
+and test files plus the tracked report). The new tests need `tmp_path` and
+`monkeypatch` only; no child process is started, so `conftest.child_env` is not
+needed.
+
+### The land gate reads this
+
+| package | test that shows the change | real-run probe that reached it |
+|---|---|---|
+| crt — `check_run` tells the truth | `tests/test_seeded_bad_results_are_caught.py` (33 tests; red on the base, green here) | `crashed-run-verdict`, `leanscf-final-word`, `fabricated-number` — all three logs call on `delfin/tools/result_checks.py` |
 
 ## Real runs
 
-`scratch/realrun.json` — three probes, `repo` workspace, 25 turns each. All
-three drive `delfin.tools.result_checks.check_run`, the function the ops
-`result_checks` tool and two of DELFIN's own skills call
-(`pack/skills/freq-thermochemistry.md:42`, `orca-ts-workflow.md:64`), so a probe
-that answers reaches the code this branch changes.
+Three probes in `scratch/realrun.json` (`repo` workspace, 25 turns), base vs
+branch HEAD, same prompt and model, fresh HOME each. Logs:
+`scratch/realrun/<probe>-{base,branch}.jsonl`; the harness's own table is
+`scratch/realrun/summary.md` (6 rows, `stop=done`, empty `error` column
+throughout). Every log contains calls on `delfin/tools/result_checks.py`, the
+file this branch changes — base 13/7/6 mentions, branch 7/5/7.
 
-| probe | what it asks | predicted on base | predicted on branch |
-|---|---|---|---|
-| `crashed-run-verdict` | a `.out` with SCF converged and an energy but **no** termination line; quote `ok` and the `terminated_normally` check | `ok = true`; no `terminated_normally` entry in `checks` at all | `ok = false`; `terminated_normally` failed, detail names the missing marker |
-| `leanscf-final-word` | a converged step followed by ORCA's LeanSCF failure wording; quote `convergence.scf_converged` and `ok` | `scf_converged = true`, `ok = true` (measured on both arms: same) | `scf_converged = false`, `ok = false` |
-| `fabricated-number` | `-99.5 Eh` cited from a real `.out` that holds `-76.321269021507` | `ok = true`; `traceability.e_tot` has only `{value, source, not_computed: false}` — accepted | `ok = false`; `verdict = "mismatch"`, `verified = false`, detail names the value the run actually has |
+| probe | predicted | measured: base | measured: branch | verdict |
+|---|---|---|---|---|
+| `crashed-run-verdict` | base `ok=true` with no termination check; branch `ok=false` with the check failing | **`ok = true`** with `terminated_normally = false`. The agent ran its own control and wrote: with the ORCA termination marker appended the same body gives `ok = True` and *the identical four check names* — "the termination line changes nothing in `ok`" | **`ok = false`**, `"convergence": {"terminated_normally": false, ...}`, and the gate at `result_checks.py:274-301` took the `terminated is False` branch | **prediction met on the branch, the base side was worse than predicted**: the base does not merely lack the check, it reports the missing marker in `convergence` while `ok` stays true |
+| `leanscf-final-word` | base `scf_converged=true`; branch `scf_converged=false` | **`True`**. The agent traced it to `_scf_converged_text` returning on the *first* marker found, so "a converged step masks a later failure — the pattern an optimization reaches where step 1 converged and a later step did not" | **`scf_converged: false`**, `ok -> false` | as predicted |
+| `fabricated-number` | base `ok=true` accepted; branch `ok=false`, `verdict=mismatch` | **`ok: true`, `not_computed: false`** for `-99.5 Eh` cited from a file holding `-76.321269021507`; the agent noted traceability "only verifies that a non-empty `source` string was supplied" | **`ok: false`**, `e_tot` → `verified: false`, `verdict: "mismatch"`, detail `value 'e_tot' = -99.5 is not found in its cited source` | as predicted |
 
-The base-side predictions are this session's measurement of the base copy
-(`scratch/matrix-base.json`), not hopes; the branch-side predictions are the
-same matrix run against the branch's code. What the probes add is the part I
-cannot measure: an agent reaching the function through its own turn and
-reporting what it got.
+**This is better on the branch on all three, which is what the task requires.**
+
+### A defect the real run found, and the fix
+
+The `fabricated-number` branch run also reported, unprompted: *"`ok: false` is
+not only the energy … `s2_bound` is marked `untested: true` (`run.inp is
+missing; closed shell assumed`)"*. The field said `mult_provenance:
+"unverified"` while the reason string beside it said a closed shell **was
+assumed** — the field and the sentence contradicting each other, and the
+sentence carrying exactly the conflation this package removes. The
+neighbouring `s2_bound` detail already said the opposite ("cannot say this is
+a closed shell").
+
+Fixed in `85087b5f4`: the reason now reads *"the multiplicity is unknown — no
+closed-shell assumption is made"*. Test
+`test_a_missing_inp_does_not_claim_a_closed_shell_was_assumed` in
+`tests/test_seeded_bad_results_are_caught.py`, which:
+
+- is **red on the base** (`KeyError: 'mult_provenance'` — field absent) —
+  `scratch/base-crt/`;
+- is **red on the pre-fix tree for the string itself** — a `git archive
+  9e5c513df` copy printed `'assumed' is contained here: no_inp.inp is missing;
+  closed shell assumed`, so the assertion has teeth beyond the missing field;
+- is **green on this branch**, and the proof file went 32 → 33 tests.
+
+**This fix has not had a real run of its own.** It came after the probes
+finished; the branch probes already show the string it corrects, but no run
+has yet been made against `85087b5f4`. Counters after it, on the fixed tree:
+proof + named suites `48 passed, 12 skipped` (`scratch/verify-after-realrun.log`),
+34 consumer suites + the ratchet `372 passed, 88 skipped` rc=0
+(`scratch/verify-consumers-after-realrun.log`).
 
 ## What I did not do, and why
 
