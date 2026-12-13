@@ -495,7 +495,18 @@ _INDEX_PREAMBLE = (
 
 
 def _usage_path() -> Path:
-    return Path.home() / ".delfin" / "knowledge" / "usage.json"
+    """``~/.delfin/knowledge/usage.json`` under the state root.
+
+    Through ``state_paths.state_root()`` so ``DELFIN_STATE`` moves it with
+    every other store (measured on the base: the load counter still landed in
+    the real home under a redirected state root). Registered in
+    ``state_paths.USER_STATE_RESOLVERS`` under this name. Imported inside the
+    function: ``knowledge`` is a large module that many others import, and a
+    top-level import of ``state_paths`` here would put it on their import
+    path for a path question they never ask.
+    """
+    from .state_paths import state_root
+    return state_root() / "knowledge" / "usage.json"
 
 
 def read_usage(path: Optional[Path] = None) -> dict:

@@ -202,6 +202,107 @@ def write_text(path: Any, text: str, *, encoding: str = "utf-8") -> Path:
     return p
 
 
+def without_secrets_in(value: Any, *, _depth: int = 0) -> Any:
+    """``value`` with every string in it scrubbed of credentials, FAIL CLOSED.
+
+    A store that keeps free text a person or a model wrote -- the user model,
+    a private lesson -- carries text a credential can be inside: a key typed
+    into a message that was also a fact about oneself, a token quoted in a
+    lesson about a leak. ``memory_store.save_memory`` scrubs its text;
+    these stores wrote their JSON straight to disk and the token reached
+    the file.
+
+    Two rules, both measured before this existed:
+
+    * **Every** string is scrubbed, not only a top-level one. A store is a
+      mapping of buckets of entries; a top-level-only scrub leaves the
+      entry's own ``value`` and ``source_message`` untouched, which is
+      exactly where the token is.
+    * It fails CLOSED. ``memory_store._without_secrets`` calls
+      ``output_guard.scrub_secrets``, which promises never to raise and
+      therefore RETURNS ITS INPUT when a pass fails -- and a store write is
+      for good, where "unchanged" must not mean "the scan did not finish".
+      Measured with the shape pass raising: ``_without_secrets`` handed the
+      token back (len 82 = the input, token present), so the certified
+      variant is used here and anything uncertified becomes
+      :data:`output_guard.WITHHELD`.
+
+    Keys are left alone: they are field names chosen by the code (``value``,
+    ``situation``), never text a person typed.
+
+    ``_depth`` bounds the walk so a self-referencing structure raises rather
+    than exhausting the stack; the stores are JSON trees, so the bound is
+    never reached in use.
+    """
+    if _depth > 32:
+        raise ValueError("state value nests too deeply to scrub")
+    if isinstance(value, str):
+        return _certified_scrub(value)
+    if isinstance(value, dict):
+        return {k: without_secrets_in(v, _depth=_depth + 1)
+                for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [without_secrets_in(v, _depth=_depth + 1) for v in value]
+    return value
+
+
+def _certified_scrub(text: str) -> str:
+    """:func:`without_secrets_in`'s one string: scrubbed, or REFUSED.
+
+    Raises :class:`SecretsUnscannable` when the scrub did not finish. It does
+    not substitute ``output_guard.WITHHELD``:
+
+    * A placeholder in place of the string is data LOSS that reads as success.
+      Measured in a real run on a host whose credential store could not be
+      read: ``scrub_secrets_certified`` withholds for ANY text in that state
+      (the stored values are unknown, and a KIT key has no shape for a pattern
+      pass), so EVERY fact became the placeholder -- a plain "I am a
+      computational chemist" included -- while the caller was told the write
+      had succeeded (``returned_equals_disk=True``). Nothing leaked; the
+      person's whole model was gone, silently, and a store write is for good.
+    * A refusal is what the neighbouring writer already does with the same
+      news: ``credentials.CredentialStoreUnreadable`` exists because "the
+      store exists but cannot be read, so a writer must not replace it".
+
+    The callers all survive the raise: the dashboard panel and the ``remember``
+    tool return it as their error, and the typed-message hook wraps the call.
+    """
+    if not text:
+        return text
+    try:
+        from .output_guard import scrub_secrets_certified
+        scrubbed, certified = scrub_secrets_certified(text)
+    except Exception as exc:  # noqa: BLE001 -- fail closed on any redactor error
+        raise SecretsUnscannable(_UNSCANNABLE) from exc
+    if not certified:
+        raise SecretsUnscannable(_UNSCANNABLE)
+    return scrubbed
+
+
+class SecretsUnscannable(ValueError):
+    """A value cannot be certified free of credentials, so it is not stored.
+
+    Raised by the memory writers instead of writing a placeholder. The message
+    names the STORE and never the text: the text is what could not be scanned,
+    so it may hold the credential, and this message reaches a log, the
+    dashboard panel and the ``remember`` tool's result.
+
+    A ``ValueError`` because that is what a refusal to store is in this
+    codebase -- ``memory_store.MemoryRefused`` and ``OfficeMemoryRejected``
+    are both ``ValueError``, and the ``remember`` tool answers one with "lesson
+    not stored: <reason>" instead of letting it end the turn. A
+    ``RuntimeError`` here would have escaped that handler and turned a refusal
+    into a crashed turn.
+    """
+
+
+_UNSCANNABLE = (
+    "not stored: this value could not be scanned for credentials (the "
+    "credential store could not be read, or the redactor failed). Nothing "
+    "was written, and what the store already held is unchanged. Check that "
+    "the credential store is readable, then try again.")
+
+
 def write_text_atomic(path: Any, text: str, *, encoding: str = "utf-8") -> Path:
     """Write a state file whole: a reader sees the old file or the new one.
 
@@ -916,6 +1017,14 @@ USER_STATE_RESOLVERS: tuple[tuple[str, str, str], ...] = (
     # self-description, and a run that drove the Send button would write
     # its fixture sentences into it.
     ("delfin.agent.user_model", "_default_path", "user_model.json"),
+    # The private-lesson store and the knowledge load counter. Both are
+    # resolved per call but spelled ``Path.home() / ".delfin"`` themselves,
+    # so neither ``DELFIN_STATE`` nor this table could move them: a suite run
+    # wrote the operator's real private lesson store and added its fixture
+    # load counts to the real usage file.
+    ("delfin.agent.knowledge_private", "store_path",
+     "knowledge/private/lessons.json"),
+    ("delfin.agent.knowledge", "_usage_path", "knowledge/usage.json"),
     ("delfin.agent.ops_interface", "_cursor_dir", "ops_cursors"),
     # The note that says which node the dashboard runs on, and with which
     # token. A run that drove the launcher overwrote it with its own pid,
