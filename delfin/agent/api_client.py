@@ -207,11 +207,10 @@ class _BaseClient:
 # CLI backend (uses OAuth -- no API key needed)
 # ---------------------------------------------------------------------------
 
-# Credentials each CLI backend needs for itself; every other secret is
-# removed from its environment.
-_CLAUDE_CLI_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
-                    "CLAUDE_CODE_OAUTH_TOKEN")
-_CODEX_CLI_KEYS = ("OPENAI_API_KEY", "CODEX_API_KEY")
+# What each CLI backend needs for itself, beyond the child allow-list:
+# its credentials and its own endpoint, model, config and cloud names.
+_CLAUDE_CLI_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_USE_BEDROCK", "AWS_REGION", "AWS_PROFILE")  # noqa: E501
+_CODEX_CLI_KEYS = ("OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_HOME", "OPENAI_BASE_URL", "OPENAI_ORG_ID")  # noqa: E501
 
 # What the Claude CLI answers instead of a turn when it has no usable
 # login: "Not logged in · Please run /login", "Invalid API key · Please run
