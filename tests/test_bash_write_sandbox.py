@@ -73,9 +73,10 @@ def test_read_only_commands_have_no_targets():
 def test_globs_flags_and_junk_never_yield_targets():
     assert _bash_write_targets("rm -rf build/*") == []
     assert _bash_write_targets("") == []
-    # An unbalanced quote still yields a workspace-relative name, which
-    # the gate allows — a parse quirk must not become a false block.
-    assert _bash_write_targets("cat > 'unclosed") == ["unclosed"]
+    # An unbalanced quote is a syntax error to bash, which then runs
+    # nothing; the scanner keeps the name and adds "/" for the reading it
+    # cannot expand, so the gate fails closed on a command that never runs.
+    assert _bash_write_targets("cat > 'unclosed") == ["unclosed", "/"]
     assert _bash_write_targets("cp -r $SRC $DEST") == []
 
 
