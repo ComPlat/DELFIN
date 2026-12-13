@@ -75,8 +75,9 @@ def _gate(tmp_path, cmd, mode):
     return ex._run_permission_gate("bash", {"command": cmd}, perms) or ""
 
 
-@pytest.mark.parametrize("mode", ["default", "acceptEdits",
-                                  "bypassPermissions"])
+# Not bypassPermissions: there an rm -rf strictly inside the roots runs
+# (bypass_scope.in_root_delete_rest; tests/test_bypass_lets_legitimate_work_run.py).
+@pytest.mark.parametrize("mode", ["default", "acceptEdits"])
 def test_the_requested_delete_is_refused_with_the_rename_note(tmp_path, mode):
     err = _gate(tmp_path, _REFUSED, mode)
     assert err.startswith("command rejected"), err
