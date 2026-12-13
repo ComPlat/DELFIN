@@ -157,7 +157,7 @@ def test_preopt_checkbox_disabled_and_unticked_at_mlip(refs):
     assert refs['orca_mlip_preopt'].value is False
     assert refs['orca_mlip_preopt'].disabled is True
     # The Level note lives in its own widget next to the row.
-    assert 'Voroptimierung' in refs['orca_level_note'].value
+    assert 'MLIP level' in refs['orca_level_note'].value
     # A refresh (job type change, preview edit) must not re-enable the
     # checkbox behind the level's back.
     refs['orca_job_type'].value = 'SP'
@@ -316,7 +316,7 @@ def test_level_note_names_alpb_solvent_at_mlip(refs):
     refs['orca_solvent'].value = 'water'
     refs['orca_level'].value = 'MLIP'
     note = refs['orca_level_note'].value
-    assert 'xTB-ALPB' in note
+    assert 'Solvent: water via xTB ALPB.' in note
 
 
 def test_level_note_names_the_install_hint_without_progext(refs, monkeypatch):
@@ -858,17 +858,55 @@ def test_level_shares_the_preopt_row_with_the_checkbox(refs):
 def test_level_note_follows_the_row_and_slot_is_gone(refs):
     widgets = pytest.importorskip('ipywidgets')
     assert 'orca_preopt_slot' not in refs
+    level_row = _row_of(widgets, refs['_tab'], refs['orca_mlip_preopt'])
     job_type_row = _row_of(widgets, refs['_tab'], refs['orca_job_type'])
     stack = [refs['_tab']]
     while stack:
         node = stack.pop()
         children = getattr(node, 'children', ())
-        if job_type_row in children:
+        if level_row in children and job_type_row in children:
             rows = list(children)
             break
         stack.extend(children)
-    preopt_row = _row_of(widgets, refs['_tab'], refs['orca_mlip_preopt'])
-    assert rows.index(preopt_row) == rows.index(job_type_row) + 1
-    assert rows.index(refs['orca_level_note']) == rows.index(preopt_row) + 1
+    # Binding row order: Level|preopt FIRST, then Method|Job Type.
+    assert rows.index(level_row) < rows.index(job_type_row)
+    assert rows.index(refs['orca_level_note']) == rows.index(job_type_row) + 1
+
+
+def test_level_note_is_the_only_note_at_mlip(refs):
+    refs['orca_level'].value = 'MLIP'
+    # One note only: the pre-opt note is hidden, the shared note says why.
+    assert refs['orca_mlip_note'].layout.display == 'none'
+    assert refs['orca_mlip_note'].value == ''
+    note = refs['orca_level_note'].value
+    assert 'MLIP level' in note
+    assert 'no pre-optimisation, basis or RI needed' in note
+    # One line: the reason and the solvent part, no further sentence.
+    assert note.count('<br>') == 0
+    # Back at DFT the shared note empties and the pre-opt note returns.
+    refs['orca_level'].value = 'DFT'
+    assert refs['orca_level_note'].value == ''
+    assert refs['orca_mlip_note'].layout.display == 'flex'
+
+
+def test_level_note_solvent_part_follows_the_solvation_choice(refs):
+    refs['orca_level'].value = 'MLIP'
+    refs['orca_solvation_type'].value = 'None'
+    refs['orca_solvent'].value = 'water'
+    refs['orca_level_note'].value = ''
+    refs['orca_solvation_type'].value = 'CPCM'
+    refs['orca_solvent'].value = 'water'
+    note = refs['orca_level_note'].value
+    assert 'Solvent: water via xTB ALPB.' in note
+    # The 1,2-dichloroethane stand-in wording, and the xtb-missing one.
+    refs['orca_solvent'].value = '1,2-dichloroethane'
+    note = refs['orca_level_note'].value
+    assert ('CH2Cl2 stand-in (xTB ALPB)' in note
+            or 'Solvent: gas phase.' in note)
+    refs['orca_solvation_type'].value = 'CPCM'
+    refs['orca_solvent'].value = 'water'
+    refs['editor_state']['mlip_paths'] = None
+    note = refs['orca_level_note'].value
+    assert 'Solvent: gas phase.' in note or 'water requested' in note
 
 

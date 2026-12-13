@@ -82,6 +82,8 @@ def test_preopt_row_sits_between_job_type_row_and_notes(built):
     preopt_row = _row_of(widgets, tab, refs['orca_mlip_preopt'])
     level_note = refs['orca_level_note']
     note = refs['orca_mlip_note']
-    assert rows.index(preopt_row) == rows.index(job_type_row) + 1
-    assert rows.index(level_note) == rows.index(preopt_row) + 1
+    # Binding row order: Level|preopt FIRST, then Method|Job Type, then
+    # the shared Level note directly under the two rows.
+    assert rows.index(preopt_row) == rows.index(job_type_row) - 1
+    assert rows.index(level_note) == rows.index(job_type_row) + 1
     assert rows.index(note) == rows.index(level_note) + 1
