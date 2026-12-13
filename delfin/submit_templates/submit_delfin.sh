@@ -665,7 +665,7 @@ if [ "${DELFIN_STAGE_VENV:-1}" = "1" ] && [ -n "${STAGE_BASE:-}" ] && [ -d "${ST
         done
     fi
     # The gate: which trees the job needs, decided before anything is unpacked.
-    _mlip_trees=" $(job_mlip_staged_trees "$ORIGIN_DIR") "
+    _mlip_trees=" $(job_mlip_staged_trees "$ORIGIN_DIR" | tr "\n" " ") "
     _mlips_wanted=0
     _xtb_wanted=0
     case "$_mlip_trees" in *" mlips "*) _mlips_wanted=1 ;; esac
