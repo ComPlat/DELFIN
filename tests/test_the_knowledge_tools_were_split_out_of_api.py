@@ -40,8 +40,15 @@ What is pinned, and why each case can fail:
    documented property of the extraction, not a live break.
 
 On ``origin/main`` this file is red because ``delfin.knowledge_api`` does not
-exist there: the module-level import fails. That is the stated reason -- the
-split is what this file tests.
+exist there. That is the stated reason -- the split is what this file tests.
+
+The new module is imported INSIDE the cases that need it (:func:`moved`), never
+at module level. A module-level import makes the whole file uncollectable on
+the base, and a harness that runs a node id (``file.py::test_x``) then gets
+pytest's exit 4 -- "found no collectors" -- so the case is reported as never
+run instead of as red. That is what this file measured on the land duty
+(2026-12-13). Importing it per case keeps every case collectable on both trees
+and makes each of these four fail on the base with the ImportError it names.
 """
 
 from __future__ import annotations
@@ -51,7 +58,16 @@ import importlib
 import pytest
 
 from delfin import api
-from delfin import knowledge_api
+
+
+def moved():
+    """``delfin.knowledge_api``, imported where it is used.
+
+    Raises the ImportError on the base, which is this file's red there. Kept
+    out of module scope so the other cases -- the ones that pass on both trees
+    as controls -- still run and are still reported.
+    """
+    return importlib.import_module("delfin.knowledge_api")
 
 
 MOVED = [
@@ -76,16 +92,16 @@ MOVED = [
 
 def test_the_moved_section_lives_in_its_own_module():
     """The reason this file is red on the base: the module did not exist."""
-    module = importlib.import_module("delfin.knowledge_api")
+    module = moved()
     assert module.__name__ == "delfin.knowledge_api"
-    assert module is knowledge_api
+    assert module is moved()
 
 
 @pytest.mark.parametrize("name", MOVED)
 def test_the_old_path_resolves_to_the_object_the_new_module_defines(name):
     """A copy would pass an equality check; identity is what a caller needs."""
     assert hasattr(api, name), f"delfin.api lost {name}"
-    assert getattr(api, name) is getattr(knowledge_api, name), (
+    assert getattr(api, name) is getattr(moved(), name), (
         f"delfin.api.{name} is a copy, not the object delfin.knowledge_api "
         "defines -- a monkeypatch on one would not reach the other"
     )
@@ -102,7 +118,7 @@ def test_the_moved_section_reads_nothing_from_api():
     import inspect
     import symtable
 
-    source = inspect.getsource(knowledge_api)
+    source = inspect.getsource(moved())
     table = symtable.symtable(source, "delfin/knowledge_api.py", "exec")
 
     def globals_read(tbl):
@@ -254,6 +270,7 @@ def test_the_private_helper_is_resolved_in_the_new_modules_globals(monkeypatch):
     glossed. The new path bites in its place, which is what the second half
     asserts.
     """
+    knowledge_api = moved()
     assert knowledge_api.read_pdf.__globals__ is vars(knowledge_api), (
         "read_pdf resolves globals somewhere other than its own module"
     )
