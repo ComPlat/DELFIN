@@ -105,3 +105,66 @@ def test_a_patch_on_the_old_path_still_bites(tmp_path, monkeypatch):
         "tab_settings.posture_panel")
     assert not any("Security posture on this host" in t for t in texts), (
         "the real panel still rendered, so the patch did not bite")
+
+
+def test_the_panel_paints_the_markup_a_page_is_given():
+    """The moved builder produces the markup, not just the widgets.
+
+    The check above pins the WIRING (a patch on the old path bites). This one
+    pins what the built panel hands the browser: ``widgets.HTML.value`` is the
+    string voila sends over the websocket and the page inserts into its DOM, so
+    a panel whose value is empty or is one unreadable blob would show a blank
+    box to a person while every wiring assertion still passed.
+
+    What is NOT claimed here: no browser-level run was made for this move, and
+    none is asserted. This change moves code and does not alter the markup, so
+    a page screenshot has no before/after to show; the assertion below stops at
+    the string the page is given, which is the part a refactor could break.
+
+    Driven on ``posture_panel.build()`` directly, because the claim is about
+    the moved section itself; the tab-level drive is the test above.
+
+    An input that would make this fail: a ``build()`` that returns the widgets
+    without calling ``_render_posture()`` once (the report pane stays empty),
+    or one that emits the rows outside a table (no ``<tr>`` per layer).
+
+    The layer NAMES are asserted as a set, not their state: which layers hold
+    is this host's, and asserting a colour would bind the test to the machine.
+    """
+    import ipywidgets as widgets
+
+    from delfin.dashboard import posture_panel
+
+    box = posture_panel.build()
+    panes = [w for w in _walk(box) if isinstance(w, widgets.HTML)]
+    assert len(panes) >= 2, (
+        "the panel must paint a heading and a report pane; got "
+        f"{len(panes)} HTML pane(s)")
+    heading, report = panes[0].value, panes[-1].value
+
+    assert "Security posture on this host" in heading, (
+        "the panel's heading is not in the markup a page receives: "
+        + heading[:200])
+    # The tag the browser renders, not a word in a comment: a table whose rows
+    # were emitted as plain text would paint as one unreadable line.
+    assert "<table" in report and report.count("<tr>") >= 6, (
+        "the report is not a table of layer rows: " + report[:300])
+    for layer in ("filesystem cage", "command network", "MCP process isolation",
+                  "credential isolation", "approval enforcement", "audit log"):
+        assert layer in report, (
+            f"the {layer!r} layer is missing from the painted table: "
+            + report[:400])
+    # Every row carries its verdict in a colour span; six rows, six spans.
+    assert report.count("font-weight:600") >= 6, (
+        "the layer rows carry no painted verdict: " + report[:300])
+
+    # And it repaints when the button a person presses is pressed: the value a
+    # page receives after the click must still be the real report, not a blank
+    # or an error line.
+    button = [w for w in _walk(box) if isinstance(w, widgets.Button)][0]
+    assert button.description == "Check this host"
+    panes[-1].value = "<i>sentinel</i>"
+    button.click()
+    assert panes[-1].value != "<i>sentinel</i>", (
+        "pressing 'Check this host' did not repaint the report")
+    assert "Traceback" not in panes[-1].value, panes[-1].value[:400]
