@@ -156,6 +156,23 @@ def test_the_funnel_never_answers_an_unsupported_stack_with_pytest(
     assert attempts == [], attempts
 
 
+def test_a_mixed_target_is_refused_whole_rather_than_half_run(ws, monkeypatch):
+    """One unsupported group refuses the WHOLE call, not just its own share.
+
+    ``py/`` is a runnable pytest package and ``py/native`` is a Make project.
+    Running the pytest half and answering with its counts would report a
+    partial run as the target's result, so the call must refuse and name the
+    Make group. The input that makes this fail is a proposal to run the
+    supported groups anyway -- it would return ``status="passed"`` here.
+    """
+    attempts = _no_pytest_ran(monkeypatch)
+    r = TR.run_tests(ws, target="py/ py/native")
+    assert r["status"] == "unsupported", r
+    assert "make" in r["note"], r
+    assert "summary" not in r and "exit_code" not in r, r
+    assert attempts == [], attempts
+
+
 def test_the_branch_runner_refuses_an_unsupported_target(ws):
     """branch_ops.run_tests is the product entry point that runs a branch's
     tests through the funnel; it must carry the refusal, not a pytest run."""

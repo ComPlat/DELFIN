@@ -311,17 +311,35 @@ def status_of(summary: dict, exit_code: Optional[int]) -> str:
 def refusal_for(workspace, target: str) -> Optional[dict]:
     """The refusal to answer a run_tests call with, or None to run it.
 
-    None when every group of ``target`` is a stack DELFIN runs (pytest,
-    cargo, go, npm, node). Otherwise a run_tests-shaped refusal that names
-    the stack but carries NO ``summary`` and NO ``exit_code``: nothing was
-    executed, so no pass, no failure and no "0 passed" can be read out of
-    it. ``note`` says that in words, because a model that reads a count
-    reads a result.
+    The ``target``-taking form of ``refusal_for_groups``: plans the target
+    and asks the same question of the groups.
+    """
+    return refusal_for_groups(workspace, plan(workspace, target))
+
+
+def refusal_for_groups(workspace, groups: list) -> Optional[dict]:
+    """The refusal for groups ALREADY planned, or None to run them.
+
+    None when no group is a stack DELFIN cannot run. Otherwise a
+    run_tests-shaped refusal that names the stacks but carries NO
+    ``summary`` and NO ``exit_code``: nothing was executed, so no pass, no
+    failure and no "0 passed" can be read out of it. ``note`` says that in
+    words, because a model that reads a count reads a result.
+
+    Split out from ``refusal_for`` because a caller that has already
+    planned the targets (the tool dispatch) must ask about the groups it
+    holds rather than plan them a second time.
+
+    ONE unsupported group refuses the WHOLE call, deliberately. A target may
+    name several groups (a pytest package beside a Make project), and
+    running the ones that work would answer with counts for part of the
+    target while saying nothing about the part that never ran -- a model
+    reads that half-answer as the target's result. ``runs`` therefore names
+    every unsupported group with the marker it was found by.
 
     Pure and fail-closed at the caller: it never runs a runner itself, and
     an unsupported target is never answered with pytest (item 21).
     """
-    groups = plan(workspace, target)
     bad = [g for g in groups if g.framework.startswith("unsupported:")]
     if not bad:
         return None
@@ -360,5 +378,6 @@ def refusal_for(workspace, target: str) -> Optional[dict]:
     }
 
 
-__all__ = ["Group", "plan", "refusal_for", "summarise", "status_of",
+__all__ = ["Group", "plan", "refusal_for", "refusal_for_groups",
+           "summarise", "status_of",
            "UNSUPPORTED_STACKS"]
