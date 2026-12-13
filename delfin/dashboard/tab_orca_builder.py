@@ -451,6 +451,7 @@ def create_tab(ctx):
     # belongs to the pre-opt checkbox, and a Level warning would overwrite it
     # (and be overwritten by the next refresh) if they shared one field.
     orca_level_note = widgets.HTML(value='')
+    orca_level_note.add_class('orca-level-note')
     orca_mlip_note.add_class('orca-mlip-note')
     orca_mlip_combined = widgets.Textarea(
         value='',
@@ -928,8 +929,8 @@ def create_tab(ctx):
     # functional the user had. The pre-opt checkbox stays off: no
     # Voroptimierung is needed when the whole job already runs on the MLIP.
 
-    _MLIP_LEVEL_NOTE = ('Bei Level MLIP l\u00e4uft der ganze Job auf dem '
-                        'MLIP - keine Voroptimierung n\u00f6tig.')
+    _MLIP_LEVEL_NOTE = ('MLIP level: the whole job runs on AIMNet2 — '
+                        'no pre-optimisation, basis or RI needed.')
 
     def _mlip_job_type_options():
         """The job types MLIP covers: the measured table, in its order.
@@ -985,6 +986,10 @@ def create_tab(ctx):
             orca_mlip_preopt.disabled = True
             orca_mlip_preopt.value = False
             state['mlip_level_note'] = _MLIP_LEVEL_NOTE
+            # One note only: the shared Level note carries the reason, so
+            # the pre-opt note would repeat it a second line down.
+            orca_mlip_note.value = ''
+            orca_mlip_note.layout.display = 'none'
         else:
             orca_method.options = method_options
             orca_method.value = state.get('dft_functional', 'PBE0')
@@ -1007,6 +1012,10 @@ def create_tab(ctx):
                       orca_aux_basis, orca_autoaux):
                 w.disabled = False
             orca_mlip_preopt.disabled = False
+            # Back at DFT the pre-opt note behaves as on main: shown
+            # again, and the shared Level note goes empty (its compose
+            # does that).
+            orca_mlip_note.layout.display = 'flex'
             state['mlip_level_note'] = ''
 
     def _build_output_block():
@@ -1147,10 +1156,9 @@ def create_tab(ctx):
         elif solvent_info.warnings:
             notes.extend(solvent_info.warnings)
         elif orca_solvation_type.value == 'None':
-            notes.append('MLIP: Gasphase (kein L\u00f6sungsmittel)')
+            notes.append('Solvent: gas phase.')
         else:
-            notes.append(f'MLIP: L\u00f6sungsmittel '
-                         f'{orca_solvent.value} als xTB-ALPB')
+            notes.append(f'Solvent: {orca_solvent.value} via xTB ALPB.')
         if extra:
             notes.append(extra)
         # At MLIP+GOAT the input's %pal carries the planned worker count, not
@@ -1158,13 +1166,13 @@ def create_tab(ctx):
         # of a resource the user set would be the one thing they cannot see.
         plan = _goat_plan()
         if plan and plan[0] != orca_pal.value:
-            notes.append(f'GOAT mit MLIP: %pal auf {plan[0]} gesetzt, '
-                         f'gleich der Worker-Zahl')
+            notes.append(f'GOAT on the MLIP: %pal set to {plan[0]}, '
+                        f'the planned worker count')
         if extra_note:
             notes.append(extra_note)
         if drop:
-            notes.append(f'Level MLIP: die zus\u00e4tzlichen '
-                         f'Schl\u00fcsselw\u00f6rter "{drop}" wurden verworfen.')
+            notes.append(f'Level MLIP: the extra keywords "{drop}" '
+                        f'were dropped.')
         orca_level_note.value = _mlip_note_text(
             '', ' '.join(n for n in notes if n))
 
@@ -1233,6 +1241,11 @@ def create_tab(ctx):
             # re-enable the checkbox just because the structure is allowed.
             orca_mlip_preopt.disabled = True
             orca_mlip_preopt.value = False
+            # One note only: the shared Level note says why, so the pre-opt
+            # note stays hidden here -- a refresh before the Level switch
+            # may have left its verdict in it.
+            orca_mlip_note.value = ''
+            orca_mlip_note.layout.display = 'none'
             _mlip_show(None)
             return
         paths = _mlip_paths(fresh=fresh)
@@ -3888,6 +3901,14 @@ def create_tab(ctx):
         .orca-mlip-note {
             margin-left: 258px !important;
             max-width: calc(100% - 258px) !important;
+            white-space: normal !important;
+        }
+        /* The shared Level note sits under the whole row: the 8px pane
+           padding plus the 120px label column put its text on the same
+           x as the widgets' value column, not at the pane edge. */
+        .orca-level-note {
+            margin-left: 128px !important;
+            max-width: calc(100% - 128px) !important;
             white-space: normal !important;
         }
         .orca-split-root {
