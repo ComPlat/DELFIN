@@ -340,6 +340,32 @@ def test_mult_provenance_is_unverified_for_a_headerless_inp(tmp_path):
     assert s2_checks and s2_checks[0].get("untested") is True
 
 
+def test_a_missing_inp_does_not_claim_a_closed_shell_was_assumed(tmp_path):
+    """A clean run whose .inp is gone must say the multiplicity is UNKNOWN.
+
+    The field said ``unverified`` while the reason string beside it read
+    "closed shell assumed", so a reader (and a real run's answer) was told
+    the opposite of what the code had just decided. The string is part of
+    the report the caller reads, so it is held to the same standard as the
+    field. A run with no contamination block and no .inp is exactly the
+    case where nothing in the output proves a closed shell.
+    """
+    out = "SCF CONVERGED AFTER  8 ITERATIONS\n" + _TERM
+    d = _write_run(tmp_path, "no_inp", out, inp_text=None)
+    report = check_run(d, "no_inp", job_type="sp")
+    spin = report["spin"]
+    assert spin["multiplicity"] is None
+    assert spin["mult_provenance"] == "unverified"
+    reason = spin["mult_reason"]
+    assert "assumed" not in reason.lower(), (
+        f"the report says the multiplicity is unverified but the reason "
+        f"claims an assumption was made: {reason!r}")
+    assert "unknown" in reason.lower(), reason
+    s2_checks = _checks(report, "s2_bound")
+    assert s2_checks and s2_checks[0].get("untested") is True
+    assert "not an unrestricted run" not in s2_checks[0]["detail"]
+
+
 # ---------------------------------------------------------------------------
 # 5/6/7. traceability through claim_locator.verify_claim
 # ---------------------------------------------------------------------------

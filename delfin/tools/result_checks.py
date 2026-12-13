@@ -400,7 +400,8 @@ def check_run(work_dir, base_name: str, job_type: str,
                        "header")
     else:
         mult_provenance = "unverified"
-        mult_reason = f"{inp_path.name} is missing; closed shell assumed"
+        mult_reason = (f"{inp_path.name} is missing; the multiplicity is "
+                       "unknown — no closed-shell assumption is made")
 
     is_uks = (mult not in (None, 1)) or (mult is None and spin_block_in_out)
     if is_uks:
