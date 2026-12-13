@@ -1385,19 +1385,20 @@ def create_tab(ctx):
         return '\n'.join(line for line in str(block or '').splitlines()
                          if line.strip())
 
-    def _adopt_stored_blocks_as_auto():
-        """Mark a stored body's generated blocks as the tab's own.
+    def _adopt_stored_blocks_as_auto(text):
+        """Take the generated blocks out of a stored body, as the tab's own.
 
         A template's ``inp_body`` is the preview it was saved from, so the
         ``%method`` / ``%goat`` in it was written by this tab unless the user
         typed one.  A block that is what this tab generates for *some* job of
         the stored level is a leftover of the settings the template was saved
         with -- a ``%goat`` left at OPT, a ``%method`` left at DFT -- and not
-        hand work, so it is recorded as auto and the next job-type or level
-        switch removes it.  A block the tab would never write is the user's,
-        and is left unrecorded and untouched.
+        hand work: it is recorded as auto and taken out here, because the
+        fields being applied do not generate it.  A block the tab would never
+        write (another plugin, the user's own options) is theirs and stays.
+
+        Returns the body with the auto blocks removed, and the anchors set.
         """
-        text = orca_preview.value
         # %goat: one of the blocks the planner writes at this level (the
         # worker counts of PAL 0..cap). The block itself is kept as the
         # anchor, so a refresh that sees it again still treats it as auto.
@@ -1405,12 +1406,25 @@ def create_tab(ctx):
         if held_goat and not state.get('last_auto_goat'):
             if _goat_block_is_a_plan(held_goat):
                 state['last_auto_goat'] = held_goat
+                if not _build_goat_block():
+                    text = _drop_block(text, held_goat)
         # %method: the block the builder writes when the ProgExt it resolves
         # can be started -- that is the only one it ever writes.
         held_method = _block_in_text('method', text)
         if held_method and not state.get('last_auto_method'):
             if _method_block_is_a_plan(held_method):
                 state['last_auto_method'] = held_method
+                if not _build_method_block():
+                    text = _drop_block(text, held_method)
+        return text
+
+    def _drop_block(text, block):
+        """*text* without its first *block*, and without the blank line it left."""
+        at = text.find(block)
+        if at < 0:
+            return text
+        return (text[:at].rstrip('\n') + '\n\n'
+                + text[at + len(block):].lstrip('\n'))
 
     def _goat_block_is_a_plan(block):
         """Whether *block* is a ``%goat`` the tab plans, not one the user wrote.
@@ -3631,8 +3645,8 @@ def create_tab(ctx):
             # generated one is. Anything else in the body is the user's own.
             state['last_auto_method'] = _build_method_block()
             state['last_auto_goat'] = _build_goat_block()
-            orca_preview.value = f'{body.rstrip()}\n\n{_build_coord_block()}\n'
-            _adopt_stored_blocks_as_auto()
+            body = _adopt_stored_blocks_as_auto(body.rstrip())
+            orca_preview.value = f'{body}\n\n{_build_coord_block()}\n'
         else:
             # No stored body (older template) -> full regen from the fields.
             orca_preview.value = ''
