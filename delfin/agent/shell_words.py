@@ -13,46 +13,21 @@ from __future__ import annotations
 import os
 import re
 import shlex
+from dataclasses import dataclass
 
 
 def _shell_segments(cmd: str) -> list[str]:
     """``cmd`` split at ``;``, ``&``, ``|`` and newlines OUTSIDE quotes.
 
     Splitting inside quotes cut `sh -c "a; b"` into pieces with a stray
-    quote each, and the stray quote then became part of a "path"."""
-    out: list[str] = []
-    cur: list[str] = []
-    quote = ""
-    i = 0
-    text = cmd or ""
-    while i < len(text):
-        ch = text[i]
-        if quote:
-            if ch == "\\" and quote == '"' and i + 1 < len(text):
-                cur.append(ch + text[i + 1])
-                i += 2
-                continue
-            if ch == quote:
-                quote = ""
-            cur.append(ch)
-        elif ch in "'\"":
-            quote = ch
-            cur.append(ch)
-        elif ch == "\\" and i + 1 < len(text):
-            cur.append(ch + text[i + 1])
-            i += 2
-            continue
-        elif ch == "&" and ((i > 0 and text[i - 1] in "<>")
-                            or (i + 1 < len(text) and text[i + 1] == ">")):
-            cur.append(ch)          # 2>&1, &>file: a redirection, not a split
-        elif ch in ";&|\n":
-            out.append("".join(cur))
-            cur = []
-        else:
-            cur.append(ch)
-        i += 1
-    out.append("".join(cur))
-    return [seg for seg in out if seg.strip()]
+    quote each, and the stray quote then became part of a "path".
+
+    A lone ``&`` separates here and the ``&`` of a ``2>&1`` / ``&>file``
+    redirect does not: that redirect is one word, not a pipe. No here-document
+    is consumed -- this reader never looked for one -- and the segments come
+    back verbatim, with emptiness judged on the stripped form.
+    """
+    return _scan_segments(cmd, SHELL_ARGV)
 
 
 
@@ -280,7 +255,8 @@ _HEREDOC_START_RE = re.compile(r"<<(-?)\s*(?:(['\"])([\w.-]+)\2|([\w.-]+))")
 
 
 
-def _consume_heredoc(cmd: str, i: int) -> tuple[str, int] | None:
+def _consume_heredoc(cmd: str, i: int, *, policy: "ScanPolicy | None" = None,
+                     regex=None) -> tuple[str, int] | None:
     """From ``<<`` at *i*, return (the whole redirect + body, next index).
 
     None when it does not look like a here-document at all (``<<<`` is a
@@ -290,10 +266,20 @@ def _consume_heredoc(cmd: str, i: int) -> tuple[str, int] | None:
     An unterminated body runs to the end of the string: that is what the
     shell would read, and stopping early would hand the caller a segment
     the shell never sees.
+
+    ``policy`` / ``regex`` choose the ``<<`` token's shape: this module's own
+    readers keep ``[\\w.-]+`` (as they always did), while a gate passes its
+    wider pattern through :func:`_consume_heredoc_with`.
     """
     if cmd[i:i + 3] == "<<<":
         return None
-    m = _HEREDOC_START_RE.match(cmd, i)
+    if regex is not None:
+        pattern = regex
+    elif policy is None or policy.heredoc_start == "word":
+        pattern = _HEREDOC_START_RE
+    else:
+        pattern = _HEREDOC_START_WIDE_RE
+    m = pattern.match(cmd, i)
     if m is None:
         return None
     tag = m.group(3) or m.group(4)
@@ -389,3 +375,372 @@ def _lines_from(text: str, start: int):
         yield pos, text[pos:nl]
         pos = nl + 1
 
+
+
+# ---------------------------------------------------------------------------
+# The one shell-text scanner
+# ---------------------------------------------------------------------------
+#
+# A dozen modules walk a command line character by character: to split it into
+# commands, to find a here-document, to blank a quoted span, to find a
+# redirection's file. The duplication census counted 21 heredoc readers, 19
+# quote-state scanners and 12 segment splitters of that shape. They differ only
+# in POLICY -- which characters separate, whether a lone ``&`` separates, how a
+# here-document is consumed, whether quotes are kept, whether a backslash
+# escapes. So the walk is written ONCE, below, and each policy is a
+# :class:`ScanPolicy` value. A caller keeps its own name and its own docstring
+# and calls :func:`_scan_segments` with the policy it needs, so its behaviour
+# is unchanged while the mechanism exists once.
+#
+# This module is a stdlib-only leaf (see the header), so the scanner uses
+# nothing but ``re``; api_client re-exports every new name like the rest.
+
+
+@dataclass(frozen=True)
+class ScanPolicy:
+    """How ONE reader reads a shell line: the walk's parameters as data.
+
+    Every field is a place where the readers measured so far actually
+    disagreed. Where the difference is the shell's own rule it is said so;
+    where it is the caller's choice, the caller's own docstring carries the
+    reason.
+
+    ``separators``
+        Characters that end a segment at quote depth 0. ``;``, ``|`` and a
+        newline run one command after another. ``&`` is listed for the readers
+        that treat a background command as a command of its own.
+    ``double_separators``
+        Two-character operators that end a segment. ``&&`` and ``||`` always
+        do; ``;;`` is the ``case`` separator, and a reader that does not model
+        ``case`` gets the same segments whether it reads ``;;`` as one operator
+        or as two ``;``.
+    ``keep_double``
+        Keep the two-character operator in the segment text instead of
+        dropping it. A reader that re-tokenises the segment with shlex needs it
+        gone: a trailing ``&&`` became the last positional argument (the batch
+        gate's measured bug). A reader that passes the segment on as text may
+        keep it.
+    ``lone_ampersand``
+        Whether a lone ``&`` separates. When it does NOT (the auto-allow
+        reader), a redirect such as ``2>&1`` and ``&>file`` stays whole.
+    ``redirect_ampersand``
+        When ``lone_ampersand`` is off: the ``&`` of a redirect is kept in the
+        segment. ``2>&1``, ``>&``, ``&>file`` are one word each, not a pipe.
+    ``heredoc``
+        Whether ``<<`` starts a here-document whose body is consumed into the
+        segment that starts it. A body is DATA -- a program, or the batch
+        script ``sbatch`` reads -- so it belongs to its command and must never
+        be split into pseudo-commands.
+    ``herestring``
+        ``keep``: append the whole ``<<<`` token, so the operator stays visible
+        to the segment-level reader. ``step``: step over it, leaving it out of
+        the segment text. Either way it is stepped over WHOLE: taking its first
+        two ``<`` as a here-document named after the following word was a
+        measured bug, which truncated ``sbatch <<< 'text'`` to ``sbatch <``.
+    ``crlf``
+        Treat ``\\r\\n`` as one separator, dropping the ``\\r``. Bash does not
+        split on a lone CR, but a command pasted from a Windows editor must not
+        have its lines glued into one segment.
+    ``strip``
+        ``.strip()`` each segment before returning it, for a reader that wants
+        a clean word list. Off for a reader that wants the segment's bytes as
+        they were. Either way the EMPTINESS test is on the stripped form: the
+        read-only reader dropped a whitespace-only segment and still returned
+        the leading space of ``; then …``, and collapsing the two lost that.
+    ``drop_empty``
+        Drop whitespace-only segments.
+    ``backslash``
+        Where ``\\`` takes the next character literally. bash escapes in
+        ``"..."`` and outside quotes, and keeps the backslash verbatim in
+        ``'...'``; reading an escaped quote inside single quotes as a close
+        split a grep pattern into a pseudo-command (asked, 2026-09-25).
+    ``heredoc_start``
+        The ``<<`` token's shape. ``word`` is ``[\\w.-]+``; ``delimited`` is
+        any run that is not shell punctuation, which also reads ``<<$TAG`` and
+        ``<<${TAG}``. A gate that keeps its own pattern passes it in, because a
+        NARROWER reader is the fail-open direction there.
+    """
+
+    separators: str = ";&|\n"
+    double_separators: tuple[str, ...] = ("&&", "||")
+    keep_double: bool = False
+    lone_ampersand: bool = False
+    redirect_ampersand: bool = True
+    heredoc: bool = True
+    herestring: str = "keep"
+    crlf: bool = False
+    strip: bool = True
+    drop_empty: bool = True
+    backslash: str = "unquoted+double"
+    heredoc_start: str = "word"
+
+    def splits_backslash(self, quote: str) -> bool:
+        """Is ``\\`` an escape in *quote* (``""``, ``"'"`` or ``'"'``)?"""
+        if quote == "'":
+            return False               # bash keeps the backslash verbatim here
+        if quote == '"':
+            return "double" in self.backslash or self.backslash == "all"
+        return "unquoted" in self.backslash
+
+
+#: The auto-allow reader: every redirect whole, a lone ``&`` NOT a separator
+#: (only ``&&`` splits, which is what keeps ``2>&1`` and ``&>file`` in one
+#: word), a here-document consumed, segments stripped and empties dropped.
+AUTO_ALLOW = ScanPolicy(separators=";|\n")
+
+#: The batch gate: a lone ``&`` backgrounds, the operator is dropped from the
+#: text, a CRLF ending is one separator, and segments come back verbatim
+#: because the gate re-reads each one.
+GATE = ScanPolicy(lone_ampersand=True, crlf=True, strip=False,
+                  drop_empty=False, heredoc_start="delimited")
+
+#: ``shell_words._shell_segments``: a lone ``&`` separates, the ``&`` of a
+#: redirect does not, no here-document is consumed (that reader never looked
+#: for one, so a body stays ordinary text to it), and segments come back
+#: VERBATIM -- it tests emptiness on the stripped form and keeps the bytes.
+SHELL_ARGV = ScanPolicy(separators=";&|\n", heredoc=False, strip=False)
+
+#: The read-only pipeline's reader: segments come back VERBATIM (that reader
+#: tests emptiness on the stripped form and returns the text it read), a
+#: ``;;`` case separator is one operator, a here-document is not consumed, and
+#: ``&`` does NOT separate -- neither a lone one (``a & b`` stayed one segment)
+#: nor the ``&`` of a ``|&`` pipe.
+READONLY = ScanPolicy(separators="|;\n", heredoc=False,
+                      double_separators=("&&", "||", ";;"), strip=False)
+
+
+_HEREDOC_START_WIDE_RE = re.compile(
+    r"<<(-?)\s*(?:(['\"])([^'\"\s]+)\2|([^\s;&|()<>]+))")
+
+def _consume_heredoc_with(cmd: str, i: int, regex) -> tuple[str, int] | None:
+    """A here-document under a CALLER's own ``<<`` pattern.
+
+    The batch gate's pattern is wider than this module's (``<<$TAG`` is a
+    delimiter bash expands, so the gate reads it), and a gate keeps its own
+    pattern rather than take a narrower one -- narrower is the fail-open
+    direction. The walk is this module's :func:`_consume_heredoc`.
+    """
+    return _consume_heredoc(cmd, i, regex=regex)
+
+
+def _is_redirect_ampersand(text: str, i: int) -> bool:
+    """Is the ``&`` at *i* part of a redirect (``2>&1``, ``&>f``, ``<&0``)?
+
+    The shapes bash treats as a redirection rather than as a background
+    operator. Without this a ``2>&1`` cut its command in two and the second
+    half was read as a command of its own.
+    """
+    prev = text[i - 1] if i else ""
+    nxt = text[i + 1] if i + 1 < len(text) else ""
+    return prev in "<>" or nxt == ">" or text[i:i + 2] == "&>"
+
+
+def _scan_segments(cmd: str, policy: "ScanPolicy | None" = None,
+                   *, heredoc_regex=None) -> list[str]:
+    """The ONE segment walk: *cmd* split into segments under *policy*.
+
+    Every segment splitter in the tree is this function with a different
+    :class:`ScanPolicy`; the caller's own docstring says which choice it makes
+    and why, so a behaviour change is one edit in one place.
+
+    A backslash takes the next character literally unless the quote state says
+    otherwise (see :meth:`ScanPolicy.splits_backslash`).
+
+    A ``<<`` at quote depth 0 starts a here-document whose body, when the
+    policy consumes it, belongs to THIS segment -- so nothing inside a body is
+    ever read as a shell command. ``<<<`` is a here-string: no terminator, and
+    it is stepped over whole.
+    """
+    policy = policy or AUTO_ALLOW
+    text = cmd or ""
+    segs: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    i, n = 0, len(text)
+
+    def _end() -> None:
+        nonlocal buf
+        raw = "".join(buf)
+        stripped = raw.strip()
+        # Emptiness is judged on the STRIPPED form always: neither reader
+        # wants the whitespace-only piece between two separating operators.
+        if stripped or not policy.drop_empty:
+            segs.append(stripped if policy.strip else raw)
+        buf = []
+
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and policy.splits_backslash(quote or "") and i + 1 < n:
+            buf.append(text[i:i + 2])
+            i += 2
+            continue
+        if quote is not None:
+            buf.append(ch)
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "<" and text[i:i + 3] == "<<<":
+            if policy.herestring == "step":
+                i += 3                 # the operator is not segment text
+            else:
+                buf.append(text[i:i + 3])
+                i += 3
+            continue
+        if policy.heredoc and ch == "<" and text[i:i + 2] == "<<":
+            consumed = _consume_heredoc(text, i, policy=policy,
+                                        regex=heredoc_regex)
+            if consumed is not None:
+                whole, i = consumed
+                buf.append(whole)
+                continue
+        if text[i:i + 2] in policy.double_separators:
+            if policy.keep_double:
+                buf.append(text[i:i + 2])
+            _end()
+            i += 2
+            continue
+        if ch == "\r" and policy.crlf and text[i:i + 2] == "\r\n":
+            _end()
+            i += 2
+            continue
+        if ch in policy.separators:
+            if ch == "&" and not policy.lone_ampersand:
+                # A redirect's `&` is one word's character, never a split.
+                if policy.redirect_ampersand and _is_redirect_ampersand(text, i):
+                    buf.append(ch)
+                    i += 1
+                    continue
+            _end()
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    _end()
+    return segs
+
+
+def _words_of(segment: str, *, comments: bool = False) -> list[str] | None:
+    """One segment as shlex words, or ``None`` when it does not tokenise.
+
+    ``comments=False`` by default: inside a command line a ``#`` is a word
+    character for the readers here -- a destructive-act reader must still see
+    the words after it, and a path may contain one. A reader that wants the
+    shell's comment rule asks for it explicitly.
+    """
+    try:
+        return shlex.split(segment, comments=comments)
+    except ValueError:
+        return None
+
+
+def _scan_word_segments(cmd: str, policy: "ScanPolicy | None" = None,
+                        *, comments: bool = False) -> list[list[str]]:
+    """The ONE word reader: each command of *cmd* as words, wrappers kept.
+
+    The segment split is :func:`_scan_segments` (so quoting, here-documents
+    and separators are decided once, by the policy the caller names), and each
+    segment is then tokenised by :func:`_words_of`.
+
+    A segment that does not tokenise is DROPPED, which is what every reader
+    built on this did: a half-parsed line is not a command the caller can
+    judge, and inventing a splitting for it would be the fail-open direction.
+    """
+    out: list[list[str]] = []
+    for segment in _scan_segments(cmd, policy):
+        words = _words_of(segment, comments=comments)
+        if words:
+            out.append(words)
+    return out
+
+
+def _scan_shlex_words(cmd: str, *, punctuation=";&|",
+                      newline_as_separator: bool = True,
+                      comments: bool = True) -> list[list[str]]:
+    """The whole-line ``shlex`` reader, for the callers that made that choice.
+
+    A different mechanism from :func:`_scan_word_segments`, kept because ONE
+    caller's behaviour depends on it and a character walk cannot reproduce it:
+    ``newline_as_separator`` substitutes ``" ; "`` for a newline BEFORE
+    tokenising, so a newline inside a quoted word is substituted too -- that
+    is what that caller measured, not an accident. ``comments=True`` is what
+    makes ``cd repo  # it's the main checkout`` one command.
+
+    A line that does not tokenise answers ``[]``: no command, never a guess.
+    """
+    text = cmd or ""
+    if newline_as_separator:
+        text = text.replace("\n", " ; ")
+    try:
+        lex = shlex.shlex(text, posix=True, punctuation_chars=punctuation)
+        lex.whitespace_split = True
+        if not comments:
+            lex.commenters = ""
+        toks = list(lex)
+    except ValueError:
+        return []
+    segs: list[list[str]] = [[]]
+    for tok in toks:
+        if tok in _WORD_SEPARATORS or (tok and set(tok) <= set(";&|")):
+            segs.append([])
+        else:
+            segs[-1].append(tok)
+    return [seg for seg in segs if seg]
+
+
+#: Tokens the whole-line ``shlex`` reader treats as segment separators.
+_WORD_SEPARATORS = frozenset({";", "&&", "||", "|", "&", "\n"})
+
+
+def _strip_redirections(words: list, *,
+                        pattern: "re.Pattern | None" = None) -> tuple[list, object]:
+    """*words* without the shell's redirection words, and what stdin is.
+
+    ``stdin`` is the file a ``< file`` names, ``False`` for a here-document or
+    here-string (a payload in the command text), else ``None`` -- the shape
+    ``patch_targets`` and the payload reader both ask for. Without it ``git
+    apply a.diff 2>&1`` read ``2>`` as a second patch file and was refused,
+    and a redirection's target was read as a plain argument.
+
+    ``pattern`` is the caller's own redirection shape. It is a parameter
+    because two readers measured differently on ``&>file``: one reads it as a
+    redirection and drops it, the other never did and keeps the word. Both
+    share this walk; neither is silently given the other's answer.
+    """
+    out: list = []
+    stdin: object = None
+    i = 0
+    while i < len(words):
+        m = (pattern or _REDIRECTION).match(str(words[i]))
+        if not m:
+            out.append(words[i])
+            i += 1
+            continue
+        fd = str(words[i])[:m.start(1)]
+        op, operand = m.group(1), m.group(2)
+        if not operand and i + 1 < len(words):
+            operand = words[i + 1]
+            i += 1
+        if fd in ("", "0"):
+            if op.startswith("<<"):
+                stdin = False
+            elif op in ("<", "<>"):
+                stdin = operand
+        i += 1
+    return out, stdin
+
+
+#: One shell redirection as one word: optional descriptor, the operator, and
+#: the operand when the word carries it (``2>&1``, ``>file``).
+_REDIRECTION = re.compile(r"^(?:\d*|&)(<<<|<<-?|>>|>&|>\||<&|<>|>|<)(.*)$")
+
+#: The same shape without the ``&`` descriptor prefix: a reader that keeps an
+#: ``&>file`` word because it never read that spelling as a redirection. The
+#: difference is the caller's, and it is the caller's parameter here.
+_REDIRECTION_NO_AMP = re.compile(
+    r"^(?:\d*)(<<<|<<-?|>>|>&|>\||<&|<>|>|<)(.*)$")
