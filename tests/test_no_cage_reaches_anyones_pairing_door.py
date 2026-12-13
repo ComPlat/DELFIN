@@ -108,9 +108,23 @@ def test_a_caged_command_sees_no_pairing_request_of_another_person(account_home,
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: account_home / "people" / "anna"))
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.setenv("DELFIN_AGENT_SANDBOX", "bwrap")
-    res = sandbox.run_agent_command(
-        f"ls -A {account_home}/people/ben/.delfin/messenger_pairing | wc -l", account_home)
-    assert res.stdout.strip().splitlines()[-1] == "0"
+    door = account_home / "people" / "ben" / ".delfin" / "messenger_pairing"
+    project = account_home / "project"
+    project.mkdir()
+    # Named in the command, the door is refused by the shell gate (a
+    # secret path) before any cage is built; the account's home, which
+    # holds anna's, is refused as a workspace.
+    assert sandbox.run_agent_command(f"ls -A {door} | wc -l", project).blocked
+    assert sandbox.run_agent_command("ls", account_home).blocked
+    # Spelled so that no scan can read it, the path reaches the cage, which
+    # hides ben's door.
+    (project / "peek.py").write_text(
+        "import os\n"
+        "p = os.path.join(os.path.dirname(os.getcwd()), 'people', 'ben',\n"
+        "                 '.' + 'del' + 'fin', 'messenger' + '_pairing')\n"
+        "print(len(os.listdir(p)) if os.path.isdir(p) else 0)\n")
+    res = sandbox.run_agent_command("python3 peek.py", project)
+    assert res.stdout.strip().splitlines()[-1:] == ["0"], res
 
 
 _LISTENER = r"""

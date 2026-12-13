@@ -90,8 +90,6 @@ The names that make a module stateful, with the write that proves it (first one 
 | `_ENDPOINT_TTFT_S` | mutable-container | `delfin/agent/api_client.py` | `delfin/agent/api_client.py:15233` |
 | `_ROSTER_TRIED_AT` | rebound-global | `delfin/agent/api_client.py` | `delfin/agent/api_client.py:15926` |
 | `_MCP_WITHHELD_REPORTED` | mutable-container | `delfin/agent/api_client.py` | `delfin/agent/api_client.py:30985` |
-| `_FENCED_OUTPUT_TOOLS` | rebound-global | `delfin/agent/api_client.py` | `delfin/agent/api_client.py:31137` |
-| `_FENCED_OUTPUT_TOOLS` | rebound-global | `delfin/agent/api_client.py` | `delfin/agent/api_client.py:31137` |
 | `_doc_executor` | singleton | `delfin/agent/api_client.py` | `delfin/agent/api_client.py:31347` |
 
 (26 further stateful names are in the JSON report.)

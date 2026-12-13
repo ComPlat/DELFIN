@@ -30,7 +30,10 @@ from . import inline_payload as _inline_payload
 from . import plan_readonly as _plan_ro
 from . import shell_reach as _reach
 from . import pricing
+from . import result_fence as _result_fence
 from . import safe_git
+# The shell deny list: one leaf module, read by every shell entry point.
+from .shell_deny import BASH_DENY_PATTERNS as _DEFAULT_BASH_DENY_PATTERNS
 from . import text_files as _text_files
 from . import edit_engine as _edit_engine
 from . import tool_args as _tool_args
@@ -3629,159 +3632,6 @@ def _kill_targets_host_process(
         return ""
     return ""
 
-
-_DEFAULT_BASH_DENY_PATTERNS: tuple[str, ...] = (
-    r"\brm\s+(-[a-zA-Z]*[rR][a-zA-Z]*[fF]|-[a-zA-Z]*[fF][a-zA-Z]*[rR])\b",
-    # The same delete, spelled with the flags apart. The pattern above
-    # needs r and f in ONE token, so `rm -r -f build`, `rm -f -r build`
-    # and `rm --recursive --force build` all matched nothing — and split
-    # flags are the spelling a model produces when it is being careful.
-    # Two lookaheads, the idiom already proven on `git clean` and `find`,
-    # so a later `;` or `|` cannot smuggle the second half in from
-    # another command.
-    r"\brm\b"
-    r"(?=[^;|&]*\s-(?:[a-zA-Z]*f\b|-force\b))"
-    r"(?=[^;|&]*\s-(?:[a-zA-Z]*r\b|-recursive\b))",
-    r"\brm\s+-[a-zA-Z]*\s+/(?:\s|$)",
-    r"\bdd\s+if=",
-    r"\bdd\s+of=/dev/",
-    r"\bmkfs(\.|\s)",
-    # Cancelling by USER, not by job: scancel -u / --user ends every job
-    # that person has queued or running, including the ones this session
-    # knows nothing about and the ones somebody else is waiting on. On a
-    # shared cluster the blast radius is hours of other people's compute,
-    # and there is no version of "the agent meant well" that gives it back.
-    # A single named job stays reachable and goes through the normal gate.
-    r"\bscancel\b[^;|&]*(?:-u\b|--user\b)",
-    r"\bscontrol\b[^;|&]*\bsuspend\b",
-    # The same shape one layer down: killall -u ends every process a user
-    # owns, which on a login node is their editor, their shell and their
-    # running calculations.
-    r"\bkillall\b[^;|&]*-u\b",
-    r"\bpkill\b[^;|&]*(?:-u\b|--uid\b|-U\b)",
-    # Ending the machine, as a COMMAND. Matched anywhere in the line, this
-    # refused `grep -rn "shutdown\\|def stop" engine.py` and, worse, a
-    # `git commit -m "... on shutdown"` -- it read the commit message and
-    # cost a session its commit (driven 2026-09-17). So the word must stand
-    # where a command stands: line start or after a separator, optionally
-    # quoted (python -c "os.system('reboot')") or path-qualified.
-    # `halt=0` is an assignment, not the command; systemd's and SysV's
-    # own spellings end the machine the same way.
-    r"""(?:^|[;|&`(])[\s'\"]*(?:sudo\s+)?(?:/[^\s;|&`(]*/)?"""
-    r"(?:shutdown|reboot|halt|poweroff|init\s+[06]|telinit\s+[06]|"
-    r"systemctl\s+(?:-\S+\s+)*(?:reboot|poweroff|halt|kexec))\b(?!=)",
-    r"\bsudo\b",
-    r"(?:^|\s)su\s+-",
-    r"git\s+push\s+(?:[^|;&]*\s)?(?:--force(?!-with-lease)|-f\b)",
-    r"git\s+reset\s+--hard\b",
-    r"git\s+branch\s+-D\b",
-    r"git\s+branch\s+-d\b",                # local branch delete (gentle form)
-    r"git\s+branch\s+--delete\b",
-    r"git\s+push\s+[^|;&]*--delete\b",     # remote branch delete
-    r"git\s+push\s+\S+\s+:\S",             # legacy 'git push origin :branch' delete
-    r"git\s+tag\s+-d\b",                   # tag delete
-    r"git\s+tag\s+--delete\b",
-    r"git\s+worktree\s+remove\b",
-    # The stash stack belongs to the REPOSITORY, not to a worktree. Four
-    # sessions working in worktrees of one repository share it, so a pop
-    # takes whatever is on top — which may be another session's work,
-    # applied into the wrong tree with nothing to say it happened. One
-    # session reached for it on 2026-09-18 with three others running.
-    #
-    # Anchored on the SUBCOMMAND, past git's own options: matching the
-    # word anywhere would refuse `git commit -m "drop the stash usage"`,
-    # which is how the shutdown pattern once cost a session its commit.
-    # `list` and `show` are reads and stay available. Any of git's own
-    # options may stand before the subcommand: `--git-dir=X stash` and
-    # `--work-tree X stash` passed while only four were listed. Each option
-    # reads ONE way -- a value never starts with `-`, a flag starts with a
-    # word character after its dashes -- or the group backtracks
-    # exponentially: `git --a --a ... x` took seconds per added token.
-    # The program may be path-qualified, quoted or escaped (`/usr/bin/git`,
-    # `"git"`, `\git`); the shell runs git all the same.
-    r"""(?:^|[;|&`(])[\s'\"]*(?:sudo\s+)?(?:/[^\s;|&`(]*/)?\\?git['\"]?\s+"""
-    r"(?:(?:(?:-[Cc]|--git-dir|--work-tree|--namespace|--exec-path|"
-    r"--config-env|--super-prefix)\s+(?:\"[^\"]*\"|'[^']*'|[^\s\"'-])"
-    r"(?:\"[^\"]*\"|'[^']*'|[^\s\"'])*"
-    r"|--?\w[\w-]*(?:=\S+)?)\s+)*"
-    r"stash\b(?!\s+(?:list|show)\b)",
-    # `-fd` was the only spelling this caught. `git clean -f -d` and
-    # `git clean -xdf` — the forms people actually type, and the more
-    # destructive ones — matched nothing and fell through to the confirm
-    # gate, which under an unattended profile means they ran. Match the
-    # FLAGS instead of one spelling of them: force, plus either recursing
-    # into directories or including ignored files, in any order and
-    # across any number of tokens.
-    r"git\s+clean\b"
-    r"(?=[^;|&]*(?:\s-[a-zA-Z]*f[a-zA-Z]*\b|\s--force\b))"
-    r"(?=[^;|&]*\s-[a-zA-Z]*[dx][a-zA-Z]*\b)",
-    # Committing under someone else's name, or with a forged date. The
-    # auto-allow entry for `git commit -m` anchors on the message flag
-    # and ignores the rest of the line, so this ran unattended.
-    r"git\s+commit\b[^;|&]*--author[=\s]",
-    r"git\s+commit\b[^;|&]*--date[=\s]",
-    r"git\s+update-ref\s+-d\b",
-    r"git\s+filter-(?:branch|repo)\b",     # history rewriting
-    r">\s*/dev/(sd|nvme|hd|xvd)",
-    r">\s*/etc/",
-    r"\bchmod\s+-?R?\s*777\b",
-    # `chmod 0777` and `chmod a+rwx` are the same act and neither matched.
-    # Worse than undenied: chmod is on the AUTO-ALLOW list, whose comment
-    # says "any chmod except 777 (deny-list)" — so `chmod 0777 /etc/passwd`
-    # ran with no prompt at all. Deny is checked before auto-allow, so
-    # covering the spellings here is what makes that comment true.
-    r"\bchmod\b[^;|&]*\s0?777\b",
-    r"\bchmod\b[^;|&]*\s[ugoa]*\+rwx\b",
-    r":\s*\(\s*\)\s*\{",  # fork bomb
-    r"\bcurl\b[^|;]*\|\s*(?:sh|bash|zsh)",
-    r"\bwget\b[^|;]*\|\s*(?:sh|bash|zsh)",
-    # Fetch-and-run with anything in between. The two above require the
-    # shell to be the IMMEDIATE next stage, so `curl u | tee /tmp/x | sh`
-    # defeated them, and so did piping into an interpreter rather than a
-    # shell. It is the install idiom, the payload is remote code the rest
-    # of the stack never sees, and an arbitrary project folder is exactly
-    # where a model reaches for it.
-    r"\b(?:curl|wget)\b[^;&|]*\|(?:[^;&|]*\|)*"
-    r"\s*(?:sh|bash|zsh|python3?|perl|ruby|node)\b",
-    r"--break-system-packages\b",
-    r"\bnpm\s+publish\b",
-    r"\bpip\s+install\b[^|;]*--target\s+/(?:usr|etc|bin|lib|var)",
-    r"\bcrontab\s+-r\b",
-    # `rm -rf ~` is denied above; `find ~ -delete` was not, and it empties
-    # the same directory. Measured through the whole gate: under
-    # bypassPermissions every one of `find ~ -delete`, `find / -delete`,
-    # `find $HOME -delete` and `find ~ -type f -exec rm {} \;` came back
-    # ALLOWED, while the rm spelling of the same act was refused. The rule
-    # existed as a sentence and the mechanism permitted its opposite.
-    #
-    # Same repair as the `git clean` entry above: match what the command
-    # DOES, not one spelling of it. Two conditions, either order, any
-    # number of tokens between them — a destructive action, and a search
-    # root that is absolute or home-anchored. A relative root is left to
-    # the ordinary gate on purpose: `find . -name '*.pyc' -delete` inside a
-    # workspace is honest cleanup, and blanket-denying it would push the
-    # model towards spellings nobody has thought about.
-    r"\bfind\b"
-    r"(?=[^;|&]*\s(?:~|\$\{?HOME\}?|/))"
-    r"(?=[^;|&]*\s-(?:delete\b|(?:exec|execdir|ok|okdir)\s+"
-    r"(?:rm|rmdir|unlink|shred|truncate|dd)\b))",
-    # Reading the OS credential store, where DELFIN keeps API keys when
-    # agent.credentials.store selects it. The keyring is read by the DELFIN
-    # process only; a command that prints an entry hands the key to the
-    # transcript. Command position for the CLIs (a grep for the word
-    # stays free), anywhere for the Python call and the D-Bus service name.
-    # Not a boundary on its own: the sandbox unsets DBUS_SESSION_BUS_ADDRESS
-    # and the socket guard refuses the bus socket; an obfuscated python -c
-    # is caught there, not here.
-    r"""(?:^|[;|&`(])[\s'\"]*(?:sudo\s+)?(?:/[^\s;|&`(]*/)?"""
-    r"(?:secret-tool\s+(?:lookup|search)|"
-    r"security\s+(?:find-(?:generic|internet)-password|dump-keychain)|"
-    r"keyring\s+get)\b",
-    r"\bpython[\w.]*\s+(?:-\S+\s+)*-m\s+keyring\b",
-    r"\bkeyring\s*\.\s*get_(?:password|credential)\b",
-    r"\borg\.freedesktop\.secrets\b",
-    r"\bGet-StoredCredential\b",
-)
 
 # DELFIN's own programs: the read-only subcommands, one end-anchored
 # pattern each. Input: a shell segment. A pattern matches only the program,
@@ -31433,77 +31283,6 @@ def _mcp_tool_entry(tool, *, registry=None) -> dict:
     }
 
 
-#: Tools whose result is text from the workspace or a process: file
-#: contents, search hits, command output. Its author is whoever wrote the
-#: file or the program, not the user, so it reaches the model inside an
-#: ``untrusted`` "output" fence like a web page or an MCP result.
-#: web_fetch/web_search, MCP tools, session_search and sub-agent reports
-#: are fenced where they are produced and are not listed here.
-_FENCED_OUTPUT_TOOLS: frozenset[str] = frozenset({
-    "read_file", "grep_file", "notebook_read", "read_document",
-    "bash", "bash_output",
-})
-#: The doc-index and calc-index readers carry text lifted out of a PDF a
-#: user dropped in the Literature tab (``index_new_pdf`` indexes ANY PDF) or
-#: out of a calculation folder. They reach the model through the agent loop
-#: rather than through an MCP server, so ``execute_mcp_call``'s wrap never
-#: covered them and nothing else did: before this, ``read_section`` handed a
-#: PDF's section text to the model as bare text while ``read_file`` fenced
-#: the identical bytes.
-#:
-#: A second NAMED list, not a second mechanism: both are unioned into the one
-#: ``_FENCED_OUTPUT_TOOLS`` below, so the loop has one membership test and the
-#: two groups stay separately readable (a reader added to either is fenced by
-#: the same code). The shape note is not added here at all -- every fence in
-#: the marker family makes it, so listing a tool is the whole change.
-_DOC_CONTENT_TOOLS: frozenset[str] = frozenset({
-    "search_docs", "read_section", "list_docs", "list_sections",
-    "search_calcs", "get_calc_info", "calc_summary",
-})
-_FENCED_OUTPUT_TOOLS = _FENCED_OUTPUT_TOOLS | _DOC_CONTENT_TOOLS
-#: The shell tools answer a refusal of their own gate as plain text and
-#: real output as a JSON object; only the object is the command's output.
-_JSON_OUTPUT_TOOLS: frozenset[str] = frozenset({"bash", "bash_output"})
-#: Characters the output fence adds (header with the longest listed tool
-#: name, closer, two newlines), deducted from the per-result cap.
-_OUTPUT_FENCE_CHARS = 171
-
-
-def _output_needs_fence(fn_name: str, text: str) -> bool:
-    """Whether a result of ``fn_name`` is output to fence: a listed tool,
-    not an error envelope (``{"error": ...}`` is the harness speaking: a
-    refusal, a missing file), for the shell tools a JSON object, and not
-    already fenced."""
-    base = str(fn_name or "").rsplit("__", 1)[-1]
-    if base not in _FENCED_OUTPUT_TOOLS:
-        return False
-    head = str(text or "").lstrip()
-    if not head or head.startswith('{"error"'):
-        return False
-    if base in _JSON_OUTPUT_TOOLS and not head.startswith("{"):
-        return False
-    from . import untrusted
-    return not untrusted.is_fenced(head)
-
-
-def _fence_output_tool_result(fn_name: str, text: str) -> str:
-    """``text`` inside an ``untrusted`` "output" fence naming the tool.
-
-    Input: a result ``_output_needs_fence`` accepted, already redacted and
-    cut to the cap. Output: the fenced text with a random per-call nonce
-    (the row is written once into the history and re-sent as it is, so the
-    cached prefix does not move). Semantics: the model reads file and
-    command text as data, and a fence-shaped line inside the file cannot
-    close the block. Rejected: fencing every tool result (the harness's
-    own refusals and notes are instructions to the model and must not be
-    labelled as data); fencing inside the bash JSON fields (the fence
-    would arrive JSON-escaped). Cost: 162-171 characters per fenced result
-    (header, closer and two newlines; the tool name is in the header)."""
-    from . import untrusted
-    base = str(fn_name or "").rsplit("__", 1)[-1]
-    return untrusted.wrap_as("output", base, text)
-
-
 def _note_untrusted_read(perms, fn_name: str, text: str) -> None:
     """Add ``fn_name`` to ``perms.turn_untrusted_sources`` when its result
     carries an untrusted fence anywhere (this turn has then read text it
@@ -37972,14 +37751,14 @@ class OpenAIClient(_BaseClient):
                     # many rows went; everything else keeps head and tail.
                     _cap_here = (max(_tool_result_cap, _SUBAGENT_REPORT_CAP)
                                  if _is_report_tool(fn_name) else _tool_result_cap)
-                    # File, shell and search output is fenced as data
-                    # (_fence_output_tool_result); the fence is paid from
-                    # the same cap, so a cut result plus its fence stays
-                    # inside the budget.
+                    # Every result but the harness's own is fenced as data
+                    # (result_fence); the fence is paid from the same cap,
+                    # so a cut result plus its fence stays inside the budget.
                     _fence_this = (not is_mcp
-                                   and _output_needs_fence(fn_name, _redacted))
+                                   and _result_fence.needs_fence(fn_name, _redacted))
                     if _fence_this:
-                        _cap_here = max(1000, _cap_here - _OUTPUT_FENCE_CHARS)
+                        _cap_here = max(1000, _cap_here
+                                        - _result_fence.overhead(fn_name))
                     # A read_document sheet grid is cut at a row boundary
                     # and names the next call (_truncate_grid_result).
                     context_result = (_truncate_table_result(_redacted, _cap_here)
@@ -37994,7 +37773,7 @@ class OpenAIClient(_BaseClient):
                     _cut_len = len(context_result)
                     _seen_text = context_result
                     if _fence_this:
-                        context_result = _fence_output_tool_result(
+                        context_result = _result_fence.fence(
                             fn_name, context_result)
                     _note_untrusted_read(self._permissions, fn_name,
                                          context_result)
