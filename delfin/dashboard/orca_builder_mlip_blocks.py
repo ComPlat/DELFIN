@@ -13,6 +13,7 @@ before -- plus the three helpers it calls back into.
 """
 
 import re
+from pathlib import Path
 
 from .mlip_method import (
     MLIP_CPU_WORKER_CAP, MLIP_MODELS,
@@ -439,3 +440,42 @@ class GoatBlocks:
             # shows is what SAVE writes.
             self._mlip_fill_box()
 
+
+
+def mlip_progext_usable(progext):
+    """Whether a ProgExt path names something that exists.
+
+    Absolute, because orca-mlips resolves a relative one from its own working
+    directory rather than the job's -- the same rule the tab applied when this
+    was a nested function.
+    """
+    return bool(progext) and Path(progext).is_absolute() \
+        and Path(progext).exists()
+
+
+def mlip_paths(state, resolve_progext, find_tool_executable, fresh=False):
+    """The orca-mlips / xtb paths, cached in ``state['mlip_paths']``.
+
+    Resolution is expensive (resolve_progext may start a python), so a path
+    that was FOUND lives in the tab state and is not looked up on every
+    keystroke.  A path that was NOT found is never kept as an answer: every
+    tick, CHECK INP and SAVE (fresh=True) looks again, so a tool the user
+    installs while the dashboard runs is seen without a restart.
+
+    The two lookups are passed in rather than imported: the tab imports
+    them unqualified so tests can monkeypatch them there.
+    """
+    paths = state.get('mlip_paths') or {}
+    finders = {
+        'progext': lambda: resolve_progext('aimnet2'),
+        'xtb_cmd': lambda: find_tool_executable('xtb'),
+    }
+    usable = {
+        'progext': mlip_progext_usable,
+        'xtb_cmd': lambda value: bool(value) and Path(value).exists(),
+    }
+    for key, find in finders.items():
+        if key not in paths or (fresh and not usable[key](paths[key])):
+            paths[key] = find()
+    state['mlip_paths'] = paths
+    return paths

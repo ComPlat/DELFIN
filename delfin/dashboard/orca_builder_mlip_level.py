@@ -16,6 +16,7 @@ Two small classes rather than one:
 """
 
 import html
+import re
 
 from .mlip_method import LEVELS, MLIP_JOB_TYPES, MLIP_MODELS, solvent_params
 
@@ -29,7 +30,8 @@ class LevelSwitch:
 
     def __init__(self, *, state, method_options, orca_method, orca_job_type,
                  orca_basis, orca_dispersion, orca_ri, orca_aux_basis,
-                 orca_autoaux, orca_mlip_preopt, orca_mlip_note):
+                 orca_autoaux, orca_mlip_preopt, orca_mlip_note,
+                 orca_preview, update_orca_preview, build_keyword_line):
         self.state = state
         self.method_options = method_options
         self.orca_method = orca_method
@@ -41,6 +43,11 @@ class LevelSwitch:
         self.orca_autoaux = orca_autoaux
         self.orca_mlip_preopt = orca_mlip_preopt
         self.orca_mlip_note = orca_mlip_note
+        # What a switch has to leave alone and then report on: a hand-written
+        # '!' line stays the user's own, so the observer reads the preview.
+        self.orca_preview = orca_preview
+        self.update_orca_preview = update_orca_preview
+        self._build_keyword_line = build_keyword_line
 
     # ---- the methods below are the tab's, unchanged -----------------------
 
@@ -127,6 +134,26 @@ class LevelSwitch:
             self.orca_mlip_note.layout.display = 'flex'
             self.state['mlip_level_note'] = ''
 
+
+    def _on_level_change(self, change=None):
+        new_level = change.get('new') if isinstance(change, dict) else None
+        if not new_level or self.state.get('is_resetting'):
+            return
+        self._set_level(new_level)
+        # A hand-written '!' line stays the user's own (existing rule); say
+        # so, otherwise the switch looks like it did nothing. The warning
+        # travels in the one-shot extra key: the compose after the preview
+        # rebuild shows it once, with everything else.
+        last_auto = self.state.get('last_auto_keywords')
+        current = self.orca_preview.value.strip()
+        if current:
+            m = re.search(r'^(!.*)$', current, re.MULTILINE)
+            if m and last_auto and not m.group(1).startswith(last_auto):
+                self.state['mlip_level_note_extra'] = (
+                                 'Level changed, but the hand-written '
+                                 'keyword line was kept.')
+        self.update_orca_preview()
+        self.state['last_auto_keywords'] = self._build_keyword_line()
 
 
 class LevelNote:

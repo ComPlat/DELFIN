@@ -19,8 +19,11 @@ import numpy as np
 
 from . import structure_editor as _structure_editor
 from .orca_builder_preopt_row import PREOPT_CSS, preopt_widgets
-from .orca_builder_mlip_blocks import GoatBlocks
+from .orca_builder_mlip_blocks import (
+    GoatBlocks, mlip_paths, mlip_progext_usable,
+)
 from .orca_builder_mlip_level import LevelNote, LevelSwitch
+from .orca_builder_input_blocks import InputBlocks
 from .orca_builder_templates import Templates
 from . import upload_limits as _upload_limits
 
@@ -938,9 +941,14 @@ def create_tab(ctx):
         orca_job_type=orca_job_type, orca_basis=orca_basis,
         orca_dispersion=orca_dispersion, orca_ri=orca_ri,
         orca_aux_basis=orca_aux_basis, orca_autoaux=orca_autoaux,
-        orca_mlip_preopt=orca_mlip_preopt, orca_mlip_note=orca_mlip_note)
+        orca_mlip_preopt=orca_mlip_preopt, orca_mlip_note=orca_mlip_note,
+        # Late-bound: defined further down.
+        orca_preview=orca_preview,
+        update_orca_preview=lambda: update_orca_preview(),
+        build_keyword_line=lambda: _build_keyword_line())
     _set_level = _level._set_level
     _apply_level = _level._apply_level
+    _on_level_change = _level._on_level_change
     def _build_output_block():
         lines = []
         if orca_print_mos.value:
@@ -991,36 +999,22 @@ def create_tab(ctx):
         return tuple(out)
 
     # -- MLIP pre-optimisation -------------------------------------------
+    # The lookups stay here: the tests monkeypatch them on this module.
+    def _mlip_paths(fresh=False):
+        return mlip_paths(state, resolve_progext, find_tool_executable,
+                          fresh=fresh)
+
+    _mlip_progext_usable = mlip_progext_usable
+
     # Path resolution is expensive -- resolve_progext may start a python --
     # so a path that was FOUND lives in the tab state and is not looked up on
     # every keystroke.  A path that was NOT found is never kept as an answer:
     # every tick, CHECK INP and SAVE (fresh=True) looks again, so a tool the
     # user installs while the dashboard runs is seen without a restart.
-    def _mlip_paths(fresh=False):
-        paths = state.get('mlip_paths') or {}
-        finders = {
-            'progext': lambda: resolve_progext('aimnet2'),
-            'xtb_cmd': lambda: find_tool_executable('xtb'),
-        }
-        usable = {
-            'progext': _mlip_progext_usable,
-            'xtb_cmd': lambda value: bool(value) and Path(value).exists(),
-        }
-        for key, find in finders.items():
-            if key not in paths or (fresh and not usable[key](paths[key])):
-                paths[key] = find()
-        state['mlip_paths'] = paths
-        return paths
-
     def _mlip_check(parsed, paths):
         """check() with the xtb this tab found, so a missing one is said."""
         return check(parsed, _input_structure_elements(),
                      xtb_cmd=paths.get('xtb_cmd'), xtb_known=True)
-
-    def _mlip_progext_usable(progext):
-        """Whether ProgExt names something that exists."""
-        return bool(progext) and Path(progext).is_absolute() \
-            and Path(progext).exists()
 
     _note = LevelNote(
         state=state, orca_level=orca_level, orca_level_note=orca_level_note,
@@ -1031,12 +1025,9 @@ def create_tab(ctx):
     _mlip_install_hint = _note._mlip_install_hint
     _mlip_note_text = _note._mlip_note_text
     _mlip_level_note_compose = _note._mlip_level_note_compose
-    # The %method / %goat planning, the block tracking and the planned worker
-    # count live in their own module (orca_builder_mlip_blocks): they are the
-    # MLIP half of the input and they were most of what kept this function
-    # over its size budget. Only the names the rest of the tab calls are kept
-    # here; the object itself is built below, where generate_orca_input --
-    # one of the callbacks it needs -- has been defined.
+    # The MLIP half of the input lives in orca_builder_mlip_blocks. Only the
+    # names the tab calls are kept here; the object is built below, where
+    # generate_orca_input has been defined.
     def _build_blocks():
         """The MLIP block builder over this tab's widgets and state."""
         blocks = GoatBlocks(
@@ -1054,9 +1045,7 @@ def create_tab(ctx):
             generate_orca_input=generate_orca_input,
             mlip_paths=_mlip_paths, mlip_progext_usable=_mlip_progext_usable,
             input_structure_elements=_input_structure_elements,
-            # Late-bound on purpose: these four are monkeypatched on this
-            # module by the tests, so the lookup must happen after the patch,
-            # not at the moment the builder is built.
+            # Late-bound: the tests monkeypatch these on this module.
             resolve_progext=lambda *a, **k: resolve_progext(*a, **k),
             detect_orca_mlips=lambda *a, **k: detect_orca_mlips(*a, **k),
             get_git_commit_info=lambda: get_git_commit_info())
@@ -1084,135 +1073,6 @@ def create_tab(ctx):
         plan = _goat_plan()
         return plan[0] if plan else orca_pal.value
 
-    def _build_geom_block():
-        """One %geom, carrying whatever wants to be in it.
-
-        ORCA reads one; two in an input is one of them silently thrown away.
-        A saddle search needs a Hessian to know which mode to climb, and the
-        editor's holds need a Constraints section, and both live here.
-        """
-        wants_ts = 'OPTTS' in str(orca_job_type.value or '').upper()
-        held = _build_constraints_block()
-        if orca_level.value == 'MLIP':
-            # Measured on real ORCA 6.1.1 (SLURM 9383659): Calc_Hess alone
-            # aborts in orca_propint -- both lines are required, in ONE block.
-            ts_lines = geom_lines(orca_job_type.value) \
-                if orca_job_type.value in MLIP_JOB_TYPES else []
-            if not ts_lines and not held:
-                # No Hessian lines and no holds: an empty "%geom\nend" is
-                # not written at all -- ORCA reads it, but a refresh that
-                # keeps inserting one accumulates blocks that mean nothing.
-                return ''
-            if held:
-                body = held.split('%geom Constraints\n', 1)
-                note = body[0] if len(body) == 2 else ''
-                inside = ['  Constraints'] + [
-                    line for line in body[1].splitlines()
-                    if line.strip() and line.strip() != 'end'] + ['  end'] \
-                    if len(body) == 2 else []
-                head = ''.join(f'\n  {line}\n' for line in ts_lines)
-                return note + '%geom\n' + head + '\n'.join(inside) + '\nend'
-            return '%geom\n' + ''.join(
-                f'  {line}\n' for line in ts_lines) + 'end'
-        if not wants_ts:
-            return held
-        note = ''
-        inside = []
-        if held:
-            # The notes come out with it; they are comment lines and belong
-            # above the block rather than inside it.
-            body = held.split('%geom Constraints\n', 1)
-            if len(body) == 2:
-                note = body[0]
-                inside = ['  Constraints'] + [
-                    line for line in body[1].splitlines()
-                    if line.strip() and line.strip() != 'end'] + ['  end']
-        # An initial Hessian, because a saddle search that does not know which
-        # mode to climb is an ordinary optimisation with a worse convergence
-        # criterion.  Recalculated every five steps: the mode being followed
-        # changes character as the structure moves, and a Hessian from the
-        # starting guess stops describing it.
-        return (note + '%geom\n  Calc_Hess true\n  Recalc_Hess 5\n'
-                + ('\n'.join(inside) + '\n' if inside else '') + 'end')
-
-    def _build_constraints_block():
-        """The coordinates held in the editor, in ORCA's own syntax.
-
-        Only the ones held exactly -- Hold in "fix" mode. A "pull" is a spring
-        the browser relaxes against while a structure is being dragged; it has
-        no counterpart in a geometry optimisation, and writing it as a
-        constraint would claim something nobody asked for.
-
-        The atom numbers are the ones on the atoms in the viewer: ORCA counts
-        from zero, and so does the numbering.
-        """
-        held = [c for c in (state.get('constraints') or [])
-                if c.get('mode') == 'fix']
-        if not held:
-            return ''
-        # And only the ones set on the structure this input actually reads.
-        # A held value names atoms by number and nothing else, so it means
-        # something about every structure with that many atoms: a C-C held at
-        # 1.700 A on a cyclobutane went into a benzene's input as
-        # "{ B 0 1 1.7000 C }", both being twelve atoms, and pulled an
-        # aromatic bond a third of an angstrom out of the ring.  There was a
-        # comment above it saying so, addressed to a program that does not
-        # read comments.  The element column is what tells two structures
-        # apart, and Hold writes it down with the value.
-        elsewhere = [c for c in held
-                     if c.get('structure')
-                     and tuple(c['structure']) != _input_structure_elements()]
-        held = [c for c in held if c not in elsewhere]
-        # A held value names atoms by number, and the numbers belong to the
-        # structure it was set on. Held between atoms 0 and 2 of a water and
-        # then asked of a two-atom CO, "{ B 0 2 1.5000 C }" reaches ORCA, which
-        # stops on it. Anything naming an atom this input does not have is left
-        # out and said out loud rather than written down.
-        reads = _input_structure_atom_count()
-        dropped = 0
-        if reads:
-            keep = [c for c in held
-                    if all(0 <= int(i) < reads for i in (c.get('atoms') or []))]
-            dropped = len(held) - len(keep)
-            held = keep
-        if not held:
-            said = ''
-            if elsewhere:
-                blocks = state.get('xyz_blocks') or []
-                reads = blocks[0][0] if blocks else 'this structure'
-                said += (f'# {len(elsewhere)} held value(s) were set on another '
-                         f'structure and are left out:\n'
-                         f'# this input reads {reads}. Hold them again while '
-                         f'that one is on screen.\n')
-            if dropped:
-                said += (f'# {dropped} held value(s) name atoms this structure '
-                         f'does not have, and are left out.\n')
-            return said
-        lines = []
-        for entry in held:
-            word, wanted = _ORCA_CONSTRAINT.get(entry.get('kind'), ('', 0))
-            atoms = list(entry.get('atoms') or [])
-            if not word or len(atoms) != wanted:
-                continue
-            lines.append('    { %s %s %.4f C }' % (
-                word, ' '.join(str(int(i)) for i in atoms),
-                float(entry.get('value') or 0.0)))
-        if not lines:
-            return ''
-        note = ''
-        if elsewhere:
-            blocks = state.get('xyz_blocks') or []
-            reads = blocks[0][0] if blocks else 'this structure'
-            note = (f'# {len(elsewhere)} held value(s) were set on another '
-                    f'structure and are left out:\n'
-                    f'# this input reads {reads}. Hold them again while that '
-                    f'one is on screen.\n')
-        note += _unstamped_note(held)
-        if dropped:
-            note += (f'# {dropped} more held value(s) name atoms this structure '
-                     f'does not have, and are left out.\n')
-        return note + '%geom Constraints\n' + '\n'.join(lines) + '\n  end\nend'
-
     def generate_orca_input():
         keyword_line = _build_keyword_line()
         pal_block = f'%pal\n  nprocs {_pal_nprocs()}\nend'
@@ -1234,13 +1094,20 @@ def create_tab(ctx):
         inp += f'\n{coord_block}\n'
         return inp
 
-    # generate_orca_input is defined (it is one of the callbacks the block
-    # builder needs), so the builder can be built and its methods bound to
-    # the names the rest of this function calls.
+    # The %geom / %constraints half, with the input it belongs to.
+    _input_blocks = InputBlocks(
+        state=state, orca_level=orca_level, orca_job_type=orca_job_type,
+        input_structure_elements=lambda: _input_structure_elements(),
+        input_structure_atom_count=lambda: _input_structure_atom_count(),
+        unstamped_note=lambda held: _unstamped_note(held),
+        orca_constraint=_ORCA_CONSTRAINT)
+    _build_geom_block = _input_blocks._build_geom_block
+    _build_constraints_block = _input_blocks._build_constraints_block
+
+    # generate_orca_input exists now, so the block builder can be built.
     _blocks = _build_blocks()
     _blocks_object = _blocks['_object']
-    # The pre-optimisation display reads the same paths, verdict and note
-    # text as the blocks, so it lives with them.
+    # The pre-optimisation display, with the blocks it reads.
     _mlip_show = _blocks_object._mlip_show
     _mlip_fill_box = _blocks_object._mlip_fill_box
     _mlip_on_toggle = _blocks_object._mlip_on_toggle
@@ -3032,25 +2899,6 @@ def create_tab(ctx):
     orca_job_name.observe(_mlip_refresh, names='value')
     orca_mlip_preopt.observe(_mlip_on_toggle, names='value')
 
-    def _on_level_change(change=None):
-        new_level = change.get('new') if isinstance(change, dict) else None
-        if not new_level or state.get('is_resetting'):
-            return
-        _set_level(new_level)
-        # A hand-written '!' line stays the user's own (existing rule); say
-        # so, otherwise the switch looks like it did nothing. The warning
-        # travels in the one-shot extra key: the compose after the preview
-        # rebuild shows it once, with everything else.
-        last_auto = state.get('last_auto_keywords')
-        current = orca_preview.value.strip()
-        if current:
-            m = re.search(r'^(!.*)$', current, re.MULTILINE)
-            if m and last_auto and not m.group(1).startswith(last_auto):
-                state['mlip_level_note_extra'] = (
-                                 'Level changed, but the hand-written '
-                                 'keyword line was kept.')
-        update_orca_preview()
-        state['last_auto_keywords'] = _build_keyword_line()
     orca_level.observe(_on_level_change, names='value')
     orca_mol_prev_btn.on_click(on_mol_prev)
     orca_mol_next_btn.on_click(on_mol_next)
@@ -3144,7 +2992,7 @@ def create_tab(ctx):
         ),
     )
 
-    # Save / load / delete of a job template, in their own module.
+    # Save / load / delete of a job template.
     _templates = Templates(
         state=state, widgets=widgets, template_fields=_TEMPLATE_FIELDS,
         load_orca_templates=lambda: load_orca_templates(),
