@@ -228,26 +228,36 @@ def _repo_root() -> Path:
     return Path(__file__).resolve().parent.parent.parent
 
 
-def _probe_choice(stage_script: Path, job_dir: Path) -> tuple[str, str]:
+def _probe_choice(stage_script: Path, job_dir: Path,
+                  account: str | None = None) -> tuple[str, str]:
     """(choice, reason): choice '' means nothing could be probed, and the
-    reason says why ('delfin not importable: ...' / 'probe failed: ...')."""
+    reason says why ('delfin not importable: ...' / 'probe failed: ...').
+    The account travels with the probe so its answer matches the real
+    submit; None leaves the probe account-free."""
     try:
         try:
             from delfin.slurm_submit import choose_partitions
         except ImportError:
-            sys.path.insert(0, str(_repo_root()))
+            root = _repo_root()
+            if not (root / "delfin" / "slurm_submit.py").is_file():
+                return "", ("delfin not importable: "
+                            f"no delfin/slurm_submit.py next to {__file__}")
+            sys.path.insert(0, str(root))
             from delfin.slurm_submit import choose_partitions
     except Exception as e:
         return "", f"delfin not importable: {e}"
     try:
-        return choose_partitions(str(stage_script), job_dir, sbatch="sbatch"), ""
+        resource_args = [f"--account={account}"] if account else []
+        return choose_partitions(str(stage_script), job_dir, sbatch="sbatch",
+                                 resource_args=resource_args), ""
     except SystemExit:
         raise
     except Exception as e:
         return "", f"probe failed: {e}"
 
 
-def stage_partition(stage_script: Path, job_dir: Path, manual: str | None):
+def stage_partition(stage_script: Path, job_dir: Path, manual: str | None,
+                    account: str | None = None):
     """The -p value for one stage, with where it came from.
 
     Returns (partition, source, note): source is 'manual' (--partition),
@@ -257,7 +267,7 @@ def stage_partition(stage_script: Path, job_dir: Path, manual: str | None):
     """
     if manual:
         return manual, "manual", ""
-    chosen, reason = _probe_choice(stage_script, job_dir)
+    chosen, reason = _probe_choice(stage_script, job_dir, account)
     if chosen:
         return chosen, "auto", ""
     print(f"WARNING: no partition candidate for {stage_script.name}; "
@@ -307,9 +317,9 @@ def submit(args):
     manual = args.partition or st.get("partition") or None
     if manual == "auto":
         manual = None
-    pgxtb, src_g, note_g = stage_partition(root / "run_gxtb.sbatch", root, manual)
-    psp, src_s, note_s = stage_partition(root / "run_sp.sbatch", root, manual)
-    pcol, src_c, note_c = stage_partition(root / "collect.sbatch", root, manual)
+    pgxtb, src_g, note_g = stage_partition(root / "run_gxtb.sbatch", root, manual, st.get("account"))
+    psp, src_s, note_s = stage_partition(root / "run_sp.sbatch", root, manual, st.get("account"))
+    pcol, src_c, note_c = stage_partition(root / "collect.sbatch", root, manual, st.get("account"))
     parts = {"gxtb": (pgxtb, src_g, note_g), "sp": (psp, src_s, note_s),
              "collect": (pcol, src_c, note_c)}
     g = run_capture(["sbatch", "--parsable", "-p", pgxtb, *account,
