@@ -154,6 +154,26 @@ class _BaseClient:
     #: provider kit/ollama/openai whatever ``backend`` says.
     supplies_session_id: bool = False
 
+    #: True for a client that carries OpenAI ``image_url`` content parts
+    #: to its endpoint. A property of the wire format the built client
+    #: speaks, so it is read from the client and never from the provider
+    #: name: blablador speaks the same format as kit, and the codex CLI
+    #: client is built for provider ``openai`` but takes text only.
+    accepts_image_parts: bool = False
+
+    #: True for a client whose conversation lives in one persistent
+    #: process that keeps its first system prompt across turns, so stable
+    #: prompt sections may be injected once (prompt_loader).
+    keeps_system_prompt: bool = False
+
+    def capability_endpoint(self) -> tuple[str, str]:
+        """``(base_url, api_key)`` a capability probe for this client's
+        model authenticates with; ``""`` where the client has none."""
+        inner = getattr(self, "client", None)
+        base = (str(getattr(inner, "base_url", "") or "")
+                if inner is not None else "")
+        return base, str(getattr(self, "_api_key", "") or "")
+
     def preset_session_id(self, session_id: str) -> bool:
         """Take ``session_id`` as the id of the conversation not begun yet.
 
@@ -309,6 +329,7 @@ class CLIClient(_BaseClient):
 
     DEFAULT_MODEL = "sonnet"
     supplies_session_id = True          # emits a session_init event
+    keeps_system_prompt = True         # one long-lived CLI process
 
     def __init__(self, model: str = "", claude_path: str = "",
                  permission_mode: str = "", cwd: str = "",
@@ -994,93 +1015,10 @@ class APIClient(_BaseClient):
                 "budget_tokens": thinking_budget,
             }
 
-        _in_thinking = False
-        _in_tool_use = False
-        _tool_name = ""
-        _tool_input_chunks: list[str] = []
-        _total_in = 0
-        _total_out = 0
-
-        with self.client.messages.stream(**kwargs) as stream:
-            for event in stream:
-                etype = getattr(event, "type", "")
-
-                if etype == "message_start":
-                    usage = getattr(
-                        getattr(event, "message", None), "usage", None
-                    )
-                    if usage:
-                        _total_in = getattr(usage, "input_tokens", 0)
-                        cache_creation = getattr(usage, "cache_creation_input_tokens", 0)
-                        cache_read = getattr(usage, "cache_read_input_tokens", 0)
-                        _total_in += cache_creation + cache_read
-                        yield StreamEvent(
-                            type="message_start",
-                            input_tokens=_total_in,
-                            cached_tokens=cache_read,
-                        )
-
-                elif etype == "content_block_start":
-                    block = getattr(event, "content_block", None)
-                    block_type = getattr(block, "type", "") if block else ""
-                    if block_type == "thinking":
-                        _in_thinking = True
-                    elif block_type == "tool_use":
-                        _in_tool_use = True
-                        _tool_name = getattr(block, "name", "")
-                        _tool_input_chunks.clear()
-
-                elif etype == "content_block_delta":
-                    delta = getattr(event, "delta", None)
-                    if not delta:
-                        continue
-                    delta_type = getattr(delta, "type", "")
-                    if delta_type == "text_delta":
-                        yield StreamEvent(
-                            type="text_delta",
-                            text=getattr(delta, "text", ""),
-                        )
-                    elif delta_type == "thinking_delta":
-                        yield StreamEvent(
-                            type="thinking_delta",
-                            text=getattr(delta, "thinking", ""),
-                        )
-                    elif delta_type == "input_json_delta":
-                        _tool_input_chunks.append(
-                            getattr(delta, "partial_json", "")
-                        )
-
-                elif etype == "content_block_stop":
-                    if _in_thinking:
-                        _in_thinking = False
-                    if _in_tool_use:
-                        _in_tool_use = False
-                        tool_input = "".join(_tool_input_chunks)
-                        yield StreamEvent(
-                            type="tool_use",
-                            tool_name=_tool_name,
-                            tool_input=tool_input,
-                        )
-                        _tool_name = ""
-                        _tool_input_chunks.clear()
-
-                elif etype == "message_delta":
-                    usage = getattr(event, "usage", None)
-                    out_tokens = (
-                        getattr(usage, "output_tokens", 0) if usage else 0
-                    )
-                    _total_out = out_tokens
-                    cost = self._estimate_cost(_total_in, _total_out)
-                    yield StreamEvent(
-                        type="message_delta",
-                        output_tokens=out_tokens,
-                        stop_reason=(
-                            getattr(event.delta, "stop_reason", None)
-                            if hasattr(event, "delta")
-                            else None
-                        ),
-                        cost_usd=cost,
-                    )
+        from .stream_contract import anthropic_events
+        yield from anthropic_events(
+            lambda: self.client.messages.stream(**kwargs),
+            self._estimate_cost)
 
 
 # ---------------------------------------------------------------------------
@@ -35484,6 +35422,8 @@ class OpenAIClient(_BaseClient):
     # copies them into the history after the turn (turn_history.py).
     KEEPS_TOOL_HISTORY = True
 
+    accepts_image_parts = True
+
     # reasoning_effort is read from self.effort on every request.
     EFFORT_PER_REQUEST = True
 
@@ -36292,6 +36232,16 @@ class OpenAIClient(_BaseClient):
         return pricing.cost_usd(self.model, self._provider,
                                 input_tokens, output_tokens) or 0.0
 
+    def _closing_delta(self, total_in: int, total_out: int, cached: int,
+                       stop_reason: str) -> StreamEvent:
+        """The final ``message_delta`` of a turn: its tokens, its cost and
+        the reason it ended."""
+        return StreamEvent(
+            type="message_delta", input_tokens=total_in,
+            output_tokens=total_out,
+            cost_usd=self._estimate_cost(total_in, total_out),
+            cached_tokens=cached, stop_reason=stop_reason)
+
     def stream_message(
         self,
         system: str,
@@ -37092,11 +37042,8 @@ class OpenAIClient(_BaseClient):
                     "\n⏹️ Stopped. The rounds completed so far are kept; "
                     "send a message to continue from here."
                     + _lost + _changed + "\n"))
-                yield StreamEvent(
-                    type="message_delta",
-                    input_tokens=_total_in, output_tokens=_total_out,
-                    cost_usd=self._estimate_cost(_total_in, _total_out),
-                    cached_tokens=_total_cached, stop_reason="stopped")
+                yield self._closing_delta(
+                    _total_in, _total_out, _total_cached, "stopped")
                 return
             # The model this round will actually be sent to. Everything
             # derived from it was resolved before the first round; a switch
@@ -37155,12 +37102,8 @@ class OpenAIClient(_BaseClient):
                     "stopped. The work done so far is kept — raise "
                     "agent.token_hard_limit_in or send 'continue' to go "
                     "on.\n"))
-                yield StreamEvent(
-                    type="message_delta",
-                    input_tokens=_total_in, output_tokens=_total_out,
-                    cost_usd=self._estimate_cost(_total_in, _total_out),
-                    cached_tokens=_total_cached,
-                    stop_reason="token_cap")
+                yield self._closing_delta(
+                    _total_in, _total_out, _total_cached, "token_cap")
                 return
             # The RUN's ceilings (wall clock, spend, tokens), between
             # rounds: a one-turn unattended run never reaches the gate the
@@ -37177,11 +37120,8 @@ class OpenAIClient(_BaseClient):
                     "so far are kept and the session is saved — raise "
                     f"{_setting} (or the matching flag) or start a new run "
                     "to continue.\n"))
-                yield StreamEvent(
-                    type="message_delta",
-                    input_tokens=_total_in, output_tokens=_total_out,
-                    cost_usd=self._estimate_cost(_total_in, _total_out),
-                    cached_tokens=_total_cached, stop_reason=_ceiling)
+                yield self._closing_delta(
+                    _total_in, _total_out, _total_cached, _ceiling)
                 return
             # Semantic context editing: once accumulated tool output over
             # this loop grows large, elide the OLDEST tool results (keep
@@ -37220,11 +37160,8 @@ class OpenAIClient(_BaseClient):
                     "\n⚠️ This turn generated an unusually large amount of "
                     "output and was stopped as a safety backstop. Send "
                     "'continue' to resume if this was intended.\n"))
-                yield StreamEvent(
-                    type="message_delta",
-                    input_tokens=_total_in, output_tokens=_total_out,
-                    cost_usd=self._estimate_cost(_total_in, _total_out),
-                    cached_tokens=_total_cached, stop_reason="max_turn_output")
+                yield self._closing_delta(
+                    _total_in, _total_out, _total_cached, "max_turn_output")
                 return
             kwargs: dict[str, Any] = {
                 "model": self.model,
@@ -37420,14 +37357,8 @@ class OpenAIClient(_BaseClient):
                         if _SlotWaitCancelled is None or not isinstance(
                                 _gate_exc, _SlotWaitCancelled):
                             raise
-                        yield StreamEvent(
-                            type="message_delta",
-                            input_tokens=_total_in,
-                            output_tokens=_total_out,
-                            cost_usd=self._estimate_cost(
-                                _total_in, _total_out),
-                            cached_tokens=_total_cached,
-                            stop_reason="stopped")
+                        yield self._closing_delta(
+                            _total_in, _total_out, _total_cached, "stopped")
                         return
                 if _gslot.gate is not None and _gslot.gate.wait_notice:
                     yield StreamEvent(type="notice", text=(
@@ -37546,6 +37477,17 @@ class OpenAIClient(_BaseClient):
                             finish_reason = choice.finish_reason
                 finally:
                     stream.close()
+                # Output but no finish_reason: the stream was cut before its
+                # end (the SDK drops a half frame silently) and the turn ends
+                # in an error. No output at all goes to the empty-round retry.
+                if (finish_reason is None and (_text_chunks or _tool_calls)
+                        and not self._stop_was_requested()
+                        and not getattr(self, "_stop_requested", False)):
+                    from .stream_contract import STREAM_CUT_TEXT, ended_early
+                    yield from ended_early(self._closing_delta(
+                        _total_in, _total_out, _total_cached, "stream_cut"),
+                        STREAM_CUT_TEXT, "transient_api")
+                    return
                 # A response was streamed to the end: record its first-byte
                 # time on the holder so the `finally` below reports a quick
                 # success to the shared adaptive limit.
@@ -37560,11 +37502,8 @@ class OpenAIClient(_BaseClient):
                     yield StreamEvent(type="notice", text=(
                         "\n⏹️ Stopped while waiting for the endpoint. "
                         "Nothing was produced; send a message to continue.\n"))
-                    yield StreamEvent(
-                        type="message_delta",
-                        input_tokens=_total_in, output_tokens=_total_out,
-                        cost_usd=self._estimate_cost(_total_in, _total_out),
-                        cached_tokens=_total_cached, stop_reason="stopped")
+                    yield self._closing_delta(
+                        _total_in, _total_out, _total_cached, "stopped")
                     return
                 _quota = _quota_429_reset(str(_stream_exc), now=time.time())
                 if _quota is not None:
@@ -37606,14 +37545,9 @@ class OpenAIClient(_BaseClient):
                         while _remaining > 0:
                             if self._stop_was_requested() or getattr(
                                     self, "_stop_requested", False):
-                                yield StreamEvent(
-                                    type="message_delta",
-                                    input_tokens=_total_in,
-                                    output_tokens=_total_out,
-                                    cost_usd=self._estimate_cost(
-                                        _total_in, _total_out),
-                                    cached_tokens=_total_cached,
-                                    stop_reason="stopped")
+                                yield self._closing_delta(
+                                    _total_in, _total_out, _total_cached,
+                                    "stopped")
                                 return
                             _ceiling_hit = self._run_ceiling_reached(
                                 self._estimate_cost(_total_in, _total_out),
@@ -37626,14 +37560,9 @@ class OpenAIClient(_BaseClient):
                                     "turn stops here and the run starts "
                                     "no new work. Nothing was lost; the "
                                     "next run continues.\n"))
-                                yield StreamEvent(
-                                    type="message_delta",
-                                    input_tokens=_total_in,
-                                    output_tokens=_total_out,
-                                    cost_usd=self._estimate_cost(
-                                        _total_in, _total_out),
-                                    cached_tokens=_total_cached,
-                                    stop_reason="quota_wait_exceeds_budget")
+                                yield self._closing_delta(
+                                    _total_in, _total_out, _total_cached,
+                                    "quota_wait_exceeds_budget")
                                 return
                             # 0.25 s sub-slices: a stop/pause must be honored
                             # within ~1 s, and 4 sub-slices still make one
@@ -37645,14 +37574,8 @@ class OpenAIClient(_BaseClient):
                         # can land): still no retry on a stopped turn.
                         if self._stop_was_requested() or getattr(
                                 self, "_stop_requested", False):
-                            yield StreamEvent(
-                                type="message_delta",
-                                input_tokens=_total_in,
-                                output_tokens=_total_out,
-                                cost_usd=self._estimate_cost(
-                                    _total_in, _total_out),
-                                cached_tokens=_total_cached,
-                                stop_reason="stopped")
+                            yield self._closing_delta(
+                                _total_in, _total_out, _total_cached, "stopped")
                             return
                     continue
                 if not _is_stream_unsupported_error(_stream_exc):

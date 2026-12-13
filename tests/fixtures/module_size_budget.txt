@@ -4,11 +4,11 @@
 # 300 lines needs a row; every number may only go DOWN. Lower a row when its
 # item shrinks; never raise one -- extract code instead.
 # Columns are TAB-separated: kind, lines, name.
-module	40440	delfin/agent/api_client.py
-module	10576	delfin/agent/engine.py
+module	40363	delfin/agent/api_client.py
+module	10571	delfin/agent/engine.py
 module	9176	delfin/agent/cli.py
 module	7408	delfin/agent/office.py
-module	6344	delfin/agent/subagents.py
+module	6342	delfin/agent/subagents.py
 module	4500	delfin/agent/swarm/land.py
 module	3741	delfin/agent/repl.py
 module	4326	delfin/agent/benchmark.py
@@ -41,7 +41,7 @@ module	1583	delfin/agent/swarm/branch_cage.py
 module	1512	delfin/agent/repl_render.py
 module	1511	delfin/agent/bench_gate.py
 module	1510	delfin/agent/model_capabilities.py
-function	3487	delfin/agent/api_client.py::OpenAIClient.stream_message
+function	3460	delfin/agent/api_client.py::OpenAIClient.stream_message
 function	2198	delfin/agent/cli.py::build_parser
 function	1793	delfin/agent/engine.py::AgentEngine.stream_response
 function	1372	delfin/agent/api_client.py::_DocToolExecutor._run_permission_gate

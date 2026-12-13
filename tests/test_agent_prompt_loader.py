@@ -441,7 +441,13 @@ def test_engine_marks_only_claude_cli_backend_stateful(agent_tree):
     from unittest.mock import MagicMock, patch
     from delfin.agent.engine import AgentEngine
 
-    with patch("delfin.agent.engine.create_client", return_value=MagicMock()):
+    # The flag is read from the client that was built (its class declares
+    # keeps_system_prompt), so each fake states what its real class says.
+    cli_client, api_client = MagicMock(), MagicMock()
+    cli_client.keeps_system_prompt = True
+    api_client.keeps_system_prompt = False
+    with patch("delfin.agent.engine.create_client",
+               side_effect=[cli_client, api_client]):
         cli = AgentEngine(
             repo_dir=agent_tree, backend="cli", provider="claude",
             mode="quick", pack_dir=agent_tree,
@@ -452,6 +458,17 @@ def test_engine_marks_only_claude_cli_backend_stateful(agent_tree):
         )
     assert cli.loader.stateful_backend is True
     assert api.loader.stateful_backend is False
+    # A bare mock answers every attribute; it must not read as stateful.
+    with patch("delfin.agent.engine.create_client", return_value=MagicMock()):
+        bare = AgentEngine(
+            repo_dir=agent_tree, backend="cli", provider="claude",
+            mode="quick", pack_dir=agent_tree,
+        )
+    assert bare.loader.stateful_backend is False
+    from delfin.agent import api_client as _api
+    assert _api.CLIClient.keeps_system_prompt is True
+    assert _api.CodexCLIClient.keeps_system_prompt is False
+    assert _api.OpenAIClient.keeps_system_prompt is False
 
 
 # ---------------------------------------------------------------------------
