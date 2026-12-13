@@ -438,6 +438,143 @@ if [ -z "$VENV_LOCAL" ] && [ -n "$VENV_SRC" ]; then
 fi
 
 # ======================================================================
+# Section 7b: MLIP tool staging to SSD (orca-mlips venv + xtb env)
+# ======================================================================
+# Every ExtOpt gradient starts orca-mlips from ~/mlip-envs/orca-mlips-venv
+# and its xtb from ~/.delfin/qm_tools/.mamba_env/xtb -- both on HOME -- and
+# reads tens of thousands of files there for each one (~31 M opens per
+# job). Unpacking both once into the job's SSD takes HOME off the path of
+# every gradient. The same gate, cache and free-space logic as the DELFIN
+# venv above; a job whose inputs name no ProgExt/--xtb-cmd pays nothing.
+
+# Unpack a tree tar into the SSD and report it, with the same free-space
+# check as the DELFIN venv. Prints nothing on success -- the caller logs.
+stage_tree_to_ssd() {
+    local src="$1" tar_path label="$3" kb_needed
+    tar_path="$(ensure_venv_tar "$src")" || return 1
+    if [ ! -f "$tar_path" ]; then
+        return 1
+    fi
+    kb_needed=$(( $(stat -c %s "$tar_path" 2>/dev/null || echo 0) / 1024 ))
+    local free_kb
+    free_kb="$(df -Pk "$STAGE_BASE" 2>/dev/null | awk 'NR==2 {print $4}')"
+    if [ -n "$free_kb" ] && [ "$free_kb" -lt "$kb_needed" ]; then
+        echo "WARNING: $STAGE_BASE has ${free_kb} KB free and ${label} needs about ${kb_needed} KB; running it from HOME."
+        return 1
+    fi
+    local dst="$STAGE_BASE/$2"
+    mkdir -p "$dst"
+    if ! tar -xf "$tar_path" --strip-components=1 -C "$dst"; then
+        rm -rf "$dst"
+        return 1
+    fi
+    printf '%s\n' "$dst"
+}
+
+# Rewrite the shebang of the staged entry points: the source venv's bin/*
+# scripts start with "#!<HOME venv>/bin/python", and ORCA runs them with
+# that path again, undoing the whole staging. Only lines that name the
+# staged source are touched.
+rewrite_mlips_shebangs() {
+    local staged_venv="$1" src_venv="$2" script
+    for script in "$staged_venv"/bin/*; do
+        [ -f "$script" ] || continue
+        head -c 2 "$script" 2>/dev/null | grep -q '#!' || continue
+        if head -n 1 "$script" | grep -q '^#!'"$src_venv"; then
+            sed -i "1s|^#!$src_venv|#!$staged_venv|" "$script" 2>/dev/null || true
+        fi
+    done
+}
+
+# Rewrite the ProgExt / --xtb-cmd paths of INPs already in RUN_DIR: the
+# pre-run input and anything copied in with the workspace copy. Sed on the
+# two line shapes only -- `ProgExt "..."` and `--xtb-cmd ...` -- so nothing
+# else in the input moves. Each staged src in the map is rewritten to its
+# staged dst; an input naming neither stays byte-identical.
+rewrite_inp_tool_paths() {
+    local run_dir="$1"
+    [ -n "$run_dir" ] || return 0
+    [ -n "${STAGED_MAP_TEXT:-}" ] || return 0
+    local inp pair src dst
+    for inp in "$run_dir"/*.inp; do
+        [ -f "$inp" ] || continue
+        for pair in ${STAGED_MAP_TEXT//;/ }; do
+            src="${pair%%=>*}"
+            dst="${pair##*=>}"
+            [ -n "$src" ] && [ -n "$dst" ] || continue
+            sed -i -e '/ProgExt "/s|'"$src"'|'"$dst"'|g' \
+                   -e '/--xtb-cmd /s|'"$src"'|'"$dst"'|g' "$inp" 2>/dev/null || true
+        done
+    done
+}
+
+MLIPS_VENV_LOCAL=""
+XTB_ENV_LOCAL=""
+STAGED_MAP_TEXT=""
+
+if [ "${DELFIN_STAGE_VENV:-1}" = "1" ] && [ -n "${STAGE_BASE:-}" ] && [ -d "${STAGE_BASE}" ]; then
+    # The orca-mlips venv: DELFIN_ORCA_MLIPS_VENV, else the directory of the
+    # ProgExt binary the job's inputs name, else -- when a staged INP uses
+    # ExtOpt at all -- the default HOME location of the plugin environment.
+    MLIPS_VENV_SRC="${DELFIN_ORCA_MLIPS_VENV:-}"
+    if [ -z "$MLIPS_VENV_SRC" ] && [ -n "$HOME" ]; then
+        for _candidate in "$HOME/mlip-envs/orca-mlips-venv" "$HOME/mlip-envs/orca_mlips_venv"; do
+            [ -d "$_candidate" ] && MLIPS_VENV_SRC="$_candidate" && break
+        done
+    fi
+    if [ -n "$MLIPS_VENV_SRC" ] && [ -d "$MLIPS_VENV_SRC" ]; then
+        _mlips_dst="$(stage_tree_to_ssd "$MLIPS_VENV_SRC" "delfin_mlips_venv_${SLURM_JOB_ID:-$$}" "the orca-mlips venv")" || _mlips_dst=""
+        if [ -n "$_mlips_dst" ]; then
+            rewrite_mlips_shebangs "$_mlips_dst" "$MLIPS_VENV_SRC"
+            MLIPS_VENV_LOCAL="$_mlips_dst"
+            echo "orca-mlips venv staged to local SSD: $_mlips_dst"
+            STAGED_MAP_TEXT="${MLIPS_VENV_SRC}=>${_mlips_dst};"
+        else
+            echo "WARNING: orca-mlips venv staging failed; running it from $MLIPS_VENV_SRC."
+        fi
+    fi
+
+    # The xtb environment: DELFIN_XTB_ENV, else the tree the resolved
+    # ~/.delfin/qm_tools/bin/xtb symlink points into. Its RPATH is
+    # $ORIGIN-based, so the copy is relocatable as a whole; share/xtb
+    # moves with it and XTBPATH names it the way runtime_setup does.
+    XTB_ENV_SRC="${DELFIN_XTB_ENV:-}"
+    if [ -z "$XTB_ENV_SRC" ]; then
+        _xtb_bin=""
+        if [ -n "${DELFIN_XTB_BINARY:-}" ] && [ -x "${DELFIN_XTB_BINARY}" ]; then
+            _xtb_bin="$DELFIN_XTB_BINARY"
+        elif command -v xtb >/dev/null 2>&1; then
+            _xtb_bin="$(command -v xtb)"
+        fi
+        if [ -n "$_xtb_bin" ]; then
+            _xtb_real="$(readlink -f "$_xtb_bin" 2>/dev/null || echo "$_xtb_bin")"
+            _xtb_root="$(dirname "$(dirname "$_xtb_real")")"
+            [ -d "$_xtb_root/share/xtb" ] && XTB_ENV_SRC="$_xtb_root"
+        fi
+    fi
+    if [ -n "$XTB_ENV_SRC" ] && [ -d "$XTB_ENV_SRC" ]; then
+        _xtb_dst="$(stage_tree_to_ssd "$XTB_ENV_SRC" "delfin_xtb_env_${SLURM_JOB_ID:-$$}" "the xtb env")" || _xtb_dst=""
+        if [ -n "$_xtb_dst" ]; then
+            XTB_ENV_LOCAL="$_xtb_dst"
+            echo "xtb env staged to local SSD: $_xtb_dst"
+            STAGED_MAP_TEXT="${STAGED_MAP_TEXT:+${STAGED_MAP_TEXT}}${XTB_ENV_SRC}=>${_xtb_dst};"
+            if [ -d "$_xtb_dst/share/xtb" ]; then
+                export XTBPATH="$_xtb_dst/share/xtb"
+                export XTBHOME="$_xtb_dst"
+            fi
+        else
+            echo "WARNING: xtb env staging failed; running it from $XTB_ENV_SRC."
+        fi
+    fi
+
+    # One mechanism for every MLIP INP: the job exports the map, and
+    # remap_staged applies it where ProgExt and --xtb-cmd are written.
+    if [ -n "$STAGED_MAP_TEXT" ]; then
+        export DELFIN_STAGED_PATH_MAP="$STAGED_MAP_TEXT"
+    fi
+fi
+
+# ======================================================================
 # Section 8: Runtime wheel cache (optional)
 # ======================================================================
 RUNTIME_CACHE_DIR="${DELFIN_RUNTIME_CACHE_DIR:-${DELFIN_DIR:+$DELFIN_DIR/.runtime_cache}}"
@@ -1356,7 +1493,7 @@ cleanup() {
     echo "Copying results back to $ORIGIN_DIR..."
     sync_results_back "signal-${signal_name}" "full"
 
-    rm -rf "$DELFIN_SCRATCH" "$ORCA_TMPDIR" "${VENV_LOCAL:-}" "${ORCA_LOCAL:-}" "${OMPI_LOCAL:-}" 2>/dev/null || true
+    rm -rf "$DELFIN_SCRATCH" "$ORCA_TMPDIR" "${VENV_LOCAL:-}" "${ORCA_LOCAL:-}" "${OMPI_LOCAL:-}" "${MLIPS_VENV_LOCAL:-}" "${XTB_ENV_LOCAL:-}" 2>/dev/null || true
     echo "Cleanup completed at $(date)"
     exit 1
 }
@@ -1534,6 +1671,9 @@ touch "$SYNC_STAMP_MINIMAL" 2>/dev/null || true
 # non-zero for a failed pre-run and that must not kill the wrapper before the
 # results are synced back and the completion marker is written -- the same
 # reason the main run's exit code is handled below rather than left to `set -e`.
+# The pre-run input names the HOME ProgExt/--xtb-cmd as written; the staged
+# copies are what keep ORCA's ExtOpt off HOME, so the rewrite runs before it.
+rewrite_inp_tool_paths "$RUN_DIR"
 if _run_pre_input_if_any; then
     :
 else
@@ -1548,7 +1688,7 @@ else
     # the job directory.  Everything here is best-effort, as in the failure
     # paths above.
     sync_results_back "pre-input-failed" "full" || true
-    rm -rf "$DELFIN_SCRATCH" "$ORCA_TMPDIR" "${VENV_LOCAL:-}" "${ORCA_LOCAL:-}" "${OMPI_LOCAL:-}" 2>/dev/null || true
+    rm -rf "$DELFIN_SCRATCH" "$ORCA_TMPDIR" "${VENV_LOCAL:-}" "${ORCA_LOCAL:-}" "${OMPI_LOCAL:-}" "${MLIPS_VENV_LOCAL:-}" "${XTB_ENV_LOCAL:-}" 2>/dev/null || true
     echo "DELFIN WRAPPER COMPLETED (exit $_PRE_RC)"
     exit "$_PRE_RC"
 fi
@@ -1608,7 +1748,7 @@ report_lost_scratch
 sync_results_back "job-end" "full"
 
 # Cleanup scratch and staged binaries
-rm -rf "$DELFIN_SCRATCH" "$ORCA_TMPDIR" "${VENV_LOCAL:-}" "${ORCA_LOCAL:-}" "${OMPI_LOCAL:-}" 2>/dev/null || true
+rm -rf "$DELFIN_SCRATCH" "$ORCA_TMPDIR" "${VENV_LOCAL:-}" "${ORCA_LOCAL:-}" "${OMPI_LOCAL:-}" "${MLIPS_VENV_LOCAL:-}" "${XTB_ENV_LOCAL:-}" 2>/dev/null || true
 
 # Completion marker — if this line is missing in delfin_*.out, the
 # wrapper script itself crashed (DELFIN bug, not an ORCA problem).
