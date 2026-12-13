@@ -36,7 +36,8 @@ from delfin.utils import get_git_commit_info
 from delfin.agent.state_file import write_json_atomic
 from .mlip_method import (
     LEVELS, MLIP_MODELS, MLIP_JOB_TYPES,
-    check_method, ext_params, geom_lines, goat_block, goat_plan,
+    check_method, ext_params, geom_lines, goat_block, goat_plan, goat_workers,
+    MLIP_CPU_WORKER_CAP,
     keyword_line as mlip_keyword_line, method_block,
     provenance as mlip_method_provenance, solvent_params,
 )
@@ -1372,6 +1373,82 @@ def create_tab(ctx):
             return ''
         return (f'# Held in the editor on {blocks[shown][0]}, while this\n'
                 f'# input reads {blocks[0][0]}. Check the atom numbers.\n')
+
+    def _block_in_text(name, text):
+        """The ``%<name>`` block of *text*, or '' when it carries none."""
+        m = re.search(rf'%{name}\b.*?\nend|%{name}\b.*?end', str(text or ''),
+                      flags=re.DOTALL | re.IGNORECASE)
+        return m.group(0) if m else ''
+
+    def _block_body(block):
+        """*block* without blank lines, for comparing two of them by content."""
+        return '\n'.join(line for line in str(block or '').splitlines()
+                         if line.strip())
+
+    def _adopt_stored_blocks_as_auto():
+        """Mark a stored body's generated blocks as the tab's own.
+
+        A template's ``inp_body`` is the preview it was saved from, so the
+        ``%method`` / ``%goat`` in it was written by this tab unless the user
+        typed one.  A block that is what this tab generates for *some* job of
+        the stored level is a leftover of the settings the template was saved
+        with -- a ``%goat`` left at OPT, a ``%method`` left at DFT -- and not
+        hand work, so it is recorded as auto and the next job-type or level
+        switch removes it.  A block the tab would never write is the user's,
+        and is left unrecorded and untouched.
+        """
+        text = orca_preview.value
+        # %goat: one of the blocks the planner writes at this level (the
+        # worker counts of PAL 0..cap). The block itself is kept as the
+        # anchor, so a refresh that sees it again still treats it as auto.
+        held_goat = _block_in_text('goat', text)
+        if held_goat and not state.get('last_auto_goat'):
+            if _goat_block_is_a_plan(held_goat):
+                state['last_auto_goat'] = held_goat
+        # %method: the block the builder writes when the ProgExt it resolves
+        # can be started -- that is the only one it ever writes.
+        held_method = _block_in_text('method', text)
+        if held_method and not state.get('last_auto_method'):
+            if _method_block_is_a_plan(held_method):
+                state['last_auto_method'] = held_method
+
+    def _goat_block_is_a_plan(block):
+        """Whether *block* is a ``%goat`` the tab plans, not one the user wrote.
+
+        The planner only ever writes ``nworkers``, so a block with any other
+        option (``maxen``, ``ntemps`` ...) is the user's.  A block with just
+        ``nworkers N`` is the tab's when N is a value the planner produces for
+        a PAL within its cap.
+        """
+        body = [line.strip() for line in _block_body(block).splitlines()[1:-1]
+                if line.strip()]
+        if len(body) != 1 or not body[0].lower().startswith('nworkers'):
+            return False
+        try:
+            nworkers = int(body[0].split(None, 1)[1])
+        except (IndexError, ValueError):
+            return False
+        return any(goat_workers(pal) == nworkers
+                   for pal in range(0, MLIP_CPU_WORKER_CAP + 1))
+
+    def _method_block_is_a_plan(block):
+        """Whether *block* is the ``%method`` the builder writes at MLIP.
+
+        The builder writes it for one thing: an absolute ProgExt it resolved
+        from :data:`MLIP_MODELS`, with the Ext_Params it builds for that model.
+        A block naming another plugin (or one no ProgExt resolves to) is the
+        user's own, and stays theirs.
+        """
+        for backend in MLIP_MODELS.values():
+            try:
+                progext = resolve_progext(backend)
+            except Exception:
+                progext = None
+            if not _mlip_progext_usable(progext):
+                continue
+            if f'ProgExt "{progext}"' in _block_body(block):
+                return True
+        return False
 
     def _build_method_block():
         """The %method block at MLIP, or '' at DFT or without a usable ProgExt.
@@ -3544,12 +3621,18 @@ def create_tab(ctx):
             # the user pastes new ones). Set last_auto_keywords so subsequent
             # field edits keep detecting the manual keyword suffix correctly.
             state['last_auto_keywords'] = _build_keyword_line()
-            # The body came back verbatim; the block the tab would build
-            # from the applied fields is the auto one. Anything else in
-            # the body is the user's own and stays.
+            # The body is what the tab itself wrote when the template was
+            # saved, coordinate block aside -- so what the tab would build
+            # from the applied fields is the auto one. A stored body can carry
+            # a block the fields no longer generate (a %goat from a GOAT
+            # template whose job type is now OPT, a %method from an MLIP one
+            # now at DFT): that block is a leftover of the old settings, not
+            # the user's hand work, and it has to be removable the way a
+            # generated one is. Anything else in the body is the user's own.
             state['last_auto_method'] = _build_method_block()
             state['last_auto_goat'] = _build_goat_block()
             orca_preview.value = f'{body.rstrip()}\n\n{_build_coord_block()}\n'
+            _adopt_stored_blocks_as_auto()
         else:
             # No stored body (older template) -> full regen from the fields.
             orca_preview.value = ''
