@@ -56,7 +56,7 @@ class GoatBlocks(BuilderView):
         # Every name bound once, in BuilderView. The five the tab's moved
         # bodies read with an underscore keep it (`aliases`), because that is
         # what those bodies call through self; the keywords stay as the tab
-        # passes them, three of them taken apart rather than stored.
+        # passes them.
         #
         # ``resolve_progext`` / ``detect_orca_mlips`` / ``get_git_commit_info``
         # are injected, never imported here: the tab imports those names
