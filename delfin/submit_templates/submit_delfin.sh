@@ -584,7 +584,7 @@ stage_tree_to_ssd() {
     if [ ! -f "$tar_path" ]; then
         return 1
     fi
-    kb_needed=$(( $(stat -c %s "$tar_path" 2>/dev/null || echo 0) / 1024 ))
+    kb_needed=$(( $(stat -c %s "$tar_path" 2>/dev/null || echo 0) / 1024 * 2 ))
     local free_kb
     free_kb="$(df -Pk "$STAGE_BASE" 2>/dev/null | awk 'NR==2 {print $4}')"
     if [ -n "$free_kb" ] && [ "$free_kb" -lt "$kb_needed" ]; then
