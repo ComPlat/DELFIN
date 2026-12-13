@@ -270,6 +270,11 @@ def scrubbed_child_env(scratch_dir: Callable[[], str]) -> dict:
     # stdin forever (9 push timeouts, 37 min, bug archive 2026-09-16..
     # 10-14). Fail instead; nothing here adds a credential.
     env["GIT_TERMINAL_PROMPT"] = "0"
+    # Where a child's shell is, as the gates read it: no inherited $PWD (a
+    # link spelling of another directory; bash then takes the real cwd),
+    # no $OLDPWD for `cd -`, no CDPATH to redirect a relative cd.
+    for _name in ("PWD", "OLDPWD", "CDPATH"):
+        env.pop(_name, None)
     env["GCM_INTERACTIVE"] = "never"
     # The interpreter DELFIN itself runs on, reachable as `python`. A
     # script is the agent's way round a job no tool covers, and it needs
