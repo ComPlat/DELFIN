@@ -41,6 +41,7 @@ PROTECTED_GLOBS: tuple[str, ...] = (
     "delfin/agent/turn_outcome.py",
     "delfin/agent/api_client.py",
     "delfin/agent/scrub.py",
+    "delfin/agent/watcher_floor.py",
     "delfin/agent/engine.py",
     "delfin/agent/kit_settings.py",
     "delfin/agent/kit_confirm.py",
