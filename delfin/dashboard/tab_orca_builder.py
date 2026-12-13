@@ -1162,6 +1162,9 @@ def create_tab(ctx):
             '_goat_plan': blocks._goat_plan,
             '_build_method_block': blocks._build_method_block,
             '_build_goat_block': blocks._build_goat_block,
+            # The object itself, for the template group, which reaches three
+            # of its methods (see the Templates wiring below).
+            '_object': blocks,
         }
 
     def _pal_nprocs():
@@ -1323,6 +1326,7 @@ def create_tab(ctx):
     # builder needs), so the builder can be built and its methods bound to
     # the names the rest of this function calls.
     _blocks = _build_blocks()
+    _blocks_object = _blocks['_object']
     _mlip_safe_job_name = _blocks['_mlip_safe_job_name']
     _mlip_final_text = _blocks['_mlip_final_text']
     _mlip_inputs = _blocks['_mlip_inputs']
@@ -3237,7 +3241,7 @@ def create_tab(ctx):
         orca_template_delete_dialog=orca_template_delete_dialog,
         orca_template_delete_prompt=orca_template_delete_prompt,
         orca_preview=orca_preview, orca_level=orca_level,
-        level_switch=_level, level_note=_note, blocks=_blocks,
+        level_switch=_level, level_note=_note, blocks=_blocks_object,
         build_keyword_line=lambda: _build_keyword_line(),
         build_coord_block=lambda: _build_coord_block(),
         update_orca_preview=lambda: update_orca_preview(),
