@@ -268,3 +268,31 @@ def test_run_done_alone_is_still_reported_converged(tmp_path):
     _write_project(tmp_path, s0_tail=_PHASE_DONE_LINE + SP_ONLY_TAIL)
     data = collect_esd_data(tmp_path)
     assert data["ground_state_S0"]["optimization"]["converged"] is True
+
+
+# ------------------------------------- the product entry point, end to end
+
+def test_the_delfin_json_entry_point_writes_the_verdict(tmp_path, monkeypatch):
+    """The JSON every exporter reads, written by the console script's entry.
+
+    The other tests in this file call ``collect_esd_data``; this one drives
+    ``delfin-json`` (``delfin.cli_delfin_collect.main``, the script
+    ``pyproject.toml`` installs) so the value is shown to reach
+    ``DELFIN_Data.json`` through the entry point a person runs, not only the
+    function behind it.
+    """
+    import json
+    import sys
+
+    from delfin import cli_delfin_collect
+
+    _write_project(tmp_path, s0_tail=DID_NOT_CONVERGE_TAIL,
+                   state_tail=CONVERGED_TAIL)
+    monkeypatch.setattr(sys, "argv", ["delfin-json", str(tmp_path)])
+    cli_delfin_collect.main()
+
+    written = tmp_path / "DELFIN_Data.json"
+    assert written.is_file(), "the entry point wrote no DELFIN_Data.json"
+    data = json.loads(written.read_text(encoding="utf-8"))
+    assert data["ground_state_S0"]["optimization"]["converged"] is False
+    assert data["excited_states"]["S1"]["optimization"]["converged"] is True
