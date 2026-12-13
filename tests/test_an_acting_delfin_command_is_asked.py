@@ -344,6 +344,7 @@ def test_nothing_rides_along_on_a_read_only_entry(ws, ran, cmd):
 @pytest.mark.parametrize("cmd", [
     "delfin-agent credentials", "delfin-agent credentials list",
     "delfin-agent credentials set K", "delfin-agent credentials delete K",
+    "delfin-agent credentials take-exported",
 ])
 def test_every_credentials_form_is_refused_by_the_secret_path_deny(
         ws, ran, cmd):

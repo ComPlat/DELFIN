@@ -4626,6 +4626,10 @@ def cmd_credentials(args: argparse.Namespace) -> int:
             bad += row["action"] in ("failed", "differs")
         return 1 if bad else 0
 
+    if action == "take-exported":
+        from .process_guard import take_exported_keys
+        return take_exported_keys()
+
     name = (getattr(args, "name", "") or "").strip()
     if not name:
         print("ERROR: credential name required.", file=sys.stderr)
@@ -7452,9 +7456,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     cred_sub = cred.add_subparsers(dest="cred_action", required=False)
 
-    cred_ls = cred_sub.add_parser(
+    cred_sub.add_parser(   # the sub-command's name is its cred_action
         "list", help="List stored credentials (masked) and their store")
-    cred_ls.set_defaults(cred_action="list")
 
     cred_mig = cred_sub.add_parser(
         "migrate",
@@ -7471,6 +7474,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     cred_del = cred_sub.add_parser("delete", help="Remove a stored credential")
     cred_del.add_argument("name")
+    cred_sub.add_parser("take-exported", help="Move exported keys into the store")
 
     cred.set_defaults(func=cmd_credentials, cred_action="list")
 
@@ -9144,14 +9148,8 @@ def main(argv: list[str] | None = None) -> int:
         _process_guard.protect("terminal agent")
         _show_security_notices()
         _exported = _process_guard.exported_provider_keys()
-        # Unconditional, because the environment is not where the worst
-        # case lives: an alias sets a key for one command and leaves the
-        # line in a shell file for good, so nothing ever exports it and
-        # the old `if _exported:` never looked.
-        #
-        # Do it rather than ask for it: an exported key goes into the
-        # 0600 store and the export is commented out, with a copy of the
-        # file kept. Only what could not be decided is left to say.
+        # One line and no question (a question here took the task typed
+        # ahead as its answer); unconditional, for a key only a file holds.
         _done = _process_guard.put_exported_keys_away(_exported)
         if _done:
             print(_done, file=sys.stderr)
