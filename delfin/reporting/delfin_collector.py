@@ -23,6 +23,8 @@ from typing import Any, Dict, Optional
 
 from delfin.common.logging import get_logger
 from delfin.common.units import HARTREE_TO_EV
+from delfin.orca_read import _GEOMETRY_DONE_PATTERNS, _GEOMETRY_FAILED_PATTERNS
+from delfin.smart_recalc import _OPT_GAVE_UP_MARKER
 from delfin.uv_vis_spectrum import parse_absorption_spectrum
 from delfin.utils import get_git_commit_info
 from delfin.config import read_control_file, _parse_control_file, get_E_ref
@@ -48,6 +50,106 @@ _ORCA_JOB_MARKER_RE = re.compile(
 _ORCA_NEW_JOB_RE = re.compile(r"^\s*\$new_job\s*$", flags=re.IGNORECASE | re.MULTILINE)
 _ORCA_BASE_RE = re.compile(r'^\s*%base\s+"?([^"\n]+)"?\s*$', flags=re.IGNORECASE | re.MULTILINE)
 _ORCA_COORD_RE = re.compile(r"\*\s+xyz(?:file)?\s+(-?\d+)\s+(\d+)", flags=re.IGNORECASE)
+
+# The optimiser's verdicts.  The vocabulary and its True/False classification
+# are NOT re-invented here: they are ``delfin.orca_read``'s own done/failed
+# partition (the words every other DELFIN reader matches), plus ORCA 6's
+# gave-up sentence, which appears only in mixed case and is read from the
+# tree's one home for it, ``delfin.smart_recalc``.
+#
+# ``OPTIMIZATION RUN DONE`` is kept SEPARATE from the positive banners.  It
+# says the optimiser finished a pass, which a run that exhausted its cycles
+# also does (ORCA 6.1.1 manual 4.1.12: a run that did not converge still ends
+# normally), and ``delfin/dashboard/saddle.py:1046`` records it printed
+# fourteen times inside one converged run -- it marks a phase, not a verdict.
+# So an explicit "did not converge" outranks it, while the converged banner
+# ORCA prints "instead" of the gave-up warning (manual 4.1.12) is its equal.
+#
+# The LAST verdict decides between the two explicit kinds: a restarted
+# optimisation prints one per pass.
+_ORCA6_GAVE_UP = _OPT_GAVE_UP_MARKER
+#: The optimiser's "a pass ended" marker, which is not a convergence verdict.
+_PHASE_ONLY_DONE = "OPTIMIZATION RUN DONE"
+_POSITIVE_VERDICTS: tuple[str, ...] = tuple(
+    pattern.upper() for pattern in _GEOMETRY_DONE_PATTERNS
+    if pattern != _PHASE_ONLY_DONE
+)
+_NEGATIVE_VERDICTS: tuple[str, ...] = tuple(
+    (pattern.upper() for pattern in _GEOMETRY_FAILED_PATTERNS)
+) + (_ORCA6_GAVE_UP.upper(),)
+_VERDICTS: tuple[tuple[str, bool], ...] = (
+    tuple((pattern, True) for pattern in _POSITIVE_VERDICTS)
+    + tuple((pattern, False) for pattern in _NEGATIVE_VERDICTS)
+)
+
+
+def parse_optimization_converged(content: Optional[str]) -> Optional[bool]:
+    """The optimiser's own convergence verdict from one job's output text.
+
+    ``True`` / ``False`` when the optimiser said so; ``None`` when the text
+    carries no verdict at all (a plain single point never prints one, so
+    "not applicable" must not be reported as "failed" -- the same three-valued
+    contract ``delfin.orca_read.Quantity.GEOMETRY_CONVERGED`` documents).
+
+    An explicit "did not converge" wins over ``OPTIMIZATION RUN DONE``
+    wherever the two sit relative to each other, because that marker reports
+    that a pass ended, not what it achieved; between the converged banner and
+    an explicit negative the later one wins, so a restarted run is judged by
+    its final pass.
+
+    The scan is ``str.upper()`` plus one C-level ``rfind`` per verdict phrase,
+    not a case-insensitive regex: on a 20 MB job text that is 23 ms instead of
+    1746 ms (measured, scratch/logs/microbenchmark.txt).  Uppercasing is safe
+    because the paired search patterns are uppercased identically and ORCA's
+    optimiser banners are ASCII, so the "last match" ordering is unchanged.
+    """
+    if not content:
+        return None
+    haystack = content.upper()
+
+    last_negative = max((haystack.rfind(p) for p in _NEGATIVE_VERDICTS),
+                        default=-1)
+    last_positive = max((haystack.rfind(p) for p in _POSITIVE_VERDICTS),
+                        default=-1)
+    if last_negative > last_positive:
+        return False
+    if last_positive >= 0:
+        return True
+    # ``OPTIMIZATION RUN DONE`` deliberately falls through to ``None``: a
+    # converged optimisation prints the banner above as well (manual 6.1.1,
+    # 4.1.12), so the phase marker alone means no verdict was read -- a
+    # truncated tail, or a pass that ended without either message.  Reporting
+    # ``True`` there would be the unchecked assertion this parser exists to
+    # remove; reporting ``False`` would call a healthy run failed.  The
+    # three-valued contract says "unknown".
+    return None
+
+
+def _optimization_converged_from_output(
+    output_file: Path,
+    *,
+    inp_file: Optional[Path] = None,
+    job_number: Optional[int] = None,
+) -> Optional[bool]:
+    """Read convergence from the job's own section of ``output_file``.
+
+    Multi-job outputs (``$new_job`` chains, e.g. ``T1`` + ``T1_TDDFT``) are
+    split by the same helper the energy/thermochemistry readers use, so the
+    verdict reported for a state is that state's own job, not an appended
+    one.  Any read failure is reported as "unknown" (``None``), never as
+    converged -- a collector that cannot read must not assert.
+    """
+    if not output_file.exists():
+        return None
+    try:
+        content, _ = _extract_orca_output_job_text(
+            output_file, inp_file=inp_file, job_number=job_number
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Failed to read optimization convergence from %s: %s",
+                       output_file, exc)
+        return None
+    return parse_optimization_converged(content)
 
 
 def _energy_payload(energy_hartree: float) -> Dict[str, float]:
@@ -1584,7 +1686,7 @@ def collect_esd_data(project_dir: Path) -> Dict[str, Any]:
             s0_inp = s0_out.parent / "S0.inp"
 
         data["ground_state_S0"]["optimization"] = {
-            "converged": True,
+            "converged": _optimization_converged_from_output(s0_out, job_number=1),
             "geometry_file": geometry_file,
         }
 
@@ -1673,7 +1775,7 @@ def collect_esd_data(project_dir: Path) -> Dict[str, Any]:
             inp_file = project_dir / f"{base}.inp"
             entry = {
                 "optimization": {
-                    "converged": True,
+                    "converged": _optimization_converged_from_output(out_file, job_number=1),
                     "geometry_file": f"{base}.xyz"
                 },
                 "thermochemistry": parse_thermochemistry(out_file, job_number=1),
@@ -1768,7 +1870,7 @@ def collect_esd_data(project_dir: Path) -> Dict[str, Any]:
 
         state_data = {
             "optimization": {
-                "converged": True,
+                "converged": _optimization_converged_from_output(state_out),
                 "geometry_file": state_xyz_filename
             },
             "thermochemistry": parse_thermochemistry(state_out),
