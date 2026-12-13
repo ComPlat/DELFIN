@@ -1158,13 +1158,15 @@ def create_tab(ctx):
             # CH2Cl2): one short form, not the long two-sentence warning.
             notes.append('Solvent: 1,2-dichloroethane → CH2Cl2 stand-in '
                          'via xTB ALPB.')
+        elif solvent_info.xtb_missing:
+            # Short form: the long warning repeats the install instruction
+            # the greyed-out fields and the hint already carry.
+            notes.append(f'Solvent: {orca_solvent.value} requested, '
+                         'xTB not found — gas phase.')
         elif solvent_info.warnings:
             notes.extend(solvent_info.warnings)
         elif orca_solvation_type.value != 'None' and solvent_info.alpb:
             notes.append(f'Solvent: {orca_solvent.value} via xTB ALPB.')
-        elif orca_solvation_type.value != 'None' and solvent_info.xtb_missing:
-            notes.append(f'Solvent: {orca_solvent.value} requested, '
-                         'xTB not found — gas phase.')
         if extra:
             notes.append(extra)
         # At MLIP+GOAT the input's %pal carries the planned worker count, not
