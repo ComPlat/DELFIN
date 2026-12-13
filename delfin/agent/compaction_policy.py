@@ -26,8 +26,8 @@ defined here once:
 changes the bytes of the prompt. The cost of that choice is the reason
 this module exists: the in-turn compactor works on the client's own
 ``api_messages``, which those two boundaries have already stripped, so it
-had no way to see a pin. ``pinned_texts`` (in ``compaction_log``) records
-what a cut lost that way.
+had no way to see a pin. ``compaction_log.record_compaction`` records what
+a cut lost that way, ``pinned_kept`` included.
 """
 
 from __future__ import annotations
@@ -142,21 +142,6 @@ def pinned_positions(messages: Iterable[Any]) -> set[int]:
     return {i for i, m in enumerate(messages or ()) if is_pinned(m)}
 
 
-def pinned_texts(messages: Iterable[dict]) -> list[str]:
-    """The content of every pinned message, in order, as text.
-
-    What a cut dropped that the person had asked to keep -- the input
-    ``compaction_log.record_compaction`` needs to report a pin loss
-    instead of losing it silently. The content is read with
-    ``compaction_quality._text``, the SAME reader the loss report uses,
-    so a row whose content is a block list (the SDK's shape) is joined one
-    way only.
-    """
-    from .compaction_quality import _text      # local: avoids the cycle
-
-    return [_text(m) for m in (messages or []) if is_pinned(m)]
-
-
 def optional_stream_kwargs(
     stream_message: Any,
     messages: Iterable[Any],
@@ -185,15 +170,3 @@ def optional_stream_kwargs(
     if "pinned_indices" in params:
         out["pinned_indices"] = pinned_positions(messages)
     return out
-
-
-def token_budget(window_tokens: int, pct: float = AUTO_COMPACT_PCT) -> int:
-    """The token budget a stage compares its estimate against.
-
-    One rounding rule for every caller: a stage that computed
-    ``window * pct`` itself rounded differently from one that did not.
-    """
-    try:
-        return int(int(window_tokens) * float(pct))
-    except (TypeError, ValueError):
-        return 0
