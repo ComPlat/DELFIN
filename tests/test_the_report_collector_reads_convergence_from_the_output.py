@@ -217,14 +217,26 @@ def test_the_last_verdict_in_a_restarted_output_wins(tmp_path):
 # --------------------------------------------- the shared helper, directly
 
 def test_the_verdict_helper_matches_orca_reads_vocabulary():
-    """The collector must not grow a second, weaker vocabulary."""
+    """The collector must not grow a second, weaker vocabulary.
+
+    ``OPTIMIZATION RUN DONE`` is the one done-pattern that is NOT a verdict:
+    a converged job prints the banner *as well* (manual 6.1.1, 4.1.12), so the
+    marker alone means no verdict was read.  Every other pattern keeps the
+    classification ``delfin.orca_read`` gives it.
+    """
     from delfin.orca_read import _GEOMETRY_DONE_PATTERNS, _GEOMETRY_FAILED_PATTERNS
-    from delfin.reporting.delfin_collector import parse_optimization_converged
+    from delfin.reporting.delfin_collector import (
+        _PHASE_ONLY_DONE,
+        parse_optimization_converged,
+    )
 
     for pattern_list, expected in ((_GEOMETRY_DONE_PATTERNS, True),
                                    (_GEOMETRY_FAILED_PATTERNS, False)):
         for pattern in pattern_list:
             text = f"header\n{pattern}\nfooter"
+            if pattern == _PHASE_ONLY_DONE:
+                assert parse_optimization_converged(text) is None, pattern
+                continue
             assert parse_optimization_converged(text) is expected, pattern
 
     assert parse_optimization_converged("nothing here") is None
@@ -259,15 +271,18 @@ def test_a_gave_up_run_that_also_printed_run_done_is_not_converged(tmp_path):
         "cannot turn that into a converged geometry")
 
 
-def test_run_done_alone_is_still_reported_converged(tmp_path):
-    """The control for the case above: a pass that ended with no complaint.
+def test_run_done_alone_is_unknown_not_failed(tmp_path):
+    """The control for the case above: unknown, and never "failed".
 
     Without this the fix could be "any phase marker means not converged",
-    which would report every healthy optimisation as failed.
+    which would report every healthy optimisation as failed.  A converged job
+    also prints the banner (manual 6.1.1, 4.1.12), so the phase marker alone
+    means no verdict was read -- "unknown" answers that, "True" would be the
+    unchecked assertion this parser exists to remove.
     """
     _write_project(tmp_path, s0_tail=_PHASE_DONE_LINE + SP_ONLY_TAIL)
     data = collect_esd_data(tmp_path)
-    assert data["ground_state_S0"]["optimization"]["converged"] is True
+    assert data["ground_state_S0"]["optimization"]["converged"] is None
 
 
 # ------------------------------------- the product entry point, end to end

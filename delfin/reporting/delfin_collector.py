@@ -115,10 +115,13 @@ def parse_optimization_converged(content: Optional[str]) -> Optional[bool]:
         return False
     if last_positive >= 0:
         return True
-    if _PHASE_ONLY_DONE in haystack:
-        # The optimiser ran and stopped, and never printed the banner ORCA
-        # prints for a converged job; nothing asserts convergence.
-        return True
+    # ``OPTIMIZATION RUN DONE`` deliberately falls through to ``None``: a
+    # converged optimisation prints the banner above as well (manual 6.1.1,
+    # 4.1.12), so the phase marker alone means no verdict was read -- a
+    # truncated tail, or a pass that ended without either message.  Reporting
+    # ``True`` there would be the unchecked assertion this parser exists to
+    # remove; reporting ``False`` would call a healthy run failed.  The
+    # three-valued contract says "unknown".
     return None
 
 
