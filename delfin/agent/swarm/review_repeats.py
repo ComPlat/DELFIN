@@ -17,8 +17,9 @@ unchanged:
 * the scorer is ``review_recall.measure``, ONCE PER REPEAT -- there is no second
   scorer, and none of the row loop, the caught predicate, the brief or the
   bounds is re-implemented here;
-* every repeat is stored through ``review_recall.record``, into the calibration
-  store that already exists.  This module has no store of its own;
+* the whole repeat set is stored ONCE through ``review_recall.record``, into
+  the calibration store that already exists -- one entry holding every
+  repeat plus the pooled spread.  This module has no store of its own;
 * the pooled bound is ``land.one_sided_bounds`` on the summed counts -- the same
   Clopper-Pearson function ``land.calibration_bounds`` uses, and
   ``land.case_diff`` reads the population.
@@ -149,12 +150,13 @@ def _watching(ask, seen: list[dict], roles_by_brief: dict[str, str], repeat: int
 
 
 def _rates(pairs) -> dict:
-    """A rate per ``(numerator, denominator)`` pair: mean, min, max, never a mean."""
-    values = [num / den for num, den in pairs if den]
-    if not values:
-        return {"mean": None, "min": None, "max": None, "measured": False}
-    return {"mean": sum(values) / len(values), "min": min(values),
-            "max": max(values), "measured": True}
+    """A rate per ``(numerator, denominator)`` pair: mean, min, max, never a mean.
+
+    This is ``review_recall.rate_spread`` itself -- the stored repeat-set
+    entry needs the same numbers as this table, and the formula lives at the
+    layer both of them import.
+    """
+    return review_recall.rate_spread(pairs)
 
 
 def _unstable(seen: list[dict], cases: list[dict], repeats: int) -> list[dict]:
@@ -258,11 +260,14 @@ def run_repeats(model: str, *, repeats: int = REPEATS_DEFAULT, cases=None,
     argument means here what it means there).  ``ask`` is ``measure``'s own
     seam: ``land.review_diff`` live, a deterministic fake in a test.
 
-    Each repeat is RECORDED through ``review_recall.record`` as soon as it
-    finishes, so a run interrupted on repeat three still leaves repeats one and
-    two in the store.  ``record``'s shape keeps one record per model, so the
-    store ends up holding the LAST repeat and the spread lives in the returned
-    table -- stated here rather than left for a reader of the file to guess.
+    Each repeat is MEASURED one after another; the finished set is RECORDED
+    once through ``review_recall.record``, which stores it as a single entry
+    holding every repeat plus ``n`` and the pooled spread. Recorded per
+    repeat instead (as the base did), each repeat overwrote the entry before
+    it and the store ended holding only the LAST repeat -- the spread lived
+    only on the console. The cost is that a run interrupted before the last
+    repeat stores nothing; the run itself refuses (exit 2) on any repeat
+    that raises, so a stored set is always a complete set.
 
     Raises ``ValueError`` for a repeat count outside ``1..REPEATS_MAX``: zero
     repeats is not a measurement and 300 is a bill, not a sample.
@@ -285,8 +290,8 @@ def run_repeats(model: str, *, repeats: int = REPEATS_DEFAULT, cases=None,
                             seen, roles_by_brief, repeat)
         result = review_recall.measure(model, ask=watched, cases=cases,
                                        model_roles=model_roles)
-        review_recall.record(result)          # the one store, per repeat
         runs.append(result)
+    review_recall.record(runs)               # the one store, the whole set
     return summarise_repeats(model, runs, seen, population, cost=cost)
 
 
@@ -432,9 +437,35 @@ def main(argv=None, out=print, ask=None) -> int:
                 out(f"  {len(summary['unstable'])} case group(s) were answered "
                     f"differently between repeats: the spread above is the "
                     f"finding, not noise to average away")
-            out(f"  recorded {summary['repeats']} repeat(s) via "
-                f"review_recall.record: the store holds the last under "
-                f"{review_recall.roles_key(model)}, the spread is in this table")
+            # Read BACK from the store rather than restating the summary: what
+            # a person reads -- and what a later run reads -- must be what was
+            # stored, and the reader is ``stored_recall``. A writer that keeps
+            # less than it claims is refused here, instead of being trusted by
+            # the next run that reads the entry.
+            kept = review_recall.stored_recall(model) or {}
+            shown_n = kept.get("n")
+            if not kept:
+                out(f"  {model}: {review_recall.roles_key(model)} holds no "
+                    f"entry after recording it: refusing rather than "
+                    f"reporting a store that was not written")
+                return 2
+            if shown_n != summary["repeats"]:
+                out(f"  the store reads back n={shown_n} for "
+                    f"{review_recall.roles_key(model)}, not the "
+                    f"{summary['repeats']} repeats just measured: refusing "
+                    f"rather than reporting what was kept")
+                return 2
+            pooled = ""
+            for role, block in (kept.get("roles") or {}).items():
+                rate = (block or {}).get("recall") or {}
+                if rate.get("mean") is None:
+                    continue
+                pooled = (f"; {role} recall reads back mean {_pct(rate['mean'])}"
+                          f" / min {_pct(rate['min'])} / max {_pct(rate['max'])}")
+                break
+            out(f"  recorded {summary['repeats']} repeat(s) as ONE entry: "
+                f"{review_recall.roles_key(model)} holds every repeat with "
+                f"n={shown_n}{pooled}")
             if any(not (row["meets_all"] or row["meets_any"])
                    for row in summary["roles"].values()):
                 rc = 1

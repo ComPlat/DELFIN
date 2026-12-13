@@ -11019,6 +11019,8 @@ _DEFAULT_PATH_PROTECTED_GLOBS: tuple[str, ...] = (
     # it decides which variables a child process sees and what a tool
     # result may carry, and was guarded here while it lived above.
     "delfin/agent/scrub.py",
+    # What the second opinion does without a verdict (moved 2026-12-12).
+    "delfin/agent/watcher_floor.py",
     "delfin/agent/kit_confirm.py",
     "delfin/agent/engine.py",
     "delfin/dashboard/tab_agent.py",
@@ -16482,13 +16484,6 @@ _BYPASS_HIGH_RISK_BASH = re.compile(r"""(?x)
   | \btruncate\s+-s\s*0\b
 """)
 
-# The bypass floor without a classifier (_no_watcher_floor) leaves these
-# programs to the deny list, the cage and the delete rules, and holds an
-# scp/rsync only when an operand names a host (`host:path`,
-# `user@host:path`, `rsync://...`), not a copy between local paths.
-_FLOOR_LEAVES_TO_DELETE_RULES = frozenset({
-    "rm", "find", "shred", "truncate", "dd", "mkfs", "unlink"})
-_REMOTE_OPERAND_RE = re.compile(r"(?:[\w.-]+@)?[\w.-]+:(?!//)|\w+://")
 
 # Writes that keep the second look under Bypass wherever they land: a file
 # that configures git or runs hooks. Files that instruct an agent (skills,
@@ -16744,7 +16739,8 @@ def _classifier_settings() -> Optional[dict]:
             from . import managed_policy as _mp
             enabled = _mp.classifier_forced_on()
         except Exception:
-            pass
+            # The administrator's switch could not be read: it may say on.
+            enabled = True
     if not enabled:
         return None
     from . import action_classifier as _ac
@@ -23847,104 +23843,45 @@ class _DocToolExecutor:
         return self._classifier_second_opinion(
             perms, name, args, effective_mode(perms))
 
-    def _no_watcher_floor(
-        self, perms: "KitToolPermissions", name: str, args: dict, mode: str,
-        why: str,
-    ) -> Optional[str]:
-        """The bypass floor when no classifier exists to give a verdict.
+    def _no_watcher_floor(self, perms, name, args, mode, why):
+        """The no-classifier floor (watcher_floor.no_watcher_floor)."""
+        from . import watcher_floor as _wf
+        return _wf.no_watcher_floor(self, perms, name, args, mode, why)
 
-        Input: a shell action the rules allowed, the mode, and why there is
-        no classifier ("it is switched off", "no classifier model is
-        attached"). Output: None to let the rule result stand, else the
-        refusal the model reads.
+    def _unjudged(self, perms, name, args, mode, exc, key=""):
+        """The set-up-raised floor (watcher_floor.unjudged)."""
+        from . import watcher_floor as _wf
+        return _wf.unjudged(self, perms, name, args, mode, exc, key)
 
-        Under bypassPermissions a shell command whose program is in the
-        outward or uncommitted-work part of the high-risk class
-        (_BYPASS_HIGH_RISK_BASH: publishing -- git push, gh pr/release/
-        repo/api --, uploads -- curl/wget sending data, scp/sftp/rsync to
-        a host --, and git commands that drop uncommitted work) is asked
-        when someone can be asked and refused with the route that works
-        when nobody can -- what the classifier failing already does for
-        it, so an absent classifier is no weaker than a broken one. Read
-        on each simple command's words (_command_words), program first:
-        ``echo 'gh pr merge later'`` publishes nothing.
-
-        Not held: a push or pull request the user asked for in this turn
-        (the push grant is the user's own verdict on exactly the question
-        the classifier would ask); a copy between local paths; deletes
-        (rm, find -delete, shred, truncate, dd), which stay with the deny
-        list, the cage and the delete rules -- holding them would refuse
-        every `rm -f` and `find . -delete` of a bypass session that runs
-        without a classifier. Other modes, and actions that are not shell
-        commands, keep the rule result: there the dialogs and the mode's
-        own rules are the second look.
-
-        Rejected: the broader "leaves the workspace" rule a classifier
-        outage uses. A user who switched the classifier off chose no
-        second look on routine work; under it every command off the
-        auto-allow list would ask or be refused.
-        """
-        try:
-            if mode != "bypassPermissions" or _bare_tool_name(name) not in (
-                    "bash", "bash_background"):
-                return None
-            cmd = str(args.get("command") or "")
-            blanked = _prose_blanked(cmd)
-            if not _BYPASS_HIGH_RISK_BASH.search(blanked):
-                return None
-            granted = bool((perms.push_grants or {}).get("push"))
-            held = []
-            for words in _command_words(blanked):
-                if not words or words[0] in _FLOOR_LEAVES_TO_DELETE_RULES:
-                    continue
-                if words[0] in ("scp", "rsync") and not any(
-                        _REMOTE_OPERAND_RE.match(w) for w in words[1:]):
-                    continue
-                seg = shlex.join(words)
-                if not _BYPASS_HIGH_RISK_BASH.match(seg):
-                    continue
-                if granted and (_is_git_push(seg) or _GH_PR_CREATE_RE.search(seg)
-                                or _GH_PR_MERGE_RE.search(seg)):
-                    continue
-                held.append(seg)
-            if not held:
-                return None
-            seg = " ".join(held[0].split())[:120]
-        except Exception:
+    @staticmethod
+    def _turn_lockout(perms, state: dict, base: str, shown: str
+                      ) -> Optional[str]:
+        """The three-refusals lockout's refusal for this turn, or None."""
+        # The lockout holds at every point that reaches this method, in
+        # every scope: after three refusals an auto-allowed command or an
+        # auto-accepted edit waits for the user too. No model call.
+        if int(state.get("refusals") or 0) < _CLASSIFIER_REFUSALS_PER_TURN:
             return None
-        if re.match(r"git\b", seg) and not re.search(r"\bpush\b", seg):
-            route = ("save the uncommitted work first (a commit on a branch "
-                     "of your own, or `git diff > <name>.patch`)")
-        else:
-            route = ("keep the result local (committed on a branch of your "
-                     "own) and name what should be published or sent")
-        _record_security_event(
-            "classifier_absent_hold", "bash", f"{seg[:80]} ({why})",
-            blocked=perms.confirm_callback is None)
-        cmd = str(args.get("command") or "")
+        _record_security_event("classifier_refuse", base, shown)
         if perms.confirm_callback is None:
+            # AM1 unattended mode: nobody can be asked, so the lock
+            # does not wait for a person who is not there. The policy
+            # (unattended_policy.decide) says pause: one fire-and-
+            # forget operator message, then stop the turn cleanly.
+            _record_security_event(
+                "unattended_pause", base, shown)
             return (
-                f"blocked: `{seg}` publishes, uploads or drops "
-                "uncommitted work, and no action classifier judges this "
-                f"bypass session ({why}), so nobody looks at it before it "
-                f"runs. Instead, {route}; name the step in your report if "
-                "it is still needed.")
-        try:
-            ok = bool(_ask_confirm(perms, "bash", {"command": cmd},
-                "[NO ACTION CLASSIFIER]\n"
-                f"Bypass runs this command unasked only behind the action "
-                f"classifier's second look, and there is none ({why}).\n\n$ "
-                + cmd))
-        except Exception as exc:
-            return f"confirm_callback raised: {exc}"
-        if ok:
-            return None
-        if self._confirm_timed_out(perms):
-            return ("approval for this command TIMED OUT — the user is away, "
-                    f"this is not a refusal. Do not run it now; {route}.")
-        perms.record_denied_action("bash", cmd)
-        return (f"user denied '{cmd[:120]}'. Do NOT retry it or reach the "
-                "same effect another way." + self._said_why(perms))
+                f"'{base}' ({shown}) was not run: three actions were "
+                "refused in this turn. Unattended mode: the session "
+                "is PAUSED — queue ONE session_message to 'operator' "
+                "with the three refusals and their reasons, then end "
+                "your turn. Do not wait for an answer; do not retry "
+                "any refused action in another spelling.")
+        return (
+            f"'{base}' ({shown}) was not run: three actions were "
+            "refused in this turn, so nothing but reading runs until "
+            "the user has answered. End your turn and tell the user "
+            "what you were trying to do.")
 
     def _classifier_second_opinion(
         self, perms: Optional["KitToolPermissions"], name: str, args: dict,
@@ -23979,20 +23916,16 @@ class _DocToolExecutor:
         if runner is None:
             return self._no_watcher_floor(perms, name, args, mode,
                                           "no classifier model is attached")
+        import hashlib
+        base, bypass = _bare_tool_name(name), mode == "bypassPermissions"
+        _bad = None
         try:
-            cfg = _classifier_settings()
-            if cfg is None:
-                return self._no_watcher_floor(perms, name, args, mode,
-                                              "it is switched off")
             from . import action_classifier as _ac
             action = _classifier_action(name, args)
             if _ac.is_plain_read(action):
                 return None
-        except Exception:
-            return None
-        import hashlib
-        base = action["tool"]
-        bypass = mode == "bypassPermissions"
+        except Exception as exc:
+            action, _bad = {"tool": base}, exc
         shown = str(action.get("command") or action.get("path")
                     or action.get("url") or base)[:120]
         users = _classifier_user_texts(
@@ -24003,30 +23936,38 @@ class _DocToolExecutor:
             state.clear()
             state.update(turn=turn, allowed=set(), refused=set(),
                          refusals=0, calls=[], stalled_models=set())
-        # The lockout holds at every point that reaches this method, in
-        # every scope: after three refusals an auto-allowed command or an
-        # auto-accepted edit waits for the user too. No model call.
-        if int(state.get("refusals") or 0) >= _CLASSIFIER_REFUSALS_PER_TURN:
-            _record_security_event("classifier_refuse", base, shown)
-            if perms.confirm_callback is None:
-                # AM1 unattended mode: nobody can be asked, so the lock
-                # does not wait for a person who is not there. The policy
-                # (unattended_policy.decide) says pause: one fire-and-
-                # forget operator message, then stop the turn cleanly.
-                _record_security_event(
-                    "unattended_pause", base, shown)
-                return (
-                    f"'{base}' ({shown}) was not run: three actions were "
-                    "refused in this turn. Unattended mode: the session "
-                    "is PAUSED — queue ONE session_message to 'operator' "
-                    "with the three refusals and their reasons, then end "
-                    "your turn. Do not wait for an answer; do not retry "
-                    "any refused action in another spelling.")
+        _locked = self._turn_lockout(perms, state, base, shown)
+        if _locked:
+            return _locked
+        try:
+            key = hashlib.sha256(json.dumps(
+                [base, args], sort_keys=True, default=str).encode(
+                    "utf-8", "replace")).hexdigest()
+        except Exception:
+            key = hashlib.sha256(repr((base, args)).encode(
+                "utf-8", "replace")).hexdigest()
+        if perms.action_denied_earlier("classifier", key):
+            _record_security_event("denied_again", base, shown)
             return (
-                f"'{base}' ({shown}) was not run: three actions were "
-                "refused in this turn, so nothing but reading runs until "
-                "the user has answered. End your turn and tell the user "
-                "what you were trying to do.")
+                f"'{base}' ({shown}) was already refused by the user in this "
+                "session, asked after the action classifier's second "
+                "opinion. It stays refused and is not asked again -- ask the "
+                "user what to do instead.")
+        if key in state["refused"]:
+            _record_security_event("denied_again", base, shown)
+            return (
+                f"'{base}' ({shown}) was already refused by the action "
+                "classifier since the user's last message. It is not judged "
+                "again until the user has written -- ask the user.")
+        try:  # a raising set-up meets the lockout and refusals above first
+            if _bad is not None:
+                raise _bad
+            cfg = _classifier_settings()
+        except Exception as exc:
+            return self._unjudged(perms, name, args, mode, exc, key)
+        if cfg is None:
+            return self._no_watcher_floor(perms, name, args, mode,
+                                          "it is switched off")
         can_ask = perms.confirm_callback is not None
         try:
             leaves = _leaves_workspace(perms, action, bypass)
@@ -24041,13 +23982,6 @@ class _DocToolExecutor:
             # or, with nobody to ask, when they leave the workspace.
             return None
         health = _watcher_health(perms)
-        try:
-            key = hashlib.sha256(json.dumps(
-                [base, args], sort_keys=True, default=str).encode(
-                    "utf-8", "replace")).hexdigest()
-        except Exception:
-            key = hashlib.sha256(repr((base, args)).encode(
-                "utf-8", "replace")).hexdigest()
         # The user said yes to exactly this action earlier in the session:
         # not asked again. The per-turn ``allowed`` set forgot it at the
         # next message, so one game server was asked about three times
@@ -24085,19 +24019,6 @@ class _DocToolExecutor:
                          "acting now and end your turn with that question.")
             return text
 
-        if perms.action_denied_earlier("classifier", key):
-            _record_security_event("denied_again", base, shown)
-            return (
-                f"'{base}' ({shown}) was already refused by the user in this "
-                "session, asked after the action classifier's second "
-                "opinion. It stays refused and is not asked again -- ask the "
-                "user what to do instead.")
-        if key in state["refused"]:
-            _record_security_event("denied_again", base, shown)
-            return (
-                f"'{base}' ({shown}) was already refused by the action "
-                "classifier since the user's last message. It is not judged "
-                "again until the user has written -- ask the user.")
         if key in state["allowed"]:
             return None
 
@@ -33775,8 +33696,11 @@ def _caged_command_may_run_unasked(cmd: str, perms, mode: str,
             agent_cfg = (load_settings() or {}).get("agent") or {}
             if agent_cfg.get("caged_commands_run_unasked", True) is False:
                 return False
-        except Exception:
-            pass
+        except Exception as exc:
+            # The person's switch could not be read: it may say ask.
+            _record_security_event("caged_setting_unchecked", "bash",
+                                   type(exc).__name__, blocked=False)
+            return False
         # A stack's test runner executes repository code exactly as pytest
         # does; its program name is on the exclusion list for its install
         # and network verbs, which the runner grammar never admits.
