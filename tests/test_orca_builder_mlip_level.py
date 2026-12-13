@@ -402,7 +402,7 @@ def test_check_inp_skips_mlip_inputs_with_a_note(refs, capsys):
     refs['orca_check_btn'].click()
     # The note is printed to stdout (captured), not the widget output.
     out = capsys.readouterr().out
-    assert 'CHECK INP prueft keine MLIP-Eingaben' in out
+    assert 'CHECK INP does not check MLIP inputs' in out
 
 
 # -- second review: the %method block is only the tab's own to move --
@@ -469,7 +469,7 @@ def test_mlip_template_without_body_then_dft_leaves_no_method(refs):
 def test_base_note_appears_once_on_switch_to_mlip(refs):
     refs['orca_level'].value = 'MLIP'
     note = refs['orca_level_note'].value
-    assert note.count('Voroptimierung') == 1
+    assert note.count('MLIP level') == 1
 
 
 def test_level_note_is_empty_after_mlip_to_dft(refs):
@@ -497,7 +497,7 @@ def test_mlip_template_shows_the_mlip_note(refs):
     refs['apply_template_payload'](payload)
     assert refs['orca_level'].value == 'MLIP'
     assert 'MLIP' in refs['orca_level_note'].value
-    assert 'Voroptimierung' in refs['orca_level_note'].value
+    assert 'no pre-optimisation' in refs['orca_level_note'].value
 
 
 def test_dft_template_at_mlip_clears_the_level_note(refs):
@@ -569,7 +569,7 @@ def test_level_note_says_gasphase_without_solvation(refs):
     refs['orca_preview'].value = _keyword_line(refs)
     refs['orca_charge'].value = 0
     refs['update_orca_preview']()
-    assert 'Gasphase' in refs['orca_level_note'].value
+    assert 'gas phase' in refs['orca_level_note'].value
     assert 'ALPB' not in refs['orca_level_note'].value
 
 
@@ -689,8 +689,8 @@ def test_a_pal_the_plan_has_to_change_says_so_in_the_level_note(refs):
     assert '%pal\n  nprocs 8\nend' in text
     # The field is the user's, so it is left where they put it.
     assert refs['orca_pal'].value == 40
-    assert '%pal auf 8' in refs['orca_level_note'].value
-    assert 'Worker-Zahl' in refs['orca_level_note'].value
+    assert '%pal set to 8' in refs['orca_level_note'].value
+    assert 'planned worker count' in refs['orca_level_note'].value
 
 
 def test_a_pal_the_plan_keeps_is_not_remarked_on(refs):
@@ -698,7 +698,7 @@ def test_a_pal_the_plan_keeps_is_not_remarked_on(refs):
     refs['orca_job_type'].value = 'GOAT'
     refs['orca_pal'].value = 8
     refs['update_orca_preview']()
-    assert '%pal auf' not in refs['orca_level_note'].value
+    assert '%pal set to' not in refs['orca_level_note'].value
 
 
 def test_a_pal_below_four_becomes_four_and_says_so(refs):
@@ -709,7 +709,7 @@ def test_a_pal_below_four_becomes_four_and_says_so(refs):
     text = refs['orca_preview'].value
     assert '%pal\n  nprocs 4\nend' in text
     assert 'nworkers 4' in text
-    assert '%pal auf 4' in refs['orca_level_note'].value
+    assert '%pal set to 4' in refs['orca_level_note'].value
 
 
 def test_leaving_goat_restores_pal_and_removes_the_auto_goat_block(refs):
@@ -892,21 +892,18 @@ def test_level_note_is_the_only_note_at_mlip(refs):
 def test_level_note_solvent_part_follows_the_solvation_choice(refs):
     refs['orca_level'].value = 'MLIP'
     refs['orca_solvation_type'].value = 'None'
-    refs['orca_solvent'].value = 'water'
     refs['orca_level_note'].value = ''
     refs['orca_solvation_type'].value = 'CPCM'
     refs['orca_solvent'].value = 'water'
     note = refs['orca_level_note'].value
     assert 'Solvent: water via xTB ALPB.' in note
-    # The 1,2-dichloroethane stand-in wording, and the xtb-missing one.
-    refs['orca_solvent'].value = '1,2-dichloroethane'
+    # Another solvent: the note follows the dropdown, same sentence shape.
+    refs['orca_solvent'].value = 'methanol'
     note = refs['orca_level_note'].value
-    assert ('CH2Cl2 stand-in (xTB ALPB)' in note
-            or 'Solvent: gas phase.' in note)
-    refs['orca_solvation_type'].value = 'CPCM'
-    refs['orca_solvent'].value = 'water'
+    assert 'Solvent: methanol via xTB ALPB.' in note
+    # xtb missing: the job still runs, in the gas phase, and says so.
     refs['editor_state']['mlip_paths'] = None
     note = refs['orca_level_note'].value
-    assert 'Solvent: gas phase.' in note or 'water requested' in note
+    assert 'gas phase' in note or 'Solvent: gas phase.' in note
 
 
