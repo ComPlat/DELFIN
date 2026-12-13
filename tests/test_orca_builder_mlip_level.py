@@ -658,3 +658,156 @@ def test_save_at_mlip_goat_writes_the_goat_block_and_the_provenance(refs):
     assert record['job_type'] == 'GOAT'
     assert record['keyword_line'] == '! GOAT ExtOpt'
     assert 'MLIP' in record['note'] and 'not DFT' in record['note']
+
+
+# -- %pal and %goat nworkers are one number at MLIP+GOAT ----------------------
+
+@pytest.mark.parametrize('pal, workers', [
+    (4, 4), (8, 8), (12, 8), (40, 8), (2, 4), (6, 4),
+])
+def test_goat_workers_follow_pal_and_pal_is_written_as_the_same_number(
+        refs, pal, workers):
+    """The CONTROL path writes nprocs == nworkers (docs/MLIP_GOAT_GPU.md:306)."""
+    refs['orca_level'].value = 'MLIP'
+    refs['orca_job_type'].value = 'GOAT'
+    refs['orca_pal'].value = pal
+    refs['update_orca_preview']()
+    text = refs['orca_preview'].value
+    assert ['nworkers %d' % workers] == [
+        line.strip() for line in text.splitlines() if 'nworkers' in line]
+    assert ['nprocs %d' % workers] == [
+        line.strip() for line in text.splitlines() if 'nprocs' in line]
+
+
+def test_a_pal_the_plan_has_to_change_says_so_in_the_level_note(refs):
+    refs['orca_level'].value = 'MLIP'
+    refs['orca_job_type'].value = 'GOAT'
+    refs['orca_pal'].value = 40
+    refs['update_orca_preview']()
+    text = refs['orca_preview'].value
+    assert '%pal\n  nprocs 8\nend' in text
+    # The field is the user's, so it is left where they put it.
+    assert refs['orca_pal'].value == 40
+    assert '%pal auf 8' in refs['orca_level_note'].value
+    assert 'Worker-Zahl' in refs['orca_level_note'].value
+
+
+def test_a_pal_the_plan_keeps_is_not_remarked_on(refs):
+    refs['orca_level'].value = 'MLIP'
+    refs['orca_job_type'].value = 'GOAT'
+    refs['orca_pal'].value = 8
+    refs['update_orca_preview']()
+    assert '%pal auf' not in refs['orca_level_note'].value
+
+
+def test_a_pal_below_four_becomes_four_and_says_so(refs):
+    refs['orca_level'].value = 'MLIP'
+    refs['orca_job_type'].value = 'GOAT'
+    refs['orca_pal'].value = 2
+    refs['update_orca_preview']()
+    text = refs['orca_preview'].value
+    assert '%pal\n  nprocs 4\nend' in text
+    assert 'nworkers 4' in text
+    assert '%pal auf 4' in refs['orca_level_note'].value
+
+
+def test_leaving_goat_restores_pal_and_removes_the_auto_goat_block(refs):
+    """MLIP GOAT -> MLIP OPT: no %goat left over, and %pal is the field again."""
+    refs['orca_level'].value = 'MLIP'
+    refs['orca_job_type'].value = 'GOAT'
+    refs['orca_pal'].value = 40
+    refs['update_orca_preview']()
+    assert 'nworkers' in refs['orca_preview'].value
+    refs['orca_job_type'].value = 'OPT'
+    text = refs['orca_preview'].value
+    assert '%goat' not in text
+    assert '%pal\n  nprocs 40\nend' in text
+
+
+def test_an_mlip_opt_preview_has_no_goat_block(refs):
+    refs['orca_level'].value = 'MLIP'
+    refs['orca_job_type'].value = 'OPT'
+    refs['orca_pal'].value = 8
+    refs['orca_preview'].value = ''
+    refs['update_orca_preview']()
+    text = refs['orca_preview'].value
+    assert '%goat' not in text
+    assert '%pal\n  nprocs 8\nend' in text
+
+
+def test_a_hand_written_goat_block_survives_a_job_type_switch(refs):
+    refs['orca_level'].value = 'MLIP'
+    refs['orca_job_type'].value = 'GOAT'
+    refs['orca_preview'].value = (
+        '! GOAT ExtOpt\n\n%method\n'
+        '  ProgExt "/tools/orca-mlips-aimnet2"\n'
+        '  Ext_Params "--device cpu"\nend\n\n'
+        '%goat\n    nworkers 4\n    maxen 3.0\nend\n\n* xyz 0 1\nC 0 0 0\n')
+    refs['orca_charge'].value = 1
+    refs['update_orca_preview']()
+    refs['orca_job_type'].value = 'OPT'
+    text = refs['orca_preview'].value
+    assert 'maxen 3.0' in text      # the user's own option, and their block
+    assert text.count('%goat') == 1
+
+
+def test_a_preview_refresh_never_probes_the_gpu(refs, monkeypatch):
+    """The builder submits --device cpu: no nvidia-smi on every refresh."""
+    from delfin.mlp_tools import mlip_goat
+
+    def _no_gpu(*_a, **_k):
+        raise AssertionError('the builder probed the GPU')
+
+    monkeypatch.setattr(mlip_goat, 'gpu_status', _no_gpu)
+    monkeypatch.setattr(mlip_goat, 'gpu_memory_gib', _no_gpu)
+    refs['orca_level'].value = 'MLIP'
+    refs['orca_job_type'].value = 'GOAT'
+    refs['orca_preview'].value = ''
+    for pal in (4, 8, 40):
+        refs['orca_pal'].value = pal
+    refs['orca_job_type'].value = 'OPT'
+    refs['orca_job_type'].value = 'GOAT'
+    assert 'nworkers 8' in refs['orca_preview'].value
+
+
+# -- a template body is not the user's hand work -----------------------------
+
+def test_a_template_body_with_the_auto_goat_block_at_opt_is_treated_as_auto(refs):
+    """The stored body is what the tab wrote: at OPT that %goat is not the user's."""
+    refs['orca_level'].value = 'MLIP'
+    refs['orca_pal'].value = 8
+    refs['apply_template_payload']({
+        'level': 'MLIP', 'job_type': 'OPT', 'method': 'AIMNet2',
+        'pal': 8, 'maxcore': 6000,
+        'inp_body': ('! Opt ExtOpt\n\n%pal\n  nprocs 8\nend\n\n%maxcore 6000\n\n'
+                     '%method\n  ProgExt "/tools/orca-mlips-aimnet2"\n'
+                     '  Ext_Params "--device cpu"\nend\n\n'
+                     '%goat\n    nworkers 8\nend'),
+    })
+    assert '%goat' not in refs['orca_preview'].value
+    assert '%method' in refs['orca_preview'].value
+
+
+def test_a_template_body_with_the_auto_method_block_at_dft_is_treated_as_auto(refs):
+    refs['orca_level'].value = 'DFT'
+    refs['apply_template_payload']({
+        'level': 'DFT', 'job_type': 'OPT', 'method': 'PBE0',
+        'basis': 'def2-SVP', 'pal': 12, 'maxcore': 6000,
+        'inp_body': ('! PBE0 Opt def2-SVP\n\n%pal\n  nprocs 12\nend\n\n'
+                     '%maxcore 6000\n\n'
+                     '%method\n  ProgExt "/tools/orca-mlips-aimnet2"\n'
+                     '  Ext_Params "--device cpu"\nend'),
+    })
+    assert '%method' not in refs['orca_preview'].value
+    assert 'ProgExt' not in refs['orca_preview'].value
+
+
+def test_a_template_body_with_a_hand_written_block_keeps_it(refs):
+    refs['orca_level'].value = 'MLIP'
+    refs['apply_template_payload']({
+        'level': 'MLIP', 'job_type': 'OPT', 'method': 'AIMNet2',
+        'pal': 8, 'maxcore': 6000,
+        'inp_body': ('! Opt ExtOpt\n\n%pal\n  nprocs 8\nend\n\n'
+                     '%goat\n    nworkers 4\n    maxen 3.0\nend'),
+    })
+    assert 'maxen 3.0' in refs['orca_preview'].value

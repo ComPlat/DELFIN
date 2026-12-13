@@ -51,7 +51,12 @@ def test_goat_fallback_text(tmp_path):
 
 
 def test_goat_block_text_is_the_block_the_builder_writes(tmp_path):
-    """The factored-out block is byte-identical to the one inside the input."""
+    """The factored-out block is byte-identical to the plain writer's output.
+
+    This covers the plain-text writer (OPI forced off): OPI serialises the
+    block through ``BlockGoat``, which is compared in
+    ``tests/test_opi_orca_mlips_goat.py``, not here.
+    """
     from delfin.mlp_tools.orca_mlips import goat_block_text
 
     block = goat_block_text({"workers": 8, "energy_window": 6.0})

@@ -452,13 +452,46 @@ def test_goat_workers_follow_pal_below_the_orca_mlips_cap():
 
 
 def test_goat_workers_are_capped_at_the_orca_mlips_worker_cap():
-    """One worker is one model process: 40 of them ran a GPU out of memory."""
-    from delfin.mlp_tools.mlip_goat import gpu_memory_gib, orca_mlips_worker_cap
+    """One worker is one model process: 40 of them ran a GPU out of memory.
 
-    cap = orca_mlips_worker_cap(gpu_memory_gib())
-    assert cap >= 4
+    The cap is the caller's argument, not a probe of this host: the builder
+    submits a ``--device cpu`` job, so it plans with the plugin's fixed cap
+    and a test that asked nvidia-smi would report the machine, not the code.
+    """
+    cap = mlip_method.MLIP_CPU_WORKER_CAP
+    assert cap == 8
     assert mlip_method.goat_block(32) == f'%goat\n    nworkers {cap}\nend'
     assert mlip_method.goat_block(10_000) == f'%goat\n    nworkers {cap}\nend'
+    # A caller that plans for another cap gets that one, and nothing else.
+    assert mlip_method.goat_block(32, cap=4) == '%goat\n    nworkers 4\nend'
+    assert mlip_method.goat_block(32, cap=16) == '%goat\n    nworkers 16\nend'
+
+
+def test_no_gpu_is_probed_anywhere_in_the_builder_plan(monkeypatch):
+    """The builder's plan must not touch nvidia-smi (it is a CPU job)."""
+    from delfin.mlp_tools import mlip_goat
+
+    def _no_gpu(*_a, **_k):
+        raise AssertionError('the builder probed the GPU')
+
+    monkeypatch.setattr(mlip_goat, 'gpu_status', _no_gpu)
+    monkeypatch.setattr(mlip_goat, 'gpu_memory_gib', _no_gpu)
+    assert mlip_method.goat_block(40) == '%goat\n    nworkers 8\nend'
+    assert mlip_method.goat_plan(40) == (8, 8)
+
+
+@pytest.mark.parametrize('pal, workers', [
+    (4, 4), (8, 8), (12, 8), (40, 8), (2, 4), (6, 4), (0, 4), (1, 4),
+])
+def test_the_goat_plan_writes_one_number_as_nprocs_and_as_nworkers(pal, workers):
+    """plan_goat's orca-mlips rule, and the value ORCA accepts (Table 4.9)."""
+    assert mlip_method.goat_plan(pal) == (workers, workers)
+    assert mlip_method.goat_workers(pal) == workers
+
+
+def test_the_goat_plan_refuses_a_non_number():
+    with pytest.raises(ValueError, match='not a number of cores'):
+        mlip_method.goat_plan('eight')
 
 
 def test_a_pal_below_four_still_writes_a_value_orca_accepts():
