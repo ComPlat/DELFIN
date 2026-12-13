@@ -49,6 +49,7 @@ from __future__ import annotations
 import re
 
 from .compaction_log import compare_loss
+from .compaction_policy import is_pinned as policy_is_pinned
 from .harness_rows import HarnessRow
 from . import working_state as _ws
 
@@ -489,12 +490,40 @@ def compact(
     groups: dict[int, list[tuple[int, int]]] = {}
     for pair in rounds:
         groups.setdefault(pair[0], []).append(pair)
+    # A pin protects a whole ROUND, not one row: the person marked the
+    # pair, and cutting half of it is the torn pair the contract above
+    # forbids (API 400) as much as dropping it is the loss they asked to
+    # prevent. The pin is read off the row (``compaction_policy.PIN_KEY``)
+    # and NOT off the message index, because rows shift as rounds fold.
+    # Pins are therefore as retroactive as any pin: the engine sets one on
+    # a row this turn already sent, and the wire boundary copies no
+    # private key, so the flag is present exactly when the row is one the
+    # caller's own history carried into this request.
+    pinned_rows: set[int] = set()
+    for call_idx, pairs in groups.items():
+        row_idxs = {call_idx}
+        for _ci, result_idx in pairs:
+            row_idxs.add(result_idx)
+        if any(policy_is_pinned(messages[i]) for i in row_idxs
+               if 0 <= i < len(messages)):
+            pinned_rows |= row_idxs
     doomed: list[tuple[int, int]] = []
+    # Only the pinned groups the cut actually reached and had to leave in
+    # place: a pin on a round the loop never considered (the budget was
+    # already met) cost the turn nothing, and reporting it would make
+    # ``pinned_kept`` a count of pins rather than a count of room lost.
+    pinned_skipped: set[int] = set()
     for call_idx in sorted(groups):
         if chars <= int(budget_chars):
             break
         if last_pair is not None and call_idx == last_pair[0]:
             break
+        if call_idx in pinned_rows:
+            # The person asked for this round verbatim. Skipping is the
+            # whole point: the budget rule does not get to overrule a pin,
+            # and the loss record below names it if the turn then dies.
+            pinned_skipped.add(call_idx)
+            continue
         for pair in groups[call_idx]:
             doomed.append(pair)
             chars -= len(str(messages[pair[1]].get("content", "")))
@@ -607,6 +636,14 @@ def compact(
         "budget_chars": int(budget_chars),
         "tool_chars_after": _tool_chars(new_messages),
     }
+    # The price of honouring a pin: what the budget rule could NOT take
+    # because it was pinned. A cut that had to leave a pinned round in
+    # place is a real loss of *room*, and the turn may still die of it --
+    # so it is recorded, never silent, the same way ``lost`` records the
+    # facts the summary did not carry. Counted only when the cut REACHED
+    # the round: a pin outside the cut range cost nothing.
+    record["pinned_kept"] = sum(len(groups[c]) for c in pinned_skipped)
+    record["pinned_rounds_kept"] = len(pinned_skipped)
     try:
         record["lost"] = compare_loss(
             texts, state_block=state_block, summary_text=summary_msg["content"])
