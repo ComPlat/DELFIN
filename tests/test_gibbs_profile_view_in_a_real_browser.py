@@ -165,17 +165,41 @@ def test_pathway_mode_collects_two_states_and_commits_them(page):
 
 
 def test_a_drag_on_empty_space_pans_instead_of_ordering(page):
-    box = page.locator('svg.gibbs-profile-svg').bounding_box()
-    before = _viewbox(page)
+    """A pan follows the pointer and must not report an order.
+
+    The pan is a PIXEL delta times the viewBox at drag start. Measuring the
+    pointer in user coordinates against the CURRENT viewBox instead makes
+    every move cancel part of the one before it -- the box the second move
+    reads is the box the first one already shifted -- so the view travels
+    about half the dragged distance. Hence the distance, not just "changed".
+    """
+    svg = page.evaluate('''() => {
+        const s = document.querySelector("svg.gibbs-profile-svg");
+        const r = s.getBoundingClientRect();
+        const v = s.getAttribute("viewBox").split(/\\s+/).map(parseFloat);
+        return {width: r.width, height: r.height,
+                x: v[0], y: v[1], w: v[2], h: v[3]};
+    }''')
+    dx, dy = 110.0, 60.0
     page.evaluate('() => {const h = document.querySelector(".%s");'
                   ' if (h) h.querySelector("input").value = "";}' % SYNC_CSS)
+    box = page.locator('svg.gibbs-profile-svg').bounding_box()
     page.mouse.move(box['x'] + 30, box['y'] + 30)
     page.mouse.down()
-    page.mouse.move(box['x'] + 140, box['y'] + 90, steps=10)
+    page.mouse.move(box['x'] + 30 + dx, box['y'] + 30 + dy, steps=10)
     page.mouse.up()
     page.wait_for_timeout(150)
     assert _sync(page) == '', 'a pan must not report an order'
-    assert _viewbox(page) != before, (_viewbox(page), before)
+    after = page.evaluate(
+        '() => document.querySelector("svg.gibbs-profile-svg")'
+        '.getAttribute("viewBox").split(/\\s+/).map(parseFloat)')
+    want_x = svg['x'] - dx * svg['w'] / svg['width']
+    want_y = svg['y'] - dy * svg['h'] / svg['height']
+    assert after[0] == pytest.approx(want_x, abs=1.0), (after, svg, want_x)
+    assert after[1] == pytest.approx(want_y, abs=1.0), (after, svg, want_y)
+    # A pan moves the view; it does not zoom.
+    assert after[2] == pytest.approx(svg['w'], abs=1e-6), (after, svg)
+    assert after[3] == pytest.approx(svg['h'], abs=1e-6), (after, svg)
 
 
 def test_the_reported_payload_is_what_the_view_parses():
