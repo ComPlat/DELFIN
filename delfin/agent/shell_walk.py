@@ -40,26 +40,47 @@ def _home_expanded(word: str) -> str:
     return word
 
 
+def _segments(cmd: str) -> "list | None":
+    """``(segment, its words after lead words and assignments, operator
+    after it)`` per simple command of *cmd*; None when it cannot be read."""
+    from .shell_words import _shell_segments_ops, _strip_heredoc_bodies
+    try:
+        segs = _shell_segments_ops(_strip_heredoc_bodies(cmd or ""))
+    except Exception:  # best-effort: None, which every caller reads as apart
+        return None
+    out = []
+    for seg, op in segs:
+        w = seg.replace("(", " ").replace("{", " ").split()
+        while w and (w[0] in _SHELL_LEAD_WORDS
+                     or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w[0])):
+            w = w[1:]
+        out.append((seg, w, op))
+    return out
+
+
+def cd_chained(cmd: str) -> bool:
+    """From its first `cd`/`pushd`/`popd` on, *cmd* is one `&&` list
+    (pipes inside it allowed): a cd that fails there ends the command, so
+    nothing runs in the directory the shell stayed in."""
+    segs = _segments(cmd) or []
+    first = next((k for k, (_, w, _) in enumerate(segs)
+                  if w and Path(w[0]).name in _BASH_DIR_CHANGERS), None)
+    return first is not None and all(       # the last operator ends nothing
+        op in ("&&", "|", "|&", "") for _, _, op in segs[first:-1])
+
+
 def cd_runs_apart(cmd: str) -> bool:
     """A `cd`/`pushd`/`popd` in *cmd* leaves the next command where it was,
     or where nobody can say: one in a pipeline (`cd x | y`, `y | cd x`),
     in a list sent to the background (`cd x && y &`), or before `||` (what
     follows runs only where the cd failed) unless that only ends the
     shell (`cd x || exit 1`)."""
-    from .shell_words import _shell_segments_ops, _strip_heredoc_bodies
-    try:
-        segs = _shell_segments_ops(_strip_heredoc_bodies(cmd or ""))
-    except Exception:  # best-effort: apart, so every cd is unresolved
+    segs = _segments(cmd)
+    if segs is None:
         return True
-    words = []
-    for seg, _ in segs:
-        w = seg.replace("(", " ").replace("{", " ").split()
-        while w and (w[0] in _SHELL_LEAD_WORDS
-                     or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w[0])):
-            w = w[1:]
-        words.append(w)
+    words = [w for _, w, _ in segs]
     in_list, before = False, ""
-    for k, (seg, op) in enumerate(segs):
+    for k, (seg, _, op) in enumerate(segs):
         is_cd = bool(words[k]) and Path(words[k][0]).name in _BASH_DIR_CHANGERS
         in_list = in_list or is_cd
         nxt = words[k + 1][:1] if k + 1 < len(words) else []
@@ -189,6 +210,7 @@ class _ShellDirWalk:
         # cds that leave the next command elsewhere; dirs a mkdir makes.
         self.base = start if base is None else base
         self.apart = cd_runs_apart(cmd)
+        self.chained = cd_chained(cmd)
         self.made: set = set()
         self.previous = UNRESOLVED_DIR if oldpwd is None else oldpwd
         self.stack: list = []
@@ -250,12 +272,24 @@ class _ShellDirWalk:
                 self.vars[m.group(1)] = self._expand(m.group(2))
 
     def _target(self, dest: str, physical: bool = False) -> "Path | None":
-        """Where `cd dest` lands (shellcd_landing): unresolved when
-        it would fail, which leaves the shell where it was."""
+        """Where `cd dest` lands (cd_landing), CDPATH searched first as bash
+        does: unresolved when it would fail, which leaves the shell where
+        it was."""
         joined = self._joined(dest)
         if joined is None or (not joined.is_absolute() and self.base is None):
             return joined           # no base to judge against: as written
-        return cd_landing(joined, dest, self.base, physical, self.made)
+        cdpath = self.env.get("CDPATH") or ""
+        for entry in (cdpath.split(":") if cdpath and not dest.startswith(
+                ("/", ".", "~", "$", "`")) else ()):
+            hit = cd_landing(Path(entry) / dest if entry else joined, dest,
+                             self.base, physical, self.made)
+            if hit != UNRESOLVED_DIR:
+                return hit
+        landed = cd_landing(joined, dest, self.base, physical, self.made)
+        if landed == UNRESOLVED_DIR and self.chained and not any(
+                ch in dest for ch in "*?[") and not is_unknown(joined):
+            return joined       # `cd /x && …`: if /x is missing nothing runs
+        return landed
 
     def _joined(self, dest: str) -> "Path | None":
         dest = _home_expanded(dest)

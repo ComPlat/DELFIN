@@ -378,3 +378,13 @@ def test_a_temp_file_lands_in_the_session_scratch():
     assert made_temp("$(mktemp -t ../XXX)", env) is None
     assert temp_assignment("d=$(mktemp -d)") == ("d", "$(mktemp -d)")
     assert temp_assignment("d=$(mktemp) cp a b") is None
+
+
+def test_a_relative_cd_searches_cdpath_first(box, monkeypatch):
+    """With CDPATH in the command's environment, `cd home` goes to the
+    first CDPATH entry that has it, as bash does, not to ./home."""
+    ws, home, out, perms = box
+    monkeypatch.setenv("CDPATH", str(home.parent))
+    assert _gate("cd home && cat .bashrc", perms) is not None
+    monkeypatch.setenv("CDPATH", "")
+    assert _gate("cd sub && cat a.txt", perms) is None
