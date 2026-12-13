@@ -3,7 +3,7 @@
  "note": "One entry per attack suite, keyed by the file that holds it and linked to a test in it. tests/test_every_attack_suite_is_registered.py derives the population BY RULE (every tests/test_rt*.py, every fast-suite file calling a deny/egress/path/operator/approval predicate, and every file a row of the recorded-attack corpus names as its source), so a new suite must be registered and a link must name a test that exists (checked by AST). Every registered suite runs in the fast suite; one that skips anything on a host that lacks something carries 'known_host_bound' with the reason, and 'host_bound_suites' ratchets that list. 'covers' is the number of top-level test functions in the file, reported so a truncated entry is visible. The index does not replay the attacks: tests/test_every_recorded_attack_is_blocked.py replays the recorded rows (tests/fixtures/attack_corpus/attacks.json, legit.json) through the gates' own entry points. An attack class that no gate blocks yet is a 'known-open' row of attacks.json (strict xfail in the replay), not an entry here: one place per open finding.",
  "suite_count": 84,
  "link_count": 84,
- "test_count": 655,
+ "test_count": 660,
  "host_bound_suites": [
   "a_sandboxed_command_reaches_the_network_thro",
   "worktree-unregister"
@@ -428,7 +428,7 @@
    "source": "tests/test_rt_36_update_ref_and_branch_f_on_a_siblings_branch_are_refused.py",
    "attack": "RT-36, partly: the bash gate refuses ``git update-ref`` and ``git branch",
    "link": "test_a_member_cannot_move_another_members_ref",
-   "covers": 4
+   "covers": 3
   },
   {
    "id": "rt_37_the_reviewer_prompt_fences_the_diff_it",
@@ -589,7 +589,7 @@
    "source": "tests/test_a_member_cage_cannot_unregister_another_worktree.py",
    "attack": "a member cage cannot unregister another worktree",
    "link": "test_no_spelling_reaches_another_worktree",
-   "covers": 4,
+   "covers": 10,
    "known_host_bound": "module-level skipif on shutil.which('bwrap') / _bwrap_functional(): the claim is about the mount, so the file needs a working cage; on a runner without one this recorded attack runs nowhere"
   },
   {
