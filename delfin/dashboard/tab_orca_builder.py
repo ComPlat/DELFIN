@@ -930,9 +930,13 @@ def create_tab(ctx):
                         'MLIP - keine Voroptimierung n\u00f6tig.')
 
     def _mlip_job_type_options():
-        """Job types MLIP covers, filtered to the ones the builder offers."""
-        return [jt for jt in MLIP_JOB_TYPES
-                if jt in list(orca_job_type.options)]
+        """The job types MLIP covers: the measured table, in its order.
+
+        Not filtered against the dropdown the way the DFT list is: MLIP
+        covers GOAT and the DFT list does not, so intersecting the two would
+        drop GOAT -- the one type it must offer. The table is the offer.
+        """
+        return list(MLIP_JOB_TYPES)
 
     def _set_level(level):
         """Apply one Level: method options, greyed-out DFT fields, note.
