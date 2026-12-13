@@ -193,6 +193,28 @@ def test_no_agent_module_redefines_a_policy_threshold():
         "scratch/PR.md's patch for it, then add it to _KNOWN_DEBT: "
         + ", ".join(sorted(unexpected)))
 
+    # The dashboard is a CONSUMER of the same value -- it reads
+    # ``engine.auto_compact_pct`` and falls back to a literal twice -- and it
+    # is NOT a protected file, so a scan that stopped at the two protected
+    # ones would have claimed a wider reach than it measured. Those two
+    # bindings are named here instead of silently left out: they are real
+    # duplicates, they are outside this package's files, and the assertion
+    # below still fails if a THIRD one appears or one of these two changes
+    # shape. Removing them is a dashboard change, not a compaction one.
+    _DASHBOARD_DEBT = {
+        "tab_agent.py: compact_pct = float(getattr(eng, "
+        '"auto_compact_pct", 0.95) or 0.95) * 100.0',
+        "tab_agent.py: compact_pct = float(getattr(engine, "
+        '"auto_compact_pct", 0.95) or 0.95)',
+    }
+    dashboard = set(_threshold_bindings(
+        [root / "delfin/dashboard/tab_agent.py"]))
+    assert dashboard <= _DASHBOARD_DEBT, (
+        "the dashboard binds a compaction threshold nobody named: it reads "
+        "engine.auto_compact_pct, so it belongs in the known set (or is "
+        "fixed by importing compaction_policy): "
+        + ", ".join(sorted(dashboard - _DASHBOARD_DEBT)))
+
 
 def _threshold_bindings(paths):
     """``_threshold_literals`` without the line number.
