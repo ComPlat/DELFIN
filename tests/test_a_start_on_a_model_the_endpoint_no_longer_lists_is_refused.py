@@ -33,7 +33,25 @@ from pathlib import Path
 
 import pytest
 
-from delfin.agent.swarm import roster, wave
+
+
+def _swarm():
+    """The two product modules this file drives, imported when a CASE runs.
+
+    Deferred, not module-level: ``roster`` does not exist on main, and a
+    module-level import of it made every case uncollectable there -- pytest
+    exited at collection, so the land duty held no case at all and could not
+    tell "this file needed the change" from "this file never ran". Deferred,
+    each case fails on main inside its own test for the reason it names.
+
+    Provenance: measured 2026-12-12 -- the module-level import gave
+    ``ImportError: cannot import name 'roster'`` at collection, and the duty
+    reported ``notred: pytest exited 4 ... not a verdict`` and then treated its
+    whole record as unmeasured, refusing every number the report quoted. The
+    file collects now; nothing about what the cases ASSERT moved.
+    """
+    from delfin.agent.swarm import roster, wave
+    return roster, wave
 
 #: The stand-in session: records that it was started and ends 'done'. It
 #: imports nothing of delfin, so it writes nothing into a user state.
@@ -70,6 +88,7 @@ class _Models(BaseHTTPRequestHandler):
 @pytest.fixture
 def endpoint(monkeypatch):
     """A local endpoint listing ``served``; ``endpoint.calls`` counts looks."""
+    roster, _ = _swarm()
     _Models.path_hits = 0
     _Models.answer = {"data": [{"id": "alias-served-flash"}]}
     srv = HTTPServer(("127.0.0.1", 0), _Models)
@@ -91,6 +110,7 @@ def endpoint(monkeypatch):
 @pytest.fixture
 def waves(tmp_path, monkeypatch):
     """A waves root, a git repository and a stand-in member (no model)."""
+    _, wave = _swarm()
     root = tmp_path / "waves"
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -121,6 +141,7 @@ def _task(tid, model, provider="kit"):
 
 
 def _events(run):
+    _, wave = _swarm()
     p = wave.run_dir(run) / "events.jsonl"
     return [json.loads(x) for x in p.read_text().splitlines() if x.strip()]
 
@@ -129,6 +150,7 @@ def test_a_start_on_a_model_the_endpoint_no_longer_lists_is_refused(endpoint, wa
     """RED on main (no gate at all: the member is launched and its session
     spent). Here: nothing started, one start_refused naming the endpoint's
     answer, and the task still visible as waiting."""
+    _, wave = _swarm()
     out = wave.start("r1", [_task("m1", "alias-retired-flash")],
                      str(waves["repo"]), wait=False)
     assert out["started"] == [], out
@@ -143,6 +165,7 @@ def test_a_start_on_a_model_the_endpoint_no_longer_lists_is_refused(endpoint, wa
 def test_the_listing_is_read_once_per_provider_not_once_per_member(endpoint, waves):
     """RED on main: a listing asked per member would be 3 here (and the gate
     did not exist). One listing answers every member of the provider."""
+    _, wave = _swarm()
     tasks = [_task(f"m{i}", "alias-served-flash") for i in range(3)]
     out = wave.start("r2", tasks, str(waves["repo"]), wait=False)
     assert sorted(out["started"]) == ["m0", "m1", "m2"], out
@@ -154,6 +177,7 @@ def test_a_listing_that_cannot_be_read_does_not_block_the_start(endpoint, waves)
     """Control (green on both sides): an unreadable listing is a bad minute,
     not an outage -- the member starts as it always did. The endpoint here
     answers 500, so the roster cannot be read."""
+    _, wave = _swarm()
     _Models.answer = {}                     # /models with no "data": nothing read
     out = wave.start("r3", [_task("m1", "alias-anything")],
                      str(waves["repo"]), wait=False)
@@ -165,6 +189,7 @@ def test_a_served_id_behind_a_gateway_prefix_still_matches(endpoint, waves):
     """Control (green on both sides): the listing may spell an id with a
     gateway prefix the task does not carry; that is the same model, and
     refusing it would stop a run whose model is fine."""
+    _, wave = _swarm()
     _Models.answer = {"data": [{"id": "kit.alias-served-flash"}]}
     out = wave.start("r4", [_task("m1", "alias-served-flash")],
                      str(waves["repo"]), wait=False)
@@ -180,6 +205,7 @@ def test_the_refusal_is_recorded_once_however_often_the_tick_asks(endpoint, wave
     suite stayed green while the second tick of every refused run crashed.
 
     The count is the claim: one event, not two, after two starts."""
+    _, wave = _swarm()
     out = wave.start("r5", [_task("m1", "alias-retired-flash")],
                      str(waves["repo"]), wait=False)
     assert out["started"] == [], out
