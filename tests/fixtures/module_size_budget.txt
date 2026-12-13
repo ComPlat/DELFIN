@@ -115,7 +115,7 @@ function	333	delfin/dashboard/tab_swarm.py::create_tab
 function	643	delfin/dashboard/tab_turbomole_builder.py::create_tab
 function	996	delfin/dashboard/ts_goat_panel.py::build_ts_goat_panel
 module	1825	delfin/dashboard/__init__.py
-module	5485	delfin/dashboard/agent_sessions.py
+module	4401	delfin/dashboard/agent_sessions.py
 module	2940	delfin/dashboard/climb.py
 module	1542	delfin/dashboard/docx_view.py
 module	1554	delfin/dashboard/editor_journal.py
