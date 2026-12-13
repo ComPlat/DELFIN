@@ -39,7 +39,7 @@ between a job that has frequencies and one that silently has none.
 from dataclasses import dataclass
 from typing import Optional
 
-from delfin.mlp_tools.mlip_goat import gpu_memory_gib, orca_mlips_worker_cap
+from delfin.mlp_tools.mlip_goat import ORCA_MLIPS_MAX_WORKERS
 from delfin.mlp_tools.orca_mlips import ext_params_for, goat_block_text
 
 from .mlip_preopt import (
@@ -166,16 +166,22 @@ def method_block(progext: str, ext_params: str) -> str:
     )
 
 
-def goat_block(nprocs: int = 1) -> str:
-    """The ``%goat`` block for an all-MLIP GOAT, with *nprocs* workers.
+#: The orca-mlips worker cap the builder plans with: the CPU cap, 8.
+#: The builder submits a ``--device cpu`` job (it has no GPU of its own), so
+#: the cap is the plugin's fixed
+#: :data:`~delfin.mlp_tools.mlip_goat.ORCA_MLIPS_MAX_WORKERS` and not a
+#: measurement of a GPU the login node may or may not have.
+MLIP_CPU_WORKER_CAP = ORCA_MLIPS_MAX_WORKERS
 
-    One GOAT worker is one orca-mlips model process, and measured on a GPU 40
-    of them ran the card out of memory while 8 ran
-    (:func:`delfin.mlp_tools.mlip_goat.plan_goat`), so the worker count is
-    ``min(nprocs, orca-mlips cap)``: PAL is what the user asked for, the cap is
-    what the plugin can hold.  The block's text is
-    :func:`delfin.mlp_tools.orca_mlips.goat_block_text`, the same writer the
-    CONTROL-workflow GOAT input uses -- not a second block builder.
+
+def goat_workers(nprocs: int, cap: int = MLIP_CPU_WORKER_CAP) -> int:
+    """The GOAT worker count an all-MLIP job at ``%pal nprocs nprocs`` plans.
+
+    One GOAT worker is one orca-mlips model process, so the number of workers
+    is the number of cores the job may use -- measured, 40 workers ran a card
+    out of memory while 8 finished (:func:`delfin.mlp_tools.mlip_goat.plan_goat`,
+    docs/MLIP_GOAT_GPU.md:306).  PAL is what the user asked for, truncated to
+    *cap*.
 
     ORCA's rule for the value is a positive multiple of 4 ("give any number
     multiple of 4 (number of temperatures)", manual Table 4.9), and
@@ -184,18 +190,46 @@ def goat_block(nprocs: int = 1) -> str:
     temperature and the smallest request GOAT accepts; it costs nothing on a
     PAL-1 job, because the workers run one at a time.
 
-    Returns:
-        The block, ending in ``end``; never empty -- GOAT's own default worker
-        count is not this module's choice to make silently.
+    *cap* is a parameter so that the caller -- never the machine -- decides
+    it: the builder passes its CPU cap, and the pure tests pass their own.
+
+    Raises:
+        ValueError: when *nprocs* is not a number.
     """
     try:
         asked = int(nprocs)
     except (TypeError, ValueError):
         raise ValueError(
             f'nprocs {nprocs!r} is not a number of cores') from None
-    workers = min(max(asked, 0), orca_mlips_worker_cap(gpu_memory_gib()))
-    workers = max(4, workers - workers % 4)
-    return goat_block_text({'nworkers': workers})
+    workers = min(max(asked, 0), int(cap))
+    return max(4, workers - workers % 4)
+
+
+def goat_plan(nprocs: int, cap: int = MLIP_CPU_WORKER_CAP) -> tuple:
+    """``(nprocs, workers)`` written for an all-MLIP GOAT at PAL *nprocs*.
+
+    The two are one number, as on the CONTROL path: ``plan_goat`` returns
+    ``nprocs == nworkers`` for orca-mlips, because ``%pal nprocs 40`` over 8
+    workers did not finish in 25 min while ``nprocs 8`` finished in 9.5 min
+    (docs/MLIP_GOAT_GPU.md:306).
+    """
+    workers = goat_workers(nprocs, cap)
+    return workers, workers
+
+
+def goat_block(nprocs: int, cap: int = MLIP_CPU_WORKER_CAP) -> str:
+    """The ``%goat`` block for an all-MLIP GOAT, with its planned workers.
+
+    The worker count is :func:`goat_workers`, the ``%pal nprocs`` the same --
+    :func:`goat_plan` gives both.  The block's text is
+    :func:`delfin.mlp_tools.orca_mlips.goat_block_text`, the same writer the
+    CONTROL-workflow GOAT input uses -- not a second block builder.
+
+    Returns:
+        The block, ending in ``end``; never empty -- GOAT's own default worker
+        count is not this module's choice to make silently.
+    """
+    return goat_block_text({'nworkers': goat_workers(nprocs, cap)})
 
 
 @dataclass(frozen=True)
