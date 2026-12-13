@@ -1291,7 +1291,13 @@ def create_tab(ctx):
             orca_multiplicity=orca_multiplicity,
             generate_orca_input=generate_orca_input,
             mlip_paths=_mlip_paths, mlip_progext_usable=_mlip_progext_usable,
-            input_structure_elements=_input_structure_elements)
+            input_structure_elements=_input_structure_elements,
+            # Late-bound on purpose: these four are monkeypatched on this
+            # module by the tests, so the lookup must happen after the patch,
+            # not at the moment the builder is built.
+            resolve_progext=lambda *a, **k: resolve_progext(*a, **k),
+            detect_orca_mlips=lambda *a, **k: detect_orca_mlips(*a, **k),
+            get_git_commit_info=lambda: get_git_commit_info())
         return {
             '_mlip_safe_job_name': blocks._mlip_safe_job_name,
             '_mlip_final_text': blocks._mlip_final_text,

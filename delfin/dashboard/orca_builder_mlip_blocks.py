@@ -14,8 +14,6 @@ before -- plus the three helpers it calls back into.
 
 import re
 
-from delfin.mlp_tools.orca_mlips import detect_orca_mlips, resolve_progext
-from delfin.utils import get_git_commit_info
 from .mlip_method import (
     MLIP_CPU_WORKER_CAP, MLIP_MODELS,
     check_method, ext_params, goat_block, goat_plan, goat_workers,
@@ -38,7 +36,8 @@ class GoatBlocks:
                  orca_preview, orca_solvent, orca_solvation_type, orca_pal,
                  orca_method, orca_charge, orca_multiplicity,
                  generate_orca_input, mlip_paths, mlip_progext_usable,
-                 input_structure_elements):
+                 input_structure_elements,
+                 resolve_progext, detect_orca_mlips, get_git_commit_info):
         self.state = state
         self.orca_level = orca_level
         self.orca_job_type = orca_job_type
@@ -56,6 +55,13 @@ class GoatBlocks:
         self._mlip_paths = mlip_paths
         self._mlip_progext_usable = mlip_progext_usable
         self._input_structure_elements = input_structure_elements
+        # Injected, never imported here: the tab imports these names
+        # unqualified precisely so a test can monkeypatch them on
+        # tab_orca_builder, and a second binding in this module would sit
+        # outside that patch (the tab's import carries the same note).
+        self.resolve_progext = resolve_progext
+        self.detect_orca_mlips = detect_orca_mlips
+        self.get_git_commit_info = get_git_commit_info
 
     # ---- the methods below are the tab's, unchanged -----------------------
 
@@ -173,7 +179,7 @@ class GoatBlocks:
         """
         for backend in MLIP_MODELS.values():
             try:
-                progext = resolve_progext(backend)
+                progext = self.resolve_progext(backend)
             except Exception:
                 progext = None
             if not self._mlip_progext_usable(progext):
@@ -285,7 +291,7 @@ class GoatBlocks:
         tab would have built it.
         """
         paths = self._mlip_paths(fresh=True)
-        detected = detect_orca_mlips()
+        detected = self.detect_orca_mlips()
         solvent_info = solvent_params(
             self.orca_solvent.value if self.orca_solvation_type.value != 'None' else None,
             paths.get('xtb_cmd'))
@@ -320,10 +326,10 @@ class GoatBlocks:
     def _mlip_provenance_record(self):
         parsed = read_final_input(self._mlip_final_text())
         paths = self._mlip_paths()
-        detected = detect_orca_mlips()
+        detected = self.detect_orca_mlips()
         model_version = detected.get('version') or None
         return mlip_provenance(
             parsed, backend='aimnet2', model_version=model_version,
             progext=paths['progext'], xtb_cmd=paths['xtb_cmd'],
-            device='cpu', delfin_commit=get_git_commit_info())
+            device='cpu', delfin_commit=self.get_git_commit_info())
 
