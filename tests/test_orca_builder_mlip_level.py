@@ -772,31 +772,39 @@ def test_a_preview_refresh_never_probes_the_gpu(refs, monkeypatch):
 
 # -- a template body is not the user's hand work -----------------------------
 
+def _mlip_progext(refs):
+    """The resolved placeholder ProgExt as the input writes it."""
+    return refs['editor_state']['mlip_paths']['progext']
+
+
 def test_a_template_body_with_the_auto_goat_block_at_opt_is_treated_as_auto(refs):
     """The stored body is what the tab wrote: at OPT that %goat is not the user's."""
     refs['orca_level'].value = 'MLIP'
     refs['orca_pal'].value = 8
+    progext = _mlip_progext(refs)
     refs['apply_template_payload']({
         'level': 'MLIP', 'job_type': 'OPT', 'method': 'AIMNet2',
         'pal': 8, 'maxcore': 6000,
-        'inp_body': ('! Opt ExtOpt\n\n%pal\n  nprocs 8\nend\n\n%maxcore 6000\n\n'
-                     '%method\n  ProgExt "/tools/orca-mlips-aimnet2"\n'
-                     '  Ext_Params "--device cpu"\nend\n\n'
-                     '%goat\n    nworkers 8\nend'),
+        'inp_body': (f'! Opt ExtOpt\n\n%pal\n  nprocs 8\nend\n\n%maxcore 6000\n\n'
+                     f'%method\n  ProgExt "{progext}"\n'
+                     f'  Ext_Params "--device cpu"\nend\n\n'
+                     f'%goat\n    nworkers 8\nend'),
     })
     assert '%goat' not in refs['orca_preview'].value
     assert '%method' in refs['orca_preview'].value
 
 
 def test_a_template_body_with_the_auto_method_block_at_dft_is_treated_as_auto(refs):
+    """A %method the tab wrote at MLIP is a leftover in a DFT template."""
     refs['orca_level'].value = 'DFT'
+    progext = _mlip_progext(refs)
     refs['apply_template_payload']({
         'level': 'DFT', 'job_type': 'OPT', 'method': 'PBE0',
         'basis': 'def2-SVP', 'pal': 12, 'maxcore': 6000,
-        'inp_body': ('! PBE0 Opt def2-SVP\n\n%pal\n  nprocs 12\nend\n\n'
-                     '%maxcore 6000\n\n'
-                     '%method\n  ProgExt "/tools/orca-mlips-aimnet2"\n'
-                     '  Ext_Params "--device cpu"\nend'),
+        'inp_body': (f'! PBE0 Opt def2-SVP\n\n%pal\n  nprocs 12\nend\n\n'
+                     f'%maxcore 6000\n\n'
+                     f'%method\n  ProgExt "{progext}"\n'
+                     f'  Ext_Params "--device cpu"\nend'),
     })
     assert '%method' not in refs['orca_preview'].value
     assert 'ProgExt' not in refs['orca_preview'].value
