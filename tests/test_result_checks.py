@@ -55,11 +55,16 @@ def test_minimum_with_zero_imaginary_modes_passes(tmp_path):
     d = _copy_fixture("h2o_optfreq", tmp_path)
     report = check_run(d, "h2o_optfreq", job_type="minimum",
                        reported={"e_tot": {"value": -76.321269021507,
-                                           "source": str(d / "out")}})
+                                           "source": str(d / "h2o_optfreq.out"),
+                                           "unit": "Eh"}})
     assert report["ok"] is True
     job = report["job_type"]
     assert job["imag_freq_count"] == 0
     assert job["consistent"] is True
+    # The report now also states that the frequency block was really there
+    # and that the reported value was found in the cited file.
+    assert job["frequencies_stated"] is True
+    assert report["traceability"]["e_tot"]["verified"] is True
 
 
 def test_missing_scf_marker_is_reported(tmp_path):
@@ -326,10 +331,29 @@ def test_value_with_source_is_computed(tmp_path):
     report = check_run(
         d, "h2o_optfreq", job_type="minimum",
         reported={"e_tot": {"value": -76.321269021507,
-                            "source": str(d / "out")}},
+                            "source": str(d / "h2o_optfreq.out"),
+                            "unit": "Eh"}},
     )
     assert report["traceability"]["e_tot"]["not_computed"] is False
+    # Since traceability now verifies the value against the cited file, a
+    # real source that really contains the number is "verified".
+    assert report["traceability"]["e_tot"]["verdict"] == "verified"
     assert report["ok"] is True
+
+
+def test_a_source_that_does_not_exist_is_refused(tmp_path):
+    d = _copy_fixture("h2o_optfreq", tmp_path)
+    report = check_run(
+        d, "h2o_optfreq", job_type="minimum",
+        reported={"e_tot": {"value": -76.321269021507,
+                            "source": str(d / "not_there.out"),
+                            "unit": "Eh"}},
+    )
+    trace = report["traceability"]["e_tot"]
+    assert trace["not_computed"] is False
+    assert trace["verified"] is False
+    assert not report["ok"]
+    assert any("does not exist" in c["detail"] for c in report["checks"])
 
 
 def test_reported_missing_totally_is_not_computed(tmp_path):
@@ -347,7 +371,8 @@ def test_value_within_reference_tolerance_passes(tmp_path):
     d = _copy_fixture("h2o_optfreq", tmp_path)
     report = check_run(
         d, "h2o_optfreq", job_type="minimum",
-        reported={"e_tot": {"value": -76.321269021507, "source": str(d / "out")}},
+        reported={"e_tot": {"value": -76.321269021507,
+                            "source": str(d / "h2o_optfreq.out")}},
         references={"e_tot": {"expected": -76.321269021507, "tolerance": 1e-6}},
     )
     plaus = report["plausibility"]["e_tot"]
@@ -359,7 +384,7 @@ def test_value_outside_reference_tolerance_fails(tmp_path):
     d = _copy_fixture("h2o_optfreq", tmp_path)
     report = check_run(
         d, "h2o_optfreq", job_type="minimum",
-        reported={"e_tot": {"value": -76.0, "source": str(d / "out")}},
+        reported={"e_tot": {"value": -76.0, "source": str(d / "h2o_optfreq.out")}},
         references={"e_tot": {"expected": -76.321269021507, "tolerance": 1e-6}},
     )
     plaus = report["plausibility"]["e_tot"]
