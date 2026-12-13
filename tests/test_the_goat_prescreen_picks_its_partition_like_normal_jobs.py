@@ -13,6 +13,7 @@ probe answers and the ``-p`` each submission carried.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -263,12 +264,15 @@ def test_probe_rejects_every_candidate_falls_back(tmp_path, monkeypatch):
         assert "-p cpu" in line
     warnings = [ln for ln in out.stderr.splitlines() if "WARNING" in ln]
     assert len(warnings) == 3
-    assert all("no partition candidate" in w for w in warnings)
+    assert all("every candidate rejected by sbatch --test-only: cpu, cpu_il"
+               in w for w in warnings)
     sub = json.loads((run / "submission.json").read_text())
     for stage in ("gxtb", "sp", "collect"):
         assert sub[stage]["partition"] == "cpu"
         assert sub[stage]["partition_source"] == "fallback"
-        assert sub[stage]["partition_note"] == "no partition candidate"
+        assert sub[stage]["partition_note"] == ("every candidate rejected by "
+                                                "sbatch --test-only: "
+                                                "cpu, cpu_il")
 
 
 def test_both_candidates_fit_submits_cpu_cpu_il(tmp_path, monkeypatch):
@@ -290,3 +294,25 @@ def test_both_candidates_fit_submits_cpu_cpu_il(tmp_path, monkeypatch):
         assert sub[stage]["partition_source"] == "auto"
         assert sub[stage]["partition_note"] == ""
 
+
+def test_probe_leaves_sys_path_alone_without_checkout(tmp_path, monkeypatch):
+    if os.name == "nt":
+        pytest.skip("Slurm/bash workflow needs a POSIX host")
+    # _probe_choice inserts the repo root only when delfin/slurm_submit.py
+    # really sits three levels up. A copy of the script alone in a tmp dir
+    # has no checkout around it: the helper must go straight to the
+    # 'delfin not importable' fallback and leave sys.path as it was.
+    lone = tmp_path / "lone"
+    lone.mkdir()
+    mod_spec = importlib.util.spec_from_file_location(
+        "prescreen_lone", lone / "prescreen.py")
+    mod = importlib.util.module_from_spec(mod_spec)
+    mod_spec.loader.exec_module(mod)
+    script = lone / "run_gxtb.sbatch"
+    script.write_text("#!/bin/sh\ntrue\n")
+    path_before = list(sys.path)
+    choice, reason = mod._probe_choice(script, tmp_path)
+    assert choice == ""
+    assert "delfin not importable" in reason
+    assert "no delfin/slurm_submit.py next to" in reason
+    assert sys.path == path_before
