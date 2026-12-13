@@ -11,6 +11,7 @@ the real gate with a SLURM_SUBMIT_DIR and no ORIGIN_DIR in the environment
 """
 import os
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -30,7 +31,7 @@ FUNCTION_NAMES = [
     "job_inp_mentions",
     "job_has_mlip_control",
     "job_mlip_staged_trees",
-    "job_uses_mlip_tools",
+    "mlip_staging_decision",
     "xtb_binary_map_entries",
 ]
 
@@ -84,6 +85,26 @@ def gate_trees(tmp_path, job_dir, **env_extra):
     )
     assert done.returncode == 0, done.stderr
     return done.stdout.split()
+
+
+def gate_decision(tmp_path, job_dir, **env_extra):
+    """``(mlips_wanted, xtb_wanted, stdout)`` from the real decision code.
+
+    Runs ``mlip_staging_decision`` -- the function the job itself calls --
+    rather than re-implementing the caller's matching, so a defect there
+    cannot pass the tests. The wanted flags are read back after the call,
+    which is exactly how the staging block consumes them.
+    """
+    done = run_bash(
+        tmp_path,
+        'mlip_staging_decision "$ORIGIN_DIR"\n'
+        'printf "wanted mlips=%s xtb=%s\\n" "$_mlips_wanted" "$_xtb_wanted"',
+        {"SLURM_SUBMIT_DIR": job_dir, **env_extra},
+    )
+    assert done.returncode == 0, done.stderr
+    match = re.search(r"wanted mlips=(\d) xtb=(\d)", done.stdout)
+    assert match, done.stdout
+    return match.group(1), match.group(2), done.stdout
 
 
 def cache_key(env_dir, tmp_path):
@@ -243,7 +264,7 @@ def test_b1_the_gate_functions_exist_and_are_one_gate(tmp_path):
         "job_has_mlip_control() {",
         "job_inp_mentions() {",
         "control_value() {",
-        "job_uses_mlip_tools() {",
+        "mlip_staging_decision() {",
         "xtb_binary_map_entries() {",
     ):
         assert name in text, name
@@ -263,6 +284,68 @@ def test_b1_a_plain_dft_job_stages_nothing(tmp_path):
     job.mkdir()
     (job / "run.inp").write_text("! Opt\n*xyz 0 1\nC 0 0 0\n*\n")
     assert gate_trees(tmp_path, job) == []
+
+
+def test_b1_a_job_needing_both_trees_wants_both(tmp_path):
+    """The real-run regression (job 9403825).
+
+    ``job_mlip_staged_trees`` prints one tree per line, so a job needing both
+    yielded " mlips<NL>xtb " and the caller's ``*" mlips "*`` / ``*" xtb "*``
+    patterns matched neither: the gate reported "no MLIP tools" for exactly
+    the job it exists for and staged nothing. Twice as long as a single tree
+    and still invisible to the patterns, so every single-tree test passed.
+    """
+    job = tmp_path / "both"
+    job.mkdir()
+    (job / "water_mlip.inp").write_text(
+        '! Opt ExtOpt\n%method\n'
+        '  ProgExt "' + str(tmp_path / "v" / "bin" / "orca-mlips-aimnet2") + '"\n'
+        '  Ext_Params "--model x --xtb-cmd '
+        + str(tmp_path / "x" / "bin" / "xtb") + ' --solvent water"\n'
+        'end\n'
+    )
+    mlips, xtb, out = gate_decision(
+        tmp_path, job, PRE_INP_FILE="water_mlip.inp"
+    )
+    assert (mlips, xtb) == ("1", "1"), out
+    # And the listing really does arrive on one line: that is what the caller
+    # matches against.
+    assert "Job uses no MLIP tools" not in out, out
+
+
+def test_b1_each_single_tree_still_decides_alone(tmp_path):
+    """The one-tree cases, through the same decision code."""
+    only_mlips = tmp_path / "only-mlips"
+    only_mlips.mkdir()
+    (only_mlips / "run.inp").write_text('! Opt ExtOpt\nProgExt "/x/v/bin/orca-mlips"\n')
+    mlips, xtb, out = gate_decision(tmp_path, only_mlips)
+    assert (mlips, xtb) == ("1", "0"), out
+
+    only_xtb = tmp_path / "only-xtb"
+    only_xtb.mkdir()
+    (only_xtb / "run.inp").write_text('! Opt ExtOpt\nExt_Params "--xtb-cmd /x/bin/xtb"\n')
+    mlips, xtb, out = gate_decision(tmp_path, only_xtb)
+    assert (mlips, xtb) == ("0", "1"), out
+
+
+def test_b1_the_gate_says_which_trees_and_why(tmp_path):
+    """A real run's log names the choice, so the next one can be read."""
+    job = tmp_path / "logged"
+    job.mkdir()
+    (job / "water_mlip.inp").write_text(
+        '! Opt ExtOpt\n%method\n  ProgExt "/x/v/bin/orca-mlips-aimnet2"\n'
+        '  Ext_Params "--model x --xtb-cmd /x/bin/xtb --solvent water"\nend\n'
+    )
+    _mlips, _xtb, out = gate_decision(tmp_path, job, PRE_INP_FILE="water_mlip.inp")
+    assert "MLIP staging gate: mlips xtb (inputs: water_mlip.inp)" in out, out
+
+    # A job with nothing to stage keeps its own wording.
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "run.inp").write_text("! Opt\n*xyz 0 1\nC 0 0 0\n*\n")
+    _mlips, _xtb, out = gate_decision(tmp_path, plain)
+    assert "Job uses no MLIP tools; no MLIP staging." in out, out
+    assert "MLIP staging gate:" not in out, out
 
 
 def test_b1_progext_inp_is_an_mlip_job(tmp_path):
