@@ -74,7 +74,7 @@ def box(tmp_path, monkeypatch):
     os.symlink("sub/deep", str(ws / "lnk"))               # a link inside
     (ws / "k=v").mkdir()
     (ws / ".env").write_text("TOKEN=1\n")
-    perms = A.KitToolPermissions(workspace=ws, mode="bypassPermissions",
+    perms = A.KitToolPermissions(workspace=ws, mode="acceptEdits",
                                  confirm_callback=None)
     # sed -i in the legitimate table: the session has read the file.
     perms.read_tracker[str((ws / "notes.txt").resolve())] = (
@@ -381,10 +381,14 @@ def test_a_temp_file_lands_in_the_session_scratch():
 
 
 def test_a_relative_cd_searches_cdpath_first(box, monkeypatch):
-    """With CDPATH in the command's environment, `cd home` goes to the
-    first CDPATH entry that has it, as bash does, not to ./home."""
+    """With CDPATH set in the command, `cd home` goes to the first CDPATH
+    entry that has it, as bash does, not to ./home. The child's shell
+    inherits no CDPATH (scrub.scrubbed_child_env drops it)."""
     ws, home, out, perms = box
     monkeypatch.setenv("CDPATH", str(home.parent))
-    assert _gate("cd home && cat .bashrc", perms) is not None
-    monkeypatch.setenv("CDPATH", "")
+    assert "CDPATH" not in A._scrubbed_bash_env()
+    assert _gate(f"CDPATH={home.parent}; cd home && cat .bashrc", perms)
+    assert _gate(f"export CDPATH={home.parent} && cd home && cat .bashrc",
+                 perms)
+    assert _gate("read CDPATH; cd home && cat .bashrc", perms)
     assert _gate("cd sub && cat a.txt", perms) is None

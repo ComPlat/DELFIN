@@ -40,6 +40,16 @@ def _home_expanded(word: str) -> str:
     return word
 
 
+def _past_builtin(words: list, i: int = 0) -> int:
+    """The index of the command word after `builtin` / `command [-p] [--]`
+    at *i*: `builtin cd X` and `command cd X` change directory too."""
+    j = i
+    while j < len(words) and (words[j] in ("builtin", "command") or (
+            j > i and words[j] in ("-p", "--"))):
+        j += 1
+    return j
+
+
 def _segments(cmd: str) -> "list | None":
     """``(segment, its words after lead words and assignments, operator
     after it)`` per simple command of *cmd*; None when it cannot be read."""
@@ -54,7 +64,7 @@ def _segments(cmd: str) -> "list | None":
         while w and (w[0] in _SHELL_LEAD_WORDS
                      or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w[0])):
             w = w[1:]
-        out.append((seg, w, op))
+        out.append((seg, w[_past_builtin(w):], op))
     return out
 
 
@@ -122,13 +132,35 @@ def cd_landing(path: Path, dest: str, base, physical: bool,
     def _enterable(p) -> bool:
         return os.path.isdir(p) and os.access(p, os.X_OK)
 
+    if _reach.MADE_TEMP_NAME in full.parts:
+        return UNRESOLVED_DIR       # `cd "$(mktemp -d)"/..`: a name nobody knows
     if not physical and _enterable(logical):
-        return logical
+        return logical if _logical_is_above(full) else UNRESOLVED_DIR
     if _enterable(full):
         return Path(os.path.realpath(str(full)))
     if str(logical) in made:
         return logical
     return UNRESOLVED_DIR
+
+
+def _logical_is_above(path: Path) -> bool:
+    """Whether, at every ``..`` of *path*, bash's logical reading lands at
+    or above the physical one (where a link before the ``..`` leads).
+    Then judging the logical directory judges the wider place; a link
+    that leads elsewhere (`hl/..` with hl -> ~) leaves two unrelated
+    readings, and which one runs (`set -P`, $SHELLOPTS, $BASH_ENV) is
+    not read off the text: the cd is unresolved."""
+    parts = str(path).split("/")
+    for i, c in enumerate(parts):
+        if c != ".." or i < 2:
+            continue
+        head = "/".join(parts[:i]) or "/"
+        logical = os.path.dirname(os.path.normpath(head))
+        physical = os.path.dirname(os.path.realpath(head))
+        if not (physical == logical or physical.startswith(
+                logical.rstrip("/") + "/")):
+            return False
+    return True
 
 
 def made_dirs(args: list, here, base) -> set:
@@ -224,6 +256,15 @@ class _ShellDirWalk:
         self.env = dict(env or {})
         self.vars: dict = {}
         self.tainted = _shell_names_set_opaquely(cmd) if env is not None else None
+        # `set -P` / `set -o physical` (or an inherited $SHELLOPTS saying
+        # so): every cd takes the physical directory.
+        self.physical = bool(re.search(
+            r"\bset\b[^;&|\n]*\s(?:-[A-Za-z]*P|-o\s+physical)\b", cmd or "")
+            ) or "physical" in str(self.env.get("SHELLOPTS") or "")
+        # CDPATH redirects a relative cd without ever being written `$CDPATH`.
+        self.cdpath_opaque = "CDPATH" in (cmd or "") and (
+            env is None or bool({"CDPATH", "*"} & set(
+                _shell_names_set_opaquely((cmd or "") + " ${CDPATH}"))))
 
     @property
     def unresolved(self) -> bool:
@@ -278,7 +319,14 @@ class _ShellDirWalk:
         joined = self._joined(dest)
         if joined is None or (not joined.is_absolute() and self.base is None):
             return joined           # no base to judge against: as written
-        cdpath = self.env.get("CDPATH") or ""
+        # CDPATH as the shell has it here: set in the command, or inherited
+        # (the scrubbed child environment carries none).
+        relative = not dest.startswith(("/", ".", "~", "$", "`"))
+        if self.cdpath_opaque and relative:
+            return UNRESOLVED_DIR       # `read CDPATH`, `source x`: unknowable
+        cdpath = (self.vars.get("CDPATH") if "CDPATH" in self.vars
+                  else self.env.get("CDPATH"))
+        cdpath = cdpath or ""
         for entry in (cdpath.split(":") if cdpath and not dest.startswith(
                 ("/", ".", "~", "$", "`")) else ()):
             hit = cd_landing(Path(entry) / dest if entry else joined, dest,
@@ -287,7 +335,8 @@ class _ShellDirWalk:
                 return hit
         landed = cd_landing(joined, dest, self.base, physical, self.made)
         if landed == UNRESOLVED_DIR and self.chained and not any(
-                ch in dest for ch in "*?[") and not is_unknown(joined):
+                ch in dest for ch in "*?[") and not is_unknown(joined) and (
+                _reach.MADE_TEMP_NAME not in joined.parts):
             return joined       # `cd /x && …`: if /x is missing nothing runs
         return landed
 
@@ -338,7 +387,7 @@ class _ShellDirWalk:
         if args and args[0] == "-":
             self._go(self.previous)
             return
-        self._go(self._target(args[0], physical=any(
+        self._go(self._target(args[0], physical=self.physical or any(
                      "P" in o for o in opts if not o.startswith("--")))
                  if args else Path(os.path.expanduser("~")))
 
@@ -407,11 +456,12 @@ class _ShellDirWalk:
             i += 1
         if i < len(words) and Path(words[i]).name == "mkdir":
             self.made |= made_dirs(words[i + 1:], self.here, self.base)
-        if (i < len(words) and depth[i] == 0
-                and Path(words[i]).name in _BASH_DIR_CHANGERS):
+        j = _past_builtin(words, i)
+        if (j < len(words) and depth[j] == 0
+                and Path(words[j]).name in _BASH_DIR_CHANGERS):
             # `cd $(echo x)`: the target is a command's output, not "echo".
-            self._follow(words[i:] if not any(depth[i + 1:]) else
-                         [words[i], "$(…)"])
+            self._follow(words[j:] if not any(depth[j + 1:]) else
+                         [words[j], "$(…)"])
             return words, True
         # `W=sub` or `export W=sub` on its own sets a shell variable; one
         # in front of a program (`W=sub prog`) sets it for that program only.

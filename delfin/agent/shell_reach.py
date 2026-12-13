@@ -63,6 +63,9 @@ _SHELL_VAR_REF = re.compile(
 _ALL_NAMES = frozenset({"*"})
 
 
+#: The name a `$(mktemp)` file stands for: one not known before it runs.
+MADE_TEMP_NAME = "tmp.XXXXXXXXXX"
+
 _MKTEMP = re.compile(
     r"(?:\$\(|`)\s*mktemp((?:\s+(?:-[dqu]+|--(?:directory|quiet|dry-run)))*)"
     r"(?:\s+(?:-t|--tmpdir)\s+[\w.+-]*X{3,}[\w.+-]*)?\s*(?:\)|`)")
@@ -75,7 +78,7 @@ def made_temp(value: str, env: dict) -> "str | None":
     or one without -t, which mktemp makes in the current directory."""
     if not _MKTEMP.fullmatch(value or "") or not env.get("TMPDIR"):
         return None
-    return os.path.join(env["TMPDIR"], "tmp.XXXXXXXXXX")
+    return os.path.join(env["TMPDIR"], MADE_TEMP_NAME)
 
 
 def temp_assignment(segment: str) -> "tuple | None":
@@ -283,11 +286,11 @@ def _range(body: list):
                   for x in (a, b))
         width = max(len(a), len(b)) if pad else 0
         vals = [str(x).zfill(width) if width else str(x)
-                for x in list(seq)[:_MAX_WORDS + 1]]
+                for x in seq[:_MAX_WORDS + 1]]     # never the whole range
     elif a.isalpha() and b.isalpha():
         lo, hi = ord(a), ord(b)
         seq = range(lo, hi + 1, step) if lo <= hi else range(lo, hi - 1, -step)
-        vals = [chr(x) for x in seq]
+        vals = [chr(x) for x in seq[:_MAX_WORDS + 1]]
     else:
         return None
     return [[(c, False) for c in v] for v in vals]
@@ -679,8 +682,10 @@ def proc_exempt(path: str) -> "bool | None":
     text = _squeeze(path)
     if not text.startswith(("/proc/", "/dev/")):
         return None
-    if ".." in text.split("/") or _FD_DIR.match(text):
-        return False
+    if ".." in text.split("/") or _FD_DIR.match(text) or re.match(
+            r"/proc/(?:self|thread-self)/(?:environ|root|cwd|mem|task)(?:/|$)",
+            text):
+        return False    # a process's environment and files; fd/3/.. its dir
     return None
 
 
@@ -715,7 +720,7 @@ def _long_values(args: list, names: tuple) -> list:
         if not a.startswith("--") or a == "--":
             continue
         opt, eq, val = a.partition("=")
-        if len(opt) < 4 or not any(n.startswith(opt) for n in names):
+        if len(opt) < 3 or not any(n.startswith(opt) for n in names):
             continue
         if eq:
             out.append(val)
@@ -732,6 +737,8 @@ _LIST_FILE_OPTS: dict = {
     "date": ("dfrs", "f", ("--file",)),
     "file": ("fFmeP", "fm", ("--files-from", "--magic-file")),
     "wc": ("", "", ("--files0-from",)),
+    "du": ("", "", ("--files0-from",)),
+    "sort": ("", "", ("--files0-from",)),
 }
 _DIGESTS = frozenset({"md5sum", "sha1sum", "sha224sum", "sha256sum",
                       "sha384sum", "sha512sum", "b2sum", "cksum"})

@@ -481,6 +481,224 @@ journal keeps it), and the order of a model's own words -- the shared
 refusal addendum tells every role to name the consequence before it runs
 or asks, and nothing checks that it did.
 
+#### What `bypassPermissions` runs unasked, and what it still refuses
+
+Bypass is the mode nobody answers, so its gates are those of a careful
+engineer in their own checkout (`delfin/agent/bypass_scope.py`). Measured
+against the audit log of bypass sessions (2026-12-09..12), these run
+without a question or a watcher verdict:
+
+- **Reads anywhere** outside the roots (`bypass_scope.reads_anywhere`, in
+  `_check_read_access`), after the secret globs, process and device files,
+  the masked directories, the user's deny rules and the user's refusals of
+  the session. One list keeps the rest of what holds credentials or other
+  people's data out of a grantless read (`delfin/agent/unasked_read_kept.py`):
+  shell start-up files and histories, the token files of other tools,
+  browser, mail and chat profiles, keyrings and password stores, system key
+  material (`/etc/shadow`, ssh host keys, keytabs, `/run/user`), DELFIN's
+  state (`~/.delfin` always, and wherever `DELFIN_STATE` points), the
+  swarm's control directory, and every other account's home. A directory
+  that holds such a location, or an entry named like a key (walked without
+  following links, refused past 5000 entries), is refused as a whole --
+  except to a listing that does not recurse (`ls`, `stat`, `test`, `[`
+  alone), which sees names only and needs only the directory itself not
+  to be kept. A path with an unexpanded `$`, a brace or a tilde is
+  refused. Those paths fall back to the rule of every other mode (the
+  dialog, or a refusal with nobody to ask); a user allow rule still answers
+  them. A shell command reads this way only when it is a plain read
+  (`bypass_scope.plain_read`): every program in it is a reader (`cat`,
+  `grep`, `sed` with a script of addresses, `p`, `d`, `q` and `s` without
+  `w`/`e`, `awk` without output or `system`, `find` without
+  `-delete`/`-exec`, `ls`, `diff`, ...) under no wrapper or assignment,
+  with no substitution, here-document, `$'...'`, `$"..."`, `${...}`,
+  variable other than `$HOME`, `~+`/`~-` or a directory-stack tilde
+  (`~1`, `~+0`), no redirection glued to a word (`f>o.txt`, `f>&1`) and
+  no backslash-newline. Every `cd`/`pushd` in it must be proven to move
+  (`bypass_scope.cds_proven`): one literal argument that
+  `bypass_delete._cd_dest` places at an existing directory the user may
+  enter, reached and left only through `&&`; a `popd` is never proven.
+  A short option with a path attached (`grep -ofsub/../x`), a `diff` of a
+  directory or `-r`, and `cp -L`/`-H`/`--dereference` are not plain
+  reads; a path that does not exist is never read anywhere. A reader's option that
+  writes, runs a program or reads an unseen list of files is refused in
+  every spelling getopt accepts -- a long option by any prefix
+  (`sort --co=`, `git log --outp=`), a short one anywhere in a cluster
+  (`sort -uo F`, `git grep -nO./x`) -- and `uniq` with a second operand
+  (`-` included); `cp`, `tee`, `mkdir` and `touch` may carry only the
+  long options listed in `_WRITER_LONG`. Any other program
+  naming an outside path -- `unlink`, `mv`, `gzip`, `sqlite3`, `cp`, or
+  anything after `cd OUT` -- keeps the refusal, because the free read would
+  otherwise be the only gate such a write passes. A file sent outward (an
+  ELN attachment, an e-mail draft's attachment, a skill import:
+  `outward=True`) keeps the boundary, and a file with a second hard link
+  is not sent outward.
+- **Shell writes inside the roots** need no prior `read_file`
+  (`bypass_scope.shell_write_needs_read`): `sed -i`, `>`, `cp`, a
+  formatter. The overlay, the shell change journal and the trash refusal
+  above keep what they replace restorable or refuse it. The edit tools
+  (`write_file`, `edit_file`, `multi_edit`, `apply_patch`) keep
+  read-before-write in every mode; other modes keep it for the shell too.
+- **`rm` inside the roots**, `-rf` included (`delfin/agent/bypass_delete.py`),
+  when the text proves where it deletes. A `cd` is followed only when it is
+  literal, its target exists as a directory, bash's logical reading of it
+  and the filesystem's name the same directory (with a link `l -> a/b/c`,
+  `cd l/../..` is two levels above the workspace in bash and `a` on disk),
+  the start directory included, CDPATH cannot redirect it,
+  only looks ran before it, it opens the command or follows `;`/`&&`, and
+  every operator after it up to the `rm` is `&&`. Every directory
+  component of a target exists as a real directory (no link); the target
+  is no link, lies strictly inside a writable root, holds no root and no
+  `.git`, and is not in the trash; a glob only in the last component, with
+  at least one match and no `[^...]` or `[[:class:]]` (Python's glob reads
+  them otherwise). After a program that is not a look, only bare entries
+  of the current directory (no `/`) are accepted, and none that a glob in
+  that program may name (`mv vendor bu?ld; rm -rf build`): the program
+  could turn a component into a link, not the shell's directory. A
+  subshell, group, loop, condition, here-document, backslash-newline,
+  function or alias, `shopt`, `trap`, `eval`, `hash` or any mention of
+  PATH, IFS, CDPATH or GLOBIGNORE gives up. The deny list and the
+  high-risk class then judge the rest of the command, and the trash
+  refusal still holds each target.
+- **Workspace commands when the watcher times out.** An interpreter under
+  an environment manager's directory (`~/micromamba/envs/x/bin/python`) was
+  read as the installer `micromamba` (`_CAGED_INSTALLER_RE` now names the
+  program, the path's last component, versioned or with `.exe`/`.cmd`:
+  `pip3.11`, or npm with a .cmd suffix), so every such pytest run left the workspace and
+  failed closed on a timeout. Commands that leave (`_LEAVING_BASH`,
+  `pip3.11 install` included), heavy computation, installers, listeners
+  and the high-risk class (`git checkout --`, `git restore`, `git clean`,
+  `find -delete`, uploads, publishing) still fail closed.
+- **`git apply` / `patch` after a `cd`.** `patch_targets` follows a `cd`
+  (`command cd`, `builtin cd` too) under the same proof as the `rm` rule:
+  at the start or after `;`/`&&`, followed by `&&`, into a directory that
+  exists and that bash's logical cd and the filesystem agree on, with no
+  CDPATH and no here-document in the command. Any other
+  `cd` makes a later patch unknowable, which is refused -- before, the
+  patch was read from the start directory, which could be a different
+  file. A `< file` is opened where the command starts, not in
+  `patch -d DIR`.
+- **A module run in a directory the command made**
+  (`bypass_scope.unknown_dir_is_made_here`): under a cage, `python -m X`
+  or an inline payload's imports after `cd` into exactly `$(mktemp -d ...)`
+  (no `-u`, no `--dry-run`), a variable assigned once from it and followed
+  by `&&` (a failed mktemp leaves it empty, and `cd "$D/x"` is `/x`), or, as the
+  first directory change, `$(git rev-parse --show-toplevel)` of a
+  repository inside the roots, each followed by `&&`. A path appended to
+  the word (`"$D"/../x`), `+=`, `unset`, `read`/`mapfile`, `getopts`,
+  `${D:=...}`, `.`/`source`, a function or alias, a PATH assignment, a
+  script file named in the command,
+  `cd "$(cat f)"`, `cd -`, `$OLDPWD`, an uncaged shell and every other
+  mode keep the question.
+
+None of these applies to a swarm member (`DELFIN_SWARM_RUN`), whose cage
+decides, or to a locked scope.
+
+What every mode's scanners now read as bash does (`delfin/agent/shell_expand.py`,
+the walker `_ShellDirWalk`), so a check sees the path the shell opens.
+Where a reading cannot be proven exact it falls back to main's (the word
+as written, or a refusal):
+
+- Braces are expanded before a path is judged, quotes and backslashes
+  honoured (`cat ~/.{netrc,x}` is `~/.netrc` and `~/.x`; `touch {a,../x}`
+  writes `../x`; `{a,'b,c'}` is `a` and `b,c`); the word as written is
+  judged too. One expansion serves every scanner (`shell_reach.brace_expand`,
+  re-exported by `shell_expand`). Past 256 words the place is unknown: a
+  write there is refused, a read asked (refused with nobody to ask).
+- An unquoted glob is judged by each of its matches, up to 200; past that
+  it is judged as `/` (refused to a plain read). With no match it is the
+  directory it reads, as on main. A quoted glob is never matched: it is
+  that directory. The pattern of a `find` test (`-name`, `-path`,
+  `-not -path`, `-regex`, `-wholename`, `-lname`, ...) is no path.
+- `$'\x2f'` and `$"..."` are read as the text they make; `${X:-/p}` is
+  judged twice, as `/p` and as `$X` (unknown unless the command sets X
+  literally); `~+` is the current directory.
+- `builtin cd`, `command [-p] cd` and `pushd` move later relative names
+  (`shell_walk._ShellDirWalk`). A `cd` lands where bash lands: the logical
+  directory (`lnk/..` is the directory holding lnk), the physical one
+  under `-P`, `set -P` or `set -o physical`. Where a link before a `..`
+  leads somewhere that is not below the logical reading (`hl/..` with
+  `hl -> ~`), which reading runs cannot be read off the text, and the cd
+  is unresolved; so is a cd into or out of a `$(mktemp -d)` directory,
+  `popd`/`pushd` with an option, and a CDPATH the command sets other than
+  literally. Every relative name after an unresolved cd is a place in no
+  root. A relative write target with a link before a `..` is refused the
+  same way.
+- `date -f F`, `file -f F` and `wc`/`du`/`sort --files0-from=F` read F
+  (`shell_reach.list_file_values`; a long option by any unique prefix).
+- A one-character delimiter attached to its option (`cut -d/`, `awk -F,`,
+  `sort -t:`, before any `--`; for awk before the program) is not a path;
+  a spaced value (`cut -d /`) is judged as one, as on main. `tr / _` names
+  no file.
+- `cd /proc/self && cat environ` reads a process's environment; a
+  `/proc/...` path that climbs with `..` (`/proc/self/fd/3/..`) is not a
+  system path; `git archive --remote` leaves the workspace.
+- A bypass plain read refuses a recursion that follows the links inside
+  the tree (`grep -R`, `rg -L`, `find -L`/`-follow`, `du -L`, `tree -l`):
+  the gate judges names, and a link inside would read past them.
+- A child shell inherits no `PWD`, `OLDPWD` or `CDPATH` (`scrubbed_child_env`):
+  bash takes the real directory, and `cd -` and a relative `cd` are not
+  redirected.
+
+The session's scratch directory (`$TMPDIR` of every command, 0700, bound
+read-write in the cage, `_session_scratch_dir`) is a root of the shell in
+every mode, a swarm member's included: not a relaxation, a directory no
+other session reaches. Its real path is recorded when it is made
+(`bypass_scope.note_scratch`), and it counts only while it is still a real
+directory (no link) of this user at that path (`scratch_root`). Only what
+lies strictly inside it is free: the directory itself and the private
+directory holding it are judged like any `/tmp` path, so `rmdir`/`mv` of it
+asks or is refused. It stays out of the file tools' roots. A refused read
+under `/tmp` names it by its absolute path (never as `$TMPDIR`: a word that
+starts with a variable is not judged). Not relaxed: the read-before-write
+of the edit tools, deletes the trash refusal cannot see (`find -delete`,
+`git clean`, `git checkout --`, `git restore`), and `rm -rf` of the
+command's own `mktemp` directory under `/tmp` (outside the roots). Known
+gaps: a copy of an outside file into the roots (`cat OUT/f > x`) can then
+be sent outward -- the session's copies are not tracked; an inline Python
+payload that deletes outside the roots (`shutil.rmtree('../x')`) is opaque
+to the text gates in every mode, as on main; only a cage holds it.
+
+Known open items, all the same on main, fixed on a separate branch
+(`fix/shell-gate-main-holes`):
+
+- M1: a word that starts with a variable (`$TMPDIR/../x`, `$PWD/../x`,
+  `$OLDPWD/x`, `$USER/../..`) is never judged, read or write.
+- S2: an unbalanced brace (`-{/{1..3}a`, `{{a,b}`) is judged as written,
+  while bash expands its balanced part.
+- S6: a list-file option in a cluster (`date -uf F`, `file -bf F`) is not
+  seen, and the program prints the file.
+- S7: the `/proc/self` exemption is tested after `normpath`, so
+  `/proc/self/cwd/..`, `/proc/self/root/...` and the other per-process
+  links are judged by the text, not by where they point (a `..` that
+  climbs out of one is no longer exempt).
+- M2: `_is_ephemeral_sink` matches a prefix before resolving, so a write
+  through `/dev/..` (`echo x > /dev/../OUT/f`) is taken for a device.
+- M3: the write scanner does not see sed's `w`/`W` commands.
+- M4: an attached redirection (`cat<F`, `3<F <&3`) is not judged as a
+  read of F, nor a descriptor read back through `/proc/self/fd/N`.
+- M5: paths inside program text (`sed 'r F'`, awk `ARGV`/`getline`, a
+  `jq` import) are not judged.
+- M6: relative names after a `cd` that cannot be resolved are not judged
+  by the read scanner (a `cd` through a link is: as `/`).
+- M7: a link made earlier in the same command (`ln -s OUT l && cat l/f`)
+  is judged as the path it is before the command runs.
+- M8: a recursive reader that follows links inside the tree; closed for
+  bypass plain reads only (above).
+- A relative name after a `cd` that fails or does not move (`cd nope;
+  cat ../x`, `cd /usr/nope; cat ../x`, `popd` on an empty stack) is
+  judged where the `cd` named, not where the command still is. (A `cd`
+  into the session scratch that is not proven is judged from the start
+  too.)
+- A backslash-newline inside a word (`cat ..\<newline>/.gitconfig`)
+  joins the word in bash, not in the scanners.
+- A `cd` through a glob (`cd h?`) is not followed through the link it
+  matches.
+- A word with `=` in its first component (`cat k=v/../../x`) is taken
+  for an assignment and not judged.
+- `strings @file` and other `@file` option files are not read as paths.
+- A redirection to `/dev/tcp/...` or `/dev/udp/...` opens a connection.
+- An inline interpreter payload is opaque to the text gates (above).
+
 ### 3. Isolation of the shell command
 
 `api_client._bash_isolation_argv` decides how a shell command is run.
