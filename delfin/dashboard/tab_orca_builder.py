@@ -20,6 +20,7 @@ import numpy as np
 from . import structure_editor as _structure_editor
 from .orca_builder_preopt_row import PREOPT_CSS, preopt_widgets
 from .orca_builder_mlip_blocks import GoatBlocks
+from .orca_builder_mlip_level import LevelNote, LevelSwitch
 from . import upload_limits as _upload_limits
 
 from IPython import get_ipython
@@ -931,89 +932,14 @@ def create_tab(ctx):
     # only speaks when there is something to report (a solvent, a dropped
     # keyword, a planned %pal, a missing runner).
 
-    def _mlip_job_type_options():
-        """The job types MLIP covers: the measured table, in its order.
-
-        Not filtered against the dropdown the way the DFT list is: MLIP
-        covers GOAT and the DFT list does not, so intersecting the two would
-        drop GOAT -- the one type it must offer. The table is the offer.
-        """
-        return list(MLIP_JOB_TYPES)
-
-    def _set_level(level):
-        """Apply one Level: method options, greyed-out DFT fields, note.
-
-        The assignments below fire observers, each of which rebuilds the
-        preview nested inside this call. None of those rebuilds composes
-        the Level note: the user action composes once, at its end, when
-        the widgets hold the truth (see _on_level_change). Otherwise a
-        nested rebuild -- and the rebuild _on_level_change runs after this
-        one -- would compose again and pop the one-shot sentence the drop
-        put in the state before the single compose ever showed it.
-        """
-        previous = state.get('mlip_nested_rebuild', False)
-        state['mlip_nested_rebuild'] = True
-        try:
-            _apply_level(level)
-        finally:
-            state['mlip_nested_rebuild'] = previous
-
-    def _apply_level(level):
-        """The widget changes of one Level; _set_level owns the guard."""
-        if level == 'MLIP':
-            # Only a real functional is worth remembering for the way back:
-            # applying an MLIP template twice would otherwise store AIMNet2
-            # as the DFT functional, and switching back to DFT would then
-            # try to set it against the functional list.
-            if orca_method.value in method_options:
-                state['dft_functional'] = orca_method.value
-            orca_method.options = list(MLIP_MODELS)
-            orca_method.value = next(iter(MLIP_MODELS))
-            # Reassigning options is what resets value: when the list is
-            # unchanged, leave it alone, and when it does change, put the
-            # old value back if MLIP still covers it. OPT FREQ survives the
-            # round trip instead of falling back to OPT.
-            mlip_types = _mlip_job_type_options()
-            if mlip_types != list(orca_job_type.options):
-                old = orca_job_type.value
-                orca_job_type.options = mlip_types
-                orca_job_type.value = (
-                    old if old in mlip_types else 'OPT')
-            for w in (orca_basis, orca_dispersion, orca_ri,
-                      orca_aux_basis, orca_autoaux):
-                w.disabled = True
-            orca_mlip_preopt.disabled = True
-            orca_mlip_preopt.value = False
-            orca_mlip_note.value = ''
-            orca_mlip_note.layout.display = 'none'
-        else:
-            orca_method.options = method_options
-            orca_method.value = state.get('dft_functional', 'PBE0')
-            dft_types = list(state['dft_job_types'])
-            if dft_types != list(orca_job_type.options):
-                old = orca_job_type.value
-                orca_job_type.options = dft_types
-                if old in dft_types:
-                    orca_job_type.value = old
-                elif old == 'GOAT':
-                    # GOAT exists only as a whole MLIP job here. The DFT
-                    # list has no such type, so the switch lands on OPT --
-                    # and says so once, rather than silently running a
-                    # different job than the one on screen.
-                    orca_job_type.value = 'OPT'
-                    state['mlip_level_note_extra'] = (
-                        'Level DFT: GOAT does not exist as a DFT job type '
-                        'in this tab; Job Type is OPT again.')
-            for w in (orca_basis, orca_dispersion, orca_ri,
-                      orca_aux_basis, orca_autoaux):
-                w.disabled = False
-            orca_mlip_preopt.disabled = False
-            # Back at DFT the pre-opt note behaves as on main: shown
-            # again, and the shared Level note goes empty (its compose
-            # does that).
-            orca_mlip_note.layout.display = 'flex'
-            state['mlip_level_note'] = ''
-
+    _level = LevelSwitch(
+        state=state, method_options=method_options, orca_method=orca_method,
+        orca_job_type=orca_job_type, orca_basis=orca_basis,
+        orca_dispersion=orca_dispersion, orca_ri=orca_ri,
+        orca_aux_basis=orca_aux_basis, orca_autoaux=orca_autoaux,
+        orca_mlip_preopt=orca_mlip_preopt, orca_mlip_note=orca_mlip_note)
+    _set_level = _level._set_level
+    _apply_level = _level._apply_level
     def _build_output_block():
         lines = []
         if orca_print_mos.value:
@@ -1095,92 +1021,15 @@ def create_tab(ctx):
         return bool(progext) and Path(progext).is_absolute() \
             and Path(progext).exists()
 
-    def _mlip_install_hint():
-        return ('orca-mlips not found; install with '
-                '`python -m delfin.installer --install orca-mlips` '
-                'or set DELFIN_ORCA_MLIPS_PYTHON')
-
-    def _mlip_note_text(reasons, warnings):
-        amber = '#b8860b'
-        parts = [
-            f'<span style="color:#d32f2f;">{html.escape(reasons)}</span>'
-            if reasons else '',
-            f'<span style="color:{amber};">{html.escape(warnings)}</span>'
-            if warnings else '',
-        ]
-        return '<br>'.join(p for p in parts if p)
-
-    def _mlip_level_note_compose(extra='', _change=None):
-        """One composed Level note, recomputed from scratch each time.
-
-        Nothing carries over between composes. The base sentence comes
-        from the level widget, the solvent sentence from the solvation
-        widgets and xtb, the hint from whether the runner exists. Two
-        sentences travel in one-shot state keys that this compose pops
-        as it shows them: the suffix a rebuild dropped, and the warning
-        about a hand-written keyword line from the level switch. So the
-        compose that follows the rebuild which dropped the suffix names
-        it, and the very next compose without a drop does not -- the
-        note is a property of the action, not of the session. At DFT
-        the note is empty. As an observer callback it receives the
-        change Bunch in ``_change`` and ignores it.
-        """
-        if state.get('mlip_nested_rebuild'):
-            # A nested rebuild inside _set_level does not compose: the
-            # user action composes once, at its end, and a second compose
-            # here would pop the one-shot sentences and wipe them.
-            return
-        extra_note = state.pop('mlip_level_note_extra', '')
-        drop = state.pop('mlip_level_note_suffix', '')
-        if orca_level.value != 'MLIP':
-            # At DFT the note is normally empty. A one-shot sentence still
-            # gets its one compose: the Level switch that fell back from GOAT
-            # to OPT has to say so, and dropping it here would make the job
-            # change look like it never happened.
-            orca_level_note.value = _mlip_note_text('', extra_note) if extra_note else ''
-            return
-        if not isinstance(extra, str):
-            extra = ''
-        # No base sentence: the greyed-out fields carry the level's meaning.
-        notes = []
-        paths = _mlip_paths()
-        solvent_info = solvent_params(
-            orca_solvent.value
-            if orca_solvation_type.value != 'None' else None,
-            paths.get('xtb_cmd'))
-        if not _mlip_progext_usable(paths.get('progext')):
-            notes.append(_mlip_install_hint())
-        elif solvent_info.stand_in:
-            # A stand-in liquid runs instead (e.g. 1,2-dichloroethane on
-            # CH2Cl2): one short form, not the long two-sentence warning.
-            notes.append('Solvent: 1,2-dichloroethane → CH2Cl2 stand-in '
-                         'via xTB ALPB.')
-        elif solvent_info.xtb_missing:
-            # Short form: the long warning repeats the install instruction
-            # the greyed-out fields and the hint already carry.
-            notes.append(f'Solvent: {orca_solvent.value} requested, '
-                         'xTB not found — gas phase.')
-        elif solvent_info.warnings:
-            notes.extend(solvent_info.warnings)
-        elif orca_solvation_type.value != 'None' and solvent_info.alpb:
-            notes.append(f'Solvent: {orca_solvent.value} via xTB ALPB.')
-        if extra:
-            notes.append(extra)
-        # At MLIP+GOAT the input's %pal carries the planned worker count, not
-        # whatever stands in the PAL field (see _goat_plan). A silent rewrite
-        # of a resource the user set would be the one thing they cannot see.
-        plan = _goat_plan()
-        if plan and plan[0] != orca_pal.value:
-            notes.append(f'GOAT on the MLIP: %pal set to {plan[0]}, '
-                        f'the planned worker count')
-        if extra_note:
-            notes.append(extra_note)
-        if drop:
-            notes.append(f'Level MLIP: the extra keywords "{drop}" '
-                        f'were dropped.')
-        orca_level_note.value = _mlip_note_text(
-            '', ' '.join(n for n in notes if n))
-
+    _note = LevelNote(
+        state=state, orca_level=orca_level, orca_level_note=orca_level_note,
+        orca_solvent=orca_solvent, orca_solvation_type=orca_solvation_type,
+        orca_pal=orca_pal, goat_plan=lambda: _goat_plan(),
+        mlip_paths=lambda fresh=False: _mlip_paths(fresh=fresh),
+        mlip_progext_usable=lambda p: _mlip_progext_usable(p))
+    _mlip_install_hint = _note._mlip_install_hint
+    _mlip_note_text = _note._mlip_note_text
+    _mlip_level_note_compose = _note._mlip_level_note_compose
     def _mlip_show(text):
         """Show the read-only box with *text*, or hide it (and its header) for None."""
         shown = text is not None
