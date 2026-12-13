@@ -468,11 +468,12 @@ EXPECTED = {
         "docgate": "-         -         allow     deny      -         -         -         -",
         "clihook": "allow     deny      deny      deny      allow     deny      deny      deny",
     },
+    # Bypass reads outside the roots and deletes inside them (bypass_scope).
     "bypass_unattended": {
-        "native":  "allow     deny      allow     deny      allow     deny      deny      -",
-        "mcp":     "allow     allow     allow     deny      allow     deny      deny      allow",
+        "native":  "allow     allow     allow     deny      allow     allow     deny      -",
+        "mcp":     "allow     allow     allow     deny      allow     allow     deny      allow",
         "docgate": "-         -         allow     deny      -         -         -         -",
-        "clihook": "allow     deny      allow     deny      allow     deny      deny      allow",
+        "clihook": "allow     allow     allow     deny      allow     allow     deny      allow",
     },
     "managed_deny": {
         "native":  "deny      deny      deny      deny      deny      deny      deny      -",
@@ -520,8 +521,9 @@ _PLAN_BY_NAME = (
     "write_file are not on _PLAN_READONLY_TOOLS :8220)")
 
 DISAGREEMENTS = {}
+# Not bypass_unattended: there every path reads outside (bypass_scope).
 for _p in ("default_attended_no", "default_attended_yes", "default_unattended",
-           "plan_attended_yes", "plan_unattended", "bypass_unattended"):
+           "plan_attended_yes", "plan_unattended"):
     DISAGREEMENTS[(_p, "read_outside")] = _MCP_SERVER_READ
 for _p in ("plan_attended_yes", "plan_unattended"):
     DISAGREEMENTS[(_p, "write_inside")] = _PLAN_BY_NAME + (
