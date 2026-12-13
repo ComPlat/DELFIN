@@ -1,0 +1,82 @@
+{
+  "xtb_goat": {
+    "failure": {
+      "calls": [
+        {
+          "argv_inp": "xtb_goat.inp",
+          "argv_kwargs": {
+            "working_dir": true
+          },
+          "argv_out": "xtb_goat.out",
+          "inp_text": "!XTB2 GOAT\n%maxcore 1234\n%pal nprocs 2 end\n*xyz -1 1\nO 0.000000 0.000000 0.117790\nH 0.000000 0.755453 -0.471161\nH 0.000000 -0.755453 -0.471161\n*\n"
+        }
+      ],
+      "data": {},
+      "error": "GOAT search failed or global minimum XYZ not produced",
+      "error_kind": "ErrorKind.NONE",
+      "geometry": null,
+      "output_file": null,
+      "status": "StepStatus.FAILED"
+    },
+    "success": {
+      "calls": [
+        {
+          "argv_inp": "xtb_goat.inp",
+          "argv_kwargs": {
+            "working_dir": true
+          },
+          "argv_out": "xtb_goat.out",
+          "inp_text": "!XTB2 GOAT\n%maxcore 1234\n%pal nprocs 2 end\n*xyz -1 1\nO 0.000000 0.000000 0.117790\nH 0.000000 0.755453 -0.471161\nH 0.000000 -0.755453 -0.471161\n*\n"
+        }
+      ],
+      "data": {
+        "method": "XTB2"
+      },
+      "error": null,
+      "error_kind": "ErrorKind.NONE",
+      "geometry": "xtb_goat.globalminimum.xyz",
+      "output_file": "xtb_goat.out",
+      "status": "StepStatus.SUCCESS"
+    }
+  },
+  "xtb_opt": {
+    "failure": {
+      "calls": [
+        {
+          "argv_inp": "xtb_opt.inp",
+          "argv_kwargs": {
+            "working_dir": true
+          },
+          "argv_out": "xtb_opt.out",
+          "inp_text": "!XTB2 OPT\n%maxcore 1234\n%pal nprocs 2 end\n*xyz -1 1\nO 0.000000 0.000000 0.117790\nH 0.000000 0.755453 -0.471161\nH 0.000000 -0.755453 -0.471161\n*\n"
+        }
+      ],
+      "data": {},
+      "error": "xTB optimization failed or output XYZ not produced",
+      "error_kind": "ErrorKind.NONE",
+      "geometry": null,
+      "output_file": null,
+      "status": "StepStatus.FAILED"
+    },
+    "success": {
+      "calls": [
+        {
+          "argv_inp": "xtb_opt.inp",
+          "argv_kwargs": {
+            "working_dir": true
+          },
+          "argv_out": "xtb_opt.out",
+          "inp_text": "!XTB2 OPT\n%maxcore 1234\n%pal nprocs 2 end\n*xyz -1 1\nO 0.000000 0.000000 0.117790\nH 0.000000 0.755453 -0.471161\nH 0.000000 -0.755453 -0.471161\n*\n"
+        }
+      ],
+      "data": {
+        "method": "XTB2"
+      },
+      "error": null,
+      "error_kind": "ErrorKind.NONE",
+      "geometry": "xtb_opt.xyz",
+      "output_file": "xtb_opt.out",
+      "status": "StepStatus.SUCCESS"
+    }
+  }
+}
