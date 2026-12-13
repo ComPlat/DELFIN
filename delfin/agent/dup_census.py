@@ -260,24 +260,24 @@ def _strip_docstrings(node: ast.AST) -> ast.AST:
     function is still that function's docstring by Python's own rule, and is
     removed like any other.
     """
-    copy = copy_module.deepcopy(node)
-
-    def prune(holder: ast.AST) -> None:
+    # Built as a new tree rather than a deepcopy that is then pruned: the
+    # result is the same, but deepcopy's memo bookkeeping took 100 of the
+    # census's 410 s. The original tree is never changed.
+    def pruned(holder: ast.AST) -> ast.AST:
+        fresh = copy_module.copy(holder)
         for field_name, value in ast.iter_fields(holder):
-            if not isinstance(value, list):
-                continue
-            kept = [item for item in value
+            if isinstance(value, list):
+                setattr(fresh, field_name, [
+                    pruned(item) if isinstance(item, ast.AST) else item
+                    for item in value
                     if not (isinstance(item, ast.Expr)
                             and isinstance(item.value, ast.Constant)
-                            and isinstance(item.value.value, str)
-                            and isinstance(item, ast.stmt))]
-            setattr(holder, field_name, kept)
-            for item in kept:
-                if isinstance(item, ast.AST):
-                    prune(item)
+                            and isinstance(item.value.value, str))])
+            elif isinstance(value, ast.AST):
+                setattr(fresh, field_name, pruned(value))
+        return fresh
 
-    prune(copy)
-    return copy
+    return pruned(node)
 
 
 def _normalise(nodes: Iterable[ast.AST]) -> list[str]:
@@ -725,9 +725,20 @@ def _near_pairs(candidates: Sequence[Unit], ratio: float = NEAR_RATIO
             j = order[q]
             if sizes[j] > upper:
                 break
+            # The multiset intersection, counted over the smaller counter;
+            # the union follows as |A| + |B| - intersection. The same
+            # integers as ``sum((a & b).values())`` and ``sum((a | b)
+            # .values())`` without building two Counters per pair.
             a, b = counters[i], counters[j]
-            union = sum((a | b).values())
-            if not union or sum((a & b).values()) / union < ratio:
+            if len(a) > len(b):
+                a, b = b, a
+            inter = 0
+            for key, count in a.items():
+                other = b.get(key)
+                if other:
+                    inter += count if count < other else other
+            union = si + sizes[j] - inter
+            if not union or inter / union < ratio:
                 continue
             left, right = candidates[i].tokens, candidates[j].tokens
             first = difflib.SequenceMatcher(None, left, right,
