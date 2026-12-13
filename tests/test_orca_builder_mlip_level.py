@@ -773,8 +773,15 @@ def test_a_preview_refresh_never_probes_the_gpu(refs, monkeypatch):
 # -- a template body is not the user's hand work -----------------------------
 
 def _mlip_progext(refs):
-    """The resolved placeholder ProgExt as the input writes it."""
-    return refs['editor_state']['mlip_paths']['progext']
+    """The resolved placeholder ProgExt as the input writes it.
+
+    Resolved through the tab's own resolver rather than read out of
+    ``editor_state['mlip_paths']``: at Level DFT nothing fills that cache, so
+    reading it there raised ``TypeError: 'NoneType' object is not
+    subscriptable`` and only passed when an earlier test in the same process
+    had happened to leave a path behind.
+    """
+    return refs['resolve_mlip_paths']()['progext']
 
 
 def test_a_template_body_with_the_auto_goat_block_at_opt_is_treated_as_auto(refs):

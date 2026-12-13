@@ -4159,6 +4159,10 @@ def create_tab(ctx):
         # The structure editor this tab holds, under the names it uses.
         **orca_editor.exported,
         'editor_state': state,
+        # The tab's own MLIP path resolution, so a caller can ask what the
+        # %method block would name without depending on whether an earlier
+        # keystroke happened to fill the cache.
+        'resolve_mlip_paths': _mlip_paths,
         'reset_orca_builder': reset_orca_builder,
         'editor_coords': orca_editor_coords,
         'editor_scope': orca_editor_scope,
