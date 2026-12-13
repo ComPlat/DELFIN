@@ -351,3 +351,73 @@ def test_a_member_that_ended_before_its_turn_does_not_hold_the_pass(
     why = startable.why_not(tasks, st["agents"], stale, cfg)
     assert why == "", (
         f"a member that had already exited kept the pass deferred: {why!r}")
+
+def test_a_run_at_its_own_limit_is_not_asked_to_start(waves, monkeypatch):
+    """A run whose own limit is exactly filled must not pay for ``wave.start``.
+
+    The boundary, not the neighbourhood: ``why_not`` compares the live members
+    of THIS run against the limit ``wave.start`` would use, and at equality
+    there is no place. A build that compared with ``>`` would answer "yes,
+    worth asking" at exactly the limit, and the tick would spend a whole
+    ``wave.start`` -- task validation, the queue, two ``git`` calls -- to learn
+    that the run is full. That is the cost this package exists to remove, and
+    the equality case is the one line of it that a strict comparison misses.
+
+    Red on a build whose limit check reads ``>``: it attempted the start. Green
+    on the base (it always attempts) and here.
+    """
+    cfg = dict(waves["cfg"], max_parallel=1, max_live=0)
+    monkeypatch.setattr(wave, "settings", lambda: dict(cfg))
+    # m0 stays live and fills the run's single place. m1 has NO dependency --
+    # it is READY -- so the run's own limit is the only thing that can defer
+    # it. With a dependency the "none ready" branch would defer it instead and
+    # the limit comparison would never be the deciding line.
+    tasks = [_task("m0", "sleep:5"), _task("m1", "sleep:0.01")]
+    out = M.h_start("z01", tasks, str(waves["repo"]), stages_on=False, parallel=1)
+    assert '"error"' not in out, out
+    _wait(lambda: (wave.load_state("z01")["agents"].get("m0") or {}).get("pid")
+          and wave.alive(wave.load_state("z01")["agents"]["m0"]["pid"]),
+          what="m0 being live")
+
+    seen = _attempts(monkeypatch)
+    did = _tick()
+    assert "z01" not in seen, (
+        f"the run is at its own limit of 1 with one live member, yet the tick "
+        f"paid for a start: asked={'z01' in seen} report={did['runs'].get('z01')}")
+
+def test_a_provider_at_its_cap_is_not_asked_to_start(waves, monkeypatch):
+    """A provider whose cap is exactly filled must not pay for ``wave.start``.
+
+    The second boundary, and a different one from the run's own limit: here the
+    run has room (``parallel`` is far above one) and the swarm is not full
+    (``max_live=0``), so the only line that can hold the ready task back is the
+    provider's ``provider_caps`` entry. At equality that provider is full --
+    ``wave.start``'s own pick loop skips a task on it -- so asking is a paid
+    start that launches nothing.
+
+    Red on a build whose cap check reads ``>``: at equality it answered "worth
+    asking" and the tick attempted the start. Green on the base (it always
+    attempts) and here.
+    """
+    cfg = dict(waves["cfg"], max_parallel=8, max_live=0,
+               provider_caps={"prov": 1})
+    monkeypatch.setattr(wave, "settings", lambda: dict(cfg))
+    # One member already live on "prov" fills that provider's single place.
+    # The second task is READY and on the same provider: the cap is the only
+    # thing that can defer it.
+    tasks = [_task("m0", "sleep:5"), _task("m1", "sleep:0.01")]
+    out = M.h_start("y01", tasks, str(waves["repo"]), stages_on=False,
+                    parallel=8)
+    assert '"error"' not in out, out
+    _wait(lambda: (wave.load_state("y01")["agents"].get("m0") or {}).get("pid")
+          and wave.alive(wave.load_state("y01")["agents"]["m0"]["pid"]),
+          what="m0 being live")
+    st = wave.load_state("y01")
+    assert (st["agents"].get("m1") or {}) == {}, (
+        f"the fixture needs exactly one live member: {sorted(st['agents'])}")
+
+    seen = _attempts(monkeypatch)
+    did = _tick()
+    assert "y01" not in seen, (
+        f"provider 'prov' is at its cap of 1 with one member live, yet the tick "
+        f"paid for a start: asked={'y01' in seen} report={did['runs'].get('y01')}")
