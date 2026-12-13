@@ -214,9 +214,65 @@ def _terminated_normally_text(out_path: Path) -> bool:
     return has_ok_marker(str(out_path))
 
 
+#: (marker, outcome) pairs for the SCF block, both spellings ORCA prints.
+#: A converged block prints "SCF CONVERGED AFTER <n> ITERATIONS"; failures
+#: print "SCF NOT CONVERGED AFTER <n> CYCLES", the error-termination line
+#: "ORCA finished by error termination in SCF", or one of the LeanSCF
+#: wordings below -- the same spellings ``delfin.orca_knowledge.experience``
+#: and ``delfin.orca_recovery`` already treat as an SCF failure, so all three
+#: readers agree on what an SCF failure looks like. Without them a LeanSCF job
+#: that printed a converged geometry step first and then failed was read from
+#: its early success alone.
+_SCF_OUTCOME_MARKERS = (
+    ("SCF NOT CONVERGED", False),
+    ("SCF CONVERGED", True),
+    ("error termination in SCF", False),
+    ("unfortunately, the SCF has not converged", False),
+    ("SCF convergence could not be reached", False),
+    ("SCF iterations did not converge", False),
+    ("SCF failed", False),
+)
+
+_SCF_OUTCOME_RES = tuple(
+    (re.compile(re.escape(m)), v) for m, v in _SCF_OUTCOME_MARKERS
+)
+
+
+def _scf_outcome_text(text: str) -> Optional[bool]:
+    """The LAST stated SCF outcome in *text*; any NOT CONVERGED wins.
+
+    ORCA writes one SCF banner per geometry step and per appended job, so a
+    multi-step or multi-job output states the outcome many times: the run's
+    own verdict is the LAST statement, not the first and not the most
+    convenient one. The old membership test (``"SCF CONVERGED" in text``)
+    answered True for a run whose early steps converged and whose final SCF
+    failed, and never said "not stated" at all.
+
+    Returns:
+        True when the last statement is a convergence, False when it is a
+        failure, and ``None`` when the text states no SCF outcome (a
+        truncated, crashed or foreign file).
+    """
+    last_pos = -1
+    last_value: Optional[bool] = None
+    for regex, value in _SCF_OUTCOME_RES:
+        for m in regex.finditer(text):
+            if m.start() >= last_pos:
+                last_pos = m.start()
+                last_value = value
+    return last_value
+
+
 def _scf_converged_text(text: str) -> bool:
-    """DELFIN's text read of SCF convergence (delfin.api)."""
-    return "SCF CONVERGED" in text
+    """DELFIN's text read of SCF convergence (delfin.api).
+
+    Retains its historical two-valued contract because every current caller
+    asks "may this run be trusted?" (OPI gate, chain state, adapters); a run
+    that states no SCF outcome is not trustworthy, which is ``False``. The
+    three-valued answer -- distinguishing "converged", "failed" and "not
+    stated" -- is :func:`_scf_outcome_text`, used by the result checker.
+    """
+    return _scf_outcome_text(text) is True
 
 
 def _opi_ready(work_dir: Path, base_name: str,
