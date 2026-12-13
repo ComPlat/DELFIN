@@ -70,8 +70,9 @@ def test_relative_and_non_reader_commands_are_not_detected():
     assert _bash_outside_reads("cd sub && ls") == []
     assert _bash_outside_reads("cd - && ls") == []
     assert _bash_outside_reads("python3 /usr/bin/tool.py") == []
-    # A glob reads the directory it expands in.
-    assert _bash_outside_reads("cat /etc/*.conf") == ["/etc"]
+    # A glob with no match reads the directory it expands in; one with
+    # matches is judged by each match (shell_expand.read_words).
+    assert _bash_outside_reads("cat /no-such-dir-x/*.conf") == ["/no-such-dir-x"]
 
 
 def test_a_listing_or_a_cd_outside_is_a_look_outside():
@@ -112,6 +113,7 @@ def test_outside_dump_without_a_callback_is_refused_not_silently_run():
     """No confirm callback (headless): a dump outside the workspace must be
     refused with the reason, exactly as read_file would be."""
     ex, perms, _, outside = _setup()
+    perms.mode = "acceptEdits"   # bypass reads outside: bypass_scope
     out = json.loads(ex.execute(
         "bash", {"command": f"cat {outside}/parser.py"}, perms))
     assert "blocked" in out["error"] and "outside" in out["error"]
@@ -215,7 +217,7 @@ def test_relative_paths_are_followed_through_cd_and_dotdot():
 
 @pytest.mark.parametrize("cmd,expected", [
     ("cat $HOME/.bashrc", str(Path.home() / ".bashrc")),
-    ("cat /etc/*.conf", "/etc"),
+    ("cat /no-such-dir-x/*.conf", "/no-such-dir-x"),
     ("wc -l < /data/x", "/data/x"),
     ("python ana.py /data/run.out", "/data/run.out"),
     ("cp /data/a .", "/data/a"),
@@ -239,6 +241,7 @@ def test_what_reads_nothing_outside_is_not_asked(cmd):
 
 def test_a_link_out_of_the_workspace_is_asked_where_it_points(tmp_path):
     ex, perms, ws, outside = _setup()
+    perms.mode = "acceptEdits"   # bypass reads outside: bypass_scope
     (outside / "far.txt").write_text("FAR\n")
     (Path(perms.workspace) / "link").symlink_to(outside / "far.txt")
     out = json.loads(ex.execute("bash", {"command": "cat link"}, perms))

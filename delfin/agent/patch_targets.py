@@ -122,20 +122,88 @@ def _targets_for_command(command: str, base: Path) -> object:
     (the caller refuses it): a pipe whose writer reads stdin cannot be told
     what it would write by listing the other segment's targets."""
     collected: list[str] = []
-    for segment in _split_segments(command):
-        result = _targets_for_segment(segment, base)
-        if result is UNKNOWABLE:
+    here: Path | None = base
+    # A cd is followed only where the text proves it ran and the rest
+    # depends on it: at the start or after `;`/`&&`, followed by `&&` (or
+    # nothing), into a directory that exists now, with no CDPATH and no
+    # here-document (whose lines would read as commands) in the command.
+    # Any other dir change leaves the directory unknown.
+    trusted = not re.search(r"<<(?!<)|CDPATH", command)
+    pieces = _OPERATOR.split(command)
+    prev_op = ";"
+    for i in range(0, len(pieces), 2):
+        segment = pieces[i]
+        next_op = pieces[i + 1] if i + 1 < len(pieces) else None
+        if not segment.strip():
+            prev_op = next_op or prev_op
+            continue
+        moved = _cd_target(segment, here)
+        if moved is not False:
+            here = moved if (
+                trusted and moved is not None and moved.is_dir()
+                and prev_op in (";", "&&", "\n")
+                and next_op in ("&&", None)) else None
+            # Bash's cd is logical (`cd l/..` is `.` however l points), a
+            # path is resolved on disk: followed only where both agree.
+            here = _logical_is_real(here)
+            prev_op = next_op
+            continue
+        prev_op = next_op
+        result = _targets_for_segment(
+            segment, here if here is not None else base)
+        if result is UNKNOWABLE or (here is None and result):
+            # After a cd the text cannot follow, a patch's files are not
+            # where they would be read from here.
             return UNKNOWABLE
         collected.extend(result)
     return _dedup(collected)
 
 
-def _split_segments(command: str) -> list[str]:
-    """Split a shell command on statement separators/``&&``/``||``/newline,
-    losing nothing. ``|`` is intentionally NOT a split point: a pipeline
-    ``git show x | git apply`` must stay one segment so the writer half is
-    seen as reading stdin (unknowable), not as a standalone command."""
-    return [s for s in re.split(r"[;&]{1,2}|\n", command) if s.strip()]
+def _logical_is_real(path: "Path | None") -> "Path | None":
+    """*path* when it is absolute and bash's logical spelling of it is the
+    directory on disk (no link, no ``..`` across one); else None."""
+    if path is None or not os.path.isabs(path):
+        return None
+    logical = os.path.normpath(path)
+    return Path(logical) if os.path.realpath(path) == logical else None
+
+
+_OPERATOR = re.compile(r"(\|\||&&|;|(?<![<>])&(?!>)|\n)")
+_DIR_CHANGE = re.compile(r"(?:^|[\s({!])(?:cd|pushd|popd)(?:[\s;)]|$)")
+_LEAD_WORDS = frozenset({"if", "then", "elif", "else", "while", "until", "do",
+                         "!", "{", "(", "time", "command", "builtin"})
+
+
+def _cd_target(segment: str, here: "Path | None") -> "Path | None | bool":
+    """Where a ``cd`` segment leads: the new directory, None when it cannot
+    be read from the text (a variable, a substitution, ``cd -``, a cd in a
+    subshell or a pipeline, pushd/popd), or False when *segment* does not
+    change the directory. A cd from an unknown directory stays unknown,
+    unless it names an absolute path. Followed so that ``cd sub && git
+    apply ../x.diff`` reads the patch it applies, not ``./../x.diff``."""
+    if not _DIR_CHANGE.search(segment):
+        return False
+    try:
+        argv = shlex.split(segment)
+    except ValueError:
+        return None
+    words = list(argv)
+    while words and words[0] in _LEAD_WORDS:
+        words = words[1:]
+    if not words or words[0].lstrip("({") not in ("cd", "pushd", "popd"):
+        return False
+    lead = argv[:len(argv) - len(words)]
+    if (len(words) != 2 or words[0] != "cd" or "|" in segment
+            or any(w not in ("command", "builtin") for w in lead)
+            or any(c in segment for c in "$`()")
+            or words[1] in ("-", "--") or words[1].startswith(("~+", "~-"))
+            or (os.environ.get("CDPATH") and not words[1].startswith(
+                ("/", "./", "../", "~")) and words[1] not in (".", ".."))):
+        return None
+    dest = os.path.expanduser(words[1])
+    if os.path.isabs(dest):
+        return Path(dest)
+    return None if here is None else here / dest
 
 
 def _targets_for_segment(segment: str, base: Path) -> object:
@@ -679,16 +747,19 @@ def _targets_patch(rest: list[str], base: Path, *,
     patch_file = opts.get("input")
     if patch_file is None and len(positionals) >= 2:
         patch_file = positionals[1]
-    if patch_file is None or patch_file == "-":
+    from_stdin = patch_file is None or patch_file == "-"
+    if from_stdin:
         if not isinstance(stdin, str):
             # Patch read from a pipe, here-document or terminal.
             return UNKNOWABLE
         patch_file = stdin
     directory = opts.get("directory")
-    # GNU patch changes into -d DIR before it reads anything.
+    # GNU patch changes into -d DIR before it reads anything; the shell
+    # opened a `< file` before patch ran, where the command started.
     work = Path(_resolve(directory, base)) if directory else base
     result = _targets_from_gnupatch(
-        _resolve(patch_file, work), strip=strip, directory=None)
+        _resolve(patch_file, base if from_stdin else work), strip=strip,
+        directory=None)
     if result is UNKNOWABLE:
         return UNKNOWABLE
     found = list(result)
