@@ -375,7 +375,8 @@ def create_tab(ctx):
                                            layout=widgets.Layout(width='250px'), style=ws)
     orca_solvent = widgets.Dropdown(
         options=['water', 'acetonitrile', 'dmso', 'dmf', 'methanol',
-                 'ethanol', 'thf', 'dichloromethane', 'chloroform', 'toluene', 'hexane'],
+                 'ethanol', 'thf', 'dichloromethane', '1,2-dichloroethane',
+                 'chloroform', 'toluene', 'hexane'],
         value='acetonitrile', description='Solvent:',
         layout=widgets.Layout(width='250px'), style=ws,
     )

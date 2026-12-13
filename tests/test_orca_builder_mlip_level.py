@@ -931,13 +931,15 @@ def test_level_note_names_the_stand_in_liquid_at_mlip(refs):
     assert note.count('<br>') == 0
 
 
-def test_level_note_names_the_solvent_requested_when_xtb_is_missing(refs):
+def test_level_note_names_the_solvent_requested_when_xtb_is_missing(refs,
+                                                                   monkeypatch):
     refs['orca_solvation_type'].value = 'CPCM'
     refs['orca_solvent'].value = 'water'
-    # A path that does not exist forces the missing branch: _mlip_paths
-    # keeps it, and solvent_params words the gas-phase stand-in.
-    refs['editor_state']['mlip_paths'] = {
-        'progext': '/nonexistent/progext', 'xtb_cmd': '/nonexistent/xtb'}
+    # No xtb anywhere: the finder returns nothing, ALPB cannot run, and the
+    # note words the job as requested-but-gas-phase.
+    monkeypatch.setattr(tab_orca_builder, 'find_tool_executable',
+                        lambda _name: None)
+    refs['editor_state']['mlip_paths'] = None
     refs['orca_level'].value = 'MLIP'
     note = refs['orca_level_note'].value
     assert 'Solvent: water requested, xTB not found — gas phase.' in note
