@@ -117,6 +117,31 @@ def is_pinned(msg: Any) -> bool:
     return isinstance(msg, dict) and bool(msg.get(PIN_KEY))
 
 
+def pinned_positions(messages: Iterable[Any]) -> set[int]:
+    """Indices of the pinned rows in ``messages``.
+
+    The SECOND currency a pin travels in, and the only one that can cross
+    the request boundary. A pin is private: ``engine._wire_messages``
+    strips every underscore key before a request, so a row the engine sends
+    cannot carry the flag. Measured (origin/main and this branch, same
+    snippet):
+
+        caller row pinned: {'role': 'user', 'content': 'goal', '_pinned': True}
+        keys in first sent row: ['content', 'role']
+
+    So a pin set on an EARLIER turn reaches the in-turn compactor only as
+    an index basis: the engine computes it on its own history, the client
+    carries it forward, and ``in_turn_compaction.compact`` maps it onto the
+    rounds it is about to cut. A pin on a round the running turn created is
+    read off the row instead (``is_pinned``), because no basis computed
+    before that round existed can name it.
+
+    Indices shift under compaction, so this is a transfer currency rather
+    than a stored one; it is computed at the moment of the call.
+    """
+    return {i for i, m in enumerate(messages or ()) if is_pinned(m)}
+
+
 def pinned_texts(messages: Iterable[dict]) -> list[str]:
     """The content of every pinned message, in order, as text.
 
@@ -130,6 +155,36 @@ def pinned_texts(messages: Iterable[dict]) -> list[str]:
     from .compaction_quality import _text      # local: avoids the cycle
 
     return [_text(m) for m in (messages or []) if is_pinned(m)]
+
+
+def optional_stream_kwargs(
+    stream_message: Any,
+    messages: Iterable[Any],
+    no_tools_value: Any = False,
+) -> dict:
+    """The keyword arguments the engine adds to ``stream_message`` only when
+    that client's signature accepts them.
+
+    This is the engine's established convention: adding a parameter must not
+    break a caller built against an older signature (test doubles and any
+    out-of-tree backend). Two of the arguments are the PIN BASIS, and they
+    live here because the engine is a protected file that may not grow:
+    ``_wire_messages`` strips every underscore key, so a pin set on an
+    earlier turn reaches the in-turn compactor only as an index basis.
+
+    Returns ``{}`` (never raises) when the signature cannot be inspected.
+    """
+    out: dict = {}
+    try:
+        import inspect
+        params = inspect.signature(stream_message).parameters
+    except (TypeError, ValueError):
+        return out
+    if "no_tools" in params:
+        out["no_tools"] = no_tools_value
+    if "pinned_indices" in params:
+        out["pinned_indices"] = pinned_positions(messages)
+    return out
 
 
 def token_budget(window_tokens: int, pct: float = AUTO_COMPACT_PCT) -> int:

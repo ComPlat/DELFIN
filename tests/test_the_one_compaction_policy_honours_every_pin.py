@@ -520,3 +520,61 @@ def test_the_whole_request_guard_still_reads_a_bound_threshold():
     assert "_WHOLE_REQUEST_COMPACT_PCT" in inspect.getsource(
         api_client._compact_between_rounds), (
         "the whole-request guard no longer reads its threshold")
+
+
+# --------------------------------------------------------------------------
+# The index basis: how a pin from an EARLIER turn reaches the compactor
+# --------------------------------------------------------------------------
+
+def test_a_pin_from_an_earlier_turn_survives_via_the_index_basis():
+    """The basis protects a round whose row carries no flag at all.
+
+    This is the currency the PRODUCT can actually deliver. The engine's
+    wire view strips every underscore key before a request, so by the time
+    ``compact`` sees the rows, an earlier turn's pin is no longer on any
+    row -- only an index basis can name it. ``pinned_indices`` is that
+    basis, and it is passed here without any row carrying ``_pinned``.
+
+    Fails on the base for two independent reasons: ``compact`` has no
+    ``pinned_indices`` parameter (TypeError) and it honours no pin at all.
+    """
+    msgs = _history()                      # NO row carries _pinned
+    assert not any(m.get("_pinned") for m in msgs), "the fixture leaked a flag"
+    new, rec = itc.compact(msgs, 6000, turn_rows_base=1, pinned_indices={1})
+    assert rec is not None, "nothing compacted; the input is not over budget"
+    assert "call-0" in _calls(new), (
+        "the index basis did not protect the round; calls kept = "
+        + repr(sorted(_calls(new))))
+    assert rec.get("pinned_kept"), (
+        "a basis-protected round was spared but the record does not say so: "
+        + repr(rec))
+
+
+def test_the_index_basis_does_not_protect_an_unrelated_round():
+    """The basis must not over-reach: a pinned round shields only itself.
+
+    NOT a control: it cannot pass on the base, because the base has no
+    ``pinned_indices`` parameter for the call to reach. It is the
+    over-reach guard for the fix -- the plausible wrong version treats a
+    non-empty basis as "protect everything", which would stop compaction
+    firing whenever any row anywhere was pinned.
+    """
+    msgs = _history()
+    new, _rec = itc.compact(msgs, 6000, turn_rows_base=1, pinned_indices={1})
+    assert "call-1" not in _calls(new), (
+        "an unrelated round was protected by a basis that never named it")
+
+
+def test_pinned_positions_reports_the_index_basis():
+    """``pinned_positions`` is the ONE computation of that basis.
+
+    Fails on the base: there is no policy module and no such function.
+    """
+    msgs = [{"role": "user", "content": "a"},
+            {"role": "user", "content": "b", "_pinned": True},
+            {"role": "user", "content": "c"},
+            {"role": "user", "content": "d", "_pinned": True}]
+    assert cp.pinned_positions(msgs) == {1, 3}
+    assert cp.pinned_positions([]) == set()
+    assert cp.pinned_positions(None) == set()
+    assert cp.pinned_positions([{"role": "user"}, "not a dict"]) == set()

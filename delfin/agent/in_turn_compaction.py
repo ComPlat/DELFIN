@@ -48,6 +48,8 @@ from __future__ import annotations
 
 import re
 
+from typing import Iterable
+
 from .compaction_log import compare_loss
 from .compaction_policy import is_pinned as policy_is_pinned
 from .harness_rows import HarnessRow
@@ -450,6 +452,7 @@ def compact(
     turn_rows_base: int = 0,
     session_id: str = "",
     workspace=None,
+    pinned_indices: Iterable[int] | None = None,
 ) -> tuple[list[dict], dict | None]:
     """Compact old rounds of one turn; see the module docstring.
 
@@ -460,6 +463,13 @@ def compact(
     that has them passes them; without them the block stays blind
     exactly as before (the backward-compatible default), which is why
     both are keyword arguments with defaults rather than required.
+
+    ``pinned_indices`` are the positions of pinned rows on the CALLER's
+    basis (``compaction_policy.pinned_positions``). A pin cannot ride on a
+    request row -- ``engine._wire_messages`` strips every underscore key so
+    a provider never sees it -- so this index basis is how a pin set on an
+    earlier turn reaches this compactor at all. Rows created inside the
+    running turn carry the flag themselves and need no basis.
     """
     messages = list(messages or [])
     start = max(0, int(turn_rows_base or 0))
@@ -493,19 +503,27 @@ def compact(
     # A pin protects a whole ROUND, not one row: the person marked the
     # pair, and cutting half of it is the torn pair the contract above
     # forbids (API 400) as much as dropping it is the loss they asked to
-    # prevent. The pin is read off the row (``compaction_policy.PIN_KEY``)
-    # and NOT off the message index, because rows shift as rounds fold.
-    # Pins are therefore as retroactive as any pin: the engine sets one on
-    # a row this turn already sent, and the wire boundary copies no
-    # private key, so the flag is present exactly when the row is one the
-    # caller's own history carried into this request.
+    # prevent. Two currencies name a pinned round, and both are needed:
+    #
+    # * the FLAG on the row (``compaction_policy.PIN_KEY``) -- how any row
+    #   the running turn created says it is pinned;
+    # * the INDEX BASIS (``pinned_indices``) -- the only way a pin from an
+    #   earlier turn gets here, because the engine's wire view strips every
+    #   underscore key before the client ever copies the rows.
+    #
+    # A round is protected when its caller OR any of its results is named
+    # in either currency: dropping the caller while keeping the result
+    # would orphan a tool row, and keeping the caller while dropping the
+    # result loses the very thing the person pinned.
+    basis = {int(i) for i in (pinned_indices or ()) if int(i) >= 0}
     pinned_rows: set[int] = set()
     for call_idx, pairs in groups.items():
         row_idxs = {call_idx}
         for _ci, result_idx in pairs:
             row_idxs.add(result_idx)
-        if any(policy_is_pinned(messages[i]) for i in row_idxs
-               if 0 <= i < len(messages)):
+        if row_idxs & basis or any(policy_is_pinned(messages[i])
+                                  for i in row_idxs
+                                  if 0 <= i < len(messages)):
             pinned_rows |= row_idxs
     doomed: list[tuple[int, int]] = []
     # Only the pinned groups the cut actually reached and had to leave in
