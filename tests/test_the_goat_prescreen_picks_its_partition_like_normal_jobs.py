@@ -50,6 +50,8 @@ SBATCH_BODY = (
     "here = pathlib.Path(__file__).resolve().parent\n"
     "if '--test-only' in args:\n"
     "    p = next((a.split('=', 1)[1] for a in args if a.startswith('--partition=')), '')\n"
+    "    with (here / 'probe.log').open('a') as pf:\n"
+    "        pf.write(' '.join(args) + '\\n')\n"
     "    if p == 'cpu_il':\n"
     "        print('sbatch: Job 1 to start at 2026-01-01T00:00:00 using 4 "
     "processors on nodes n1 in partition ' + p)\n"
@@ -69,6 +71,8 @@ REJECT_ALL_BODY = (
     "args = sys.argv[1:]\n"
     "here = pathlib.Path(__file__).resolve().parent\n"
     "if '--test-only' in args:\n"
+    "    with (here / 'probe.log').open('a') as pf:\n"
+    "        pf.write(' '.join(args) + '\\n')\n"
     "    print('sbatch: error: Batch job submission failed: Requested node "
     "configuration is not available')\n"
     "    sys.exit(1)\n"
@@ -87,6 +91,8 @@ ACCEPT_ALL_BODY = (
     "here = pathlib.Path(__file__).resolve().parent\n"
     "if '--test-only' in args:\n"
     "    p = next((a.split('=', 1)[1] for a in args if a.startswith('--partition=')), '')\n"
+    "    with (here / 'probe.log').open('a') as pf:\n"
+    "        pf.write(' '.join(args) + '\\n')\n"
     "    print('sbatch: Job 1 to start at 2026-01-01T00:00:00 using 4 "
     "processors on nodes n1 in partition ' + p)\n"
     "    sys.exit(0)\n"
@@ -316,3 +322,16 @@ def test_probe_leaves_sys_path_alone_without_checkout(tmp_path, monkeypatch):
     assert "delfin not importable" in reason
     assert "no delfin/slurm_submit.py next to" in reason
     assert sys.path == path_before
+
+def test_probe_carries_the_submit_account(tmp_path, monkeypatch):
+    if os.name == "nt":
+        pytest.skip("Slurm/bash workflow needs a POSIX host")
+    # The probe must judge the allocation the real submit will run under:
+    # with --account set, every --test-only call carries --account=acct_x.
+    c = _make_cluster(tmp_path, monkeypatch, ACCEPT_ALL_BODY)
+    out, run = _prepare(tmp_path, c, extra=["--account", "acct_x"])
+    assert out.returncode == 0, out.stdout + out.stderr
+    probes = c["probe"].read_text().splitlines()
+    assert probes, "the probe ran, so probe.log has lines"
+    for line in probes:
+        assert "--account=acct_x" in line
