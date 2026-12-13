@@ -32,6 +32,8 @@ import pytest
 
 from delfin.agent.swarm import guard, mcp_server as M, wave
 
+from conftest import child_env
+
 #: A stand-in member: ``sleep:S`` sleeps, then writes the stream-json line the
 #: run reads. A member with ``sleep:`` stays live (and holds a place under the
 #: live cap) for that long, which is what a pass "with nothing changed" is.
@@ -318,7 +320,8 @@ def test_a_run_its_own_limit_lets_run_again_is_not_deferred(waves, monkeypatch):
         f"live: asked={'p01' in seen} started={started} report={did['runs']['p01']}")
     assert sorted(started) == ["m1", "m2", "m3"], started
 
-def test_a_member_that_ended_before_its_turn_does_not_hold_the_pass(waves, monkeypatch):
+def test_a_member_that_ended_before_its_turn_does_not_hold_the_pass(
+        waves, monkeypatch, tmp_path):
     """The pass reads the live members ONCE; a member that exits before a later
     run's turn must not keep that run deferred. ``wave.start`` re-reads the
     sample on every turn of its loop, so the base starts the next member in the
@@ -330,8 +333,11 @@ def test_a_member_that_ended_before_its_turn_does_not_hold_the_pass(waves, monke
     from delfin.agent.swarm import startable
 
     _plant(waves, "q01", waiting=1)
-    # A real python child, started and reaped: its pid is dead.
-    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    # A real python child, started and reaped: its pid is dead. It runs under
+    # child_env's private HOME so nothing it touches resolves against the real
+    # one (the suite's guard refuses a DELFIN-touching child without it).
+    child = subprocess.Popen([sys.executable, "-c", "pass"],
+                             env=child_env(tmp_path))
     child.wait()
     st = wave.load_state("q01")
     tasks = json.loads((wave.run_dir("q01") / "tasks.json").read_text())
