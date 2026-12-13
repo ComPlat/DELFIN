@@ -33,6 +33,24 @@ _REFS_ATTRIBUTE = {
 }
 
 
+def tell_at_build(ctx, titles) -> list[str]:
+    """``tell`` for the tab a freshly built bar opens on.
+
+    A ``Tab`` starts on index 0, and ``create_dashboard`` assigns
+    ``selected_index`` only when a rebuild names the tab to keep. On the
+    first build it names none, so the bar opens on the first tab and no
+    ``selected_index`` observer ever fires for it -- but that tab is on
+    screen and never has to "become" selected. Every other tab still reaches
+    :func:`tell` through the observer.
+
+    Measured before this existed: with the saved tab order putting the ORCA
+    Builder first, the dashboard opened on it with an INP preview of zero
+    characters that no field change ever filled, because its render waited
+    for a selection change that had already happened.
+    """
+    return tell(ctx, titles[0]) if titles else []
+
+
 def tell(ctx, title: str) -> list[str]:
     """Call the first-show callables of the tab titled *title*.
 

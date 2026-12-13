@@ -963,9 +963,7 @@ def create_dashboard(backend='auto', calc_dir=None, orca_base=None, *,
             ctx.tabs_widget.add_class(DASHBOARD_TABS_CLASS)
             for i, title in enumerate(titles):
                 ctx.tabs_widget.set_title(i, title)
-            if selected_index is not None:
-                ctx.tabs_widget.selected_index = selected_index
-        else:
+        elif selected_index is not None:
             hand_over_tabs(ctx.tabs_widget, children, titles, selected_index)
         ctx.tab_indices = {title: i for i, title in enumerate(titles)}
         ctx.tab_indices_title_of = (
@@ -974,6 +972,7 @@ def create_dashboard(backend='auto', calc_dir=None, orca_base=None, *,
         refresh_job_list_holder['getter'] = (
             ctx.job_status_refs or {}).get('refresh_job_list')
         _install_tab_observer()
+        first_show.tell_at_build(ctx, titles)  # the tab the bar opened on never "becomes" selected
 
     ctx.rebuild_dashboard_tabs = _rebuild_dashboard_tabs
 

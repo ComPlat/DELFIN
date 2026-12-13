@@ -27,9 +27,12 @@ What is pinned here:
     (89 characters, rendered at build), green on the branch.
   selecting the Builder renders it -> green on the branch; the control case
     is that a second call leaves the text alone.
-  selecting a DIFFERENT tab does not render it -> green on both, and it is
-    what makes the lazy claim a claim: a render that fired on any tab change
-    would pass a test that only ever selected the Builder.
+    selecting a DIFFERENT tab does not render it -> green on both, and it is
+      what makes the lazy claim a claim: a render that fired on any tab change
+      would pass a test that only ever selected the Builder.
+    the Builder is the tab the dashboard OPENS on (a saved order that puts it
+      first) and has its preview -> red with a build-time `tell` that waited
+      for a selection change, green with `tell_at_build`.
 """
 
 import pytest
@@ -127,3 +130,50 @@ def test_showing_the_builder_renders_the_preview_once(ctx):
 
     assert render() is False, 'a second show rendered again'
     assert preview.value == first
+
+
+def test_the_tab_the_dashboard_opens_on_is_told_it_is_shown(ctx):
+    """The first tab never "becomes" selected, so the observer cannot reach it.
+
+    A ``Tab`` starts on index 0 and the first build names no tab to keep, so
+    a first-show callable that only rode the ``selected_index`` observer was
+    never called for the tab the dashboard opened on. Measured with the saved
+    order putting the ORCA Builder first: the dashboard opened on it with a
+    zero-character preview that no field change ever filled.
+    """
+    from delfin.dashboard import first_show
+
+    # The Builder publishes its renderer the way create_tab does, against a
+    # refs dict on the context, and reports whether it ran.
+    calls = []
+
+    class _Refs(dict):
+        pass
+
+    class _Preview:
+        value = ''
+
+    refs = _Refs()
+    refs['orca_preview'] = _Preview()
+
+    def render():
+        calls.append(1)
+        refs['orca_preview'].value = '! rendered'
+        return True
+
+    refs['render_preview_when_shown'] = render
+    ctx.orca_builder_refs = refs
+
+    rendered = first_show.tell_at_build(ctx, ['ORCA Builder', 'Submit Job'])
+    assert rendered == ['render_preview_when_shown'], (
+        'the tab the bar opens on was not told it is shown: its first-show '
+        'work would wait for a selection change that already happened')
+    assert refs['orca_preview'].value == '! rendered'
+
+    # Control: a bar that opens on some other tab leaves the Builder alone --
+    # otherwise this would pass by rendering on every build.
+    calls.clear()
+    refs['orca_preview'].value = ''
+    refs['render_preview_when_shown'] = render
+    assert first_show.tell_at_build(ctx, ['Submit Job', 'ORCA Builder']) == []
+    assert calls == []
