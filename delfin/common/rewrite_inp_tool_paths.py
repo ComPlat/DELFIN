@@ -10,7 +10,7 @@ the rest of the file passes through byte-identical.
 
 The path has to be read out of the line before it can be remapped:
 ``remap_staged`` matches a whole path, and an input line is
-``  ProgExt "/home/x/bin/orca-mlips"`` -- indented, quoted, on a line that
+``  ProgExt "/src/x/bin/orca-mlips"`` -- indented, quoted, on a line that
 starts with a keyword. Feeding the line to it therefore never matched
 anything. Here the token is taken out, remapped, and put back exactly where
 it was; both the ``ProgExt "..."`` and the ``--xtb-cmd ...`` spelling are
