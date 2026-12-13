@@ -19,6 +19,7 @@ import numpy as np
 
 from . import structure_editor as _structure_editor
 from .orca_builder_preopt_row import PREOPT_CSS, preopt_widgets
+from .orca_builder_mlip_blocks import GoatBlocks
 from . import upload_limits as _upload_limits
 
 from IPython import get_ipython
@@ -1273,269 +1274,39 @@ def create_tab(ctx):
             # shows is what SAVE writes.
             _mlip_fill_box()
 
-    def _mlip_safe_job_name():
-        """The same name _save_orca_job writes, from the same characters."""
-        job_name = orca_job_name.value.strip()
-        return ''.join(c for c in job_name if c.isalnum() or c in ('_', '-'))
-
-    def _mlip_final_text():
-        """The text the MLIP step reads: the preview, else the generated one.
-
-        The same rule the tab already follows -- SAVE and CHECK INP build
-        from the fields when the preview is empty -- so the MLIP half reads
-        the same final input the rest of the tab acts on.
-        """
-        return orca_preview.value.strip() or generate_orca_input()
-
-    def _mlip_inputs():
-        """The two inputs (MLIP, then the user's DFT), or None when refused."""
-        parsed = read_final_input(_mlip_final_text())
-        paths = _mlip_paths()
-        verdict = _mlip_check(parsed, paths)
-        if not verdict.allowed:
-            return None
-        basename = _mlip_safe_job_name()
-        return build_inputs(
-            _mlip_final_text(), basename=basename,
-            progext=paths['progext'], xtb_cmd=paths['xtb_cmd'],
-            device='cpu', backend='aimnet2')
-
-    def _mlip_method_check():
-        """check_method for the current job, or None at DFT.
-
-        Errors block save/submit; warnings are shown but do not block.
-        """
-        if orca_level.value != 'MLIP':
-            return None
-        elements = _input_structure_elements()
-        verdict = check_method(
-            orca_method.value, orca_job_type.value, elements,
-            orca_charge.value, orca_multiplicity.value)
-        if not verdict.ok:
-            for error in verdict.errors:
-                print(f'Error: {error}')
-            return None
-        for warning in verdict.warnings:
-            print(f'Warning: {warning}')
-        return verdict
-
-    def _mlip_method_provenance_record(job_type, inp_content=None):
-        """The mlip_method provenance record for the input being saved.
-
-        ``inp_content`` is the text being saved: when it carries a
-        ``%method`` block, its ``Ext_Params`` string is what the record
-        keeps -- the record describes the job that was written, so a
-        hand-edited parameter (``--device cuda`` instead of the built
-        ``--device cpu``) is recorded as it is in the input, not as the
-        tab would have built it.
-        """
-        paths = _mlip_paths(fresh=True)
-        detected = detect_orca_mlips()
-        solvent_info = solvent_params(
-            orca_solvent.value if orca_solvation_type.value != 'None' else None,
-            paths.get('xtb_cmd'))
-        written = _mlip_ext_params_in(inp_content)
-        # The device belongs to the input being saved: a hand-edited
-        # --device lands in the record, the built 'cpu' stays the default.
-        device = 'cpu'
-        if written is not None:
-            held = re.search(r'--device\s+(\S+)', written)
-            if held:
-                device = held.group(1)
-        record = mlip_method_provenance(
-            orca_method.value, job_type, paths['progext'],
-            detected.get('version') or None, device, solvent_info,
-            xtb_cmd=paths.get('xtb_cmd'))
-        if written is not None:
-            record['ext_params'] = written
-        return record
-
-    def _mlip_ext_params_in(inp_content):
-        """The ``Ext_Params`` string in the saved text, or None."""
-        if not inp_content:
-            return None
-        held = re.search(r'%method\b.*?\nend|%method\b.*?end',
-                         inp_content, flags=re.DOTALL | re.IGNORECASE)
-        if not held:
-            return None
-        params = re.search(r'Ext_Params\s+"([^"]*)"',
-                           held.group(0), flags=re.IGNORECASE)
-        return params.group(1) if params else None
-
-    def _mlip_provenance_record():
-        parsed = read_final_input(_mlip_final_text())
-        paths = _mlip_paths()
-        detected = detect_orca_mlips()
-        model_version = detected.get('version') or None
-        return mlip_provenance(
-            parsed, backend='aimnet2', model_version=model_version,
-            progext=paths['progext'], xtb_cmd=paths['xtb_cmd'],
-            device='cpu', delfin_commit=get_git_commit_info())
-
-
-    def _unstamped_note(held):
-        """The warning for a held value that cannot say where it came from.
-
-        Hold writes the structure down with the value, so which molecule the
-        numbers belong to is knowable and the value is simply left out when it
-        is the wrong one.  A value from before that -- one restored with an
-        older session -- carries numbers and nothing else, and there is no way
-        to tell.  Those are still written, because refusing them would throw
-        away every constraint a returning user had, and the old warning stands
-        over them: it is the one case where the reader has to check.
-        """
-        blocks = state.get('xyz_blocks') or []
-        shown = int(state.get('xyz_view_idx', 0))
-        blind = [c for c in held if not c.get('structure')]
-        if not (blind and len(blocks) > 1 and shown != 0):
-            return ''
-        return (f'# Held in the editor on {blocks[shown][0]}, while this\n'
-                f'# input reads {blocks[0][0]}. Check the atom numbers.\n')
-
-    def _block_in_text(name, text):
-        """The ``%<name>`` block of *text*, or '' when it carries none."""
-        m = re.search(rf'%{name}\b.*?\nend|%{name}\b.*?end', str(text or ''),
-                      flags=re.DOTALL | re.IGNORECASE)
-        return m.group(0) if m else ''
-
-    def _block_body(block):
-        """*block* without blank lines, for comparing two of them by content."""
-        return '\n'.join(line for line in str(block or '').splitlines()
-                         if line.strip())
-
-    def _adopt_stored_blocks_as_auto(text):
-        """Take the generated blocks out of a stored body, as the tab's own.
-
-        A template's ``inp_body`` is the preview it was saved from, so the
-        ``%method`` / ``%goat`` in it was written by this tab unless the user
-        typed one.  A block that is what this tab generates for *some* job of
-        the stored level is a leftover of the settings the template was saved
-        with -- a ``%goat`` left at OPT, a ``%method`` left at DFT -- and not
-        hand work: it is recorded as auto and taken out here, because the
-        fields being applied do not generate it.  A block the tab would never
-        write (another plugin, the user's own options) is theirs and stays.
-
-        Returns the body with the auto blocks removed, and the anchors set.
-        """
-        # %goat: one of the blocks the planner writes at this level (the
-        # worker counts of PAL 0..cap). The block itself is kept as the
-        # anchor, so a refresh that sees it again still treats it as auto.
-        held_goat = _block_in_text('goat', text)
-        if held_goat and not state.get('last_auto_goat'):
-            if _goat_block_is_a_plan(held_goat):
-                state['last_auto_goat'] = held_goat
-                if not _build_goat_block():
-                    text = _drop_block(text, held_goat)
-        # %method: the block the builder writes when the ProgExt it resolves
-        # can be started -- that is the only one it ever writes.
-        held_method = _block_in_text('method', text)
-        if held_method and not state.get('last_auto_method'):
-            if _method_block_is_a_plan(held_method):
-                state['last_auto_method'] = held_method
-                if not _build_method_block():
-                    text = _drop_block(text, held_method)
-        return text
-
-    def _drop_block(text, block):
-        """*text* without its first *block*, and without the blank line it left."""
-        at = text.find(block)
-        if at < 0:
-            return text
-        return (text[:at].rstrip('\n') + '\n\n'
-                + text[at + len(block):].lstrip('\n'))
-
-    def _goat_block_is_a_plan(block):
-        """Whether *block* is a ``%goat`` the tab plans, not one the user wrote.
-
-        The planner only ever writes ``nworkers``, so a block with any other
-        option (``maxen``, ``ntemps`` ...) is the user's.  A block with just
-        ``nworkers N`` is the tab's when N is a value the planner produces for
-        a PAL within its cap.
-        """
-        body = [line.strip() for line in _block_body(block).splitlines()[1:-1]
-                if line.strip()]
-        if len(body) != 1 or not body[0].lower().startswith('nworkers'):
-            return False
-        try:
-            nworkers = int(body[0].split(None, 1)[1])
-        except (IndexError, ValueError):
-            return False
-        return any(goat_workers(pal) == nworkers
-                   for pal in range(0, MLIP_CPU_WORKER_CAP + 1))
-
-    def _method_block_is_a_plan(block):
-        """Whether *block* is the ``%method`` the builder writes at MLIP.
-
-        The builder writes it for one thing: an absolute ProgExt it resolved
-        from :data:`MLIP_MODELS`, with the Ext_Params it builds for that model.
-        A block naming another plugin (or one no ProgExt resolves to) is the
-        user's own, and stays theirs.
-        """
-        for backend in MLIP_MODELS.values():
-            try:
-                progext = resolve_progext(backend)
-            except Exception:
-                progext = None
-            if not _mlip_progext_usable(progext):
-                continue
-            if f'ProgExt "{progext}"' in _block_body(block):
-                return True
-        return False
-
-    def _build_method_block():
-        """The %method block at MLIP, or '' at DFT or without a usable ProgExt.
-
-        ProgExt must be absolute (orca-mlips resolves from its own working
-        directory), so an unusable one is not written at all: ORCA would fail
-        on the input rather than silently run something else. SAVE and
-        SUBMIT refuse first -- this helper builds only what is safe.
-        """
-        if orca_level.value != 'MLIP':
-            return ''
-        paths = _mlip_paths(fresh=True)
-        progext = paths.get('progext')
-        if not _mlip_progext_usable(progext):
-            return ''
-        solvent_info = solvent_params(
-            orca_solvent.value if orca_solvation_type.value != 'None' else None,
-            paths.get('xtb_cmd'))
-        params = ext_params('AIMNet2', solvent_info,
-                            paths.get('xtb_cmd'), 'cpu')
-        return method_block(progext, params)
-
-    def _build_goat_block():
-        """The %goat block at MLIP+GOAT, or '' for every other job.
-
-        A GOAT input without one runs GOAT's own default worker count, which
-        is not what this tab planned: the block is the planned worker count
-        (:func:`goat_workers`: PAL, within the CPU cap) and it is written for
-        every MLIP GOAT, so the saved input says how many model processes it
-        starts.  ``%pal nprocs`` carries the same number -- see
-        :func:`_goat_plan`.
-        """
-        if orca_level.value != 'MLIP':
-            return ''
-        if str(orca_job_type.value or '').strip().upper() != 'GOAT':
-            return ''
-        return goat_block(orca_pal.value)
-
-    def _goat_plan():
-        """``(nprocs, workers)`` for the current job, or None when not MLIP+GOAT.
-
-        At MLIP+GOAT the two are one number, as on the CONTROL path: with
-        ``%pal nprocs 40`` over 8 workers a GOAT did not finish in 25 min,
-        with ``nprocs 8`` it finished in 9.5 min
-        (docs/MLIP_GOAT_GPU.md:306).  So the planned worker count is written
-        into %pal too.  Every other job keeps the PAL field.
-        """
-        if orca_level.value != 'MLIP':
-            return None
-        if str(orca_job_type.value or '').strip().upper() != 'GOAT':
-            return None
-        try:
-            return goat_plan(orca_pal.value)
-        except ValueError:
-            return None
+    # The %method / %goat planning, the block tracking and the planned worker
+    # count live in their own module (orca_builder_mlip_blocks): they are the
+    # MLIP half of the input and they were most of what kept this function
+    # over its size budget. Only the names the rest of the tab calls are kept
+    # here; the object itself is built below, where generate_orca_input --
+    # one of the callbacks it needs -- has been defined.
+    def _build_blocks():
+        """The MLIP block builder over this tab's widgets and state."""
+        blocks = GoatBlocks(
+            state=state, orca_level=orca_level, orca_job_type=orca_job_type,
+            orca_job_name=orca_job_name, orca_preview=orca_preview,
+            orca_solvent=orca_solvent,
+            orca_solvation_type=orca_solvation_type, orca_pal=orca_pal,
+            orca_method=orca_method, orca_charge=orca_charge,
+            orca_multiplicity=orca_multiplicity,
+            generate_orca_input=generate_orca_input,
+            mlip_paths=_mlip_paths, mlip_progext_usable=_mlip_progext_usable,
+            input_structure_elements=_input_structure_elements)
+        return {
+            '_mlip_safe_job_name': blocks._mlip_safe_job_name,
+            '_mlip_final_text': blocks._mlip_final_text,
+            '_mlip_inputs': blocks._mlip_inputs,
+            '_mlip_check': blocks._mlip_check,
+            '_mlip_method_check': blocks._mlip_method_check,
+            '_mlip_method_provenance_record':
+                blocks._mlip_method_provenance_record,
+            '_mlip_provenance_record': blocks._mlip_provenance_record,
+            '_unstamped_note': blocks._unstamped_note,
+            '_adopt_stored_blocks_as_auto': blocks._adopt_stored_blocks_as_auto,
+            '_goat_plan': blocks._goat_plan,
+            '_build_method_block': blocks._build_method_block,
+            '_build_goat_block': blocks._build_goat_block,
+        }
 
     def _pal_nprocs():
         """The ``%pal nprocs`` value to write: the plan's at MLIP+GOAT, else PAL."""
@@ -1691,6 +1462,23 @@ def create_tab(ctx):
             inp += f'\n{constraints_block}\n'
         inp += f'\n{coord_block}\n'
         return inp
+
+    # generate_orca_input is defined (it is one of the callbacks the block
+    # builder needs), so the builder can be built and its methods bound to
+    # the names the rest of this function calls.
+    _blocks = _build_blocks()
+    _mlip_safe_job_name = _blocks['_mlip_safe_job_name']
+    _mlip_final_text = _blocks['_mlip_final_text']
+    _mlip_inputs = _blocks['_mlip_inputs']
+    _mlip_check = _blocks['_mlip_check']
+    _mlip_method_check = _blocks['_mlip_method_check']
+    _mlip_method_provenance_record = _blocks['_mlip_method_provenance_record']
+    _mlip_provenance_record = _blocks['_mlip_provenance_record']
+    _unstamped_note = _blocks['_unstamped_note']
+    _adopt_stored_blocks_as_auto = _blocks['_adopt_stored_blocks_as_auto']
+    _goat_plan = _blocks['_goat_plan']
+    _build_method_block = _blocks['_build_method_block']
+    _build_goat_block = _blocks['_build_goat_block']
 
     def save_uploaded_files(job_dir):
         saved = []
