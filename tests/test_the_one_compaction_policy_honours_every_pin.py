@@ -171,16 +171,30 @@ def test_no_agent_module_redefines_a_policy_threshold():
         "policy thresholds re-defined instead of imported:\n"
         + "\n".join(offenders))
 
-    assert _threshold_literals(
+    assert _threshold_bindings(
         [root / "delfin/agent/engine.py", root / "delfin/agent/api_client.py"]
     ) == [
-        "engine.py:753: self.auto_compact_pct: float = 0.95",
-        "engine.py:7186: _SLIDING_WINDOW_PCT = 0.70",
-        "engine.py:7380: pct = float(self.auto_compact_pct or 0.95)",
-        "api_client.py:17642: _WHOLE_REQUEST_COMPACT_PCT = 0.95",
+        "engine.py: self.auto_compact_pct: float = 0.95",
+        "engine.py: _SLIDING_WINDOW_PCT = 0.70",
+        "engine.py: pct = float(self.auto_compact_pct or 0.95)",
+        "api_client.py: _WHOLE_REQUEST_COMPACT_PCT = 0.95",
     ], (
-        "a protected file's threshold binding moved: update scratch/PR.md's "
+        "a protected file's threshold binding changed: update scratch/PR.md's "
         "patch for it, then remove this expectation")
+
+
+def _threshold_bindings(paths):
+    """``_threshold_literals`` without the line number.
+
+    The line number of a PROTECTED file is live repository state: an upstream
+    commit that moves an unrelated line by four shifts it, and an assertion
+    pinned to it goes red for a reason nobody on this branch can fix. What the
+    debt is about is the BINDING -- which file still decides a threshold
+    itself -- so that is what is asserted. The set of bindings is what an
+    operator patch has to remove; the line it sat on is not.
+    """
+    return [entry.split(": ", 1)[0].split(":")[0] + ": " + entry.split(": ", 1)[1]
+            for entry in _threshold_literals(paths)]
 
 
 def _threshold_literals(paths):
