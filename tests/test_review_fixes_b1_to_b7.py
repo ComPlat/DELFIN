@@ -226,8 +226,8 @@ def test_b1_the_gate_functions_exist_and_are_one_gate(tmp_path):
     assert 'if [ "$_mlips_wanted" = "1" ] && [ -n "$MLIPS_VENV_SRC" ]' in text
     assert 'if [ "$_xtb_wanted" = "1" ] && [ -n "$XTB_ENV_SRC" ]' in text
     # R3: the CONTROL keys are read through the one helper.
-    assert 'control_value "$control" global_opt_method' in text
-    assert 'control_value "$control" mlp_preopt' in text
+    assert 'method="$(control_value "$control" global_opt_method)"' in text
+    assert 'backend="$(control_value "$control" mlp_preopt)"' in text
 
 
 def test_b1_a_plain_dft_job_stages_nothing(tmp_path):
@@ -263,24 +263,33 @@ def test_r2_the_gate_works_with_only_slurm_submit_dir(tmp_path):
     job = tmp_path / "submitted-job"
     job.mkdir()
     (job / "run.inp").write_text('! Opt ExtOpt\nProgExt "/x/v/bin/orca-mlips"\n')
-    # run_gate sets SLURM_SUBMIT_DIR and never ORIGIN_DIR: the glob must be
+    # gate_trees sets SLURM_SUBMIT_DIR and never ORIGIN_DIR: the glob must be
     # "<job>/*.inp", not "/*.inp".
     assert gate_trees(tmp_path, job) == ["mlips"]
 
 
-def test_r2_origin_dir_is_assigned_before_section_7b():
+def test_r2_origin_dir_is_assigned_before_the_gate_reads_it():
+    """R2: the gate must not read an ORIGIN_DIR that Section 11 has not set yet."""
     text = TEMPLATE.read_text(encoding="utf-8")
     section = text.index("# Section 7b: MLIP tool staging to SSD")
-    first_use = text.index('"$ORIGIN_DIR"/*.inp')
-    assert text.index('ORIGIN_DIR="${SLURM_SUBMIT_DIR:-$PWD}"') < section < first_use
+    assignment = text.index('ORIGIN_DIR="${SLURM_SUBMIT_DIR:-$PWD}"', section)
+    gate = text.index("job_inp_mentions() {", section)
+    first_read = text.index('"$origin"/*.inp', gate)
+    # inside Section 7b, and before the gate that reads it
+    assert section < assignment < gate < first_read
+    # the old position, after Section 7b, is what made the glob "/*.inp"
+    later = text.index("# Section 11: Scratch directory setup")
+    assert text.index('ORIGIN_DIR=', later) > first_read
 
 
 # ---------------------------------------------------------------------------
 # R3: the CONTROL keys, read the way the running code reads them
 # ---------------------------------------------------------------------------
 
-def _gate_control(tmp_path, control_text, inp='! Opt\n*xyz 0 1\n'):
-    job = tmp_path / "gate-job"
+def _gate_control(tmp_path, control_text, inp='! Opt\n*xyz 0 1\n', name="gate-job"):
+    # A fresh job dir per call: a CONTROL.txt left by an earlier call in the
+    # same tmp_path would be read as this job's.
+    job = tmp_path / name
     job.mkdir(exist_ok=True)
     (job / "run.inp").write_text(inp)
     (job / "CONTROL.txt").write_text(control_text)
@@ -317,8 +326,8 @@ def test_r3_mlip_method_without_goat_is_not_an_mlip_job(tmp_path):
 
 def test_r3_mlp_preopt_alone_asks_for_both_trees(tmp_path):
     """pipeline.py:1495-1497 runs the pre-opt for every backend but none/no."""
-    assert _gate_control(tmp_path, "mlp_preopt=ani2x\n") == ["mlips", "xtb"]
-    assert _gate_control(tmp_path, "mlp_preopt=none\n") == []
+    assert _gate_control(tmp_path, "mlp_preopt=ani2x\n", name="preopt-on") == ["mlips", "xtb"]
+    assert _gate_control(tmp_path, "mlp_preopt=none\n", name="preopt-off") == []
 
 
 def test_r3_the_pre_run_inp_in_a_subdirectory_is_seen(tmp_path):
