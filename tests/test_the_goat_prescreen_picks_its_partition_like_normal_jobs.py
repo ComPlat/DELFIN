@@ -13,7 +13,6 @@ probe answers and the ``-p`` each submission carried.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 import subprocess
@@ -310,18 +309,32 @@ def test_probe_leaves_sys_path_alone_without_checkout(tmp_path, monkeypatch):
     # 'delfin not importable' fallback and leave sys.path as it was.
     lone = tmp_path / "lone"
     lone.mkdir()
-    mod_spec = importlib.util.spec_from_file_location(
-        "prescreen_lone", lone / "prescreen.py")
-    mod = importlib.util.module_from_spec(mod_spec)
-    mod_spec.loader.exec_module(mod)
-    script = lone / "run_gxtb.sbatch"
-    script.write_text("#!/bin/sh\ntrue\n")
-    path_before = list(sys.path)
-    choice, reason = mod._probe_choice(script, tmp_path)
-    assert choice == ""
-    assert "delfin not importable" in reason
-    assert "no delfin/slurm_submit.py next to" in reason
-    assert sys.path == path_before
+    staged = lone / "prescreen.py"
+    staged.write_text(SCRIPT.read_text())
+    # A child process so the probe cannot reach the real sbatch, and -I -S
+    # so delfin is genuinely unimportable in it.
+    code = (
+        "import importlib.util, sys, json\n"
+        "spec = importlib.util.spec_from_file_location(\n"
+        "    'prescreen_lone', r" + repr(str(staged)) + ")\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(mod)\n"
+        "before = list(sys.path)\n"
+        "choice, reason = mod._probe_choice(\n"
+        "    r" + repr(str(lone / 'run_gxtb.sbatch')) + ", r" + repr(str(lone)) + ")\n"
+        "print(json.dumps({'choice': choice, 'reason': reason,\n"
+        "                  'same_path': sys.path == before}))\n"
+    )
+    env = dict(child_env(tmp_path))
+    env.pop("PYTHONPATH", None)
+    out = subprocess.run([sys.executable, "-I", "-S", "-c", code],
+                         capture_output=True, text=True, timeout=120, env=env)
+    assert out.returncode == 0, out.stdout + out.stderr
+    result = json.loads(out.stdout)
+    assert result["choice"] == ""
+    assert "no delfin/slurm_submit.py next to" in result["reason"]
+    assert result["same_path"] is True
+
 
 def test_probe_carries_the_submit_account(tmp_path, monkeypatch):
     if os.name == "nt":
