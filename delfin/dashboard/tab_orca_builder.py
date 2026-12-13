@@ -36,7 +36,7 @@ from delfin.utils import get_git_commit_info
 from delfin.agent.state_file import write_json_atomic
 from .mlip_method import (
     LEVELS, MLIP_MODELS, MLIP_JOB_TYPES,
-    check_method, ext_params, geom_lines, goat_block,
+    check_method, ext_params, geom_lines, goat_block, goat_plan,
     keyword_line as mlip_keyword_line, method_block,
     provenance as mlip_method_provenance, solvent_params,
 )
@@ -1151,6 +1151,13 @@ def create_tab(ctx):
                          f'{orca_solvent.value} als xTB-ALPB')
         if extra:
             notes.append(extra)
+        # At MLIP+GOAT the input's %pal carries the planned worker count, not
+        # whatever stands in the PAL field (see _goat_plan). A silent rewrite
+        # of a resource the user set would be the one thing they cannot see.
+        plan = _goat_plan()
+        if plan and plan[0] != orca_pal.value:
+            notes.append(f'GOAT mit MLIP: %pal auf {plan[0]} gesetzt, '
+                         f'gleich der Worker-Zahl')
         if extra_note:
             notes.append(extra_note)
         if drop:
@@ -1392,14 +1399,39 @@ def create_tab(ctx):
 
         A GOAT input without one runs GOAT's own default worker count, which
         is not what this tab planned: the block is the planned worker count
-        (PAL, within the orca-mlips cap) and it is written for every MLIP
-        GOAT, so the saved input says how many model processes it starts.
+        (:func:`goat_workers`: PAL, within the CPU cap) and it is written for
+        every MLIP GOAT, so the saved input says how many model processes it
+        starts.  ``%pal nprocs`` carries the same number -- see
+        :func:`_goat_plan`.
         """
         if orca_level.value != 'MLIP':
             return ''
         if str(orca_job_type.value or '').strip().upper() != 'GOAT':
             return ''
         return goat_block(orca_pal.value)
+
+    def _goat_plan():
+        """``(nprocs, workers)`` for the current job, or None when not MLIP+GOAT.
+
+        At MLIP+GOAT the two are one number, as on the CONTROL path: with
+        ``%pal nprocs 40`` over 8 workers a GOAT did not finish in 25 min,
+        with ``nprocs 8`` it finished in 9.5 min
+        (docs/MLIP_GOAT_GPU.md:306).  So the planned worker count is written
+        into %pal too.  Every other job keeps the PAL field.
+        """
+        if orca_level.value != 'MLIP':
+            return None
+        if str(orca_job_type.value or '').strip().upper() != 'GOAT':
+            return None
+        try:
+            return goat_plan(orca_pal.value)
+        except ValueError:
+            return None
+
+    def _pal_nprocs():
+        """The ``%pal nprocs`` value to write: the plan's at MLIP+GOAT, else PAL."""
+        plan = _goat_plan()
+        return plan[0] if plan else orca_pal.value
 
     def _build_geom_block():
         """One %geom, carrying whatever wants to be in it.
@@ -1532,7 +1564,7 @@ def create_tab(ctx):
 
     def generate_orca_input():
         keyword_line = _build_keyword_line()
-        pal_block = f'%pal\n  nprocs {orca_pal.value}\nend'
+        pal_block = f'%pal\n  nprocs {_pal_nprocs()}\nend'
         maxcore_line = f'%maxcore {orca_maxcore.value}'
         output_block = _build_output_block()
         constraints_block = _build_geom_block()
@@ -2562,13 +2594,13 @@ def create_tab(ctx):
         # stale pre-switch anchor turns the model's own keywords (ExtOpt)
         # into a phantom "dropped" suffix on the next refresh.
         state['last_auto_keywords'] = new_kw
-        # One compose per rebuild, at the end. The composer recomputes
-        # the note from the widgets and pops the one-shot keys, so the
-        # compose that follows the rebuild which dropped the suffix names
-        # it, and the next compose without a drop does not.
-        _mlip_level_note_compose()
+        # One compose per rebuild, at the end (after %pal and %goat, because
+        # the note says when %pal had to move to the planned worker count).
+        # The composer recomputes the note from the widgets and pops the
+        # one-shot keys, so the compose that follows the rebuild which dropped
+        # the suffix names it, and the next compose without a drop does not.
 
-        new_pal = f'%pal\n  nprocs {orca_pal.value}\nend'
+        new_pal = f'%pal\n  nprocs {_pal_nprocs()}\nend'
         # Match the entire %pal block in either form: inline (%pal nprocs N end)
         # or multi-line (%pal\n nprocs N\nend), with optional '=' syntax. (?s)
         # makes '.' span newlines so the multi-line form is also covered.
@@ -2681,6 +2713,7 @@ def create_tab(ctx):
             )
         text = new_text
         orca_preview.value = _input_processing().sanitize_orca_input(text)
+        _mlip_level_note_compose()
 
     def _save_orca_job():
         """Save .inp, XYZ files, and extra files to the job directory.
