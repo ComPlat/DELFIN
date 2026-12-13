@@ -34,6 +34,13 @@ from .compaction_policy import MACHINE_TURN_PREFIXES as _CORE_MACHINE_PREFIXES
 # engine import -- the engine imports this module, and a cycle is what the
 # duplicated tuple was avoiding.
 _MACHINE_TURN_PREFIXES = _CORE_MACHINE_PREFIXES + (
+    # The READER set, not the trim set: this module ASKS what a peer session
+    # said and what a test reported, so it must still select the prefix the
+    # trim stage deliberately does not cut first. Dropping it here lost every
+    # gate refusal and test verdict delivered in a session message from the
+    # carry-forward block (measured: base kept them, this file without the
+    # line did not).
+    "[Message from the session",
     "[scheduled",
     "[watch]",
     # A prior compaction's own working-state block arrives as a user

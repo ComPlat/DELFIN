@@ -271,6 +271,42 @@ def test_working_state_extends_the_core_prefixes_and_drops_none():
 
 
 @NEEDS_POLICY
+def test_a_session_message_still_reaches_the_carry_forward_block():
+    """The state extractor reads the READER set, not the trim set.
+
+    The two sets overlap and do not nest (``MACHINE_TURN_PREFIXES`` vs
+    ``MACHINE_TEXT_PREFIXES``), and a session message is in the second
+    only: the trim stage deliberately does not cut it first, and this
+    module deliberately does read it. Taking the trim's three prefixes
+    for the extractor therefore drops every gate refusal and every test
+    verdict that arrived in a session message, silently.
+
+    Fails with the trim set wired in: ``machine_texts`` returns 0 for
+    this input and the block carries neither the denial nor the verdict.
+    The command-result row is the control -- it must be read on both.
+    """
+    msgs = [
+        {"role": "user",
+         "content": "[Command results]\npermission denied: write "
+                    "/etc/hosts, reason: read-only"},
+        {"role": "user",
+         "content": '[Message from the session "peer" - not from the user.'
+                    "\npermission denied: run the deploy, reason: gate"
+                    "\n12 passed, 1 failed"},
+    ]
+    texts = working_state._machine_texts(msgs)
+    assert any("Command results" in t for t in texts), "the control was lost"
+    assert any("Message from the session" in t for t in texts), (
+        "a session message is no longer read as machine text: "
+        f"{texts}")
+    denials = working_state._denials(msgs)
+    assert "permission denied: run the deploy, reason: gate" in denials, denials
+    assert working_state._test_outcomes(msgs) == ["12 passed, 1 failed"]
+    block = working_state.build_working_state_block(msgs)
+    assert "run the deploy" in block, block
+
+
+@NEEDS_POLICY
 def test_the_quality_reader_reads_the_reader_subset():
     """``compaction_quality`` reports against the READER set, not the trim set.
 
