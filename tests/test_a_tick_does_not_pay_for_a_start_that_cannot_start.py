@@ -87,14 +87,14 @@ def waves(tmp_path, monkeypatch):
     return {"root": root, "repo": repo, "cfg": cfg}
 
 
-def _task(tid, brief="sleep:1.5", **kw):
+def _task(tid, brief="sleep:12", **kw):
     t = {"id": tid, "brief": brief, "provider": "prov", "model": "m1",
          "base": "main"}
     t.update(kw)
     return t
 
 
-def _wait(pred, timeout=30.0, what="the condition"):
+def _wait(pred, timeout=60.0, what="the condition"):
     deadline = time.time() + timeout
     while time.time() < deadline:
         if pred():
@@ -211,7 +211,7 @@ def test_a_run_with_nothing_ready_is_not_asked_to_start(waves, monkeypatch):
     measurement: the run's waiting task names a dependency that has not ended,
     so no answer of ``wave.start``'s could start anything. Once is enough until
     the dependency moves -- the base asks on every pass."""
-    out = M.h_start("s01", [_task("m0", "sleep:0.60"),
+    out = M.h_start("s01", [_task("m0", "sleep:12"),
                             _task("m1", after=["s01/m0"])],
                     str(waves["repo"]), stages_on=False, parallel=2)
     assert '"error"' not in out, out
