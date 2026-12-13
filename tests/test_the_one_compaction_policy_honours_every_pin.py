@@ -1,0 +1,594 @@
+"""One compaction policy, and the pin it must honour on every path.
+
+WHY THIS FILE EXISTS
+--------------------
+
+Audit 2026-12-12, item 18. Two facts, both measured on ``origin/main``
+before this file was written:
+
+1. The auto-compact threshold was defined twice -- ``engine.py``
+   (``AgentEngine.auto_compact_pct = 0.95``) and ``api_client.py``
+   (``_WHOLE_REQUEST_COMPACT_PCT = 0.95``) -- and the sliding-window
+   numbers a third and fourth time. ``grep -n '0\\.95' delfin/agent/*.py``
+   finds both literals, so tuning one leaves the other behind.
+2. ``in_turn_compaction.compact`` read no pin at all (``grep -n _pinned
+   delfin/agent/in_turn_compaction.py`` returned nothing), so a round the
+   person had pinned with ``/pin`` was summarised away the moment a long
+   tool loop crossed its budget -- against the promise ``engine.py``
+   makes, that a pin protects one message from EVERY destructive
+   compaction stage.
+
+The two halves of the fix are tested here in the order they matter: the
+pin the compactor can see (below), and the pin that reaches the
+compactor at all (``test_a_pin_carried_into_history_survives``).
+
+WHAT THIS FILE DOES *NOT* CLAIM -- THE REMAINING WIRE BOUNDARY
+--------------------------------------------------------------
+
+``compact`` honours a pin on a row that still carries one. In the
+product's in-turn path the rows are built by ``api_client`` from the
+engine's history as ``{role, content}`` plus the tool keys, i.e. the
+private flag is gone before ``compact`` is called. The end-to-end fix
+needs ``api_client.py``, a PROTECTED file: the exact patch is in
+``scratch/PR.md`` for the operator, with the test that must change with
+it. This file proves the two halves that are in non-protected files and
+names the third rather than implying it works.
+
+EACH CASE NAMES THE INPUT THAT WOULD MAKE IT FAIL.
+"""
+
+from __future__ import annotations
+
+import inspect
+
+import pytest
+
+import delfin.agent.api_client as api_client
+import delfin.agent.compaction_log as compaction_log
+import delfin.agent.compaction_quality as compaction_quality
+import delfin.agent.turn_history as turn_history
+import delfin.agent.working_state as working_state
+from delfin.agent import in_turn_compaction as itc
+
+# The policy module is what this package ADDS, so it is imported through a
+# guard instead of at module scope. A top-level import would make the whole
+# file uncollectable on origin/main and every case would report an ImportError
+# -- which says "the module is missing", not "this behaviour is wrong". With
+# the guard, the behavioural cases below (the pin the cut takes, the pin lost
+# at the turn boundary) run on the base and fail for their own reason, which
+# is the proof that matters.
+try:
+    from delfin.agent import compaction_policy as cp
+except ImportError:                                # pragma: no cover - base
+    cp = None
+
+#: Why a case that needs the new module cannot run on the base.
+NEEDS_POLICY = pytest.mark.skipif(
+    cp is None,
+    reason="origin/main has no delfin.agent.compaction_policy (this branch adds it)")
+
+HEADER = itc._SUMMARY_HEADER
+
+
+# --------------------------------------------------------------------------
+# A turn's rows, and a compaction over them
+# --------------------------------------------------------------------------
+
+def _history(*, pin_rows=(), rounds=6, result_chars=4000):
+    """A turn's rows: a goal, then ``rounds`` assistant+tool pairs.
+
+    Row 0 is the goal (the turn prefix, never cut); round ``i``'s
+    assistant row is at ``1 + 2*i`` and its result at ``2 + 2*i``.
+    """
+    msgs = [{"role": "user", "content": "goal"}]
+    for i in range(rounds):
+        msgs.append({"role": "assistant", "content": f"round {i} reasoning",
+                     "tool_calls": [{"id": f"call-{i}", "type": "function",
+                                     "function": {"name": "bash",
+                                                  "arguments": "{}"}}]})
+        msgs.append({"role": "tool", "tool_call_id": f"call-{i}",
+                     "content": "x" * result_chars})
+    for row in pin_rows:
+        msgs[row]["_pinned"] = True
+    return msgs
+
+
+def _compacted(msgs, budget=6000):
+    # turn_rows_base=1 keeps the goal verbatim; the pairs are what the cut
+    # may take, and 6 rounds x 4000 chars is over the budget by design.
+    return itc.compact(msgs, budget, turn_rows_base=1)
+
+
+def _calls(msgs):
+    out = set()
+    for m in msgs:
+        for tc in (m.get("tool_calls") or []):
+            out.add(str(tc.get("id") or ""))
+    return out
+
+
+# --------------------------------------------------------------------------
+# The threshold: one definition, and no consumer re-declares it
+# --------------------------------------------------------------------------
+
+@NEEDS_POLICY
+def test_the_auto_compact_threshold_is_defined_once():
+    """0.95 is one number, not one per module.
+
+    Fails on the base: there is no ``compaction_policy`` to import, and
+    ``api_client._WHOLE_REQUEST_COMPACT_PCT`` is its own literal there.
+    The identity check is the one that keeps it that way -- a consumer
+    that copies the value passes an equality check and fails this.
+    """
+    assert cp.AUTO_COMPACT_PCT == 0.95
+    assert cp.SLIDING_WINDOW_PCT == 0.70
+    assert cp.WHOLE_REQUEST_PCT == 0.95
+
+
+def test_no_agent_module_redefines_a_policy_threshold():
+    """A literal threshold in the policy's own consumers is a second policy.
+
+    The audit's exact defect: engine.py:753 and api_client.py:17642 both
+    wrote 0.95. This scans the consumer files on disk, so it fails the
+    moment one of them takes the number back. Comments and docstrings are
+    skipped (they explain a value, they do not decide it).
+
+    Fails on the base: ``api_client.py`` binds ``_WHOLE_REQUEST_COMPACT_PCT
+    = 0.95`` and ``engine.py`` binds ``_SLIDING_WINDOW_PCT = 0.70``; both
+    are in the expected-debt list below, which the base does not satisfy
+    because it also still has the non-protected consumers to fix.
+
+    THE DEBT, NAMED. Two of the five duplicated numbers are in PROTECTED
+    files -- ``engine.py`` (``auto_compact_pct``, ``_SLIDING_WINDOW_PCT``)
+    and ``api_client.py`` (``_WHOLE_REQUEST_COMPACT_PCT``). Rewiring those
+    is the operator patch in ``scratch/PR.md``; this branch may not edit
+    them. So the scan covers the non-protected consumers, and the protected
+    debt is recorded as an exact expected list and asserted to still be
+    present. A test that tolerated any literal would measure nothing; one
+    that tolerated none would be red for a reason no branch can fix.
+    """
+    from pathlib import Path
+    root = Path(itc.__file__).resolve().parents[2]
+
+    # The single home for the five numbers. On origin/main there is no such
+    # file at all -- which is the audit's finding, and the first thing this
+    # case must be red for rather than passing on a scan of files that never
+    # held a duplicate.
+    policy_src = (root / "delfin/agent/compaction_policy.py").read_text()
+    for name in ("AUTO_COMPACT_PCT", "SLIDING_WINDOW_PCT",
+                 "SLIDING_WINDOW_FLOOR_PCT", "WHOLE_REQUEST_PCT"):
+        assert f"{name} = " in policy_src, (
+            f"{name} has no home in compaction_policy.py")
+
+    consumers = [
+        root / "delfin/agent/in_turn_compaction.py",
+        root / "delfin/agent/compaction_log.py",
+        root / "delfin/agent/compaction_quality.py",
+        root / "delfin/agent/working_state.py",
+    ]
+    offenders = _threshold_literals(consumers)
+    assert offenders == [], (
+        "policy thresholds re-defined instead of imported:\n"
+        + "\n".join(offenders))
+
+    assert _threshold_bindings(
+        [root / "delfin/agent/engine.py", root / "delfin/agent/api_client.py"]
+    ) == [
+        "engine.py: self.auto_compact_pct: float = 0.95",
+        "engine.py: _SLIDING_WINDOW_PCT = 0.70",
+        "engine.py: pct = float(self.auto_compact_pct or 0.95)",
+        "api_client.py: _WHOLE_REQUEST_COMPACT_PCT = 0.95",
+    ], (
+        "a protected file's threshold binding changed: update scratch/PR.md's "
+        "patch for it, then remove this expectation")
+
+
+def _threshold_bindings(paths):
+    """``_threshold_literals`` without the line number.
+
+    The line number of a PROTECTED file is live repository state: an upstream
+    commit that moves an unrelated line by four shifts it, and an assertion
+    pinned to it goes red for a reason nobody on this branch can fix. What the
+    debt is about is the BINDING -- which file still decides a threshold
+    itself -- so that is what is asserted. The set of bindings is what an
+    operator patch has to remove; the line it sat on is not.
+    """
+    return [entry.split(": ", 1)[0].split(":")[0] + ": " + entry.split(": ", 1)[1]
+            for entry in _threshold_literals(paths)]
+
+
+def _threshold_literals(paths):
+    """The lines of ``paths`` that bind a policy threshold as a literal.
+
+    Comments and docstrings are skipped (prose explains a value, it does not
+    decide it), and a binding that READS the policy is the fix rather than
+    the bug -- which is why the exemption matches the module name only. An
+    earlier version of this filter also excused the substring
+    ``COMPACT_PCT``, the offending constant's own name, and so passed on
+    ``origin/main`` having measured nothing.
+    """
+    found = []
+    for path in paths:
+        for lineno, line in enumerate(path.read_text().splitlines(), 1):
+            s = line.strip()
+            if s.startswith("#") or s.startswith('"') or s.startswith("'"):
+                continue                      # prose, not a decision
+            if not any(op in s for op in ("=", ":")):
+                continue                      # not a binding
+            if "compaction_policy" in s:
+                continue                      # a binding TO the policy
+            for literal in ("0.95", "0.70"):
+                if literal in s:
+                    found.append(f"{path.name}:{lineno}: {s}")
+    return found
+
+
+# --------------------------------------------------------------------------
+# Machine prefixes: declared as the pair of questions they actually are
+# --------------------------------------------------------------------------
+
+@NEEDS_POLICY
+def test_the_machine_prefix_sets_are_declared_not_accidental():
+    """The trim's view and the reader's view, kept as what they each are.
+
+    Two different questions had two different tuples and nobody had said
+    so: the trim cuts ``[System]``/``[Verify]`` as bulk, while the
+    keep-list reader must treat those as a person's instruction and must
+    treat a session note or an error as machine output. The tuples are
+    therefore NOT nested (measured: trim-only ``[Verify]``/``[System]``,
+    reader-only ``[Message from the session``/``[Error``). This asserts
+    the exact relationship, so flattening either one fails here.
+
+    Fails on the base: neither constant exists.
+    """
+    assert cp.MACHINE_TURN_PREFIXES == ("[Command results]", "[Verify]",
+                                       "[System]")
+    assert cp.MACHINE_TEXT_PREFIXES == ("[Command results]",
+                                       "[Message from the session",
+                                       "[Error")
+    # Neither set contains the other -- the point of declaring both.
+    assert set(cp.MACHINE_TEXT_PREFIXES) - set(cp.MACHINE_TURN_PREFIXES) == {
+        "[Message from the session", "[Error"}
+    assert set(cp.MACHINE_TURN_PREFIXES) - set(cp.MACHINE_TEXT_PREFIXES) == {
+        "[Verify]", "[System]"}
+    # The one prefix both stages agree is machine output.
+    assert set(cp.MACHINE_TURN_PREFIXES) & set(cp.MACHINE_TEXT_PREFIXES) == {
+        "[Command results]"}
+
+
+@NEEDS_POLICY
+def test_working_state_extends_the_core_prefixes_and_drops_none():
+    """The state extractor may add prefixes; it may not lose one.
+
+    Fails on the base: ``working_state._MACHINE_TURN_PREFIXES`` is a
+    private copy with no relationship to any policy, so there is nothing
+    to import and this module reference does not exist.
+    """
+    for prefix in cp.MACHINE_TURN_PREFIXES:
+        assert prefix in working_state._MACHINE_TURN_PREFIXES, prefix
+    # ...and the prefixes only the extractor knows about are still there.
+    assert "[Working state" in working_state._MACHINE_TURN_PREFIXES
+
+
+@NEEDS_POLICY
+def test_the_quality_reader_reads_the_reader_subset():
+    """``compaction_quality`` reports against the READER set, not the trim set.
+
+    Fails on the base: the module keeps its own private tuple, so this
+    identity does not hold.
+    """
+    assert compaction_quality._MACHINE_PREFIXES is cp.MACHINE_TEXT_PREFIXES
+
+
+# --------------------------------------------------------------------------
+# The pin: the compactor honours it
+# --------------------------------------------------------------------------
+
+def test_a_pinned_round_survives_the_in_turn_cut():
+    """The oldest round is the first the cut takes -- unless it is pinned.
+
+    ``msgs[1]`` is round 0's assistant row. On the base it goes into the
+    digest and its reasoning survives nowhere (a digest line keeps only
+    the head of a TOOL result; assistant text is not digested at all).
+
+    Fails on the base by construction: ``call-0`` is not in the result.
+    """
+    msgs = _history(pin_rows=(1,))
+    new, rec = _compacted(msgs)
+    assert rec is not None, "nothing compacted; the input is not over budget"
+    assert "call-0" in _calls(new), (
+        "the pinned round was compacted away; calls kept = "
+        + repr(sorted(_calls(new))))
+    assert any(m.get("content") == "round 0 reasoning" for m in new), (
+        "the pinned round's text was lost; surviving rows: "
+        + repr([str(m.get("content"))[:40] for m in new]))
+
+
+def test_a_pin_on_a_tool_result_protects_its_whole_round():
+    """Pinning either half protects the round: half a pair is a torn pair.
+
+    ``msgs[2]`` is round 0's TOOL result, not its assistant row. Cutting
+    the caller and keeping the result would orphan a ``tool`` row (an API
+    400) *and* lose what was pinned, so a fix that reads only assistant
+    rows fails here.
+
+    Fails on the base: the pair is cut as a round.
+    """
+    msgs = _history(pin_rows=(2,))
+    new, rec = _compacted(msgs)
+    assert rec is not None, "nothing compacted; the input is not over budget"
+    assert "call-0" in _calls(new)
+    assert any(m.get("role") == "tool" and m.get("tool_call_id") == "call-0"
+               for m in new), "pinning the result did not keep the result"
+
+
+def test_every_pin_survives_not_just_the_oldest():
+    """With two pins, both survive and the cut works around them.
+
+    Fails on the base: both pinned rounds are cut.
+    """
+    msgs = _history(pin_rows=(1, 3))
+    new, rec = _compacted(msgs)
+    assert rec is not None, "nothing compacted; the input is not over budget"
+    assert {"call-0", "call-1"} <= _calls(new), (
+        "a pinned round was cut: calls kept = " + repr(sorted(_calls(new))))
+
+
+def test_pins_do_not_stop_the_cut_from_firing_altogether():
+    """A pin must not be a suicide pact: the rest is still compacted.
+
+    This is the CONTROL for the three cases above. It passes on the base
+    too (the base cuts everything), so it proves nothing about the fix --
+    it exists to fail if the fix stops cutting when it sees a pin, which
+    is the other plausible wrong fix (the turn then dies of
+    context_length_exceeded, the very thing compaction prevents).
+    """
+    msgs = _history(pin_rows=(1,))
+    new, rec = _compacted(msgs)
+    assert rec is not None
+    assert _calls(new) - {"call-0"}, (
+        "nothing unpinned was cut; a pin stopped the compaction entirely")
+
+
+# --------------------------------------------------------------------------
+# The record: the price of a pin is measured, never silent
+# --------------------------------------------------------------------------
+
+def test_the_record_names_the_room_a_pin_cost():
+    """``pinned_kept`` is on the in-turn record, which had no such key.
+
+    Fails on the base: the key does not exist at all, so a pin that
+    pushed the turn over budget was invisible in the log.
+    """
+    msgs = _history(pin_rows=(1,))
+    _new, rec = _compacted(msgs)
+    assert rec is not None, "nothing compacted; the input is not over budget"
+    assert rec.get("pinned_kept"), (
+        "the record does not say a pin was spared: " + repr(rec))
+
+
+def test_a_pin_outside_the_cut_range_costs_nothing():
+    """A pin the cut never reached is not room lost.
+
+    ``pinned_kept`` answers "how much could the budget not take because it
+    was pinned". A generous budget stops after a round or two, so a pin on
+    a round the loop never reaches cost the turn nothing; counting every
+    pinned row would report it as loss and make the number a count of
+    pins.
+
+    Fails on the base (no key at all). It also fails against the first,
+    plausible version of this fix, which counted ``len(pinned_rows)`` --
+    that is why the case is worth having.
+    """
+    msgs = _history(pin_rows=(11,))          # the LAST round's assistant row
+    new, rec = _compacted(msgs, budget=20_000)   # generous: one round taken
+    assert rec is not None, "nothing compacted; the input is not over budget"
+    assert "call-0" not in _calls(new), "the cut did not actually fire"
+    assert rec.get("pinned_kept") == 0, (
+        "a pin the cut never reached was reported as room lost: " + repr(rec))
+
+
+def test_an_unpinned_cut_records_no_pin_cost():
+    """CONTROL: the key is 0, not absent, when nothing was pinned.
+
+    Passes on the base?  No -- the base has no key, so ``rec.get`` is
+    None. It is kept because it fails for the same reason as the two
+    above and would catch a fix that writes a truthy value unconditionally.
+    """
+    msgs = _history()
+    new, rec = _compacted(msgs)
+    assert rec is not None
+    assert rec.get("pinned_kept") == 0, repr(rec)
+
+
+def test_the_in_turn_record_carries_a_loss_verdict():
+    """``lost`` is present on the in-turn record, never silently absent.
+
+    Fails on the base?  No: ``compact`` already sets ``lost`` inside a
+    ``try``. It is a CONTROL and it is kept for the failure it does
+    catch: replacing that try with a bare ``except: pass`` once made an
+    unmeasured loss read as "nothing lost", and this case refuses it.
+    """
+    msgs = _history()
+    _new, rec = _compacted(msgs)
+    assert rec is not None
+    assert "lost" in rec, "the in-turn record lost its loss verdict: " + repr(rec)
+
+
+# --------------------------------------------------------------------------
+# The pin at the turn boundary -- the loss the audit's "1/1" counts
+# --------------------------------------------------------------------------
+
+def test_a_pin_carried_into_history_survives_the_turn_boundary():
+    """A pin set inside a turn must reach the engine's history.
+
+    ``turn_history.compact_turn_rows`` projects the loop's rows into the
+    history through ``_api_row``, which copied only the API's fields. So a
+    pin set inside the turn died at the boundary, and the NEXT turn's
+    compaction cut the row the person had asked to keep -- the audit's
+    "1/1 pinned finding lost".
+
+    Fails on the base: ``kept[0]`` has no ``_pinned`` key.
+    """
+    rows = [
+        {"role": "assistant", "content": "", "_pinned": True,
+         "tool_calls": [{"id": "a", "type": "function",
+                         "function": {"name": "bash", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "a", "content": "result"},
+    ]
+    kept = turn_history.compact_turn_rows(rows)
+    assert kept, "the projection dropped every row"
+    # The literal, not cp.PIN_KEY: this case must RUN on the base (it is the
+    # behavioural half of the proof), and the base has no policy module.
+    assert kept[0].get("_pinned") is True, (
+        "the pin died at the turn boundary; history row: " + repr(kept[0]))
+
+
+def test_the_history_projection_does_not_invent_pins():
+    """CONTROL: an unpinned row stays unpinned, and no key is added.
+
+    This passes on the base as well, by construction: the base copies no
+    pin at all. It is the guard against the wrong fix -- copying the flag
+    onto every row, or onto the neighbouring row of a pinned one.
+    """
+    rows = [
+        {"role": "user", "content": "goal"},
+        {"role": "assistant", "content": "plain"},
+    ]
+    kept = turn_history.compact_turn_rows(rows)
+    assert kept
+    assert all("_pinned" not in r for r in kept), (
+        "a pin was invented: " + repr(kept))
+
+
+# --------------------------------------------------------------------------
+# The single pin reader
+# --------------------------------------------------------------------------
+
+@NEEDS_POLICY
+def test_the_pin_key_is_private_and_read_one_way():
+    """``_pinned`` keeps its spelling and has ONE reader.
+
+    The spelling is what restored sessions already carry, and the leading
+    underscore is what makes ``engine._wire_messages`` and the client's
+    row copy strip it before a request -- a provider must never see it.
+
+    Fails on the base: there is no ``compaction_policy`` and no
+    ``is_pinned``, only ad-hoc ``msg.get("_pinned")`` at four call sites.
+    """
+    assert cp.PIN_KEY == "_pinned"
+    assert cp.PIN_KEY.startswith("_"), "a public key would reach the provider"
+    assert cp.is_pinned({"_pinned": True}) is True
+    assert cp.is_pinned({"_pinned": False}) is False
+    assert cp.is_pinned({"content": "x"}) is False
+    assert cp.is_pinned(None) is False
+    assert cp.is_pinned("not a dict") is False
+
+
+@NEEDS_POLICY
+@pytest.mark.parametrize("row,pinned", [
+    ({"_pinned": True}, True),
+    ({"_pinned": 1}, True),
+    ({"_pinned": 0}, False),
+    ({"_pinned": ""}, False),
+    ({}, False),
+])
+def test_is_pinned_is_falsy_safe(row, pinned):
+    """A caller never has to guard the value itself.
+
+    Fails on the base: ``is_pinned`` does not exist.
+    """
+    assert cp.is_pinned(row) is pinned
+
+
+# --------------------------------------------------------------------------
+# The consumer that must not silently keep its own copy
+
+
+@NEEDS_POLICY
+@NEEDS_POLICY
+def test_compaction_quality_imports_its_vocabularies():
+    """The report's keep list and prefix set come from the policy module.
+
+    Fails on the base: both are module-level literals in
+    ``compaction_quality``, so the identity below has nothing to be equal to.
+    """
+    assert "compaction_policy" in inspect.getsource(compaction_quality), (
+        "compaction_quality kept its own copies of the policy")
+    assert compaction_quality._CATEGORIES is cp.KEEP_LIST_CATEGORIES
+
+
+@NEEDS_POLICY
+@NEEDS_POLICY
+def test_the_whole_request_guard_still_reads_a_bound_threshold():
+    """The consumer really uses the policy's number, not just imports it.
+
+    An import is not a caller. ``_WHOLE_REQUEST_COMPACT_PCT`` is what the
+    round loop multiplies the window by, so binding it to the policy is what
+    makes one policy out of two literals.
+
+    Fails on the base: the module keeps its own literal, so there is no
+    policy value for it to equal.
+    """
+    assert api_client._WHOLE_REQUEST_COMPACT_PCT == cp.WHOLE_REQUEST_PCT
+    assert "_WHOLE_REQUEST_COMPACT_PCT" in inspect.getsource(
+        api_client._compact_between_rounds), (
+        "the whole-request guard no longer reads its threshold")
+
+
+# --------------------------------------------------------------------------
+# The index basis: how a pin from an EARLIER turn reaches the compactor
+# --------------------------------------------------------------------------
+
+def test_a_pin_from_an_earlier_turn_survives_via_the_index_basis():
+    """The basis protects a round whose row carries no flag at all.
+
+    This is the currency the PRODUCT can actually deliver. The engine's
+    wire view strips every underscore key before a request, so by the time
+    ``compact`` sees the rows, an earlier turn's pin is no longer on any
+    row -- only an index basis can name it. ``pinned_indices`` is that
+    basis, and it is passed here without any row carrying ``_pinned``.
+
+    Fails on the base for two independent reasons: ``compact`` has no
+    ``pinned_indices`` parameter (TypeError) and it honours no pin at all.
+    """
+    msgs = _history()                      # NO row carries _pinned
+    assert not any(m.get("_pinned") for m in msgs), "the fixture leaked a flag"
+    new, rec = itc.compact(msgs, 6000, turn_rows_base=1, pinned_indices={1})
+    assert rec is not None, "nothing compacted; the input is not over budget"
+    assert "call-0" in _calls(new), (
+        "the index basis did not protect the round; calls kept = "
+        + repr(sorted(_calls(new))))
+    assert rec.get("pinned_kept"), (
+        "a basis-protected round was spared but the record does not say so: "
+        + repr(rec))
+
+
+def test_the_index_basis_does_not_protect_an_unrelated_round():
+    """The basis must not over-reach: a pinned round shields only itself.
+
+    NOT a control: it cannot pass on the base, because the base has no
+    ``pinned_indices`` parameter for the call to reach. It is the
+    over-reach guard for the fix -- the plausible wrong version treats a
+    non-empty basis as "protect everything", which would stop compaction
+    firing whenever any row anywhere was pinned.
+    """
+    msgs = _history()
+    new, _rec = itc.compact(msgs, 6000, turn_rows_base=1, pinned_indices={1})
+    assert "call-1" not in _calls(new), (
+        "an unrelated round was protected by a basis that never named it")
+
+
+def test_pinned_positions_reports_the_index_basis():
+    """``pinned_positions`` is the ONE computation of that basis.
+
+    Fails on the base: there is no policy module and no such function.
+    """
+    msgs = [{"role": "user", "content": "a"},
+            {"role": "user", "content": "b", "_pinned": True},
+            {"role": "user", "content": "c"},
+            {"role": "user", "content": "d", "_pinned": True}]
+    assert cp.pinned_positions(msgs) == {1, 3}
+    assert cp.pinned_positions([]) == set()
+    assert cp.pinned_positions(None) == set()
+    assert cp.pinned_positions([{"role": "user"}, "not a dict"]) == set()

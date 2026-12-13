@@ -26,13 +26,14 @@ import re
 from pathlib import Path
 from typing import Any, Iterable
 
-# Same prefixes the engine's _is_machine_turn uses, duplicated so this
-# module never imports the engine (the engine imports this module).
-_MACHINE_TURN_PREFIXES = (
-    "[Command results]",
-    "[Verify]",
-    "[System]",
-    "[Message from the session",
+from .compaction_policy import MACHINE_TURN_PREFIXES as _CORE_MACHINE_PREFIXES
+
+# The CORE set lives in compaction_policy (one definition); this module
+# EXTENDS it with the prefixes only the state extractor cares about, so the
+# subsumption is explicit instead of a second copy that can drift. Still no
+# engine import -- the engine imports this module, and a cycle is what the
+# duplicated tuple was avoiding.
+_MACHINE_TURN_PREFIXES = _CORE_MACHINE_PREFIXES + (
     "[scheduled",
     "[watch]",
     # A prior compaction's own working-state block arrives as a user
