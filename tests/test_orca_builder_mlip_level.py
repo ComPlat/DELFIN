@@ -56,6 +56,7 @@ def refs(tmp_path, monkeypatch):
 
     _tab, refs_tab = tab_orca_builder.create_tab(ctx)
     refs = dict(refs_tab)
+    refs['_tab'] = _tab
     refs['mlip_submitted'] = submitted
     refs['mlip_calc_dir'] = ctx.calc_dir
     refs['orca_coords'].value = WATER
@@ -826,3 +827,48 @@ def test_a_template_body_with_a_hand_written_block_keeps_it(refs):
                      '%goat\n    nworkers 4\n    maxen 3.0\nend'),
     })
     assert 'maxen 3.0' in refs['orca_preview'].value
+
+
+# -- layout: where the Level sits once the pre-opt row is shared ----------
+
+
+def _row_of(widgets, root, member):
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        children = getattr(node, 'children', ())
+        if isinstance(node, widgets.HBox) and any(c is member for c in children):
+            return node
+        stack.extend(children)
+    raise AssertionError(f'no row holds {member.description!r}')
+
+
+def test_method_job_type_row_holds_exactly_two_children(refs):
+    widgets = pytest.importorskip('ipywidgets')
+    row = _row_of(widgets, refs['_tab'], refs['orca_job_type'])
+    assert list(row.children) == [refs['orca_method'], refs['orca_job_type']]
+
+
+def test_level_shares_the_preopt_row_with_the_checkbox(refs):
+    widgets = pytest.importorskip('ipywidgets')
+    row = _row_of(widgets, refs['_tab'], refs['orca_mlip_preopt'])
+    assert list(row.children) == [refs['orca_level'], refs['orca_mlip_preopt']]
+
+
+def test_level_note_follows_the_row_and_slot_is_gone(refs):
+    widgets = pytest.importorskip('ipywidgets')
+    assert 'orca_preopt_slot' not in refs
+    job_type_row = _row_of(widgets, refs['_tab'], refs['orca_job_type'])
+    stack = [refs['_tab']]
+    while stack:
+        node = stack.pop()
+        children = getattr(node, 'children', ())
+        if job_type_row in children:
+            rows = list(children)
+            break
+        stack.extend(children)
+    preopt_row = _row_of(widgets, refs['_tab'], refs['orca_mlip_preopt'])
+    assert rows.index(preopt_row) == rows.index(job_type_row) + 1
+    assert rows.index(refs['orca_level_note']) == rows.index(preopt_row) + 1
+
+
