@@ -30,6 +30,7 @@ def engine(tmp_path):
 
 def test_the_write_gate_names_the_cheap_baseline(engine):
     eng, perms, ws = engine
+    perms.mode = "acceptEdits"  # bypass: shell writes need no read (bypass_scope)
     log = ws / "suite_full.log"
     log.write_text("x" * 5000, encoding="utf-8")
 
@@ -44,6 +45,7 @@ def test_the_write_gate_names_the_cheap_baseline(engine):
 
 def test_the_write_gate_still_refuses_an_unread_file(engine):
     eng, perms, ws = engine
+    perms.mode = "acceptEdits"  # bypass: shell writes need no read (bypass_scope)
     existing = ws / "someone_elses.txt"
     existing.write_text("theirs\n", encoding="utf-8")
     out = json.loads(eng._execute_bash(
