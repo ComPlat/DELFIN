@@ -2976,7 +2976,6 @@
   "tests/test_the_drafter_sees_what_was_called_not_what_was_written.py": 0.01,
   "tests/test_the_driver_section_names_only_real_flags.py": 0.07,
   "tests/test_the_dropdown_model_never_reached_its_own_price.py": 0.05,
-  "tests/test_the_duplication_census_freezes_its_number.py": 300.0,
   "tests/test_the_duty_resolves_its_base_in_the_operators_repository.py": 0.25,
   "tests/test_the_duty_runs_the_scanners_that_count_the_tree.py": 2.31,
   "tests/test_the_edit_diagnostics_read_what_ruff_reports.py": 0.16,
