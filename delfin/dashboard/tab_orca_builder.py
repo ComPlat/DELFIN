@@ -1,7 +1,7 @@
 """ORCA Input Builder tab: build, preview, and submit standalone ORCA jobs."""
 
 import re
-from . import output_guard
+from . import first_show, output_guard
 import shutil
 import subprocess
 import tempfile
@@ -2890,8 +2890,8 @@ def create_tab(ctx):
     orca_editor.submit_constraint_dd.observe(
         lambda _change: update_orca_preview(), names='options')
     update_orca_molecule_view()
-    update_orca_preview()
     state['last_auto_keywords'] = _build_keyword_line()
+    state['render_preview_when_shown'] = first_show.preview_renderer(state, orca_preview, update_orca_preview)
 
     # -- config templates ----------------------------------------------
     # A named template stores the level of theory, keys and resources plus the
@@ -3533,10 +3533,8 @@ def create_tab(ctx):
         'orca_mol_nav_row': orca_mol_nav_row,
         'orca_mol_output': orca_mol_output,
         'update_orca_preview': update_orca_preview,
-        # What the tab would write, without writing it: an input is the
-        # whole product of this tab and it was only reachable by pressing
-        # the button that submits one.
-        'generate_orca_input': generate_orca_input,
+        'render_preview_when_shown': state['render_preview_when_shown'],
+        'generate_orca_input': generate_orca_input,  # what SUBMIT would send
         # The structure editor this tab holds, under the names it uses.
         **orca_editor.exported,
         'editor_state': state,

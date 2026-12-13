@@ -7,7 +7,7 @@ Usage::
 """
 
 import base64
-from . import output_guard
+from . import first_show, output_guard
 import contextlib
 import fcntl
 import importlib
@@ -42,7 +42,6 @@ from delfin.runtime_setup import (
 from delfin.dashboard import session as _session
 from delfin.quota import home_usage
 from delfin.user_settings import load_remote_archive_enabled, load_settings
-
 
 def agent_tab_with_session_list(ctx, sessions=None, single=None, *, solo=""):
     """The Agent tab: the session list (``agent_sessions.create_tab``), or,
@@ -924,7 +923,7 @@ def create_dashboard(backend='auto', calc_dir=None, orca_base=None, *,
                 getter = refresh_job_list_holder['getter']
                 if callable(getter):
                     getter()
-
+            first_show.tell(ctx, title)
         ctx.tabs_widget.observe(_on_tab_change, names='selected_index')
         _tab_change_state['handler'] = _on_tab_change
 

@@ -1351,7 +1351,6 @@ def create_tab(ctx):
     )
     calc_fullscreen_btn.add_class('calc-fullscreen-btn')
 
-    # Recalc widgets
     calc_recalc_btn = widgets.Button(
         description='Recalc', button_style='warning',
         layout=widgets.Layout(width='80px', min_width='80px', height='26px'), disabled=True,
@@ -2023,7 +2022,8 @@ def create_tab(ctx):
         calc_search_input, calc_search_suggest, calc_search_btn,
         widgets.HTML('&nbsp;&nbsp;'),
         calc_prev_btn, calc_next_btn,
-        calc_options_dropdown, calc_override_input, calc_override_time, calc_override_btn,
+        calc_options_dropdown, calc_override_input, calc_override_time,
+        calc_override_btn, calc_recalc_btn, calc_recalc_time,
         calc_text_edit_btn, calc_text_save_btn, calc_text_cancel_btn, calc_text_status,
         calc_search_result,
     ], layout=widgets.Layout(
@@ -2032,7 +2032,6 @@ def create_tab(ctx):
     ))
 
     calc_recalc_toolbar = widgets.HBox([
-        calc_recalc_time,
         calc_submit_recalc_btn,
         calc_recalc_status,
     ], layout=widgets.Layout(
@@ -16693,6 +16692,7 @@ def create_tab(ctx):
         'calc_recalc_time': calc_recalc_time,
         'calc_submit_recalc_btn': calc_submit_recalc_btn,
         'calc_edit_area': calc_edit_area,
+        'reset_recalc_state': calc_reset_recalc_state,  # runs on selection
         # Options dropdown (Recalc / Smart Recalc / Override / etc.)
         'calc_options_dropdown': calc_options_dropdown,
         'calc_override_input': calc_override_input,
