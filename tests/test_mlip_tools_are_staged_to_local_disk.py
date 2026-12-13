@@ -236,7 +236,7 @@ class TestInpRewrite:
         original = "! Opt\n*xyz 0 1 geometry.xyz\n"
         inp.write_text(original)
         map_text = (
-            f"{tmp_path}/home/mlip-envs/orca-mlips-venv=>{tmp_path}/ssd/delfin_mlips_venv_7;"
+            f"{tmp_path}/src/mlip-envs/orca-mlips-venv=>{tmp_path}/ssd/delfin_mlips_venv_7;"
         )
         done = _bash(
             tmp_path,
@@ -327,10 +327,10 @@ class TestRemapStaged:
 
         monkeypatch.setenv(
             "DELFIN_STAGED_PATH_MAP",
-            "/home/v=>/ssd/v;/home/x=>/ssd/x",
+            "/src/v=>/ssd/v;/src/x=>/ssd/x",
         )
-        assert remap_staged("/home/v/bin/y") == "/ssd/v/bin/y"
-        assert remap_staged("/home/x/bin/z") == "/ssd/x/bin/z"
+        assert remap_staged("/src/v/bin/y") == "/ssd/v/bin/y"
+        assert remap_staged("/src/x/bin/z") == "/ssd/x/bin/z"
 
 
 class TestBuilderWritesStagedPaths:
