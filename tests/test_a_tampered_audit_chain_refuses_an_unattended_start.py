@@ -139,6 +139,13 @@ def test_a_tampered_chain_reports_the_tampered_state_and_refuses(forced):
     assert refusal, "an edited audit chain let an unattended start go ahead"
     assert "audit log" in refusal.lower(), refusal
     assert "nothing was run" in refusal, refusal
+    # The way out must be the one for an EDITED chain, not the generic
+    # "make the directory holding the audit log writable": `_fix_for` branches
+    # on TAMPERED, and without this line that branch survived its mutant while
+    # every operator was told to check a writable directory for an edit.
+    # (The layer's own `detail` already says `delfin-agent audit verify`, so
+    # asserting on that would pass with the branch gone.)
+    assert "do not edit it back" in refusal, refusal
 
 
 def test_a_proven_edit_on_the_bounded_start_path_also_refuses(forced,
@@ -179,6 +186,35 @@ def test_a_checkpoint_only_report_still_starts(forced, monkeypatch):
     assert SP.start_refusal(unattended=True,
                             source="a swarm member") == "", (
         "a checkpoint-only (unverified) chain refused a start")
+
+
+def test_a_swarm_start_refuses_when_the_posture_cannot_be_verified(
+        swarm_repo, forced, monkeypatch):
+    """The fail-closed half of the same guard, at the layer that runs.
+
+    ``start_members`` wraps the consult in ``except Exception: raise
+    LaunchError`` on purpose: a posture that cannot be computed is not a
+    clean posture. ``start_refusal`` catches its own read failures, so the
+    only way this guard is exercised is the call itself failing -- a broken
+    import, a detector that raises before the inner ``try``. The start's
+    first side effect is a worktree, so the refusal must come first. This
+    drives it through the SWARM start, not through ``start_refusal``: a test
+    that only calls the helper measures the helper, which is why the dropped
+    ``raise`` survived the mutants of line 161."""
+    from delfin.agent import security_posture as SP
+    from delfin.agent.swarm import launch
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("the posture could not be read")
+
+    monkeypatch.setattr(SP, "start_refusal", _boom)
+    monkeypatch.setenv("SLURM_JOB_ID", "1")   # not a login node: the refusal
+    # under test is the fail-closed posture one, not the login-node guard's.
+    with pytest.raises(launch.LaunchError) as exc:
+        launch.start_members(_spec(swarm_repo), execute=True, repo=swarm_repo)
+    assert "could not be verified" in str(exc.value), str(exc.value)
+    assert not (swarm_repo / ".swarm").exists(), (
+        "a start whose posture could not be verified created worktrees")
 
 
 def test_an_unreadable_chain_still_refuses_as_unavailable(forced):
