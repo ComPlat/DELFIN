@@ -23,6 +23,7 @@ deque append and (at most once per kind/tool) one inbox append.
 from __future__ import annotations
 
 import threading
+import time
 from collections import deque
 from dataclasses import dataclass
 from html import escape
@@ -126,6 +127,10 @@ _KINDS = {
     # was changed outside DELFIN between two writes.
     "audit_write_failed": ("📒", "Audit log could not be written"),
     "audit_chain_broken": ("📒", "Audit log changed outside DELFIN"),
+    # The tool-call trace (tool_trace.py): the record of what the agent did
+    # in a session could not be appended, so that session's actions are not
+    # on disk. Same doctrine as the audit log, same shape of event.
+    "trace_write_failed": ("🧾", "Tool-call trace could not be written"),
     "key_exported":   ("🔑", "Provider key exported in the environment"),
     # The account key store (trust_store.py) held a file that is not a
     # private key of this account: nothing is signed with it.
@@ -297,8 +302,39 @@ _SEQ = 0
 # saying how much is gone (the blocked ones also reached the inbox).
 _DROPPED = 0
 _ON_RECORD = None  # optional callback(SecurityEvent) for live UI refresh
-# (kind, tool) pairs already raised in this process — the dedup key.
-_ALERTED: set[tuple[str, str]] = set()
+
+#: How long one (kind, tool) class stays quiet after it was raised.
+#:
+#: A loop must not flood the inbox, and a class that comes back is news
+#: again. The set this replaces held every pair for the life of the process
+#: and was cleared only by :func:`clear`, so a recurring incident reached the
+#: panel and never the durable inbox a user who is away reads (item 25 of the
+#: 2026-12-12 audit). One item a window per class still stops a retry loop,
+#: and the inbox's own ``security_alert`` TTL and pending ceiling bound the
+#: total.
+#:
+#: Public because it is the number a reader of the panel and a test both have
+#: to name. Deliberately NOT settable from the environment: a larger window
+#: silences exactly the recurrence this item exists to surface, and nothing in
+#: the product needs to tune it.
+ALERT_WINDOW_S = 3600.0
+
+#: Ceiling on the dedup map. A daemon meets distinct (kind, tool) pairs for
+#: weeks; past the window an entry suppresses nothing, so it is dropped
+#: rather than kept for the life of the process.
+_ALERTED_MAX = 512
+
+#: ``(kind, tool) -> _now()`` of when it was last raised. The dedup key.
+_ALERTED: dict[tuple[str, str], float] = {}
+
+
+def _now() -> float:
+    """This process's idea of now, in seconds.
+
+    One seam, so a test moves the clock the alert window reads instead of
+    waiting an hour (the convention ``swarm.guard._now`` follows).
+    """
+    return time.monotonic()
 
 
 def set_listener(callback) -> None:
@@ -308,14 +344,30 @@ def set_listener(callback) -> None:
 
 
 def _should_alert(ev: SecurityEvent) -> bool:
-    """First BLOCKED event of its (kind, tool) that is not panel-only."""
+    """The first BLOCKED event of its (kind, tool) in ``_ALERT_WINDOW_S``.
+
+    A pair raised longer ago than the window is news again, so a recurring
+    incident is not silenced for the life of the process.
+    """
     if not ev.blocked or ev.kind in _PANEL_ONLY_KINDS:
         return False
     key = (ev.kind, ev.tool)
+    now = _now()
+    window = ALERT_WINDOW_S
     with _LOCK:
-        if key in _ALERTED:
+        raised = _ALERTED.get(key)
+        if raised is not None and 0.0 <= now - raised < window:
             return False
-        _ALERTED.add(key)
+        _ALERTED[key] = now
+        if len(_ALERTED) > _ALERTED_MAX:
+            # Expired entries suppress nothing, so they carry no information;
+            # the oldest goes only if the map is still over the ceiling. That
+            # may re-alert a class early, never silence one.
+            for k, at in list(_ALERTED.items()):
+                if not 0.0 <= now - at < window:
+                    _ALERTED.pop(k, None)
+            while len(_ALERTED) > _ALERTED_MAX:
+                _ALERTED.pop(min(_ALERTED, key=_ALERTED.get))
     return True
 
 
