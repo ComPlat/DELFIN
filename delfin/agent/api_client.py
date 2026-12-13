@@ -5310,18 +5310,50 @@ def _quoted_text_spans(cmd: str, owners: Optional[frozenset] = None) -> list:
         while argv and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0]):
             argv = argv[1:]
         name = Path(argv[0]).name if argv else ""
+        at = lo
         if owners is not None:
             if re.sub(r"^(python[23])\.\d+$", r"\1", name) not in owners:
                 continue
-        elif name not in _QUOTED_TEXT_PROGRAMS or (
-                name == "git" and (len(argv) < 2
-                                   or argv[1] not in _GIT_MESSAGE_SUBCOMMANDS)):
+        elif name == "git" and owners is None:
+            at = _git_message_start(cmd, lo, hi)
+            if at is None:
+                continue
+        elif name not in _QUOTED_TEXT_PROGRAMS:
             continue
-        out.extend(qs)
+        out.extend(q for q in qs if q[0] >= at)
         out.extend((b0, b1) for b0, b1, quoted in docs
-                   if quoted or not any(
-                       r in cmd[b0:b1] for r in ("$(", "`")))
+                   if b0 >= at and (quoted or not any(
+                       r in cmd[b0:b1] for r in ("$(", "`"))))
     return out
+
+
+def _git_message_start(cmd: str, lo: int, hi: int) -> Optional[int]:
+    """Offset of the subcommand word of the git call in ``cmd[lo:hi]`` when
+    that subcommand takes a message or a pattern
+    (:data:`_GIT_MESSAGE_SUBCOMMANDS`); None otherwise.
+
+    The subcommand is found past git's global options (``-c k=v``, ``-C
+    dir``), as :func:`~delfin.agent.shell_words._git_call_at` reads them:
+    ``git -c user.name=x commit -m "a > b"`` is a commit, and its message
+    names no file. Only the quotes from the subcommand on are text; a
+    quoted ``-c`` value before it (``core.editor``, ``core.pager``,
+    ``alias.x='!...'``) is a program git runs, so its ``>`` stays a
+    redirection. A word that does not read as one shell word answers None.
+    """
+    from .shell_words import _git_call_at
+    words = _word_spans(cmd, lo, hi)
+    vals = [_unquoted(cmd[a:b]) for a, b in words]
+    if any(v is None for v in vals):
+        return None
+    k = 0
+    while k < len(vals) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", vals[k]):
+        k += 1
+    if k >= len(vals) or Path(vals[k]).name != "git":
+        return None
+    _, sub, _, idx = _git_call_at(vals[k + 1:])
+    if sub not in _GIT_MESSAGE_SUBCOMMANDS:
+        return None
+    return words[k + 1 + idx][0]
 
 
 def _word_spans(cmd: str, start: int, end: int) -> list:

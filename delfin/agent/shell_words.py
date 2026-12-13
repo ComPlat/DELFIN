@@ -144,6 +144,17 @@ def _git_subcommand(rest: list) -> str:
 def _git_call(rest: list) -> tuple[str, str, list]:
     """``(program, subcommand, args)`` of one git argument list.
 
+    See :func:`_git_call_at`, which also answers where the subcommand is.
+    """
+    program, sub, args, _ = _git_call_at(rest)
+    return program, sub, args
+
+
+def _git_call_at(rest: list) -> tuple[str, str, list, int]:
+    """``(program, subcommand, args, index)`` of one git argument list;
+    ``index`` is the position of the subcommand word in *rest*, or
+    ``len(rest)`` when there is none.
+
     ``program`` is the word the call runs (``git``, or what a
     ``-c alias.<n>=<sub>`` on the same line makes it), ``subcommand`` the
     word that decides what it does, and ``args`` the rest of the line with
@@ -175,14 +186,14 @@ def _git_call(rest: list) -> tuple[str, str, list]:
         if not arg.startswith("-"):
             sub = aliases.get(arg, arg)
             program = aliases.get(program, program)
-            return program, sub, args + list(rest[i + 1:])
+            return program, sub, args + list(rest[i + 1:]), i
         if "=" not in arg and arg in _GIT_GLOBAL_OPTS_WITH_VALUE:
             i += 2                  # the option AND its value: a destination,
                                     # not something the call does
             continue
         args.append(arg)            # --bare, --no-pager: the reach it carries
         i += 1
-    return program, "", args
+    return program, "", args, len(rest)
 
 
 def _git_calls(cmd: str) -> list:
