@@ -36,7 +36,7 @@ from delfin.utils import get_git_commit_info
 from delfin.agent.state_file import write_json_atomic
 from .mlip_method import (
     LEVELS, MLIP_MODELS, MLIP_JOB_TYPES,
-    check_method, ext_params, geom_lines,
+    check_method, ext_params, geom_lines, goat_block,
     keyword_line as mlip_keyword_line, method_block,
     provenance as mlip_method_provenance, solvent_params,
 )
@@ -509,6 +509,8 @@ def create_tab(ctx):
         'editor_host': 'ORCA Builder',
         'extra_files': {},
         'last_auto_keywords': '',
+        'last_auto_method': '',
+        'last_auto_goat': '',
         'is_resetting': False,
         'xyz_blocks': [],
         'xyz_view_idx': 0,
@@ -986,6 +988,15 @@ def create_tab(ctx):
                 orca_job_type.options = dft_types
                 if old in dft_types:
                     orca_job_type.value = old
+                elif old == 'GOAT':
+                    # GOAT exists only as a whole MLIP job here. The DFT
+                    # list has no such type, so the switch lands on OPT --
+                    # and says so once, rather than silently running a
+                    # different job than the one on screen.
+                    orca_job_type.value = 'OPT'
+                    state['mlip_level_note_extra'] = (
+                        'Level DFT: GOAT does not exist as a DFT job type '
+                        'in this tab; Job Type is OPT again.')
             for w in (orca_basis, orca_dispersion, orca_ri,
                       orca_aux_basis, orca_autoaux):
                 w.disabled = False
@@ -1111,7 +1122,11 @@ def create_tab(ctx):
         extra_note = state.pop('mlip_level_note_extra', '')
         drop = state.pop('mlip_level_note_suffix', '')
         if orca_level.value != 'MLIP':
-            orca_level_note.value = ''
+            # At DFT the note is normally empty. A one-shot sentence still
+            # gets its one compose: the Level switch that fell back from GOAT
+            # to OPT has to say so, and dropping it here would make the job
+            # change look like it never happened.
+            orca_level_note.value = _mlip_note_text('', extra_note) if extra_note else ''
             return
         if not isinstance(extra, str):
             extra = ''
@@ -1350,7 +1365,7 @@ def create_tab(ctx):
     def _build_method_block():
         """The %method block at MLIP, or '' at DFT or without a usable ProgExt.
 
-        ProgExt must be absolute (orca-mlips resolves it from its own working
+        ProgExt must be absolute (orca-mlips resolves from its own working
         directory), so an unusable one is not written at all: ORCA would fail
         on the input rather than silently run something else. SAVE and
         SUBMIT refuse first -- this helper builds only what is safe.
@@ -1367,6 +1382,20 @@ def create_tab(ctx):
         params = ext_params('AIMNet2', solvent_info,
                             paths.get('xtb_cmd'), 'cpu')
         return method_block(progext, params)
+
+    def _build_goat_block():
+        """The %goat block at MLIP+GOAT, or '' for every other job.
+
+        A GOAT input without one runs GOAT's own default worker count, which
+        is not what this tab planned: the block is the planned worker count
+        (PAL, within the orca-mlips cap) and it is written for every MLIP
+        GOAT, so the saved input says how many model processes it starts.
+        """
+        if orca_level.value != 'MLIP':
+            return ''
+        if str(orca_job_type.value or '').strip().upper() != 'GOAT':
+            return ''
+        return goat_block(orca_pal.value)
 
     def _build_geom_block():
         """One %geom, carrying whatever wants to be in it.
@@ -1504,12 +1533,15 @@ def create_tab(ctx):
         output_block = _build_output_block()
         constraints_block = _build_geom_block()
         method_block_text = _build_method_block()
+        goat_block_text = _build_goat_block()
         coord_block = _build_coord_block()
         inp = f'{keyword_line}\n\n{pal_block}\n\n{maxcore_line}\n'
         if output_block:
             inp += f'\n{output_block}\n'
         if method_block_text:
             inp += f'\n{method_block_text}\n'
+        if goat_block_text:
+            inp += f'\n{goat_block_text}\n'
         if constraints_block:
             inp += f'\n{constraints_block}\n'
         inp += f'\n{coord_block}\n'
@@ -1585,6 +1617,8 @@ def create_tab(ctx):
             state['mlip_paths'] = None
             state['extra_files'].clear()
             state['last_auto_keywords'] = ''
+            state['last_auto_method'] = ''
+            state['last_auto_goat'] = ''
             state['numbering_check_active'] = False
             state['numbering_check_results'] = {}
             state['numbering_check_block_idx'] = 1
@@ -2483,9 +2517,10 @@ def create_tab(ctx):
         if not current:
             orca_preview.value = _input_processing().sanitize_orca_input(generate_orca_input())
             state['last_auto_keywords'] = _build_keyword_line()
-            # The fresh build is the tab's own: record its %method block so
-            # the level switch can take it back out again.
+            # The fresh build is the tab's own: record its %method and %goat
+            # blocks so the level switch can take them back out again.
             state['last_auto_method'] = _build_method_block()
+            state['last_auto_goat'] = _build_goat_block()
             return
 
         text = current
@@ -2595,6 +2630,30 @@ def create_tab(ctx):
             text = re.sub(r'(\n\* xyz(?:file)? )',
                           f'\n{new_method}\n\\1', text, count=1)
             state['last_auto_method'] = new_method
+
+        # The %goat block follows the job type the same way, and by the same
+        # rule: only the block this tab wrote may be replaced or taken out.
+        # Switching away from GOAT (or to DFT) removes the auto block -- a
+        # %goat block in an Opt input is a leftover the user did not write --
+        # while a block the user typed is theirs and stays.
+        new_goat = _build_goat_block()
+        held_goat = re.search(r'%goat\b.*?\nend|%goat\b.*?end',
+                              text, flags=re.DOTALL | re.IGNORECASE)
+        if held_goat and held_goat.group(0) == state.get('last_auto_goat'):
+            if new_goat:
+                text = (text[:held_goat.start()] + new_goat
+                        + text[held_goat.end():])
+                state['last_auto_goat'] = new_goat
+            else:
+                text = (text[:held_goat.start()].rstrip('\n') + '\n\n'
+                        + text[held_goat.end():].lstrip('\n'))
+                state['last_auto_goat'] = ''
+        elif held_goat:
+            pass  # hand-written: survives every refresh
+        elif new_goat:
+            text = re.sub(r'(\n\* xyz(?:file)? )',
+                          f'\n{new_goat}\n\\1', text, count=1)
+            state['last_auto_goat'] = new_goat
 
         xyz_blocks = parse_xyz_blocks(orca_coords.value)
         if xyz_blocks:
@@ -3183,7 +3242,11 @@ def create_tab(ctx):
                 if orca_solvation_type.value != 'None':
                     print(f'Solvation: {orca_solvation_type.value}({orca_solvent.value})')
                 if orca_level.value == 'MLIP':
-                    print('Level: MLIP (AIMNet2, cpu) - Energien sind MLIP-Energien, kein DFT')
+                    if str(orca_job_type.value or '').strip().upper() == 'GOAT':
+                        print('Level: MLIP (AIMNet2, cpu) – GOAT läuft komplett '
+                              'auf dem MLIP; Energien sind MLIP-Energien, kein DFT')
+                    else:
+                        print('Level: MLIP (AIMNet2, cpu) - Energien sind MLIP-Energien, kein DFT')
                 if orca_mlip_preopt.value and not orca_mlip_preopt.disabled:
                     plan = mlip_solvent(
                         read_final_input(_mlip_final_text()),
@@ -3448,6 +3511,7 @@ def create_tab(ctx):
             # from the applied fields is the auto one. Anything else in
             # the body is the user's own and stays.
             state['last_auto_method'] = _build_method_block()
+            state['last_auto_goat'] = _build_goat_block()
             orca_preview.value = f'{body.rstrip()}\n\n{_build_coord_block()}\n'
         else:
             # No stored body (older template) -> full regen from the fields.

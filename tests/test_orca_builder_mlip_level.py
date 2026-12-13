@@ -578,3 +578,83 @@ def test_level_note_refreshes_when_the_solvent_changes(refs):
     refs['orca_solvent'].value = 'water'
     refs['orca_solvent'].value = 'methanol'
     assert 'methanol' in refs['orca_level_note'].value
+
+
+# -- GOAT at Level MLIP: the whole conformer search on the model -------------
+
+def test_goat_is_offered_at_mlip_and_absent_at_dft(refs):
+    refs['orca_level'].value = 'MLIP'
+    assert 'GOAT' in list(refs['orca_job_type'].options)
+    refs['orca_level'].value = 'DFT'
+    assert 'GOAT' not in list(refs['orca_job_type'].options)
+    # The DFT list is the original six, unchanged by the MLIP addition.
+    assert list(refs['orca_job_type'].options) == [
+        'SP', 'OPT', 'FREQ', 'OPT FREQ', 'OPTTS', 'OPTTS FREQ']
+
+
+def test_mlip_goat_preview_has_the_keywords_and_one_goat_block(refs):
+    refs['orca_level'].value = 'MLIP'
+    refs['orca_job_type'].value = 'GOAT'
+    refs['orca_pal'].value = 4
+    refs['update_orca_preview']()
+    text = refs['orca_preview'].value
+    assert '! GOAT ExtOpt' in _keyword_line(refs)
+    assert 'ProgExt' in text
+    assert ['    nworkers 4'] == [line.strip()
+                                  for line in text.splitlines()
+                                  if 'nworkers' in line]
+
+
+def test_three_refreshes_leave_exactly_one_goat_block(refs):
+    refs['orca_level'].value = 'MLIP'
+    refs['orca_job_type'].value = 'GOAT'
+    refs['orca_preview'].value = ''
+    for pal in (4, 8, 4):
+        refs['orca_pal'].value = pal
+    assert refs['orca_preview'].value.count('%goat') == 1
+    assert refs['orca_preview'].value.count('%method') == 1
+
+
+def test_a_hand_written_goat_block_survives_a_refresh(refs):
+    refs['orca_level'].value = 'MLIP'
+    refs['orca_job_type'].value = 'GOAT'
+    refs['orca_preview'].value = (
+        '! GOAT ExtOpt\n\n%method\n'
+        '  ProgExt "/tools/orca-mlips-aimnet2"\n'
+        '  Ext_Params "--device cpu"\nend\n\n'
+        '%goat\n    nworkers 8\n    maxen 3.0\nend\n\n* xyz 0 1\nC 0 0 0\n')
+    refs['orca_charge'].value = 1
+    refs['update_orca_preview']()
+    text = refs['orca_preview'].value
+    assert 'maxen 3.0' in text          # the user's own option, kept
+    assert text.count('%goat') == 1
+
+
+def test_mlip_goat_to_dft_falls_back_to_opt_and_drops_the_blocks(refs):
+    refs['orca_level'].value = 'MLIP'
+    refs['orca_job_type'].value = 'GOAT'
+    refs['orca_preview'].value = ''
+    refs['orca_level'].value = 'DFT'
+    assert refs['orca_job_type'].value == 'OPT'
+    text = refs['orca_preview'].value
+    assert '%goat' not in text
+    assert '%method' not in text
+    assert 'ProgExt' not in text
+    assert 'GOAT' in refs['orca_level_note'].value
+
+
+def test_save_at_mlip_goat_writes_the_goat_block_and_the_provenance(refs):
+    refs['orca_level'].value = 'MLIP'
+    refs['orca_job_type'].value = 'GOAT'
+    refs['orca_pal'].value = 4
+    refs['orca_job_name'].value = 'mlip-goat'
+    refs['orca_preview'].value = ''
+    refs['orca_save_btn'].click()
+    job_dir = refs['mlip_calc_dir'] / 'mlip-goat'
+    text = (job_dir / 'mlip-goat.inp').read_text()
+    assert '! GOAT ExtOpt' in text
+    assert '%goat' in text and 'nworkers 4' in text
+    record = json.loads((job_dir / 'mlip_method_provenance.json').read_text())
+    assert record['job_type'] == 'GOAT'
+    assert record['keyword_line'] == '! GOAT ExtOpt'
+    assert 'MLIP' in record['note'] and 'not DFT' in record['note']
