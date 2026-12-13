@@ -280,6 +280,74 @@ def test_wave_start_itself_refuses_a_held_run(world):
     assert _tick_launches(world) == []
 
 
+# -- 4b. every refusal a dropped raise would turn into a crash or a void ----
+
+def _staged_run(world):
+    """A staged run, tick-composed, with nothing approved yet."""
+    rec = _record(world, verdicts=["REWORK"])
+    guard.tick(start_tasks=True)
+    return rework._rework_run(rec["pr"])
+
+
+def test_a_marker_that_is_not_an_object_holds_the_run(world):
+    """Kills dropping ``raise ApprovalError(f"{p.name} is not a JSON object")``
+    in ``_read_json`` (``approval.py:125``). A JSON list parses, so without
+    that raise the reader hands back a list and the gate's ``body.get("pr")``
+    raises ``AttributeError`` out of ``hold_reason`` -- a crash where a
+    refusal with a reason is owed. On the branch the run is held and the
+    reason names the shape."""
+    approval = _approval()
+    run = _staged_run(world)
+    approval.marker_path(run).write_text("[1, 2]")
+    held = approval.hold_reason(run)
+    assert "fails closed" in held and "not a JSON object" in held, held
+    with pytest.raises(approval.ApprovalError, match="not a JSON object"):
+        approval.approve(run, tty=True)
+    assert not approval.record_path(run).exists()
+
+
+def test_a_staged_marker_naming_no_pr_holds_the_run(world):
+    """Kills dropping ``raise ApprovalError("the staged marker names no pr")``
+    (``approval.py:151``). Without it the gate falls through to
+    ``recorded_state(None)``, which refuses for an unrelated reason -- so the
+    run would stay held on a message that points at the wrong file. The
+    refusal owes the actual defect: a marker that composes no PR."""
+    approval = _approval()
+    run = _staged_run(world)
+    approval.marker_path(run).write_text(json.dumps({"staged": True}))
+    held = approval.hold_reason(run)
+    assert "names no pr" in held, held
+
+
+def test_approve_refuses_a_run_that_was_never_staged(world):
+    """Kills dropping the ``is not staged`` raise (``approval.py:208``).
+    Without it ``approve`` would go on to read a marker that does not exist
+    and refuse there, for the wrong reason -- and any future spelling that
+    created a marker first would write an approval for a wave nobody
+    composed. On the branch the refusal names staging, and no record is
+    written."""
+    approval = _approval()
+    with pytest.raises(approval.ApprovalError, match="is not staged"):
+        approval.approve("rework-9999", tty=True)
+    assert not approval.record_path("rework-9999").exists()
+
+
+def test_approve_refuses_a_staged_run_with_no_task_file(world):
+    """Kills dropping the ``no readable tasks.json`` raise
+    (``approval.py:220``). ``tasks_digest`` answers ``""`` for a missing task
+    file; without the raise the approval would be written with an empty
+    digest, and an empty digest binds nothing -- the wave would later start
+    from whatever task file appeared. On the branch no record is written."""
+    approval = _approval()
+    run = _staged_run(world)
+    approval.tasks_path(run).unlink()
+    assert approval.tasks_digest(run) == ""
+    with pytest.raises(approval.ApprovalError, match="no readable tasks.json"):
+        approval.approve(run, tty=True)
+    assert not approval.record_path(run).exists(), (
+        "an approval was written with no digest to bind it to")
+
+
 # -- CONTROL (passes on both trees): an ordinary wave is untouched ----------
 
 def test_an_ordinary_wave_starts_as_always(world):
