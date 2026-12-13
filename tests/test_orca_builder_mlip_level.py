@@ -99,10 +99,10 @@ def test_solvation_stays_selectable_at_mlip(refs):
     assert refs['orca_solvent'].disabled is False
 
 
-def test_mlip_job_types_are_the_measured_six(refs):
+def test_mlip_job_types_are_the_measured_ones_plus_goat(refs):
     refs['orca_level'].value = 'MLIP'
     assert list(refs['orca_job_type'].options) == [
-        'SP', 'OPT', 'FREQ', 'OPT FREQ', 'OPTTS', 'OPTTS FREQ']
+        'SP', 'OPT', 'FREQ', 'OPT FREQ', 'OPTTS', 'OPTTS FREQ', 'GOAT']
 
 
 def test_generated_opt_freq_input_is_all_mlip(refs):
@@ -600,9 +600,9 @@ def test_mlip_goat_preview_has_the_keywords_and_one_goat_block(refs):
     text = refs['orca_preview'].value
     assert '! GOAT ExtOpt' in _keyword_line(refs)
     assert 'ProgExt' in text
-    assert ['    nworkers 4'] == [line.strip()
-                                  for line in text.splitlines()
-                                  if 'nworkers' in line]
+    assert ['nworkers 4'] == [line.strip()
+                              for line in text.splitlines()
+                              if 'nworkers' in line]
 
 
 def test_three_refreshes_leave_exactly_one_goat_block(refs):
