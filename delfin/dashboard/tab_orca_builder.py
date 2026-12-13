@@ -1031,99 +1031,6 @@ def create_tab(ctx):
     _mlip_install_hint = _note._mlip_install_hint
     _mlip_note_text = _note._mlip_note_text
     _mlip_level_note_compose = _note._mlip_level_note_compose
-    def _mlip_show(text):
-        """Show the read-only box with *text*, or hide it (and its header) for None."""
-        shown = text is not None
-        orca_mlip_combined.value = text or ''
-        orca_mlip_combined.layout.display = 'flex' if shown else 'none'
-        orca_mlip_header.layout.display = 'block' if shown else 'none'
-
-    def _mlip_fill_box():
-        """Rebuild the box from the current final text; hide it when that fails."""
-        try:
-            inputs = _mlip_inputs()
-        except ValueError as exc:
-            _mlip_show(None)
-            orca_mlip_note.value = _mlip_note_text(
-                str(exc), 'the box fills once the job has a name')
-            return None
-        _mlip_show(mlip_preview_text(inputs) if inputs is not None else None)
-        return inputs
-
-    def _mlip_on_toggle(change=None):
-        """Tick -> fill and show the combined input; untick -> hide it."""
-        new_value = change.get('new') if isinstance(change, dict) else None
-        if not new_value:
-            _mlip_show(None)
-            return
-        paths = _mlip_paths(fresh=True)
-        if not _mlip_progext_usable(paths['progext']):
-            # Unticked but NOT disabled: ticking again looks again, so an
-            # orca-mlips installed meanwhile is found without a restart.
-            orca_mlip_preopt.value = False
-            _mlip_show(None)
-            orca_mlip_note.value = _mlip_install_hint()
-            return
-        verdict = _mlip_check(read_final_input(_mlip_final_text()), paths)
-        try:
-            inputs = _mlip_inputs()
-        except ValueError as exc:
-            # No job name yet: keep the tick, say what is missing; naming the
-            # job refreshes the box (orca_job_name is observed).
-            _mlip_show(None)
-            orca_mlip_note.value = _mlip_note_text(
-                str(exc), 'the box fills once the job has a name')
-            return
-        if inputs is None:
-            _mlip_show(None)
-            orca_mlip_preopt.value = False
-            return
-        orca_mlip_note.value = _mlip_note_text(
-            '', ' '.join(verdict.warnings))
-        _mlip_show(mlip_preview_text(inputs))
-
-    def _mlip_refresh(_change_event=None, fresh=False):
-        """Re-read the FINAL preview text and say whether the MLIP step runs.
-
-        The preview is the user's own job and is never touched: this only
-        reads it.  Not allowed -> the box is disabled and unticked and the
-        reasons are shown; allowed -> the box is enabled and stays unticked
-        until the user ticks it.
-        """
-        if orca_level.value == 'MLIP':
-            # The level wins: the whole job runs on the model, so no
-            # pre-optimisation is possible and a later refresh must not
-            # re-enable the checkbox just because the structure is allowed.
-            orca_mlip_preopt.disabled = True
-            orca_mlip_preopt.value = False
-            # One note only: the shared Level note says why, so the pre-opt
-            # note stays hidden here -- a refresh before the Level switch
-            # may have left its verdict in it.
-            orca_mlip_note.value = ''
-            orca_mlip_note.layout.display = 'none'
-            _mlip_show(None)
-            return
-        paths = _mlip_paths(fresh=fresh)
-        if not _mlip_progext_usable(paths['progext']):
-            # Not disabled: the next tick looks for orca-mlips again.
-            orca_mlip_preopt.value = False
-            orca_mlip_note.value = _mlip_install_hint()
-            return
-        parsed = read_final_input(_mlip_final_text())
-        verdict = _mlip_check(parsed, paths)
-        if not verdict.allowed:
-            orca_mlip_preopt.disabled = True
-            orca_mlip_preopt.value = False
-            _mlip_show(None)
-        else:
-            orca_mlip_preopt.disabled = False
-        orca_mlip_note.value = _mlip_note_text(
-            ' '.join(verdict.reasons), ' '.join(verdict.warnings))
-        if verdict.allowed and orca_mlip_preopt.value:
-            # Ticked: the box follows every change of the input, so what it
-            # shows is what SAVE writes.
-            _mlip_fill_box()
-
     # The %method / %goat planning, the block tracking and the planned worker
     # count live in their own module (orca_builder_mlip_blocks): they are the
     # MLIP half of the input and they were most of what kept this function
@@ -1139,6 +1046,11 @@ def create_tab(ctx):
             orca_solvation_type=orca_solvation_type, orca_pal=orca_pal,
             orca_method=orca_method, orca_charge=orca_charge,
             orca_multiplicity=orca_multiplicity,
+            orca_mlip_preopt=orca_mlip_preopt, orca_mlip_note=orca_mlip_note,
+            orca_mlip_combined=orca_mlip_combined,
+            orca_mlip_header=orca_mlip_header,
+            mlip_note_text=lambda *a, **k: _mlip_note_text(*a, **k),
+            mlip_install_hint=lambda: _mlip_install_hint(),
             generate_orca_input=generate_orca_input,
             mlip_paths=_mlip_paths, mlip_progext_usable=_mlip_progext_usable,
             input_structure_elements=_input_structure_elements,
@@ -1327,6 +1239,12 @@ def create_tab(ctx):
     # the names the rest of this function calls.
     _blocks = _build_blocks()
     _blocks_object = _blocks['_object']
+    # The pre-optimisation display reads the same paths, verdict and note
+    # text as the blocks, so it lives with them.
+    _mlip_show = _blocks_object._mlip_show
+    _mlip_fill_box = _blocks_object._mlip_fill_box
+    _mlip_on_toggle = _blocks_object._mlip_on_toggle
+    _mlip_refresh = _blocks_object._mlip_refresh
     _mlip_safe_job_name = _blocks['_mlip_safe_job_name']
     _mlip_final_text = _blocks['_mlip_final_text']
     _mlip_inputs = _blocks['_mlip_inputs']

@@ -20,7 +20,8 @@ from .mlip_method import (
     method_block, provenance as mlip_method_provenance, solvent_params,
 )
 from .mlip_preopt import (
-    build_inputs, check, provenance as mlip_provenance, read_final_input,
+    build_inputs, check, preview_text as mlip_preview_text,
+    provenance as mlip_provenance, read_final_input,
 )
 
 
@@ -35,9 +36,12 @@ class GoatBlocks:
     def __init__(self, *, state, orca_level, orca_job_type, orca_job_name,
                  orca_preview, orca_solvent, orca_solvation_type, orca_pal,
                  orca_method, orca_charge, orca_multiplicity,
+                 orca_mlip_preopt, orca_mlip_note, orca_mlip_combined,
+                 orca_mlip_header,
                  generate_orca_input, mlip_paths, mlip_progext_usable,
                  input_structure_elements,
-                 resolve_progext, detect_orca_mlips, get_git_commit_info):
+                 resolve_progext, detect_orca_mlips, get_git_commit_info,
+                 mlip_note_text, mlip_install_hint):
         self.state = state
         self.orca_level = orca_level
         self.orca_job_type = orca_job_type
@@ -49,6 +53,10 @@ class GoatBlocks:
         self.orca_method = orca_method
         self.orca_charge = orca_charge
         self.orca_multiplicity = orca_multiplicity
+        self.orca_mlip_preopt = orca_mlip_preopt
+        self.orca_mlip_note = orca_mlip_note
+        self.orca_mlip_combined = orca_mlip_combined
+        self.orca_mlip_header = orca_mlip_header
         self.generate_orca_input = generate_orca_input
         # Stored under the names the moved bodies already call: their own
         # `_mlip_paths` / `_mlip_progext_usable`, now reached through self.
@@ -62,6 +70,11 @@ class GoatBlocks:
         self.resolve_progext = resolve_progext
         self.detect_orca_mlips = detect_orca_mlips
         self.get_git_commit_info = get_git_commit_info
+        # The Level note's two text helpers, owned by LevelNote: the pre-opt
+        # note and the Level note word their reasons the same way, so they
+        # share one implementation rather than a copy.
+        self._mlip_note_text = mlip_note_text
+        self._mlip_install_hint = mlip_install_hint
 
     # ---- the methods below are the tab's, unchanged -----------------------
 
@@ -332,4 +345,97 @@ class GoatBlocks:
             parsed, backend='aimnet2', model_version=model_version,
             progext=paths['progext'], xtb_cmd=paths['xtb_cmd'],
             device='cpu', delfin_commit=self.get_git_commit_info())
+
+    def _mlip_show(self, text):
+        """Show the read-only box with *text*, or hide it (and its header) for None."""
+        shown = text is not None
+        self.orca_mlip_combined.value = text or ''
+        self.orca_mlip_combined.layout.display = 'flex' if shown else 'none'
+        self.orca_mlip_header.layout.display = 'block' if shown else 'none'
+
+    def _mlip_fill_box(self):
+        """Rebuild the box from the current final text; hide it when that fails."""
+        try:
+            inputs = self._mlip_inputs()
+        except ValueError as exc:
+            self._mlip_show(None)
+            self.orca_mlip_note.value = self._mlip_note_text(
+                str(exc), 'the box fills once the job has a name')
+            return None
+        self._mlip_show(mlip_preview_text(inputs) if inputs is not None else None)
+        return inputs
+
+    def _mlip_on_toggle(self, change=None):
+        """Tick -> fill and show the combined input; untick -> hide it."""
+        new_value = change.get('new') if isinstance(change, dict) else None
+        if not new_value:
+            self._mlip_show(None)
+            return
+        paths = self._mlip_paths(fresh=True)
+        if not self._mlip_progext_usable(paths['progext']):
+            # Unticked but NOT disabled: ticking again looks again, so an
+            # orca-mlips installed meanwhile is found without a restart.
+            self.orca_mlip_preopt.value = False
+            self._mlip_show(None)
+            self.orca_mlip_note.value = self._mlip_install_hint()
+            return
+        verdict = self._mlip_check(read_final_input(self._mlip_final_text()), paths)
+        try:
+            inputs = self._mlip_inputs()
+        except ValueError as exc:
+            # No job name yet: keep the tick, say what is missing; naming the
+            # job refreshes the box (orca_job_name is observed).
+            self._mlip_show(None)
+            self.orca_mlip_note.value = self._mlip_note_text(
+                str(exc), 'the box fills once the job has a name')
+            return
+        if inputs is None:
+            self._mlip_show(None)
+            self.orca_mlip_preopt.value = False
+            return
+        self.orca_mlip_note.value = self._mlip_note_text(
+            '', ' '.join(verdict.warnings))
+        self._mlip_show(mlip_preview_text(inputs))
+
+    def _mlip_refresh(self, _change_event=None, fresh=False):
+        """Re-read the FINAL preview text and say whether the MLIP step runs.
+
+        The preview is the user's own job and is never touched: this only
+        reads it.  Not allowed -> the box is disabled and unticked and the
+        reasons are shown; allowed -> the box is enabled and stays unticked
+        until the user ticks it.
+        """
+        if self.orca_level.value == 'MLIP':
+            # The level wins: the whole job runs on the model, so no
+            # pre-optimisation is possible and a later refresh must not
+            # re-enable the checkbox just because the structure is allowed.
+            self.orca_mlip_preopt.disabled = True
+            self.orca_mlip_preopt.value = False
+            # One note only: the shared Level note says why, so the pre-opt
+            # note stays hidden here -- a refresh before the Level switch
+            # may have left its verdict in it.
+            self.orca_mlip_note.value = ''
+            self.orca_mlip_note.layout.display = 'none'
+            self._mlip_show(None)
+            return
+        paths = self._mlip_paths(fresh=fresh)
+        if not self._mlip_progext_usable(paths['progext']):
+            # Not disabled: the next tick looks for orca-mlips again.
+            self.orca_mlip_preopt.value = False
+            self.orca_mlip_note.value = self._mlip_install_hint()
+            return
+        parsed = read_final_input(self._mlip_final_text())
+        verdict = self._mlip_check(parsed, paths)
+        if not verdict.allowed:
+            self.orca_mlip_preopt.disabled = True
+            self.orca_mlip_preopt.value = False
+            self._mlip_show(None)
+        else:
+            self.orca_mlip_preopt.disabled = False
+        self.orca_mlip_note.value = self._mlip_note_text(
+            ' '.join(verdict.reasons), ' '.join(verdict.warnings))
+        if verdict.allowed and self.orca_mlip_preopt.value:
+            # Ticked: the box follows every change of the input, so what it
+            # shows is what SAVE writes.
+            self._mlip_fill_box()
 
