@@ -421,3 +421,60 @@ def test_an_ordinary_structure_passes_through_unchanged():
     value = {"fields": {"role": [{"value": "I am a physicist"}]}}
 
     assert state_paths.without_secrets_in(value) == value
+
+
+def test_a_structure_nested_past_the_bound_is_refused_not_recursed():
+    """The depth bound REFUSES; it does not quietly stop scrubbing.
+
+    A tree nested past the bound is not scrubbed to the bottom, so walking it
+    would hand back a value whose deepest strings were never scanned -- the
+    fail-open shape this primitive exists to close. The refusal is what makes
+    the bound a bound.
+
+    The input that would make this fail: dropping the ``raise``, or moving the
+    bound so a 34-deep structure is walked (``RecursionError``, a scrub that
+    ran and is reported as one).
+    """
+    too_deep = value_at(state_paths._MAX_DEPTH + 2)
+
+    with pytest.raises(state_paths.SecretsUnscannable):
+        state_paths.without_secrets_in(too_deep)
+
+
+def test_a_structure_at_the_bound_is_scrubbed_to_its_bottom_string():
+    """The bound is where the walk stops working, and one below it still walks.
+
+    Without this, a bound shrunk to nothing (``_depth > 0``) would raise for
+    every store on the disk and the refusal above would still pass -- the same
+    mutation, read from the other side.
+
+    The input that would make this fail: a bound so tight that an ordinary
+    store's own depth is refused.
+    """
+    at_bound = value_at(state_paths._MAX_DEPTH)
+
+    out = state_paths.without_secrets_in(at_bound)
+
+    assert GH_TOKEN not in json.dumps(out)
+    assert "key = " in _bottom_of(out)
+
+
+def value_at(depth: int) -> object:
+    """A JSON tree whose one string sits ``depth`` levels below the top.
+
+    ``depth`` counts the ``_depth`` the walk has reached when it meets the
+    string, so ``value_at(0)`` is the bare string and ``value_at(n)`` is that
+    string inside ``n`` dicts.
+    """
+    leaf: object = f"key = {GH_TOKEN}"
+    for _ in range(depth):
+        leaf = {"value": leaf}
+    return leaf
+
+
+def _bottom_of(value: object) -> str:
+    """The string at the bottom of a tree built by :func:`value_at`."""
+    node = value
+    while isinstance(node, dict):
+        node = node["value"]
+    return node

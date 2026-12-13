@@ -202,6 +202,13 @@ def write_text(path: Any, text: str, *, encoding: str = "utf-8") -> Path:
     return p
 
 
+#: How deep a store's JSON may nest before the walk REFUSES. A tree past this
+#: is not scrubbed to its bottom, and handing it back unscrubbed is the
+#: fail-open shape this primitive closes; the stores are JSON trees, so an
+#: ordinary one is nowhere near it.
+_MAX_DEPTH = 32
+
+
 def without_secrets_in(value: Any, *, _depth: int = 0) -> Any:
     """``value`` with every string in it scrubbed of credentials, FAIL CLOSED.
 
@@ -224,18 +231,22 @@ def without_secrets_in(value: Any, *, _depth: int = 0) -> Any:
       for good, where "unchanged" must not mean "the scan did not finish".
       Measured with the shape pass raising: ``_without_secrets`` handed the
       token back (len 82 = the input, token present), so the certified
-      variant is used here and anything uncertified becomes
-      :data:`output_guard.WITHHELD`.
+      variant is used here and anything uncertified is REFUSED with
+      :class:`SecretsUnscannable` -- a placeholder written in the string's
+      place was data loss that read as a successful write.
 
     Keys are left alone: they are field names chosen by the code (``value``,
     ``situation``), never text a person typed.
 
     ``_depth`` bounds the walk so a self-referencing structure raises rather
     than exhausting the stack; the stores are JSON trees, so the bound is
-    never reached in use.
+    never reached in use. Past :data:`_MAX_DEPTH` the walk REFUSES with
+    :class:`SecretsUnscannable` rather than recursing: a tree it will not walk
+    is a tree it cannot certify, and ``RecursionError`` is not a scrub that
+    ran.
     """
-    if _depth > 32:
-        raise ValueError("state value nests too deeply to scrub")
+    if _depth > _MAX_DEPTH:
+        raise SecretsUnscannable(_UNSCANNABLE)
     if isinstance(value, str):
         return _certified_scrub(value)
     if isinstance(value, dict):
