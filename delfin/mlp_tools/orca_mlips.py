@@ -568,6 +568,8 @@ def ext_params_for(
     # and no plugin accepts that option -- argparse stops the plugin with
     # "unrecognized arguments" and ORCA reports "external program failed"
     # (docs/MLIP_GOAT_GPU.md, D4).
+    from delfin.common.staged_paths import remap_staged
+
     parts: list[str] = []
     if model:
         parts.append(f"--model {model}")
@@ -576,7 +578,13 @@ def ext_params_for(
         parts.append(f"--solvent {solvent}")
         parts.append(f"--solvent-model {solvent_model}")
         if xtb_cmd and str(solvent).strip().lower() != "none":
-            parts.append(f"--xtb-cmd {xtb_cmd}")
+            # Remapped here as well as in xtb_command(): that function stages
+            # the path it resolves, but this one is also reached with an
+            # xtb_cmd chosen elsewhere (a caller, a configured command), and
+            # the INP is the only place the staged copy can take effect.
+            # remap_staged leaves a path that is not under a staged src as it
+            # is, so a staged path passes through unchanged.
+            parts.append(f"--xtb-cmd {remap_staged(xtb_cmd)}")
     if precision:
         parts.append(f"--precision {precision}")
     parts.extend(extra)
