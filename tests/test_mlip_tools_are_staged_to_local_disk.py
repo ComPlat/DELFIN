@@ -22,13 +22,39 @@ REPO = pathlib.Path(__file__).resolve().parents[1]
 TEMPLATE = REPO / "delfin" / "submit_templates" / "submit_delfin.sh"
 
 
+#: The Section 7b functions a slice needs, by name. stage_tree_to_ssd calls
+#: ensure_venv_tar and rewrite_mlips_shebangs is standalone, so slicing the
+#: text from stage_tree_to_ssd to the staging block left ensure_venv_tar (and
+#: venv_cache_key under it) out and every slice died on "command not found".
+_STAGING_FUNCTIONS = [
+    "venv_cache_key",
+    "ensure_venv_tar",
+    "stage_tree_to_ssd",
+    "rewrite_mlips_shebangs",
+    "rewrite_inp_tool_paths",
+    "control_value",
+    "job_inp_mentions",
+    "job_has_mlip_control",
+    "job_mlip_staged_trees",
+    "xtb_binary_map_entries",
+]
+
+
+def _slice_function(text: str, name: str) -> str:
+    start = text.index(f"{name}() {{")
+    end = text.index("\n}", start)
+    return text[start:end + 2]
+
+
 def _staging_functions() -> str:
-    """Section 7b of the template: the staging + rewrite shell functions."""
+    """The Section 7b shell functions, by name.
+
+    Sliced by name rather than by offsets: between venv_cache_key and
+    stage_tree_to_ssd the template also holds the DELFIN-venv staging block,
+    which must not run in a slice.
+    """
     text = TEMPLATE.read_text(encoding="utf-8")
-    start = text.index("# Section 7b: MLIP tool staging to SSD")
-    start = text.index("stage_tree_to_ssd() {", start)
-    end = text.index("MLIPS_VENV_LOCAL=", start)
-    return text[start:end]
+    return "\n\n".join(_slice_function(text, n) for n in _STAGING_FUNCTIONS) + "\n"
 
 
 def _bash(tmp_path, body, env_extra=None):
@@ -253,14 +279,22 @@ class TestFreeSpaceFallback:
         done = _bash(
             tmp_path,
             df_stub
-            + 'dst="$(stage_tree_to_ssd "$HOME/mlip-envs/orca-mlips-venv"'
-            ' "delfin_mlips_venv_7" "the orca-mlips venv")"\n'
-            'printf "dst=%s\\n" "$dst"',
+            # Called directly, not in $(...): stage_tree_to_ssd returns 1
+            # here by design (the SSD is full) and its WARNING goes to
+            # stdout, so a command substitution folded the warning text into
+            # $dst and hid whether a path had been printed.
+            + 'if stage_tree_to_ssd "$HOME/mlip-envs/orca-mlips-venv"'
+            ' "delfin_mlips_venv_7" "the orca-mlips venv"; then\n'
+            '  echo "STAGED"\n'
+            'else\n'
+            '  echo "FROM_HOME"\n'
+            'fi',
         )
         assert done.returncode == 0, done.stderr
         assert "WARNING:" in done.stdout, "the free-space warning is missing"
         assert "running it from HOME" in done.stdout
-        assert done.stdout.strip().endswith("dst="), "a path was staged anyway"
+        assert "FROM_HOME" in done.stdout, "a path was staged anyway"
+        assert "STAGED" not in done.stdout
         assert not (tmp_path / "ssd" / "delfin_mlips_venv_7").exists()
 
 
@@ -331,8 +365,10 @@ class TestBuilderWritesStagedPaths:
         assert progext_line.group(1) == f"{dst_venv}/bin/orca-mlips-aimnet2", (
             "ProgExt still names the HOME venv"
         )
-        xtb_line = re.search(r"--xtb-cmd (\S+)", text)
+        xtb_line = re.search(r"--xtb-cmd ([^\s\"]+)", text)
         assert xtb_line, "no --xtb-cmd written (solvent=water must add one)"
+        # [^\s"]+, not (\S+): the token sits inside Ext_Params "..." and \S
+        # would swallow the closing quote, failing on a path that is right.
         assert xtb_line.group(1) == f"{dst_xtb}/bin/xtb"
         assert "home" not in progext_line.group(1)
 

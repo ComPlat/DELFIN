@@ -12,6 +12,7 @@ the real gate with a SLURM_SUBMIT_DIR and no ORIGIN_DIR in the environment
 import os
 import pathlib
 import subprocess
+import sys
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 TEMPLATE = REPO / "delfin" / "submit_templates" / "submit_delfin.sh"
@@ -42,6 +43,11 @@ def slice_function(source, name):
     start = source.index(name + "() {")
     end = source.index("\n}", start)
     return source[start:end + 2]
+
+
+def shquote(value):
+    """``value`` single-quoted for the shell, quotes in it escaped."""
+    return "'" + str(value).replace("'", "'\\''") + "'"
 
 
 def template_functions():
@@ -81,7 +87,13 @@ def gate_trees(tmp_path, job_dir, **env_extra):
 
 
 def cache_key(env_dir, tmp_path):
-    done = run_bash(tmp_path, "printf '%s\\n' \"$(venv_cache_key '%s')\"" % env_dir)
+    # Concatenated, not %-formatted: the sliced shell text itself holds
+    # printf directives (find -printf '%P %s %T@' in venv_cache_key), and
+    # Python's % would try to consume them ("not enough arguments").
+    done = run_bash(
+        tmp_path,
+        "printf '%s\\n' \"$(venv_cache_key " + shquote(str(env_dir)) + ")\"",
+    )
     assert done.returncode == 0, done.stderr
     return done.stdout.strip()
 
@@ -99,6 +111,7 @@ def test_b3_replacing_bin_xtb_changes_key(tmp_path):
 def test_b3_real_venv_key_stable_when_bin_changes(tmp_path):
     venv = tmp_path / "plain-venv"
     (venv / "lib" / "python3.11" / "site-packages").mkdir(parents=True)
+    (venv / "bin").mkdir()
     (venv / "pyvenv.cfg").write_text("home = /usr/bin\n")
     key_before = cache_key(venv, tmp_path)
     (venv / "bin" / "activate").write_text("export X=1\n")
@@ -135,6 +148,9 @@ def test_b4_symlinked_parent_dir_matches_via_realpath(tmp_path, monkeypatch):
     real = tmp_path / "real" / "venv"
     (real / "bin").mkdir(parents=True)
     link = tmp_path / "link" / "venv"
+    # The parent must exist: symlink_to does not create it, and without it
+    # the fixture died on FileNotFoundError instead of testing anything.
+    link.parent.mkdir(parents=True, exist_ok=True)
     link.symlink_to(real, target_is_directory=True)
     dst = tmp_path / "ssd" / "mv_7"
     monkeypatch.setenv("DELFIN_STAGED_PATH_MAP", f"{link}=>{dst};")
@@ -162,7 +178,12 @@ def test_b2_three_trees_leave_three_tars(tmp_path):
     mlips = tmp_path / "mv"
     (mlips / "lib" / "python3.11" / "site-packages").mkdir(parents=True)
     (mlips / "pyvenv.cfg").write_text("home = /usr/bin\n")
-    (mlips / "bin" / "python").symlink_to("/usr/bin/python3")
+    # A stand-in for the interpreter, not /usr/bin/python3: the compute node
+    # that runs this test need not have that path (it did not, and the
+    # symlink failed before a single assertion ran). bin/ is created first:
+    # symlink_to does not make the directory, and this fixture never did.
+    (mlips / "bin").mkdir()
+    (mlips / "bin" / "python").symlink_to(sys.executable)
     (mlips / "bin" / "orca-mlips-aimnet2").write_text(f"#!{mlips}/bin/python\n")
     xtb = tmp_path / "xv"
     (xtb / "bin").mkdir(parents=True)
@@ -187,17 +208,24 @@ def test_b2_three_trees_leave_three_tars(tmp_path):
 
 
 def test_b7_shebang_realpath_spelling_is_rewritten(tmp_path):
-    src = tmp_path / "home" / "v"
-    (src / "bin").mkdir(parents=True)
+    # src is a symlink to real, as ~/mlip-envs/orca-mlips-venv is on this
+    # cluster: readlink -f "$src" then names `real`, which is the spelling
+    # the entry point's shebang carries. With src a plain directory the
+    # realpath branch could never fire and the test proved nothing.
     real = tmp_path / "pfs" / "v"
-    real.mkdir(parents=True)
+    (real / "bin").mkdir(parents=True)
+    src = tmp_path / "home" / "v"
+    src.parent.mkdir(parents=True, exist_ok=True)
+    src.symlink_to(real, target_is_directory=True)
+    assert src.resolve() == real.resolve()
     staged = tmp_path / "ssd" / "mv_7"
     staged.mkdir(parents=True)
     (staged / "bin").mkdir()
-    (staged / "bin" / "orca-mlips-aimnet2").write_text(f"#!{real}/bin/python\n")
+    (staged / "bin" / "orca-mlips-aimnet2").write_text(f"#!{src.resolve()}/bin/python\n")
     done = run_bash(
         tmp_path,
-                                "rewrite_mlips_shebangs \"" + str(staged) + "\" \"" + str(src) + "\"\n",
+        "rewrite_mlips_shebangs "
+        + shquote(str(staged)) + " " + shquote(str(src)) + "\n",
     )
     assert done.returncode == 0, done.stderr
     shebang = (staged / "bin" / "orca-mlips-aimnet2").read_text().splitlines()[0]
@@ -344,22 +372,37 @@ def test_r3_the_pre_run_inp_in_a_subdirectory_is_seen(tmp_path):
 # ---------------------------------------------------------------------------
 
 def test_r6_the_xtb_symlink_is_mapped_in_both_spellings(tmp_path):
-    real_bin = tmp_path / "real" / "qmtools" / "bin"
-    real_bin.mkdir(parents=True)
-    (real_bin / "xtb").write_text("#!/bin/sh\nexit 0\n")
-    link_dir = tmp_path / "home" / ".delfin" / "qm_tools" / "bin"
-    link_dir.parent.mkdir(parents=True)
-    link_dir.symlink_to(real_bin, target_is_directory=True)
-    link = link_dir / "xtb"
+    # What `~/.delfin/qm_tools/bin/xtb` looks like: qm_tools/bin is itself a
+    # symlink into the mamba env, and bin/xtb inside it is a symlink to the
+    # real binary. Both spellings then differ -- the path as given, and the
+    # same path with its parent realpath'd -- which is what R6 asks to map.
+    # The tree has to be built this way: with xtb a *regular* file reached
+    # through a symlinked directory, `-L` is false and the entry is rightly
+    # not emitted.
+    actual = tmp_path / "actual" / "xtb"
+    actual.parent.mkdir(parents=True)
+    actual.write_text("#!/bin/sh\nexit 0\n")
+    real_dir = tmp_path / "mamba_env" / "xtb" / "bin"
+    real_dir.mkdir(parents=True)
+    (real_dir / "xtb").symlink_to(actual)
+    qm_bin = tmp_path / "home" / ".delfin" / "qm_tools" / "bin"
+    qm_bin.parent.mkdir(parents=True)
+    qm_bin.symlink_to(real_dir, target_is_directory=True)
+    link = qm_bin / "xtb"
+    assert link.is_symlink(), "the fixture must present the binary as a symlink"
     dst = tmp_path / "ssd" / "xv_7"
     done = run_bash(
         tmp_path,
-        'xtb_binary_map_entries "%s" "%s"\n' % (link, dst),
+        # Concatenated, not %-formatted: the sliced shell text holds printf
+        # directives of its own (venv_cache_key's find -printf), so Python's %
+        # consumed them and raised "not enough arguments" before anything ran.
+        "xtb_binary_map_entries " + shquote(str(link)) + " " + shquote(str(dst)) + "\n",
     )
     assert done.returncode == 0, done.stderr
     entries = [e for e in done.stdout.split(";") if e]
     assert f"{link}=>{dst}/bin/xtb" in entries
-    assert f"{real_bin}/xtb=>{dst}/bin/xtb" in entries
+    # The parent realpath'd: qm_tools/bin -> mamba_env/xtb/bin
+    assert f"{real_dir}/xtb=>{dst}/bin/xtb" in entries
 
 
 def test_r6_a_plain_binary_adds_no_entry(tmp_path):
@@ -367,7 +410,8 @@ def test_r6_a_plain_binary_adds_no_entry(tmp_path):
     plain.parent.mkdir(parents=True)
     plain.write_text("#!/bin/sh\nexit 0\n")
     done = run_bash(
-        tmp_path, 'printf "[%%s]" "$(xtb_binary_map_entries "%s" "/ssd/xv")"' % plain
+        tmp_path,
+        'printf "[%s]" "$(xtb_binary_map_entries ' + shquote(str(plain)) + ' "/ssd/xv")"',
     )
     assert done.returncode == 0, done.stderr
     assert done.stdout == "[]"
