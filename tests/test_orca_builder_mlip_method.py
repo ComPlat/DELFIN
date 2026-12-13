@@ -31,7 +31,7 @@ def test_step_one_offers_aimnet2_only():
 
 def test_every_builder_job_type_is_covered():
     assert list(mlip_method.MLIP_JOB_TYPES) == [
-        'SP', 'OPT', 'FREQ', 'OPT FREQ', 'OPTTS', 'OPTTS FREQ']
+        'SP', 'OPT', 'FREQ', 'OPT FREQ', 'OPTTS', 'OPTTS FREQ', 'GOAT']
 
 
 @pytest.mark.parametrize('job_type,expected', [
@@ -41,6 +41,7 @@ def test_every_builder_job_type_is_covered():
     ('OPT FREQ', '! Opt NumFreq ExtOpt'),
     ('OPTTS', '! OptTS ExtOpt'),
     ('OPTTS FREQ', '! OptTS NumFreq ExtOpt'),
+    ('GOAT', '! GOAT ExtOpt'),
 ])
 def test_keyword_line_is_the_measured_one(job_type, expected):
     assert mlip_method.keyword_line(job_type) == expected
@@ -60,9 +61,9 @@ def test_keyword_line_ignores_case_and_padding():
 
 def test_unknown_job_type_names_the_allowed_ones():
     with pytest.raises(ValueError) as err:
-        mlip_method.keyword_line('GOAT')
+        mlip_method.keyword_line('NEB')
     text = str(err.value)
-    assert 'GOAT' in text
+    assert 'NEB' in text
     for allowed in mlip_method.MLIP_JOB_TYPES:
         assert allowed in text
 
@@ -74,6 +75,7 @@ def test_unknown_job_type_names_the_allowed_ones():
     ('FREQ', []),
     ('OPT FREQ', []),
     ('SP', []),
+    ('GOAT', []),
 ])
 def test_geom_lines_only_for_a_saddle_search(job_type, expected):
     """Calc_Hess without NumHess dies in orca_propint, so both are needed."""
@@ -186,9 +188,16 @@ def test_a_wholly_mlip_job_refuses_a_metal_in_its_own_words():
 
 
 def test_the_unsupported_job_type_is_an_error():
-    verdict = mlip_method.check_method('AIMNet2', 'GOAT', ETHANOL, 0, 1)
+    verdict = mlip_method.check_method('AIMNet2', 'NEB', ETHANOL, 0, 1)
     assert verdict.ok is False
-    assert any('GOAT' in e for e in verdict.errors)
+    assert any('NEB' in e for e in verdict.errors)
+
+
+def test_goat_is_allowed_by_check_method():
+    """GOAT is covered now; the ensemble is MLIP, which the note says."""
+    verdict = mlip_method.check_method('AIMNet2', 'GOAT', ETHANOL, 0, 1)
+    assert verdict.ok is True
+    assert verdict.errors == ()
 
 
 def test_an_unknown_model_is_an_error_naming_the_known_one():
@@ -421,3 +430,54 @@ def test_provenance_refuses_an_unknown_job_type():
     plan = mlip_method.solvent_params(None, None)
     with pytest.raises(ValueError):
         mlip_method.provenance('AIMNet2', 'NEB', PROGEXT, None, 'cpu', plan)
+
+
+# ---------------------------------------------------------------------- GOAT
+
+def test_goat_is_one_of_the_covered_job_types():
+    """The whole conformer search runs on the model -- nothing of it is DFT."""
+    assert mlip_method.MLIP_JOB_TYPES['GOAT'] == mlip_method.JobSpec(
+        ('GOAT', 'ExtOpt'))
+    assert mlip_method.keyword_line('GOAT') == '! GOAT ExtOpt'
+
+
+def test_goat_needs_no_hessian_lines_and_no_thermochemistry():
+    assert mlip_method.geom_lines('GOAT') == []
+    assert 'thermochemistry' not in _record('GOAT')['note']
+
+
+def test_goat_workers_follow_pal_below_the_orca_mlips_cap():
+    block = mlip_method.goat_block(4)
+    assert block == '%goat\n    nworkers 4\nend'
+
+
+def test_goat_workers_are_capped_at_the_orca_mlips_worker_cap():
+    """One worker is one model process: 40 of them ran a GPU out of memory."""
+    from delfin.mlp_tools.mlip_goat import orca_mlips_worker_cap
+
+    cap = orca_mlips_worker_cap()
+    assert cap >= 4
+    assert mlip_method.goat_block(32) == f'%goat\n    nworkers {cap}\nend'
+    assert mlip_method.goat_block(10_000) == f'%goat\n    nworkers {cap}\nend'
+
+
+def test_a_pal_below_four_still_writes_a_value_orca_accepts():
+    """Table 4.9: nworkers is a positive multiple of 4, so 1 is not legal."""
+    for nprocs in (0, -3, 1, 2, 3):
+        assert mlip_method.goat_block(nprocs) == '%goat\n    nworkers 4\nend'
+
+
+def test_goat_block_refuses_a_non_number():
+    with pytest.raises(ValueError, match='not a number of cores'):
+        mlip_method.goat_block('eight')
+
+
+def test_the_goat_note_says_ensemble_energies_are_mlip_and_not_dft():
+    note = _record('GOAT')['note']
+    assert 'GOAT conformer search' in note
+    assert 'MLIP' in note and 'not DFT' in note
+    assert 'conformer ranking is the MLIP' in note
+    assert 'kcal/mol' in note
+    # A DFT re-ranking is the user's own step, and the note says it is not here.
+    assert 'separate step the user starts himself' in note
+    assert 'does not run one' in note

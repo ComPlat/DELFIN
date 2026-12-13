@@ -24,8 +24,11 @@ keyword combinations. Two of them are not what one would guess:
 * ``OptTS`` needs ``Calc_Hess true`` *together with* ``NumHess true`` -- with
   ``Calc_Hess`` alone the job dies inside ``orca_propint``.
 
-GOAT and NEB are deliberately absent (too slow on a CPU); :data:`MLIP_JOB_TYPES`
-is a dict so they can be added without touching a caller.
+GOAT is covered as a whole on the MLIP (``! GOAT ExtOpt`` plus a ``%goat``
+block) and is the one job type that produces an *ensemble*: every conformer
+energy in it is an MLIP energy, which is why :func:`provenance` says so in
+words.  NEB stays absent (too slow on a CPU); :data:`MLIP_JOB_TYPES` is a dict
+so a further type can be added without touching a caller.
 
 A job's ``!`` words live in exactly one place, :data:`MLIP_JOB_TYPES`, and
 :func:`keyword_line` is the one way to get them as a line: composing the string
@@ -36,7 +39,8 @@ between a job that has frequencies and one that silently has none.
 from dataclasses import dataclass
 from typing import Optional
 
-from delfin.mlp_tools.orca_mlips import ext_params_for
+from delfin.mlp_tools.mlip_goat import gpu_memory_gib, orca_mlips_worker_cap
+from delfin.mlp_tools.orca_mlips import ext_params_for, goat_block_text
 
 from .mlip_preopt import (
     MlipSolvent,
@@ -83,6 +87,7 @@ MLIP_JOB_TYPES = {
     'OPT FREQ': JobSpec(('Opt', 'NumFreq', 'ExtOpt')),
     'OPTTS': JobSpec(('OptTS', 'ExtOpt'), numhess=True),
     'OPTTS FREQ': JobSpec(('OptTS', 'NumFreq', 'ExtOpt'), numhess=True),
+    'GOAT': JobSpec(('GOAT', 'ExtOpt')),
 }
 
 #: The ``%geom`` lines a saddle search needs, in order.  Both are required:
@@ -159,6 +164,38 @@ def method_block(progext: str, ext_params: str) -> str:
         f'  Ext_Params "{params}"\n'
         'end'
     )
+
+
+def goat_block(nprocs: int = 1) -> str:
+    """The ``%goat`` block for an all-MLIP GOAT, with *nprocs* workers.
+
+    One GOAT worker is one orca-mlips model process, and measured on a GPU 40
+    of them ran the card out of memory while 8 ran
+    (:func:`delfin.mlp_tools.mlip_goat.plan_goat`), so the worker count is
+    ``min(nprocs, orca-mlips cap)``: PAL is what the user asked for, the cap is
+    what the plugin can hold.  The block's text is
+    :func:`delfin.mlp_tools.orca_mlips.goat_block_text`, the same writer the
+    CONTROL-workflow GOAT input uses -- not a second block builder.
+
+    ORCA's rule for the value is a positive multiple of 4 ("give any number
+    multiple of 4 (number of temperatures)", manual Table 4.9), and
+    ``normalize_goat_options`` refuses anything else, so a PAL below 4 becomes
+    4 rather than an ``nworkers`` ORCA would reject.  That is one worker per
+    temperature and the smallest request GOAT accepts; it costs nothing on a
+    PAL-1 job, because the workers run one at a time.
+
+    Returns:
+        The block, ending in ``end``; never empty -- GOAT's own default worker
+        count is not this module's choice to make silently.
+    """
+    try:
+        asked = int(nprocs)
+    except (TypeError, ValueError):
+        raise ValueError(
+            f'nprocs {nprocs!r} is not a number of cores') from None
+    workers = min(max(asked, 0), orca_mlips_worker_cap(gpu_memory_gib()))
+    workers = max(4, workers - workers % 4)
+    return goat_block_text({'nworkers': workers})
 
 
 @dataclass(frozen=True)
@@ -348,6 +385,15 @@ def _note(model_label: str, job_type: str, solvent_info: MlipSolvent) -> str:
         )
     if not solvent_info.alpb:
         text += f' Solvation: {_solvent_record(solvent_info)["ran"]}.'
+    if _normalise(job_type) == 'GOAT':
+        text += (
+            f' This is a GOAT conformer search on {model_label}: the conformer '
+            f'ranking is the MLIP\'s and every ensemble energy ORCA prints is '
+            f'an MLIP energy of the model (Eh; the ensemble table\'s relative '
+            f'values in kcal/mol, when ORCA prints them), not DFT. Any DFT '
+            f're-ranking of the conformers is a separate step the user starts '
+            f'himself; this job does not run one.'
+        )
     return text
 
 
