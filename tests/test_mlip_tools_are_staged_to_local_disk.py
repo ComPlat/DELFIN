@@ -129,6 +129,75 @@ class TestInpRewrite:
         assert "! Opt ExtOpt" in rewritten
         assert "%method" in rewritten
 
+    def test_only_the_path_tokens_change(self, tmp_path):
+        """R5: the path is taken out of the line, remapped, and put back.
+
+        A whole-line remap never matched -- the line starts with spaces and
+        `ProgExt "`, not with the path -- so this asserts the rest of the
+        file is byte-identical, not merely "still contains the keywords".
+        """
+        src_venv = tmp_path / "home" / "mlip-envs" / "orca-mlips-venv"
+        src_xtb = tmp_path / "home" / ".delfin" / "qm_tools" / ".mamba_env" / "xtb"
+        run_dir = tmp_path / "run"
+        run_dir.mkdir()
+        inp = run_dir / "pre.inp"
+        original = (
+            "! Opt ExtOpt\n"
+            "%pal nprocs 8 end\n"
+            "%method\n"
+            f'  ProgExt "{src_venv}/bin/orca-mlips-aimnet2"\n'
+            f'  Ext_Params "--model x --xtb-cmd {src_xtb}/bin/xtb --solvent water"\n'
+            "end\n"
+            "\n"
+            "*xyz 0 1\n"
+            "O 0.0 0.0 0.0\n"
+            "*\n"
+        )
+        inp.write_text(original)
+        inp.chmod(0o640)
+        map_text = (
+            f"{src_venv}=>{tmp_path}/ssd/mlips;"
+            f"{src_xtb}=>{tmp_path}/ssd/xtb;"
+        )
+        done = _bash(
+            tmp_path,
+            f'STAGED_MAP_TEXT=\'{map_text}\'\nrewrite_inp_tool_paths "{run_dir}"',
+        )
+        assert done.returncode == 0, done.stderr
+        rewritten = inp.read_text()
+        assert rewritten == (
+            "! Opt ExtOpt\n"
+            "%pal nprocs 8 end\n"
+            "%method\n"
+            f'  ProgExt "{tmp_path}/ssd/mlips/bin/orca-mlips-aimnet2"\n'
+            f'  Ext_Params "--model x --xtb-cmd {tmp_path}/ssd/xtb/bin/xtb --solvent water"\n'
+            "end\n"
+            "\n"
+            "*xyz 0 1\n"
+            "O 0.0 0.0 0.0\n"
+            "*\n"
+        )
+        # The rewrite kept the input's mode (a temp file would otherwise 0600 it).
+        assert (inp.stat().st_mode & 0o777) == 0o640
+
+    def test_a_pre_inp_in_a_subdirectory_is_rewritten(self, tmp_path):
+        """R5: PRE_INP_FILE may name a subdirectory ($RUN_DIR/$PRE_INP_FILE)."""
+        src_venv = tmp_path / "home" / "mlip-envs" / "orca-mlips-venv"
+        run_dir = tmp_path / "run"
+        (run_dir / "pre").mkdir(parents=True)
+        inp = run_dir / "pre" / "mlip.inp"
+        inp.write_text(
+            f'! Opt ExtOpt\n%method\n  ProgExt "{src_venv}/bin/orca-mlips"\nend\n'
+        )
+        map_text = f"{src_venv}=>{tmp_path}/ssd/mlips;"
+        done = _bash(
+            tmp_path,
+            f'STAGED_MAP_TEXT=\'{map_text}\'\n'
+            f'PRE_INP_FILE=pre/mlip.inp\nrewrite_inp_tool_paths "{run_dir}"',
+        )
+        assert done.returncode == 0, done.stderr
+        assert f'ProgExt "{tmp_path}/ssd/mlips/bin/orca-mlips"' in inp.read_text()
+
     def test_inp_without_progext_is_byte_unchanged(self, tmp_path):
         run_dir = tmp_path / "run"
         run_dir.mkdir()

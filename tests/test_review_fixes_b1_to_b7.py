@@ -2,6 +2,12 @@
 
 Shell slices run under bash with a synthetic HOME; remap_staged runs
 directly. Machine-independent: everything under pytest tmp_path.
+
+The gate tests (B1) are the ones that failed the first round of this work:
+they only asked whether the helper functions *existed*, so a staging block
+that computed `_mlips_wanted` and then never read it passed. They now run
+the real gate with a SLURM_SUBMIT_DIR and no ORIGIN_DIR in the environment
+(the job's own situation) and assert which trees come back.
 """
 import os
 import pathlib
@@ -10,16 +16,26 @@ import subprocess
 REPO = pathlib.Path(__file__).resolve().parents[1]
 TEMPLATE = REPO / "delfin" / "submit_templates" / "submit_delfin.sh"
 
-# Section 7b shell functions, by name.
+# Section 7b shell functions, by name. Every shell slice this file runs
+# carries all of them, so a function that calls another one (the gate calls
+# control_value and job_inp_mentions) works in a slice.
 FUNCTION_NAMES = [
     "venv_cache_key",
     "ensure_venv_tar",
     "stage_tree_to_ssd",
     "rewrite_mlips_shebangs",
     "rewrite_inp_tool_paths",
+    "control_value",
+    "job_inp_mentions",
+    "job_has_mlip_control",
+    "job_mlip_staged_trees",
     "job_uses_mlip_tools",
-    "job_mlip_control_paths",
+    "xtb_binary_map_entries",
 ]
+
+#: What the slice needs for the gate: the ORIGIN_DIR assignment (R2), then
+#: the functions.
+GATE_PROLOGUE = 'ORIGIN_DIR="${SLURM_SUBMIT_DIR:-$PWD}"\n'
 
 
 def slice_function(source, name):
@@ -33,9 +49,11 @@ def template_functions():
     return "\n\n".join(slice_function(text, n) for n in FUNCTION_NAMES) + "\n"
 
 
-def run_bash(tmp_path, body):
+def run_bash(tmp_path, body, env_extra=None):
     script = tmp_path / "run.sh"
-    script.write_text("set -euo pipefail\n" + template_functions() + "\n" + body + "\n")
+    script.write_text(
+        "set -euo pipefail\n" + GATE_PROLOGUE + template_functions() + "\n" + body + "\n"
+    )
     env = {
         "HOME": str(tmp_path / "home"),
         "PATH": os.environ["PATH"],
@@ -43,9 +61,23 @@ def run_bash(tmp_path, body):
         "SLURM_JOB_ID": "7",
         "STAGE_BASE": str(tmp_path / "ssd"),
     }
+    env.update({k: str(v) for k, v in (env_extra or {}).items()})
+    # No ORIGIN_DIR: the gate has to establish it itself (R2).
+    env.pop("ORIGIN_DIR", None)
     return subprocess.run(
         ["bash", str(script)], capture_output=True, text=True, timeout=60, env=env,
     )
+
+
+def gate_trees(tmp_path, job_dir, **env_extra):
+    """The trees the gate asks for the job in ``job_dir``."""
+    done = run_bash(
+        tmp_path,
+        'job_mlip_staged_trees "$ORIGIN_DIR"',
+        {"SLURM_SUBMIT_DIR": job_dir, **env_extra},
+    )
+    assert done.returncode == 0, done.stderr
+    return done.stdout.split()
 
 
 def cache_key(env_dir, tmp_path):
@@ -71,6 +103,16 @@ def test_b3_real_venv_key_stable_when_bin_changes(tmp_path):
     key_before = cache_key(venv, tmp_path)
     (venv / "bin" / "activate").write_text("export X=1\n")
     assert cache_key(venv, tmp_path) == key_before
+
+
+def test_b3_pyvenv_cfg_less_tree_key_follows_a_bin_replacement(tmp_path):
+    """The xtb env has no pyvenv.cfg, so its executables define its contents."""
+    tree = tmp_path / "xtb-env-nocfg"
+    (tree / "bin").mkdir(parents=True)
+    (tree / "bin" / "xtb").write_text("#!/bin/sh\nexit 0\n")
+    before = cache_key(tree, tmp_path)
+    (tree / "bin" / "xtb").write_text("#!/bin/sh\nexit 9\n")
+    assert cache_key(tree, tmp_path) != before
 
 
 def test_b4_symlinked_xtb_spelling_is_remapped(tmp_path, monkeypatch):
@@ -162,32 +204,161 @@ def test_b7_shebang_realpath_spelling_is_rewritten(tmp_path):
     assert shebang == f"#!{staged}/bin/python"
 
 
-def test_b1_gate_helpers_exist_and_gate_works(tmp_path):
+# ---------------------------------------------------------------------------
+# B1: the gate, run the way the job runs it
+# ---------------------------------------------------------------------------
+
+def test_b1_the_gate_functions_exist_and_are_one_gate(tmp_path):
     text = TEMPLATE.read_text(encoding="utf-8")
-    assert "job_uses_mlip_tools() {" in text
-    assert "job_mlip_control_paths() {" in text
-    assert "Job uses no MLIP tools" in text
-    assert "global_opt_method=" in text
-    assert "XTB_GOAT=" in text
-    # the gate must be wired into the staging block: a job that wants
-    # nothing leaves _mlips_wanted/_xtb_wanted at 0 and skips unpacking
-    assert "_mlips_wanted=0" in text
-    assert "_xtb_wanted=0" in text
-    origin = tmp_path / "origin"
-    origin.mkdir()
-    (origin / "run.inp").write_text("! Opt\n*xyz 0 1 geom.xyz\n")
-    done = run_bash(tmp_path, "job_uses_mlip_tools '" + str(origin) + "'")
-    assert done.returncode == 0, done.stderr
-    assert done.stdout.strip() == ""
+    for name in (
+        "job_mlip_staged_trees() {",
+        "job_has_mlip_control() {",
+        "job_inp_mentions() {",
+        "control_value() {",
+        "job_uses_mlip_tools() {",
+        "xtb_binary_map_entries() {",
+    ):
+        assert name in text, name
+    # One gate: the inline duplicate loop that decided the same question a
+    # second time is gone, so the two can no longer disagree.
+    assert "job_mlip_control_paths" not in text
+    # R1: the orca-mlips staging is guarded by the gate.
+    assert 'if [ "$_mlips_wanted" = "1" ] && [ -n "$MLIPS_VENV_SRC" ]' in text
+    assert 'if [ "$_xtb_wanted" = "1" ] && [ -n "$XTB_ENV_SRC" ]' in text
+    # R3: the CONTROL keys are read through the one helper.
+    assert 'control_value "$control" global_opt_method' in text
+    assert 'control_value "$control" mlp_preopt' in text
+
+
+def test_b1_a_plain_dft_job_stages_nothing(tmp_path):
+    job = tmp_path / "origin"
+    job.mkdir()
+    (job / "run.inp").write_text("! Opt\n*xyz 0 1\nC 0 0 0\n*\n")
+    assert gate_trees(tmp_path, job) == []
 
 
 def test_b1_progext_inp_is_an_mlip_job(tmp_path):
-    origin = tmp_path / "origin2"
-    origin.mkdir()
-    (origin / "run.inp").write_text(
-                                '! Opt ExtOpt\nProgExt "/x/v/bin/orca-mlips-aimnet2"\n'
+    job = tmp_path / "origin2"
+    job.mkdir()
+    (job / "run.inp").write_text(
+        '! Opt ExtOpt\n%method\n  ProgExt "/x/v/bin/orca-mlips-aimnet2"\nend\n'
     )
-    done = run_bash(tmp_path, "job_uses_mlip_tools '" + str(origin) + "'")
+    assert gate_trees(tmp_path, job) == ["mlips"]
+
+
+def test_b1_xtb_cmd_inp_asks_for_the_xtb_env(tmp_path):
+    job = tmp_path / "origin3"
+    job.mkdir()
+    (job / "run.inp").write_text(
+        '! Opt ExtOpt\n%method\n  Ext_Params "--model x --xtb-cmd /x/bin/xtb"\nend\n'
+    )
+    assert gate_trees(tmp_path, job) == ["xtb"]
+
+
+# ---------------------------------------------------------------------------
+# R2: the gate finds the job directory with no ORIGIN_DIR in the environment
+# ---------------------------------------------------------------------------
+
+def test_r2_the_gate_works_with_only_slurm_submit_dir(tmp_path):
+    job = tmp_path / "submitted-job"
+    job.mkdir()
+    (job / "run.inp").write_text('! Opt ExtOpt\nProgExt "/x/v/bin/orca-mlips"\n')
+    # run_gate sets SLURM_SUBMIT_DIR and never ORIGIN_DIR: the glob must be
+    # "<job>/*.inp", not "/*.inp".
+    assert gate_trees(tmp_path, job) == ["mlips"]
+
+
+def test_r2_origin_dir_is_assigned_before_section_7b():
+    text = TEMPLATE.read_text(encoding="utf-8")
+    section = text.index("# Section 7b: MLIP tool staging to SSD")
+    first_use = text.index('"$ORIGIN_DIR"/*.inp')
+    assert text.index('ORIGIN_DIR="${SLURM_SUBMIT_DIR:-$PWD}"') < section < first_use
+
+
+# ---------------------------------------------------------------------------
+# R3: the CONTROL keys, read the way the running code reads them
+# ---------------------------------------------------------------------------
+
+def _gate_control(tmp_path, control_text, inp='! Opt\n*xyz 0 1\n'):
+    job = tmp_path / "gate-job"
+    job.mkdir(exist_ok=True)
+    (job / "run.inp").write_text(inp)
+    (job / "CONTROL.txt").write_text(control_text)
+    return gate_trees(tmp_path, job)
+
+
+def test_r3_mlip_goat_starts_both_trees(tmp_path):
+    """global_optimizer=GOAT + global_opt_method=mlip:* runs the MLIP GOAT."""
+    assert _gate_control(
+        tmp_path, "global_optimizer=GOAT\nglobal_opt_method=mlip:aimnet2\n"
+    ) == ["mlips", "xtb"]
+
+
+def test_r3_spaces_around_the_equals_still_parse(tmp_path):
+    """delfin/config.py:511-514 strips both sides, so `key = value` is a key."""
+    assert _gate_control(
+        tmp_path, "global_optimizer = GOAT\nglobal_opt_method = mlip:aimnet2\n"
+    ) == ["mlips", "xtb"]
+
+
+def test_r3_legacy_xtb_goat_yes_still_counts(tmp_path):
+    """Without global_optimizer, the older XTB_GOAT=yes is the GOAT switch."""
+    assert _gate_control(
+        tmp_path, "global_opt_method=mlip:aimnet2\nXTB_GOAT=yes\n"
+    ) == ["mlips", "xtb"]
+
+
+def test_r3_mlip_method_without_goat_is_not_an_mlip_job(tmp_path):
+    """_global_opt_mlip_choice alone starts nothing; XTB_GOAT() is the caller."""
+    assert _gate_control(
+        tmp_path, "global_opt_method=mlip:aimnet2\nXTB_GOAT=no\n"
+    ) == []
+
+
+def test_r3_mlp_preopt_alone_asks_for_both_trees(tmp_path):
+    """pipeline.py:1495-1497 runs the pre-opt for every backend but none/no."""
+    assert _gate_control(tmp_path, "mlp_preopt=ani2x\n") == ["mlips", "xtb"]
+    assert _gate_control(tmp_path, "mlp_preopt=none\n") == []
+
+
+def test_r3_the_pre_run_inp_in_a_subdirectory_is_seen(tmp_path):
+    """PRE_INP_FILE may name a subdirectory ($RUN_DIR/$PRE_INP_FILE)."""
+    job = tmp_path / "preinp-job"
+    (job / "pre").mkdir(parents=True)
+    (job / "run.inp").write_text("! Opt\n*xyz 0 1\n")
+    (job / "pre" / "mlip.inp").write_text('ProgExt "/x/v/bin/orca-mlips"\n')
+    assert gate_trees(tmp_path, job, PRE_INP_FILE="pre/mlip.inp") == ["mlips"]
+
+
+# ---------------------------------------------------------------------------
+# R6: the xtb symlink an input names is in the staged map
+# ---------------------------------------------------------------------------
+
+def test_r6_the_xtb_symlink_is_mapped_in_both_spellings(tmp_path):
+    real_bin = tmp_path / "real" / "qmtools" / "bin"
+    real_bin.mkdir(parents=True)
+    (real_bin / "xtb").write_text("#!/bin/sh\nexit 0\n")
+    link_dir = tmp_path / "home" / ".delfin" / "qm_tools" / "bin"
+    link_dir.parent.mkdir(parents=True)
+    link_dir.symlink_to(real_bin, target_is_directory=True)
+    link = link_dir / "xtb"
+    dst = tmp_path / "ssd" / "xv_7"
+    done = run_bash(
+        tmp_path,
+        'xtb_binary_map_entries "%s" "%s"\n' % (link, dst),
+    )
     assert done.returncode == 0, done.stderr
-    # the gate returns 0 (true) when the input names ProgExt
-    assert "MLIP job" not in done.stdout or done.returncode == 0
+    entries = [e for e in done.stdout.split(";") if e]
+    assert f"{link}=>{dst}/bin/xtb" in entries
+    assert f"{real_bin}/xtb=>{dst}/bin/xtb" in entries
+
+
+def test_r6_a_plain_binary_adds_no_entry(tmp_path):
+    plain = tmp_path / "bin" / "xtb"
+    plain.parent.mkdir(parents=True)
+    plain.write_text("#!/bin/sh\nexit 0\n")
+    done = run_bash(
+        tmp_path, 'printf "[%%s]" "$(xtb_binary_map_entries "%s" "/ssd/xv")"' % plain
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == "[]"
