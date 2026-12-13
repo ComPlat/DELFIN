@@ -554,10 +554,49 @@ job_mlip_staged_trees() {
     printf '%s\n' $trees
 }
 
-# Is this job an MLIP job at all? A thin predicate over the gate above, so
-# the two can never disagree.
-job_uses_mlip_tools() {
-    [ -n "$(job_mlip_staged_trees "${1:-$ORIGIN_DIR}")" ]
+# The staging decision: which of the two trees this job needs, and why.
+# Sets _mlips_wanted/_xtb_wanted (read by the staging block below) and logs
+# the reason, so a real run's log says what the gate saw rather than leaving
+# the reader to guess.
+#
+# The listing is joined onto ONE line before matching. As a word list
+# (" mlips xtb ") each pattern below finds its tree; one tree per line
+# (" mlips<NL>xtb ") matched neither, and a job needing both was logged as
+# needing nothing -- the defect a real run found (job 9403825).
+mlip_staging_decision() {
+    local origin="${1:-${ORIGIN_DIR:-.}}" trees inp reason word
+    # One line, one space between trees. job_mlip_staged_trees prints one tree
+    # per line; joined here so the patterns below see word boundaries --
+    # matching the raw output let "mlips<NL>xtb" match neither.
+    trees=""
+    for word in $(job_mlip_staged_trees "$origin"); do
+        trees="${trees:+$trees }$word"
+    done
+    _mlips_wanted=0
+    _xtb_wanted=0
+    case " $trees " in *" mlips "*) _mlips_wanted=1 ;; esac
+    case " $trees " in *" xtb "*) _xtb_wanted=1 ;; esac
+    if [ "$_mlips_wanted" != "1" ] && [ "$_xtb_wanted" != "1" ]; then
+        echo "Job uses no MLIP tools; no MLIP staging."
+        return 0
+    fi
+    # Why: the input that carries a marker, else the CONTROL file, else the
+    # environment variable that asked for it.
+    reason=""
+    for inp in "$origin"/*.inp ${PRE_INP_FILE:+"$origin/$PRE_INP_FILE"}; do
+        [ -f "$inp" ] || continue
+        if grep -q -- 'ProgExt "\|--xtb-cmd ' "$inp" 2>/dev/null; then
+            reason="inputs: $(basename "$inp")"
+            break
+        fi
+    done
+    if [ -z "$reason" ] && [ -n "${DELFIN_XTB_ENV:-}" ]; then
+        reason="DELFIN_XTB_ENV"
+    fi
+    if [ -z "$reason" ]; then
+        reason="CONTROL.txt"
+    fi
+    echo "MLIP staging gate: $trees ($reason)"
 }
 
 # The map entries for the xtb binary an input may name, in both spellings: as
@@ -665,15 +704,7 @@ if [ "${DELFIN_STAGE_VENV:-1}" = "1" ] && [ -n "${STAGE_BASE:-}" ] && [ -d "${ST
         done
     fi
     # The gate: which trees the job needs, decided before anything is unpacked.
-    _mlip_trees=" $(job_mlip_staged_trees "$ORIGIN_DIR" | tr '\n' ' ') "
-    _mlips_wanted=0
-    _xtb_wanted=0
-    case "$_mlip_trees" in *" mlips "*) _mlips_wanted=1 ;; esac
-    case "$_mlip_trees" in *" xtb "*) _xtb_wanted=1 ;; esac
-    unset _mlip_trees
-    if [ "$_mlips_wanted" != "1" ] && [ "$_xtb_wanted" != "1" ]; then
-        echo "Job uses no MLIP tools; no MLIP staging."
-    fi
+    mlip_staging_decision "$ORIGIN_DIR"
     if [ "$_mlips_wanted" = "1" ] && [ -n "$MLIPS_VENV_SRC" ] && [ -d "$MLIPS_VENV_SRC" ]; then
         _mlips_dst="$(stage_tree_to_ssd "$MLIPS_VENV_SRC" "delfin_mlips_venv_${SLURM_JOB_ID:-$$}" "the orca-mlips venv" "${DELFIN_VENV_CACHE_DIR:-$HOME/.cache/delfin/venv}/orca-mlips")" || _mlips_dst=""
         if [ -n "$_mlips_dst" ]; then
