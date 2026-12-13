@@ -270,9 +270,9 @@ def stage_partition(stage_script: Path, job_dir: Path, manual: str | None,
     chosen, reason = _probe_choice(stage_script, job_dir, account)
     if chosen:
         return chosen, "auto", ""
-    print(f"WARNING: no partition candidate for {stage_script.name}; "
-          f"partition '{FALLBACK_PARTITION}' used ({reason})", file=sys.stderr)
     note = reason or _no_candidate_note()
+    print(f"WARNING: {stage_script.name}: partition "
+          f"'{FALLBACK_PARTITION}' used ({note})", file=sys.stderr)
     return FALLBACK_PARTITION, "fallback", note
 
 
