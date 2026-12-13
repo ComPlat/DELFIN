@@ -4,7 +4,7 @@
 # 300 lines needs a row; every number may only go DOWN. Lower a row when its
 # item shrinks; never raise one -- extract code instead.
 # Columns are TAB-separated: kind, lines, name.
-module	40440	delfin/agent/api_client.py
+module	40219	delfin/agent/api_client.py
 module	10576	delfin/agent/engine.py
 module	9176	delfin/agent/cli.py
 module	7408	delfin/agent/office.py
@@ -32,7 +32,7 @@ module	1757	delfin/agent/audit_log.py
 module	1728	delfin/agent/mcp_client.py
 module	1723	delfin/agent/calc_policy.py
 module	1705	delfin/agent/service/bridge.py
-module	1678	delfin/agent/sandbox.py
+module	1663	delfin/agent/sandbox.py
 module	1677	delfin/agent/honeytoken.py
 module	1666	delfin/agent/doctor.py
 module	1608	delfin/agent/swarm/capacity.py

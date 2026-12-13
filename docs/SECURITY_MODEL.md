@@ -145,9 +145,12 @@ turn status line show `unisolated` (`isolation_posture.isolation_status`).
 `api_client._run_permission_gate` decides allow / ask / refuse for every tool
 call, before it runs. It applies, among others:
 
-- the shell deny patterns (`api_client._DEFAULT_BASH_DENY_PATTERNS` plus the
+- the shell deny patterns (`shell_deny.BASH_DENY_PATTERNS` plus the
   user's `kit.deny_patterns`, matched as case-insensitive regular
-  expressions) — these refuse in every mode;
+  expressions) — these refuse in every mode. `shell_deny` is the one
+  definition: the dashboard's approval runner reaches it through this gate
+  (`shell_gate.decide`), and the swarm's member policy extends it
+  (`delfin.agent.swarm.policy.COMMON_DENY_PATTERNS`);
 - the path deny globs for writes (`api_client._DEFAULT_PATH_DENY_GLOBS`:
   `.git/**`, `.env`, keys, `.ssh`, credential files) and the secret-path
   checks for reads;
@@ -844,10 +847,20 @@ under either of them alone can listen on the host's interfaces.
   (`subagents.SubagentPermissionsError`); it never runs with the parent's
   full tool surface.
 - The dashboard's approval of a CLI-backend `Bash` call runs through
-  `sandbox.run_agent_command`: an allow-list, then bubblewrap or firejail,
-  else (mode `allowlist`) Landlock with the network denied as far as the
-  host holds it, selected with `DELFIN_AGENT_SANDBOX`; `sandbox.confinement`
-  names the state applied (`net=off`, `off-tcp` or `open`).
+  `sandbox.run_agent_command`. The command is first judged by the agent's
+  own shell gate with the person's approval given (`shell_gate.decide`,
+  the `_run_permission_gate` call of the `bash` tool, under the
+  workspace's policy), in every `DELFIN_AGENT_SANDBOX` mode: what that gate
+  refuses whatever is approved -- the deny list, secret paths, tree walks,
+  installs outside the session, a workspace that is the home directory --
+  is refused here alike, and the runner keeps no deny rule of its own.
+  An allow-list of programs (`sandbox.is_allowed`) then only narrows,
+  except in mode `off`. The command runs in bubblewrap or firejail, else
+  (mode `allowlist`) Landlock with the network denied as far as the host
+  holds it; `sandbox.confinement` names the state applied (`net=off`,
+  `off-tcp` or `open`). Every decision, refused or run, is a record of the
+  chained audit log (`audit_log.append`, `route` `approval_runner`), which
+  `audit_log.verify` checks with the rest.
 
   **Forge bot.** The watcher (`forge_watch.forge_env`, `delfin-agent forge
   watch`) reads allow-listed repositories and queues drafted answers; it
@@ -939,7 +952,7 @@ bytes do not change between turns.
 | Text | Fence |
 |------|-------|
 | `web_fetch`, `web_search`, MCP tool results, MCP resources and prompts, `session_search` hits | data (`api_client._wrap_untrusted`) |
-| `read_file`, `grep_file`, `notebook_read`, `read_document`, `bash`, `bash_output` output | "tool output" (`api_client._FENCED_OUTPUT_TOOLS`); not the harness's own error envelopes and refusals |
+| Every other native tool result | "tool output" (`result_fence.needs_fence`), by default: a tool is exempt only by name, when the harness writes its result (`result_fence.HARNESS_RESULT_TOOLS`: status envelopes, the person's answers, the harness's own descriptions) or fences it where it is produced (`result_fence.FENCED_AT_SOURCE`); never the harness's error envelopes, nor the shell's plain-text refusals. A result that opens with a fence is fenced again: the opener is text a file can carry |
 | A delegate's report | data, with a decision hint in front (`subagents.mark_delegate_text`) |
 | Another session's message | the harness's sender header, then the text in a "message" fence (`session_messages.render`); the header names the sending session only when the message's signature checks |
 | MCP tool descriptions | "tool description" (`mcp_client.advertised_description`); one that carries an instruction shape is withheld and recorded |
