@@ -452,16 +452,6 @@ def create_tab(ctx):
     # (and be overwritten by the next refresh) if they shared one field.
     orca_level_note = widgets.HTML(value='')
     orca_mlip_note.add_class('orca-mlip-note')
-    # Variant A: the checkbox stands in a row of its own under the
-    # Method | Job Type row.  The empty left slot keeps its field width --
-    # the same width as orca_method -- so the checkbox starts on the same
-    # x as Job Type, Dispersion and Solvent below it.  The slot is
-    # reserved for the "Level: DFT|MLIP" selector of the mlip-method
-    # branch; until that lands it holds nothing and says nothing.
-    orca_preopt_slot = widgets.Box(
-        layout=widgets.Layout(width=orca_method.layout.width,
-                              min_width='250px'))
-    orca_preopt_slot.add_class('orca-preopt-slot')
     orca_mlip_combined = widgets.Textarea(
         value='',
         layout=widgets.Layout(width='100%', height='620px', box_sizing='border-box'),
@@ -4160,7 +4150,6 @@ def create_tab(ctx):
         'orca_template_delete_confirm_btn': orca_template_delete_confirm_btn,
         'orca_preview': orca_preview,
         'orca_mlip_preopt': orca_mlip_preopt,
-        'orca_preopt_slot': orca_preopt_slot,
         'orca_mlip_combined': orca_mlip_combined,
         'orca_mlip_note': orca_mlip_note,
         'orca_level_note': orca_level_note,
