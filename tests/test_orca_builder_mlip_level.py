@@ -489,6 +489,8 @@ def test_level_note_is_empty_after_reset(refs):
 
 
 def test_mlip_template_shows_the_mlip_note(refs):
+    refs['orca_solvation_type'].value = 'CPCM'
+    refs['orca_solvent'].value = 'water'
     refs['orca_level'].value = 'MLIP'
     refs['orca_job_type'].value = 'OPT'
     refs['orca_preview'].value = _keyword_line(refs)
@@ -498,13 +500,14 @@ def test_mlip_template_shows_the_mlip_note(refs):
     assert refs['orca_level_note'].value == ''
     refs['apply_template_payload'](payload)
     assert refs['orca_level'].value == 'MLIP'
-    assert 'MLIP' in refs['orca_level_note'].value
-    assert 'no pre-optimisation' in refs['orca_level_note'].value
+    assert 'Solvent: water via xTB ALPB.' in refs['orca_level_note'].value
 
 
 def test_dft_template_at_mlip_clears_the_level_note(refs):
+    refs['orca_solvation_type'].value = 'CPCM'
+    refs['orca_solvent'].value = 'water'
     refs['orca_level'].value = 'MLIP'
-    assert 'MLIP' in refs['orca_level_note'].value
+    assert 'Solvent' in refs['orca_level_note'].value
     payload = refs['collect_template_payload']()
     payload['level'] = 'DFT'
     refs['apply_template_payload'](payload)
@@ -571,7 +574,9 @@ def test_level_note_says_gasphase_without_solvation(refs):
     refs['orca_preview'].value = _keyword_line(refs)
     refs['orca_charge'].value = 0
     refs['update_orca_preview']()
-    assert 'gas phase' in refs['orca_level_note'].value
+    # Gas phase says nothing: the greyed-out fields carry the meaning, and
+    # no solvent sentence appears that a chosen solvent would not explain.
+    assert refs['orca_level_note'].value == ''
     assert 'ALPB' not in refs['orca_level_note'].value
 
 
@@ -916,10 +921,12 @@ def test_level_note_solvent_part_follows_the_solvation_choice(refs):
 
 def test_level_note_names_the_stand_in_liquid_at_mlip(refs):
     refs['orca_solvation_type'].value = 'CPCM'
-    refs['orca_solvent'].value = 'dichloromethane'
+    # 1,2-dichloroethane is not in the dropdown's options, but ALPB has no
+    # parameters for it: the composer reads the value and words the stand-in.
+    refs['orca_solvent'].value = '1,2-dichloroethane'
     refs['orca_level'].value = 'MLIP'
     note = refs['orca_level_note'].value
-    # ALPB has no dichloromethane: the short stand-in form, one line.
+    # ALPB has no 1,2-dichloroethane: the short stand-in form, one line.
     assert 'Solvent: 1,2-dichloroethane → CH2Cl2 stand-in via xTB ALPB.' in note
     assert note.count('<br>') == 0
 
@@ -927,7 +934,10 @@ def test_level_note_names_the_stand_in_liquid_at_mlip(refs):
 def test_level_note_names_the_solvent_requested_when_xtb_is_missing(refs):
     refs['orca_solvation_type'].value = 'CPCM'
     refs['orca_solvent'].value = 'water'
-    refs['editor_state']['mlip_paths'] = None
+    # A path that does not exist forces the missing branch: _mlip_paths
+    # keeps it, and solvent_params words the gas-phase stand-in.
+    refs['editor_state']['mlip_paths'] = {
+        'progext': '/nonexistent/progext', 'xtb_cmd': '/nonexistent/xtb'}
     refs['orca_level'].value = 'MLIP'
     note = refs['orca_level_note'].value
     assert 'Solvent: water requested, xTB not found — gas phase.' in note
