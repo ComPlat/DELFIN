@@ -110,8 +110,12 @@ def test_an_mcp_server_entry_still_passes_what_it_names(monkeypatch):
 
 #: Names DELFIN reads that deliberately stay with the parent: the
 #: dashboard's own shell history, a debug switch, and the dashboard's
-#: request URL (it can carry ``?token=``).
-_NOT_FOR_CHILDREN = frozenset({"HISTFILE", "_PI_DEBUG", "VOILA_REQUEST_URL"})
+#: request URL (it can carry ``?token=``), and CDPATH: the bypass and
+#: patch-target gates read it to judge the parent's shell, and
+#: ``scrubbed_child_env`` removes it so no relative ``cd`` in a child is
+#: redirected past what the gates read.
+_NOT_FOR_CHILDREN = frozenset({"HISTFILE", "_PI_DEBUG", "VOILA_REQUEST_URL",
+                               "CDPATH"})
 
 
 def _env_names_read(root: Path) -> set:
