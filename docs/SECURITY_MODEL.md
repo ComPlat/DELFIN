@@ -1634,6 +1634,33 @@ verify reads 2000 records in about 12 ms. The administrator's copy
 (managed policy `audit_log`) remains the record a process with the key
 cannot rewrite, where the administrator has made that path append-only.
 
+Rotation is a seal, not a delete. `delfin-agent audit rotate`
+(`audit_cmd.rotate`) requires the account key and refuses to run inside
+an agent session, so an unkeyed process cannot move evidence aside. It
+refuses to seal a chain that does not verify unless the person passes
+`--accept-damaged` with `--reason`. It then appends one signed seal record
+carrying the SHA-256 and byte length of the span it covers (the fields
+sha256_prefix and prefix_bytes) and the findings being accepted, renames
+the log to `audit-YYYY-Www.sealed-N.log` (still inside every rotated-log
+glob), moves the head file and the trust-store anchor alongside, drops
+the file to owner-read-only (0400; a later verify may restore owner-write
+as a privacy invariant -- the seal is cryptographic, not mode-based, and
+any change to the sealed bytes is still reported), writes a checkpoint
+for the sealed path when it verified clean, and starts a fresh active
+chain whose first record's prev is the sealed log's last line. The
+acceptance is honoured by the posture only when the seal's HMAC verifies
+under the key and the covered bytes still hash to the recorded digest
+(`audit_cmd.seal_cover`), so an attacker inside an unkeyed session cannot
+forge a seal, and an edit after sealing reinstates the refusal. Reading
+the sealed file happens at every start
+(`security_posture._with_rotated`), so rotating never hides a finding.
+
+An attended start is told. `security_posture.attended_audit_warning`
+returns one banner line when the audit layer is TAMPERED (and nothing
+otherwise), and the interactive start appends it to the start notes; the
+refusal path for unattended starts is unchanged, and a merely-unavailable
+log still shows only in `delfin-agent security posture` and the doctor.
+
 The account key (`trust_store.account_key`) is 32 random bytes in
 `~/.delfin/trust_store/account.key` (0600 in a 0700 directory), created
 once; each use has its own key derived from it (session messages, the
