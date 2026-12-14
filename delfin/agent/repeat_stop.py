@@ -82,7 +82,7 @@ def _payload(result: Any) -> dict:
 
     The row on the wire is not always the bare object: file, shell and
     search output is wrapped in an ``untrusted`` fence naming the tool
-    (``_fence_output_tool_result``), so a shell result reaches the model as
+    (``result_fence.fence``), so a shell result reaches the model as
     fence lines around the JSON. Parsing from position 0 therefore misses
     every command's exit code -- which is exactly the fact the recap
     exists to report -- so the object is found inside the text instead.

@@ -81,6 +81,14 @@ class TestTheTable:
         assert caps.source == "heuristic"
 
 
+def _client(model: str):
+    """A client on the real base class: the engine asks it for its
+    capability endpoint (``capability_endpoint``), which the base answers
+    from ``_api_key`` and the inner client's ``base_url`` -- none here."""
+    from delfin.agent.api_client import _BaseClient
+    return type("_C", (_BaseClient,), {"_api_key": "", "model": model})()
+
+
 class TestTheEngine:
     def test_resolution_applies_the_floor(self, floors, monkeypatch):
         """Through the engine's own resolution path, with the live probe
@@ -93,8 +101,7 @@ class TestTheEngine:
         monkeypatch.setattr(mc, "resolve", lambda *a, **k: _Caps())
         OW.note("kit.deepseek-v4-flash", 166_379)
         eng = E.AgentEngine.__new__(E.AgentEngine)
-        eng.client = type("_C", (), {"_api_key": "",
-                                     "model": "kit.deepseek-v4-flash"})()
+        eng.client = _client("kit.deepseek-v4-flash")
         eng.provider = "kit"
         eng.context_window_tokens = 100_000
         eng._active_capabilities = None
@@ -109,7 +116,7 @@ class TestTheEngine:
             context_window = 131_072
         monkeypatch.setattr(mc, "resolve", lambda *a, **k: _Caps())
         eng = E.AgentEngine.__new__(E.AgentEngine)
-        eng.client = type("_C", (), {"_api_key": "", "model": "kit.glm-5.3"})()
+        eng.client = _client("kit.glm-5.3")
         eng.provider = "kit"
         eng.context_window_tokens = 100_000
         eng._active_capabilities = None
