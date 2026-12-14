@@ -23,17 +23,14 @@ from __future__ import annotations
 
 from typing import Any, Iterable
 
-# Machine-turn prefixes: the same set working_state.py treats as
-# synthetic ([Command results], [System] is NOT synthetic there — it is
-# a person/harness instruction — see working_state._machine_texts).
-_MACHINE_PREFIXES = (
-    "[Command results]",
-    "[Message from the session",
-    "[Error",
+# Machine-turn prefixes and the keep list: defined ONCE in
+# ``compaction_policy`` and imported here, so the report and every stage
+# that cuts history read the same tuple. ([System] is NOT synthetic — it
+# is a person/harness instruction — see working_state._machine_texts.)
+from .compaction_policy import (                # noqa: E402  (pure, no cycle)
+    KEEP_LIST_CATEGORIES as _CATEGORIES,
+    MACHINE_TEXT_PREFIXES as _MACHINE_PREFIXES,
 )
-
-_CATEGORIES = ("goal", "instruction", "constraints", "refusals",
-               "decisions", "waits", "tests")
 
 
 def _text(msg: Any) -> str:
