@@ -328,6 +328,58 @@ def test_a_green_wave_shows_no_refusal(waves, capsys):
     assert not _refused_items("w302")
 
 
+def test_a_stale_head_refusal_is_counted_in_the_summary_and_runs(
+        waves, capsys, monkeypatch):
+    """A refused record for a head the branch has left is still a refusal:
+    the run-level summary and ``wave runs`` report its count, classes and
+    age (only the per-member ``state`` says it is stale and the stage owes
+    a re-measure). It raises no inbox item."""
+    _member(waves, "w310", "zz-land", result=_refused_record(), age_h=2.0,
+            record_head=_HEAD)
+    from delfin.agent.swarm import stages
+    monkeypatch.setattr(
+        stages, "_start_land_test",
+        lambda run, tid, wt, base: {"id": tid, "did": "land-test started",
+                                    "why": "stubbed in this test"})
+    rc, out = _cli(capsys, "status", "w310")
+    assert rc == 0, out
+    row = next(m for m in out["members"] if m["id"] == "zz-land")
+    assert row["landing"]["state"] == "refused-stale-head", row["landing"]
+    assert out["landing"]["refused"] == 1, out["landing"]
+    assert out["landing"]["classes"] == _EXPECTED_CLASSES, out["landing"]
+    assert out["landing"]["oldest_refusal_age_min"] == pytest.approx(
+        120.0, abs=1.0), out["landing"]
+
+    rc, runs = _cli(capsys, "runs")
+    assert rc == 0, runs
+    by_run = {r["run"]: r for r in runs["runs"]}
+    assert by_run["w310"]["landing"]["refused"] == 1, by_run["w310"]
+    assert by_run["w310"]["landing"]["classes"] == _EXPECTED_CLASSES
+    assert by_run["w310"]["landing"]["oldest_refusal_age_min"] == pytest.approx(
+        120.0, abs=1.0), by_run["w310"]
+
+    rc, out = _cli(capsys, "tick")
+    assert rc == 0 and out["landing_refusals"] == 0, out
+    assert not _refused_items("w310"), BOX
+
+
+def test_status_says_whether_anyone_is_working_the_refusal(waves, capsys):
+    """The status member row carries ``alive`` from the reader, so an
+    operator can tell a jammed dead lander from one still being worked on."""
+    _member(waves, "w311", "zz-land", alive=True, result=_refused_record(),
+            age_h=0.2)
+    rc, out = _cli(capsys, "status", "w311")
+    assert rc == 0, out
+    row = next(m for m in out["members"] if m["id"] == "zz-land")
+    assert row["landing"]["alive"] is True, row["landing"]
+
+    _member(waves, "w312", "zz-land", result=_refused_record(), age_h=0.2)
+    rc, out = _cli(capsys, "status", "w312")
+    assert rc == 0, out
+    row = next(m for m in out["members"] if m["id"] == "zz-land")
+    assert row["landing"]["alive"] is False, row["landing"]
+
+
 # -- the tick ------------------------------------------------------------------------
 
 

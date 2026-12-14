@@ -57,19 +57,11 @@ def h_runs() -> str:
             for m in members:
                 states[m["state"]] = states.get(m["state"], 0) + 1
             land = landing_state.landing_state(run, report=report)
-            refused = [r for r in land["members"] if r["state"] == "refused"]
-            classes: list[str] = []
-            for r in refused:
-                for c in r["classes"]:
-                    if c not in classes:
-                        classes.append(c)
             out.append({"run": run, "priority": wave.priority(run),
                         "members": len(members), "states": states,
                         "final": sum("final" in m["marks"] for m in members),
-                        "landing": {
-                            "refused": len(refused),
-                            "classes": classes,
-                            "oldest_refusal_age_min": land["oldest_refusal_age_min"]}})
+                        "landing": {k: land[k] for k in (
+                            "refused", "classes", "oldest_refusal_age_min")}})
         return {"root": str(wave.root()), "runs": out,
                 "stopped": guard._flag().read_text().strip() if guard._flag().exists() else ""}
     return _answer(runs)
@@ -88,7 +80,8 @@ def h_status(run: str) -> str:
             r = by_id.get(str(m.get("id"))) or {}
             m["landing"] = {k: v for k, v in r.items()
                             if k in ("state", "classes", "n_findings", "head",
-                                     "result_file", "age_min", "decision")}
+                                     "result_file", "age_min", "decision",
+                                     "alive")}
         report["landing"] = {k: land[k] for k in ("refused", "classes",
                                                   "oldest_refusal_age_min")}
         return report

@@ -185,7 +185,13 @@ def landing_state(run: str, *, now: float | None = None,
             row["member_state"] = member.get("state")
             row["marks"] = member.get("marks")
         rows.append(row)
-    refused = [r for r in rows if r["state"] == "refused"]
+    # The summary answers the operator's question -- does this wave carry a
+    # refused landing, of which classes, and how old is the result file? --
+    # so it counts BOTH refused states: a stale-head refusal is still a
+    # refusal, only one the stage owes a re-measure on (``state`` per member
+    # says which). Alerting does not read this count; ``refused_landings``
+    # filters members on ``state == "refused"`` itself.
+    refused = [r for r in rows if r["state"].startswith("refused")]
     ages = [r["age_min"] for r in refused if r["age_min"] is not None]
     classes: list[str] = []
     for r in refused:
