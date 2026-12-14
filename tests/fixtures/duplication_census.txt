@@ -158,7 +158,6 @@ clone-size	69	delfin/agent/bug_report.py::resolve_archive_dir|delfin/dashboard/e
 clone-size	69	delfin/agent/process_budget.py::_children|delfin/agent/service/subreaper.py::_children
 clone-size	69	delfin/dashboard/gfn_optimize.py::_dihedral.cross|delfin/dashboard/molecule_builder.py::_cross
 clone-size	68	delfin/agent/office.py::_header_index|delfin/agent/office.py::sum_column._column_index
-clone-size	68	delfin/agent/swarm/land.py::_archive_tree|delfin/agent/swarm/realrun.py::_archive
 clone-size	68	delfin/dashboard/tab_calculations_browser.py::create_tab._json_collect_key_values|delfin/dashboard/tab_remote_archive.py::create_tab._json_collect_key_values
 clone-size	67	delfin/agent/swarm/land.py::calibration_record|delfin/agent/swarm/land.py::pair_calibration_record
 clone-size	67	delfin/cluster_bench/tool_workers/mace_convert.py::_ring_of|delfin/common/external_builders.py::_mace_carbon_ring
