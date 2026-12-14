@@ -586,7 +586,11 @@ def _run_wrapper_pre(tmp_path: Path, *, hessian: str = 'ok',
     python_fake = fake_bin / 'python3'
     python_fake.write_text(
         '#!/bin/bash\n'
-        'stage="$2"\n'
+        # The real call is `python -m delfin.mlp_tools.mlip_hessian <stage>
+        # <pre_inp>`: argv is -m / module / stage / pre-input, so the stage is
+        # $3.  Reading it from the wrong position would make this harness log
+        # the module name twice and "pass" an order test by accident.
+        'stage="$3"\n'
         f'echo "hessian:$stage" >> "{tmp_path}/calls.log"\n'
         f'[ "{hessian}" = ok ] || {{ echo "[pre-hess] ERROR: stub"; exit 1; }}\n'
         'exit 0\n', encoding='utf-8')

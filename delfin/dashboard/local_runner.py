@@ -186,6 +186,33 @@ def _run_command(cmd: list[str], *, cwd: Path | None = None) -> int:
         _clear_active_child(proc)
 
 
+def _run_pre_hessian(pre_inp: str, stage: str) -> tuple[bool, str]:
+    """Make the Hessian an OptTS pre-input reads. ``(ok, message)``.
+
+    Called twice around the pre-run: ``before`` writes the file ORCA's OptTS
+    reads, ``after`` the one the main input reads.  ORCA computes neither --
+    a numerical Hessian is 3N displacement gradients and, under ``%pal``, a
+    model server per displacement (SLURM 9409533) -- so the model computes
+    both, standalone and in one process (``delfin.mlp_tools.mlip_hessian``).
+
+    The module decides from the input whether there is anything to do, so an
+    Opt job costs one cheap call per stage and no branch here.  Never raises:
+    the caller needs a verdict and the job log needs one line.
+    """
+    from delfin.mlp_tools import mlip_hessian
+
+    started = time.monotonic()
+    try:
+        call = mlip_hessian.plan(Path(pre_inp), stage)
+        if call is None:
+            return True, ''
+        output = mlip_hessian.run(call)
+    except Exception as exc:  # noqa: BLE001 - one line for the job log
+        return False, f'[pre-hess] ERROR: {exc}'
+    return True, (f'[pre-hess] {stage}: wrote {output.name} from '
+                  f'{call.geometry.name} ({time.monotonic() - started:.1f}s)')
+
+
 def _run_and_tee(cmd: list[str], output_path: Path, *, cwd: Path | None = None) -> int:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with output_path.open('w', encoding='utf-8') as handle:
@@ -575,12 +602,33 @@ def _run_mode(mode: str) -> int:
                 return 1
             pre_out = f'{Path(pre_inp).stem}.out'
             print(f'Starting pre-run: {pre_inp} -> {pre_out}')
+            # The Hessian the pre-input's OptTS reads.  This has to happen
+            # BEFORE ORCA starts: without the file ORCA aborts with "Hessian
+            # file is required as input", which is a killed job rather than a
+            # message anyone can act on.
+            hess_ok, hess_note = _run_pre_hessian(pre_inp, 'before')
+            if hess_note:
+                print(hess_note)
+            if not hess_ok:
+                print(f'ERROR: the initial Hessian for {pre_inp} could not be made;')
+                print(f'       not starting {pre_inp}, which reads it.')
+                return 1
             pre_t0 = time.monotonic()
             pre_ok = run_orca(pre_inp, pre_out)
             _print_orca_summary(pre_out, pre_ok, time.monotonic() - pre_t0)
             if not pre_ok:
                 print(f'ERROR: the pre-run {pre_inp} failed; not starting {inp_file},')
                 print('       which reads the geometry that run was to produce.')
+                return 1
+            # The Hessian at the geometry the pre-run just wrote -- what the
+            # main input reads.  After the run, never before: a failed pre-run
+            # wrote no .xyz and there is nothing to differentiate.
+            hess_ok, hess_note = _run_pre_hessian(pre_inp, 'after')
+            if hess_note:
+                print(hess_note)
+            if not hess_ok:
+                print(f'ERROR: the Hessian at the MLIP geometry could not be made;')
+                print(f'       not starting {inp_file}, which reads it.')
                 return 1
             print(f'Pre-run finished; starting the main input {inp_file}.')
 
