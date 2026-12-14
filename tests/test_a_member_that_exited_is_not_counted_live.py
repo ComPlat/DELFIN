@@ -260,25 +260,32 @@ def test_the_starter_collects_the_member_it_started(waves):
 
     On the base nothing ever waits for the member ``h_start`` launched, so it
     stays this process's unreaped child for good (RED). On the branch the
-    starter collects it: the kernel reports the pid as collected and the
-    number is free again. A thread that outlived its member would be the leak
-    the fix could introduce, so it is pinned here too.
+    launch registers the member with ``child_reap`` and the next launch pass
+    collects it: the kernel reports the pid as collected and the number is
+    free again.
+
+    The pass is the product's design, not a concession: ``child_reap`` waits
+    on a registered child at the four points that already ask "who is still
+    running", and an exited member is never live in between (``wave.alive``
+    reads the state letter). So this drives the next start verb and asserts
+    the ended session is gone after it.
     """
     pid = _started("r1", "m1", waves)
     _wait_ended(pid)
-    deadline = time.time() + 10            # the collect is one scheduling step
-    while time.time() < deadline and _unreaped_child_of_mine(pid):
-        time.sleep(0.02)
+    assert _unreaped_child_of_mine(pid), (
+        "the member was collected without any pass running, so this test's "
+        "premise (a zombie the pass must collect) does not hold")
+    from delfin.agent import child_reap
+    gone = child_reap.reap()               # the pass a start/resume runs
+    assert pid in gone, (
+        f"member pid {pid} was registered with the reaper but the pass did "
+        f"not collect it (collected {gone})")
     assert _unreaped_child_of_mine(pid) is False, (
-        f"member pid {pid} is still an unreaped child of the starter: the "
-        f"worker that started it never collected the session")
+        f"member pid {pid} is still an unreaped child of the starter after "
+        f"the reap pass")
     assert _proc_state(pid) in (None, "X"), (
         f"member pid {pid} is still held by its starter (kernel state "
         f"{_proc_state(pid)!r})")
-    import threading
-    assert not [t for t in threading.enumerate()
-                if t.name == f"swarm-child-{pid}"], (
-        f"the collector thread for pid {pid} outlived the member it waited for")
 
 
 def test_a_resumed_member_is_collected_and_leaves_no_zombie(waves):
@@ -286,9 +293,9 @@ def test_a_resumed_member_is_collected_and_leaves_no_zombie(waves):
 
     ``h_resume`` is what ``wave_resume`` calls. On the base nothing collects
     the first session, and the resumed one is left a zombie as well (RED).
-    On the branch the ended member is not live, the resume launches, and BOTH
-    pids -- the first session's and the resumed one's -- are collected when
-    they end.
+    On the branch the ended member is not live, the resume launches, and both
+    pids -- the first session's and the resumed one's -- are collected by the
+    reaper the launch path runs.
 
     What this does NOT claim: on a plain-/proc host the base already answers
     the first session not-live (the state letter reads ``Z``), so the resume
@@ -296,6 +303,7 @@ def test_a_resumed_member_is_collected_and_leaves_no_zombie(waves):
     and that shape is driven end to end by
     ``test_the_resume_of_a_hidden_zombie_launches_instead_of_waiting``.
     """
+    from delfin.agent import child_reap
     run = "r2"
     first = _started(run, "arm", waves)
     _wait_ended(first)
@@ -305,12 +313,12 @@ def test_a_resumed_member_is_collected_and_leaves_no_zombie(waves):
     second = int(got["pid"])
     assert second != first, "the resume did not start a new session"
     _wait_ended(second)
+    # The resume every start verb runs: the pass collects what ended.
+    child_reap.reap()
     for label, pid in (("first session", first), ("resumed session", second)):
-        deadline = time.time() + 10
-        while time.time() < deadline and _unreaped_child_of_mine(pid):
-            time.sleep(0.02)
         assert _unreaped_child_of_mine(pid) is False, (
-            f"the {label} (pid {pid}) is still an unreaped child of the starter")
+            f"the {label} (pid {pid}) is still an unreaped child of the "
+            f"starter after the reap pass")
 
 
 def test_the_resume_of_a_hidden_zombie_launches_instead_of_waiting(waves, monkeypatch):

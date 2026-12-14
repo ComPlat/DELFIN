@@ -182,6 +182,30 @@ def ended(pid) -> bool:
     return exited_child(pid) or state(pid) in _ENDED_STATES
 
 
+#: How far a process may have begun after the moment written down beside its
+#: pid and still be the one written down: the launcher's ``Popen`` precedes
+#: its ``time.time()``, so the true gap is negative; ``btime`` is a whole
+#: second and the start a clock tick, so the slack covers the rounding.
+BEGAN_SLACK_S = 5.0
+
+
+def began_by(pid, at: float) -> bool:
+    """Whether the process holding ``pid`` now began no later than ``at``
+    (seconds since the epoch, within :data:`BEGAN_SLACK_S`).
+
+    A process that began after the moment a record was written cannot be
+    the process the record names: the number was handed out again. True
+    where the start cannot be read (no /proc), so a host that cannot answer
+    keeps the plain pid check.
+
+    Extracted from ``swarm/wave.py`` (2026-12-11), where it lived beside
+    ``wave.alive``; it reads the start time, and this module is the one
+    reader of that fact -- which is exactly what it decides here.
+    """
+    began = start_epoch(pid)
+    return began is None or began <= float(at) + BEGAN_SLACK_S
+
+
 def process_start(pid: int) -> str:
     """A fingerprint telling one life of *pid* from the next, or "".
 

@@ -285,9 +285,10 @@ def test_full_agent_session(
         f"audit log missing the Self-Mod-Guard denial; "
         f"edit_file records were: {by_tool.get('edit_file', [])}"
     )
-    # The successful user-project edit must be 'ok'.
+    # The successful user-project edit must be 'ok', or 'confirmed' where a
+    # person approved it in a dialog (dialog_audit).
     ok_records = [r for r in by_tool.get("edit_file", [])
-                  if r["decision"] == "ok"
+                  if r["decision"] in ("ok", "confirmed")
                   and r.get("path", "").endswith("core.py")]
     assert ok_records, "audit log missing the successful user-project edit"
 
