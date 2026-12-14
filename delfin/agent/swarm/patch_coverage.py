@@ -408,7 +408,7 @@ def measure(wt: Path, base: str, *, timeout: int = 3600) -> tuple[str, str]:
         cov, why = coverage_report(wt, tests, report_dir=report_dir,
                                    timeout=timeout,
                                    run_branch_code=_land.run_branch_code,
-                                   python=_land.PYCI)
+                                   python=_land.test_python(wt))
         parsed = (None if cov is None
                   else report_block(uncovered_changed_lines(changed, cov),
                                     base, measured=True))
