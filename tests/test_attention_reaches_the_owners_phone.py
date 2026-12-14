@@ -402,11 +402,116 @@ def test_the_handed_out_set_is_bounded(rig, monkeypatch):
     _rooms, _daemon, door, home = rig
     _settings(home, messenger=True)
     monkeypatch.setattr(bridge_mod, "NOTICES_OUT_MAX", 3)
-    monkeypatch.setattr(attention, "_MESSENGER_BATCH", 5)
     for n in range(5):
         attention.emit_attention("security_alert", title=str(n))
     assert len(door.ask({"cmd": "notices"})["notices"]) == 5
     assert len(door.bridge._notices_out) == 3
+
+
+def _notices(daemon):
+    return [text for _chat, text in daemon.sent if text.startswith("DELFIN: security alert")]
+
+
+def test_a_flood_stops_at_the_cap_with_one_line_for_the_rest(rig, monkeypatch):
+    """Twelve alerts at once: ten notices, then one line "2 more notices
+    waiting" -- once, however often the gateway looks."""
+    rooms, daemon, _door, home = rig
+    from delfin.messenger import notices
+    clock = [1000.0]
+    monkeypatch.setattr(notices, "_clock", lambda: clock[0])
+    _settings(home, messenger=True)
+    for n in range(12):
+        attention.emit_attention("security_alert", title=str(n))
+    for _ in range(6):
+        _look(rooms)
+        clock[0] += 5
+    assert len(_notices(daemon)) == 10
+    rest = [text for _c, text in daemon.sent if "more notices waiting" in text]
+    assert rest == ["DELFIN: 2 more notices waiting\n" + attention.MESSENGER_FOOTER]
+    assert len(daemon.sent) == 11
+    undelivered = [ev for ev in attention._load_events() if ev["delivered"] == []]
+    assert len(undelivered) == 2
+    # Ten minutes on, the two that waited go out.
+    clock[0] += 601
+    assert _look(rooms) == 2
+    assert len(_notices(daemon)) == 12 and len(daemon.sent) == 13
+
+
+def test_a_day_holds_thirty_notices(rig, monkeypatch):
+    rooms, daemon, _door, home = rig
+    from delfin.messenger import notices
+    clock = [1000.0]
+    monkeypatch.setattr(notices, "_clock", lambda: clock[0])
+    _settings(home, messenger=True)
+    for _burst in range(5):
+        for n in range(10):
+            attention.emit_attention("security_alert", title=str(n))
+        for _ in range(4):
+            _look(rooms)
+        clock[0] += 601
+    assert len(_notices(daemon)) == 30
+    # A day after the first ones, there is room again.
+    clock[0] += 86400
+    assert _look(rooms) > 0
+
+
+def test_the_sent_ids_are_recorded_in_one_write_of_the_inbox(rig, monkeypatch):
+    _rooms, _daemon, _door, home = rig
+    _settings(home, messenger=True)
+    ids = [attention.emit_attention("security_alert", title=str(n)) for n in range(4)]
+    writes, locks = [], []
+    real_write, real_locked = attention._write_events, attention._inbox_locked
+    monkeypatch.setattr(attention, "_write_events",
+                        lambda events: (writes.append(1), real_write(events))[1])
+    monkeypatch.setattr(attention, "_inbox_locked",
+                        lambda: (locks.append(1), real_locked())[1])
+    assert attention.messenger_delivered(ids) == 4
+    assert len(writes) == 1 and len(locks) == 1
+    assert all(ev["delivered"] == ["messenger"] for ev in attention._load_events())
+    # Nothing to note: nothing written.
+    assert attention.messenger_delivered(ids + ["att-0-000000"]) == 4 and len(writes) == 2
+    assert attention.messenger_delivered(["att-0-000000"]) == 0 and len(writes) == 2
+
+
+def test_the_bridge_reads_the_inbox_off_its_event_loop(rig, monkeypatch):
+    _rooms, _daemon, door, home = rig
+    import threading
+    _settings(home, messenger=True)
+    eid = attention.emit_attention("security_alert", title="x")
+    door.ask({"cmd": "notices"})
+    seen = {}
+    real_out, real_done = attention.messenger_outbox, attention.messenger_delivered
+    monkeypatch.setattr(attention, "messenger_outbox", lambda *a, **k: (
+        seen.__setitem__("outbox", threading.get_ident()), real_out(*a, **k))[1])
+    monkeypatch.setattr(attention, "messenger_delivered", lambda *a, **k: (
+        seen.__setitem__("delivered", threading.get_ident()), real_done(*a, **k))[1])
+
+    async def run():
+        seen["loop"] = threading.get_ident()
+        return await door.bridge._run_command({"cmd": "notices", "sent": eid})
+
+    assert asyncio.run(run())["recorded"] == 1
+    assert seen["outbox"] != seen["loop"] and seen["delivered"] != seen["loop"]
+
+
+def test_an_inbox_above_the_size_bound_is_not_read(rig, monkeypatch):
+    rooms, daemon, _door, home = rig
+    _settings(home, messenger=True)
+    assert attention._MESSENGER_MAX_INBOX_BYTES == 8 * 1024 * 1024
+    ids = [attention.emit_attention("security_alert", title="x" * 150) for _ in range(6)]
+    monkeypatch.setattr(attention, "_MESSENGER_MAX_INBOX_BYTES", 1024)
+    assert attention._inbox_path().stat().st_size > 1024
+
+    def not_read():
+        raise AssertionError("an inbox above the bound must not be read")
+
+    monkeypatch.setattr(attention, "_load_events", not_read)
+    assert attention.messenger_outbox() == []
+    assert attention.messenger_delivered(ids) == 0
+    assert _look(rooms) == 0 and daemon.sent == []
+    status = attention.transport_status()
+    assert "messenger" not in status["usable"]
+    assert "larger than" in status["detail"]["messenger"]
 
 
 def test_a_broken_messenger_never_reaches_emit(rig, monkeypatch):

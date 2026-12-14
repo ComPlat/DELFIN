@@ -35,8 +35,9 @@ Commands (one JSON object per line, both ways):
     {"cmd": "notices", "sent"?}           -> the attention events due for the
                                             owner's phone (opt-in setting
                                             agent.attention.messenger; empty
-                                            when off); ``sent``: the ids the
-                                            gateway delivered, comma-joined
+                                            when off) and how many wait;
+                                            ``sent``: the ids the gateway
+                                            delivered, comma-joined
     {"cmd": "approvals"}                  -> every pending approval of the
                                             service's sessions, numbered,
                                             with the check to answer with
@@ -148,6 +149,9 @@ PERSON_FIELD = "person"
 #: Commands a person's context refuses: schedules and freedom profiles stay
 #: the account owner's (they are one store per account today).
 OWNER_ONLY = frozenset({"schedules", "schedule", "profile", "notices"})
+
+#: Notices handed to the gateway per look (``waiting`` counts all that are due).
+NOTICES_PER_LOOK = 5
 
 #: Attention ids remembered as handed out (``notices``); the oldest go first.
 NOTICES_OUT_MAX = 256
@@ -1646,17 +1650,22 @@ class Bridge:
         # never given, so it cannot keep one from the phone that way.
         sent = [s for s in str(params.get("sent") or "").split(",")
                 if self._notices_out.pop(s, None) is not None]
-        recorded = attention.messenger_delivered(sent) if sent else 0
+        # The inbox is a file: read and written off the bridge's event
+        # loop, so a slow disk never holds the phone's other commands.
+        recorded = (await asyncio.to_thread(attention.messenger_delivered, sent)
+                    if sent else 0)
+        due = await asyncio.to_thread(attention.messenger_outbox, limit=None)
         red = self._redactor()
         # Redacted whole, never cut: a notice is short by construction.
         notices = [{"id": n["id"], "text": red.text(n["text"])}
-                   for n in attention.messenger_outbox()]
+                   for n in due[:NOTICES_PER_LOOK]]
         now = time.monotonic()
         for notice in notices:
             self._notices_out[notice["id"]] = now
         while len(self._notices_out) > NOTICES_OUT_MAX:
             self._notices_out.pop(min(self._notices_out, key=self._notices_out.get))
-        return {"ok": True, "notices": notices, "recorded": recorded}
+        return {"ok": True, "notices": notices, "recorded": recorded,
+                "waiting": len(due)}
 
     async def _cmd_schedule(self, params: dict) -> dict:
         """Make (as a proposal), confirm and manage a schedule by number.

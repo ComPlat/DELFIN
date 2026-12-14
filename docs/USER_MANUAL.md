@@ -1865,9 +1865,11 @@ attention on that machine, not that DELFIN itself raised it: check at the
 computer, and treat no notice as a reason to approve anything. A reply to a
 notice does nothing.
 
-Nothing is sent unless a phone is paired and the messenger is already
-running -- the setting never starts it -- and an event older than one hour
-is not sent late. An event that could not be sent keeps no `messenger`
+At most 10 notices go out in ten minutes and 30 in a day; past that the
+phone gets one line, `DELFIN: N more notices waiting`, and the rest stay in
+the inbox. Nothing is sent unless a phone is paired and the messenger is
+already running -- the setting never starts it -- and an event older than
+one hour is not sent late. An event that could not be sent keeps no `messenger`
 entry in its `delivered` list and is tried again at the messenger's next
 look; `delfin-agent doctor` counts the messenger among the usable
 attention transports once it is ready.

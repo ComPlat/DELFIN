@@ -185,6 +185,10 @@ MESSENGER_ID_RE = re.compile(r"att-[0-9a-f]{1,16}-[0-9a-f]{6}")
 MESSENGER_FOOTER = "Notice only. A reply here approves nothing."
 # A record dated further ahead than this is not a record of this inbox.
 _MESSENGER_CLOCK_SLACK_S = 60.0
+# An inbox larger than this is not read for the messenger at all: the
+# gateway looks every few seconds, and a file someone grew must not turn
+# each look into a long parse. (The inbox prunes itself far below this.)
+_MESSENGER_MAX_INBOX_BYTES = 8 * 1024 * 1024
 
 # Handle of the most recent notify_command worker thread (tests join it;
 # production ignores it — the thread is a daemon and never blocks emit).
@@ -481,6 +485,17 @@ def _messenger_created_at(event: dict, now: float) -> Optional[float]:
     return float(created)
 
 
+def _messenger_inbox_readable() -> bool:
+    """Whether the inbox is small enough to read for the messenger (a
+    missing file is: it is empty). Looks at the size only."""
+    try:
+        return _inbox_path().stat().st_size <= _MESSENGER_MAX_INBOX_BYTES
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
 def _messenger_status(cfg: dict) -> tuple[bool, str]:
     """(ready, detail) of the messenger transport. Probe only: reads the
     pairing store and looks for the bridge socket; it connects to nothing
@@ -500,19 +515,22 @@ def _messenger_status(cfg: dict) -> tuple[bool, str]:
     if not running:
         return False, ("enabled and paired, but the messenger is not running "
                        "(no bridge socket)")
+    if not _messenger_inbox_readable():
+        return False, ("enabled, but the attention inbox is larger than "
+                       f"{_MESSENGER_MAX_INBOX_BYTES // (1024 * 1024)} MB: not read")
     return True, "enabled, owner phone paired, messenger running"
 
 
 def messenger_outbox(settings: dict | None = None, *,
-                     limit: int = _MESSENGER_BATCH) -> list[dict]:
+                     limit: Optional[int] = _MESSENGER_BATCH) -> list[dict]:
     """What is due for the owner's phone: ``[{"id", "text"}]``, oldest
-    first, at most ``limit``.
+    first, at most ``limit`` (None: all of it).
 
     Empty -- and the inbox is not even read -- unless
     ``agent.attention.messenger`` is true AND the messenger is already
-    paired and running (``_messenger_status``). A messenger that is down
-    is never started from here; the events stay undelivered. Never
-    raises."""
+    paired and running AND the inbox is below its size bound
+    (``_messenger_status``). A messenger that is down is never started
+    from here; the events stay undelivered. Never raises."""
     try:
         cfg = attention_settings(settings)
         if not _messenger_status(cfg)[0]:
@@ -529,34 +547,45 @@ def messenger_outbox(settings: dict | None = None, *,
                 continue
             if not _messenger_wanted(ev, cfg):
                 continue
-            due.append(ev)
-        due.sort(key=_created_at)
-        out = []
-        for ev in due:
             text = messenger_text(ev)
-            if text and len(out) < max(0, int(limit)):
-                out.append({"id": str(ev["id"]), "text": text})
-        return out
+            if text:
+                due.append((created, {"id": ev["id"], "text": text}))
+        due.sort(key=lambda pair: pair[0])
+        out = [notice for _, notice in due]
+        return out if limit is None else out[:max(0, int(limit))]
     except Exception:
         return []
 
 
 def messenger_delivered(ids, settings: dict | None = None) -> int:
     """Record that the gateway sent these events to the phone; returns how
-    many were noted. Nothing is recorded while the transport is off, for
-    an id the inbox does not hold, or for an event that is no longer
-    pending (answered or dismissed meanwhile). Never raises."""
+    many were noted. All of them in ONE locked read and write of the
+    inbox. Nothing is recorded while the transport is off, for an id the
+    inbox does not hold, or for an event that is no longer pending
+    (answered or dismissed meanwhile); an inbox above its size bound is
+    not read. Never raises."""
     try:
         if not attention_settings(settings).get("messenger"):
             return 0
         wanted = {i for i in ids or []
                   if isinstance(i, str) and MESSENGER_ID_RE.fullmatch(i)}
-        known = {ev.get("id") for ev in _load_events()
-                 if ev.get("status") == "pending"
-                 and isinstance(ev.get("id"), str)} & wanted
-        for event_id in sorted(known):
-            _record_delivery(event_id, ["messenger"])
-        return len(known)
+        if not wanted or not _messenger_inbox_readable():
+            return 0
+        noted = 0
+        with _inbox_locked():
+            events = _load_events()
+            for ev in events:
+                if ev.get("id") not in wanted or ev.get("status") != "pending":
+                    continue
+                names = [n for n in (ev.get("delivered") or []) if isinstance(n, str)]
+                if "messenger" not in names:
+                    names.append("messenger")
+                ev["delivered"] = names
+                wanted.discard(ev["id"])        # a repeated id line counts once
+                noted += 1
+            if noted:
+                _write_events(events)
+        return noted
     except Exception:
         return 0
 
