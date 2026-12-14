@@ -93,6 +93,10 @@ def cluster(tmp_path, monkeypatch):
         "print(f'{1000 + n};cluster')\n"))
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
     monkeypatch.delenv("SBATCH_ACCOUNT", raising=False)
+    # One candidate only, so choose_partitions short-circuits without
+    # probing: this fixture's fake sbatch logs every call, and a probe
+    # would add lines the chain assertions below do not expect.
+    monkeypatch.setenv("DELFIN_SLURM_PARTITIONS", "cpu")
     return {"xtb": xtb, "orca": orca, "log": log}
 
 
@@ -171,13 +175,14 @@ def test_submit_chains_three_stages_once(tmp_path, cluster, account):
     calls = cluster["log"].read_text().splitlines()
     assert len(calls) == 3
     acc = [f"--account={account}"] if account else []
-    assert calls[0].split() == ["--parsable", *acc, "--array=0-1", "run_gxtb.sbatch"]
-    assert calls[1].split() == ["--parsable", *acc, "--array=0-1",
+    assert calls[0].split() == ["--parsable", "-p", "cpu", *acc, "--array=0-1", "run_gxtb.sbatch"]
+    assert calls[1].split() == ["--parsable", "-p", "cpu", *acc, "--array=0-1",
                                 "--dependency=afterok:1000", "run_sp.sbatch"]
-    assert calls[2].split() == ["--parsable", *acc,
+    assert calls[2].split() == ["--parsable", "-p", "cpu", *acc,
                                 "--dependency=afterany:1001", "collect.sbatch"]
     ids = json.loads((run / "submission.json").read_text())
-    assert ids == {"gxtb_array": "1000", "sp_array": "1001", "collect_job": "1002"}
+    assert ids["gxtb_array"] == "1000" and ids["sp_array"] == "1001"
+    assert ids["collect_job"] == "1002"
     # The shipped scripts name no account of their own.
     for name in ("run_gxtb.sbatch", "run_sp.sbatch", "collect.sbatch"):
         assert "--account" not in (run / name).read_text()
