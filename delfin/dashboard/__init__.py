@@ -963,7 +963,7 @@ def create_dashboard(backend='auto', calc_dir=None, orca_base=None, *,
             ctx.tabs_widget.add_class(DASHBOARD_TABS_CLASS)
             for i, title in enumerate(titles):
                 ctx.tabs_widget.set_title(i, title)
-        elif selected_index is not None:
+        else:
             hand_over_tabs(ctx.tabs_widget, children, titles, selected_index)
         ctx.tab_indices = {title: i for i, title in enumerate(titles)}
         ctx.tab_indices_title_of = (

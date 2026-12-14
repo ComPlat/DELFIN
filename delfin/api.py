@@ -3862,13 +3862,6 @@ def describe_tool(name: str) -> dict:
 # the live registry equal. Nothing is imported at module scope: delfin.api is
 # imported by the CLI and the tool dispatch, where importing the dashboard
 # would pull ipywidgets in for every command.
-def _widget_catalog() -> list[dict]:
-    """The agent-facing catalogue of /ui-controllable controls."""
-    from delfin.dashboard.control_vocabulary import catalog
-    return catalog()
-
-
-
 def list_dashboard_widgets(tab: str = "") -> list[dict]:
     """Return the catalogue of /ui-controllable widgets.
 
