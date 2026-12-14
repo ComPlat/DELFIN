@@ -713,8 +713,16 @@ rewrite_mlips_shebangs() {
             # (and keeps its mode, which a rewrite must not cost it).
             if head -n 2 "$script" | tail -n 1 \
                 | grep -q "^'''exec' \(${src_venv}\|${src_real}\)/bin/python "; then
+                # The cause is kept, not silenced: sed failing here means this
+                # script keeps running from the source tree, which is precisely
+                # what the long-shebang rewrite exists to prevent. `continue`
+                # stays (one unreadable script must not abort the copy), but it
+                # is no longer invisible.
                 sed "2s|^'''exec' \(${src_venv}\|${src_real}\)/bin/python |'''exec' ${staged_venv}/bin/python |" \
-                    "$script" > "$script.delfin-staged" 2>/dev/null || continue
+                    "$script" > "$script.delfin-staged" 2>/dev/null || {
+                        echo "WARNING: could not rewrite the long shebang of $(basename "$script"), it still runs from $src_venv."
+                        continue
+                    }
                 if ! cmp -s "$script" "$script.delfin-staged" 2>/dev/null; then
                     mv -f "$script.delfin-staged" "$script" 2>/dev/null || true
                 fi
