@@ -1838,6 +1838,22 @@ runs, budget warnings. A row says what it is about, what it needs, where
 (its folder, `open on <node>` when another process has its session open,
 the machine when it is not this one) and how old it is.
 
+Attention events can also go to your paired phone. This is off by default;
+`agent.attention.messenger: true` in the settings switches it on. The
+messenger then sends each event once to the owner's verified phone, as one
+short message: kind, title, machine and the item's id -- no detail text, no
+command, no folder, with home paths replaced and credentials masked. By
+default only the urgent kinds go out (a question, confirmation or plan that
+waits, a security alert, a failed run);
+`agent.attention.messenger_min_severity: "normal"` sends every kind, and
+`agent.attention.messenger_kinds` (a list of kinds) names exactly which.
+Nothing is sent unless a phone is paired and the messenger is already
+running -- the setting never starts it -- and an event older than one hour
+is not sent late. An event that could not be sent keeps no `messenger`
+entry in its `delivered` list and is tried again at the messenger's next
+look; `delfin-agent doctor` counts the messenger among the usable
+attention transports once it is ready.
+
 | Key | In the agent view |
 |-----|-------------------|
 | ↑ ↓ | select |

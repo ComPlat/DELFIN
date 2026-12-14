@@ -32,6 +32,11 @@ Commands (one JSON object per line, both ways):
                                              enabled for the messenger
     {"cmd": "schedules", "after"?}        -> the user's schedules and the runs
                                             recorded after ``after``
+    {"cmd": "notices", "sent"?}           -> the attention events due for the
+                                            owner's phone (opt-in setting
+                                            agent.attention.messenger; empty
+                                            when off); ``sent``: the ids the
+                                            gateway delivered, comma-joined
     {"cmd": "approvals"}                  -> every pending approval of the
                                             service's sessions, numbered,
                                             with the check to answer with
@@ -111,6 +116,7 @@ COMMANDS = {
     "create": {"name": "string?", "worktree": "boolean?"},
     "merge": {"path": "string"},
     "schedules": {"after": "string?"},
+    "notices": {"sent": "string?"},
     "schedule": {"action": "string", "id": "string?", "text": "string?",
                  "session": "string?", "check": "string?"},
     "profile": {"session": "string?", "workspace": "string?",
@@ -141,7 +147,7 @@ PERSON_FIELD = "person"
 
 #: Commands a person's context refuses: schedules and freedom profiles stay
 #: the account owner's (they are one store per account today).
-OWNER_ONLY = frozenset({"schedules", "schedule", "profile"})
+OWNER_ONLY = frozenset({"schedules", "schedule", "profile", "notices"})
 
 #: Schedules made from the phone per window of CREATE_WINDOW_S.
 SCHEDULE_LIMIT = 5
@@ -1620,6 +1626,21 @@ class Bridge:
             rows.pop()
         reply["last"] = runs[-1]["seq"] if runs else (after if after else head)
         return reply
+
+    async def _cmd_notices(self, params: dict) -> dict:
+        """The attention events due for the owner's phone, as short
+        redacted texts (delfin.agent.attention.messenger_outbox); first
+        the ids in ``sent`` are recorded as delivered. Reads the inbox
+        file only: no service is asked or started. The bridge names no
+        recipient: the gateway sends to the owner's phone of its own
+        pairing store."""
+        from delfin.agent import attention
+        sent = [s for s in str(params.get("sent") or "").split(",") if s][:20]
+        recorded = attention.messenger_delivered(sent) if sent else 0
+        red = self._redactor()
+        notices = [{"id": n["id"], "text": red.text(_truncate(n["text"], 300))}
+                   for n in attention.messenger_outbox()]
+        return {"ok": True, "notices": notices, "recorded": recorded}
 
     async def _cmd_schedule(self, params: dict) -> dict:
         """Make (as a proposal), confirm and manage a schedule by number.

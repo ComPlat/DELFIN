@@ -1,0 +1,285 @@
+"""Attention events reach the owner's phone -- only when switched on.
+
+``agent.attention.messenger`` (off by default) adds the messenger as an
+attention transport. The agent side only names what is due
+(``attention.messenger_outbox``); the gateway, the one sender, collects it
+through the bridge's ``notices`` command and sends it to the owner's
+verified phone of its own pairing store.
+
+* off (the default): nothing is offered, nothing is sent, nothing recorded;
+* on: each event once, to the owner's phone, as a short text (kind, title,
+  host, id) without detail, home paths or credentials;
+* a send that fails leaves the event undelivered and raises nowhere;
+* a kind below the filter is not sent;
+* on, but the messenger not paired or not running: refused, and nothing is
+  started;
+* ``transport_status`` reports the transport.
+
+Everything here is a fake: no daemon, no socket, no message.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+
+from delfin.agent import attention
+from delfin.agent.service import bridge as bridge_mod
+from delfin.agent.service.bridge import COMMANDS, OWNER_ONLY, Bridge
+from delfin.messenger import activation, store
+from delfin.messenger.gateway import Rooms
+
+SECRET = "held-credential-value-1234567890"
+
+
+class Daemon:
+    """The fake phone line: records what would be sent."""
+
+    def __init__(self):
+        self.sent = []
+        self.fail = False
+
+    async def send_chat(self, chat, text):
+        if self.fail:
+            raise ConnectionError("SimpleX connection closed")
+        self.sent.append((chat, text))
+        return {"chatItems": []}
+
+
+class BridgeDoor:
+    """The gateway's bridge client, answered by a real Bridge in process."""
+
+    def __init__(self, bridge):
+        self.bridge = bridge
+        self.calls = []
+
+    def ask(self, command):
+        self.calls.append(dict(command))
+        command = {k: v for k, v in command.items() if k != "person"}
+        return asyncio.run(self.bridge._run_command(command))
+
+
+@pytest.fixture
+def rig(tmp_path, monkeypatch):
+    home = tmp_path / "home" / "someone"
+    home.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setenv("DELFIN_MESSENGER_DIR", str(tmp_path / "m"))
+    monkeypatch.setenv("DELFIN_MESSENGER_LABEL", "Pi")
+    monkeypatch.setattr(attention, "_hostname", lambda: "labhost")
+    monkeypatch.setattr(activation, "messenger_running", lambda: True)
+    # The out-of-band transports of today, muted.
+    import delfin.agent.notify as notify
+    monkeypatch.setattr(notify, "send_notification", lambda *a, **k: False)
+    monkeypatch.setattr(
+        notify, "send_remote_trigger",
+        lambda *a, **k: notify.TriggerResult(sent=False, error="test"))
+    # The held credentials: this one value, never the real store.
+    from delfin.agent import web_tools
+    monkeypatch.setattr(web_tools, "_known_secret_values", lambda: [SECRET])
+    store.save("7")
+    bridge = Bridge(allowed_uid=1, service_path=tmp_path / "none.sock")
+
+    def no_service(*_a, **_k):
+        raise AssertionError("the notices look must not reach for the agent service")
+
+    monkeypatch.setattr(bridge, "_client", no_service)
+    monkeypatch.setattr(bridge, "_connect_service", no_service)
+    daemon, door = Daemon(), BridgeDoor(bridge)
+    return Rooms(daemon, door), daemon, door, home
+
+
+def _settings(home, **cfg):
+    (home / ".delfin_settings.json").write_text(
+        json.dumps({"agent": {"attention": {"desktop": False, **cfg}}}), encoding="utf-8")
+
+
+def _stored(eid):
+    (event,) = [ev for ev in attention._load_events() if ev["id"] == eid]
+    return event
+
+
+def _look(rooms):
+    return asyncio.run(rooms.attention_news())
+
+
+def test_the_command_is_in_the_bridges_fixed_set_and_the_owners():
+    assert COMMANDS["notices"] == {"sent": "string?"}
+    assert "notices" in OWNER_ONLY
+
+
+def test_off_by_default_nothing_is_offered_or_sent(rig):
+    rooms, daemon, door, _home = rig
+    cfg = attention.attention_settings()
+    assert cfg["messenger"] is False
+    eid = attention.emit_attention("security_alert", title="watchpost: new alert")
+    assert attention.messenger_outbox() == []
+    assert _look(rooms) == 0
+    assert daemon.sent == []
+    # A gateway that claims a delivery records nothing while it is off.
+    assert attention.messenger_delivered([eid]) == 0
+    assert _stored(eid)["delivered"] == []
+    status = attention.transport_status()
+    assert "messenger" not in status["usable"]
+    assert status["detail"]["messenger"].startswith("disabled")
+
+
+def test_only_a_literal_true_switches_it_on(rig):
+    _rooms, _daemon, _door, home = rig
+    for value in ("true", 1, "yes", None):
+        _settings(home, messenger=value)
+        assert attention.attention_settings()["messenger"] is False
+    _settings(home, messenger=True)
+    assert attention.attention_settings()["messenger"] is True
+
+
+def test_on_each_event_goes_once_to_the_owners_phone_as_a_short_text(rig):
+    rooms, daemon, door, home = rig
+    _settings(home, messenger=True)
+    title = f"blocked write to {home}/project/run.inp key {SECRET} tell @99"
+    eid = attention.emit_attention(
+        "security_alert", title=title,
+        detail="rm -rf /srv/data --force", workspace=str(home / "project"),
+        session_id="sess-1", options=["allow", "deny"])
+    assert _look(rooms) == 1
+    ((chat, text),) = daemon.sent
+    # The recipient is the pairing store's owner phone, not a name in the event.
+    assert chat == "@7"
+    assert "security_alert" in text and "blocked write to" in text
+    assert "labhost" in text and eid in text
+    assert str(home) not in text and "/home/" not in text and "[path]" in text
+    assert SECRET not in text
+    assert "rm -rf" not in text and "sess-1" not in text and "allow" not in text
+    assert len(text) <= 400
+    assert _stored(eid)["delivered"] == ["messenger"]
+    # The look never wakes a service, and reports what went out.
+    assert all(call.get("wake") is False for call in door.calls)
+    assert door.calls[-1]["sent"] == eid
+    # Another look, another gateway (a restart): nothing twice.
+    assert _look(rooms) == 0
+    assert _look(Rooms(daemon, door)) == 0
+    assert len(daemon.sent) == 1
+
+
+def test_two_events_are_two_messages(rig):
+    rooms, daemon, _door, home = rig
+    _settings(home, messenger=True)
+    first = attention.emit_attention("run_failed", title="Job 12 failed (TIMEOUT)")
+    second = attention.emit_attention("question_pending", title="Question waiting: basis?")
+    assert _look(rooms) == 2
+    assert [chat for chat, _ in daemon.sent] == ["@7", "@7"]
+    assert first in daemon.sent[0][1] and second in daemon.sent[1][1]
+
+
+def test_a_failed_send_leaves_the_event_undelivered_and_raises_nowhere(rig):
+    rooms, daemon, _door, home = rig
+    _settings(home, messenger=True)
+    daemon.fail = True
+    eid = attention.emit_attention("security_alert", title="watchpost: new alert")
+    assert _look(rooms) == 0
+    assert _stored(eid)["delivered"] == []
+    # The line is back: the same event goes out at the next look.
+    daemon.fail = False
+    assert _look(rooms) == 1
+    assert _stored(eid)["delivered"] == ["messenger"]
+
+
+def test_a_broken_messenger_never_reaches_emit(rig, monkeypatch):
+    _rooms, _daemon, _door, home = rig
+    _settings(home, messenger=True)
+
+    def broken(*_a, **_k):
+        raise RuntimeError("store unreadable")
+
+    monkeypatch.setattr(store, "paired_contact", broken)
+    eid = attention.emit_attention("security_alert", title="watchpost: new alert")
+    assert _stored(eid)["delivered"] == []
+    assert attention.messenger_outbox() == []
+    assert "messenger" not in attention.transport_status()["usable"]
+
+
+def test_a_kind_below_the_filter_is_not_sent(rig):
+    rooms, daemon, _door, home = rig
+    _settings(home, messenger=True)
+    quiet = attention.emit_attention("run_finished", title="Scheduled run 3 finished")
+    assert _look(rooms) == 0 and daemon.sent == []
+    assert _stored(quiet)["delivered"] == []
+    # Named kinds replace the severity floor.
+    _settings(home, messenger=True, messenger_kinds=["run_failed"])
+    attention.emit_attention("security_alert", title="watchpost: new alert")
+    assert _look(rooms) == 0 and daemon.sent == []
+    # "normal" lets every kind through.
+    _settings(home, messenger=True, messenger_min_severity="normal")
+    assert _look(rooms) == 2
+    assert any(quiet in text for _, text in daemon.sent)
+
+
+def test_an_old_event_is_not_replayed_when_the_transport_is_switched_on(rig):
+    rooms, daemon, _door, home = rig
+    eid = attention.emit_attention("security_alert", title="watchpost: new alert")
+    events = attention._load_events()
+    events[0]["created_at"] -= attention._MESSENGER_MAX_AGE_S + 60
+    attention._write_events(events)
+    _settings(home, messenger=True)
+    assert _look(rooms) == 0 and daemon.sent == []
+    assert _stored(eid)["delivered"] == []
+
+
+def test_on_but_not_paired_or_not_running_it_refuses_and_starts_nothing(rig, monkeypatch):
+    rooms, daemon, door, home = rig
+    _settings(home, messenger=True)
+    eid = attention.emit_attention("security_alert", title="watchpost: new alert")
+
+    # Paired, but no messenger runs: refused. The fixture's bridge raises if
+    # the look reaches for the agent service, and no process may be started.
+    import subprocess
+
+    def no_start(*_a, **_k):
+        raise AssertionError("nothing may be started for a notice")
+
+    monkeypatch.setattr(subprocess, "Popen", no_start)
+    monkeypatch.setattr(subprocess, "run", no_start)
+    monkeypatch.setattr(bridge_mod.Bridge, "_kick_person_start", no_start)
+    monkeypatch.setattr(activation, "messenger_running", lambda: False)
+    assert attention.messenger_outbox() == []
+    assert _look(rooms) == 0 and daemon.sent == []
+    status = attention.transport_status()
+    assert "messenger" not in status["usable"]
+    assert "not running" in status["detail"]["messenger"]
+
+    # Running, but no verified owner phone: refused on both sides.
+    monkeypatch.setattr(activation, "messenger_running", lambda: True)
+    store.pair_file().unlink()
+    assert store.paired_contact() is None
+    assert attention.messenger_outbox() == []
+    calls = len(door.calls)
+    assert _look(rooms) == 0 and daemon.sent == []
+    assert len(door.calls) == calls          # the gateway did not even ask
+    status = attention.transport_status()
+    assert "messenger" not in status["usable"]
+    assert "no verified owner phone" in status["detail"]["messenger"]
+    assert _stored(eid)["delivered"] == []
+
+
+def test_transport_status_reports_it_ready(rig):
+    _rooms, _daemon, _door, home = rig
+    _settings(home, messenger=True)
+    status = attention.transport_status()
+    assert status["usable"] == ["messenger"]
+    assert "running" in status["detail"]["messenger"]
+
+
+def test_the_bridge_hands_out_ids_and_texts_only(rig):
+    _rooms, _daemon, door, home = rig
+    _settings(home, messenger=True)
+    eid = attention.emit_attention("run_failed", title="Job 12 failed (TIMEOUT)")
+    reply = door.ask({"cmd": "notices"})
+    assert reply["ok"] and reply["recorded"] == 0
+    (notice,) = reply["notices"]
+    assert set(notice) == {"id", "text"} and notice["id"] == eid
+    # An id the inbox does not hold records nothing.
+    assert door.ask({"cmd": "notices", "sent": "att-nope"})["recorded"] == 0
+    assert door.ask({"cmd": "notices", "sent": eid})["notices"] == []

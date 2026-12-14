@@ -20,7 +20,12 @@ the moment must not be lost in scrollback. This module provides:
             notify_command`` — run detached (daemon thread, 5 s cap,
             argv list, never ``shell=True``) with the event title as
             the final argument, so users can wire desktop/matrix/email
-            notifiers of their own.
+            notifiers of their own,
+          * opt-in, the owner's paired phone
+            (``agent.attention.messenger``, off by default). Nothing is
+            sent from here: the messenger gateway is the one sender, and
+            it collects what is due through the bridge's ``notices``
+            command (``messenger_outbox`` / ``messenger_delivered``).
 
   - The INBOX: ``list_pending()`` / ``resolve()`` / ``drain_resolved()``.
         Pending events survive process restarts (file-backed).
@@ -139,7 +144,17 @@ _ACKED_MAX_AGE_S = 14 * 86400
 _MAX_NON_PENDING = 500
 
 # Transport names recorded on an event / reported by transport_status().
-TRANSPORTS = ("desktop", "webhook", "hook")
+TRANSPORTS = ("desktop", "webhook", "hook", "messenger")
+
+# The messenger transport (opt-in). An event older than this is no longer
+# offered to the phone -- switching the transport on, or a gateway that
+# comes back after a night, must not replay a backlog -- and it then stays
+# without "messenger" in its ``delivered`` list.
+_MESSENGER_MAX_AGE_S = 3600.0
+# Events handed out per look of the gateway (it looks every few seconds).
+_MESSENGER_BATCH = 5
+_MESSENGER_SEVERITIES = ("normal", "urgent")
+_MESSENGER_TITLE_CHARS = 120
 
 # Handle of the most recent notify_command worker thread (tests join it;
 # production ignores it — the thread is a daemon and never blocks emit).
@@ -334,10 +349,140 @@ def attention_settings(settings: dict | None = None) -> dict:
         except Exception:
             settings = {}
     cfg = ((settings or {}).get("agent") or {}).get("attention") or {}
+    severity = str(cfg.get("messenger_min_severity", "") or "").strip().lower()
+    kinds = cfg.get("messenger_kinds")
     return {
         "notify_command": str(cfg.get("notify_command", "") or ""),
         "desktop": bool(cfg.get("desktop", True)),
+        # Opt-in, and only a literal true switches it on: a mistyped value
+        # must not start sending to a phone.
+        "messenger": cfg.get("messenger") is True,
+        "messenger_min_severity": (severity if severity in _MESSENGER_SEVERITIES
+                                   else "urgent"),
+        "messenger_kinds": ([str(k) for k in kinds if str(k) in ATTENTION_KINDS]
+                            if isinstance(kinds, (list, tuple)) else []),
     }
+
+
+# ---------------------------------------------------------------------------
+# The messenger transport: an outbox the gateway collects
+# ---------------------------------------------------------------------------
+#
+# This module never sends to a phone, holds no recipient, opens no socket
+# and starts no process. The gateway (delfin.messenger.gateway) is the one
+# sender; every few seconds it asks the bridge for what is due
+# (``messenger_outbox``), sends each text to the owner's verified phone
+# from its own pairing store, and reports the ids that went out
+# (``messenger_delivered``). So emit_attention neither waits for the
+# messenger nor can fail because of it, and an event the gateway could not
+# send keeps a ``delivered`` list without "messenger".
+
+def _messenger_wanted(event: dict, cfg: dict) -> bool:
+    """Whether the settings let this event go to the phone: one of
+    ``messenger_kinds`` when that list is set, else at least
+    ``messenger_min_severity`` ("urgent": blocking kinds, security alerts
+    and failed runs; "normal": every kind)."""
+    kind = str(event.get("kind", ""))
+    kinds = cfg.get("messenger_kinds") or []
+    if kinds:
+        return kind in kinds
+    if cfg.get("messenger_min_severity", "urgent") == "normal":
+        return kind in ATTENTION_KINDS
+    return kind in _URGENT_KINDS
+
+
+def messenger_text(event: dict) -> str:
+    """The short text for the phone: kind, title, host, id. Nothing else
+    of the event leaves -- not its detail, options, workspace or session --
+    and a home path inside the title is replaced. Credentials are masked
+    by the bridge's redactor, as for everything it hands the gateway."""
+    title = " ".join(str(event.get("title", "")).split())
+    try:
+        from delfin.agent.output_guard import home_paths_in
+        hits = home_paths_in(title, home=str(Path.home()))
+        for hit in sorted(set(hits), key=len, reverse=True):
+            title = title.replace(hit, "[path]")
+    except Exception:
+        # Fail closed: a title that could not be checked is not sent.
+        title = ""
+    if len(title) > _MESSENGER_TITLE_CHARS:
+        title = title[:_MESSENGER_TITLE_CHARS - 1] + "…"
+    kind = str(event.get("kind", ""))
+    head = f"DELFIN {kind}: {title}" if title else f"DELFIN {kind}"
+    host = str(event.get("host", "") or "")[:64]
+    ident = str(event.get("id", ""))[:64]
+    return head + "\n" + " · ".join(p for p in (host, ident) if p)
+
+
+def _messenger_status(cfg: dict) -> tuple[bool, str]:
+    """(ready, detail) of the messenger transport. Probe only: reads the
+    pairing store and looks for the bridge socket; it connects to nothing
+    and starts nothing."""
+    if not cfg.get("messenger"):
+        return False, "disabled (agent.attention.messenger = false)"
+    try:
+        from delfin.messenger import activation, store
+        paired = store.paired_contact() is not None
+        running = activation.messenger_running()
+    except Exception as exc:
+        return False, ("enabled, but the messenger cannot be probed "
+                       f"({type(exc).__name__})")
+    if not paired:
+        return False, ("enabled, but no verified owner phone is visible to "
+                       "this account")
+    if not running:
+        return False, ("enabled and paired, but the messenger is not running "
+                       "(no bridge socket)")
+    return True, "enabled, owner phone paired, messenger running"
+
+
+def messenger_outbox(settings: dict | None = None, *,
+                     limit: int = _MESSENGER_BATCH) -> list[dict]:
+    """What is due for the owner's phone: ``[{"id", "text"}]``, oldest
+    first, at most ``limit``.
+
+    Empty -- and the inbox is not even read -- unless
+    ``agent.attention.messenger`` is true AND the messenger is already
+    paired and running (``_messenger_status``). A messenger that is down
+    is never started from here; the events stay undelivered. Never
+    raises."""
+    try:
+        cfg = attention_settings(settings)
+        if not _messenger_status(cfg)[0]:
+            return []
+        now = time.time()
+        due = []
+        for ev in _load_events():
+            if ev.get("status") != "pending" or not ev.get("id"):
+                continue
+            if "messenger" in (ev.get("delivered") or []):
+                continue
+            if now - _created_at(ev) > _MESSENGER_MAX_AGE_S:
+                continue
+            if not _messenger_wanted(ev, cfg):
+                continue
+            due.append(ev)
+        due.sort(key=_created_at)
+        return [{"id": str(ev["id"]), "text": messenger_text(ev)}
+                for ev in due[:max(0, int(limit))]]
+    except Exception:
+        return []
+
+
+def messenger_delivered(ids, settings: dict | None = None) -> int:
+    """Record that the gateway sent these events to the phone; returns how
+    many were noted. Nothing is recorded while the transport is off, or
+    for an id the inbox does not hold. Never raises."""
+    try:
+        if not attention_settings(settings).get("messenger"):
+            return 0
+        wanted = {str(i) for i in ids or [] if i}
+        known = {str(ev.get("id")) for ev in _load_events()} & wanted
+        for event_id in sorted(known):
+            _record_delivery(event_id, ["messenger"])
+        return len(known)
+    except Exception:
+        return 0
 
 
 def _run_notify_command(command: str, title: str) -> Optional[threading.Thread]:
@@ -438,6 +583,10 @@ def transport_status(settings: dict | None = None) -> dict:
         else:
             detail["hook"] = f"{argv[0]}"
             usable.append("hook")
+
+    ready, detail["messenger"] = _messenger_status(cfg)
+    if ready:
+        usable.append("messenger")
     return {"usable": usable, "detail": detail}
 
 
