@@ -436,38 +436,23 @@ def _redact(text: str, secrets=()) -> str:
     return re.sub(r"/home/[^/\s\"'`]*", "<home>", text)
 
 
-def _swarm_settings() -> dict:
-    """``agent.swarm`` as the operator wrote it, through the gate's one reader.
-
-    ``wave.settings()`` drops every key ``_DEFAULTS`` does not name, and
-    ``test_python_by_repo`` is not one of them, so it is read here the way
-    ``land._swarm_settings`` reads it. Deliberately the gate's reader and not a
-    second copy: the land gate and a real run must resolve a repository's
-    interpreter from the same file the same way.
-    """
-    try:
-        from . import land
-        return land._swarm_settings()
-    except Exception:  # fail-closed where it is used: {} is 'no repository is mapped'
-        return {}
-
-
 def probe_python(repo) -> str:
     """The interpreter a probe of *repo* resolves ``python`` to, or "" for
     none of its own (then DELFIN's, which is what every probe had).
 
-    The setting is ``agent.swarm.test_python_by_repo`` -- ``{repository path:
-    interpreter}`` -- the SAME key and the same meaning ``land_routes.
-    test_python`` gives it for the land gate: a repository the mapping names
-    gets its own interpreter, every other repository, DELFIN's own included,
-    keeps DELFIN's. Not a second mapping, and not a second meaning; when
-    #1229 lands, ``land_routes.test_python`` can answer through this function
-    instead of resolving the same setting again.
+    ONE resolver: the gate's own ``land_routes.test_python`` answers which
+    interpreter a repository's tests run on (the ``agent.swarm.
+    test_python_by_repo`` mapping, defaulting to ``land.PYCI``). This function
+    only translates that answer into what the probe's environment needs: the
+    interpreter when the mapping names one for *repo*, and "" when it does not
+    -- because "" is the signal :func:`_probe_env` reads as "leave the PATH
+    exactly as it was", and prepending DELFIN's own interpreter directory to a
+    PATH that already begins with it would be a change for every existing run.
 
     The repository of a member's linked WORKTREE is its git common
     directory's parent, so a mapping written for the checkout answers for the
-    wave's worktree too. Read through ``safe_git``: the worktree belongs to a
-    member and its configuration names programs.
+    wave's worktree too -- that resolution lives in ``land_routes.test_python``
+    and is not repeated here.
 
     The interpreter has to be reachable INSIDE the cage: under the worktree
     (bound read-write) or outside every hidden home (the cage binds an
@@ -475,28 +460,10 @@ def probe_python(repo) -> str:
     home directory is not visible there, and the probe's ``python`` then
     fails -- the cage's rule, unchanged by this.
     """
-    by_repo = _swarm_settings().get("test_python_by_repo")
-    if not isinstance(by_repo, dict) or not by_repo:
-        return ""                       # an unset mapping asks git nothing
-    try:
-        from delfin.agent import safe_git
-        got = safe_git.run(["rev-parse", "--path-format=absolute",
-                            "--git-common-dir"], str(repo), timeout=60)
-    except Exception:                   # fail-closed: "" is DELFIN's, the answer before this
-        return ""
-    common = (got.stdout or "").strip() if got.returncode == 0 else ""
-    if not common:
-        return ""
-    root = Path(common).resolve()
-    root = root.parent if root.name == ".git" else root
-    for path, python in by_repo.items():
-        try:
-            named = Path(str(path)).expanduser().resolve() == root
-        except (OSError, RuntimeError):
-            continue
-        if named and python:
-            return str(python)
-    return ""
+    from . import land, land_routes
+    answered = str(land_routes.test_python(repo) or "")
+    return "" if not answered or answered == str(land.PYCI) else answered
+
 
 
 def _probe_env(code: Path, python: str = "") -> dict:

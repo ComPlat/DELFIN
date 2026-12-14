@@ -116,7 +116,11 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(wave, "record", lambda run, kind, tid="", **d:
                         events.append({"run": run, "kind": kind, "id": tid, **d}))
     monkeypatch.setattr(wave, "_scoped", lambda argv, cfg: list(argv))
-    monkeypatch.setattr(land, "_swarm_settings", lambda: {"test_python_by_repo": mapping})
+    # The one resolver a real run asks is the gate's ``land_routes.test_python``,
+    # which reads the gate's settings SNAPSHOT (``land._S``) and defaults to
+    # ``land.PYCI``. Patch that snapshot, not a reader the resolver no longer
+    # consults: otherwise this fixture would measure its own stub.
+    monkeypatch.setattr(land, "_S", {"test_python_by_repo": mapping})
     monkeypatch.setattr(branch_cage, "run", cage)
 
     def go(*, probes: int = 1) -> list[dict]:
