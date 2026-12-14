@@ -54,6 +54,8 @@ and makes each of these four fail on the base with the ImportError it names.
 from __future__ import annotations
 
 import importlib
+import json
+from contextlib import contextmanager
 
 import pytest
 
@@ -68,6 +70,30 @@ def moved():
     as controls -- still run and are still reported.
     """
     return importlib.import_module("delfin.knowledge_api")
+
+
+def moved_module():
+    """``delfin.knowledge_api`` -- the moved section's own module."""
+    return moved()
+
+
+@contextmanager
+def with_card_store(cards, calc_description):
+    """``api.orca_check_input``, with the knowledge-card store supplied.
+
+    All 340 shipped cards are v1 statements (no ``applies`` condition), so the
+    card-matching branches they never reach are driven with cards of that
+    shape. Only the store lookup is supplied; the call is the real public
+    entry point and the answer is its real output.
+    """
+    import delfin.orca_knowledge as store
+
+    real = store.cards
+    store.cards = lambda **_kw: list(cards)
+    try:
+        yield api.orca_check_input(json.dumps(calc_description))
+    finally:
+        store.cards = real
 
 
 MOVED = [
@@ -309,3 +335,279 @@ def test_the_private_helper_is_resolved_in_the_new_modules_globals(monkeypatch):
     )
     assert out["n_pages_total"] == 1
     assert out["error"] == ""
+
+
+# ===========================================================================
+# 6. The moved code's own branches, asserted on their observable results
+#
+# A behaviour-preserving move cannot be proved by "the old path still works":
+# that is true before the move and after it. It is proved by watching the
+# moved lines behave, so that changing one fails a case here. Each case names
+# the ``delfin/knowledge_api.py`` line it pins and the output that changes
+# when that line does. Everything runs through the public functions the agent
+# calls; the card store is supplied where the shipped store has no card of
+# that shape (all 340 shipped cards are v1 statements).
+# ===========================================================================
+
+def test_the_suggestion_scorer_stops_at_the_first_disagreement():
+    """``_prefix_score``: the ``a != b`` break (line 342).
+
+    The score is capped at three, so a long agreement cannot separate "stop at
+    the mismatch" from "count on through it". A disagreeing FIRST character
+    can: continuing past it would still accumulate matches.
+    """
+    k = moved_module()
+    assert k._prefix_score("tightscf", "tightscf") == 3
+    assert k._prefix_score("t", "tightscf") == 1
+    assert k._prefix_score("xtightscf", "tightscf") == 0, (
+        "the scorer counted past a disagreeing first character"
+    )
+    assert k._prefix_score("", "tightscf") == 0
+
+
+def test_the_suggestion_scorer_stops_counting_at_three():
+    """``_prefix_score``: the ``n >= 3`` break (line 345).
+
+    ``tightscf`` against itself agrees on eight characters. Without the break
+    the score is eight; with it, three -- and a one-character agreement still
+    scores one, which keeps the break a cap rather than a constant.
+    """
+    k = moved_module()
+    assert k._prefix_score("tightscf", "tightscf") == 3, "the cap is gone"
+    assert k._prefix_score("tightsc", "tightscf") == 3
+    assert k._prefix_score("t", "tightscf") == 1, "the cap became a constant"
+
+
+def test_a_near_miss_offers_the_five_best_keywords_once_each():
+    """``orca_explain`` near-miss: ranking, five-entry cap, dedupe (312).
+
+    ``TightSC`` resolves to no record, so the near-miss branch runs. The set
+    and its order are both asserted: dropping the ``prefix > 0`` filter, the
+    dedupe or the ``[:5]`` cap changes this list.
+    """
+    out = api.orca_explain("TightSC")
+    assert out["found"] is False
+    assert out["word"] == "TightSC"
+    assert out["suggestions"] == [
+        "TIGHT-NEB-TS", "tightopt", "TightPNO", "tightscf",
+        "thr_printtsactiveatoms",
+    ], out["suggestions"]
+
+
+def test_a_near_miss_offers_nothing_when_no_keyword_shares_a_prefix():
+    """``orca_explain`` near-miss: the ``prefix > 0`` test (line 312).
+
+    ``1234567`` shares no leading character with any shipped keyword or alias,
+    so nothing scores above zero and the list is empty. With the test removed
+    the first five records come back instead.
+    """
+    out = api.orca_explain("1234567")
+    assert out["found"] is False
+    assert out["suggestions"] == [], out["suggestions"]
+
+
+def test_a_json_array_is_refused_because_it_is_not_a_description():
+    """``orca_check_input``: the ``dict`` refusal (line 386).
+
+    ``[]`` is valid JSON and even truthy, but it names no calculation. Without
+    the guard it reaches the empty-description branch and answers with a
+    different refusal, so the error text is what separates the two.
+    """
+    out = api.orca_check_input("[]")
+    assert out["ok"] is False
+    assert out["error"] == "calc_description must be a JSON object", out["error"]
+    assert out["findings"] == []
+    assert out["relevant_cards"] == []
+
+
+def test_a_description_that_names_no_calculation_is_refused():
+    """``orca_check_input``: the ``described`` refusal (line 407).
+
+    ``{}`` is an object that names no keyword, block, method or job. Answering
+    ``ok: true`` here would certify an input nobody checked -- the defect this
+    guard was written for, after a real run sent ``{}`` and was told it was
+    fine.
+    """
+    out = api.orca_check_input("{}")
+    assert out["ok"] is False
+    assert out["error"].startswith("calc_description names no keyword"), out["error"]
+    assert out["n_findings"] == 0
+
+
+def test_an_invented_keyword_is_one_error_naming_the_word():
+    """``_unknown_keywords``: the finding it builds (line 485).
+
+    A name no shipped record defines comes back as exactly one error finding
+    whose id is the lowercased word. This is the case that made ``ok: true``
+    on garbage impossible.
+    """
+    out = api.orca_check_input(json.dumps(
+        {"keywords": ["DefinitelyNotAKeyword"], "method_family": "dft"}))
+    assert out["ok"] is False, "an invented keyword was passed"
+    assert out["n_findings"] == 1, out["findings"]
+    finding = out["findings"][0]
+    assert finding["id"] == "unknown-keyword.definitelynotakeyword"
+    assert finding["kind"] == "unknown_keyword"
+    assert finding["severity"] == "error"
+    assert finding["keyword"] == "DefinitelyNotAKeyword"
+
+
+def test_numbers_and_qualified_keywords_are_never_accused():
+    """``_unknown_keywords``: the numeric guard and the paren split (465-467).
+
+    ``5000`` and ``300K`` are values, not keywords; ``CPCM(water)`` qualifies a
+    keyword the dictionary holds with a solvent name it does not. Both are
+    ordinary ORCA input, and reporting either as "cannot run as written" is the
+    false accusation these lines exist to prevent.
+    """
+    out = api.orca_check_input(json.dumps(
+        {"keywords": ["5000", "300K", "CPCM(water)", "TightSCF(water)"],
+         "method_family": "dft"}))
+    assert out["findings"] == [], out["findings"]
+    assert out["ok"] is True, out
+
+
+def test_a_repeated_keyword_is_checked_once():
+    """``_unknown_keywords``: the ``seen`` set (line 462).
+
+    The same word twice is one defect: one finding, not two. ``NotAKeyword``
+    and ``NotAKeyword<TAB>`` differ before trimming, so removing the ``seen``
+    test reports the word twice.
+    """
+    once = api.orca_check_input(json.dumps(
+        {"keywords": ["NotAKeyword", "NotAKeyword"], "method_family": "dft"}))
+    assert [f["id"] for f in once["findings"]] == ["unknown-keyword.notakeyword"]
+    spaced = api.orca_check_input(json.dumps(
+        {"keywords": ["NotAKeyword", "NotAKeyword\t"], "method_family": "dft"}))
+    assert [f["id"] for f in spaced["findings"]] == ["unknown-keyword.notakeyword"]
+
+
+def test_a_manual_keyword_the_dictionary_lacks_is_not_reported_unknown():
+    """``_unknown_keywords``: the second witness (line 468 against 483).
+
+    The dictionary is not the whole of what ORCA accepts. ``STABILITY`` is
+    named in the manual and held by the catalog, not the dictionary; asking
+    only the dictionary refused a calculation that runs.
+    """
+    out = api.orca_check_input(json.dumps(
+        {"keywords": ["STABILITY"], "method_family": "dft"}))
+    assert out["findings"] == [], out["findings"]
+
+
+def test_an_applies_condition_gates_a_card_before_its_keywords_match():
+    """``_card_matches``: the ``applies`` gate (line 508).
+
+    The card's keyword matches, but its condition speaks about ``job`` and the
+    described calculation is a single point. A matcher that ignored the gate
+    would return an optimisation-only statement for a single point.
+    """
+    k = moved_module()
+    card = {"applies": {"job": ["opt"]}, "keywords": ["tightscf"]}
+    assert k._card_matches(card, {"job": "opt", "keywords": ["TightSCF"]}) is True
+    assert k._card_matches(card, {"job": "sp", "keywords": ["TightSCF"]}) is False
+
+
+def test_a_card_matches_on_a_shared_keyword_case_blindly():
+    """``_card_matches``: the keyword intersection (line 517).
+
+    ``TightSCF`` in the description and ``tightscf`` on the card are the same
+    keyword; ORCA is case-blind. The empty-keyword case shows the intersection
+    is not "a card without keywords matches everything".
+    """
+    k = moved_module()
+    assert k._card_matches({"keywords": ["tightscf"]},
+                           {"keywords": ["TightSCF"]}) is True
+    assert k._card_matches({"keywords": ["opt"]},
+                           {"keywords": ["TightSCF"]}) is False
+    assert k._card_matches({"keywords": []},
+                           {"keywords": ["TightSCF"]}) is False
+
+
+def test_a_card_matches_when_its_topic_is_the_method_family_or_the_job():
+    """``_card_matches``: ``topic == family or topic == job`` (line 519).
+
+    A card filed under ``scf`` speaks about a DFT calculation; one filed under
+    ``opt`` speaks about an optimisation. Each equality is enough on its own,
+    which the two separate true cases show.
+    """
+    k = moved_module()
+    assert k._card_matches({"topic": "scf"},
+                           {"method_family": "dft", "job": "sp"}) is True
+    assert k._card_matches({"topic": "opt"},
+                           {"method_family": "dft", "job": "opt"}) is True
+    assert k._card_matches({"topic": "nexus"},
+                           {"method_family": "dft", "job": "opt"}) is False
+
+
+def test_a_card_matches_through_the_manual_s_own_synonyms():
+    """``_card_matches``: the synonym table (line 533).
+
+    Each entry maps a manual topic onto the words DELFIN's own descriptions
+    use. The last case shows the table is consulted and not bypassed: ``nexus``
+    is in no entry, so no family makes it match.
+    """
+    k = moved_module()
+    for topic, family in (("tddft", "esd"), ("scf", "hf"),
+                          ("optimization", "opt"), ("transition-state", "neb"),
+                          ("frequencies", "freq"), ("solvation", "solv"),
+                          ("ri", "ri"), ("parallel", "par")):
+        assert k._card_matches({"topic": topic},
+                               {"method_family": family}) is True, (topic, family)
+    assert k._card_matches({"topic": "nexus"},
+                           {"method_family": "dft"}) is False
+
+
+def test_a_malformed_card_is_not_repeated_as_a_relevant_statement():
+    """``orca_check_input``: the ``id in {f["id"] ...}`` skip (line 420).
+
+    A card whose condition cannot be evaluated yields a finding carrying its
+    own id. It must not be offered again as a relevant card: that would show
+    the agent the same broken statement twice, once as a defect and once as
+    advice.
+    """
+    broken = {"id": "broken", "severity": "info", "statement": "s",
+              "sources": [], "applies": {"bogus": 1}}
+    sound = {"id": "sound", "severity": "info", "statement": "s",
+             "sources": [], "keywords": ["tightscf"]}
+    with with_card_store([broken, sound],
+                         {"keywords": ["TightSCF"],
+                          "method_family": "dft"}) as out:
+        assert [f["id"] for f in out["findings"]] == ["broken"]
+        assert [c["id"] for c in out["relevant_cards"]] == ["sound"], (
+            out["relevant_cards"])
+
+
+def test_a_topic_synonym_reaches_a_relevant_card_through_the_entry_point():
+    """The synonym table as the agent sees it (line 533 through line 422).
+
+    The shipped store is all v1 statements, so a synonym-matching card is
+    supplied; the call is the real public entry point and the assertion is on
+    the ``relevant_cards`` it returns.
+    """
+    card = {"id": "scf-hint", "severity": "info", "statement": "s",
+            "sources": [], "topic": "scf"}
+    with with_card_store([card], {"method_family": "hf"}) as out:
+        assert [c["id"] for c in out["relevant_cards"]] == ["scf-hint"]
+    with with_card_store([card], {"method_family": "nexus"}) as miss:
+        assert miss["relevant_cards"] == [], miss["relevant_cards"]
+
+
+def test_the_feature_catalog_keeps_only_the_category_it_was_asked_for():
+    """``list_delfin_features``: the category filter (line 267).
+
+    The catalog holds features of several categories; asking for one must drop
+    the others, so every returned row carries that category and the count is
+    smaller than the unfiltered one. Without the ``continue`` every feature is
+    returned under any category, which is what a mutant of that line does.
+    """
+    every = api.list_delfin_features()
+    config = api.list_delfin_features(category="config")
+    assert every, "the catalog came back empty"
+    assert config, "no feature is filed under 'config'"
+    assert all(r["category"] == "config" for r in config), [
+        r["category"] for r in config]
+    assert len(config) < len(every), (
+        "the category filter kept the whole catalog"
+    )
+    # Case and surrounding space are the caller's, not the filter's problem.
+    assert api.list_delfin_features(category=" CONFIG ") == config
