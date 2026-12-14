@@ -591,6 +591,38 @@ def _messenger_due(event: Any, cfg: dict, now: float) -> Optional[tuple[float, d
     return created, {"id": ident, "text": text}
 
 
+# Ids already reported as standing on lines of different kinds (bounded).
+_MESSENGER_CONFLICTS_SAID: set[str] = set()
+
+
+def _messenger_conflicts(events: list) -> set[str]:
+    """The ids that stand on more than one line with DIFFERENT kinds.
+
+    An id is made once, for one event of one kind. A second line with the
+    same id and another kind is a line somebody wrote: placed first, it
+    would have the real event announced under the wrong sentence (an alert
+    as "a question is waiting"). Which line is the real one cannot be told
+    from here, so nothing is sent for such an id at all; it is logged once
+    and stays in the inbox for the computer."""
+    kinds: dict[str, set] = {}
+    for ev in events:
+        if not isinstance(ev, dict) or not isinstance(ev.get("id"), str):
+            continue
+        kind = ev.get("kind")
+        kinds.setdefault(ev["id"], set()).add(kind if isinstance(kind, str) else None)
+    conflicts = {ident for ident, seen in kinds.items() if len(seen) > 1}
+    fresh = sorted(conflicts - _MESSENGER_CONFLICTS_SAID)
+    if fresh:
+        if len(_MESSENGER_CONFLICTS_SAID) > 1000:
+            _MESSENGER_CONFLICTS_SAID.clear()
+        _MESSENGER_CONFLICTS_SAID.update(fresh)
+        import logging
+        logging.getLogger(__name__).warning(
+            "attention inbox: %d id(s) stand on lines of different kinds; "
+            "no notice is sent for them", len(fresh))
+    return conflicts
+
+
 def messenger_outbox(settings: dict | None = None, *,
                      limit: Optional[int] = _MESSENGER_BATCH) -> list[dict]:
     """What is due for the owner's phone: ``[{"id", "text"}]``, security
@@ -602,8 +634,9 @@ def messenger_outbox(settings: dict | None = None, *,
     paired and running AND the inbox is below its size bound
     (``_messenger_status``). A messenger that is down is never started
     from here; the events stay undelivered. Each record is judged on its
-    own: a malformed line is skipped and the others are still offered.
-    Never raises."""
+    own: a malformed line is skipped and the others are still offered. An
+    id that stands on lines of different kinds is not offered at all
+    (``_messenger_conflicts``). Never raises."""
     try:
         cfg = attention_settings(settings)
         if not _messenger_status(cfg)[0]:
@@ -611,12 +644,14 @@ def messenger_outbox(settings: dict | None = None, *,
         now = time.time()
         due: list[tuple[float, dict]] = []
         seen: set[str] = set()
-        for ev in _load_events():
+        events = _load_events()
+        conflicts = _messenger_conflicts(events)
+        for ev in events:
             try:
                 found = _messenger_due(ev, cfg, now)
             except Exception:
                 continue
-            if found is None or found[1]["id"] in seen:
+            if found is None or found[1]["id"] in seen or found[1]["id"] in conflicts:
                 continue
             seen.add(found[1]["id"])
             due.append(found)

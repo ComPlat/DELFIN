@@ -1876,7 +1876,11 @@ At most 10 notices go out in ten minutes and 30 in a day. Security alerts
 are counted apart -- 5 in ten minutes and 20 in a day, a budget no other
 kind can use up -- and go first; otherwise the newest goes first. Past a
 limit the phone gets one line, `DELFIN: N more notices waiting`, and the
-rest stay in the inbox. The count survives a restart of the messenger. Nothing is sent unless a phone is paired and the messenger is
+rest stay in the inbox. The count survives a restart of the messenger.
+If the same item id stands in the inbox on lines of different kinds --
+which DELFIN never writes -- no notice is sent for that id at all, rather
+than one under the wrong sentence; the item stays in the inbox and the log
+says so once. Nothing is sent unless a phone is paired and the messenger is
 already running -- the setting never starts it -- and an event older than
 one hour is not sent late. An event that could not be sent keeps no `messenger`
 entry in its `delivered` list and is tried again at the messenger's next

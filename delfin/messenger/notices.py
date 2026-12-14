@@ -19,7 +19,8 @@ a budget of their own (``ALERT_CAPS``) that no other kind can use up, and
 go first; everything else shares ``CAPS``. Past a cap the phone gets one
 line saying how many more wait, and the rest stay in the inbox. When each
 notice went out is kept in the gateway's pairing store, so a restart does
-not start the count again.
+not start the count again -- and in this process's memory as well, so a
+store that cannot be written does not open the cap: both are counted.
 
 The look never wakes a stopped agent service (``wake: false``) and sends
 nothing unless the owner's phone is still verified. An event is reported
@@ -34,6 +35,7 @@ import re
 import sys
 import time
 import unicodedata
+from collections import Counter
 
 from delfin.agent.attention import (MESSENGER_FOOTER, MESSENGER_ID_RE, MESSENGER_TEMPLATES,
                                     messenger_is_alert, messenger_var)
@@ -99,20 +101,68 @@ def more_ok(text) -> bool:
     return len(lines) == 2 and bool(_MORE_RE.fullmatch(lines[0])) and lines[1] == MESSENGER_FOOTER
 
 
-def _times(now: float) -> dict:
-    """When notices went out, per budget, from the pairing store: numbers
-    only, none older than the longest span, none ahead of this clock (a
-    clock set back must not hold a budget shut for good)."""
-    kept = store.notice_times()
+def _clean(values, now: float, longest: float) -> list:
+    """The usable send times out of ``values``: finite numbers, not ahead
+    of this clock and not older than ``longest``; the last
+    ``store.NOTICE_TIMES_KEPT`` of them. Each entry is judged on its own:
+    one that is no number, too large to be one, or dated ahead (a clock
+    set back, a written store) is dropped -- it neither breaks the look
+    nor holds a budget shut."""
+    out = []
+    for at in values if isinstance(values, list) else []:
+        if isinstance(at, bool) or not isinstance(at, (int, float)):
+            continue
+        try:
+            number = float(at)
+        except (OverflowError, ValueError):
+            continue
+        if number != number or number > now or now - number > longest:
+            continue
+        out.append(number)
+    return sorted(out)[-store.NOTICE_TIMES_KEPT:]
+
+
+def _memory(rooms) -> dict:
+    return rooms.__dict__.setdefault('_notice_mem', {'alert': [], 'other': [], 'capped': False})
+
+
+def _times(rooms, now: float) -> dict:
+    """When notices went out, per budget: what the pairing store holds
+    together with what this process remembers (``_clean``; a send that
+    both hold is counted once)."""
+    try:
+        kept = store.notice_times()
+    except Exception:  # noqa: BLE001 - the memory still counts
+        kept = {}
+    memory = _memory(rooms)
     out = {}
     for name, caps in _BUDGETS.items():
         longest = max(span for _, span in caps)
-        values = kept.get(name) if isinstance(kept.get(name), list) else []
-        out[name] = sorted(min(float(at), now) for at in values
-                           if isinstance(at, (int, float)) and not isinstance(at, bool)
-                           and at == at and now - min(float(at), now) <= longest)
-    out['capped'] = kept.get('capped') is True
+        # Several notices of one look carry the same time: each counts, so
+        # the union keeps a time as often as the side that has it most.
+        both = Counter(_clean(kept.get(name), now, longest)) | Counter(_clean(memory[name], now, longest))
+        out[name] = sorted(both.elements())[-store.NOTICE_TIMES_KEPT:]
+        memory[name] = list(out[name])
+    out['capped'] = kept.get('capped') is True or memory['capped'] is True
     return out
+
+
+def _keep(rooms, times: dict, capped: bool) -> None:
+    """Remember the send times: in memory always, in the store when it can
+    be written. A store that cannot is said once per kind of failure and
+    never raises -- the memory keeps the cap shut meanwhile."""
+    memory = _memory(rooms)
+    memory.update(alert=list(times['alert']), other=list(times['other']), capped=capped)
+    problem = ''
+    try:
+        store.set_notice_times({'alert': times['alert'], 'other': times['other'], 'capped': capped})
+    except Exception as exc:  # noqa: BLE001
+        problem = type(exc).__name__
+    if problem != getattr(rooms, '_notice_store_failure', ''):
+        rooms._notice_store_failure = problem
+        if problem:
+            print(f'[gateway] attention notice times not stored ({problem}): counted in memory',
+                  file=sys.stderr, flush=True)
 
 
 def _left(times: list, caps, now: float) -> int:
@@ -162,7 +212,7 @@ async def attention_news(rooms) -> int:
     waiting = reply.get('waiting')
     waiting = waiting if isinstance(waiting, int) and not isinstance(waiting, bool) else len(due)
     now = _clock()
-    times = _times(now)
+    times = _times(rooms, now)
     left = {name: _left(times[name], caps, now) for name, caps in _BUDGETS.items()}
     capped = times['capped']
     sent, failure, held = [], '', 0
@@ -193,11 +243,8 @@ async def attention_news(rooms) -> int:
             rooms._notice_failure = failure
             if failure:
                 print(f'[gateway] attention notice not sent: {failure}', file=sys.stderr, flush=True)
-        try:
-            if sent or capped != times['capped']:
-                store.set_notice_times({'alert': times['alert'], 'other': times['other'],
-                                        'capped': capped})
-        finally:
-            if sent:
-                await rooms.ask({'cmd': 'notices', 'sent': ','.join(sent), 'wake': False})
+        if sent or capped != times['capped']:
+            _keep(rooms, times, capped)
+        if sent:
+            await rooms.ask({'cmd': 'notices', 'sent': ','.join(sent), 'wake': False})
     return len(sent)

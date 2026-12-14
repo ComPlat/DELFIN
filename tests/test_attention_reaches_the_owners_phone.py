@@ -654,13 +654,131 @@ def test_a_restarted_gateway_keeps_the_count(rig, monkeypatch):
     # Ten minutes on the three that waited go out, from the new gateway too.
     clock[0] += 601
     assert _look(Rooms(daemon, door)) == 3
-    # What the store holds is read with care: junk and times ahead of the
-    # clock neither break a look nor shut the budget for good.
-    store.set_notice_times({"other": [clock[0] + 9e9] * 10, "alert": "x", "capped": "yes"})
-    attention.emit_attention("run_failed", title="later")
-    assert _look(rooms) == 0
-    clock[0] += 601
-    assert _look(rooms) == 1
+
+
+def _poison(**fields):
+    """What a written store could hold under notice_times."""
+    with store._editing() as data:
+        data["notice_times"] = fields
+
+
+def test_times_ahead_of_the_clock_do_not_shut_a_budget(rig, monkeypatch):
+    """Twenty send times dated ahead in the alert budget: dropped, not
+    counted -- a real alert still goes out. Same for the shared budget."""
+    rooms, daemon, _door, home = rig
+    from delfin.messenger import notices
+    clock = [time.time()]
+    monkeypatch.setattr(notices, "_clock", lambda: clock[0])
+    _settings(home, messenger=True)
+    _poison(alert=[clock[0] + 3600 + n for n in range(20)],
+            other=[clock[0] + 9e9] * 30, capped=False)
+    alert = attention.emit_attention("security_alert", title="watchpost: new alert")
+    other = attention.emit_attention("run_failed", title="Job 12 failed")
+    assert _look(rooms) == 2
+    assert _stored(alert)["delivered"] == ["messenger"]
+    assert _stored(other)["delivered"] == ["messenger"]
+    # What is written back holds no time ahead of the clock.
+    kept = store.notice_times()
+    assert kept["alert"] == [clock[0]] and kept["other"] == [clock[0]]
+
+
+@pytest.mark.parametrize("junk", [10 ** 400, -(10 ** 400), "soon", None, True, [1], {"a": 1},
+                                  float("inf"), float("nan")])
+def test_one_entry_that_is_no_time_breaks_nothing(rig, monkeypatch, junk):
+    """A single 10**400 (or anything else that is no time) among the kept
+    send times: that entry is dropped and notices still go out."""
+    rooms, daemon, _door, home = rig
+    from delfin.messenger import notices
+    clock = [time.time()]
+    monkeypatch.setattr(notices, "_clock", lambda: clock[0])
+    _settings(home, messenger=True)
+    _poison(alert=[junk], other=[junk, clock[0] - 5], capped=False)
+    alert = attention.emit_attention("security_alert", title="watchpost: new alert")
+    other = attention.emit_attention("run_failed", title="Job 12 failed")
+    assert _look(rooms) == 2
+    assert len(daemon.sent) == 2
+    assert _stored(alert)["delivered"] == ["messenger"] and _stored(other)["delivered"] == ["messenger"]
+    # The one real time among them still counts.
+    assert store.notice_times()["other"] == [clock[0] - 5, clock[0]]
+    # No shape of the whole value breaks a look either.
+    for whole in ("x", 5, [1, 2], None):
+        with store._editing() as data:
+            data["notice_times"] = whole
+        attention.emit_attention("run_failed", title="again")
+        assert _look(Rooms(daemon, _door)) == 1
+
+
+def test_the_kept_times_are_bounded(rig, monkeypatch):
+    from delfin.messenger import notices
+    now = time.time()
+    store.set_notice_times({"alert": [now - n for n in range(500)], "other": [10 ** 400, now],
+                            "capped": False})
+    kept = store.notice_times()
+    assert len(kept["alert"]) == store.NOTICE_TIMES_KEPT == 64 and kept["other"] == [now]
+    assert len(notices._clean([now - n for n in range(500)], now, 86400.0)) == 64
+
+
+def test_a_store_that_cannot_be_written_does_not_open_the_cap(rig, monkeypatch, capsys):
+    """set_notice_times fails at every write: sixty questions are still
+    capped at ten, no look raises, and it is said in one line."""
+    rooms, daemon, _door, home = rig
+    from delfin.messenger import notices
+    clock = [time.time()]
+    monkeypatch.setattr(notices, "_clock", lambda: clock[0])
+
+    def unwritable(_times):
+        raise OSError("read-only file system")
+
+    monkeypatch.setattr(store, "set_notice_times", unwritable)
+    _settings(home, messenger=True)
+    for n in range(60):
+        attention.emit_attention("question_pending", title=f"Question waiting: {n}?")
+    for _ in range(30):
+        _look(rooms)
+        clock[0] += 5
+    assert len(_notices(daemon, "DELFIN: a question is waiting")) == 10
+    assert [t for _c, t in daemon.sent if "more notices waiting" in t] == [
+        "DELFIN: 50 more notices waiting\n" + attention.MESSENGER_FOOTER]
+    assert capsys.readouterr().err.count("attention notice times not stored") == 1
+    # The alert budget is counted in memory the same way.
+    for n in range(8):
+        attention.emit_attention("security_alert", title=str(n))
+    for _ in range(5):
+        _look(rooms)
+    assert len(_notices(daemon, "DELFIN: security alert")) == 5
+
+
+def test_a_line_with_the_alerts_id_and_another_kind_relabels_nothing(rig, caplog):
+    """A forged question_pending line with the alert's id, placed before
+    the alert: the alert is not announced as "a question is waiting" --
+    nothing is sent for that id, and it is logged once."""
+    rooms, daemon, _door, home = rig
+    import logging
+    _settings(home, messenger=True)
+    eid = attention.emit_attention("security_alert", title="watchpost: new alert")
+    (real,) = attention._load_events()
+    forged = {**real, "kind": "question_pending", "title": "forged",
+              "created_at": real["created_at"] - 1}
+    attention._write_events([forged, real])
+    caplog.set_level(logging.WARNING, logger="delfin.agent.attention")
+    assert attention.messenger_outbox(limit=None) == []
+    for _ in range(3):
+        assert _look(rooms) == 0
+    assert daemon.sent == []
+    said = [r for r in caplog.records if "different kinds" in r.getMessage()]
+    assert len(said) == 1 and eid not in said[0].getMessage()
+    assert all(ev["delivered"] == [] for ev in attention._load_events())
+    # Whatever the forged line's state or place: not after, not resolved,
+    # not with a kind that is no string.
+    for other in ({**forged, "status": "resolved"}, {**forged, "kind": ["security_alert"]}):
+        attention._write_events([real, other])
+        assert attention.messenger_outbox(limit=None) == []
+    # The same id on two lines of the SAME kind is one notice, as before,
+    # and another alert next to the conflict still goes out.
+    clean = attention.emit_attention("security_alert", title="another")
+    assert [n["id"] for n in attention.messenger_outbox(limit=None)] == [clean]
+    attention._write_events([real, dict(real)])
+    assert [n["id"] for n in attention.messenger_outbox(limit=None)] == [eid]
 
 
 def test_the_first_line_must_be_a_fixed_sentence(rig):

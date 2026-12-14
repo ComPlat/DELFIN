@@ -668,6 +668,10 @@ def set_schedule_seq(seq: int, *, owner: str) -> None:
         data['schedule_seq'] = int(seq)
 
 
+#: Send times kept per budget.
+NOTICE_TIMES_KEPT = 64
+
+
 def notice_times() -> dict:
     """When attention notices went out (delfin.messenger.notices): the
     send times per budget and whether the "more waiting" line was said.
@@ -677,11 +681,22 @@ def notice_times() -> dict:
 
 
 def set_notice_times(times: dict) -> None:
-    """Keep the notices' send times across a gateway restart: at most 64
-    numbers per budget (the caps are far below that)."""
-    kept = {name: [float(at) for at in (times.get(name) or [])
-                   if isinstance(at, (int, float)) and not isinstance(at, bool)][-64:]
-            for name in ('alert', 'other')}
+    """Keep the notices' send times across a gateway restart: at most
+    NOTICE_TIMES_KEPT finite numbers per budget (the caps are far below
+    that)."""
+    kept = {}
+    for name in ('alert', 'other'):
+        values = []
+        for at in (times.get(name) if isinstance(times.get(name), list) else []):
+            if isinstance(at, bool) or not isinstance(at, (int, float)):
+                continue
+            try:
+                number = float(at)
+            except (OverflowError, ValueError):
+                continue
+            if number == number and abs(number) != float('inf'):
+                values.append(number)
+        kept[name] = values[-NOTICE_TIMES_KEPT:]
     kept['capped'] = times.get('capped') is True
     with _editing() as data:
         data['notice_times'] = kept
