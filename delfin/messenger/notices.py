@@ -7,6 +7,11 @@ bridge's ``notices`` command. This step decides WHERE
 they go: the owner's first verified phone of the gateway's own pairing
 store, through the gateway's one ``send``. No address comes from an event.
 
+A notice is NOT authenticated: the inbox behind it is a file every process
+of the account can write. So it says only that something waits, ends with
+a fixed line that a reply approves nothing, and is checked once more here
+before it is sent (``notice_ok``).
+
 The look never wakes a stopped agent service (``wake: false``) and sends
 nothing unless the owner's phone is still verified. An event is reported
 back as sent only after its send returned; one whose send failed is offered
@@ -17,11 +22,34 @@ then.
 from __future__ import annotations
 
 import sys
+import unicodedata
+
+from delfin.agent.attention import MESSENGER_FOOTER, MESSENGER_ID_RE
 
 from .people import OWNER
 
-#: A notice is one short message; anything longer is cut, never split.
+#: A notice is one short message; a longer one is refused, never cut.
 MAX_CHARS = 400
+#: The fixed line of the kind, host and id, the fixed last line.
+MAX_LINES = 3
+
+
+def notice_ok(ident, text) -> bool:
+    """Whether the gateway sends this notice: the id has the shape of an
+    attention id, and the text is short, ends with the fixed last line and
+    holds nothing but visible characters and its own line breaks -- no
+    control, bidi or zero-width character, no line or paragraph separator.
+    The bridge builds notices that pass; this is the gateway's own look at
+    what it is about to send."""
+    if not isinstance(ident, str) or not MESSENGER_ID_RE.fullmatch(ident):
+        return False
+    if not isinstance(text, str) or not 0 < len(text) <= MAX_CHARS:
+        return False
+    lines = text.split('\n')
+    if len(lines) > MAX_LINES or lines[-1] != MESSENGER_FOOTER or not all(lines):
+        return False
+    return not any(unicodedata.category(ch)[0] == 'C' or unicodedata.category(ch) in {'Zl', 'Zp'}
+                   for line in lines for ch in line)
 
 
 async def attention_news(rooms) -> int:
@@ -42,9 +70,9 @@ async def attention_news(rooms) -> int:
     sent = []
     failure = ''
     for notice in due:
-        text = str(notice.get('text') or '')[:MAX_CHARS]
-        if not text or not notice.get('id'):
+        if not isinstance(notice, dict) or not notice_ok(notice.get('id'), notice.get('text')):
             continue
+        text = notice['text']
         if not rooms.paired() or not rooms._may_send(chat):
             break
         try:

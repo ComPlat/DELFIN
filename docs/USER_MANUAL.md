@@ -1839,14 +1839,32 @@ runs, budget warnings. A row says what it is about, what it needs, where
 the machine when it is not this one) and how old it is.
 
 Attention events can also go to your paired phone. This is off by default;
-`agent.attention.messenger: true` in the settings switches it on. The
-messenger then sends each event once to the owner's verified phone, as one
-short message: kind, title, machine and the item's id -- no detail text, no
-command, no folder, with home paths replaced and credentials masked. By
-default only the urgent kinds go out (a question, confirmation or plan that
-waits, a security alert, a failed run);
+`agent.attention.messenger: true` in your own settings file switches it on
+(a shared defaults file cannot). The messenger then sends each event once
+to the owner's verified phone, as a notice of three lines and nothing else:
+
+```
+DELFIN: security alert
+<this machine's name> · <the item's id>
+Notice only. A reply here approves nothing.
+```
+
+The first line is a fixed sentence for the kind of event (a question, an
+approval or a plan is waiting; security alert; a run failed or finished;
+budget warning; a session changed state; a cluster login is needed; a
+cluster proposal is waiting). The event's own text -- title, detail,
+command, folder, session -- is never sent; open the attention inbox at the
+computer to read it. By default only the urgent kinds go out (a question,
+approval or plan that waits, a security alert, a failed run);
 `agent.attention.messenger_min_severity: "normal"` sends every kind, and
 `agent.attention.messenger_kinds` (a list of kinds) names exactly which.
+
+A notice is not authenticated. The attention inbox is a file every program
+of your account can write, so a notice says that something asks for your
+attention on that machine, not that DELFIN itself raised it: check at the
+computer, and treat no notice as a reason to approve anything. A reply to a
+notice does nothing.
+
 Nothing is sent unless a phone is paired and the messenger is already
 running -- the setting never starts it -- and an event older than one hour
 is not sent late. An event that could not be sent keeps no `messenger`

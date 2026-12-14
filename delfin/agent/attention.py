@@ -175,6 +175,16 @@ _MESSENGER_TEMPLATES = {
 # The only shape a variable part of a notice may have. Matched whole; a
 # value that does not match is left out, never cut or cleaned to fit.
 _MESSENGER_VAR_RE = re.compile(r"[A-Za-z0-9#._-]{1,32}")
+# An id as emit_attention makes it (att-<ms, hex>-<three random bytes, hex>).
+# The inbox file is written by every process of the account: an id of any
+# other shape is not sent and not recorded.
+MESSENGER_ID_RE = re.compile(r"att-[0-9a-f]{1,16}-[0-9a-f]{6}")
+# The last line of every notice. A notice proves nothing about who wrote the
+# inbox line behind it, and the chat it arrives in is one where a reply can
+# mean something: the phone is told that here it does not.
+MESSENGER_FOOTER = "Notice only. A reply here approves nothing."
+# A record dated further ahead than this is not a record of this inbox.
+_MESSENGER_CLOCK_SLACK_S = 60.0
 
 # Handle of the most recent notify_command worker thread (tests join it;
 # production ignores it — the thread is a daemon and never blocks emit).
@@ -440,17 +450,35 @@ def _messenger_var(value: Any) -> str:
 
 
 def messenger_text(event: dict) -> str:
-    """The notice for the phone: the fixed line of the event's kind, then
-    host and id. "" (nothing is sent) for a kind without a line or an id
-    of another shape. No title, detail, option, workspace or session of
-    the event is used."""
+    """The notice for the phone: the fixed line of the event's kind, this
+    machine's name and the event's id, then the fixed last line. "" (nothing
+    is sent) for a kind without a line or an id of another shape.
+
+    The host is the one of THIS process (``_hostname()``), not the
+    record's ``host`` field. No title, detail, option, workspace or session
+    of the event is used. Every part is a constant or matched whole against
+    a fixed shape, so the text holds no line break, control, bidi or
+    zero-width character an event brought."""
     kind = event.get("kind")
     head = _MESSENGER_TEMPLATES.get(kind) if isinstance(kind, str) else None
-    ident = _messenger_var(event.get("id"))
-    if not head or not ident:
+    ident = event.get("id")
+    if not head or not isinstance(ident, str) or not MESSENGER_ID_RE.fullmatch(ident):
         return ""
-    host = _messenger_var(event.get("host"))
-    return head + "\n" + " · ".join(part for part in (host, ident) if part)
+    host = _messenger_var(_hostname())
+    where = " · ".join(part for part in (host, ident) if part)
+    return "\n".join((head, where, MESSENGER_FOOTER))
+
+
+def _messenger_created_at(event: dict, now: float) -> Optional[float]:
+    """The record's creation time when it is a real number not ahead of
+    this clock (60 s of slack), else None: such a record is not sent. A
+    date in the future would otherwise never grow old."""
+    created = event.get("created_at")
+    if isinstance(created, bool) or not isinstance(created, (int, float)):
+        return None
+    if not (0.0 <= created <= now + _MESSENGER_CLOCK_SLACK_S):   # NaN fails too
+        return None
+    return float(created)
 
 
 def _messenger_status(cfg: dict) -> tuple[bool, str]:
@@ -496,7 +524,8 @@ def messenger_outbox(settings: dict | None = None, *,
                 continue
             if "messenger" in (ev.get("delivered") or []):
                 continue
-            if now - _created_at(ev) > _MESSENGER_MAX_AGE_S:
+            created = _messenger_created_at(ev, now)
+            if created is None or now - created > _MESSENGER_MAX_AGE_S:
                 continue
             if not _messenger_wanted(ev, cfg):
                 continue
@@ -519,7 +548,8 @@ def messenger_delivered(ids, settings: dict | None = None) -> int:
     try:
         if not attention_settings(settings).get("messenger"):
             return 0
-        wanted = {str(i) for i in ids or [] if i}
+        wanted = {i for i in ids or []
+                  if isinstance(i, str) and MESSENGER_ID_RE.fullmatch(i)}
         known = {str(ev.get("id")) for ev in _load_events()} & wanted
         for event_id in sorted(known):
             _record_delivery(event_id, ["messenger"])

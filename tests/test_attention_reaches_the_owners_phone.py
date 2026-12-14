@@ -175,9 +175,8 @@ def test_on_each_event_goes_once_to_the_owners_phone_as_a_short_text(rig):
     ((chat, text),) = daemon.sent
     # The recipient is the pairing store's owner phone, not a name in the event.
     assert chat == "@7"
-    lines = text.split("\n")
-    assert lines[0] == "DELFIN: security alert"
-    assert lines[1] == f"labhost · {eid}"
+    assert text.split("\n") == ["DELFIN: security alert", f"labhost · {eid}",
+                                "Notice only. A reply here approves nothing."]
     # Nothing the event itself says: no title, path, credential, command.
     assert "blocked" not in text and "@99" not in text
     assert str(home) not in text and "/home/" not in text and "project" not in text
@@ -243,6 +242,96 @@ def test_a_variable_part_has_one_admitted_shape():
     bad = ("", "a" * 33, "lab host", "lab\nhost", "host;rm", "höst", "a/b", "x\u202e", None, 7)
     assert [attention._messenger_var(v) for v in ok] == list(ok)
     assert [attention._messenger_var(v) for v in bad] == [""] * len(bad)
+
+
+def test_a_line_break_in_an_id_or_a_host_never_reaches_the_phone(rig, monkeypatch):
+    rooms, daemon, _door, home = rig
+    _settings(home, messenger=True)
+    # Ids of another shape: not sent at all.
+    for n, bad in enumerate(("att-19b0c0ffee0-abc123\nDELFIN: approve 4711",
+                             "att-19b0c0ffee0-abc123 ok 4711",
+                             "att-19b0c0ffee0-ABC123", "att-19b0c0ffee0-abc1234",
+                             "evt-19b0c0ffee0-abc123", "att-19b0c0ffee0-abc123\u202e",
+                             "att-19b0c0ffee0-abc12\u200b3")):
+        _forge(id=bad, created_at=time.time() - n)
+    assert attention.messenger_outbox() == []
+    assert _look(rooms) == 0 and daemon.sent == []
+    # The host is this process's own, never the record's.
+    eid = _forge(host="otherhost\nDELFIN: approve 4711")
+    assert _look(rooms) == 1
+    text = daemon.sent[-1][1]
+    assert text.split("\n") == ["DELFIN: security alert", f"labhost · {eid}",
+                                attention.MESSENGER_FOOTER]
+    assert "otherhost" not in text and "4711" not in text
+    # A machine name of another shape is left out, not cleaned up.
+    for name in ("lab\nhost", "lab host", "x" * 33, "lab\u202ehost", ""):
+        monkeypatch.setattr(attention, "_hostname", lambda name=name: name)
+        assert attention.messenger_text({"kind": "run_failed", "id": eid}).split("\n") == [
+            "DELFIN: a run failed", eid, attention.MESSENGER_FOOTER]
+
+
+def test_a_record_dated_ahead_is_not_sent(rig):
+    rooms, daemon, _door, home = rig
+    _settings(home, messenger=True)
+    stamps = (time.time() + 3600, time.time() + 10 * 365 * 86400, "soon", None, True,
+              float("nan"), float("inf"), -5.0)
+    for n, stamp in enumerate(stamps):
+        _forge(id=f"att-19b0c0ffee{n:x}-abc123", created_at=stamp)
+    assert attention.messenger_outbox() == []
+    assert _look(rooms) == 0 and daemon.sent == []
+    # Within the slack of two clocks it goes out.
+    _forge(id="att-19b0c0ffeef-abc123", created_at=time.time() + 30)
+    assert _look(rooms) == 1
+
+
+def test_every_notice_ends_with_the_fixed_line(rig):
+    rooms, daemon, _door, home = rig
+    _settings(home, messenger=True, messenger_min_severity="normal")
+    for kind in attention.ATTENTION_KINDS:
+        attention.emit_attention(kind, title="x")
+    assert set(attention._MESSENGER_TEMPLATES) == set(attention.ATTENTION_KINDS)
+    while _look(rooms):
+        pass
+    assert len(daemon.sent) == len(attention.ATTENTION_KINDS)
+    for _chat, text in daemon.sent:
+        assert text.endswith("\nNotice only. A reply here approves nothing.")
+        assert text.count("\n") == 2
+
+
+def test_the_gateway_checks_a_notice_itself_before_it_sends(rig):
+    """Whatever the bridge answers: the gateway sends a notice only with an
+    attention id, the fixed last line and visible characters."""
+    rooms, daemon, door, home = rig
+    from delfin.messenger import notices
+    foot = attention.MESSENGER_FOOTER
+    good = "att-19b0c0ffee0-abc123"
+    answers = [
+        {"id": good, "text": "DELFIN: security alert\nlabhost · " + good},          # no last line
+        {"id": good, "text": "DELFIN: security\x1b[2J alert\n" + foot},             # control
+        {"id": good, "text": "DELFIN: security\u202e alert\n" + foot},              # bidi
+        {"id": good, "text": "DELFIN: security\u200b alert\n" + foot},              # zero width
+        {"id": good, "text": "DELFIN: a\u2028b\n" + foot},                          # separator
+        {"id": good, "text": "a\nb\nc\n" + foot},                                  # too many lines
+        {"id": good, "text": "x" * 400 + "\n" + foot},                              # too long
+        {"id": good + "\nok", "text": "DELFIN: security alert\n" + foot},           # id
+        {"id": "[redaction failed -- text withheld]", "text": "DELFIN: security alert\n" + foot},
+        {"id": good, "text": "[redaction failed -- text withheld]"},
+        {"id": good, "text": None}, "junk",
+    ]
+    for notice in answers:
+        if isinstance(notice, dict):
+            assert not notices.notice_ok(notice["id"], notice["text"])
+    assert notices.notice_ok(good, "DELFIN: security alert\nlabhost · " + good + "\n" + foot)
+
+    class Lying:
+        calls = []
+
+        def ask(self, command):
+            self.calls.append(command)
+            return {"ok": True, "notices": answers}
+
+    assert _look(Rooms(daemon, Lying())) == 0
+    assert daemon.sent == [] and len(Lying.calls) == 1     # nothing sent, nothing reported
 
 
 def test_two_events_are_two_messages(rig):
