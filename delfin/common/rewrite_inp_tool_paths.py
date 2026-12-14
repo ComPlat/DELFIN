@@ -27,6 +27,7 @@ because the staged tree is named after the job and nothing that outlives the
 job may carry its name.
 
 Usage: python3 rewrite_inp_tool_paths.py <input-file>
+       python3 -m delfin.common.rewrite_inp_tool_paths --unmap FILE [FILE...]
 """
 import os
 import re
@@ -141,15 +142,41 @@ def _write_atomically(path: str, text: str) -> None:
         raise
 
 
-def main() -> int:
-    path = sys.argv[1]
-    # newline="" keeps the file's own line endings: the rewrite must not
-    # turn a CRLF input into an LF one.
-    with open(path, encoding="utf-8", errors="replace", newline="") as handle:
-        text = handle.read()
-    out = rewrite_text(text)
-    if out != text:
-        _write_atomically(path, out)
+def main(argv=None) -> int:
+    """Rewrite each named input in place.
+
+    ``--unmap`` is the direction the empty workspace needs: it takes every
+    staged tool path out again, so a file DELFIN wrote during the job comes
+    back to the source paths the user typed.  Nothing else about the file
+    changes, and a file without a staged path is not written at all -- not
+    even touched -- so its mtime survives a sync that had nothing to do.
+    A file that is gone is skipped with one line on stderr: the caller is a
+    shell sync loop over several candidates, and a missing one is not fatal.
+    """
+    args = list(sys.argv[1:] if argv is None else argv)
+    mapper = rewrite_text
+    if args and args[0] == "--unmap":
+        mapper = unrewrite_text
+        args = args[1:]
+    if not args:
+        print("usage: rewrite_inp_tool_paths.py [--unmap] FILE [FILE...]",
+              file=sys.stderr)
+        return 2
+    for path in args:
+        if not os.path.exists(path):
+            print(f"rewrite_inp_tool_paths: no such file, skipped: {path}",
+                  file=sys.stderr)
+            continue
+        # newline="" keeps the file's own line endings: the rewrite must not
+        # turn a CRLF input into an LF one.
+        try:
+            with open(path, encoding="utf-8", errors="replace", newline="") as handle:
+                text = handle.read()
+            out = mapper(text)
+            if out != text:
+                _write_atomically(path, out)
+        except OSError as exc:
+            print(f"rewrite_inp_tool_paths: skipped {path}: {exc}", file=sys.stderr)
     return 0
 
 
