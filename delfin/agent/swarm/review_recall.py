@@ -293,33 +293,230 @@ def decide(role: str, rows: list[dict]) -> dict:
                             "measured": bool(negatives)}}
 
 
-def record(result: dict) -> None:
-    """Store a measurement in ``land``'s calibration file, under its own key.
+def record(result) -> None:
+    """Store one repeat SET in ``land``'s calibration file, under its own key.
 
-    ``land.calibrate`` writes ``cache[model] = rec`` -- the WHOLE record, for
-    the pooled pass -- so a per-role result stored under ``cache[model]`` was
-    erased by the next pooled calibration of that model, and a pooled record
-    stored there was read back as if it carried roles. The two live under
-    different keys: ``roles:<model>`` here, ``<model>`` there. ``land``'s own
-    ``review_gate`` reads only ``<model>`` and ``pair:<a>+<b>``, so this adds
-    a key it never asks for and takes none it does.
+    Input: one ``measure`` result (a set of ONE), or the LIST of them the
+    repeats of one measurement produced. Output: exactly ONE entry per
+    ``roles_key(model)``, holding every repeat's own decision under
+    ``roles[role]["repeats"]`` plus ``n`` and the pooled summary -- the mean,
+    min and max of the rate over the repeats and the product's own bound on
+    the pooled counts. A list is written once, AT THE END of a repeat run:
+    recorded per repeat instead, each repeat overwrote the entry before it
+    (``record`` keeps one entry per key), and the store ended holding only
+    the LAST repeat -- the spread the repeats exist to measure survived only
+    on the console.
+
+    The entry's pass is CONSERVATIVE for a set (two or more repeats): it
+    meets only when every repeat met AND the pooled decision meets. Repeats
+    over the same cases are not independent, so a good repeat must not
+    outvote a bad one, and a pooled bound over a few imperfect samples must
+    not clear a bar none of its repeats cleared.
+
+    ``land.calibrate`` writes ``cache[model]`` -- the WHOLE record, for the
+    pooled pass -- so a per-role result stored there was erased by the next
+    pooled calibration of that model. The two live under different keys:
+    ``roles:<model>`` here, ``<model>`` there. ``land``'s own ``review_gate``
+    reads only ``<model>`` and ``pair:<a>+<b>``, so this adds a key it never
+    asks for and takes none it does.
+
+    FAILS CLOSED. An empty list, an item that is not a result, or a set whose
+    measurements differ in model or corpus digest is a ``ValueError`` naming
+    the mismatch, before anything is read or written: pooling two corpora or
+    two models into one entry would print one number for two measurements.
     """
+    if isinstance(result, dict):
+        runs = [result]
+    elif isinstance(result, (list, tuple)):
+        runs = list(result)
+    else:
+        raise ValueError(f"record needs a measure result or a list of them, "
+                         f"not {type(result).__name__}")
+    if not runs:
+        raise ValueError("record needs at least one measurement: an empty "
+                         "set would be stored as a measurement that never "
+                         "happened")
+    if any(not isinstance(r, dict) for r in runs):
+        bad = [i for i, r in enumerate(runs) if not isinstance(r, dict)]
+        raise ValueError(f"record needs measure results; item(s) {bad} are "
+                         f"{type(runs[bad[0]]).__name__}")
+    model = runs[0]["model"]
+    if any(r["model"] != model for r in runs):
+        raise ValueError("a repeat set must measure ONE model, got: "
+                         + ", ".join(sorted({str(r["model"]) for r in runs})))
+    if any(r["corpus_digest"] != runs[0]["corpus_digest"] for r in runs):
+        raise ValueError("a repeat set must measure ONE corpus: digests "
+                         + ", ".join(sorted({str(r["corpus_digest"])[:12]
+                                             for r in runs})) + " differ")
     cache = land._read_calibration()
-    rec = cache.setdefault(roles_key(result["model"]), {})
-    if not isinstance(rec, dict):
-        rec = cache[roles_key(result["model"])] = {}
-    rec["ts"] = time.time()
-    rec["corpus_digest"] = result["corpus_digest"]
-    rec["corpus_cases"] = list(result["corpus_cases"])
-    stored = rec.setdefault("roles", {})
-    for role, dec in result["roles"].items():
-        stored[role] = {"ts": time.time(), "meets": dec["meets"],
-                        "reason": dec["reason"], "reasons": dec["reasons"],
-                        "scored": dec["scored"], "ok": dec["ok"],
-                        "recall": dec.get("recall"),
-                        "false_alarm": dec.get("false_alarm"),
-                        "corpus_digest": result["corpus_digest"]}
+    entry = cache.setdefault(roles_key(model), {})
+    if not isinstance(entry, dict):
+        entry = cache[roles_key(model)] = {}
+    n_repeats = len(runs)
+    entry["ts"] = time.time()
+    entry["corpus_digest"] = runs[0]["corpus_digest"]
+    entry["corpus_cases"] = list(runs[0]["corpus_cases"])
+    entry["n"] = n_repeats
+    stored = entry.setdefault("roles", {})
+    # In ``roles()``'s order, not a set's: a set's iteration order varies with
+    # the hashes, so two runs storing the same measurement wrote the entry's
+    # roles in a different order and a reader taking "the first role" got a
+    # different answer each time. Anything not one of the known roles follows
+    # in sorted order, so the file is reproducible for any input.
+    known = roles()
+    first_run = runs[0]["roles"]
+    for role in ([r for r in known if r in first_run]
+                 + sorted(r for r in first_run if r not in known)):
+        decisions = [run["roles"][role] for run in runs]
+        stored[role] = (_one_repeat(decisions[0]) if n_repeats == 1 else
+                        _pooled_decision(role, decisions))
     land._write_calibration(cache)
+
+
+def _one_repeat(dec: dict) -> dict:
+    """The stored form of a single repeat: the decision, plus ``n=1``, its
+    one-value spread (``_shown_decision``) and its own result under
+    ``repeats``, so one shape serves readers of sets and of single runs."""
+    return {"ts": time.time(), "repeats": [dict(dec)], **_shown_decision(dec)}
+
+
+def _pooled_decision(role: str, decisions: list[dict]) -> dict:
+    """The stored form of a repeat set: every repeat, the spread, the pooled bound.
+
+    The pooled pass is ``decide``'s OWN rule over synthetic rows whose counts
+    are the sums of the repeats' counts -- the same predicate a single run is
+    judged by (every positive caught, the sample big enough for the bound, no
+    false alarm), applied to the pooled counts instead of one run's. The set
+    meets only when this pooled decision meets AND every repeat met: repeats
+    over the same cases are not independent, so a good repeat must not
+    outvote a bad one, and a pooled bound over a few imperfect samples must
+    not clear a bar none of its repeats cleared.
+    """
+    def pool(key: str, field: str, bound: str, ok_of_alarms: bool) -> dict:
+        num = [int((d.get(key) or {}).get(field) or 0) for d in decisions]
+        den = [int((d.get(key) or {}).get("of") or 0) for d in decisions]
+        total_ok, total_n = ((sum(den) - sum(num), sum(den)) if ok_of_alarms
+                             else (sum(num), sum(den)))
+        b = land.one_sided_bounds(total_ok, total_n)
+        edge = b["lower"] if not ok_of_alarms else (
+            None if b["lower"] is None else 1.0 - b["lower"])
+        return {**rate_spread([[a, o] for a, o in zip(num, den)]),
+                "n": len(decisions),
+                field: sum(num), "of": sum(den), bound: edge,
+                "measured": bool(total_n)}
+
+    recall = pool("recall", "caught", "lower", ok_of_alarms=False)
+    false_alarm = pool("false_alarm", "alarms", "rate_at_most",
+                       ok_of_alarms=True)
+    rows = ([{"case": f"caught-{i}", "expect": "refuse", "ok": True,
+              "counted": True, "verdict": "refuse"}
+             for i in range(recall["caught"])]
+            + [{"case": f"missed-{i}", "expect": "refuse", "ok": False,
+                "counted": True, "verdict": "pass"}
+               for i in range(recall["of"] - recall["caught"])]
+            + [{"case": f"sound-{i}", "expect": "pass", "ok": True,
+                "counted": True, "verdict": "pass"}
+               for i in range(false_alarm["of"] - false_alarm["alarms"])]
+            + [{"case": f"alarm-{i}", "expect": "pass", "ok": False,
+                "counted": True, "verdict": "refuse"}
+               for i in range(false_alarm["alarms"])])
+    pooled = decide(role, rows)
+    meets_all = all(d.get("meets") for d in decisions)
+    reasons = list(pooled["reasons"])
+    if not meets_all:
+        reasons.append(f"{sum(1 for d in decisions if not d.get('meets'))} of "
+                       f"{len(decisions)} repeat(s) did not meet on their own; "
+                       f"a set meets only when every repeat met")
+    return {"ts": time.time(), "n": len(decisions),
+            "repeats": [dict(d) for d in decisions],
+            "meets": pooled["meets"] and meets_all,
+            "reason": "; ".join(reasons) if reasons else
+                      f"recall {recall['caught']}/{recall['of']} over "
+                      f"{len(decisions)} repeat(s), bounds "
+                      f"{100 * (recall['lower'] or 0.0):.1f} %, clearing "
+                      f"{100 * THRESHOLD:.0f} %",
+            "reasons": reasons,
+            "scored": sum(int(d.get("scored") or 0) for d in decisions),
+            "ok": sum(int(d.get("ok") or 0) for d in decisions),
+            "recall": recall, "false_alarm": false_alarm}
+
+
+def rate_spread(pairs: list) -> dict:
+    """One summary for a set of ``(numerator, denominator)`` rate pairs.
+
+    Output: ``{"mean", "min", "max", "measured"}`` -- the rate's spread over
+    the pairs, never just its mean, and every zero denominator skipped (an
+    empty side of a corpus measures nothing). This is ``review_repeats``'s
+    table function, lifted here because the stored entry needs the same
+    numbers: one spread formula, not a second.
+
+    The input that would break a careless version: a single pair where mean,
+    min and max must all equal that rate -- the one-repeat case a stored
+    entry shows.
+    """
+    values = [num / den for num, den in pairs if den]
+    if not values:
+        return {"mean": None, "min": None, "max": None, "measured": False}
+    return {"mean": sum(values) / len(values), "min": min(values),
+            "max": max(values), "measured": True}
+
+
+def stored_recall(model: str):
+    """A model's stored per-role measurement in one readable shape, or None.
+
+    What a display or a report uses instead of indexing the entry by hand:
+    every role decision carries ``n`` and the rate's spread, so the pooled
+    value and the repeat count show together. An entry stored before repeat
+    sets existed -- one decision per role, no ``n`` -- reads back as a set of
+    ONE with its rates carried through; a model nobody measured is None, not
+    an empty success. Fail closed, as this store's own reader does: an entry
+    that is not an object, or one whose role decisions are not, returns None
+    rather than a half-read record.
+    """
+    try:
+        entry = land._read_calibration().get(roles_key(model))
+    except Exception:  # an unreadable store is "unknown", never a clean read
+        return None
+    if not isinstance(entry, dict):
+        return None
+    roles = entry.get("roles")
+    if not isinstance(roles, dict):
+        return None
+    shown = {"model": model, "n": entry.get("n"),
+             "corpus_digest": entry.get("corpus_digest"), "roles": {}}
+    for role, dec in roles.items():
+        if not isinstance(dec, dict):
+            return None
+        shown["roles"][role] = _shown_decision(dec)
+    if shown["n"] is None:
+        shown["n"] = 1
+    return shown
+
+
+def _shown_decision(dec: dict) -> dict:
+    """One stored role decision with ``n`` and its rate spreads filled in.
+
+    Entries written by ``record`` already carry both; an entry from before
+    this change carries neither, and its single rate gets a one-value spread
+    (mean = min = max) and ``n = 1``, so readers written against the new
+    shape cannot crash on old data.
+    """
+    out = dict(dec)
+    out.setdefault("n", 1)
+    for key, field in (("recall", "caught"), ("false_alarm", "alarms")):
+        rate = dec.get(key)
+        if not isinstance(rate, dict):
+            continue
+        rate = dict(rate)
+        if "mean" not in rate:
+            num, den = rate.get(field), rate.get("of")
+            sp = rate_spread([[num or 0, den or 0]])
+            rate["n"] = 1
+            rate["mean"] = sp["mean"]
+            rate["min"] = sp["min"]
+            rate["max"] = sp["max"]
+        out[key] = rate
+    return out
 
 
 def roles_key(model: str) -> str:
