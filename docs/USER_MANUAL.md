@@ -1863,8 +1863,10 @@ approval or plan that waits, a security alert, a failed run);
 A notice is not authenticated. The attention inbox is a file every program
 of your account can write, so a notice says that something asks for your
 attention on that machine, not that DELFIN itself raised it: check at the
-computer, and treat no notice as a reason to approve anything. A reply to a
-notice does nothing.
+computer, and treat no notice as a reason to approve anything. A notice
+carries no approval number and asks for no reply. The chat it arrives in
+keeps its own commands, though: `ok N` there still answers a numbered
+approval the messenger listed, so never type one because a notice arrived.
 
 At most 10 notices go out in ten minutes and 30 in a day; past that the
 phone gets one line, `DELFIN: N more notices waiting`, and the rest stay in
