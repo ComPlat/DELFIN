@@ -1638,7 +1638,22 @@ sync_results_back() {
     local list_file="$DELFIN_SCRATCH/.sync_files.txt"
     local file_count
 
-    if [ "$RUN_DIR" = "$ORIGIN_DIR" ]; then return 0; fi
+    if [ "$RUN_DIR" = "$ORIGIN_DIR" ]; then
+        # A job that runs from HOME (DELFIN_STAGE_IO=0) has nothing to copy --
+        # but it can still have written inputs that carry this job's staged
+        # paths: Section 7b stages the tools whenever STAGE_VENV=1 and exports
+        # DELFIN_STAGED_PATH_MAP regardless of STAGE_IO, so XTB_GOAT.inp and
+        # the builder inputs in ORIGIN_DIR name delfin_*_<jobid> trees. The
+        # unmap below the rsync is never reached from here; it runs at the
+        # job-ending syncs only, so the periodic ones never walk ORIGIN_DIR
+        # (point 3), and at the end of the job every input is mapped back.
+        case "$sync_label" in
+            job-end|pre-input-failed|preemptive-walltime|signal-*)
+                unmap_inp_tool_paths "$sync_label" ;;
+            *) return 0 ;;
+        esac
+        return 0
+    fi
     if [ ! -d "$RUN_DIR" ]; then
         echo "WARNING: RUN_DIR not found, nothing to copy."
         return 0

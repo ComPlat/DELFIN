@@ -356,6 +356,59 @@ def test_an_inp_written_during_the_job_is_unmapped_after_the_sync(tmp_path):
     )
 
 
+def test_a_home_job_unmaps_the_files_it_wrote_at_job_end(tmp_path):
+    """Point 2: a job that runs from HOME (DELFIN_STAGE_IO=0, RUN_DIR ==
+    ORIGIN_DIR) still stages the tools -- bwunicluster3 forces STAGE_VENV=1 --
+    so DELFIN writes XTB_GOAT.inp and the builder inputs with
+    delfin_*_<jobid> paths straight into ORIGIN_DIR. sync_results_back
+    returns early before unmap_inp_tool_paths runs, and those files kept
+    this job's staged paths. The job-end sync maps them back anyway.
+
+    The sync itself has nothing to copy (the job never left ORIGIN_DIR), so
+    the unmap runs on the manifest-free ORIGIN_DIR walk, exactly as a staged
+    job's job-end unmap does -- and the rsync stub must never be reached,
+    because the early return still guards the copy.
+    """
+    origin, run = _origin_and_run(tmp_path)
+    src_venv, src_xtb, dst_venv, dst_xtb, map_text = _staged_map(tmp_path)
+    # RUN_DIR == ORIGIN_DIR: the whole job ran in the origin directory.
+    # What DELFIN wrote during the job, with this job's staged trees in it.
+    (origin / "XTB_GOAT.inp").write_text(_inp_text(dst_venv, dst_xtb))
+    # The user's own pre-run input: named in the exclude manifest, never
+    # synced back over, so the unmap leaves it alone as well.
+    (origin / "pre.inp").write_text(_inp_text(dst_venv, dst_xtb))
+    # The exclude manifest names it, so the unmap skips it (the same rule the
+    # sync uses: what rewrite_inp_tool_paths staged never comes back).
+    manifest = tmp_path / "excl.txt"
+    manifest.write_text("pre.inp\n")
+
+    log = tmp_path / "calls.log"
+    stub = _stub_python(tmp_path, 'printf "%s\\n" "$@" > "$STUB_LOG"')
+    done = run_bash(
+        tmp_path,
+        f'ORIGIN_DIR={shquote(origin)}\nRUN_DIR={shquote(origin)}\n'
+        f'DELFIN_SCRATCH={shquote(tmp_path / "scratch")}\n'
+        f'SYNC_EXCLUDE_MANIFEST={shquote(tmp_path / "excl.txt")}\n'
+        f'STAGED_MAP_TEXT={shquote(map_text)}\n'
+        f'XTB_ENV_LOCAL={shquote(dst_xtb)}\nMLIPS_VENV_LOCAL={shquote(dst_venv)}\n'
+        f'_SAY_LAST=""; _SAY_REPEATS=0\n'
+        f'sync_results_back "job-end" "full"\n',
+        {"PYTHON_BIN": stub, "STUB_LOG": log},
+    )
+
+    assert done.returncode == 0, done.stderr
+    calls = log.read_text().splitlines()
+    assert "--unmap" in calls, (
+        "the job-end sync of a HOME job never reached the unmap"
+    )
+    assert str(origin / "XTB_GOAT.inp") in calls, (
+        "the INP DELFIN wrote during a HOME job kept this job's staged paths"
+    )
+    assert str(origin / "pre.inp") not in calls, (
+        "the excluded staged copy was handed to the unmap"
+    )
+
+
 def test_the_unmap_is_skipped_when_no_tree_was_staged(tmp_path):
     origin, run = _origin_and_run(tmp_path)
     (origin / "XTB_GOAT.inp").write_text(_inp_text(tmp_path / "a", tmp_path / "b"))
