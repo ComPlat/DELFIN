@@ -42,8 +42,13 @@ _WRITE_TOOLS = frozenset({
 })
 
 # A key or filename that matches this is a credential until proven otherwise.
+# ``auth`` is a word of its own (``Authorization``, ``GITHUB_AUTH``,
+# ``basic_auth``, ``x-auth-token``, ``--auth``), not a part of one: as a
+# bare substring it matched ``Co-Authored-By`` and ``--author``, and every
+# commit command was shown as "<redacted: looks like a credential>".
 _CRED_KEY = re.compile(
-    r"(?i)(api[_-]?key|token|secret|password|passwd|credential|auth|"
+    r"(?i)(api[_-]?key|token|secret|password|passwd|credential|"
+    r"(?<![a-z])auth(?:orization|[_-]?(?:token|key))?(?![a-z])|"
     r"\.env|\.pem|\.key|\.netrc|cookie|session[_-]?id)")
 
 # Lines that make a preview "a diff" rather than prose — write tools get the
