@@ -82,6 +82,7 @@ def record(
     round: int = 0,
 ) -> None:
     """Append one tool-call entry to the session trace. Never raises."""
+    p: "Path | None" = None
     try:
         from .state_paths import ensure_dir, open_append, secure_file
         from .state_paths import write_text as _write_secure
@@ -114,7 +115,38 @@ def record(
         with open_append(p) as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
         secure_file(p)          # tighten a file that already existed
-    except Exception:
+    except Exception as exc:
+        _note_write_failure(session, exc, p)
+
+
+def _note_write_failure(session: str, exc: BaseException,
+                        path: "Path | str | None" = None) -> None:
+    """Name a trace file this process cannot write, once per (file, error).
+
+    A trace write is a record of what the agent did; a session that cannot
+    write one is a session whose actions are gone, and ``record``'s bare
+    ``pass`` made that indistinguishable from a turn that called no tool.
+    ``audit_log._note_write_failure`` is the doctrine this follows: a
+    blocked ``security_events`` event, named ONCE per destination and error
+    type through ``record_once`` (the once-key names what failed) so a full
+    disk does not flood the panel it reports into. Never raises -- it
+    reports a failure and must not become one.
+
+    The key is the DESTINATION and the error type, as the audit log's is: two
+    sessions whose trace directories are the same broken one are one problem,
+    and a second, differently broken destination is still named. The detail
+    also carries the session, because that is what ``/trace`` and a bug report
+    look the record up by.
+    """
+    destination = str(path) if path is not None else str(trace_path(session))
+    try:
+        from . import security_events
+        security_events.record_once(
+            (destination, type(exc).__name__),
+            "trace_write_failed", "tool_trace",
+            f"the tool trace for session {str(session)[:80]} at {destination}: "
+            f"{type(exc).__name__}: {exc}"[:300], blocked=True)
+    except Exception:  # best-effort: a notification of a failed write; the tool call it reports on has already run
         pass
 
 
