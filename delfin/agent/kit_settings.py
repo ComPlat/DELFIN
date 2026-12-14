@@ -417,6 +417,17 @@ _NO_BARE_HEAD = frozenset({
     "truncate", "shred", "eval", "exec", "sh", "bash", "zsh",
 })
 
+# Programs whose ordinary use writes or deletes files, or may: a bare `^\s*sed\b`
+# saved from `sed -n 1,5p` would also cover `sed -i` on any file, and
+# `^\s*mkdir\b` every directory anywhere the gate admits.
+_WRITER_HEADS = frozenset({
+    "sed", "awk", "gawk", "perl", "mkdir", "touch", "tee", "install",
+    "patch", "find", "tar", "unzip", "zip", "gzip", "gunzip", "xz",
+    "ln", "split", "csplit",
+    # Interpreters write and delete whatever their script says.
+    "python", "python3", "node", "ruby", "Rscript", "julia",
+})
+
 # The same idea one level down: `<head> <verb>` is a fair generalisation
 # only when every invocation of that verb carries the same weight. These
 # do not — `git push` to a feature branch and `git push` to main differ by
@@ -537,8 +548,19 @@ def _suggest_one(cmd: str) -> str:
     if head in ("python", "python3") and len(parts) >= 3 and parts[1] == "-m":
         mod = parts[2].replace(".", r"\.")
         return rf"^\s*{head}\s+-m\s+{mod}\b"
-    if head in _NO_BARE_HEAD or "/" in head:
-        # Destructive/network/interpreter heads (and path-invoked binaries):
+    if head in _NO_BARE_HEAD or head in _WRITER_HEADS or "/" in head \
+            or _writes_files(cmd):
+        # Destructive/network/interpreter heads, programs that write files
+        # (sed -i, mkdir, a `>` redirection), and path-invoked binaries:
         # allow exactly THIS command, nothing broader.
         return r"^\s*" + _re.escape(cmd) + r"\s*$"
     return rf"^\s*{head}\b"
+
+
+def _writes_files(cmd: str) -> bool:
+    """True when the shell gate names a file *cmd* writes. Never raises."""
+    try:
+        from .api_client import _bash_write_targets
+        return bool(_bash_write_targets(cmd))
+    except Exception:
+        return True
