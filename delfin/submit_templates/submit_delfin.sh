@@ -1660,7 +1660,7 @@ sync_results_back() {
         # job-ending syncs only, so the periodic ones never walk ORIGIN_DIR
         # (point 3), and at the end of the job every input is mapped back.
         case "$sync_label" in
-            job-end|pre-input-failed|preemptive-walltime|signal-*)
+            job-end|final-backup|pre-input-failed|preemptive-walltime|signal-*)
                 unmap_inp_tool_paths "$sync_label" ;;
             *) return 0 ;;
         esac
@@ -1741,7 +1741,7 @@ sync_results_back() {
     # job ends, so the map-back waits for the same labels the HOME path
     # already returns early for.
     case "$sync_label" in
-        job-end|pre-input-failed|preemptive-walltime|signal-*)
+        job-end|final-backup|pre-input-failed|preemptive-walltime|signal-*)
             unmap_inp_tool_paths "$sync_label" ;;
         *) ;;
     esac
