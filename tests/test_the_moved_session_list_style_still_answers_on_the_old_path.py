@@ -227,6 +227,30 @@ def test_the_unpatched_tab_builds_the_real_css(home):
     assert "__delfinPathKeys" in joined or "delfin-sessions-js" in joined
 
 
+def test_the_dashboards_own_agent_tab_builds_the_moved_chrome(home):
+    """The page's entry point, not this module's helper: the tab the dashboard
+    actually puts on screen carries the moved stylesheet.
+
+    ``delfin.dashboard.agent_tab_with_session_list`` is what ``create_dashboard``
+    calls for the Agent tab (``delfin/dashboard/__init__.py:47``), and it
+    resolves ``agent_sessions.create_tab`` itself. Driving it is the difference
+    between "the function exists" and "the page reaches it": a split that broke
+    that call would leave the note in its ``except`` branch instead of the
+    session list, which the assertion on the chrome rules out.
+    """
+    _moved("_SIDEBAR_CSS")
+    from delfin.dashboard import agent_tab_with_session_list
+
+    widget = agent_tab_with_session_list(_ctx(home))
+    values = list(_html_values(widget))
+    joined = " ".join(values)
+    assert ".delfin-session-shell" in joined, (
+        "the dashboard's Agent tab did not carry the session list's chrome")
+    assert "delfin-agent-fallback-note" not in joined, (
+        "the Agent tab fell back to the single tab: agent_sessions.create_tab "
+        "raised through the page's own path")
+
+
 
 def test_a_title_inside_the_budget_comes_back_whole_and_over_it_is_cut(
         monkeypatch):
