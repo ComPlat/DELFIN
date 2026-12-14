@@ -260,3 +260,77 @@ def test_a_repository_the_mapping_does_not_name_keeps_delfins_own(world):
         assert c["kw"]["base_env"]["PATH"] == harness_path, (
             "a repository the mapping does not name had its probe's PATH "
             f"changed: {c['kw']['base_env']['PATH']!r} != {harness_path!r}")
+
+
+
+def test_a_failed_archive_names_the_commit_it_tried_and_not_the_ref(world, monkeypatch):
+    """A failed cut refuses with the SHA it archived, which is the resolved-once one.
+
+    ``run`` records ``_archive``'s return value as the commit its probes were
+    measured at. So the failure has to name that commit too: a message naming
+    the operator's ref (``HEAD``) tells a reader which NAME was asked for, not
+    which commit was cut, and a swallowed failure would let the run announce a
+    commit it never archived at all.
+
+    Red on the base, which archives the ref itself and so names ``HEAD``: the
+    sha assertion is what fails there, not the raise.
+    """
+    from delfin.agent import safe_git
+
+    real_git_run = safe_git.run
+    head_sha = _git("rev-parse", "HEAD", cwd=world["project"]).stdout.strip()
+    assert head_sha and not head_sha.startswith("HEAD"), "no sha to archive"
+
+    def archive_fails(args, cwd, **kw):
+        if "archive" in args:
+            # What git does for an object it cannot write: nothing on stdout,
+            # a reason on stderr, non-zero.
+            return subprocess.CompletedProcess(args, 128, b"", b"fatal: bad object")
+        return real_git_run(args, cwd, **kw)
+
+    monkeypatch.setattr(safe_git, "run", archive_fails)
+
+    dest = world["member"] / "scratch" / "cut-ref"
+    raised, returned = "", None
+    try:
+        returned = realrun._archive(world["project"], "HEAD", dest)
+    except wave.WaveError as exc:
+        raised = str(exc)
+    assert raised, (
+        "a failed git archive did not refuse: _archive returned "
+        f"{returned!r}, which run() records as the commit the probes measured")
+    assert head_sha in raised, (
+        "the refusal names the ref that was asked for, not the commit it tried "
+        f"to archive: {raised!r} (HEAD is {head_sha})")
+    assert "bad object" in raised, (
+        f"the refusal does not carry git's own reason: {raised!r}")
+
+
+def test_a_repo_workspace_refuses_when_the_side_resolved_no_commit(world):
+    """The commit guard refuses; ``_workspace`` is never asked to guess one.
+
+    ``_one`` builds a ``repo`` workspace at the commit ``run`` resolved for the
+    side. An empty ref means the run resolved nothing, and the workspace it
+    would build is not the commit the probe's code copy came from -- so it
+    refuses by name instead of resolving ``""`` into a confusing
+    "not a commit in ..." from three frames down.
+
+    Red on the base, which carries only the repository guard and falls through
+    to ``_commit_of`` for the empty ref.
+    """
+    probe = {"name": "p", "prompt": "what does git log -1 say", "workspace": "repo"}
+    out = world["member"] / "scratch"
+    out.mkdir(parents=True, exist_ok=True)
+
+    raised = ""
+    try:
+        realrun._one(probe, "base", world["base"], "kit", "m", "", out,
+                     worktree=world["member"], repo=world["base"], ref="")
+    except wave.WaveError as exc:
+        raised = str(exc)
+    assert raised, (
+        "a repo workspace with no resolved commit did not refuse; _one "
+        "returned a row for a probe built at a commit the run never resolved")
+    assert "resolved commit" in raised, (
+        "the refusal does not say the resolved commit is what is missing: "
+        f"{raised!r}")
