@@ -52,8 +52,20 @@ test-only	_disabled_keyring_factory	delfin/agent/credentials.py:395
 # there is nothing here for a product caller to want. Mounting it needs a
 # consumer that iterates the categories in a fixed order -- a renderer or
 # the long-run metric -- which is its own change, not a line in an import.
-test-only	category_names	delfin/agent/compaction_quality.py:169
+test-only	category_names	delfin/agent/compaction_quality.py:166
 test-only	for_files	delfin/agent/verify_recipe.py:327
+# optional_stream_kwargs (compaction_policy.py) is NOWHERE, measured
+# 2026-12-13 on the one-compaction-policy bundle: nothing in delfin/ and
+# nothing in the suite names it. It is the compatibility probe for the
+# stream call, and its caller is not in this tree -- engine.py is one of
+# the self-modification guard's protected files, so the call site ships as
+# the operator patch scratch/protected-files.patch, which replaces the
+# inline inspect.signature probe with this call and passes pinned_indices
+# through api_client.py. Landing the callee without its caller is the split
+# this row records. Deleting it would leave the patch with nothing to call
+# and remove the audit's last mile; connecting it needs the operator's
+# commit, not an import. A person applies the patch and this row leaves.
+nowhere	optional_stream_kwargs	delfin/agent/compaction_policy.py:145
 test-only	is_safe	delfin/agent/readonly_pipeline.py:374
 # _locator_value (cited_retrieval.py:218) DELETED 2026-11-22: zero callers
 # anywhere, including its own module -- check_answer_citations reads the
