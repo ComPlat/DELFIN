@@ -1,8 +1,9 @@
 """Attention events on the owner's phone (opt-in, off by default).
 
 The agent side decides WHAT is due (``agent.attention.messenger`` and its
-filter, delfin.agent.attention.messenger_outbox) and hands short redacted
-texts through the bridge's ``notices`` command. This step decides WHERE
+filter, delfin.agent.attention.messenger_outbox) and hands fixed short
+texts (a line per kind, host, id -- never an event's own text) through the
+bridge's ``notices`` command. This step decides WHERE
 they go: the owner's first verified phone of the gateway's own pairing
 store, through the gateway's one ``send``. No address comes from an event.
 

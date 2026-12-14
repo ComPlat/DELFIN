@@ -1628,8 +1628,8 @@ class Bridge:
         return reply
 
     async def _cmd_notices(self, params: dict) -> dict:
-        """The attention events due for the owner's phone, as short
-        redacted texts (delfin.agent.attention.messenger_outbox); first
+        """The attention events due for the owner's phone, as fixed
+        short texts (delfin.agent.attention.messenger_outbox); first
         the ids in ``sent`` are recorded as delivered. Reads the inbox
         file only: no service is asked or started. The bridge names no
         recipient: the gateway sends to the owner's phone of its own
@@ -1638,7 +1638,8 @@ class Bridge:
         sent = [s for s in str(params.get("sent") or "").split(",") if s][:20]
         recorded = attention.messenger_delivered(sent) if sent else 0
         red = self._redactor()
-        notices = [{"id": n["id"], "text": red.text(_truncate(n["text"], 300))}
+        # Redacted whole, never cut: a notice is short by construction.
+        notices = [{"id": n["id"], "text": red.text(n["text"])}
                    for n in attention.messenger_outbox()]
         return {"ok": True, "notices": notices, "recorded": recorded}
 

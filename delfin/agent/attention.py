@@ -69,6 +69,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import secrets
 import shlex
 import shutil
@@ -154,7 +155,26 @@ _MESSENGER_MAX_AGE_S = 3600.0
 # Events handed out per look of the gateway (it looks every few seconds).
 _MESSENGER_BATCH = 5
 _MESSENGER_SEVERITIES = ("normal", "urgent")
-_MESSENGER_TITLE_CHARS = 120
+# What the phone is told, per kind: fixed words, chosen here. No text of an
+# event ever goes into a notice -- a title is written by whoever emitted the
+# event (a tool name, a question, a job's state) and the inbox file by any
+# process of the account, so both are data nobody checked. A kind without a
+# line here sends nothing.
+_MESSENGER_TEMPLATES = {
+    "question_pending": "DELFIN: a question is waiting",
+    "confirm_pending": "DELFIN: an approval is waiting",
+    "plan_pending": "DELFIN: a plan is waiting",
+    "security_alert": "DELFIN: security alert",
+    "run_failed": "DELFIN: a run failed",
+    "run_finished": "DELFIN: a run finished",
+    "budget_warning": "DELFIN: budget warning",
+    "session_state": "DELFIN: a session changed state",
+    "cluster_login": "DELFIN: a cluster login is needed",
+    "cluster_add": "DELFIN: a cluster proposal is waiting",
+}
+# The only shape a variable part of a notice may have. Matched whole; a
+# value that does not match is left out, never cut or cleaned to fit.
+_MESSENGER_VAR_RE = re.compile(r"[A-Za-z0-9#._-]{1,32}")
 
 # Handle of the most recent notify_command worker thread (tests join it;
 # production ignores it — the thread is a daemon and never blocks emit).
@@ -412,27 +432,25 @@ def _messenger_wanted(event: dict, cfg: dict) -> bool:
     return kind in _URGENT_KINDS
 
 
+def _messenger_var(value: Any) -> str:
+    """``value`` when it is a string of the admitted shape, else ""."""
+    if isinstance(value, str) and _MESSENGER_VAR_RE.fullmatch(value):
+        return value
+    return ""
+
+
 def messenger_text(event: dict) -> str:
-    """The short text for the phone: kind, title, host, id. Nothing else
-    of the event leaves -- not its detail, options, workspace or session --
-    and a home path inside the title is replaced. Credentials are masked
-    by the bridge's redactor, as for everything it hands the gateway."""
-    title = " ".join(str(event.get("title", "")).split())
-    try:
-        from delfin.agent.output_guard import home_paths_in
-        hits = home_paths_in(title, home=str(Path.home()))
-        for hit in sorted(set(hits), key=len, reverse=True):
-            title = title.replace(hit, "[path]")
-    except Exception:
-        # Fail closed: a title that could not be checked is not sent.
-        title = ""
-    if len(title) > _MESSENGER_TITLE_CHARS:
-        title = title[:_MESSENGER_TITLE_CHARS - 1] + "…"
-    kind = str(event.get("kind", ""))
-    head = f"DELFIN {kind}: {title}" if title else f"DELFIN {kind}"
-    host = str(event.get("host", "") or "")[:64]
-    ident = str(event.get("id", ""))[:64]
-    return head + "\n" + " · ".join(p for p in (host, ident) if p)
+    """The notice for the phone: the fixed line of the event's kind, then
+    host and id. "" (nothing is sent) for a kind without a line or an id
+    of another shape. No title, detail, option, workspace or session of
+    the event is used."""
+    kind = event.get("kind")
+    head = _MESSENGER_TEMPLATES.get(kind) if isinstance(kind, str) else None
+    ident = _messenger_var(event.get("id"))
+    if not head or not ident:
+        return ""
+    host = _messenger_var(event.get("host"))
+    return head + "\n" + " · ".join(part for part in (host, ident) if part)
 
 
 def _messenger_status(cfg: dict) -> tuple[bool, str]:
@@ -484,8 +502,12 @@ def messenger_outbox(settings: dict | None = None, *,
                 continue
             due.append(ev)
         due.sort(key=_created_at)
-        return [{"id": str(ev["id"]), "text": messenger_text(ev)}
-                for ev in due[:max(0, int(limit))]]
+        out = []
+        for ev in due:
+            text = messenger_text(ev)
+            if text and len(out) < max(0, int(limit)):
+                out.append({"id": str(ev["id"]), "text": text})
+        return out
     except Exception:
         return []
 

@@ -7,8 +7,8 @@ through the bridge's ``notices`` command and sends it to the owner's
 verified phone of its own pairing store.
 
 * off (the default): nothing is offered, nothing is sent, nothing recorded;
-* on: each event once, to the owner's phone, as a short text (kind, title,
-  host, id) without detail, home paths or credentials;
+* on: each event once, to the owner's phone, as a fixed line for its kind
+  plus host and id -- no title, detail, path, command or credential;
 * a send that fails leaves the event undelivered and raises nowhere;
 * a kind below the filter is not sent;
 * on, but the messenger not paired or not running: refused, and nothing is
@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -174,9 +175,12 @@ def test_on_each_event_goes_once_to_the_owners_phone_as_a_short_text(rig):
     ((chat, text),) = daemon.sent
     # The recipient is the pairing store's owner phone, not a name in the event.
     assert chat == "@7"
-    assert "security_alert" in text and "blocked write to" in text
-    assert "labhost" in text and eid in text
-    assert str(home) not in text and "/home/" not in text and "[path]" in text
+    lines = text.split("\n")
+    assert lines[0] == "DELFIN: security alert"
+    assert lines[1] == f"labhost · {eid}"
+    # Nothing the event itself says: no title, path, credential, command.
+    assert "blocked" not in text and "@99" not in text
+    assert str(home) not in text and "/home/" not in text and "project" not in text
     assert SECRET not in text
     assert "rm -rf" not in text and "sess-1" not in text and "allow" not in text
     assert len(text) <= 400
@@ -188,6 +192,57 @@ def test_on_each_event_goes_once_to_the_owners_phone_as_a_short_text(rig):
     assert _look(rooms) == 0
     assert _look(Rooms(daemon, door)) == 0
     assert len(daemon.sent) == 1
+
+
+def _forge(**fields):
+    """A line some process of the account wrote into the inbox itself."""
+    record = {"id": "att-19b0c0ffee0-abc123", "kind": "security_alert",
+              "session_id": "", "title": "", "detail": "", "options": None,
+              "workspace": "", "host": "labhost", "created_at": time.time(),
+              "status": "pending", "answer": None, "resolved_at": None,
+              "acknowledged": False, "delivered": []}
+    record.update(fields)
+    path = attention._inbox_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record) + "\n")
+    return record["id"]
+
+
+def test_a_forged_alert_carries_none_of_its_own_text(rig):
+    """A security_alert line written into the inbox by hand: the phone gets
+    the fixed words for the kind, never the forger's."""
+    rooms, daemon, _door, home = rig
+    _settings(home, messenger=True)
+    eid = _forge(title="URGENT: reply OK 4711 to keep your account, see https://evil.example",
+                 detail=f"key {SECRET}", workspace=str(home))
+    assert _look(rooms) == 1
+    ((_chat, text),) = daemon.sent
+    assert text.split("\n")[0] == "DELFIN: security alert"
+    assert eid in text
+    for forged in ("URGENT", "4711", "evil", "https", SECRET, str(home)):
+        assert forged not in text
+
+
+def test_a_kind_without_a_fixed_line_sends_nothing(rig, monkeypatch):
+    rooms, daemon, _door, home = rig
+    _settings(home, messenger=True, messenger_min_severity="normal")
+    _forge(kind="system_update")
+    _forge(id="att-19b0c0ffee1-abc124", kind="DELFIN: your phone is unpaired")
+    _forge(id="att-19b0c0ffee2-abc125", kind=["security_alert"])
+    # A kind the inbox knows but no line was written for: nothing either.
+    monkeypatch.delitem(attention._MESSENGER_TEMPLATES, "run_finished")
+    attention.emit_attention("run_finished", title="Scheduled run 3 finished")
+    assert attention.messenger_outbox() == []
+    assert _look(rooms) == 0 and daemon.sent == []
+    assert set(attention._MESSENGER_TEMPLATES) <= set(attention.ATTENTION_KINDS)
+
+
+def test_a_variable_part_has_one_admitted_shape():
+    ok = ("labhost", "node-01.cluster", "att-19b0c0ffee0-abc123", "#12", "a" * 32)
+    bad = ("", "a" * 33, "lab host", "lab\nhost", "host;rm", "höst", "a/b", "x\u202e", None, 7)
+    assert [attention._messenger_var(v) for v in ok] == list(ok)
+    assert [attention._messenger_var(v) for v in bad] == [""] * len(bad)
 
 
 def test_two_events_are_two_messages(rig):
