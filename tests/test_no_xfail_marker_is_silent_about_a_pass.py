@@ -1,19 +1,22 @@
 """No xfail marker may stay silent about a pass.
 
 An ``xfail`` without ``strict=True`` reports an unexpected pass as a green
-line. The 2026-12-12 audit counted 14 of them (item 23) and named the cost:
+line. The 2026-12-12 audit counted 14 of them (item 23) -- a wider
+population than this file scans, since it also counted the imperative
+``pytest.xfail()`` call, which has no ``strict`` parameter at all -- and
+named the cost:
 a test that starts working says nothing, so the marker outlives the defect
 it described and the suite reads as covered when nothing covers it.
 
-Measured on ``origin/main`` (``git archive origin/main``): 37 decorator
-``xfail`` markers, **14** without ``strict=True``. On the branch that
-carries this file: **4**, each kept for a reason stated below and each
+Measured with this file's own scanner on ``origin/main`` (``git archive
+origin/main``): **13** markers without ``strict=True``. On the branch that
+carries this file: **3**, each kept for a reason stated below and each
 unable to be strict without turning a non-defect into a red suite.
 
 This is a RATCHET, not a ban (the shape of
 ``tests/test_a_test_is_bound_to_delfin_not_to_a_machine.py``): the list
 below is what is left, a new silent marker fails this file, and an entry
-comes off as its site is fixed. Nothing here demands the four be fixed
+comes off as its site is fixed. Nothing here demands the three be fixed
 today -- it demands that the next marker is written strict.
 
 What it does NOT count, and why:
@@ -75,13 +78,33 @@ def _enclosing_function(tree: ast.AST, node: ast.AST) -> str:
     return best
 
 
+def _tree_of(path: pathlib.Path):
+    """``path`` parsed as Python, or ``None`` when it cannot be read at all.
+
+    The one parse the scan and its population control share, so a file the
+    scan had to skip cannot also be quietly counted as read: ``except
+    SyntaxError: continue`` is how a marker escapes a ratchet, and this is
+    what makes that skip visible instead of silent.
+    """
+    try:
+        return ast.parse(path.read_text(encoding="utf-8", errors="replace"))
+    except (SyntaxError, OSError):
+        return None
+
+
+def _parses(path: pathlib.Path) -> bool:
+    """Whether the scan can read ``path`` -- ``_tree_of`` answered."""
+    return _tree_of(path) is not None
+
+
 def _silent_markers(root: pathlib.Path):
     """Every ``pytest.mark.xfail(...)`` in ``root``/tests without strict=True."""
     found = []
     for path in sorted((root / "tests").rglob("*.py")):
-        try:
-            tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
-        except SyntaxError:
+        tree = _tree_of(path)
+        if tree is None:
+            # Not silent: ``test_the_population_is_the_whole_test_tree`` fails
+            # on exactly the files this skips, so the marker cannot hide here.
             continue
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
@@ -143,3 +166,13 @@ def test_the_population_is_the_whole_test_tree():
     files = list((ROOT / "tests").rglob("*.py"))
     assert len(files) > 500, f"only {len(files)} test files found under {ROOT}"
     assert (ROOT / "tests" / "conftest.py").is_file()
+    # And the count must be a count of files the SCAN actually read: a file
+    # the scan cannot parse is skipped by ``_silent_markers`` (``_tree_of``
+    # answering None -> continue), so without this a broken file would inflate
+    # the population and escape the ratchet at the same time.
+    unreadable = [str(p.relative_to(ROOT)) for p in files
+                  if not _parses(p)]
+    assert not unreadable, (
+        f"{len(unreadable)} test file(s) could not be parsed, so the xfail "
+        "scan skipped them and the ratchet is blind to their markers:\n  "
+        + "\n  ".join(unreadable[:20]))
