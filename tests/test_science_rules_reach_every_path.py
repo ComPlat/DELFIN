@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 
 from delfin.config import read_control_file, validate_control_text
+from delfin.tools.science_gate import science_gate
 
 # A minimal, fully valid CONTROL. Every test starts from this and changes
 # exactly one field, so a failure can only be attributed to that field.
@@ -368,3 +369,42 @@ class TestControlReachesTheChainRules:
         path.write_text(text, encoding="utf-8")
         config = read_control_file(str(path))
         assert config["functional"] == "PBEh-3c"
+
+
+class TestAnUnexaminedSpecIsNotACleanSpec:
+    """The gate must refuse what it never read (fail closed).
+
+    ``_science.scientific_lint`` walks ``spec["steps"]`` and returns ``[]``
+    for anything else -- a flat dict, ``{}``, ``None``.  Every caller reads
+    ``[]`` as "no findings", so a spec the rules never looked at used to be
+    reported clean.  A real run on the base made exactly that mistake: the
+    model was told ``scientific_lint`` returned ``[]`` and that it must not
+    read the empty list as clean, because nothing had been evaluated.
+    """
+
+    def test_a_flat_dict_is_refused_not_reported_clean(self):
+        gate = science_gate({"method": "PBE0", "basis": "def2-SVP"})
+        assert gate["gate_error"], (
+            "a spec with no steps returned no findings and no gate_error: "
+            "an unexamined input was reported clean")
+        assert gate["error_messages"], (
+            "the refusal must carry a message the caller can show")
+
+    def test_an_empty_spec_is_refused(self):
+        assert science_gate({})["gate_error"], (
+            "an empty spec was reported clean although no rule ran")
+
+    def test_a_non_dict_spec_is_refused_not_silently_replaced(self):
+        for bad in (None, [], "method=PBE0"):
+            gate = science_gate(bad)
+            assert gate["gate_error"], (
+                f"{bad!r} was silently replaced with an empty spec and "
+                "reported clean instead of refused")
+
+    def test_a_step_less_but_real_spec_still_lints_normally(self):
+        """Control case: the refuse-what-you-did-not-read rule must not
+        refuse a real spec.  Green on base and branch."""
+        gate = science_gate({"steps": [{"step": "orca_sp", "kwargs": {
+            "charge": 0, "method": "B3LYP", "basis": "def2-SVP"}}]})
+        assert gate["gate_error"] is None
+        assert gate["errors"] == []

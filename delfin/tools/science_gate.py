@@ -352,6 +352,19 @@ def format_finding(finding: Dict[str, Any]) -> str:
         finding.get("step"), finding.get("message"))
 
 
+def _gate_unavailable(reason: str) -> Dict[str, Any]:
+    """The refusal shape for a gate that could not examine its input.
+
+    One definition, used by every fail-closed branch: an input the rules
+    never read is refused with ``gate_error`` set, never reported clean.
+    """
+    detail = f"science rules could not run ({reason}); refusing to pass the " \
+             "input unexamined"
+    return {"findings": [], "errors": [], "warnings": [],
+            "gate_error": reason, "error_messages": [detail],
+            "warning_messages": []}
+
+
 def science_gate(spec: Dict[str, Any]) -> Dict[str, Any]:
     """Run the single science-rule entry point over *spec*; fail closed.
 
@@ -360,10 +373,22 @@ def science_gate(spec: Dict[str, Any]) -> Dict[str, Any]:
     (and, on failure of the engine itself, the refusal reason); any engine
     failure is reported as an error, never as a clean pass.
     """
+    if not isinstance(spec, dict):
+        return _gate_unavailable(
+            f"a spec must be a dict, got {type(spec).__name__}")
+    steps = spec.get("steps")
+    if not isinstance(steps, list) or not steps:
+        # An unexamined spec is not a clean one: _science.scientific_lint
+        # walks ``spec["steps"]`` and returns [] for anything else, and every
+        # caller reads [] as "no findings". Passing that on would report an
+        # input clean because it was never looked at.
+        return _gate_unavailable(
+            "no steps to examine (an empty or step-less spec lints clean "
+            "only because nothing was read)")
     try:
         from delfin.tools._science import scientific_lint
 
-        source = spec if isinstance(spec, dict) else {}
+        source = spec
         findings = [
             {"step": f.step, "level": f.level, "rule": f.rule,
              "message": f.message}
@@ -374,12 +399,7 @@ def science_gate(spec: Dict[str, Any]) -> Dict[str, Any]:
                              "rule": "adapter-incomplete",
                              "message": str(note)})
     except Exception as exc:  # noqa: BLE001 - the gate fails closed
-        return {"findings": [], "errors": [],
-                "warnings": [],
-                "gate_error": f"{type(exc).__name__}: {exc}",
-                "error_messages": [
-                    f"science rules could not run ({type(exc).__name__}: {exc}); "
-                    "refusing to pass the input unexamined"]}
+        return _gate_unavailable(f"{type(exc).__name__}: {exc}")
 
     errors = [f for f in findings if str(f.get("level")) == "error"]
     warnings = [f for f in findings if str(f.get("level")) != "error"]
