@@ -1734,9 +1734,17 @@ sync_results_back() {
     # After the copy, never before it: it looks at what is now in ORIGIN_DIR.
     # The files just synced that name this job's staged trees (the MLIP-GOAT
     # or builder input) are mapped back to their source paths here, so what
-    # the user keeps names a path that still exists in the next job. Runs for
-    # every profile and cannot fail the job -- see unmap_inp_tool_paths.
-    unmap_inp_tool_paths "$sync_label"
+    # the user keeps names a path that still exists in the next job. The
+    # job-ending syncs only (point 3): a periodic sync runs every few
+    # minutes, and a full walk over ORIGIN_DIR per sync costs the job more
+    # than it buys -- the inputs it would map back are not final until the
+    # job ends, so the map-back waits for the same labels the HOME path
+    # already returns early for.
+    case "$sync_label" in
+        job-end|pre-input-failed|preemptive-walltime|signal-*)
+            unmap_inp_tool_paths "$sync_label" ;;
+        *) ;;
+    esac
 }
 
 # ======================================================================
