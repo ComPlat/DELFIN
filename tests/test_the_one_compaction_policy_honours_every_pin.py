@@ -655,8 +655,13 @@ def test_the_newest_round_is_never_cut_even_over_budget():
     budget by several rounds, pinned nowhere, so the loop reaches the last
     pair with room still to reclaim.
 
-    Fails on the base: ``compact`` has no such break and cuts the newest round
-    too, so ``call-5`` is gone from the compacted history.
+    This one is GREEN on origin/main, measured: the break is already there,
+    and this bundle does not change it (the line appears in the diff only as
+    context). It is a CHARACTERIZATION case, kept for one measured reason: it
+    is the kill for the ``call_idx == last_pair[0]`` mutation, which survives
+    every pin case here -- a pin test alone asks whether the pin survived, and
+    a loop that breaks before cutting anything keeps every pin and passes.
+    The base-green is allowed with this reason, not claimed as change-proving.
     """
     msgs = _history(rounds=6)
     new, rec = _compacted(msgs, budget=6_000)
