@@ -29,6 +29,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from .stream_contract import checked_events
+
 
 _SCHEMA_TYPES: dict[str, Any] = {
     "object": dict,
@@ -134,11 +136,11 @@ def _collect_text(client, prompt: str, system: str,
     parts: list[str] = []
     err = ""
     try:
-        for event in client.stream_message(
+        for event in checked_events(client.stream_message(
             messages=[{"role": "user", "content": prompt}],
             system=system,
             max_tokens=max_tokens,
-        ):
+        )):
             if getattr(event, "type", "") == "text_delta" \
                     and getattr(event, "text", ""):
                 parts.append(event.text)
