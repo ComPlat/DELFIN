@@ -1264,22 +1264,17 @@ def scrub_env(extra: Optional[Mapping[str, str]] = None,
 
     Input: ``base`` (default: the harness's own environment) filtered to the
     allow-list; ``extra`` added, minus every name that looks like a secret
-    (``api_client``'s markers and names, ``GH_*``, ``GITHUB_*``, ``GIT_*``,
+    (``scrub.is_secret_env_name``, ``GH_*``, ``GITHUB_*``, ``GIT_*``,
     ``SSH_*``); ``grant`` added unfiltered -- the one way a variable with
     such a name reaches the command, so that doing it is visible at the
     call (a real run passes placeholders this way; the values themselves
     stay with the forwarder, :class:`Injection`). Output: a new dict."""
-    try:
-        from delfin.agent.scrub import _SECRET_ENV_MARKERS, _SECRET_ENV_NAMES
-    except Exception:  # the cage must not depend on the client importing
-        _SECRET_ENV_MARKERS = ("_API_KEY", "_TOKEN", "_SECRET", "_PASSWORD",
-                               "_CREDENTIALS", "_PRIVATE_KEY")
-        _SECRET_ENV_NAMES = frozenset()
+    # scrub imports nothing from api_client: no client import here.
+    from delfin.agent.scrub import is_secret_env_name
 
     def secret(name: str) -> bool:
-        up = name.upper()
-        return (name in _SECRET_ENV_NAMES or up.startswith(_NEVER_ENV_PREFIXES)
-                or any(m in up for m in _SECRET_ENV_MARKERS))
+        return (name.upper().startswith(_NEVER_ENV_PREFIXES)
+                or is_secret_env_name(name))
 
     src = os.environ if base is None else base
     env = {k: v for k, v in src.items()

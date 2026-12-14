@@ -11,7 +11,14 @@ from delfin.dashboard import tab_registry as R
 @pytest.fixture(autouse=True)
 def _registry_is_restored():
     """The registry is process-global: tabs registered here (a bare string
-    for a widget, order 1 or 9999) must not reach a later create_dashboard."""
+    for a widget, order 1 or 9999) must not reach a later create_dashboard.
+
+    Discovery runs before the snapshot: the built-in tabs register as a side
+    effect of their first import, which happens once per process. A snapshot
+    taken before discovery would miss them, and the restore would then drop
+    every built-in tab a test here discovered while _DISCOVERED stays True
+    and the modules stay imported, so no later caller could get them back."""
+    R.registered_tabs()
     saved = dict(R._REGISTRY)
     yield
     R._REGISTRY.clear()

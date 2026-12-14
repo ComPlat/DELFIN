@@ -10,15 +10,14 @@ will open is judged on its own. (:mod:`shell_words` splits a command line
 into words; this module is the next step, and the one that looks at the
 filesystem.)
 
-* :func:`brace_expand` -- the words a brace expression stands for.
-* :func:`visible` -- ``$'..'``, ``$".."`` and ``${X:-path}`` spelled as
-  the text bash makes of them.
+* :func:`brace_expand` -- the words a brace expression stands for
+  (:mod:`shell_reach`'s expansion, re-exported: one for every scanner).
+* :func:`visible` -- ``$'..'`` and ``$".."`` spelled as the text bash
+  makes of them; :func:`default_words` -- the default of ``${X:-path}``.
 * :func:`read_words` -- the paths a read of one word reaches: ``~+``,
   braces expanded, a glob replaced by its matches or the directory it
   reads.
 * :func:`attached_option_path` -- ``-f/etc/x`` names ``/etc/x``.
-* :func:`listed_file_reads` -- an option whose value is a file the
-  program prints back (``date -f``, ``file -f``, ``wc --files0-from``).
 * :func:`is_option_value` -- a one-character delimiter attached to its
   option (``cut -d/``, ``awk -F/``) is text, not a path.
 """
@@ -30,111 +29,15 @@ import os
 import re
 from typing import Optional
 
-#: The most words one brace expression may stand for. A larger expansion
-#: cannot be listed; its caller judges :data:`UNLISTABLE` instead.
-BRACE_LIMIT = 256
+from .shell_reach import _MAX_WORDS as BRACE_LIMIT  # noqa: F401
+from .shell_reach import _expand as _expand_pairs, _raw_words, brace_expand
+
 #: Judged in place of an expansion too large to list: the filesystem root,
 #: which every gate refuses unasked.
 UNLISTABLE = "/"
 #: The most matches a glob is judged by one by one; past it, the directory
 #: the glob reads is judged instead.
 GLOB_LIMIT = 200
-
-_SEQ = re.compile(r"^(-?\d+|[A-Za-z])\.\.(-?\d+|[A-Za-z])(?:\.\.(-?\d+))?$")
-
-
-class _TooMany(Exception):
-    pass
-
-
-def _padded(text: str) -> bool:
-    digits = text.lstrip("-")
-    return len(digits) > 1 and digits.startswith("0")
-
-
-def _sequence(body: str) -> Optional[list[str]]:
-    """``1..3`` / ``a..c`` / ``01..10..2`` as bash lists it, or None."""
-    m = _SEQ.match(body)
-    if not m:
-        return None
-    a, b = m.group(1), m.group(2)
-    step = abs(int(m.group(3) or 1)) or 1
-    if a.isalpha() != b.isalpha():
-        return None
-    lo, hi = (ord(a), ord(b)) if a.isalpha() else (int(a), int(b))
-    if abs(hi - lo) // step + 1 > BRACE_LIMIT:
-        raise _TooMany
-    rng = range(lo, hi + 1, step) if lo <= hi else range(lo, hi - 1, -step)
-    if a.isalpha():
-        return [chr(c) for c in rng]
-    width = max(len(a), len(b)) if (_padded(a) or _padded(b)) else 0
-    return [str(n).zfill(width) if width else str(n) for n in rng]
-
-
-def _close(word: str, i: int) -> tuple[int, list[int]]:
-    """The index of the ``}`` matching the ``{`` at *i* (-1: none) and the
-    top-level commas between them."""
-    j, depth, commas = i + 1, 1, []
-    while j < len(word):
-        ch = word[j]
-        if ch == "\\":
-            j += 2
-            continue
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if not depth:
-                return j, commas
-        elif ch == "," and depth == 1:
-            commas.append(j)
-        j += 1
-    return -1, commas
-
-
-def _expand(word: str) -> list[str]:
-    i = 0
-    while i < len(word):
-        if word[i] == "\\":
-            i += 2
-            continue
-        if word[i] != "{" or (i and word[i - 1] == "$"):
-            i += 1
-            continue
-        close, commas = _close(word, i)
-        if close < 0:
-            return [word]                  # unbalanced: bash leaves it
-        if commas:
-            bounds = [i] + commas + [close]
-            parts = [word[bounds[k] + 1:bounds[k + 1]]
-                     for k in range(len(bounds) - 1)]
-        else:
-            parts = _sequence(word[i + 1:close])
-            if parts is None:              # `{x}`, `{}`: literal
-                i += 1
-                continue
-        out: list[str] = []
-        for part in parts:
-            out.extend(_expand(word[:i] + part + word[close + 1:]))
-            if len(out) > BRACE_LIMIT:
-                raise _TooMany
-        return out
-    return [word]
-
-
-def brace_expand(word: str) -> Optional[list[str]]:
-    """The words *word* stands for after bash's brace expansion, in bash's
-    order; ``[word]`` when it holds none. None when the expansion has more
-    than :data:`BRACE_LIMIT` words. ``${...}`` is a parameter, not a brace
-    expression. A brace a quote made literal is expanded too: the scanners
-    see words after their quotes are gone, and one path too many is judged
-    rather than one too few. Never raises."""
-    if "{" not in word:
-        return [word]
-    try:
-        return _expand(word)
-    except (_TooMany, RecursionError):
-        return None
 
 
 def glob_root(word: str) -> str:
@@ -151,7 +54,7 @@ def glob_root(word: str) -> str:
 
 _ANSI_C = re.compile(r"\$'((?:[^'\\]|\\.)*)'")
 _LOCALE = re.compile(r'\$"')
-_DEFAULT = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*:?[-=?+]([^{}$`]*)\}")
+_DEFAULT = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*:?[-=?]([^{}$`]*)\}")
 
 
 def _ansi_c(m: "re.Match") -> str:
@@ -165,15 +68,22 @@ def _ansi_c(m: "re.Match") -> str:
 
 def visible(segment: str) -> str:
     """*segment* with the words bash rewrites spelled as what they name:
-    ``$'\\x2fetc'`` as ``'/etc'``, ``$"x"`` as ``"x"``, and
-    ``${X:-/p}`` (also ``-``, ``=``, ``?``, ``+``) as its word ``/p``, the
-    path the command reads when X is unset. Without this the scanners
-    skipped every such word as a variable."""
+    ``$'\\x2fetc'`` as ``'/etc'``, ``$"x"`` as ``"x"``. Without this the
+    scanners judged such a word as a variable, not as the path it is."""
     if "$" not in segment:
         return segment
     segment = _ANSI_C.sub(_ansi_c, segment)
-    segment = _LOCALE.sub('"', segment)
-    return _DEFAULT.sub(lambda m: m.group(1), segment)
+    return _LOCALE.sub('"', segment)
+
+
+def default_words(segment: str) -> list[str]:
+    """The default words of ``${X:-/p}`` (also ``-``, ``=``, ``?``) in
+    *segment*: the path the command reads when X is unset. The word itself
+    stays as written, so where X is set (or cannot be known) it is judged
+    as the variable it is; both readings are judged."""
+    if "${" not in segment:
+        return []
+    return [m.group(1) for m in _DEFAULT.finditer(segment) if m.group(1)]
 
 
 def read_words(word: str, here: Optional[str] = None,
@@ -251,33 +161,6 @@ def attached_option_path(token: str) -> str:
     return ""
 
 
-#: Options whose value is a file the program opens and prints back (in an
-#: error message or as data), though the program reads no file operand.
-_LISTED_FILE = {
-    "date": ("f", ("file",)),
-    "file": ("fm", ("files-from", "magic-file")),
-    "wc": ("", ("files0-from",)),
-    "du": ("", ("files0-from",)),
-    "sort": ("", ("files0-from",)),
-}
-
-
-def listed_file_reads(prog: str, args: list[str]) -> list[str]:
-    """The files *prog*'s options name for it to read (:data:`_LISTED_FILE`),
-    a long option matched by any prefix of it, as getopt matches one."""
-    shorts, longs = _LISTED_FILE.get(prog, ("", ()))
-    out: list[str] = []
-    for i, a in enumerate(args):
-        nxt = args[i + 1] if i + 1 < len(args) else ""
-        if a.startswith("--") and len(a) > 2:
-            name, eq, value = a[2:].partition("=")
-            if any(full.startswith(name) for full in longs):
-                out.append(value if eq else nxt)
-        elif a[:1] == "-" and a[1:2] and a[1] in shorts:
-            out.append(a[2:] or nxt)
-    return [v for v in out if v]
-
-
 #: Short options whose value is a delimiter or a separator, never a file.
 _DELIMITER_OPTS = {"cut": "d", "paste": "d", "join": "t", "sort": "t",
                    "column": "so", "awk": "F", "gawk": "F", "mawk": "F",
@@ -303,48 +186,18 @@ def is_option_value(prog: str, args: list[str], i: int) -> bool:
 
 
 _TOKEN = re.compile(r"""(?:[^\s'"\\]|\\.|'[^']*'|"(?:[^"\\]|\\.)*")+""")
-#: Brace syntax written inside quotes or after a backslash: literal text,
-#: carried through :func:`brace_expand` as these stand-ins.
-_LITERAL = {"{": "\ue000", "}": "\ue001", ",": "\ue002", ".": "\ue003"}
-_BACK = {v: k for k, v in _LITERAL.items()}
 
 
 def expand_word(token: str) -> Optional[list[str]]:
     """The words bash makes of one raw shell *token* by brace expansion and
     quote removal: a brace, comma or dot that is quoted or escaped stays
     text (``{a,'b,c'}`` -> ``a``, ``b,c``). None when the token is not one
-    word or expands past :data:`BRACE_LIMIT`."""
-    import shlex
-    if not set(token) & set("'\"\\"):
-        return brace_expand(token)      # nothing quoted: a word as it is
-    out, quote, i = [], "", 0
-    while i < len(token):
-        c = token[i]
-        if not quote and c == "\\" and i + 1 < len(token):
-            nxt = token[i + 1]
-            out.append(_LITERAL.get(nxt, c + nxt))
-            i += 2
-            continue
-        if quote == '"' and c == "\\" and i + 1 < len(token):
-            out.append(c + token[i + 1])
-            i += 2
-            continue
-        if c in "'\"" and quote in ("", c):
-            quote = "" if quote else c
-            out.append(c)
-        else:
-            out.append(_LITERAL.get(c, c) if quote else c)
-        i += 1
-    try:
-        words = shlex.split("".join(out))
-    except ValueError:
-        return None
+    word or expands past :data:`BRACE_LIMIT`. The expansion is
+    :mod:`shell_reach`'s, the one every scanner uses."""
+    words = list(_raw_words(token or ""))
     if len(words) != 1:
         return None
-    expanded = brace_expand(words[0])
-    if expanded is None:
-        return None
-    return ["".join(_BACK.get(ch, ch) for ch in w) for w in expanded]
+    return _expand_pairs(words[0])
 
 
 def quoted_words(segment: str) -> dict:
