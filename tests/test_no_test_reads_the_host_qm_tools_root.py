@@ -258,15 +258,22 @@ def test_a_plain_test_starts_with_no_root_env_from_another_test():
 
 @pytest.mark.real_qm_tools_root
 def test_the_marker_does_not_keep_the_shells_root_variable():
-    """The opt-out means "the host's home", not "whatever the shell exported".
+    """CONTROL (passes with and without the fixture): the opt-out means "the
+    host's home", not "whatever the shell exported".
 
-    Green only because the fixture clears the two root variables *before*
-    it looks at the marker. A fixture that yields first hands this test the
-    shell's ``DELFIN_QM_TOOLS_ROOT``, and ``get_qm_tools_root()`` reads that
-    variable ahead of ``Path.home()`` (``qm_runtime.py:186``) -- so the one
-    test allowed to answer the host's home would answer a login shell's
-    directory instead. Red on a tree with no fixture at all, for the same
-    reason.
+    Measured green on ``origin/main``, where the fixture does not exist: on
+    a tree with no fixture, nothing has set either root variable, so both
+    assertions hold there too. It therefore cannot prove the fixture added
+    anything — the proof tests are
+    ``test_a_marked_test_does_not_read_a_root_the_shell_exported`` and the
+    four others that fail on ``origin/main``.
+
+    What this keeps is the ORDER inside the fixture: it clears the two root
+    variables *before* it looks at the marker. A fixture that yielded first
+    would hand this test the shell's ``DELFIN_QM_TOOLS_ROOT``, and
+    ``get_qm_tools_root()`` reads that variable ahead of ``Path.home()``
+    (``qm_runtime.py:176``) — so the one test allowed to answer the host's
+    home would answer a login shell's directory instead.
     """
     assert os.environ.get("DELFIN_QM_TOOLS_ROOT") is None
     assert os.environ.get("DELFIN_QM_ROOT") is None
