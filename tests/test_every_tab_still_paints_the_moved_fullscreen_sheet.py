@@ -230,3 +230,75 @@ def test_the_sheet_a_tab_paints_is_the_one_the_old_path_serves(built):
         assert any(via_old in p for p in parts), (
             f"{kind} paints a sheet the old path does not serve -- the page "
             f"and the re-export have drifted apart")
+
+
+def test_a_real_browser_paints_a_tabs_sheet_and_declares_its_kind(built):
+    """The same page, in a browser: the sheet paints and the kind registers.
+
+    The tests above read what a tab hands the page and run those scripts
+    against a minimal ``window``. This one puts the HTML a person's browser
+    would receive into a real Chromium through ``playwright``, the driver
+    ``tests/test_a_pull_in_the_browser_reaches_the_kernel.py`` already uses,
+    and reads the result from the rendered document: the sheet's CSS is in a
+    live stylesheet, the bootstrap element is in the DOM, and the tab's own
+    declaration is in ``window.__delfinFsKinds`` after the page's loader ran.
+
+    ``playwright`` is asked for, not assumed: the claim this test covers is
+    asserted unconditionally by
+    ``test_the_page_the_tab_builds_runs_its_declaration`` above, so a host
+    without a browser skips THIS deeper measurement and never the claim.
+    """
+    playwright = pytest.importorskip(
+        "playwright.sync_api",
+        reason="needs the playwright package and its Chromium browser to "
+               "paint the page")
+    from delfin.dashboard import helpers
+
+    kind, (widget, ctx, prefix) = "calc", built["calc"]
+    scripts = [p for p in ctx.init_js_parts if p and str(p).strip()]
+    assert scripts, "the calc tab handed the page no startup script"
+    body = helpers.self_running_html(*scripts)
+    html = (
+        "<!doctype html><html><head><meta charset='utf-8'></head><body>"
+        f"<style>{sheet.STRUCTURE_VIEWER_FULLSCREEN_CSS}</style>"
+        f"{body}</body></html>"
+    )
+    errors: list[str] = []
+    with playwright.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except Exception as exc:               # noqa: BLE001 - host, not code
+            pytest.skip(f"chromium unavailable: {exc}")
+        try:
+            page = browser.new_page(viewport={"width": 900, "height": 700})
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.set_content(html)
+            page.wait_for_timeout(400)
+            painted = page.evaluate(
+                "() => {"
+                "  const out = {sheets: 0, boot: 0, kinds: null};"
+                "  for (const s of document.styleSheets) {"
+                "    let rules = [];"
+                "    try { rules = s.cssRules || []; } catch (e) { continue; }"
+                "    for (const r of rules) {"
+                # The overlay's own selector, as the sheet writes it.
+                "      if ((r.selectorText || '')"
+                "          .includes('.delfin-structure-fs-overlay')) out.sheets++;"
+                "    }"
+                "  }"
+                "  out.boot = document.querySelectorAll("
+                "    'script[type=\"text/x-delfin\"]').length;"
+                "  out.kinds = Object.keys(window.__delfinFsKinds || {});"
+                "  return out;"
+                "}")
+        finally:
+            browser.close()
+    assert not errors, f"the page threw while painting: {errors[:3]}"
+    assert painted["sheets"] > 0, (
+        "the sheet's rules never reached a live stylesheet, so no overlay can "
+        "be laid out by it")
+    assert painted["boot"] > 0, (
+        "no script the page's loader evaluates was written into the body")
+    assert kind in painted["kinds"], (
+        f"{kind} registered no kind on the painted page "
+        f"(found {painted['kinds']})")
