@@ -233,6 +233,10 @@ def main():
         "argv": argv,
         "extinp": entries,
         "xyz": xyz,
+        # The staged geometry is removed on success, so its content has to be
+        # captured now -- a test that re-read the path would read a deleted
+        # file and prove the cleanup, not the geometry that was handed over.
+        "xyz_text": open(xyz).read(),
         "symbols": symbols,
         "mode": mode,
     }
@@ -411,8 +415,8 @@ def test_before_takes_the_inline_geometry_the_input_carries(tmp_path, monkeypatc
     call = _plan(tmp_path, 'before', coords='inline')
     _run(tmp_path, call, monkeypatch)
 
-    xyz = Path(_record(tmp_path)['xyz'])
-    lines = xyz.read_text().splitlines()
+    record = _record(tmp_path)
+    lines = record['xyz_text'].splitlines()
     assert int(lines[0]) == 3
     assert [row.split()[0] for row in lines[2:5]] == ['O', 'H', 'H']
     assert float(lines[2].split()[1]) == 0.0
@@ -423,7 +427,7 @@ def test_before_reads_an_xyzfile_geometry_too(tmp_path, monkeypatch):
     call = _plan(tmp_path, 'before', coords='xyzfile')
     _run(tmp_path, call, monkeypatch)
 
-    lines = Path(_record(tmp_path)['xyz']).read_text().splitlines()
+    lines = _record(tmp_path)['xyz_text'].splitlines()
     # The xyzfile's own coordinates, not a copy of nothing: the second H is
     # at -0.9 in start.xyz and at -0.757 in the inline form.
     assert float(lines[4].split()[1]) == -0.9
@@ -450,7 +454,7 @@ def test_after_takes_the_geometry_orca_wrote_at_the_end_of_the_mlip_run(
     record = _record(tmp_path)
     assert Path(record['xyz']).name == f'{STEM}_hgeom.xyz'
     assert Path(output).name == f'{STEM}_dump.hess'
-    assert float(Path(record['xyz']).read_text().splitlines()[2].split()[3]) == 0.1
+    assert float(record['xyz_text'].splitlines()[2].split()[3]) == 0.1
     assert output.is_file()
 
 
@@ -564,10 +568,10 @@ def test_the_geometry_orca_wrote_is_never_cleaned_up(tmp_path, monkeypatch):
     would have handed the DFT run a missing geometry, after everything else
     had worked.
     """
-    call = _plan(tmp_path, 'after')
     optimised = tmp_path / f'{STEM}.xyz'
     optimised.write_text(
         '3\nopt\nO 0.0 0.0 0.1\nH 0.8 0.5 0.1\nH -0.8 0.5 0.1\n', encoding='utf-8')
+    call = _plan(tmp_path, 'after')
     _run(tmp_path, call, monkeypatch)
     assert optimised.is_file(), 'the MLIP geometry the DFT job reads was deleted'
 
@@ -759,8 +763,11 @@ def _run_local(tmp_path: Path, monkeypatch, *, hess: str = 'ok',
 def test_local_runner_runs_the_hessian_steps_around_the_pre_run(tmp_path, monkeypatch):
     rc, calls = _run_local(tmp_path, monkeypatch)
     assert rc == 0
+    # before, the MLIP run, after, and then the main input -- the DFT job
+    # starts only because both Hessian steps and the pre-run succeeded.
     assert calls == [('hessian', 'before'), ('orca', 'job_mlip.inp'),
-                     ('hessian', 'after')], calls
+                     ('hessian', 'after'),
+                     ('orca', 'job.inp')], calls
 
 
 def test_local_runner_does_not_start_orca_when_the_hessian_fails(tmp_path, monkeypatch):
