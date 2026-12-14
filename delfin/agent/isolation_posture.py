@@ -153,6 +153,8 @@ def apply_at_start(engine, *, can_ask: bool) -> list[str]:
         return []
     mode = str(getattr(perms, "mode", "") or "")
     status = isolation_status(perms)
+    if mode == _RISKY_MODE and status.layer == "bwrap":
+        _prewarm(perms)
     if (mode == _RISKY_MODE and status.layer in ("Landlock", "Seatbelt")):
         unheld = _unheld_by_layer(perms)
         if unheld:
@@ -181,6 +183,15 @@ def apply_at_start(engine, *, can_ask: bool) -> list[str]:
                    f"auto-allowed commands go through; {tail} (use a host "
                    "with bubblewrap, Landlock or Seatbelt, and isolation "
                    "on, for a run that asks nothing)"]
+
+
+def _prewarm(perms) -> None:
+    """``bypass_cage.prewarm``: the first command's walk, started now."""
+    try:
+        from . import bypass_cage
+        bypass_cage.prewarm(perms)
+    except Exception:  # best-effort: a warm-up of a cache; every command walks itself
+        pass
 
 
 def _unheld_by_layer(perms) -> str:

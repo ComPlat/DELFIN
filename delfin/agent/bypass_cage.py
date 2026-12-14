@@ -33,17 +33,24 @@ The walk (:func:`secret_paths`), bypass only:
 * a file is left visible only when it is in HEAD (``git ls-tree`` at the
   first cage this process built for the root) AND its bytes on disk hash to
   that HEAD blob -- a committed file can be read from the history anyway --
-  or when it is a public certificate bundle (``*.pem``/``*.crt`` holding
-  certificates and no private key: certifi's ``cacert.pem``);
+  or when it is a certificate bundle (``*.pem``/``*.crt`` made only of
+  CERTIFICATE blocks and comment lines: certifi's ``cacert.pem``);
 * a directory that cannot be listed is masked whole (a ``chmod 000`` the
   next command undoes reveals nothing);
 * the walk counts DIRECTORIES, not files, so a command that creates many
   files cannot cut it; more than :data:`WALK_DIR_LIMIT` directories raise
   :class:`CageIncomplete`, and the command is refused with one event;
-* a directory listing is reused while the directory's mtime, inode and
-  device are unchanged and the mtime is older than :data:`RACY_S` (a
+* a directory listing is reused while the directory's ctime, mtime, inode
+  and device are unchanged and the ctime is older than :data:`RACY_S` (a
   listing taken within the timestamp granularity of a change is never
-  reused), so a repeat costs one ``stat`` per directory.
+  reused; ``touch -d`` or ``rsync -a`` can set an mtime back, not a
+  ctime), so a repeat costs one ``stat`` per directory;
+* inside ``.git`` the ref store (``refs/``, ``logs/``, ``packed-refs``) is
+  never masked: a branch named ``fix/secrets-rotation`` is a file there;
+* a source or documentation file (:data:`SOURCE_SUFFIXES`) that is in HEAD,
+  or new in a directory of HEAD, is not masked even when changed: the agent
+  edits, tests and commits ``credentials.py``; a real secret file (``.env``,
+  a key, a token) has no such suffix and stays masked when changed.
 
 Every failure to build a part raises :class:`CageIncomplete`; the caller
 refuses the command and :func:`refusal` records one ``isolation_missing``
@@ -172,6 +179,34 @@ def _blob_id(path: str, width: int) -> str:
 _CERTS: dict[str, tuple] = {}
 
 
+_B64 = re.compile(rb"[A-Za-z0-9+/=]*")
+
+
+def _only_certificates(data: bytes) -> bool:
+    """True when ``data`` is ASCII made only of ``CERTIFICATE`` blocks of
+    base64, blank lines and ``#`` comment lines; anything else (a key in
+    any case, PuTTY lines, UTF-16, a token appended) answers False."""
+    try:
+        text = data.decode("ascii")
+    except UnicodeDecodeError:
+        return False
+    inside = False
+    blocks = 0
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not inside:
+            if line == "-----BEGIN CERTIFICATE-----":
+                inside = True
+            elif line and not line.startswith("#"):
+                return False
+        elif line == "-----END CERTIFICATE-----":
+            inside = False
+            blocks += 1
+        elif not _B64.fullmatch(line.encode()):
+            return False
+    return blocks > 0 and not inside
+
+
 def _public_certificates(path: str) -> bool:
     """A ``.pem``/``.crt`` file holding certificates and no private key."""
     if not path.lower().endswith(_CERT_SUFFIXES):
@@ -189,18 +224,31 @@ def _public_certificates(path: str) -> bool:
         try:
             with open(path, "rb") as fh:
                 data = fh.read()
-            ok = (b"-----BEGIN CERTIFICATE-----" in data
-                  and b"PRIVATE" not in data and b"ENCRYPTED" not in data)
+            ok = _only_certificates(data)
         except OSError:
             ok = False
     _CERTS[path] = (key, ok)
     return ok
 
 
-def _exempt_file(full: str, blobs: dict) -> bool:
+#: Source and documentation suffixes: a file of HEAD with one of these, or a
+#: new one in a directory of HEAD, is code the agent edits, tests and
+#: commits (``credentials.py``, ``secrets_util/new.py``). A real secret
+#: file (``.env``, a key, a token, a state or a JSON credential) has none.
+SOURCE_SUFFIXES = (
+    ".py", ".pyi", ".pyx", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx",
+    ".rs", ".go", ".c", ".h", ".cc", ".cpp", ".hpp", ".java", ".kt",
+    ".scala", ".rb", ".php", ".swift", ".cs", ".jl", ".r", ".m", ".f90",
+    ".md", ".rst", ".ipynb")
+
+
+def _exempt_file(full: str, blobs: dict, in_head_dir: bool) -> bool:
     if os.path.islink(full):
         return False
     head = blobs.get(full)
+    if ((head is not None or in_head_dir)
+            and full.lower().endswith(SOURCE_SUFFIXES)):
+        return True
     if head and _blob_id(full, len(head)) == head:
         return True
     return _public_certificates(full)
@@ -219,7 +267,10 @@ def _listing(d: str, first: "re.Pattern[str]", every: bool
     Raises OSError when ``d`` cannot be listed. Reused while the directory
     is unchanged (see the module)."""
     st = os.stat(d)
-    key = (st.st_mtime_ns, st.st_ino, st.st_dev, first.pattern, every)
+    # ctime, not mtime: ``touch -d`` and ``rsync -a`` set an mtime back,
+    # nothing but the kernel sets a ctime.
+    key = (st.st_ctime_ns, st.st_mtime_ns, st.st_ino, st.st_dev,
+           first.pattern, every)
     hit = _LISTINGS.get(d)
     if hit is not None and hit[0] == key:
         return hit[1], hit[2]
@@ -235,7 +286,7 @@ def _listing(d: str, first: "re.Pattern[str]", every: bool
                 subdirs.append(e.name)
             if every or first.match(e.name):
                 named.append((e.name, is_dir))
-    if time.time() - st.st_mtime_ns / 1e9 >= RACY_S:
+    if time.time() - st.st_ctime_ns / 1e9 >= RACY_S:
         _LISTINGS[d] = (key, subdirs, named)
     return subdirs, named
 
@@ -248,6 +299,15 @@ def _git_relative(rel: str) -> "str | None":
         if parts[i] == ".git":
             return "/".join(parts[i + 1:])
     return None
+
+
+def _git_ref_store(inner: str) -> bool:
+    """Whether a path relative to a ``.git`` is git's ref store: ``refs/``,
+    ``logs/`` (also a linked worktree's) or ``packed-refs``. A branch named
+    ``fix/secrets-rotation`` is a file there; masking it broke the branch."""
+    parts = inner.split("/")
+    return ("refs" in parts or "logs" in parts
+            or parts[-1] == "packed-refs")
 
 
 def secret_paths(perms, roots: Iterable[str]) -> list[str]:
@@ -263,6 +323,8 @@ def secret_paths(perms, roots: Iterable[str]) -> list[str]:
     def named_by_globs(full: str, root: str, is_dir: bool) -> bool:
         rel = os.path.relpath(full, root).replace(os.sep, "/")
         inner = _git_relative(rel)
+        if inner is not None and _git_ref_store(inner):
+            return False                  # ref names are not secrets
         rel = inner if inner is not None else rel
         if not rel:
             return False
@@ -289,7 +351,10 @@ def secret_paths(perms, roots: Iterable[str]) -> list[str]:
                 raise CageIncomplete(
                     f"more than {WALK_DIR_LIMIT} directories under the "
                     "workspace roots; the secret files could not all be "
-                    "found")
+                    "found. Way out: a mode that asks runs the command "
+                    "without this walk (the user approves it), so a "
+                    "clean-up such as rm -rf of the generated tree works "
+                    "there")
             try:
                 subdirs, named = _listing(d, first, every)
             except OSError:
@@ -308,7 +373,7 @@ def secret_paths(perms, roots: Iterable[str]) -> list[str]:
                         mask(full)
                         masked_here.add(name)
                     continue
-                if not _exempt_file(full, blobs):
+                if not _exempt_file(full, blobs, d in head_dirs):
                     mask(full)
             for name in subdirs:
                 if name in masked_here:
@@ -317,6 +382,25 @@ def secret_paths(perms, roots: Iterable[str]) -> list[str]:
                     continue
                 stack.append((os.path.join(d, name), every or name in judged))
     return out
+
+
+def prewarm(perms) -> None:
+    """Walk the session's roots once in a daemon thread, so the first
+    command finds the listings cached (a cold walk of a large checkout took
+    seconds). Only for bypass. Never raises; a command walks anyway."""
+    if not applies(perms):
+        return
+    import threading
+
+    def _walk() -> None:
+        try:
+            secret_paths(perms, [str(Path(r).resolve())
+                                 for r in perms.all_workspace_roots()])
+        except Exception:  # best-effort: a warm-up; every command walks itself
+            pass
+
+    threading.Thread(target=_walk, name="bypass-cage-prewarm",
+                     daemon=True).start()
 
 
 def _record_once(key: str, detail: str) -> None:

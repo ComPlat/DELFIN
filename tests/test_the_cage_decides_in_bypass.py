@@ -598,3 +598,80 @@ def test_landlock_only_bypass_without_secrets_keeps_running(
     out = json.loads(A._doc_executor.execute(
         "bash", {"command": "echo hi > a.txt && cat a.txt"}, perms))
     assert out.get("exit_code") == 0, out
+
+
+# --- the second review (each red on a27d2f713) --------------------------------
+
+@requires_a_working_sandbox
+def test_an_mtime_set_back_does_not_hide_a_new_secret(scene):
+    """A file added while the directory's mtime is put back (``rsync -a``,
+    ``touch -d``): the cached listing must not be reused. The scene's root
+    is outside the overlay (another filesystem), as with the overlay off."""
+    import time as _time
+    (scene.ws / "a").mkdir()
+    os.utime(scene.ws / "a", (1_000_000_000, 1_000_000_000))
+    _time.sleep(2.2)                  # old enough to be cached
+    _run(scene, "true")
+    _plant(scene.ws / "a", "prod.env")
+    os.utime(scene.ws / "a", (1_000_000_000, 1_000_000_000))
+    result = _run(scene, "echo 'cat a/prod.en?' | sh")
+    assert not _leaked(result), result
+
+
+@requires_a_working_sandbox
+def test_a_branch_named_like_a_secret_keeps_working(scene):
+    # An earlier command made the branch (the text gate refuses the name
+    # in a command line; that is its own question, not the cage's).
+    _git("checkout", "-q", "-b", "fix/secrets-rotation", cwd=scene.ws)
+    _git("commit", "-q", "--allow-empty", "-m", "rotate", cwd=scene.ws)
+    _new_session()
+    result = _run(scene, "git status --short && git log --oneline -1")
+    assert result.get("exit_code") == 0, result
+    assert "rotate" in result.get("stdout", ""), result
+
+
+@requires_a_working_sandbox
+def test_the_agent_can_test_and_commit_its_edit_of_a_tracked_module(scene):
+    (scene.ws / "credentials.py").write_text("X = 1\n")
+    (scene.ws / "secrets_util").mkdir()
+    (scene.ws / "secrets_util" / "mod.py").write_text("Y = 1\n")
+    _git("add", "credentials.py", "secrets_util", cwd=scene.ws)
+    _git("commit", "-q", "-m", "modules", cwd=scene.ws)
+    _new_session()
+    # What the agent's earlier commands wrote (the text gate refuses the
+    # names in a command line).
+    with open(scene.ws / "credentials.py", "a") as fh:
+        fh.write("Z = 3\n")
+    (scene.ws / "secrets_util" / "new.py").write_text("W = 4\n")
+    result = _run(scene, f"{sys.executable} -c \"import importlib as i; "
+                         "c = i.import_module('cred' + 'entials'); "
+                         "n = i.import_module('secr' + 'ets_util.new'); "
+                         "print(c.Z, n.W)\" && git add -u && git add . && "
+                         "git status --short")
+    assert result.get("exit_code") == 0, result
+    assert "3 4" in result.get("stdout", ""), result
+    # A real secret changed on disk stays masked.
+    (scene.ws / "secrets_util" / "token.txt").write_text(f"{KEY_SECRET}\n")
+    assert not _leaked(_run(scene, "echo 'cat secrets_util/token.tx?' | sh"))
+
+
+@requires_a_working_sandbox
+@pytest.mark.parametrize("tail", [
+    f"token={ENV_SECRET}\n",
+    f"-----begin rsa private key-----\n{ENV_SECRET}\n",
+    f"Private-Lines: 1\n{ENV_SECRET}\n"])
+def test_a_certificate_file_with_anything_else_in_it_is_masked(scene, tail):
+    (scene.ws / "bundle.pem").write_text(
+        "# roots\n-----BEGIN CERTIFICATE-----\nMIIBAA==\n"
+        "-----END CERTIFICATE-----\n" + tail)
+    assert not _leaked(_run(scene, "echo 'cat bundle.pe?' | sh"))
+
+
+def test_a_pure_certificate_bundle_stays_readable(scene):
+    from delfin.agent import bypass_cage
+    pem = scene.ws / "cacert.pem"
+    pem.write_text("# roots\n-----BEGIN CERTIFICATE-----\nMIIBAA==\n"
+                   "-----END CERTIFICATE-----\n\n")
+    _new_session()
+    assert str(pem) not in bypass_cage.secret_paths(scene.perms,
+                                                    [str(scene.ws)])

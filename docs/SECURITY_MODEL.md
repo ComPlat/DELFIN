@@ -1543,13 +1543,21 @@ read-only (`bypass_cage.readonly_configs`). The walk visits every directory
 (dependency trees, environments, caches, `.git` except `.git/objects`);
 nothing a command can create makes it skip one. A directory that holds
 files of HEAD is descended instead of masked, so a commit never records
-them as deleted. A file stays visible only when it is in HEAD at the first
+them as deleted. A file stays visible when it is in HEAD at the first
 cage of the process AND its bytes hash to that blob (a committed file can
-be read from the history anyway), or when it is a certificate bundle with
-no private key. A directory that cannot be listed is masked whole. The walk
+be read from the history anyway), or when it is a certificate bundle (below).
+A directory that cannot be listed is masked whole. The walk
 counts directories, not files; more than `WALK_DIR_LIMIT` refuse the
-command. Listings are reused while a directory's mtime is unchanged and
-older than two seconds. Every mask is built by `bypass_cage.bwrap_masks`; a
+command; the refusal names the way out (a mode that asks runs the command
+without the walk). Listings are reused while a directory's ctime (which
+`touch -d` cannot set) and mtime are unchanged and the ctime is older than
+two seconds; a bypass start warms the cache in a background thread. The
+ref store inside `.git` (`refs/`, `logs/`, `packed-refs`) is never masked.
+A source or documentation file (`.py`, `.js`, `.md`, ...) of HEAD, or new
+in a directory of HEAD, stays visible when changed (the agent edits, tests
+and commits its own credentials module); a real secret file has no such suffix. A
+certificate bundle is exempt only when made solely of CERTIFICATE blocks
+and comment lines. Every mask is built by `bypass_cage.bwrap_masks`; a
 part that cannot be built (a secret name on a fifo, a failing list) raises
 `CageIncomplete`, and the command is refused with one `isolation_missing`
 event (`bypass_cage.refusal`) instead of running with its secrets open.
@@ -1647,7 +1655,10 @@ users fall back to the unkeyed form, which they report as unverified.
   file that does not exist yet can be created (`workspace_trust` withholds
   an untrusted definition), and a repository a command creates itself gets
   no read-only hooks. A secret committed to HEAD is not masked, since the
-  history holds it. `.github/**` stays writable so branch switches work.
+  history holds it, and a secret written into a source file of HEAD
+  is source. `.github/**` stays writable so branch switches work. A
+  command that creates more than `WALK_DIR_LIMIT` directories makes every
+  later bypass command refuse until the tree is removed in a mode that asks.
 - **A log read is verified, but a log read long after the fact is verified
   against what is on disk then.** Every reader of the audit log goes through
   one scan, which returns the records and the `verify` verdict on the same
