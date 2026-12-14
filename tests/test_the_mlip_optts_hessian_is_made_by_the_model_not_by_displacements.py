@@ -534,6 +534,34 @@ def test_a_successful_call_leaves_only_the_hessian_behind(tmp_path, monkeypatch)
     assert (workdir / f'{STEM}_init.hess').is_file()
 
 
+def test_the_geometry_orca_wrote_is_never_cleaned_up(tmp_path, monkeypatch):
+    """``after`` must not delete <pre stem>.xyz: the DFT job reads it.
+
+    This was a real defect during development.  The cleanup was written to
+    remove "the geometry if plan() had to create it", and the 'after' stage
+    reads <pre stem>.xyz -- which ORCA wrote and the main input's
+    ``* xyzfile ... <stem>_mlip.xyz`` line points at.  Removing it on success
+    would have handed the DFT run a missing geometry, after everything else
+    had worked.
+    """
+    call = _plan(tmp_path, 'after')
+    optimised = tmp_path / f'{STEM}.xyz'
+    optimised.write_text(
+        '3\nopt\nO 0.0 0.0 0.1\nH 0.8 0.5 0.1\nH -0.8 0.5 0.1\n', encoding='utf-8')
+    _run(tmp_path, call, monkeypatch)
+    assert optimised.is_file(), 'the MLIP geometry the DFT job reads was deleted'
+
+
+def test_an_inline_start_geometry_is_cleaned_up_after_the_before_call(
+        tmp_path, monkeypatch):
+    """The extracted file is this module's own, so it must not stay behind."""
+    call = _plan(tmp_path, 'before', coords='inline')
+    extracted = Path(call.geometry)
+    assert extracted.is_file()
+    _run(tmp_path, call, monkeypatch)
+    assert not extracted.exists(), extracted
+
+
 # ---------------------------------------------------------------------------
 # the shell wrapper: the Hessian step runs before ORCA, and stops it
 # ---------------------------------------------------------------------------

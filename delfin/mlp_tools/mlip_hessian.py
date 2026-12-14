@@ -289,12 +289,17 @@ def plan(pre_inp: Path, stage: str) -> Optional[HessianCall]:
                 'an optimisation, so there is no geometry to differentiate')
         output = workdir / f'{stem}_dump.hess'
 
+    # Only a 'before' geometry extracted from an inline ``* xyz`` block is
+    # this module's own file.  Every other geometry belongs to the job: the
+    # user's ``* xyzfile`` input, or the <stem>.xyz ORCA wrote -- deleting
+    # that one on success would leave the DFT job reading a file that is gone.
+    extracted = stage == 'before' and not parsed.coord_file
     return HessianCall(
         progext=progext, ext_params=_strip_dump_hessian(params),
         charge=int(parsed.charge), multiplicity=int(parsed.mult),
         geometry=geometry, output=output, workdir=workdir, stage=stage,
         pre_inp=pre_inp,
-        temporaries=() if parsed.coord_file else (geometry,),
+        temporaries=(geometry,) if extracted else (),
     )
 
 
