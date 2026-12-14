@@ -43,7 +43,7 @@ def _write(tmp_path, name, content) -> Path:
 
 
 def _codes(crits):
-    return {c.code for c in crits}
+    return {c.rule for c in crits}
 
 
 def test_clean_minimum_is_all_ok(tmp_path):
@@ -60,16 +60,16 @@ def test_minimum_with_imaginary_is_error(tmp_path):
                  _TERM + _ENERGY + _OPT + _imag(-250.31))
     crits = rc.critique_output(out)
     assert rc.worst_level(crits) == "error"
-    flag = next(c for c in crits if c.code == "min-has-imag")
-    assert "saddle point" in flag.message
+    flag = next(c for c in crits if c.rule == "min-has-imag")
+    assert "saddle point" in flag.reason
 
 
 def test_small_imaginary_is_warn_not_error(tmp_path):
     out = _write(tmp_path, "soft.out", _TERM + _ENERGY + _OPT + _imag(-12.0))
     crits = rc.critique_output(out)
-    flag = next(c for c in crits if c.code == "min-has-imag")
-    assert flag.level == "warn"
-    assert "numerical" in flag.message
+    flag = next(c for c in crits if c.rule == "min-has-imag")
+    assert rc.finding_level(flag) == "warn"
+    assert "numerical" in flag.reason
 
 
 def test_ts_needs_exactly_one_imaginary(tmp_path):
@@ -89,11 +89,11 @@ def test_ts_needs_exactly_one_imaginary(tmp_path):
 
 def test_spin_contamination_thresholds(tmp_path):
     warn = _write(tmp_path, "w.out", _TERM + _ENERGY + _spin_block(0.30))
-    assert next(c for c in rc.critique_output(warn)
-                if c.code == "spin-contamination").level == "warn"
+    assert rc.finding_level(next(c for c in rc.critique_output(warn)
+                                 if c.rule == "spin-contamination")) == "warn"
     err = _write(tmp_path, "e.out", _TERM + _ENERGY + _spin_block(1.50))
-    assert next(c for c in rc.critique_output(err)
-                if c.code == "spin-contamination").level == "error"
+    assert rc.finding_level(next(c for c in rc.critique_output(err)
+                                 if c.rule == "spin-contamination")) == "error"
 
 
 def test_scf_not_converged_is_error(tmp_path):
@@ -147,9 +147,9 @@ _SCF_OK = (
 def test_converged_opt_without_freq_is_a_warning(tmp_path):
     out = _write(tmp_path, "nofreq.out", _TERM + _ENERGY + _SCF_OK + _OPT)
     crits = rc.critique_output(out)
-    flag = next(c for c in crits if c.code == "opt-no-freq")
-    assert flag.level == "warn"
-    assert "minimum" in flag.message.lower()
+    flag = next(c for c in crits if c.rule == "opt-no-freq")
+    assert rc.finding_level(flag) == "warn"
+    assert "minimum" in flag.reason.lower()
     # Caution, not a hard failure: the run itself is complete.
     assert rc.worst_level(crits) == "warn"
 
@@ -168,8 +168,8 @@ def test_soft_scf_warning_is_flagged_even_when_run_ends_green(tmp_path):
         + "The SCF procedure does not converge.\n"
         + _OPT)
     crits = rc.critique_output(out)
-    flag = next(c for c in crits if c.code == "scf-not-fully-converged")
-    assert flag.level == "warn"
+    flag = next(c for c in crits if c.rule == "scf-not-fully-converged")
+    assert rc.finding_level(flag) == "warn"
     assert rc.worst_level(crits) == "warn"
 
 

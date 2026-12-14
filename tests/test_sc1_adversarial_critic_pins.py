@@ -19,25 +19,22 @@ def test_imag_noise_threshold_pinned():
 
 
 def test_worst_level_order_pinned():
-    ok = [rc.Critique("ok", "a", "x")]
-    warn = [rc.Critique("warn", "b", "x")]
-    err = [rc.Critique("error", "c", "x")]
+    ok = [rc.Finding("a", rc.OK, "x")]
+    warn = [rc.Finding("b", rc.WARNING, "x")]
+    err = [rc.Finding("c", rc.ERROR, "x")]
     assert rc.worst_level(ok) == "ok"
     assert rc.worst_level(warn) == "warn"
     assert rc.worst_level(err) == "error"
     assert rc.worst_level(ok + warn + err) == "error"
+    assert rc.worst_level([]) == "ok"
 
 
 def test_ts_without_imag_is_a_warn_not_ok():
     # A TS search with no imaginary mode must never be reported as "ok".
-    class Fake:
-        code = "ts-no-imag"
-        level = "warn"
-    # source-level pin: the Critique produced for ts-no-imag is a warn
+    # source-level pin: the Finding produced for ts-no-imag is a warn
     import inspect
     src = inspect.getsource(rc._check_frequencies)
     assert '"warn", "ts-no-imag"' in src, "ts-no-imag must stay a warn"
-    assert Fake is not None  # keep the object referenced
 
 
 def test_nonnegative_energy_is_a_warn_not_ok():
