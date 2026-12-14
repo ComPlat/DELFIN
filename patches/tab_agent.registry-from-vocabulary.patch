@@ -18,8 +18,12 @@ After applying, run:
     pytest tests/test_the_control_vocabulary_matches_the_registry.py -q
     pytest tests/test_the_agent_tab.py tests/test_tab_agent_helpers.py -q
 
-The two "agree" tests in the first file fail on this tree without the
-patch, by construction: they are the proof it is needed.
+On the tree this patch ships with the first file passes WITHOUT it (6
+passed) and still passes with it applied: the tests read the catalogue side,
+which is already the shared table, and the registry is compared to that table
+by name, so the two agree either way. The patch is therefore a deduplication
+of the fifth literal, not a fix the tests demand -- measured, after an
+earlier version of this note claimed the opposite.
 
 ---
 --- a/delfin/dashboard/tab_agent.py
