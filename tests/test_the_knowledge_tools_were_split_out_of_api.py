@@ -77,6 +77,23 @@ def moved_module():
     return moved()
 
 
+def defined_in_the_new_module(name):
+    """``delfin.api.<name>``, after proving the new module DEFINES it.
+
+    This is the observable the split changes and nothing else: a wrapper, a
+    copy or a re-export would answer identically, but only a moved definition
+    makes the object report ``delfin.knowledge_api`` as where it lives. On the
+    base the same name reports ``delfin.api``, so every case calling this is
+    red there for the reason the file states -- not because a run failed.
+    """
+    obj = getattr(api, name)
+    assert obj.__module__ == "delfin.knowledge_api", (
+        f"delfin.api.{name} reports {obj.__module__!r} as its module, so the "
+        f"moved section is not what answers; the split is what this asserts"
+    )
+    return obj
+
+
 @contextmanager
 def with_card_store(cards, calc_description):
     """``api.orca_check_input``, with the knowledge-card store supplied.
@@ -385,7 +402,7 @@ def test_a_near_miss_offers_the_five_best_keywords_once_each():
     and its order are both asserted: dropping the ``prefix > 0`` filter, the
     dedupe or the ``[:5]`` cap changes this list.
     """
-    out = api.orca_explain("TightSC")
+    out = defined_in_the_new_module("orca_explain")("TightSC")
     assert out["found"] is False
     assert out["word"] == "TightSC"
     assert out["suggestions"] == [
@@ -401,7 +418,7 @@ def test_a_near_miss_offers_nothing_when_no_keyword_shares_a_prefix():
     so nothing scores above zero and the list is empty. With the test removed
     the first five records come back instead.
     """
-    out = api.orca_explain("1234567")
+    out = defined_in_the_new_module("orca_explain")("1234567")
     assert out["found"] is False
     assert out["suggestions"] == [], out["suggestions"]
 
@@ -413,7 +430,7 @@ def test_a_json_array_is_refused_because_it_is_not_a_description():
     the guard it reaches the empty-description branch and answers with a
     different refusal, so the error text is what separates the two.
     """
-    out = api.orca_check_input("[]")
+    out = defined_in_the_new_module("orca_check_input")("[]")
     assert out["ok"] is False
     assert out["error"] == "calc_description must be a JSON object", out["error"]
     assert out["findings"] == []
@@ -428,7 +445,7 @@ def test_a_description_that_names_no_calculation_is_refused():
     guard was written for, after a real run sent ``{}`` and was told it was
     fine.
     """
-    out = api.orca_check_input("{}")
+    out = defined_in_the_new_module("orca_check_input")("{}")
     assert out["ok"] is False
     assert out["error"].startswith("calc_description names no keyword"), out["error"]
     assert out["n_findings"] == 0
@@ -441,6 +458,7 @@ def test_an_invented_keyword_is_one_error_naming_the_word():
     whose id is the lowercased word. This is the case that made ``ok: true``
     on garbage impossible.
     """
+    defined_in_the_new_module("orca_check_input")
     out = api.orca_check_input(json.dumps(
         {"keywords": ["DefinitelyNotAKeyword"], "method_family": "dft"}))
     assert out["ok"] is False, "an invented keyword was passed"
@@ -460,6 +478,7 @@ def test_numbers_and_qualified_keywords_are_never_accused():
     ordinary ORCA input, and reporting either as "cannot run as written" is the
     false accusation these lines exist to prevent.
     """
+    defined_in_the_new_module("orca_check_input")
     out = api.orca_check_input(json.dumps(
         {"keywords": ["5000", "300K", "CPCM(water)", "TightSCF(water)"],
          "method_family": "dft"}))
@@ -474,6 +493,7 @@ def test_a_repeated_keyword_is_checked_once():
     and ``NotAKeyword<TAB>`` differ before trimming, so removing the ``seen``
     test reports the word twice.
     """
+    defined_in_the_new_module("orca_check_input")
     once = api.orca_check_input(json.dumps(
         {"keywords": ["NotAKeyword", "NotAKeyword"], "method_family": "dft"}))
     assert [f["id"] for f in once["findings"]] == ["unknown-keyword.notakeyword"]
@@ -489,6 +509,7 @@ def test_a_manual_keyword_the_dictionary_lacks_is_not_reported_unknown():
     named in the manual and held by the catalog, not the dictionary; asking
     only the dictionary refused a calculation that runs.
     """
+    defined_in_the_new_module("orca_check_input")
     out = api.orca_check_input(json.dumps(
         {"keywords": ["STABILITY"], "method_family": "dft"}))
     assert out["findings"] == [], out["findings"]
@@ -565,6 +586,7 @@ def test_a_malformed_card_is_not_repeated_as_a_relevant_statement():
     the agent the same broken statement twice, once as a defect and once as
     advice.
     """
+    defined_in_the_new_module("orca_check_input")
     broken = {"id": "broken", "severity": "info", "statement": "s",
               "sources": [], "applies": {"bogus": 1}}
     sound = {"id": "sound", "severity": "info", "statement": "s",
@@ -584,6 +606,7 @@ def test_a_topic_synonym_reaches_a_relevant_card_through_the_entry_point():
     supplied; the call is the real public entry point and the assertion is on
     the ``relevant_cards`` it returns.
     """
+    defined_in_the_new_module("orca_check_input")
     card = {"id": "scf-hint", "severity": "info", "statement": "s",
             "sources": [], "topic": "scf"}
     with with_card_store([card], {"method_family": "hf"}) as out:
@@ -600,7 +623,7 @@ def test_the_feature_catalog_keeps_only_the_category_it_was_asked_for():
     smaller than the unfiltered one. Without the ``continue`` every feature is
     returned under any category, which is what a mutant of that line does.
     """
-    every = api.list_delfin_features()
+    every = defined_in_the_new_module("list_delfin_features")()
     config = api.list_delfin_features(category="config")
     assert every, "the catalog came back empty"
     assert config, "no feature is filed under 'config'"
