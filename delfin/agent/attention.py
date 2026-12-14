@@ -349,14 +349,17 @@ def attention_settings(settings: dict | None = None) -> dict:
         except Exception:
             settings = {}
     cfg = ((settings or {}).get("agent") or {}).get("attention") or {}
-    severity = str(cfg.get("messenger_min_severity", "") or "").strip().lower()
-    kinds = cfg.get("messenger_kinds")
+    # The messenger keys come from the personal settings file alone, never
+    # from the merged settings: see _messenger_personal_cfg.
+    own = _messenger_personal_cfg()
+    severity = str(own.get("messenger_min_severity", "") or "").strip().lower()
+    kinds = own.get("messenger_kinds")
     return {
         "notify_command": str(cfg.get("notify_command", "") or ""),
         "desktop": bool(cfg.get("desktop", True)),
         # Opt-in, and only a literal true switches it on: a mistyped value
         # must not start sending to a phone.
-        "messenger": cfg.get("messenger") is True,
+        "messenger": own.get("messenger") is True,
         "messenger_min_severity": (severity if severity in _MESSENGER_SEVERITIES
                                    else "urgent"),
         "messenger_kinds": ([str(k) for k in kinds if str(k) in ATTENTION_KINDS]
@@ -376,6 +379,24 @@ def attention_settings(settings: dict | None = None) -> dict:
 # (``messenger_delivered``). So emit_attention neither waits for the
 # messenger nor can fail because of it, and an event the gateway could not
 # send keeps a ``delivered`` list without "messenger".
+
+def _messenger_personal_cfg() -> dict:
+    """``agent.attention`` of the PERSONAL settings file only
+    (``settings_layers()[0]``), as written there.
+
+    Whether events go to a phone is a choice of the person whose phone it
+    is. The defaults layer (``DELFIN_SETTINGS_DEFAULTS``) is a file someone
+    else can provide, and a settings dict handed in by a caller is merged
+    from both: neither can switch the transport on or widen its filter.
+    Never raises; an unreadable file is an empty section (off)."""
+    try:
+        from delfin.user_settings import settings_layers
+        raw = json.loads(Path(settings_layers()[0]).read_text(encoding="utf-8"))
+        cfg = ((raw if isinstance(raw, dict) else {}).get("agent") or {}).get("attention")
+        return cfg if isinstance(cfg, dict) else {}
+    except Exception:
+        return {}
+
 
 def _messenger_wanted(event: dict, cfg: dict) -> bool:
     """Whether the settings let this event go to the phone: one of

@@ -136,6 +136,32 @@ def test_only_a_literal_true_switches_it_on(rig):
     assert attention.attention_settings()["messenger"] is True
 
 
+def test_the_defaults_layer_cannot_switch_it_on(rig, tmp_path, monkeypatch):
+    """Only the personal settings file enables the transport: a defaults
+    layer (DELFIN_SETTINGS_DEFAULTS) or a settings dict a caller hands in
+    that says true leaves it off."""
+    rooms, daemon, _door, home = rig
+    defaults = tmp_path / "account_defaults.json"
+    on = {"agent": {"attention": {"messenger": True, "messenger_min_severity": "normal"}}}
+    defaults.write_text(json.dumps(on), encoding="utf-8")
+    monkeypatch.setenv("DELFIN_SETTINGS_DEFAULTS", str(defaults))
+    from delfin.user_settings import load_settings
+    assert load_settings()["agent"]["attention"]["messenger"] is True   # the merged view
+    assert attention.attention_settings()["messenger"] is False
+    assert attention.attention_settings(on)["messenger"] is False
+    attention.emit_attention("security_alert", title="watchpost: new alert")
+    assert attention.messenger_outbox() == [] and attention.messenger_outbox(on) == []
+    assert _look(rooms) == 0 and daemon.sent == []
+    assert "messenger" not in attention.transport_status(on)["usable"]
+    # The filter of the defaults layer does not widen a personal opt-in either.
+    defaults.write_text(json.dumps(
+        {"agent": {"attention": {"messenger_min_severity": "normal"}}}), encoding="utf-8")
+    _settings(home, messenger=True)
+    assert load_settings()["agent"]["attention"]["messenger_min_severity"] == "normal"
+    assert attention.attention_settings()["messenger"] is True
+    assert attention.attention_settings()["messenger_min_severity"] == "urgent"
+
+
 def test_on_each_event_goes_once_to_the_owners_phone_as_a_short_text(rig):
     rooms, daemon, door, home = rig
     _settings(home, messenger=True)
