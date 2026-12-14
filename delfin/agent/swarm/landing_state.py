@@ -234,8 +234,11 @@ def refused_landings(now: float | None = None,
         try:
             land = landing_state(run, now=now)
         except Exception as exc:      # a run the reader cannot read is said,
-            out.append({"run": run, "error": f"{type(exc).__name__}: {exc}"})
-            continue                  # never silently dropped, never fatal
+            msg = f"{type(exc).__name__}: {exc}"   # never silently dropped,
+            out.append({"run": run, "error": msg,  # never fatal to the tick
+                        "key": f"{run}/reader-error:"
+                               f"{hashlib.sha256(msg.encode()).hexdigest()[:12]}"})
+            continue
         for r in land["members"]:
             if r["state"] != "refused" or r["alive"]:
                 continue
@@ -256,16 +259,28 @@ def raise_refusals(found: list[dict], seen: dict, emit) -> int:
     commits moved the head, or because the findings changed on the same head
     -- raises again instead of being deduplicated forever. Returns how many
     were sent this pass.
+
+    FAIL CLOSED: a run the reader could not read raises too. Skipping it
+    would be the silent-failure default this package exists to remove; a
+    wave we cannot read is, from the operator's chair, indistinguishable
+    from a wave that jammed.
     """
     raised = 0
     for r in found:
-        if r.get("error"):
-            continue
         key = r["key"]
         if key in seen:
             continue
         seen[key] = r.get("age_min")
         raised += 1
+        if r.get("error"):
+            emit("run_failed",
+                 f"Swarm {r['run']}: landing state unreadable",
+                 json.dumps({"error": r["error"],
+                             "who_decides": "a person",
+                             "what_is_needed": ("the wave's landing files could "
+                                                "not be read; inspect the run "
+                                                "directory")}))
+            continue
         age = r.get("age_min")
         age_s = f"{int(age)}m" if age is not None else "unknown age"
         emit("run_failed",
@@ -281,7 +296,7 @@ def raise_refusals(found: list[dict], seen: dict, emit) -> int:
                                     " the tick does not rework anything"),
                  "who_decides": "a person",
              }))
-    live = {r["key"] for r in found if not r.get("error")}
+    live = {r["key"] for r in found}
     for key in [k for k in seen if k not in live]:
         seen.pop(key, None)
     return raised

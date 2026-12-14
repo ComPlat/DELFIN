@@ -402,6 +402,36 @@ def test_a_record_for_a_head_the_branch_has_left_is_shown_not_alerted(
     assert not _refused_items("w308"), BOX
 
 
+def test_an_unreadable_wave_is_not_silent(waves, capsys, monkeypatch):
+    """FAIL CLOSED: a run the reader cannot read raises one item naming the
+    error (and does not count as a refusal class)."""
+    _member(waves, "w309", "zz-land", result=_refused_record())
+
+    def boom(run, **kw):
+        raise OSError("disk vanished")
+
+    monkeypatch.setattr(landing_state, "landing_state", boom)
+    rc, out = _cli(capsys, "tick")
+    assert rc == 0, out
+    assert out["landing_refusals"] == 1, out
+    unreadable = [i for i in BOX if "unreadable" in i["title"]]
+    assert len(unreadable) == 1, BOX
+    assert "OSError: disk vanished" in unreadable[0]["detail"]["error"], unreadable
+    assert unreadable[0]["detail"]["who_decides"] == "a person"
+    # The failure is not re-raised every tick for the same error, but a
+    # changed error speaks again.
+    BOX.clear()
+    rc, out = _cli(capsys, "tick")
+    assert rc == 0 and out["landing_refusals"] == 0, out
+
+    def boom2(run, **kw):
+        raise OSError("disk vanished differently")
+
+    monkeypatch.setattr(landing_state, "landing_state", boom2)
+    rc, out = _cli(capsys, "tick")
+    assert rc == 0 and out["landing_refusals"] == 1, out
+
+
 def test_no_attention_item_is_raised_twice_across_two_jams(waves, capsys):
     """One item per refused wave: two different waves each raise once, in
     the same pass, and neither raises twice."""
