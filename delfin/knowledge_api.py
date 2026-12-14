@@ -402,6 +402,34 @@ def orca_check_input(calc_description: str) -> dict:
     unknown = _unknown_keywords(calc)
     if unknown:
         found = list(found) + unknown
+    # Audit row 9: one science-rule entry point for every path. A hand-
+    # described ORCA input goes through the same 19 physics rules as an
+    # agent-built spec, via the spec adapter. Findings of level "error"
+    # (e.g. multiplicity < 1) make the input not-ok; warnings ride along
+    # as findings so the writer sees them before spending queue time.
+    from delfin.tools.science_gate import calc_description_to_spec, science_gate
+
+    gate = science_gate(calc_description_to_spec(calc))
+    for f in gate.get("findings") or []:
+        if any(existing.get("id") == f"science.{f.get('rule')}" for existing in found):
+            continue
+        found.append({
+            "id": f"science.{f.get('rule')}",
+            "kind": "science_rule",
+            "severity": f.get("level") or "warning",
+            "statement": f.get("message") or "",
+            "step": f.get("step") or "",
+            "rule": f.get("rule") or "",
+            "sources": [],
+        })
+    if gate.get("gate_error"):
+        found.append({
+            "id": "science.gate-unavailable",
+            "kind": "science_rule",
+            "severity": "error",
+            "statement": gate["gate_error"],
+            "sources": [],
+        })
     described = bool(calc.get("keywords") or calc.get("blocks")
                      or calc.get("method_family") or calc.get("job"))
     if not described:
@@ -434,7 +462,8 @@ def orca_check_input(calc_description: str) -> dict:
             "relevant_cards": relevant,
             "n_relevant_cards": len(relevant),
             "checked": {"keyword_dictionary": True,
-                        "knowledge_cards": len(_ok.cards())}}
+                        "knowledge_cards": len(_ok.cards()),
+                        "science_rules": gate.get("gate_error") is None}}
 
 
 def _unknown_keywords(calc: dict) -> list:
