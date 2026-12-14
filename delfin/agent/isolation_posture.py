@@ -153,6 +153,15 @@ def apply_at_start(engine, *, can_ask: bool) -> list[str]:
         return []
     mode = str(getattr(perms, "mode", "") or "")
     status = isolation_status(perms)
+    if (mode == _RISKY_MODE and status.layer in ("Landlock", "Seatbelt")):
+        unheld = _unheld_by_layer(perms)
+        if unheld:
+            _lower(perms)
+            _record(f"bypassPermissions started in {_FALLBACK_MODE}: "
+                    f"{unheld}", blocked=True)
+            return [f"isolation  {status.line()}; {unheld}. This session "
+                    f"runs in {_FALLBACK_MODE}: commands off the auto-allow "
+                    "list are " + ("asked" if can_ask else "REFUSED")]
     if status.isolated or status.refuses:
         return []
     head = f"isolation  {status.line()}"
@@ -172,6 +181,19 @@ def apply_at_start(engine, *, can_ask: bool) -> list[str]:
                    f"auto-allowed commands go through; {tail} (use a host "
                    "with bubblewrap, Landlock or Seatbelt, and isolation "
                    "on, for a run that asks nothing)"]
+
+
+def _unheld_by_layer(perms) -> str:
+    """``bypass_cage.unheld_by_layer`` for the session's roots; a failure
+    to tell answers that the layer cannot hold them."""
+    try:
+        from pathlib import Path
+        from . import bypass_cage
+        return bypass_cage.unheld_by_layer(perms, [
+            str(Path(r).resolve()) for r in perms.all_workspace_roots()])
+    except Exception as exc:                       # noqa: BLE001
+        return (f"whether the layer holds this workspace could not be "
+                f"checked ({type(exc).__name__})")
 
 
 def _lower(perms) -> None:

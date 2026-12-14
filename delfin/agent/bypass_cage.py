@@ -1,89 +1,89 @@
-"""What the bubblewrap cage itself holds for a shell command, whatever its spelling.
+"""What the shell cage itself holds for a bypass command, whatever its spelling.
 
 Input: the session's permissions, its resolved write roots and the home
-directory, at the moment ``api_client._bash_isolation_argv`` builds a
-bubblewrap argv. Output: the mount arguments placed after every bind
-(:func:`bwrap_masks`) and, in ``bypassPermissions``, the workspace
-configuration bound read-only (:func:`readonly_configs`).
+directory, at the moment ``api_client._bash_isolation_argv`` builds the argv
+of a shell command. Output: the bubblewrap masks placed after every bind
+(:func:`bwrap_masks`), the workspace configuration bound read-only in
+``bypassPermissions`` (:func:`readonly_configs`), and, on a host whose layer
+cannot hide a path inside a write root (Landlock, Seatbelt), the refusal of
+a bypass command that would need it (:func:`unheld_by_layer`).
 
 Why. In bypass nobody reads a command before it runs, and the shell gates
 read its TEXT. Every spelling the text readers do not model -- a program
 outside the workspace (``../prog``), ``eval`` and ``source``, a pipe into
 ``sh``, a file name built by ``ls | grep`` and handed to ``wc``, ``stat``
-or ``xargs cat``, a ``command cd``/``builtin cd``, a command substitution
-in an assignment prefix -- was a new hole. Measured on the base tree with
-the text gates switched off, the cage already held every write outside the
-roots and every read of the home secrets; it did NOT hold a secret file
-inside the roots (``.env``, ``*.key``, ``*.pem``, ``id_rsa``, ``.ssh``,
-the rest of the secret deny globs) or the workspace configuration DELFIN
-loads as commands (``.delfin/settings.json`` and its siblings). With the
-gates on, four of those spellings still read a workspace ``.env`` and a
-pipe into ``sh`` rewrote ``.delfin/settings.json``. Here the mounts make
-both impossible, so the text gates stay what they should be: an early,
+or ``xargs cat``, ``command cd``/``builtin cd``, a command substitution in
+an assignment prefix -- was a new hole. Measured on the base tree with the
+text gates off, the cage already held every write outside the roots and
+every read of the home secrets; it did NOT hold a secret file inside the
+roots or the workspace configuration DELFIN loads as commands. Here the
+mounts hold both, and the text gates stay what they should be: an early,
 readable refusal, not the control.
 
-Semantics, all of it bypass-only except the first item:
+The walk (:func:`secret_paths`), bypass only:
 
-* every mode: the home secret masks (``sandbox._bwrap_home_mask_args``),
-  the runtime masked directories and the run's hidden paths, as before --
-  but a failure to build them now raises (:class:`CageIncomplete`) instead
-  of starting the command with secrets unmasked;
-* bypass: every path under a write root that the session's secret deny
-  globs (``KitToolPermissions.matches_path_deny``) name is masked: a file
-  by ``/dev/null``, a directory by an empty tmpfs (``sandbox._bwrap_hide_args``,
-  the one mask builder). ``.git`` is never descended into or masked;
-  installed environments (``site-packages``, a prefix holding
-  ``pyvenv.cfg`` or ``conda-meta``) and caches are skipped, because a
-  certificate bundle in them is not a secret and masking it breaks TLS;
-* bypass: a file git tracked in that root when this process first built a
-  cage for it is not masked. A tracked file is part of the repository
-  (``delfin/agent/credentials.py``, a shipped ``paper_2026.env``), and
-  masking it broke imports and tests. The set is taken once per root and
-  process, so a file the agent adds later (``git add -f``) does not earn
-  the exemption;
-* bypass: the existing workspace configuration under ``.delfin`` that the
-  protected globs name is bound read-only (through the caller's
-  ``_caged_ro`` binds and pins, the same route the caged admission uses).
+* every directory under a write root is visited: dependency trees,
+  environments, caches and ``.git`` (except ``.git/objects``, whose names
+  are hashes). Nothing a command can create (an environment marker, a
+  directory name) makes the walk skip a directory;
+* a path the session's secret deny globs name (``matches_path_deny``;
+  inside ``.git`` relative to that ``.git``) is masked: a file by
+  ``/dev/null``, a directory by an empty tmpfs -- unless the directory
+  holds files of HEAD, then the walk descends and judges each entry;
+* a file is left visible only when it is in HEAD (``git ls-tree`` at the
+  first cage this process built for the root) AND its bytes on disk hash to
+  that HEAD blob -- a committed file can be read from the history anyway --
+  or when it is a public certificate bundle (``*.pem``/``*.crt`` holding
+  certificates and no private key: certifi's ``cacert.pem``);
+* a directory that cannot be listed is masked whole (a ``chmod 000`` the
+  next command undoes reveals nothing);
+* the walk counts DIRECTORIES, not files, so a command that creates many
+  files cannot cut it; more than :data:`WALK_DIR_LIMIT` directories raise
+  :class:`CageIncomplete`, and the command is refused with one event;
+* a directory listing is reused while the directory's mtime, inode and
+  device are unchanged and the mtime is older than :data:`RACY_S` (a
+  listing taken within the timestamp granularity of a change is never
+  reused), so a repeat costs one ``stat`` per directory.
 
-Cost, measured on this repository (7,600 entries): the walk takes about
-40 ms per command; ``git ls-files`` once per root and process. The walk
-stops after :data:`WALK_LIMIT` entries; the masks found so far are applied
-and one security event says the walk was cut (a workspace that large is
-rare and is listed under residual risks).
+Every failure to build a part raises :class:`CageIncomplete`; the caller
+refuses the command and :func:`refusal` records one ``isolation_missing``
+event. A secret created on the host WHILE a command runs is not masked for
+that command: the mounts are set once, at its start.
 
-Rejected: masking every secret glob anywhere on the filesystem (bypass
-reads outside the roots by the user's decision; the home secrets are
-masked, the rest of the disk cannot be enumerated per command); masking a
-tracked file (cost function, protects nothing the repository does not
-already hold); refusing the command when the walk is cut (a workspace at a
-large directory would refuse every command).
+Rejected: masking secret globs anywhere on the filesystem (bypass reads
+outside the roots by the user's decision; the home secrets are masked, the
+rest of the disk cannot be enumerated per command); exempting files the
+index lists (``git update-index --cacheinfo`` adds one without its bytes);
+skipping environments by a marker file (a command can write the marker).
 """
 
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import os
 import re
+import time
 from pathlib import Path
 from typing import Iterable
 
 BYPASS = "bypassPermissions"
 
-#: Entries a walk visits before it stops (one event says so).
-WALK_LIMIT = 200_000
+#: Directories a walk visits before it refuses (files are not counted).
+WALK_DIR_LIMIT = 250_000
 
-#: Directory names never descended into: git's own store (git needs it, and
-#: it is held by its own binds), dependency trees and caches.
-_PRUNE = frozenset({
-    ".git", "node_modules", "__pycache__", ".mypy_cache", ".pytest_cache",
-    ".ruff_cache", ".tox", ".nox", "site-packages", "dist-packages",
-})
+#: A listing whose directory changed less than this many seconds before it
+#: was read is not reused (timestamp granularity; git's racy-index rule).
+RACY_S = 2.0
 
-#: A directory holding one of these is an installed environment: skipped.
-_ENV_MARKERS = ("pyvenv.cfg", "conda-meta")
+#: The largest file whose bytes are hashed for the HEAD exemption or read
+#: for the certificate check; a bigger one is masked.
+_HASH_LIMIT = 64 * 1024 * 1024
 
 #: The configuration DELFIN reads from a workspace as commands or trust.
 _CONFIG_HEAD = ".delfin"
+
+_CERT_SUFFIXES = (".pem", ".crt")
 
 
 class CageIncomplete(RuntimeError):
@@ -116,105 +116,213 @@ def _name_filter(globs: Iterable[str]) -> "re.Pattern[str]":
                       re.IGNORECASE)
 
 
-_TRACKED: dict[str, frozenset] = {}
+# --- HEAD --------------------------------------------------------------------
+
+_HEAD: dict[str, tuple[dict, frozenset]] = {}
 
 
-def _tracked_at_start(root: str) -> frozenset:
-    """The files git tracked in ``root`` the first time this process asked,
-    as resolved absolute paths. Empty for a directory that is not in a
-    repository. Raises nothing silently: a git failure means "no
-    exemption", which masks more, never less."""
-    got = _TRACKED.get(root)
+def _head_at_start(root: str) -> tuple[dict, frozenset]:
+    """``(blobs, dirs)`` of HEAD for ``root`` the first time this process
+    asked: ``blobs`` maps the absolute path of every file of HEAD to its
+    blob id, ``dirs`` holds every directory that contains one. Empty where
+    there is no repository or no HEAD. A git failure answers empty: no
+    exemption, which masks more, never less."""
+    got = _HEAD.get(root)
     if got is not None:
         return got
-    paths: set[str] = set()
+    blobs: dict[str, str] = {}
+    dirs: set[str] = set()
     try:
         from . import safe_git
         top = safe_git.out(root, "rev-parse", "--show-toplevel").strip()
-        if top:
-            listing = safe_git.out(root, "ls-files", "-z", "--full-name")
-            for rel in listing.split("\0"):
-                if rel:
-                    paths.add(os.path.realpath(os.path.join(top, rel)))
+        listing = (safe_git.out(root, "ls-tree", "-r", "-z", "--full-tree",
+                                "HEAD") if top else "")
+        for row in listing.split("\0"):
+            meta, _, rel = row.partition("\t")
+            parts = meta.split()
+            if len(parts) != 3 or parts[1] != "blob" or not rel:
+                continue
+            full = os.path.join(top, rel)
+            blobs[full] = parts[2]
+            d = os.path.dirname(full)
+            while d.startswith(top) and d not in dirs:
+                dirs.add(d)
+                d = os.path.dirname(d)
     except Exception:  # best-effort: no exemption means more masks, never fewer
-        paths = set()
-    got = frozenset(paths)
-    _TRACKED[root] = got
+        blobs, dirs = {}, set()
+    got = (blobs, frozenset(dirs))
+    _HEAD[root] = got
     return got
 
 
-def _is_env_prefix(path: str) -> bool:
-    return any(os.path.exists(os.path.join(path, m)) for m in _ENV_MARKERS)
+def _blob_id(path: str, width: int) -> str:
+    """The git blob id of the file's current bytes (sha1, or sha256 for a
+    64-digit id); "" for a file that cannot be read or is too large."""
+    try:
+        if os.path.getsize(path) > _HASH_LIMIT:
+            return ""
+        with open(path, "rb") as fh:
+            data = fh.read()
+    except OSError:
+        return ""
+    algo = hashlib.sha256 if width == 64 else hashlib.sha1
+    return algo(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+_CERTS: dict[str, tuple] = {}
+
+
+def _public_certificates(path: str) -> bool:
+    """A ``.pem``/``.crt`` file holding certificates and no private key."""
+    if not path.lower().endswith(_CERT_SUFFIXES):
+        return False
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    key = (st.st_mtime_ns, st.st_size, st.st_ino)
+    hit = _CERTS.get(path)
+    if hit is not None and hit[0] == key:
+        return hit[1]
+    ok = False
+    if st.st_size <= _HASH_LIMIT:
+        try:
+            with open(path, "rb") as fh:
+                data = fh.read()
+            ok = (b"-----BEGIN CERTIFICATE-----" in data
+                  and b"PRIVATE" not in data and b"ENCRYPTED" not in data)
+        except OSError:
+            ok = False
+    _CERTS[path] = (key, ok)
+    return ok
+
+
+def _exempt_file(full: str, blobs: dict) -> bool:
+    if os.path.islink(full):
+        return False
+    head = blobs.get(full)
+    if head and _blob_id(full, len(head)) == head:
+        return True
+    return _public_certificates(full)
+
+
+# --- the walk -----------------------------------------------------------------
+
+_LISTINGS: dict[str, tuple] = {}
+
+
+def _listing(d: str, first: "re.Pattern[str]", every: bool
+             ) -> tuple[list, list]:
+    """``(subdirs, named)`` of directory ``d``: every subdirectory name
+    (links are not followed) and the entries the first filter matches --
+    every entry with ``every`` -- each with whether it is a directory.
+    Raises OSError when ``d`` cannot be listed. Reused while the directory
+    is unchanged (see the module)."""
+    st = os.stat(d)
+    key = (st.st_mtime_ns, st.st_ino, st.st_dev, first.pattern, every)
+    hit = _LISTINGS.get(d)
+    if hit is not None and hit[0] == key:
+        return hit[1], hit[2]
+    subdirs: list[str] = []
+    named: list[tuple[str, bool]] = []
+    with os.scandir(d) as it:
+        for e in it:
+            try:
+                is_dir = e.is_dir(follow_symlinks=False)
+            except OSError:
+                is_dir = False
+            if is_dir:
+                subdirs.append(e.name)
+            if every or first.match(e.name):
+                named.append((e.name, is_dir))
+    if time.time() - st.st_mtime_ns / 1e9 >= RACY_S:
+        _LISTINGS[d] = (key, subdirs, named)
+    return subdirs, named
+
+
+def _git_relative(rel: str) -> "str | None":
+    """``rel`` relative to the innermost ``.git`` directory in it, or None
+    when it has no ``.git`` component."""
+    parts = rel.split("/")
+    for i in range(len(parts) - 1, -1, -1):
+        if parts[i] == ".git":
+            return "/".join(parts[i + 1:])
+    return None
 
 
 def secret_paths(perms, roots: Iterable[str]) -> list[str]:
-    """Every path under ``roots`` that the session's secret deny globs name,
-    resolved: directories whole (their contents are not listed), files one
-    by one. Tracked files (:func:`_tracked_at_start`) are left out. Never
-    follows a link to a directory. The walk is capped at
-    :data:`WALK_LIMIT` entries; when it is cut, one security event says
-    so and what was found is returned."""
-    globs = tuple(getattr(perms, "path_deny_globs", ()) or ())
-    first = _name_filter(globs)
+    """Every path under ``roots`` that the session's secret deny globs name
+    and that is not exempt (see the module), resolved. Raises
+    :class:`CageIncomplete` when the walk passes :data:`WALK_DIR_LIMIT`
+    directories."""
+    first = _name_filter(tuple(getattr(perms, "path_deny_globs", ()) or ()))
     out: list[str] = []
     seen: set[str] = set()
     visited = 0
-    cut = ""
+
+    def named_by_globs(full: str, root: str, is_dir: bool) -> bool:
+        rel = os.path.relpath(full, root).replace(os.sep, "/")
+        inner = _git_relative(rel)
+        rel = inner if inner is not None else rel
+        if not rel:
+            return False
+        return bool(perms.matches_path_deny(rel)
+                    or (is_dir and perms.matches_path_deny(rel + "/x")))
+
+    def mask(path: str) -> None:
+        real = os.path.realpath(path)
+        if real not in seen:
+            seen.add(real)
+            out.append(real)
+
     for root in roots:
         root = os.path.realpath(str(root))
         if not os.path.isdir(root):
             continue
-        tracked = _tracked_at_start(root)
-        stack = [root]
+        blobs, head_dirs = _head_at_start(root)
+        # (directory, every entry in it judged by the globs)
+        stack: list[tuple[str, bool]] = [(root, False)]
         while stack:
-            d = stack.pop()
+            d, every = stack.pop()
+            visited += 1
+            if visited > WALK_DIR_LIMIT:
+                raise CageIncomplete(
+                    f"more than {WALK_DIR_LIMIT} directories under the "
+                    "workspace roots; the secret files could not all be "
+                    "found")
             try:
-                it = os.scandir(d)
+                subdirs, named = _listing(d, first, every)
             except OSError:
+                mask(d)                   # unlistable: hidden whole
                 continue
-            with it:
-                for e in it:
-                    visited += 1
-                    if visited > WALK_LIMIT:
-                        cut = root
-                        break
-                    name = e.name
-                    if name in _PRUNE:
-                        continue
-                    try:
-                        is_dir = e.is_dir(follow_symlinks=False)
-                    except OSError:
-                        is_dir = False
-                    if first.match(name):
-                        rel = os.path.relpath(e.path, root).replace(os.sep, "/")
-                        named = (perms.matches_path_deny(rel)
-                                 or (is_dir and perms.matches_path_deny(
-                                     rel + "/x")))
-                        real = os.path.realpath(e.path)
-                        if (named and real not in tracked
-                                and real not in seen):
-                            seen.add(real)
-                            out.append(real)
-                            continue
-                    if is_dir and not _is_env_prefix(e.path):
-                        stack.append(e.path)
-            if cut:
-                break
-        if cut:
-            break
-    if cut:
-        _record_once(
-            "cage_walk_cut",
-            f"the secret-file walk of {cut} stopped after {WALK_LIMIT} "
-            "entries; secret files beyond it are held by the shell gates "
-            "only for this command")
+            masked_here: set[str] = set()
+            judged: set[str] = set()
+            for name, is_dir in named:
+                full = os.path.join(d, name)
+                if not named_by_globs(full, root, is_dir):
+                    continue
+                if is_dir:
+                    if full in head_dirs:
+                        judged.add(name)      # holds HEAD files: descend
+                    else:
+                        mask(full)
+                        masked_here.add(name)
+                    continue
+                if not _exempt_file(full, blobs):
+                    mask(full)
+            for name in subdirs:
+                if name in masked_here:
+                    continue
+                if name == "objects" and os.path.basename(d) == ".git":
+                    continue
+                stack.append((os.path.join(d, name), every or name in judged))
     return out
 
 
 def _record_once(key: str, detail: str) -> None:
     from . import security_events as _se
     _se.record_once(("bypass_cage", key), "isolation_missing", "bash", detail,
-                    blocked=False)
+                    blocked=True)
 
 
 def readonly_configs(perms, roots: Iterable[str]) -> list[str]:
@@ -222,22 +330,27 @@ def readonly_configs(perms, roots: Iterable[str]) -> list[str]:
     ``.delfin_settings.json``) that the protected globs name, under each
     root, resolved. These are bound read-only in a bypass cage; one that
     does not exist yet is not created here (``workspace_trust`` withholds
-    a definition it has not seen trusted)."""
-    rels: set[str] = set()
-    for g in tuple(getattr(perms, "path_protected_globs", ()) or ()):
-        lit = _literal(g)
-        if (lit and not any(ch in lit for ch in "*?[")
-                and lit.split("/", 1)[0].startswith(_CONFIG_HEAD)):
-            rels.add(lit)
-    out: list[str] = []
-    for root in roots:
-        for rel in sorted(rels):
-            p = os.path.join(str(root), rel)
-            if os.path.lexists(p):
-                real = os.path.realpath(p)
-                if real not in out and os.path.exists(real):
-                    out.append(real)
-    return out
+    a definition it has not seen trusted). Raises :class:`CageIncomplete`
+    when the list cannot be built."""
+    try:
+        rels: set[str] = set()
+        for g in tuple(getattr(perms, "path_protected_globs", ()) or ()):
+            lit = _literal(g)
+            if (lit and not any(ch in lit for ch in "*?[")
+                    and lit.split("/", 1)[0].startswith(_CONFIG_HEAD)):
+                rels.add(lit)
+        out: list[str] = []
+        for root in roots:
+            for rel in sorted(rels):
+                p = os.path.join(str(root), rel)
+                if os.path.lexists(p):
+                    real = os.path.realpath(p)
+                    if real not in out and os.path.exists(real):
+                        out.append(real)
+        return out
+    except Exception as exc:
+        raise CageIncomplete(f"the workspace configuration list: "
+                             f"{type(exc).__name__}: {exc}") from exc
 
 
 def bwrap_masks(perms, roots: Iterable[str], home: Path) -> list[str]:
@@ -245,8 +358,9 @@ def bwrap_masks(perms, roots: Iterable[str], home: Path) -> list[str]:
 
     Every mode: the home secrets, the runtime masked directories (created
     now) and the run's hidden paths. Bypass: :func:`secret_paths` under the
-    roots as well. Raises :class:`CageIncomplete` when any part cannot be
-    built; the caller refuses the command (:func:`refusal`)."""
+    roots as well, each of which must be a file or a directory. Raises
+    :class:`CageIncomplete` when any part cannot be built; the caller
+    refuses the command (:func:`refusal`)."""
     try:
         from . import sandbox as _sandbox
         args = list(_sandbox._bwrap_home_mask_args(home))
@@ -254,7 +368,13 @@ def bwrap_masks(perms, roots: Iterable[str], home: Path) -> list[str]:
             args += ["--tmpfs", d]
         args += _sandbox._bwrap_hide_args(_sandbox.run_hidden_paths())
         if applies(perms):
-            args += _sandbox._bwrap_hide_args(secret_paths(perms, roots))
+            found = secret_paths(perms, roots)
+            for p in found:
+                if (os.path.lexists(p) and not os.path.isdir(p)
+                        and not os.path.isfile(p)):
+                    raise CageIncomplete(f"{p} is neither a file nor a "
+                                         "directory and cannot be masked")
+            args += _sandbox._bwrap_hide_args(found)
         return args
     except CageIncomplete:
         raise
@@ -262,12 +382,51 @@ def bwrap_masks(perms, roots: Iterable[str], home: Path) -> list[str]:
         raise CageIncomplete(f"{type(exc).__name__}: {exc}") from exc
 
 
+def unheld_by_layer(perms, roots: Iterable[str]) -> str:
+    """Why a bypass command cannot run under a layer that cannot hide a
+    path inside a write root (Landlock, Seatbelt), or "".
+
+    Landlock only grants: hiding a file inside a write root grants that
+    root entry by entry, and nothing a command then creates there is
+    readable or writable. So where this workspace holds secret files or
+    DELFIN configuration the bubblewrap cage would mask, a bypass command
+    is refused (said once as a security event), and
+    ``isolation_posture.apply_at_start`` starts such a session in a mode
+    that asks. Raises :class:`CageIncomplete` when it cannot tell."""
+    if not applies(perms):
+        return ""
+    roots = list(roots)
+    try:
+        held = secret_paths(perms, roots) + readonly_configs(perms, roots)
+    except CageIncomplete:
+        raise
+    except Exception as exc:
+        raise CageIncomplete(f"{type(exc).__name__}: {exc}") from exc
+    if not held:
+        return ""
+    names = ", ".join(os.path.basename(p) for p in held[:4])
+    reason = (
+        "this host has no bubblewrap, and its layer (Landlock or Seatbelt) "
+        "cannot hide the secret files or hold the DELFIN configuration "
+        f"inside the workspace ({names}{', ...' if len(held) > 4 else ''}) "
+        "without breaking every new file there, so bypassPermissions runs "
+        "no command in this workspace. Ask the user to switch to a mode "
+        "that asks")
+    _record_once("unheld_by_layer", reason)
+    return reason
+
+
 def refusal(exc: BaseException) -> str:
     """Record one security event for a cage that could not be built and
-    return the reason the refusal argv prints."""
-    from .security_events import _record_security_event
-    reason = (f"the bubblewrap cage for this command could not be built "
+    return the reason the refusal argv prints. Never raises."""
+    reason = (f"the shell cage for this command could not be built "
               f"({exc}); it was not run rather than run with its secrets "
               "or protected files open")
-    _record_security_event("isolation_missing", "bash", reason, blocked=True)
+    try:
+        from .security_events import _record_security_event
+        _record_security_event("isolation_missing", "bash", reason,
+                               blocked=True)
+    except Exception:  # best-effort: the panel channel failed; record() never raises
+        from . import security_events as _se
+        _se.record("isolation_missing", "bash", reason, blocked=True)
     return reason

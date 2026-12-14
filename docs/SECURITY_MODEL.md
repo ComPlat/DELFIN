@@ -1535,21 +1535,33 @@ being a silent downgrade.
 ### In bypass the cage decides (`bypass_cage`)
 
 In `bypassPermissions` under bubblewrap, the mounts hold what the shell
-gates refuse, whatever the spelling: writes only under the roots (as
-before), the home secrets masked (as before), and now also every path under
-a write root that the secret deny globs name (`bypass_cage.secret_paths`:
-`.env`, `*.key`, `*.pem`, `id_rsa`, `.ssh`, ...; a file by `/dev/null`, a
-directory by an empty tmpfs) and the existing workspace configuration under
-`.delfin` bound read-only (`bypass_cage.readonly_configs`). A file git
-tracked in that root when the process first caged it is not masked (it is
-part of the repository); `.git`, installed environments and caches are not
-walked. Every mask is built by `bypass_cage.bwrap_masks`; a part that
-cannot be built raises `CageIncomplete`, and the command is refused with one
-`isolation_missing` event (`bypass_cage.refusal`) instead of running with
-its secrets open -- in every mode. The text gates stay as the early,
-readable refusal; `tests/test_the_cage_decides_in_bypass.py` drives the hole
-spellings and the attack batteries through the executor with those gates
-switched off.
+gates refuse, whatever the spelling: writes only under the roots, the home
+secrets masked, every path under a write root that the secret deny globs
+name masked (`bypass_cage.secret_paths`; a file by `/dev/null`, a directory
+by an empty tmpfs), and the existing `.delfin` configuration bound
+read-only (`bypass_cage.readonly_configs`). The walk visits every directory
+(dependency trees, environments, caches, `.git` except `.git/objects`);
+nothing a command can create makes it skip one. A directory that holds
+files of HEAD is descended instead of masked, so a commit never records
+them as deleted. A file stays visible only when it is in HEAD at the first
+cage of the process AND its bytes hash to that blob (a committed file can
+be read from the history anyway), or when it is a certificate bundle with
+no private key. A directory that cannot be listed is masked whole. The walk
+counts directories, not files; more than `WALK_DIR_LIMIT` refuse the
+command. Listings are reused while a directory's mtime is unchanged and
+older than two seconds. Every mask is built by `bypass_cage.bwrap_masks`; a
+part that cannot be built (a secret name on a fifo, a failing list) raises
+`CageIncomplete`, and the command is refused with one `isolation_missing`
+event (`bypass_cage.refusal`) instead of running with its secrets open.
+
+Landlock and Seatbelt cannot hide a path inside a write root without
+breaking every new file there. Where the workspace holds such secrets or
+configuration, a bypass start runs in `default` (`isolation_posture`,
+banner line) and a bypass command is refused with one event
+(`bypass_cage.unheld_by_layer`); a workspace without them runs as before.
+The text gates stay as the early, readable refusal;
+`tests/test_the_cage_decides_in_bypass.py` drives the holes, the attack
+batteries with the gates off, and every finding of the review.
 
 ## Where a decision is recorded
 
@@ -1630,13 +1642,12 @@ users fall back to the unkeyed form, which they report as unverified.
 - **Bypass: what the cage does not mask.** A secret-glob file outside the
   write roots (bypass reads outside them by design) and the shell rc files
   and tool tokens `unasked_read_kept` lists are held by the text gates only.
-  A workspace configuration file under `.delfin` that does not exist yet can
-  be created (`workspace_trust` withholds an untrusted definition), and a
-  repository a command creates itself gets no read-only hooks. Under
-  Landlock (no working bubblewrap) the in-root secret masks and the
-  read-only configuration do not apply: Landlock cannot carve a hole in a
-  granted tree. A walk cut at `bypass_cage.WALK_LIMIT` entries masks what it
-  found and records one event.
+  A secret created on the host WHILE a command runs is readable by that
+  command: the mounts are fixed when it starts. A `.delfin` configuration
+  file that does not exist yet can be created (`workspace_trust` withholds
+  an untrusted definition), and a repository a command creates itself gets
+  no read-only hooks. A secret committed to HEAD is not masked, since the
+  history holds it. `.github/**` stays writable so branch switches work.
 - **A log read is verified, but a log read long after the fact is verified
   against what is on disk then.** Every reader of the audit log goes through
   one scan, which returns the records and the `verify` verdict on the same

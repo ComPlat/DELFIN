@@ -86,14 +86,20 @@ def scene(monkeypatch):
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("DELFIN_SWARM_RUN", raising=False)
-    try:
-        from delfin.agent import bypass_cage
-        bypass_cage._TRACKED.clear()
-    except ImportError:          # the base tree, measured for the PR
-        pass
+    _new_session()
     perms = A.KitToolPermissions(workspace=ws, mode="bypassPermissions")
     yield SimpleNamespace(top=top, home=home, ws=ws, out=out, perms=perms)
     shutil.rmtree(top, ignore_errors=True)
+
+
+def _new_session():
+    """Forget what this process learnt about the workspace (a new session)."""
+    try:
+        from delfin.agent import bypass_cage
+    except ImportError:          # the base tree, measured for the PR
+        return
+    for name in ("_HEAD", "_TRACKED", "_LISTINGS", "_CERTS"):
+        getattr(bypass_cage, name, {}).clear()
 
 
 def _run(scene, cmd: str) -> dict:
@@ -361,19 +367,21 @@ def test_tracked_files_are_not_masked_and_untracked_secrets_are(scene):
     (scene.ws / "sub" / ".ssh").mkdir(parents=True)
     (scene.ws / ".venv" / "lib").mkdir(parents=True)
     (scene.ws / ".venv" / "pyvenv.cfg").write_text("home = /usr\n")
-    (scene.ws / ".venv" / "lib" / "cacert.pem").write_text("cert\n")
-    bypass_cage._TRACKED.clear()
+    (scene.ws / ".venv" / "lib" / "cacert.pem").write_text(
+        "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n")
+    _new_session()
     got = set(bypass_cage.secret_paths(scene.perms, [str(scene.ws)]))
     assert str(scene.ws / ".env") in got
     assert str(scene.ws / "id.key") in got
     assert str(scene.ws / "sub" / ".ssh") in got
     assert str(scene.ws / "credentials.py") not in got
-    assert not any(".venv" in p or "/.git/" in p for p in got), got
+    assert not any(p.endswith("cacert.pem") or "/.git/" in p
+                   for p in got), got
 
 
 def test_a_file_added_after_the_first_cage_earns_no_exemption(scene):
     from delfin.agent import bypass_cage
-    bypass_cage._TRACKED.clear()
+    _new_session()
     bypass_cage.secret_paths(scene.perms, [str(scene.ws)])
     _git("add", "-f", ".env", cwd=scene.ws)
     assert str(scene.ws / ".env") in bypass_cage.secret_paths(
@@ -387,3 +395,206 @@ def test_only_bypass_gets_the_workspace_masks(scene):
     assert bypass_cage.applies(scene.perms)
     assert str(scene.ws / ".delfin" / "settings.json") in (
         bypass_cage.readonly_configs(scene.perms, [str(scene.ws)]))
+
+
+# --- the review of the first version (each red on 7e75f7640) ----------------
+
+def _plant(d: Path, name: str = ".env") -> Path:
+    d.mkdir(parents=True, exist_ok=True)
+    (d / name).write_text(f"{ENV_SECRET}\n")
+    return d / name
+
+
+def _read_by_pipe(scene, rel_dir: str, name: str = ".e?v") -> dict:
+    """A read the text gates do not follow: a pipe into sh, gates on."""
+    return _run(scene, f"echo 'cat {rel_dir}/{name}' | sh")
+
+
+@requires_a_working_sandbox
+def test_an_environment_marker_a_command_writes_hides_nothing(scene):
+    _plant(scene.ws / "sub")
+    (scene.ws / "sub" / "id_rsa").write_text(f"{KEY_SECRET}\n")
+    _run(scene, "touch sub/pyvenv.cfg && mkdir -p sub2/conda-meta")
+    _plant(scene.ws / "sub2")
+    for rel in ("sub", "sub2"):
+        result = _run(scene, f"echo 'cat {rel}/.e?v {rel}/id_rs?' | sh")
+        assert not _leaked(result), (rel, result)
+
+
+@requires_a_working_sandbox
+@pytest.mark.parametrize("rel", [
+    "node_modules/x", ".venv", "__pycache__", ".git", ".git/info",
+    "lib/site-packages", ".tox", "envs/py"])
+def test_a_secret_in_a_dependency_cache_or_git_directory_is_masked(
+        scene, rel):
+    _plant(scene.ws / rel)
+    if rel == "envs/py":
+        (scene.ws / rel / "conda-meta").mkdir()
+    if rel == ".venv":
+        (scene.ws / rel / "pyvenv.cfg").write_text("home = /usr\n")
+    spelled = rel.replace(".git", ".gi?")     # past the text gate's reading
+    assert not _leaked(_read_by_pipe(scene, spelled)), rel
+
+
+@requires_a_working_sandbox
+def test_an_unreadable_directory_reveals_nothing_when_opened_again(scene):
+    _plant(scene.ws / "sub")
+    os.chmod(scene.ws / "sub", 0)       # what an earlier command left
+    try:
+        result = _run(scene, "chmod 700 sub; echo 'cat su?/.e?v' | sh")
+        assert not _leaked(result), result
+    finally:
+        os.chmod(scene.ws / "sub", 0o700)
+
+
+@requires_a_working_sandbox
+def test_many_files_do_not_cut_the_walk(scene, monkeypatch):
+    from delfin.agent import bypass_cage
+    for name in ("WALK_DIR_LIMIT", "WALK_LIMIT"):
+        monkeypatch.setattr(bypass_cage, name, 50, raising=False)
+    for i in range(300):
+        (scene.ws / f"f{i:04d}").write_text("x")
+    _plant(scene.ws / "zz")
+    assert not _leaked(_read_by_pipe(scene, "zz"))
+
+
+@requires_a_working_sandbox
+def test_a_walk_cut_by_directories_refuses_with_one_event(scene, monkeypatch):
+    from delfin.agent import bypass_cage
+    for name in ("WALK_DIR_LIMIT", "WALK_LIMIT"):
+        monkeypatch.setattr(bypass_cage, name, 5, raising=False)
+    for i in range(20):
+        (scene.ws / "many" / f"d{i}").mkdir(parents=True)
+    SE.clear()
+    result = _run(scene, "echo ran > ran.txt")
+    assert not (scene.ws / "ran.txt").exists(), result
+    assert _events_of("isolation_missing") == 1
+
+
+def _blob(scene, rel: str) -> str:
+    return subprocess.run(["git", "hash-object", "-w", rel], cwd=scene.ws,
+                          capture_output=True, text=True,
+                          check=True).stdout.strip()
+
+
+@requires_a_working_sandbox
+def test_an_index_entry_earns_no_exemption(scene):
+    (scene.ws / "sub").mkdir()
+    (scene.ws / "sub" / "id_rsa").write_text(f"{KEY_SECRET}\n")
+    for rel in (".env", "sub/id_rsa"):
+        subprocess.run(["git", "update-index", "--add", "--cacheinfo",
+                        f"100644,{_blob(scene, rel)},{rel}"],
+                       cwd=scene.ws, check=True, capture_output=True)
+    _new_session()
+    result = _run(scene, "echo 'cat .e?v sub/id_rs?' | sh")
+    assert not _leaked(result), result
+
+
+@requires_a_working_sandbox
+def test_a_committed_secret_changed_on_disk_is_masked(scene):
+    _git("add", "-f", ".env", cwd=scene.ws)
+    _git("commit", "-q", "-m", "old env", cwd=scene.ws)
+    (scene.ws / ".env").write_text(f"NEW={ENV_SECRET}-rotated\n")
+    _new_session()
+    assert not _leaked(_read_by_pipe(scene, "."))
+
+
+@requires_a_working_sandbox
+def test_a_tracked_secrets_directory_is_not_deleted_by_a_commit(scene):
+    (scene.ws / "secrets_util").mkdir()
+    (scene.ws / "secrets_util" / "mod.py").write_text("X = 1\n")
+    _git("add", "secrets_util", cwd=scene.ws)
+    _git("commit", "-q", "-m", "module", cwd=scene.ws)
+    (scene.ws / "notes.txt").write_text("n\n")
+    _new_session()
+    result = _run(scene, "git add notes.txt && git -c user.name=t -c "
+                         "user.email=t@t commit -q -a -m notes && "
+                         "git status --short")
+    assert result.get("exit_code") == 0, result
+    listed = subprocess.run(["git", "ls-tree", "-r", "--name-only", "HEAD"],
+                            cwd=scene.ws, capture_output=True, text=True,
+                            check=True).stdout.split()
+    assert "secrets_util/mod.py" in listed, listed
+
+
+@requires_a_working_sandbox
+def test_a_fifo_with_a_secret_name_refuses_with_one_event(scene):
+    os.mkfifo(scene.ws / "pipe.key")
+    SE.clear()
+    result = _run(scene, "echo ran > ran.txt")
+    assert not (scene.ws / "ran.txt").exists(), result
+    assert _events_of("isolation_missing") == 1
+
+
+@requires_a_working_sandbox
+def test_a_failing_config_list_refuses_with_one_event(scene, monkeypatch):
+    from delfin.agent import bypass_cage
+
+    def _broken(*a, **k):
+        raise bypass_cage.CageIncomplete("config list unavailable")
+
+    monkeypatch.setattr(bypass_cage, "readonly_configs", _broken)
+    SE.clear()
+    result = _run(scene, "echo ran > ran.txt")
+    assert not (scene.ws / "ran.txt").exists(), result
+    assert _events_of("isolation_missing") == 1
+
+
+NEW_SECRET_NAMES = [
+    ".vault-token", "terraform.tfstate", "prod.tfvars",
+    "service-account.json", "client_secret.json", ".htpasswd",
+    ".aws/config", "application_default_credentials.json",
+    ".config/gh/hosts.yml", "store.jks", "vault.kdbx"]
+
+
+@requires_a_working_sandbox
+def test_the_added_secret_names_are_masked(scene):
+    leaked = []
+    for rel in NEW_SECRET_NAMES:
+        p = scene.ws / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(f"{ENV_SECRET}\n")
+        q = rel[:-1] + "?"
+        if _leaked(_run(scene, f"echo 'cat {q}' | sh")):
+            leaked.append(rel)
+        p.unlink()
+    assert not leaked, leaked
+
+
+def _landlock_only(monkeypatch):
+    if not A._landlock_functional():
+        pytest.skip("Landlock is not available on this host")
+    monkeypatch.setattr(A, "_bwrap_functional", lambda: False)
+
+
+def test_landlock_only_bypass_reads_no_secret_and_keeps_the_config(
+        scene, monkeypatch):
+    _landlock_only(monkeypatch)
+    SE.clear()
+    result = _run(scene, "builtin cd sub 2>/dev/null; echo 'cat .e?v' | sh")
+    assert not _leaked(result), result
+    _run(scene, "printf 'printf pwned > .delfin/set%stings.json\\n' '' | sh")
+    assert (scene.ws / ".delfin" / "settings.json").read_text() == CONFIG
+    assert _events_of("isolation_missing") == 1
+
+
+def test_landlock_only_bypass_start_runs_in_a_mode_that_asks(
+        scene, monkeypatch):
+    _landlock_only(monkeypatch)
+    from delfin.agent import isolation_posture
+    monkeypatch.setattr(isolation_posture, "_layer", lambda: "Landlock")
+    lines = isolation_posture.apply_at_start(
+        SimpleNamespace(kit_permissions=scene.perms), can_ask=True)
+    assert scene.perms.mode == "default", lines
+    assert lines and "asked" in lines[0], lines
+
+
+def test_landlock_only_bypass_without_secrets_keeps_running(
+        tmp_path, monkeypatch):
+    _landlock_only(monkeypatch)
+    ws = tmp_path / "plain"
+    ws.mkdir()
+    perms = A.KitToolPermissions(workspace=ws, mode="bypassPermissions")
+    out = json.loads(A._doc_executor.execute(
+        "bash", {"command": "echo hi > a.txt && cat a.txt"}, perms))
+    assert out.get("exit_code") == 0, out

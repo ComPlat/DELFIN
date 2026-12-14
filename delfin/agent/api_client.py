@@ -41,6 +41,7 @@ from . import tool_output_hygiene as _hygiene
 from . import trash_paths as _trash_paths
 from . import bypass_scope as _bypass_scope
 from . import bypass_cage as _bypass_cage
+from . import cage_binds as _cage_binds
 from .harness_rows import (
     HarnessRow as _HarnessRow, HarnessText as _HarnessText,
     harness_row as _harness_row, is_harness_row as _is_harness_row,
@@ -10167,6 +10168,19 @@ _DEFAULT_PATH_DENY_GLOBS: tuple[str, ...] = (
     # The rootless messenger's state and units (delfin.messenger.rootless).
     "**/.local/share/delfin-messenger", "**/.local/share/delfin-messenger/**",
     "**/systemd/user/delfin-messenger-*.service",
+    # Credential files of common tools no glob above named (review of the
+    # bypass cage, 2026-12-14): Vault, Terraform state and variables, cloud
+    # service accounts and OAuth clients, htpasswd, the AWS and gh configs,
+    # gcloud's default credentials, Java key stores, KeePass databases.
+    ".vault-token", "**/.vault-token", "*.tfstate", "**/*.tfstate",
+    "*.tfstate.*", "**/*.tfstate.*", "*.tfvars", "**/*.tfvars",
+    "service-account*.json", "**/service-account*.json",
+    "client_secret*.json", "**/client_secret*.json",
+    ".htpasswd", "**/.htpasswd", ".aws/config", "**/.aws/config",
+    "application_default_credentials.json",
+    "**/application_default_credentials.json",
+    ".config/gh/hosts.yml", "**/.config/gh/hosts.yml",
+    "*.jks", "**/*.jks", "*.kdbx", "**/*.kdbx",
 )
 
 # Self-modification protection: paths that are still WRITABLE, but always
@@ -33225,65 +33239,7 @@ def _caged_readonly_paths(perms) -> list[str]:
     return out
 
 
-def _mount_pins(paths, mount_roots) -> tuple[list[str], list[str]]:
-    """The directories to bind onto themselves so that a read-only bind of
-    each of ``paths`` holds as a path, not only as the inode it covers.
-
-    Input: the paths a bubblewrap argv binds read-only, and the paths that
-    are mount points in that namespace (the write roots, the extra write
-    directories and the git metadata roots). Output: ``(pins, unpinned)``.
-    ``pins`` lists, shallow first and once each, every directory strictly
-    between a path and the deepest mount root that holds it; bound onto
-    itself (``--bind-try d d``) each is a mount point, which rename(2) and
-    rmdir(2) refuse with EBUSY. Without it a read-only file two levels
-    deep is replaced by renaming its parent away and recreating the path
-    (measured: ``mv .delfin x; mkdir .delfin`` gave a writable
-    ``.delfin/settings.json``). ``unpinned`` lists the paths whose chain
-    holds something that is not a plain directory (a symlink, a vanished
-    entry): a caller keeps those carved out of the Landlock write grant.
-    A path under no mount root is in neither list -- nothing beneath a
-    read-only mount is writable there. Real paths. Never raises.
-
-    Cost: a rename between a pinned directory and its parent crosses a
-    mount and answers EXDEV (``mv`` copies instead); removing a pinned
-    directory answers EBUSY. Only directories on the way to a protected
-    path are pinned.
-
-    Rejected: carving each path out of the Landlock write grant (what was
-    done): Landlock only grants, so the write root and every directory on
-    the way were granted entry by entry and could take no new entry --
-    no file could be created at the top of a git workspace.
-    """
-    pins: list[str] = []
-    unpinned: list[str] = []
-    try:
-        roots = sorted({os.path.realpath(str(r)) for r in mount_roots if r},
-                       key=len, reverse=True)
-    except Exception:
-        roots = []
-    seen: set[str] = set()
-    for p in paths:
-        try:
-            rp = os.path.realpath(str(p))
-            enclosing = next((r for r in roots if rp != r and
-                              rp.startswith(r.rstrip("/") + "/")), None)
-            if enclosing is None:
-                continue
-            chain: list[str] = []
-            d = os.path.dirname(rp)
-            while d != enclosing:
-                if os.path.islink(d) or not os.path.isdir(d):
-                    raise OSError(d)
-                chain.append(d)
-                d = os.path.dirname(d)
-        except Exception:
-            unpinned.append(str(p))
-            continue
-        for c in reversed(chain):
-            if c not in seen:
-                seen.add(c)
-                pins.append(c)
-    return pins, unpinned
+_mount_pins = _cage_binds.mount_pins
 
 
 def _caged_refusal_note(text: str, perms) -> str:
@@ -33313,6 +33269,33 @@ def _caged_refusal_note(text: str, perms) -> str:
             "confirmation.")
     except Exception:
         return ""
+
+
+def _bypass_layer_refusal(perms, kind: str) -> list[str]:
+    """The refusal argv of a bypass command under a layer that cannot hide
+    a path inside a write root (``bypass_cage.unheld_by_layer``), or []."""
+    if kind not in ("landlock", "seatbelt") or not _bypass_cage.applies(perms):
+        return []
+    try:
+        why = _bypass_cage.unheld_by_layer(perms, [
+            str(Path(r).resolve()) for r in perms.all_workspace_roots()])
+    except _bypass_cage.CageIncomplete as exc:
+        why = _bypass_cage.refusal(exc)
+    return _refusal_argv(why) if why else []
+
+
+def _unasked_readonly(perms, roots, caged_unasked: bool) -> "list[str] | str":
+    """What a command nobody saw gets read-only: the caged admission's whole
+    list, bypass's workspace configuration, else nothing. A list that
+    cannot be built answers the refusal reason (one event recorded)."""
+    try:
+        if caged_unasked:
+            return _caged_readonly_paths(perms)
+        if _bypass_cage.applies(perms):
+            return _bypass_cage.readonly_configs(perms, roots)
+        return []
+    except _bypass_cage.CageIncomplete as exc:
+        return _bypass_cage.refusal(exc)
 
 
 def _bash_isolation_argv(
@@ -33382,6 +33365,9 @@ def _bash_isolation_argv(
         if boxed:
             return boxed
         kind, mode = _bash_isolation_decision(perms, "auto")
+    _unheld = _bypass_layer_refusal(perms, kind)
+    if _unheld:
+        return _unheld
     if caged_unasked and (kind != "bwrap" or not _landlock_functional()
                           or _BWRAP_RUNTIME_FAILURE is not None):
         return _refusal_argv(
@@ -33542,9 +33528,9 @@ def _bash_isolation_argv(
     # by renaming a parent. bwrap binds from the host view and recursively,
     # so a later bind of an ancestor would hide an earlier one beneath it:
     # the writable binds go shallow first.
-    _caged_ro = (_caged_readonly_paths(perms) if caged_unasked else
-                 _bypass_cage.readonly_configs(perms, roots)
-                 if _bypass_cage.applies(perms) else [])
+    _caged_ro = _unasked_readonly(perms, roots, caged_unasked)
+    if isinstance(_caged_ro, str):
+        return _refusal_argv(_caged_ro)
     _rooms: list[str] = []
     try:
         from . import approval_guard as _approval_guard
@@ -33593,9 +33579,7 @@ def _bash_isolation_argv(
     args += _member_git_binds(getattr(perms, "workspace", "."), git_roots)
     # What undo_changes restores from: read-only for every command.
     args += _undo_store_binds(perms)
-    # Nobody saw this command (caged admission, or bypass). The files whose
-    # write is asked about in every mode are read-only for it: the caged
-    # admission's whole list, bypass's workspace configuration.
+    # Nobody saw this command: what _unasked_readonly lists is read-only.
     for p in _caged_ro:
         args += ["--ro-bind-try", p, p]
     # Where approvals are answered stays read-only inside a writable root
@@ -33604,10 +33588,8 @@ def _bash_isolation_argv(
     # every root is read-only already through the "/" bind.
     for room in _rooms:
         args += ["--ro-bind-try", room, room]
-    # After every bind (a granted ~/.delfin or ~/people bound later covered
-    # them again): the home secrets, the runtime masked directories, the
-    # run's hidden paths and, in bypass, the secret files under the roots
-    # (bypass_cage). A part that cannot be built refuses the command.
+    # After every bind (a later bind covered them again); a part that
+    # cannot be built refuses the command (bypass_cage.bwrap_masks).
     try:
         args += _bypass_cage.bwrap_masks(perms, roots, home)
     except _bypass_cage.CageIncomplete as exc:
