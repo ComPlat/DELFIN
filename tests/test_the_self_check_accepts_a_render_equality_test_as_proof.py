@@ -108,3 +108,17 @@ def test_a_call_without_the_shipped_helper_is_not_a_proof(repo):
     describes a module that is not there -- not a proof."""
     _bundle(repo, CALLS_IT, ship_helper=False)
     assert _findings(repo), "a call to an unshipped helper was accepted"
+
+
+def test_a_helper_already_on_the_base_is_enough(repo):
+    """The helper lands ONCE; a later held split only writes the test that calls
+    it. Refusing that bundle for not re-adding a file its base already carries
+    would leave every convert after the first permanently unprovable.
+
+    The input that would make this fail: ``helper_shipped`` read only from the
+    bundle's own diff (``RENDER_HELPER in changed``), which is what the first
+    version did -- measured: this case reported the claim as unproven.
+    """
+    repo.advance_main(HELPER, HELPER_SOURCE)
+    _bundle(repo, CALLS_IT, ship_helper=False)
+    assert _findings(repo) == [], _findings(repo)

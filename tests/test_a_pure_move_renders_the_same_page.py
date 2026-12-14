@@ -43,10 +43,21 @@ END = "    save_btn.disabled = True"
 
 @pytest.fixture()
 def tree(tmp_path):
-    """A copy of the product, so a mutation never touches the checkout."""
+    """A throwaway repository holding the product, so a mutation never touches
+    the checkout AND the ref side comes from this repo, not this checkout's.
+
+    ``ref="HEAD"`` is the pristine commit; the mutation is uncommitted work in
+    the same repo. That makes the test mean the same thing on every machine --
+    a test reading ``origin/main`` says something different in a ``git archive``
+    copy of the base, where that ref does not exist.
+    """
     root = tmp_path / "tree"
     shutil.copytree(REPO / "delfin", root / "delfin",
                     ignore=shutil.ignore_patterns("__pycache__"))
+    git = _git_for(root, tmp_path)
+    git("init", "-q", "-b", "main")
+    git("add", "-A")
+    git("commit", "-qm", "the tree before the mutation")
     return root
 
 
@@ -66,7 +77,23 @@ def test_an_unchanged_tree_renders_identically_to_itself():
     """
     with tempfile.TemporaryDirectory() as tmp:
         ctx = eq._context(Path(tmp))
-        assert eq.render(REPO, ctx=ctx) == eq.render(REPO, ctx=ctx)
+        here = str(Path(tmp))
+        assert eq.render(REPO, ctx=ctx, cwd=here) == eq.render(REPO, ctx=ctx, cwd=here)
+
+
+def test_an_unchanged_tree_renders_identically_under_a_fresh_home(tree, tmp_path, monkeypatch):
+    """REAL-RUN FINDING. The Settings tab prints its working directory in the
+    ``memory store`` badge (``tab_settings.py:687-698``), so two renders of the
+    SAME code in two different temp dirs differ -- measured in a real run with a
+    fresh HOME, where 2 of 5 tests failed for exactly this. The comparison now
+    gives both sides one shared cwd, so an unchanged tree is identical.
+
+    An input that would make this fail: dropping the shared ``cwd`` from
+    ``renders_identical``.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+    assert eq.renders_identical(ref="HEAD", tree=tree, repo=tree)[0]
 
 
 def test_a_one_character_change_in_the_page_is_reported(tree):
@@ -78,7 +105,7 @@ def test_a_one_character_change_in_the_page_is_reported(tree):
     """
     _mutate(tree, "to scan installed MLP backends.",
             "to scan installed MLP backend.")
-    same, why = eq.renders_identical(ref="origin/main", tree=tree, repo=REPO)
+    same, why = eq.renders_identical(ref="HEAD", tree=tree, repo=tree)
     assert not same, "a changed sentence in the page read as identical"
     assert "MLP backends." in why and "MLP backend." in why, why
     assert ":HTML" in why, why           # the widget's own path, so it is findable
@@ -93,7 +120,7 @@ def test_a_changed_layout_is_reported(tree):
     An input that would make this fail: dropping the trait walk.
     """
     _mutate(tree, "padding='10px'", "padding='11px'")
-    same, why = eq.renders_identical(ref="origin/main", tree=tree, repo=REPO)
+    same, why = eq.renders_identical(ref="HEAD", tree=tree, repo=tree)
     assert not same, "a changed layout padding read as identical"
     assert "padding" in why and "11px" in why, why
 

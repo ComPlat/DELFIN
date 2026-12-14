@@ -58,10 +58,32 @@ PAGE_DRIVERS = (r"page_check", r"\bplaywright\b", r"\bselenium\b",
 #: What a test that proves a MOVE renders unchanged has to be made of, both
 #: halves: the repository's render helper, and a call to it. A test that merely
 #: mentions the helper in a comment proves nothing, and one that calls a
-#: same-named stub of its own proves less -- so the helper must be part of what
-#: the bundle ships, which :func:`compares_renders` is told by its caller.
+#: same-named stub of its own proves less -- so the helper must BE THERE, which
+#: :func:`compares_renders` is told by its caller.
 RENDER_HELPER = "tests/support/render_equality.py"
 RENDER_CALL = re.compile(r"\bassert_renders_identical\b|\brenders_identical\b")
+
+
+def helper_available(wt, base: str, changed: list[str]) -> bool:
+    """Whether the bundle will have :data:`RENDER_HELPER` to call.
+
+    Two ways, and both are the same proof: the bundle SHIPS the helper, or the
+    base it lands on already has it and the bundle is the test that calls it.
+    The second is not a nicety -- the helper lands once, and every held split
+    that follows reuses it: refusing a bundle for not re-adding a file its base
+    already carries would leave every later one permanently unprovable.
+
+    Fail closed: a helper that cannot be read at ``base`` is not assumed to be
+    there.
+    """
+    if RENDER_HELPER in changed:
+        return True
+    from delfin.agent.quality import rev_blobs
+    try:
+        got = rev_blobs(wt, base, lambda p: p == RENDER_HELPER)
+    except ValueError:
+        return False
+    return bool(got)
 
 
 def ui_claims(text: str) -> list[str]:
@@ -133,7 +155,7 @@ def findings(wt, base: str, *, rev: str = "HEAD") -> tuple[list[str], str]:
     claims = ui_claims(text)
     if not claims:
         return [], ""
-    shipped = RENDER_HELPER in changed
+    shipped = helper_available(wt, base, changed)
     # The HELPER is not a test that uses it: it is a file under tests/ whose own
     # source contains the call, and scanning it would accept every bundle that
     # ships the helper. The proof is a test file that CALLS it.

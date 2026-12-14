@@ -123,8 +123,9 @@ def _context(tmp: Path) -> dict:
 
 
 def render(tree, *, module="delfin.dashboard.tab_settings", factory="create_tab",
-           section="", ctx=None, timeout: int = 900) -> str:
-    """The normalised tree ``module:factory`` builds from *tree* (a delfin root)."""
+           section="", ctx=None, cwd=None, timeout: int = 900) -> str:
+    """The normalised tree ``module:factory`` builds from *tree* (a delfin root).
+    Both sides of a comparison need the SAME ``cwd``: the page prints it."""
     tree = str(Path(tree).resolve())
     if not (Path(tree) / "delfin" / "__init__.py").is_file():
         raise RenderMismatch(f"{tree} holds no delfin package to render")
@@ -135,7 +136,7 @@ def render(tree, *, module="delfin.dashboard.tab_settings", factory="create_tab"
         env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
         done = subprocess.run([sys.executable, "-P", str(probe), tree, module,
                                factory, section, json.dumps(ctx), str(out)],
-                              cwd=work, capture_output=True, text=True,
+                              cwd=cwd or work, capture_output=True, text=True,
                               env=env, timeout=timeout)
         if done.returncode != 0 or not out.is_file():
             # Fail closed: a side that did not render is not "identical".
@@ -173,8 +174,10 @@ def renders_identical(*, ref, tree, module="delfin.dashboard.tab_settings",
         # must not read as the before-side of a move.
         base = quality.export_rev(_repo(repo), ref, Path(tmp) / "from-ref")
         ctx = _context(Path(tmp))
+        shared = Path(tmp) / "cwd"
+        shared.mkdir()
         sides = {n: render(t, module=module, factory=factory, section=section,
-                           ctx=ctx)
+                           ctx=ctx, cwd=str(shared))
                  for n, t in ((ref, base), ("worktree", tree))}
         left, right = sides[ref], sides["worktree"]
         if digest is not None:
