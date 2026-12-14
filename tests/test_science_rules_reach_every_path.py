@@ -116,6 +116,41 @@ class TestControlRunsPassScienceRules:
             read_control_file(str(path))
         assert any("adapter-incomplete" in r.message for r in caplog.records)
 
+    def test_an_anions_charge_reaches_the_diffuse_basis_rule(
+            self, tmp_path, caplog):
+        """CONTROL's ``charge`` must reach the rules, not stop at the adapter.
+
+        An anion needs diffuse functions; ``def2-SVP`` has none. RED on base:
+        the base never asked the rules at all, so this CONTROL parsed silently
+        and a published anion energy would carry a basis-set error. The
+        mutation this kills is the one that drops ``charge`` from the kwargs
+        the adapter builds: with it dropped the rule cannot see the anion and
+        the finding disappears.
+        """
+        path = _control(tmp_path, smiles="CCO", charge=-1, mult=2)
+        with caplog.at_level("WARNING", logger="delfin.config"):
+            read_control_file(str(path))
+        assert any("diffuse-basis-required" in r.message
+                   for r in caplog.records), (
+            "an anion's charge did not reach the diffuse-basis rule")
+
+    def test_a_heavy_metal_in_the_smiles_reaches_the_relativity_rule(
+            self, tmp_path, caplog):
+        """The metals the SMILES names must reach the rules.
+
+        Platinum is 5d (``_TM_D45`` in ``delfin/utils.py``): it needs a
+        relativistic Hamiltonian. With ``relativity=none`` and a plain basis
+        the rule must speak. RED on base: the base never asked the rules. The
+        mutation this kills is the one that drops ``metals`` from the
+        adapter's kwargs — the rule then sees no metal and stays silent.
+        """
+        path = _control(tmp_path, smiles="[Pt+2]", charge=2, mult=1)
+        with caplog.at_level("WARNING", logger="delfin.config"):
+            read_control_file(str(path))
+        assert any("relativistic-required" in r.message
+                   for r in caplog.records), (
+            "a 5d element in the SMILES did not reach the relativity rule")
+
     def test_gate_fails_closed(self, tmp_path, monkeypatch, caplog):
         """If the rule engine itself breaks, the input is REFUSED, not passed
         unexamined. RED on base: there was no gate to break."""
