@@ -113,8 +113,8 @@ class TestMLipsVenvIsStaged:
         src = _mlips_venv(tmp_path)
         done = _bash(
             tmp_path,
-            'dst="$(stage_tree_to_ssd "$HOME/mlip-envs/orca-mlips-venv"'
-            ' "delfin_mlips_venv_7" "the orca-mlips venv")"\n'
+            'stage_tree_to_ssd "$HOME/mlip-envs/orca-mlips-venv"'
+            ' "delfin_mlips_venv_7" "the orca-mlips venv"\ndst="$STAGED_TREE_DST"\n'
             'rewrite_mlips_shebangs "$dst" "$HOME/mlip-envs/orca-mlips-venv"\n'
             'printf "%s\\n" "$dst"',
         )

@@ -378,7 +378,7 @@ def test_a_failing_unmap_warns_and_does_not_fail_the_job(tmp_path):
     origin, run = _origin_and_run(tmp_path)
     src_venv, src_xtb, dst_venv, dst_xtb, map_text = _staged_map(tmp_path)
     (origin / "XTB_GOAT.inp").write_text(_inp_text(dst_venv, dst_xtb))
-    stub = _stub_python(tmp_path, "exit 3")
+    stub = _stub_python(tmp_path, '[ "$1" = "-c" ] && exit 0; exit 3')  # imports delfin, the CLI fails
     done = run_bash(
         tmp_path,
         f'ORIGIN_DIR={shquote(origin)}\n'
