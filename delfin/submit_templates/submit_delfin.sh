@@ -823,9 +823,21 @@ rewrite_inp_tool_paths() {
             *"|$rel|"*) continue ;;
         esac
         _seen_inp="${_seen_inp:+${_seen_inp}|}${rel}"
+        # N2: the manifest records what the rewrite changed, not what it
+        # walked. An input naming none of this job's staged trees passes
+        # through byte-identical; listing it would exclude a result the
+        # sync never should. The staged_dirs come from the same map the
+        # CLI applies, so the check cannot disagree with the rewrite.
+        _hit=0
+        _ifs_save=$IFS
+        while IFS= read -r _d; do
+            [ -n "$_d" ] || continue
+            if grep -qF -e "$_d" -- "$inp" 2>/dev/null; then _hit=1; break; fi
+        done < <(printf '%s\n' "$STAGED_MAP_TEXT" | tr ';' '\n' | sed 's/=>.*//; /\//!d')
+        IFS=$_ifs_save
         DELFIN_STAGED_PATH_MAP="$STAGED_MAP_TEXT" "$py" -m delfin.common.rewrite_inp_tool_paths "$inp" \
             || echo "WARNING: rewriting $inp failed; it runs from HOME."
-        if [ -n "$manifest" ]; then
+        if [ -n "$manifest" ] && [ "$_hit" = "1" ]; then
             printf '%s\n' "$rel" >> "$manifest" 2>/dev/null || true
         fi
     done
