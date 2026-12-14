@@ -126,31 +126,6 @@ def note_refusal(run: str, tid: str, answer) -> dict:
     return {"recorded": True, "reason": RESUME_REFUSED, "why": reason, "error": ""}
 
 
-def last_drop(run: str, tid: str) -> dict:
-    """This member's most recent resume-queue verdict, for its ``wave status``
-    row: ``{"reason", "why", "at"}``, or ``{}`` when it has none.
-
-    The queue row vanishes when an entry is dropped, so the verdict belongs on
-    the MEMBER row -- a person reading ``wave status`` after a refusal must see
-    it there, not nowhere. Read through ``wave.events``, the log's one parser,
-    and keep the LAST match, so a member resumed, refused and queued again
-    never shows a stale verdict. The log both events share is the record; this
-    is a projection of it, not a second store.
-
-    ``reason`` is one of :data:`DROP_REASONS`, or "" for an event written
-    before the field existed -- which is how a reader tells an old log from one
-    that lost the verdict.
-    """
-    out: dict = {}
-    for ev in wave.events(run).get("events") or []:
-        if (ev.get("id") == tid
-                and ev.get("kind") in ("resume_dequeued", EVENT)):
-            out = {"reason": str(ev.get("reason") or ""),
-                   "why": str(ev.get("why") or "")[:200],
-                   "at": float(ev.get("t") or 0.0)}
-    return out
-
-
 def rows(run: str) -> list[dict]:
     """The refusals of ``run`` as status rows, for ``wave status``.
 
