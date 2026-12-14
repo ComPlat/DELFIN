@@ -70,7 +70,7 @@ function	308	delfin/agent/office.py::compare_tables
 
 # --- delfin/dashboard: seeded from origin/main 0b423a7fa on 2026-12-11, same
 # rule: numbers may only go DOWN.
-function	1294	delfin/dashboard/__init__.py::create_dashboard
+function	1293	delfin/dashboard/__init__.py::create_dashboard
 function	2855	delfin/dashboard/agent_sessions.py::create_tab
 function	476	delfin/dashboard/chemdarwin_draw.py::build_section
 function	336	delfin/dashboard/climb.py::reach_the_reaction
@@ -114,7 +114,7 @@ function	2363	delfin/dashboard/tab_submit.py::create_tab
 function	333	delfin/dashboard/tab_swarm.py::create_tab
 function	643	delfin/dashboard/tab_turbomole_builder.py::create_tab
 function	996	delfin/dashboard/ts_goat_panel.py::build_ts_goat_panel
-module	1825	delfin/dashboard/__init__.py
+module	1823	delfin/dashboard/__init__.py
 module	5485	delfin/dashboard/agent_sessions.py
 module	2940	delfin/dashboard/climb.py
 module	1542	delfin/dashboard/docx_view.py
