@@ -587,6 +587,24 @@ def test_compaction_quality_imports_its_vocabularies():
     assert compaction_quality._CATEGORIES is cp.KEEP_LIST_CATEGORIES
 
 
+def test_the_keep_list_names_all_seven_categories():
+    """The tuple's MEMBERS, not just its identity.
+
+    The identity above survives a mutant that drops one element: both names
+    would still point at the same shortened tuple. The loss report is only as
+    complete as this list -- a dropped category is a fact the report stops
+    counting, silently -- so the seven names are asserted here, which is the
+    input that makes a dropped element fail.
+
+    Fails on the base: ``KEEP_LIST_CATEGORIES`` does not exist there.
+    """
+    assert cp.KEEP_LIST_CATEGORIES == (
+        "goal", "instruction", "constraints", "refusals",
+        "decisions", "waits", "tests")
+    # The report reads the same tuple, so the two cannot disagree.
+    assert compaction_quality._CATEGORIES == cp.KEEP_LIST_CATEGORIES
+
+
 @NEEDS_POLICY
 @NEEDS_POLICY
 def test_the_whole_request_guard_still_reads_a_bound_threshold():
