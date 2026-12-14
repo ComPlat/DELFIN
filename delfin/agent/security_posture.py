@@ -399,6 +399,7 @@ def _with_rotated(path: Path, report: dict, *, bounded: bool) -> dict:
     so it lands in the "cannot read, so cannot be called clean" branch and
     refuses. Returns a copy -- the caller's dict is not mutated.
     """
+    rotated = None
     try:
         from . import audit_log
         rotated = audit_log.latest_rotated_log(path)
@@ -406,25 +407,32 @@ def _with_rotated(path: Path, report: dict, *, bounded: bool) -> dict:
             return report
         big = False
         try:
-            big = rotated.stat().st_size > audit_log._CHAIN_SCAN_LIMIT
+            big = rotated.stat().st_size > _CHAIN_SCAN_LIMIT
         except OSError:
             big = True          # unreadable size: do not give it the cheap path
         other = audit_log.verify(rotated, bounded=bool(bounded and big))
         if other.get("problems"):
-            note = _seal_acceptance(rotated, other)
-            if note:
+            accepted, note = _seal_acceptance(rotated, other)
+            if accepted:
                 other = dict(other, problems=[], records=other.get("records"),
                              accepted=note)
+            elif note:
+                other = dict(other, problems=[
+                    dict(p, detail=f"{p.get('detail')}; {note}")
+                    for p in (other.get("problems") or [])])
     except Exception as exc:                     # noqa: BLE001
         # FAIL CLOSED: bytes this layer could not read are bytes a start
         # would run on; an unread rotated file refuses rather than passing
-        # as clean on the strength of the active file alone.
+        # as clean on the strength of the active file alone. The problem is
+        # filed against the rotated file when its name was learned, else
+        # against the active one, and the exception text says which.
+        culprit = str(rotated) if rotated is not None else str(path)
         merged = dict(report)
         merged["problems"] = [{
             "line": 0, "kind": "rotated_unread",
-            "detail": f"{type(exc).__name__}: {exc}", "file": str(path)}] + [
+            "detail": f"{type(exc).__name__}: {exc}", "file": culprit}] + [
             dict(p, file=str(path)) for p in (report.get("problems") or [])]
-        merged["where_of"] = {str(path): ""}
+        merged["where_of"] = {str(path): "", culprit: "(rotated) "}
         return merged
     merged = dict(report)
     names = {str(rotated): f"{rotated.name} "}
@@ -439,11 +447,12 @@ def _with_rotated(path: Path, report: dict, *, bounded: bool) -> dict:
     return merged
 
 
-def _seal_acceptance(rotated: Path, report: dict) -> str:
-    """Why the findings in ``rotated`` were accepted by a person, or "".
+def _seal_acceptance(rotated: Path, report: dict) -> tuple[bool, str]:
+    """(accepted, note) for the findings in ``rotated``.
 
     ``audit rotate`` leaves a signed seal record as the LAST line of the file
-    it seals. The acceptance is honoured only when every one of these holds:
+    it seals. The acceptance is honoured -- ``accepted=True`` -- only when
+    every one of these holds:
 
     1. the last record really is a ``sealed`` seal record;
     2. the account key is available here, and the seal line's MAC verifies
@@ -462,8 +471,10 @@ def _seal_acceptance(rotated: Path, report: dict) -> str:
     Together with 2 and 3 the seal line's MAC pins the last line and the
     digest pins all bytes before it, so ``1..4`` pin every byte of the file:
     a single edit after sealing -- including an edit of the seal itself --
-    breaks 2 or 3 and the findings stand as TAMPERED. Acceptance therefore
-    never erases evidence; it records it.
+    breaks 2 or 3, ``accepted`` is False, and the findings stand as
+    TAMPERED. Acceptance therefore never erases evidence; it records it.
+    A non-empty ``note`` with ``accepted=False`` explains why the seal was
+    rejected and is shown beside the findings.
     """
     try:
         from . import audit_log
@@ -472,34 +483,35 @@ def _seal_acceptance(rotated: Path, report: dict) -> str:
         seal = dict(last[-1]) if last else None
         if (not isinstance(seal, dict) or seal.get("tool") != "audit_rotate"
                 or seal.get("decision") != "sealed"):
-            return ""
+            return False, ""
         key = audit_log._audit_key()
         tag = str(seal.pop("mac", "") or "")
         if key is None or not tag:
-            return ""
+            return False, ""
         body = json.dumps(seal, ensure_ascii=False)
         if not hmac.compare_digest(
                 hmac.new(key, body.encode("utf-8"),
                          hashlib.sha256).hexdigest(), tag):
-            return "seal signature mismatch -- the seal line was changed"
+            return False, ("the seal's signature does not verify -- the seal "
+                           "line itself was changed")
         offset, digest = seal_cover(rotated)
         if (offset != int(seal.get("prefix_bytes") or -1)
                 or not hmac.compare_digest(
                     digest, str(seal.get("sha256_prefix") or ""))):
-            return ("seal digest mismatch -- the file changed after it was "
-                    "sealed")
+            return False, ("the sealed bytes no longer hash to the value in "
+                           "the signed seal -- the file changed after sealing")
         kinds = {str(p.get("kind")) for p in (report.get("problems") or [])}
         if not kinds <= (_TAMPER_KINDS | _BENIGN_UNKEYED | {"checkpoint"}):
-            return ("the sealed log carries a finding kind this version does "
-                    "not know, so it cannot be called accepted")
+            return False, ("the sealed log carries a finding kind this version "
+                           "does not know, so it cannot be called accepted")
         n = len(report.get("problems") or [])
-        return (f"{rotated.name}: {n} finding(s) accepted by the person when "
-                f"sealed ({str(seal.get('reason') or '')[:80]}) -- the bytes "
-                "still hash to the value in the signed seal")
+        return True, (f"{rotated.name}: {n} finding(s) accepted by the person "
+                      f"when sealed ({str(seal.get('reason') or '')[:80]}) -- "
+                      "the bytes still hash to the value in the signed seal")
     except Exception:                              # noqa: BLE001
         # Best-effort only in the sense that it cannot clear the findings:
         # any failure leaves them standing and the layer tampered.
-        return ""
+        return False, ""
 
 
 def _chain_layer(where: str, report: dict, *, bounded: bool) -> Layer:
