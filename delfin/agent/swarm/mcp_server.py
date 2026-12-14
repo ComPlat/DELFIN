@@ -29,7 +29,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from . import friction, guard, wave
+from . import friction, guard, landing_state, wave
 
 
 def _dumps(obj: Any) -> str:
@@ -51,20 +51,43 @@ def h_runs() -> str:
     def runs():
         out = []
         for run in wave.runs():
-            members = wave.status(run)["members"]
+            report = wave.status(run)
+            members = report["members"]
             states = {}
             for m in members:
                 states[m["state"]] = states.get(m["state"], 0) + 1
+            land = landing_state.landing_state(run, report=report)
+            refused = [r for r in land["members"] if r["state"] == "refused"]
             out.append({"run": run, "priority": wave.priority(run),
                         "members": len(members), "states": states,
-                        "final": sum("final" in m["marks"] for m in members)})
+                        "final": sum("final" in m["marks"] for m in members),
+                        "landing": {
+                            "refused": len(refused),
+                            "classes": sorted({c for r in refused for c in r["classes"]}),
+                            "oldest_refusal_age_min": land["oldest_refusal_age_min"]}})
         return {"root": str(wave.root()), "runs": out,
                 "stopped": guard._flag().read_text().strip() if guard._flag().exists() else ""}
     return _answer(runs)
 
 
 def h_status(run: str) -> str:
-    return _answer(wave.status, run)
+    def status():
+        report = wave.status(run)
+        # The landing reader is a post-process on the stage's own files, not
+        # a second status: the rows keep every key they had, and each gains
+        # ``landing`` -- so no existing reader of a member's ``state`` changes
+        # meaning when a wave is refused.
+        land = landing_state.landing_state(run, report=report)
+        by_id = {r["id"]: r for r in land["members"]}
+        for m in report["members"]:
+            r = by_id.get(str(m.get("id"))) or {}
+            m["landing"] = {k: v for k, v in r.items()
+                            if k in ("state", "classes", "n_findings", "head",
+                                     "result_file", "age_min", "decision")}
+        report["landing"] = {k: land[k] for k in ("refused", "classes",
+                                                  "oldest_refusal_age_min")}
+        return report
+    return _answer(status)
 
 
 def h_start(run: str, tasks: list, repo: str, stages_on: bool = True,
