@@ -23,10 +23,20 @@ does not exist there: the sheet this file measures the page half of is defined
 inside ``molecule_viewer`` on the base, so there is nothing to compare a tab's
 page output against.
 
-No browser is opened and no host tool is asked for: the widgets are built in
-process, which is how this repository measures a tab's page contributions in
-Python (``test_the_dashboard_tab_bar_is_one_calm_row`` pins the page's CSS the
-same way, against measurements taken once in the real page).
+The page half is then RUN, not only read: the last test takes the HTML a tab
+causes (``helpers.self_running_html``, the same call
+``create_dashboard`` makes to put a tab's startup script in the page body at
+``dashboard/__init__.py:811``) and asserts the tab's declaration is inside a
+``<script type="text/x-delfin">`` element of that HTML -- the element the
+page's own loader evaluates. When a JavaScript engine is on ``PATH`` it also
+evaluates those scripts against a minimal ``window``/``document`` and reads
+``window.__delfinFsKinds`` back; that deeper check is added to the same test,
+never put in place of it, so the claim is asserted on every machine and no
+skip can hide it.
+
+Nothing here is bound to what this host has installed: the page-HTML assertion
+is the test, and the engine, when absent, only means one extra assertion does
+not run.
 """
 
 from __future__ import annotations
@@ -119,6 +129,89 @@ def test_every_tab_declares_its_own_viewer_on_the_page(built):
         assert scope, (
             f"{kind} declares kind {kind!r} with no scope prefix "
             f"{prefix!r}; the script finds the module by that prefix")
+
+
+def test_the_page_the_tab_builds_runs_its_declaration(built):
+    """The page a tab causes actually carries and runs the declaration.
+
+    ``create_dashboard`` puts a tab's startup script into the page body through
+    ``helpers.self_running_html``; the page's loader evaluates every
+    ``<script type="text/x-delfin">`` in it. So the declaration being *in the
+    Python string* is not the claim -- the claim is that it survives into that
+    HTML and, when it runs, leaves ``window.__delfinFsKinds`` holding the tab's
+    scope and viewers.
+
+    The HTML assertion runs everywhere. The execution step runs where a
+    JavaScript engine is on ``PATH`` and only ever ADDS an assertion: the test
+    is the HTML one, so no machine's missing engine can turn this green.
+    """
+    import re
+    import shutil
+    import subprocess
+
+    from delfin.dashboard.helpers import self_running_html
+
+    engine = shutil.which("node")
+    for kind, (widget, ctx, prefix) in built.items():
+        # Only ``ctx.init_js_parts`` becomes the page's startup script
+        # (``dashboard/__init__.py:803``); a tab's stylesheet travels in an
+        # ``HTML`` widget and never enters this string, so feeding widget
+        # values here would put CSS where the page puts JavaScript.
+        parts = [str(p) for p in ctx.init_js_parts]
+        html = self_running_html(*parts)
+        scripts = re.findall(
+            r'<script type="text/x-delfin"[^>]*>(.*?)</script>', html, re.S)
+        assert scripts, (
+            f"{kind} hands the page no evaluable script at all -- "
+            f"self_running_html produced {len(html)} characters of HTML")
+        joined = "\n".join(scripts)
+        assert f'"{kind}"' in joined and "__delfinFsKinds" in joined, (
+            f"{kind}'s declaration did not reach the page's own <script> "
+            f"elements; the loader has nothing to evaluate")
+        if not engine:
+            continue
+        # The page's channel, executed: a minimal window/document, then the
+        # scripts the browser would eval, then read what they left behind.
+        js = (
+            "const el=()=>({addEventListener(){},style:{},classList:{add(){},"
+            "remove(){},contains(){return false}},appendChild(){},"
+            "removeChild(){},querySelector(){return null},"
+            "querySelectorAll(){return []},setAttribute(){},"
+            "getAttribute(){return null},remove(){},cloneNode(){return el()},"
+            "getBoundingClientRect(){return {top:0,left:0,width:0,height:0,"
+            "right:0,bottom:0}}});"
+            "globalThis.document={addEventListener(){},createElement:()=>el(),"
+            "body:el(),documentElement:el(),querySelector(){return null},"
+            "querySelectorAll(){return []},getElementById(){return null},"
+            "head:el()};"
+            "globalThis.window=globalThis;window.addEventListener=function(){};"
+            "window.MutationObserver=class{observe(){}disconnect(){}};"
+            # The bootstrap's frame loop reschedules itself forever, which is
+            # what an animation tick does; there is no display here, and what
+            # this test reads is the declaration the script registers, so the
+            # tick is served and not run.
+            "window.requestAnimationFrame=function(){return 0};"
+            "window.cancelAnimationFrame=function(){};"
+            "window.getComputedStyle=()=>({getPropertyValue:()=>''});\n"
+            + joined
+            + "\nconsole.log(JSON.stringify(window.__delfinFsKinds||{}));"
+        )
+        done = subprocess.run([engine, "-e", js], capture_output=True,
+                              text=True, timeout=60)
+        assert done.returncode == 0, (
+            f"{kind}'s page script threw when the page ran it:\n"
+            f"{(done.stderr or '').strip()[:600]}")
+        import json
+
+        kinds = json.loads(done.stdout.strip().splitlines()[-1])
+        assert kind in kinds, (
+            f"{kind} ran on the page but left no entry in "
+            f"window.__delfinFsKinds (found {sorted(kinds)})")
+        assert kinds[kind]["scopePrefix"] == prefix, (
+            f"{kind} declared scope {kinds[kind]['scopePrefix']!r}, not the "
+            f"{prefix!r} its module really carries")
+        assert kinds[kind]["viewers"], (
+            f"{kind} declared no viewer for the page to enlarge")
 
 
 def test_the_sheet_a_tab_paints_is_the_one_the_old_path_serves(built):
