@@ -30,6 +30,7 @@ delfin/agent/seatbelt.py
 delfin/agent/security_events.py
 delfin/agent/socket_guard.py
 delfin/agent/untrusted.py
+delfin/agent/watcher_floor.py
 delfin/agent/web_tools.py
 delfin/agent/workspace_trust.py
 delfin/cli_voila.py
