@@ -129,7 +129,15 @@ def test_the_product_gate_refuses_every_second_repository_spelling(
     if want:
         assert refused is not None, f"the gate allows {cmd!r}"
     else:
-        assert refused is None, f"the gate refuses {cmd!r}: {refused}"
+        # The member list starts with the product's own deny list
+        # (shell_deny), which every session runs under anyway: a refusal
+        # from there (`git worktree remove` is answered by the worktree
+        # verbs) is not one the member rules added.
+        from delfin.agent.shell_deny import BASH_DENY_PATTERNS
+        product = refused is not None and any(
+            f"deny-pattern {p!r}" in refused for p in BASH_DENY_PATTERNS)
+        assert refused is None or product, (
+            f"the gate refuses {cmd!r}: {refused}")
 
 
 def test_the_rules_stay_linear_on_a_long_option_list(member_perms):

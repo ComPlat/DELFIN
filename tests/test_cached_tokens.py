@@ -66,8 +66,12 @@ def test_capture_is_wired_in_both_paths():
 
     src = (Path(__file__).resolve().parent.parent / "delfin" / "agent"
            / "api_client.py").read_text(encoding="utf-8")
-    # Anthropic path surfaces cache_read
-    assert "cached_tokens=cache_read" in src
+    # Anthropic path surfaces cache_read (its event translation lives in
+    # stream_contract, beside the contract it meets)
+    anthropic_src = (Path(__file__).resolve().parent.parent / "delfin"
+                     / "agent" / "stream_contract.py").read_text(
+                         encoding="utf-8")
+    assert "cached_tokens=cache_read" in anthropic_src
     # OpenAI path surfaces the accumulator on the final delta
     assert "cached_tokens=_total_cached" in src
 
