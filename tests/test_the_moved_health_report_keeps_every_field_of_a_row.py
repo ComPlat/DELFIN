@@ -21,7 +21,10 @@ import pytest
 import ipywidgets as widgets
 
 #: How long a handler's worker thread may take before the test calls it stuck.
-_BUDGET_S = 60
+#: Short on purpose: a mutation that breaks a pane update makes the press wait
+#: out this budget, and the land stage kills a mutant run at 300 s -- a test
+#: that hangs under mutation measures nothing, so it must fail fast instead.
+_BUDGET_S = 5
 
 
 def _settings_tab(tmp_path, monkeypatch):
@@ -78,7 +81,9 @@ def _after_press(tab, button, before, *, also=None):
             if also is None or also():
                 return [v for k, v in now.items() if before.get(k) != v], now
         time.sleep(0.05)
-    return [], _html_values(tab)
+    raise AssertionError(
+        f"pressing {button.description!r} wrote no pane within {_BUDGET_S}s "
+        "-- the handler the tab wired did not run, or it wrote nothing")
 
 
 def _row(**kw):
@@ -225,7 +230,7 @@ def test_a_second_repair_press_while_one_runs_does_nothing(tmp_path, monkeypatch
     def _slow_repair(*a, **k):
         calls.append(a)
         entered.set()
-        release.wait(30)
+        release.wait(10)
         return {"status": "ok", "lines": []}
 
     monkeypatch.setattr(qm_health, "repair_tool", _slow_repair)
@@ -235,10 +240,12 @@ def test_a_second_repair_press_while_one_runs_does_nothing(tmp_path, monkeypatch
 
     repair = _button(tab, "Repair")
     repair.click()
-    assert entered.wait(30), "the first repair never started"
+    try:
+        assert entered.wait(10), "the first repair never started"
 
-    repair.click()          # second press while the first is still in `work`
-    release.set()
+        repair.click()      # second press while the first is still in `work`
+    finally:
+        release.set()       # never leave the worker blocked on a failed assert
     deadline = time.time() + _BUDGET_S
     while time.time() < deadline and repair.disabled:
         time.sleep(0.05)
