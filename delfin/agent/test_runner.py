@@ -289,6 +289,29 @@ def run_tests(
             "framework": "pytest",
             "error": f"workspace not a directory: {workspace}",
         }
+    # Refuse to guess the stack. This is the funnel every run_tests route
+    # passes through (the tool dispatch, branch_ops and any direct caller),
+    # so the check sits HERE rather than in the dispatch, which is protected
+    # and reaches this function for every foreground run. An unsupported
+    # target was answered with pytest at the workspace root -- another
+    # project's suite, reported as this target's result (item 21).
+    #
+    # Fail closed: if the stack cannot be DECIDED, nothing runs. Returning
+    # to the pytest path there would be the same guess with a different
+    # cause.
+    try:
+        from . import stack_tests as _st
+        _refusal = _st.refusal_for(workspace, target)
+    except Exception as exc:          # noqa: BLE001 -- the decision itself
+        return {
+            "status": "error",
+            "framework": "unknown",
+            "error": (f"could not decide which test runner target {target!r} "
+                      f"belongs to ({type(exc).__name__}: {exc}); nothing was "
+                      "run. Name the runner explicitly, or report this."),
+        }
+    if _refusal is not None:
+        return _refusal
     py = python or sys.executable
     if not Path(py).is_file() and shutil.which(py) is None:
         return {

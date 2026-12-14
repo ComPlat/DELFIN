@@ -461,6 +461,8 @@ def test_context_window_probe_runs_in_background(agent_tree, monkeypatch):
     monkeypatch.setattr(mc, "resolve", gated_resolve)
     fake_client = MagicMock()
     fake_client.session_id = "s"
+    # Every real client answers the probe's endpoint from _BaseClient.
+    fake_client.capability_endpoint.return_value = ("", "")
 
     with patch("delfin.agent.engine.create_client", return_value=fake_client):
         engine = AgentEngine(repo_dir=agent_tree, backend="cli",

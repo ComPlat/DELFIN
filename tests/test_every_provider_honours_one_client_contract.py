@@ -61,20 +61,14 @@ C4 = "C4 truncated stream ends in an error event"
 C5 = "C5 the API key never leaks"
 C6 = "C6 cancel within 2 s"
 
-#: Measured on the base commit; the probe and its numbers are in
-#: scratch/PR.md. Each entry is (provider, clause). Strict, so fixing one
-#: turns it into "unexpectedly passed" -- the reminder to delete the row.
-_KNOWN_GAPS = frozenset({
-    # The Anthropic client lets the SDK exception out of stream_message
-    # instead of yielding the retry notice / error event the OpenAI-shaped
-    # clients yield. Both statuses have the same cause.
-    ("claude", C3),
-    # No client notices a stream that stops mid-frame: the turn ends as if
-    # the answer were complete. The raw SDK drops the partial frame
-    # silently (measured), so detecting it is the client's job.
-    ("kit", C4), ("blablador", C4), ("openai", C4), ("ollama", C4),
-    ("claude", C4),
-})
+#: (provider, clause) pairs a provider is known to break. Empty: every
+#: client honours every clause. The mechanism stays so a gap found
+#: tomorrow is recorded as a strict xfail -- which fails the moment the
+#: gap is fixed -- rather than hidden by a skip. The closed rows (the
+#: Anthropic client raising on 429/500, and every client ending a stream
+#: cut mid-frame as if it were complete) are held by
+#: ``delfin/agent/stream_contract.py``.
+_KNOWN_GAPS: frozenset = frozenset()
 
 
 def _declared_providers() -> list[str]:
