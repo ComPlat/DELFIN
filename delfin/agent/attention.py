@@ -515,10 +515,24 @@ def _messenger_inbox_readable() -> bool:
         return False
 
 
-def _messenger_status(cfg: dict) -> tuple[bool, str]:
+def messenger_redaction_ok() -> bool:
+    """Whether the redactor the bridge puts every notice through leaves a
+    fixed sentence as it is. It does not when the held credentials cannot
+    be looked up (it then withholds every text) -- and the bridge then
+    hands out no notice at all. Never raises."""
+    try:
+        from delfin.agent.service.redact import Redactor
+        probe = MESSENGER_TEMPLATES["security_alert"]
+        return Redactor().text(probe) == probe
+    except Exception:
+        return False
+
+
+def _messenger_status(cfg: dict, *, redaction: bool = False) -> tuple[bool, str]:
     """(ready, detail) of the messenger transport. Probe only: reads the
     pairing store and looks for the bridge socket; it connects to nothing
-    and starts nothing."""
+    and starts nothing. ``redaction``: also say when the redactor fails
+    (the report's question; the bridge checks each notice itself)."""
     if not cfg.get("messenger"):
         return False, "disabled (agent.attention.messenger = false)"
     try:
@@ -537,6 +551,9 @@ def _messenger_status(cfg: dict) -> tuple[bool, str]:
     if not _messenger_inbox_readable():
         return False, ("enabled, but the attention inbox is larger than "
                        f"{_MESSENGER_MAX_INBOX_BYTES // (1024 * 1024)} MB: not read")
+    if redaction and not messenger_redaction_ok():
+        return False, ("enabled, but redaction failed (the held credentials "
+                       "could not be looked up): notices are withheld")
     return True, "enabled, owner phone paired, messenger running"
 
 
@@ -747,7 +764,7 @@ def transport_status(settings: dict | None = None) -> dict:
             detail["hook"] = f"{argv[0]}"
             usable.append("hook")
 
-    ready, detail["messenger"] = _messenger_status(cfg)
+    ready, detail["messenger"] = _messenger_status(cfg, redaction=True)
     if ready:
         usable.append("messenger")
     return {"usable": usable, "detail": detail}

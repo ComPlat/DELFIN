@@ -1657,16 +1657,31 @@ class Bridge:
                     if sent else 0)
         due = await asyncio.to_thread(attention.messenger_outbox, limit=None)
         red = self._redactor()
-        # Redacted whole, never cut: a notice is short by construction.
-        notices = [{"id": n["id"], "text": red.text(n["text"])}
-                   for n in attention.messenger_batch(due, NOTICES_PER_LOOK)]
+        # Redacted whole, never cut: a notice is short by construction. A
+        # notice is fixed words, so the redactor must leave it as it is;
+        # one it changed -- it withholds every text when the held
+        # credentials cannot be looked up -- is not handed out. Said once
+        # per failure, and attention.transport_status reports the same.
+        notices, withheld = [], 0
+        for n in attention.messenger_batch(due, NOTICES_PER_LOOK):
+            if red.text(n["text"]) == n["text"] and red.text(n["id"]) == n["id"]:
+                notices.append({"id": n["id"], "text": n["text"]})
+            else:
+                withheld += 1
+        if withheld and not self.__dict__.get("_notices_withheld_said"):
+            import logging
+            logging.getLogger(__name__).warning(
+                "attention notices withheld: redaction failed or changed a "
+                "fixed text (%d this look); nothing goes to the phone until "
+                "it recovers", withheld)
+        self._notices_withheld_said = bool(withheld)
         now = time.monotonic()
         for notice in notices:
             self._notices_out[notice["id"]] = now
         while len(self._notices_out) > NOTICES_OUT_MAX:
             self._notices_out.pop(min(self._notices_out, key=self._notices_out.get))
         return {"ok": True, "notices": notices, "recorded": recorded,
-                "waiting": len(due)}
+                "waiting": len(due), "withheld": withheld}
 
     async def _cmd_schedule(self, params: dict) -> dict:
         """Make (as a proposal), confirm and manage a schedule by number.

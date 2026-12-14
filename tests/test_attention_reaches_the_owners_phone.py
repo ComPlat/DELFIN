@@ -754,6 +754,39 @@ def test_an_inbox_above_the_size_bound_is_not_read(rig, monkeypatch):
     assert "larger than" in status["detail"]["messenger"]
 
 
+def test_a_failed_redaction_is_said_once_and_shown_in_the_status(rig, monkeypatch, caplog):
+    """The held credentials cannot be looked up: the redactor withholds
+    every text. No notice is handed out, the bridge logs it once, and
+    transport_status names it."""
+    rooms, daemon, door, home = rig
+    import logging
+    from delfin.agent import web_tools
+    _settings(home, messenger=True)
+    eid = attention.emit_attention("security_alert", title="watchpost: new alert")
+    assert "messenger" in attention.transport_status()["usable"]
+
+    def lookup_down():
+        raise OSError("credential store unreadable")
+
+    monkeypatch.setattr(web_tools, "_known_secret_values", lookup_down)
+    door.bridge.redactor = None                       # a fresh redactor: no cached values
+    caplog.set_level(logging.WARNING, logger="delfin.agent.service.bridge")
+    reply = door.ask({"cmd": "notices"})
+    assert reply["notices"] == [] and reply["withheld"] == 1 and reply["waiting"] == 1
+    assert _look(rooms) == 0 and _look(rooms) == 0 and daemon.sent == []
+    said = [r for r in caplog.records if "attention notices withheld" in r.getMessage()]
+    assert len(said) == 1
+    status = attention.transport_status()
+    assert "messenger" not in status["usable"]
+    assert "redaction failed" in status["detail"]["messenger"]
+    assert _stored(eid)["delivered"] == []
+    # The lookup is back: the alert goes out, and a later failure is said again.
+    monkeypatch.setattr(web_tools, "_known_secret_values", lambda: [SECRET])
+    door.bridge.redactor = None
+    assert _look(rooms) == 1
+    assert "messenger" in attention.transport_status()["usable"]
+
+
 def test_a_broken_messenger_never_reaches_emit(rig, monkeypatch):
     _rooms, _daemon, _door, home = rig
     _settings(home, messenger=True)
