@@ -605,7 +605,75 @@ def test_the_keep_list_names_all_seven_categories():
     assert compaction_quality._CATEGORIES == cp.KEEP_LIST_CATEGORIES
 
 
-@NEEDS_POLICY
+def test_a_backend_that_declares_a_kwarg_is_told_to_send_it():
+    """``optional_stream_kwargs`` sends a kwarg only to a backend that takes it.
+
+    The reason this function exists: the three backends declare different
+    stream signatures, and a kwarg passed to one that does not take it is a
+    TypeError at the transport, not a graceful degradation. So each branch is
+    a decision, and each is driven here by a stream function whose signature
+    does -- and does not -- carry the parameter.
+
+    Fails on the base: there is no policy module, so no function to drive; and
+    on a bundle where either ``if "<kwarg>" in params`` branch is removed, the
+    corresponding call answers without the key.
+    """
+    def with_both(stream_message, messages, *, no_tools=False,
+                  pinned_indices=None):
+        return None
+
+    def with_neither(stream_message, messages):
+        return None
+
+    msgs = [{"role": "user", "content": "a"},
+            {"role": "assistant", "content": "b"}]
+
+    both = cp.optional_stream_kwargs(with_both, msgs, no_tools_value=False)
+    assert both == {"no_tools": False, "pinned_indices": set()}, both
+
+    neither = cp.optional_stream_kwargs(with_neither, msgs, no_tools_value=False)
+    assert neither == {}, neither
+
+    # The pin basis is the MESSAGES' pinned positions, not an argument.
+    pinned = [{"role": "user", "content": "keep", cp.PIN_KEY: True}]
+    assert cp.optional_stream_kwargs(with_both, pinned)["pinned_indices"] == {0}
+
+    # A signature that cannot be inspected sends nothing, rather than raising
+    # at the transport with a kwarg nobody checked.
+    assert cp.optional_stream_kwargs(object(), msgs) == {}
+
+
+def test_the_newest_round_is_never_cut_even_over_budget():
+    """The last round stays: the turn is talking with it right now.
+
+    ``call_idx == last_pair[0]`` ends the loop. Without it the loop would keep
+    cutting into the newest round -- while the budget is still over -- and
+    delete the tool result the model is answering from. The record then says a
+    cut happened and the turn continues without its own last observation.
+
+    The input that fails a bundle where the break is gone: a history over
+    budget by several rounds, pinned nowhere, so the loop reaches the last
+    pair with room still to reclaim.
+
+    Fails on the base: ``compact`` has no such break and cuts the newest round
+    too, so ``call-5`` is gone from the compacted history.
+    """
+    msgs = _history(rounds=6)
+    new, rec = _compacted(msgs, budget=6_000)
+    assert rec is not None, "nothing compacted; the input is not over budget"
+    calls = _calls(new)
+    # An EARLIER round was cut -- otherwise this input never exercised the
+    # loop and the assertion below would hold for the wrong reason.
+    assert "call-0" not in calls, "the cut did not fire at all"
+    # The newest round is still there, whole.
+    assert "call-5" in calls, (
+        "the newest round was cut out from under the turn: " + repr(sorted(calls)))
+    bodies = [str(m.get("content") or "") for m in new]
+    assert any(b == "x" * 4000 for b in bodies), (
+        "the newest tool result was lost, not kept whole: "
+        + repr([len(b) for b in bodies]))
+
+
 @NEEDS_POLICY
 def test_the_whole_request_guard_still_reads_a_bound_threshold():
     """The consumer really uses the policy's number, not just imports it.
