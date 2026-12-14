@@ -29,7 +29,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from . import friction, guard, wave
+from . import friction, guard, resume_refusal, wave
 
 
 def _dumps(obj: Any) -> str:
@@ -64,7 +64,18 @@ def h_runs() -> str:
 
 
 def h_status(run: str) -> str:
-    return _answer(wave.status, run)
+    """``wave.status`` plus the resumes the rules refused (``resume_refusals``).
+
+    The refusals are added HERE and not inside ``wave.status`` because
+    ``swarm/wave.py`` is a containment path; ``wave status`` is the verb people
+    read, and it is this handler that carries them. The key is always present
+    (an empty list when nothing was refused), so a reader can tell "no refusal"
+    from "this build does not report them".
+    """
+    def status():
+        out = wave.status(run)
+        return dict(out, resume_refusals=resume_refusal.rows(run))
+    return _answer(status)
 
 
 def h_start(run: str, tasks: list, repo: str, stages_on: bool = True,
@@ -125,9 +136,22 @@ def h_resume(run: str, member: str, note: str = "", fresh: bool = False,
     own stop: without it a stopped member is not restarted. A resume with
     no room under the caps is queued (run priority, then age) and the tick
     launches it; ``ignore_caps`` -- the verb's ``--ignore-caps`` -- is the
-    person's explicit override, and no automatic path passes it."""
-    return _answer(wave.resume, run, member, note, fresh=fresh, wait_for_room=False,
-                   after_stop=after_stop, ignore_caps=ignore_caps)
+    person's explicit override, and no automatic path passes it.
+
+    A REFUSAL is recorded as its own event before the answer is printed
+    (``resume_refusal``): ``wave.resume`` answers a refusal with a sentence and
+    no event, so a person reading ``wave status`` could not tell a resume the
+    rules refused from one that launched (package rrd). The refusal's own
+    sentence is kept -- it is the answer's word, and this adds the record, not
+    a second reason.
+    """
+    def resume():
+        answer = wave.resume(run, member, note, fresh=fresh, wait_for_room=False,
+                             after_stop=after_stop, ignore_caps=ignore_caps)
+        if resume_refusal.is_refusal(answer):
+            answer = dict(answer, refusal=resume_refusal.note_refusal(run, member, answer))
+        return answer
+    return _answer(resume)
 
 
 def h_stop(run: str, member: str = "") -> str:
