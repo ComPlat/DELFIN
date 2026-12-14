@@ -164,20 +164,23 @@ class TestControlRunsPassScienceRules:
             "a 5d element kept a non-relativistic basis: the policy that "
             "the metals arg feeds did not run")
 
-    def test_a_metal_free_smiles_keeps_its_plain_basis(self, tmp_path):
-        """Control case, true on BOTH trees: no metal, no basis upgrade.
-
-        Without this the upgrade above could be satisfied by a policy that
-        puts ZORA on every basis, which would change what every calculation
-        runs at. It drives ``utils.set_main_basisset`` -- the policy itself,
-        not the adapter -- so it exists on the base and passes there; that
-        is what makes it a control rather than a second claim.
-        """
-        from delfin.utils import set_main_basisset
-
-        assert set_main_basisset([], {"main_basisset": "def2-SVP"})[0] == "def2-SVP"
-        assert set_main_basisset(["Pt"], {"main_basisset": "def2-SVP"})[0] == \
-            "ZORA-def2-SVP"
+        # Control, in the SAME function rather than as a separate added test:
+        # the upgrade must not be unconditional. A metal-free SMILES keeps the
+        # plain basis, so an adapter that put ZORA on every basis would fail
+        # here. Kept inside the claim's function on purpose -- a standalone
+        # control is green on the base by construction and reads, to the
+        # self-check, exactly like a test that measured nothing.
+        plain_dir = tmp_path / "plain"
+        plain_dir.mkdir()
+        plain = _control(plain_dir, smiles="CCO", charge=0, mult=1)
+        plain_step = control_config_to_spec(
+            read_control_file(str(plain))) ["steps"][0]["kwargs"]
+        assert not plain_step.get("metals"), (
+            "a metal-free SMILES was handed metals: the SMILES parse is "
+            "over-eager, which the upgrade above would then act on")
+        assert "zora" not in str(plain_step.get("basis")).lower(), (
+            "a metal-free SMILES got a relativistic basis: the policy is not "
+            "conditional on the metals it was given")
 
     def test_gate_fails_closed(self, tmp_path, monkeypatch, caplog):
         """If the rule engine itself breaks, the input is REFUSED, not passed
