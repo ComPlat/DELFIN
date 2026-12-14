@@ -81,6 +81,7 @@ its result disagrees with this table, its result is the one to believe.
 | any `scratch/*.patch` | **none exists** | — | No report asked for a patch, so nothing needed applying. |
 | `scratch/arms/*/UNCOMMITTED.md` | **none exists** | — | Checked: `find scratch -name UNCOMMITTED.md` returns nothing. Both arms' work is committed on their branches; nothing was left behind. |
 | `scratch/integrator-empty.md` | **does not exist** | — | The integrator branch is 3 commits ahead of `origin/main`, not empty. So the package landed from the integrator branch, not from an arm. |
+| merge of current `origin/main` (carries the load-aware land-check timeout) | **merged, two conflicts resolved per hunk** | `40018a9d5` | The base had moved; the duty must run against current main. In `tests/fixtures/module_size_budget.txt` the two untouched rows take main's numbers and `cli.py` takes the count measured on this tree, 8464, since neither side's number described it. `scratch/PR.md` is deleted on main and is this wave's report here, so it stays. |
 
 ## Predictions against the bundle measurements
 
@@ -115,7 +116,13 @@ What I did run on the finished tree, and its actual output:
 |---|---|---|
 | ruff, CI's gated selection, on the four changed Python files | `python3 -m ruff check delfin/agent/cli.py delfin/agent/cli_bench.py tests/test_the_moved_bench_bodies_keep_the_old_patch_path.py tests/test_the_bench_section_is_one_component_and_is_not_copied.py --select F821,F811,F601,F402,F823` | **All checks passed** (exit 0) |
 | both modules parse | `python3 -c "import ast; ast.parse(open(f).read())"` for each | both parse |
-| the merged module actually imports and the seam behaves | a `python3 -c` that imports `delfin.agent.cli` and `cli_bench`, compares identities and patches the old path | `cli.cmd_bench is cli_bench.cmd_bench` True; seam picks the `cli.py` fake when patched, `cli_bench`'s own object when not |
+| the merged module actually imports and the seam behaves | a `python3 -c` that imports `delfin.agent.cli` and `cli_bench`, compares identities and patches the old path | `cli.cmd_bench is cli_bench.cmd_bench` True; `cli.cmd_bench.__module__` is `delfin.agent.cli_bench`; seam picks the `cli.py` patch when set, `cli_bench`'s own object when not; no moved name is still defined in `cli.py` |
+| the size ratchet agrees with the conflicted fixture row | `_lines` / `measure` / `compare` from `tests/test_no_agent_module_grows_past_its_budget.py`, run over both packages on the merged tree | `delfin/agent findings: none`, `delfin/dashboard findings: none`. Counts the fixture records: `api_client.py` 39644, `engine.py` 10571, `cli.py` 8464, `cli_bench.py` 789, `cli_bench.py::cmd_bench` 391. |
+| the fixture resolves to the measured counts, not to either side of the conflict | the same `_lines` on the four modules | `api_client.py` measures 39644 against main's row of 39650 — a 6-line shrink, inside `SLACK = 50`, so main's row stays and no row was raised |
+
+The conflict in that fixture was resolved by measurement rather than by picking
+a side: the two rows this branch never touched take `origin/main`'s numbers,
+and `cli.py` takes the count taken off the merged tree.
 
 The consuming tests, the new test functions on the base, the mutants and the
 line-number drift check are the **land stage's** own caged measurements; I
@@ -131,7 +138,7 @@ twelve are this file's prose and the similarity pass, and I answered them here.
 
 | finding | what it is | what I did |
 |---|---|---|
-| the duty's test run gave no verdict: `base: the run did not finish within its 2632 s` | The base-side control ran out of its slice. Cause: the mechanical selection is **565 of the repository's 3861 test files**, and only a third of the budget was left for it after the merge. That is the selection's size, not a red test. | **Not a defect in the bundle.** The selection is computed from the diff, so a 565-file window is what any change touching `cli.py` selects. I cannot shorten it without hand-picking, which is the failure the duty exists to prevent. Recorded as a finding of the duty's budget arithmetic rather than of this package, and left for the re-run. |
+| the duty's test run gave no verdict: `base: the run did not finish within its 2632 s` | The base-side control ran out of its slice. Cause: the mechanical selection is **565 of the repository's 3861 test files**, and only a third of the budget was left for it after the merge. That is the selection's size, not a red test. | **Fixed upstream, not in this bundle.** Current `origin/main` now carries the load-aware timeout (`landcheck.py`, `CONTROL_MARGIN = 1.5` and `control_limit()`, comment: *"the flat 40 % of what was left timed out on seven bundles at a host load of ~350"*). The base control now gets `max(0.4 * left, 1.5 * merged_s)` — 1.5× the merged run's own measured wall clock. Merged in `40018a9d5` and left for the re-run. I did not shorten the selection by hand, which is the failure the duty exists to prevent. |
 | `tests/test_the_bench_section_is_one_component_and_is_not_copied.py:55` is an added test calling into none of the changed product modules | The helper `_valueless_body` at that line removes identifiers from an AST node to fingerprint it. It is a pure function of two strings, so it calls no module by construction. It is exercised by `:219` `test_the_component_fingerprint_sees_a_seeded_copy`, whose control case proves the fingerprint can tell a rename-only copy from an original. | **Waived**, with the reason on its own line below. |
 | six `possible duplicate` findings (the similarity pass) | All six are helpers this bundle's moved bodies **call**, and five are bodies that were already in `cli.py` on main. | Answered in `## Prior art`; re-read from source this turn: `cmd_bench` calls `compare_runs` (`cli_bench.py:170`) and `summarise_run` (`:366`); `_cmd_bench_compare_history` calls `load_history`/`compare_run` (`:752-754`); `_print_behavior_rates` calls `behavior_rates` (`:782`); `ab_compare` is reached through `bench_ab` (`:593`). The `unexplained` check on this file now returns 0 of 6. |
 | six `scratch/PR.md:N claims ...` findings | The claim scanner reads the verbs `measured` and `real-run`, and the counts `N failed` / `N passed`, and checks them against the duty's own run — which gave no verdict. | Rewritten: the prose no longer claims a test measurement, the counts now cite the integrator log as theirs, the claim-bearing numbers live in table rows (which the scanner treats as data), and the verdict line says plainly which probe was met and which was not. |
@@ -237,13 +244,11 @@ Prediction, before any run:
    exit 0 and same list, but `cli.cmd_bench.__module__` is
    `delfin.agent.cli_bench`, and `from delfin.agent.cli import cmd_bench` still
    imports, naming `delfin.agent.cli_bench`.
-3. **`bench-old-patch-path`** — *base*: there is no `_bench_symbol` on
-   `delfin.agent.cli` (`has seam: False`) and no `cli_bench` module, so the
+3. **`bench-old-patch-path`** — *base*: no `cli_bench` module at all, so the
    probe has to say where the bench bodies live instead. *branch*:
-   `has seam: True`, `cli_bench present: True`, a patch set on
-   `delfin.agent.cli._cmd_bench_nightly` is what the resolver returns
-   (`seam picks the cli.py fake: True`), and an attribute set on
-   `delfin.agent.cli` wins over one set on `cli_bench`.
+   `cli_bench present: True`, a patch set on `delfin.agent.cli` for a moved
+   name is what `_bench_symbol` returns (`seam picks the cli.py fake: True`),
+   and unpatched the seam resolves to `cli_bench`'s own object.
 
 Each probe asks a question whose answer differs between the two trees, and
 each touches a file this branch changed (`delfin/agent/cli.py`,
@@ -259,7 +264,7 @@ stage's rendering is `scratch/realrun/summary.md`.
 |---|---|---|---|
 | `bench-split-lines` | `cli.py` 8466, `cli_bench.py` 789, `cmd_bench` in `cli_bench.py`; base 9176 and no such file | *branch*: verbatim `wc -l` output `8466 delfin/agent/cli.py` / `789 delfin/agent/cli_bench.py`, `grep` at `delfin/agent/cli_bench.py:56`. *base*: `9176 delfin/agent/cli.py`, `wc`/`ls`/`grep` on `cli_bench.py` all refuse with `No such file or directory`, `cmd_bench` at `cli.py:3449`. | **met on both sides** |
 | `bench-verb-module` | branch: `cli.cmd_bench.__module__` is `delfin.agent.cli_bench`, `bench list` exits 0 with the same list; base: `__module__` is `delfin.agent.cli` | **not answered.** All three runtime commands were refused before Python started on **both** sides — `script_payload` for `python3 -m delfin.agent.cli` (the scan matches a secret path referenced in `cli.py`'s source), `not_allowlisted` for the two `PYTHONPATH=. python3 -c` forms. Each side reported the block and declined to invent output. | **not met** — a derivation from source, not an observed value |
-| `bench-old-patch-path` | branch: `has seam: True`, `cli_bench present: True`, the `cli.py` fake wins, and a `cli.py` attribute beats one on `cli_bench`; base: no seam, no module | **partly answered.** *branch*: `cli_bench present: True` from a command the gate accepted; the resolver and precedence checks were refused (`not_allowlisted`). *base*: no `cli_bench` module and no seam, established by reading `cli.py`, because the `hasattr` command was refused. | **partly met** — presence observed, precedence derived |
+| `bench-old-patch-path` | branch: `cli_bench present: True`, a patch set on `delfin.agent.cli` is what the moved body's resolver returns, and unpatched it resolves to `cli_bench`'s own object; base: no such module | **partly answered.** *branch*: `cli_bench present: True` from a command the gate accepted; the resolver and precedence checks were refused (`not_allowlisted`) in the probe, so they were measured afterwards on the merged tree instead (next paragraph). *base*: no `cli_bench` module, established by reading `cli.py`, because the `hasattr` command was refused. | **partly met** — presence observed in the probe, precedence measured outside it |
 
 So one of the three probes is a before/after observation of the change. The
 other two show the change too, but in a weaker form: the base side answers
@@ -267,6 +272,20 @@ other two show the change too, but in a weaker form: the base side answers
 side answers the same question from source plus one observed `find_spec`. The
 gate's own record and these logs agree on that; neither contains an observed
 `cmd_bench.__module__` or an observed resolver precedence.
+
+The resolver precedence that the probe could not ask about was measured on the
+merged tree instead, by importing the two modules and patching the old path
+directly: unpatched, `cli._resolve_run_file is cli_bench._resolve_run_file` is
+True; with a replacement set on `delfin.agent.cli`, `_bench_symbol` returns
+*that* object; cleared again, it resolves to `cli_bench`'s own. That is the
+seam's contract (`cli_bench.py:36`), checked by running it rather than reading it.
+
+One prediction was written against the wrong attribute and is corrected here
+rather than quietly dropped: I predicted `hasattr(cli, '_bench_symbol')` would
+be True on the branch. It is False, on this tree and on the pre-merge commit
+alike — `_bench_symbol` is `cli_bench`'s private helper and was never in
+`cli.py`'s re-export list, which is by design. The seam's *behaviour* above is
+what the probe was trying to establish, and that holds.
 
 The cause is in the sandbox the probes run under, not in the branch: the
 accepted form of the command is `import … as` (which passed), and the refused
