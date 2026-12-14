@@ -741,7 +741,10 @@ rewrite_mlips_shebangs() {
 # original. The manifest is created here rather than at the sync, so it exists
 # before the first periodic sync can read it; whether it is empty or not.
 rewrite_inp_tool_paths() {
-    local run_dir="$1" reason="${2:-}" inp py origin rel
+    local run_dir="$1" reason="${2:-}" inp py origin rel manifest
+    # ${-} throughout: the manifest is a global set in Section 15, which runs
+    # after Section 7b, and under `set -u` an unset one would abort the job.
+    manifest="${SYNC_EXCLUDE_MANIFEST:-}"
     [ -n "$run_dir" ] || return 0
     # Same tree: RUN_DIR == ORIGIN_DIR is a job running from HOME (or with the
     # staging off), and there the file being rewritten IS the user's input.
@@ -751,9 +754,11 @@ rewrite_inp_tool_paths() {
         return 0
     fi
     [ -n "${STAGED_MAP_TEXT:-}" ] || return 0
-    : >> "$SYNC_EXCLUDE_MANIFEST" 2>/dev/null || true
+    if [ -n "$manifest" ]; then
+        : >> "$manifest" 2>/dev/null || true
+    fi
     # The job's own interpreter (resolved in Section 9, before this runs at
-    # :1911). A bare python3 on the node may not be the venv that has delfin
+    # :2112). A bare python3 on the node may not be the venv that has delfin
     # importable, so the import is checked rather than assumed.
     for py in ${PYTHON_BIN:+"$PYTHON_BIN"} python3; do
         command -v "$py" >/dev/null 2>&1 || continue
@@ -780,7 +785,9 @@ rewrite_inp_tool_paths() {
         DELFIN_STAGED_PATH_MAP="$STAGED_MAP_TEXT" "$py" -m delfin.common.rewrite_inp_tool_paths "$inp" \
             || echo "WARNING: rewriting $inp failed; it runs from HOME."
         rel="${inp#"$run_dir"/}"
-        printf '%s\n' "$rel" >> "$SYNC_EXCLUDE_MANIFEST" 2>/dev/null || true
+        if [ -n "$manifest" ]; then
+            printf '%s\n' "$rel" >> "$manifest" 2>/dev/null || true
+        fi
     done
 }
 
@@ -797,8 +804,9 @@ rewrite_inp_tool_paths() {
 # calculation is over by the time this runs, and losing its results over a
 # path rewrite would be the worse trade.
 unmap_inp_tool_paths() {
-    local label="${1:-sync}" inp rel skip py excl d
+    local label="${1:-sync}" inp rel skip py excl d manifest
     local origin="${ORIGIN_DIR:-}"
+    manifest="${SYNC_EXCLUDE_MANIFEST:-}"
     [ -n "$origin" ] && [ -d "$origin" ] || return 0
     # Only a job that staged a tree can have written a path that needs this.
     local staged_dirs=()
@@ -816,10 +824,10 @@ unmap_inp_tool_paths() {
         [ "$hit" = "1" ] || continue
         rel="${inp#"$origin"/}"
         skip=0
-        if [ -s "$SYNC_EXCLUDE_MANIFEST" ]; then
+        if [ -n "$manifest" ] && [ -s "$manifest" ]; then
             while IFS= read -r excl; do
                 [ -n "$excl" ] && [ "$rel" = "$excl" ] && skip=1
-            done < "$SYNC_EXCLUDE_MANIFEST"
+            done < "$manifest"
         fi
         [ "$skip" = "1" ] && continue
         files+=("$inp")
@@ -906,11 +914,21 @@ if [ "${DELFIN_STAGE_VENV:-1}" = "1" ] && [ -n "${STAGE_BASE:-}" ] && [ -d "${ST
         _xtb_bin="$(command -v xtb)"
     fi
     unset _xtb_root_candidate
-    if [ -z "$XTB_ENV_SRC" ] && [ "${_xtb_wanted:-0}" = "1" ] && [ -n "$_xtb_bin" ]; then
+    # The tree the resolved binary lives in, and the tree XTB_ENV_SRC names.
+    # Both are computed HERE, before the branches below: _xtb_root was only
+    # set inside "XTB_ENV_SRC is empty", and the XTBPATH decision further down
+    # read it either way -- an unbound variable under `set -u` on exactly the
+    # job that set DELFIN_XTB_ENV, i.e. a job killed over an environment check.
+    _xtb_root=""
+    if [ -n "$_xtb_bin" ]; then
         _xtb_real="$(readlink -f "$_xtb_bin" 2>/dev/null || echo "$_xtb_bin")"
         _xtb_root="$(dirname "$(dirname "$_xtb_real")")"
+    fi
+    _xtb_env_real="$(readlink -f "$XTB_ENV_SRC" 2>/dev/null || echo "$XTB_ENV_SRC")"
+    if [ -z "$XTB_ENV_SRC" ] && [ "${_xtb_wanted:-0}" = "1" ] && [ -n "$_xtb_root" ]; then
         if [ -d "$_xtb_root/share/xtb" ]; then
             XTB_ENV_SRC="$_xtb_root"
+            _xtb_env_real="$_xtb_root"
         fi
     fi
     if [ "$_xtb_wanted" = "1" ] && [ -n "$XTB_ENV_SRC" ] && [ -d "$XTB_ENV_SRC" ]; then
@@ -918,7 +936,6 @@ if [ "${DELFIN_STAGE_VENV:-1}" = "1" ] && [ -n "${STAGE_BASE:-}" ] && [ -d "${ST
         if [ -n "$_xtb_dst" ]; then
             XTB_ENV_LOCAL="$_xtb_dst"
             echo "xtb env staged to local SSD: $_xtb_dst"
-            _xtb_env_real="$(readlink -f "$XTB_ENV_SRC" 2>/dev/null || echo "$XTB_ENV_SRC")"
             STAGED_MAP_TEXT="${STAGED_MAP_TEXT:+${STAGED_MAP_TEXT}}${XTB_ENV_SRC}=>${_xtb_dst};"
             if [ "$_xtb_env_real" != "$XTB_ENV_SRC" ]; then
                 STAGED_MAP_TEXT="${STAGED_MAP_TEXT}${_xtb_env_real}=>${_xtb_dst};"
@@ -936,26 +953,23 @@ if [ "${DELFIN_STAGE_VENV:-1}" = "1" ] && [ -n "${STAGE_BASE:-}" ] && [ -d "${ST
             # alone and the log says so, because an XTBPATH the user set for a
             # reason (custom parameters) must not be overridden job-wide.
             if [ -d "$_xtb_dst/share/xtb" ]; then
-                _xtb_resolved_env=""
-                if [ -n "$_xtb_bin" ]; then
-                    _xtb_resolved_root="$(dirname "$(dirname "$(readlink -f "$_xtb_bin" 2>/dev/null || echo "$_xtb_bin")")")"
-                    [ -d "$_xtb_resolved_root/share/xtb" ] && _xtb_resolved_env="$_xtb_resolved_root"
-                fi
+                # _xtb_root is the tree of the xtb DELFIN resolved, already
+                # computed above; an empty XTBPATH counts as "ours".
                 _xtb_xtbpath_ours=0
                 case "${XTBPATH:-}" in
                     "") _xtb_xtbpath_ours=1 ;;
                     "$XTB_ENV_SRC/share/xtb"|"$XTB_ENV_SRC/share/xtb/"*) _xtb_xtbpath_ours=1 ;;
                     "$_xtb_env_real/share/xtb"|"$_xtb_env_real/share/xtb/"*) _xtb_xtbpath_ours=1 ;;
                 esac
-                if [ "$_xtb_resolved_env" != "$_xtb_env_real" ] && [ "$_xtb_resolved_env" != "$_xtb_root" ]; then
-                    echo "XTBPATH left alone: DELFIN resolves xtb from ${_xtb_resolved_env:-nowhere}, not the staged $XTB_ENV_SRC."
+                if [ -z "$_xtb_root" ] || [ "$_xtb_root" != "$_xtb_env_real" ]; then
+                    echo "XTBPATH left alone: DELFIN resolves xtb from ${_xtb_root:-nowhere}, not the staged $XTB_ENV_SRC."
                 elif [ "$_xtb_xtbpath_ours" = "1" ]; then
                     export XTBPATH="$_xtb_dst/share/xtb"
                     export XTBHOME="$_xtb_dst"
                 else
                     echo "XTBPATH left alone: it is set to ${XTBPATH} and does not point into $XTB_ENV_SRC."
                 fi
-                unset _xtb_resolved_env _xtb_resolved_root _xtb_xtbpath_ours
+                unset _xtb_xtbpath_ours
             fi
         else
             echo "WARNING: xtb env staging failed; running it from $XTB_ENV_SRC."
