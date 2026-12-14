@@ -21,6 +21,7 @@ from .harness_rows import (
     typed_text,
 )
 from .prompt_loader import AVAILABLE_ON_DEMAND, PromptLoader
+from .stream_contract import checked_events
 
 
 # -- Legacy mode name migration ------------------------------------------------
@@ -619,11 +620,11 @@ class AgentEngine:
                 self.kit_permissions, "toolsets", None)
         except Exception:
             self.loader.workspace_root = None
-        # Inject-once gating of stable prompt sections is only sound on the
-        # persistent claude CLI process (its first system prompt stays alive
-        # across turns). Codex CLI spawns per turn and the chat-API backends
-        # rebuild every request, so the loader re-injects there (its default).
-        self.loader.stateful_backend = (backend == "cli" and provider == "claude")
+        # Inject-once gating of stable prompt sections is only sound on a
+        # client whose one process keeps its first system prompt (CLIClient);
+        # every other client rebuilds each request, so the loader re-injects.
+        _keeps = getattr(self.client, "keeps_system_prompt", False)
+        self.loader.stateful_backend = _keeps is True
         # Migrate here, not only in _load_mode: until that runs, self.mode is
         # whatever was passed in, and a retired name read from it (a status
         # line, a bug report) names a mode nobody can select.
@@ -1719,20 +1720,13 @@ class AgentEngine:
     def _resolve_window(self, model) -> "tuple[int, Any] | None":
         """(capped window, capabilities) for *model*, or None when the
         resolver has no positive window. Network I/O on a cold cache."""
-        base_url = ""
-        inner = getattr(self.client, "client", None)
-        if inner is not None:
-            try:
-                base_url = str(getattr(inner, "base_url", "") or "")
-            except Exception:
-                base_url = ""
         from .model_capabilities import resolve as _resolve_caps
         # Pass the provider key so the KIT/vLLM /v1/models probe authenticates
         # (else it 401s → static window). Doing it HERE — at construction /
         # switch_model, off the per-turn hot path — also warms the (authed)
         # capability cache, so the first stream_message turn reads it instantly
         # instead of paying a ~5s synchronous probe before its first token.
-        api_key = getattr(self.client, "_api_key", "") or ""
+        base_url, api_key = self.client.capability_endpoint()
         caps = _resolve_caps(self.provider, model, base_url, api_key=api_key)
         if not (caps and caps.context_window > 0):
             return None
@@ -4056,7 +4050,7 @@ class AgentEngine:
                         user_message)
             except (TypeError, ValueError):
                 pass
-            for event in self.client.stream_message(
+            for event in checked_events(self.client.stream_message(
                 system=system_prompt,
                 # Wire view: identical to self.messages except private
                 # bookkeeping keys (e.g. _pinned) are stripped — strict
@@ -4066,7 +4060,7 @@ class AgentEngine:
                 session_id=self.session_id,
                 thinking_budget=thinking_budget,
                 **_stream_kwargs,
-            ):
+            )):
                 # ANY event FROM THE BACKEND, before any filtering: this
                 # stamp answers "did the transport deliver anything at
                 # all?", which is a different question from "did a token
@@ -4543,7 +4537,7 @@ class AgentEngine:
             # recorded NO outcome at all, so provider profiles only ever
             # learned from successes. Classify + record before re-raising.
             try:
-                _etype = type(_turn_exc).__name__
+                _etype = getattr(_turn_exc, "kind", "") or type(_turn_exc).__name__
                 try:
                     from .api_client import (_is_context_length_error,
                                              _is_transient_api_error)
@@ -6713,16 +6707,17 @@ class AgentEngine:
     ) -> dict[str, Any]:
         """Build the user message dict.
 
-        When images are attached AND the active model is vision-capable on an
-        OpenAI-compatible backend (Ollama / KIT / OpenAI), the pixels are sent
-        as multimodal ``image_url`` content so the model actually SEES them.
-        Otherwise a plain-text message (the caller adds a note about the
-        attached files). The CLI backend uses a different image format → text fallback.
+        When images are attached, the client carries OpenAI ``image_url``
+        parts (``accepts_image_parts``, a property of the built client, not
+        of the provider name) and the active model is vision-capable, the
+        pixels are sent as multimodal content so the model actually SEES
+        them. Otherwise a plain-text message (the caller adds a note about
+        the attached files).
         """
         if not images:
             return {"role": "user", "content": text}
         try:
-            if self.provider not in ("openai", "kit", "ollama"):
+            if not getattr(self.client, "accepts_image_parts", False):
                 return {"role": "user", "content": text}
             from .image_input import (
                 load_image, model_supports_vision, to_openai_content)
@@ -7513,11 +7508,11 @@ class AgentEngine:
 
         try:
             text_parts: list[str] = []
-            stream = self.client.stream_message(
+            stream = checked_events(self.client.stream_message(
                 messages=[{"role": "user", "content": user_msg}],
                 system=system_prompt,
                 max_tokens=1500,
-            )
+            ))
             for event in stream:
                 if getattr(event, "type", "") == "text_delta":
                     chunk = getattr(event, "text", "") or ""
@@ -7975,13 +7970,13 @@ class AgentEngine:
                 system_prompt = self._build_current_system_prompt(
                     memory_context, task_text=original_user_message,
                 )
-                for event in self.client.stream_message(
+                for event in checked_events(self.client.stream_message(
                     system=system_prompt,
                     messages=self._wire_messages(),
                     max_tokens=stream_kwargs.get("max_tokens") or self.max_tokens_for_role(self.current_role),
                     session_id=self.session_id,
                     thinking_budget=stream_kwargs.get("thinking_budget", 0),
-                ):
+                )):
                     if self._stop_requested:
                         break
                     if event.type == "text_delta" and event.text:
