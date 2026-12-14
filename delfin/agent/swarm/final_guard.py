@@ -49,9 +49,13 @@ def undelivered(run: str, tid: str, why: str) -> dict:
     Writes ``<tid>.undelivered`` carrying the reason, records one
     ``member_undelivered`` event, and returns the stage action. Nothing here
     marks the member final: ``wave.status`` shows the state ``undelivered``
-    so a person (or the mass-failure alarm) decides, and only a resume --
-    which clears the marker through ``wave.HOLD_MARKERS``, the way it clears
-    ``endpoint_failed`` -- goes on from it. The same hold shape as
+    so a person (or the mass-failure alarm) decides. A resume is the way out,
+    but the resume DOOR can itself refuse -- a person's stop the caller may
+    not lift, a model the endpoint's roster retired -- and a refused resume
+    records ``resume_refusal.RESUME_REFUSED`` and clears nothing. The marker
+    goes only with a resume that actually launches (``wave.HOLD_MARKERS`` is
+    unlinked in that launch path, the way it clears ``endpoint_failed``). The
+    same hold shape as
     ``_endpoint_failed`` and ``_no_deliverable``; it differs in owning the
     endings THOSE deliberately leave alone: an error after tool calls, and
     any final path reached after the stage's own flow (asked / real run) ran

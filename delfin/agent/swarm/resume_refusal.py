@@ -47,6 +47,21 @@ RESUME_REFUSED = "refused: not resumed"
 #: The event kind. One kind, so a reader greps one word.
 EVENT = "resume_refused"
 
+#: Every reason a resume-queue entry may leave the queue with, as ONE closed
+#: set: the drop sites in ``wave._queue_drop`` write from it and the readers
+#: (``wave status``, ``events.jsonl``) test membership of it, so a site cannot
+#: invent a seventh verdict a reader does not know. ``RESUME_REFUSED`` is the
+#: one this package exists for; the other five name what a refusal is NOT --
+#: a launch, a member that got what the queue wanted, a wait that ended, a
+#: launch that raised.
+RESUME_LAUNCHED = "launched"
+RESUME_MEMBER_GONE = "the member is gone"
+RESUME_SUPERSEDED = "started meanwhile"
+RESUME_WAITING = "queued for room"
+RESUME_LAUNCH_FAILED = "launch failed"
+DROP_REASONS = (RESUME_LAUNCHED, RESUME_REFUSED, RESUME_MEMBER_GONE,
+                RESUME_SUPERSEDED, RESUME_WAITING, RESUME_LAUNCH_FAILED)
+
 
 def is_refusal(answer) -> bool:
     """Whether ``answer`` is a resume the rules refused.
@@ -109,6 +124,31 @@ def note_refusal(run: str, tid: str, answer) -> dict:
         return {"recorded": False, "reason": RESUME_REFUSED, "why": reason,
                 "error": f"{type(exc).__name__}: {str(exc)[:160]}"}
     return {"recorded": True, "reason": RESUME_REFUSED, "why": reason, "error": ""}
+
+
+def last_drop(run: str, tid: str) -> dict:
+    """This member's most recent resume-queue verdict, for its ``wave status``
+    row: ``{"reason", "why", "at"}``, or ``{}`` when it has none.
+
+    The queue row vanishes when an entry is dropped, so the verdict belongs on
+    the MEMBER row -- a person reading ``wave status`` after a refusal must see
+    it there, not nowhere. Read through ``wave.events``, the log's one parser,
+    and keep the LAST match, so a member resumed, refused and queued again
+    never shows a stale verdict. The log both events share is the record; this
+    is a projection of it, not a second store.
+
+    ``reason`` is one of :data:`DROP_REASONS`, or "" for an event written
+    before the field existed -- which is how a reader tells an old log from one
+    that lost the verdict.
+    """
+    out: dict = {}
+    for ev in wave.events(run).get("events") or []:
+        if (ev.get("id") == tid
+                and ev.get("kind") in ("resume_dequeued", EVENT)):
+            out = {"reason": str(ev.get("reason") or ""),
+                   "why": str(ev.get("why") or "")[:200],
+                   "at": float(ev.get("t") or 0.0)}
+    return out
 
 
 def rows(run: str) -> list[dict]:
