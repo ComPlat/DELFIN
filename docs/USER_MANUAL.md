@@ -1839,8 +1839,12 @@ runs, budget warnings. A row says what it is about, what it needs, where
 the machine when it is not this one) and how old it is.
 
 Attention events can also go to your paired phone. This is off by default;
-`agent.attention.messenger: true` in your own settings file switches it on
-(a shared defaults file cannot). The messenger then sends each event once
+`agent.attention.messenger: true` in your own settings file switches it on.
+Only that file counts: a shared defaults file (`DELFIN_SETTINGS_DEFAULTS`)
+cannot switch it on, and your own `true` wins over a `false` there. If your
+settings file is a symbolic link, the file it points to is the one read --
+so where it links to an account's shared file, that file's value applies.
+The messenger then sends each event once
 to every verified phone of the owner, as a notice of three lines and nothing
 else:
 

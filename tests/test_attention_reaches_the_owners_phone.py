@@ -168,6 +168,53 @@ def test_the_defaults_layer_cannot_switch_it_on(rig, tmp_path, monkeypatch):
     assert attention.attention_settings()["messenger_min_severity"] == "urgent"
 
 
+def test_a_personal_true_wins_over_a_defaults_false(rig, tmp_path, monkeypatch):
+    """As the manual says: the personal file alone decides, also against a
+    defaults layer that says false -- and after the settings were loaded
+    and written back through the layers."""
+    _rooms, _daemon, _door, home = rig
+    defaults = tmp_path / "account_defaults.json"
+    defaults.write_text(json.dumps({"agent": {"attention": {"messenger": False}}}),
+                        encoding="utf-8")
+    monkeypatch.setenv("DELFIN_SETTINGS_DEFAULTS", str(defaults))
+    _settings(home, messenger=True)
+    from delfin.user_settings import load_settings
+    assert load_settings()["agent"]["attention"]["messenger"] is True
+    assert attention.attention_settings()["messenger"] is True
+    assert attention.transport_status()["usable"] == ["messenger"]
+
+
+def test_a_personal_settings_file_that_is_a_link_is_followed(rig, tmp_path):
+    """As the manual says: a personal settings file that is a symbolic
+    link is read through the link."""
+    _rooms, _daemon, _door, home = rig
+    target = tmp_path / "elsewhere" / "settings.json"
+    target.parent.mkdir()
+    target.write_text(json.dumps({"agent": {"attention": {"messenger": True}}}),
+                      encoding="utf-8")
+    link = home / ".delfin_settings.json"
+
+    def relink():
+        # Loading the settings may write the personal file back as a file
+        # of its own; each case starts from a link again.
+        if link.is_symlink() or link.exists():
+            link.unlink()
+        link.symlink_to(target)
+
+    relink()
+    assert attention._messenger_personal_cfg() == {"messenger": True}
+    assert attention.attention_settings()["messenger"] is True
+    target.write_text(json.dumps({"agent": {"attention": {"messenger": False}}}),
+                      encoding="utf-8")
+    relink()
+    assert attention.attention_settings()["messenger"] is False
+    # A link to nowhere is off.
+    target.unlink()
+    relink()
+    assert attention._messenger_personal_cfg() == {}
+    assert attention.attention_settings()["messenger"] is False
+
+
 def test_on_each_event_goes_once_to_the_owners_phone_as_a_short_text(rig):
     rooms, daemon, door, home = rig
     _settings(home, messenger=True)
