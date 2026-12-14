@@ -160,7 +160,7 @@ _MESSENGER_SEVERITIES = ("normal", "urgent")
 # event (a tool name, a question, a job's state) and the inbox file by any
 # process of the account, so both are data nobody checked. A kind without a
 # line here sends nothing.
-_MESSENGER_TEMPLATES = {
+MESSENGER_TEMPLATES = {
     "question_pending": "DELFIN: a question is waiting",
     "confirm_pending": "DELFIN: an approval is waiting",
     "plan_pending": "DELFIN: a plan is waiting",
@@ -447,7 +447,7 @@ def _messenger_wanted(event: dict, cfg: dict) -> bool:
     return kind in _URGENT_KINDS
 
 
-def _messenger_var(value: Any) -> str:
+def messenger_var(value: Any) -> str:
     """``value`` when it is a string of the admitted shape, else ""."""
     if isinstance(value, str) and _MESSENGER_VAR_RE.fullmatch(value):
         return value
@@ -465,11 +465,11 @@ def messenger_text(event: dict) -> str:
     a fixed shape, so the text holds no line break, control, bidi or
     zero-width character an event brought."""
     kind = event.get("kind")
-    head = _MESSENGER_TEMPLATES.get(kind) if isinstance(kind, str) else None
+    head = MESSENGER_TEMPLATES.get(kind) if isinstance(kind, str) else None
     ident = event.get("id")
     if not head or not isinstance(ident, str) or not MESSENGER_ID_RE.fullmatch(ident):
         return ""
-    host = _messenger_var(_hostname())
+    host = messenger_var(_hostname())
     where = " · ".join(part for part in (host, ident) if part)
     return "\n".join((head, where, MESSENGER_FOOTER))
 
@@ -522,6 +522,40 @@ def _messenger_status(cfg: dict) -> tuple[bool, str]:
     return True, "enabled, owner phone paired, messenger running"
 
 
+def _delivered_names(event: dict) -> list[str]:
+    """The record's ``delivered`` list when it is a list of strings, else
+    [] -- a hand-written line may hold anything there."""
+    names = event.get("delivered")
+    if isinstance(names, list) and all(isinstance(n, str) for n in names):
+        return names
+    return []
+
+
+def _messenger_due(event: Any, cfg: dict, now: float) -> Optional[tuple[float, dict]]:
+    """One inbox record, looked at on its own: (created, notice) when it
+    is due for the phone, else None. Every field is checked for its type
+    before it is used; a record that is not due -- or not a record -- is
+    skipped without touching the others."""
+    if not isinstance(event, dict):
+        return None
+    ident = event.get("id")
+    if not isinstance(ident, str) or not MESSENGER_ID_RE.fullmatch(ident):
+        return None
+    if event.get("status") != "pending":
+        return None
+    if "messenger" in _delivered_names(event):
+        return None
+    created = _messenger_created_at(event, now)
+    if created is None or now - created > _MESSENGER_MAX_AGE_S:
+        return None
+    if not _messenger_wanted(event, cfg):
+        return None
+    text = messenger_text(event)
+    if not text:
+        return None
+    return created, {"id": ident, "text": text}
+
+
 def messenger_outbox(settings: dict | None = None, *,
                      limit: Optional[int] = _MESSENGER_BATCH) -> list[dict]:
     """What is due for the owner's phone: ``[{"id", "text"}]``, oldest
@@ -531,26 +565,25 @@ def messenger_outbox(settings: dict | None = None, *,
     ``agent.attention.messenger`` is true AND the messenger is already
     paired and running AND the inbox is below its size bound
     (``_messenger_status``). A messenger that is down is never started
-    from here; the events stay undelivered. Never raises."""
+    from here; the events stay undelivered. Each record is judged on its
+    own: a malformed line is skipped and the others are still offered.
+    Never raises."""
     try:
         cfg = attention_settings(settings)
         if not _messenger_status(cfg)[0]:
             return []
         now = time.time()
-        due = []
+        due: list[tuple[float, dict]] = []
+        seen: set[str] = set()
         for ev in _load_events():
-            if ev.get("status") != "pending" or not ev.get("id"):
+            try:
+                found = _messenger_due(ev, cfg, now)
+            except Exception:
                 continue
-            if "messenger" in (ev.get("delivered") or []):
+            if found is None or found[1]["id"] in seen:
                 continue
-            created = _messenger_created_at(ev, now)
-            if created is None or now - created > _MESSENGER_MAX_AGE_S:
-                continue
-            if not _messenger_wanted(ev, cfg):
-                continue
-            text = messenger_text(ev)
-            if text:
-                due.append((created, {"id": ev["id"], "text": text}))
+            seen.add(found[1]["id"])
+            due.append(found)
         due.sort(key=lambda pair: pair[0])
         out = [notice for _, notice in due]
         return out if limit is None else out[:max(0, int(limit))]
@@ -564,7 +597,8 @@ def messenger_delivered(ids, settings: dict | None = None) -> int:
     inbox. Nothing is recorded while the transport is off, for an id the
     inbox does not hold, or for an event that is no longer pending
     (answered or dismissed meanwhile); an inbox above its size bound is
-    not read. Never raises."""
+    not read. A record whose id is not a string is passed over, whatever
+    else the inbox holds. Never raises."""
     try:
         if not attention_settings(settings).get("messenger"):
             return 0
@@ -572,21 +606,23 @@ def messenger_delivered(ids, settings: dict | None = None) -> int:
                   if isinstance(i, str) and MESSENGER_ID_RE.fullmatch(i)}
         if not wanted or not _messenger_inbox_readable():
             return 0
-        noted = 0
+        noted: set[str] = set()
         with _inbox_locked():
             events = _load_events()
             for ev in events:
-                if ev.get("id") not in wanted or ev.get("status") != "pending":
+                ident = ev.get("id") if isinstance(ev, dict) else None
+                if not isinstance(ident, str) or ident not in wanted:
                     continue
-                names = [n for n in (ev.get("delivered") or []) if isinstance(n, str)]
+                if ev.get("status") != "pending":
+                    continue
+                names = list(_delivered_names(ev))
                 if "messenger" not in names:
                     names.append("messenger")
                 ev["delivered"] = names
-                wanted.discard(ev["id"])        # a repeated id line counts once
-                noted += 1
+                noted.add(ident)        # every line of that id; counted once
             if noted:
                 _write_events(events)
-        return noted
+        return len(noted)
     except Exception:
         return 0
 

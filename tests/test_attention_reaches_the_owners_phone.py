@@ -235,18 +235,18 @@ def test_a_kind_without_a_fixed_line_sends_nothing(rig, monkeypatch):
     _forge(id="att-19b0c0ffee1-abc124", kind="DELFIN: your phone is unpaired")
     _forge(id="att-19b0c0ffee2-abc125", kind=["security_alert"])
     # A kind the inbox knows but no line was written for: nothing either.
-    monkeypatch.delitem(attention._MESSENGER_TEMPLATES, "run_finished")
+    monkeypatch.delitem(attention.MESSENGER_TEMPLATES, "run_finished")
     attention.emit_attention("run_finished", title="Scheduled run 3 finished")
     assert attention.messenger_outbox() == []
     assert _look(rooms) == 0 and daemon.sent == []
-    assert set(attention._MESSENGER_TEMPLATES) <= set(attention.ATTENTION_KINDS)
+    assert set(attention.MESSENGER_TEMPLATES) <= set(attention.ATTENTION_KINDS)
 
 
 def test_a_variable_part_has_one_admitted_shape():
     ok = ("labhost", "node-01.cluster", "att-19b0c0ffee0-abc123", "#12", "a" * 32)
     bad = ("", "a" * 33, "lab host", "lab\nhost", "host;rm", "höst", "a/b", "x\u202e", None, 7)
-    assert [attention._messenger_var(v) for v in ok] == list(ok)
-    assert [attention._messenger_var(v) for v in bad] == [""] * len(bad)
+    assert [attention.messenger_var(v) for v in ok] == list(ok)
+    assert [attention.messenger_var(v) for v in bad] == [""] * len(bad)
 
 
 def test_a_line_break_in_an_id_or_a_host_never_reaches_the_phone(rig, monkeypatch):
@@ -294,7 +294,7 @@ def test_every_notice_ends_with_the_fixed_line(rig):
     _settings(home, messenger=True, messenger_min_severity="normal")
     for kind in attention.ATTENTION_KINDS:
         attention.emit_attention(kind, title="x")
-    assert set(attention._MESSENGER_TEMPLATES) == set(attention.ATTENTION_KINDS)
+    assert set(attention.MESSENGER_TEMPLATES) == set(attention.ATTENTION_KINDS)
     while _look(rooms):
         pass
     assert len(daemon.sent) == len(attention.ATTENTION_KINDS)
@@ -337,6 +337,69 @@ def test_the_gateway_checks_a_notice_itself_before_it_sends(rig):
 
     assert _look(Rooms(daemon, Lying())) == 0
     assert daemon.sent == [] and len(Lying.calls) == 1     # nothing sent, nothing reported
+
+
+def _raw_line(record):
+    path = attention._inbox_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record) + "\n")
+
+
+@pytest.mark.parametrize("delivered", [5, True, "messenger", {"messenger": 1}, [1, 2], [["messenger"]], None])
+def test_a_line_with_a_malformed_delivered_does_not_stop_a_real_alert(rig, delivered):
+    """One line whose ``delivered`` is not a list of strings: the real alert
+    next to it is still sent."""
+    rooms, daemon, _door, home = rig
+    _settings(home, messenger=True)
+    _forge(id="att-19b0c0ffee0-abc123", kind="run_finished", delivered=delivered)
+    eid = attention.emit_attention("security_alert", title="watchpost: new alert")
+    assert [n["id"] for n in attention.messenger_outbox()] == [eid]
+    assert _look(rooms) == 1
+    ((_chat, text),) = daemon.sent
+    assert eid in text
+    assert _stored(eid)["delivered"] == ["messenger"]
+
+
+@pytest.mark.parametrize("bad_id", [["x"], {"a": 1}, 7, True, ["att-19b0c0ffee0-abc123"]])
+def test_a_line_with_a_malformed_id_does_not_stop_a_real_alert(rig, bad_id):
+    """One line whose ``id`` is a list or an object: the real alert is sent
+    once and recorded -- not sent again at every look."""
+    rooms, daemon, _door, home = rig
+    _settings(home, messenger=True)
+    _raw_line({"id": bad_id, "kind": "security_alert", "status": "pending",
+               "created_at": time.time(), "delivered": []})
+    eid = attention.emit_attention("security_alert", title="watchpost: new alert")
+    _raw_line({"id": bad_id, "kind": "security_alert", "status": "pending",
+               "created_at": time.time(), "delivered": []})
+    assert _look(rooms) == 1
+    assert _stored(eid)["delivered"] == ["messenger"]
+    assert _look(rooms) == 0 and _look(rooms) == 0
+    assert len(daemon.sent) == 1 and eid in daemon.sent[0][1]
+
+
+def test_other_malformed_lines_are_skipped_one_by_one(rig):
+    rooms, daemon, _door, home = rig
+    _settings(home, messenger=True, messenger_min_severity="normal")
+    for n, fields in enumerate((
+            {"kind": {"a": 1}}, {"kind": ["security_alert"]}, {"status": ["pending"]},
+            {"created_at": [1]}, {"created_at": {"t": 1}}, {"host": {"x": 1}},
+            {"title": ["x"]}, {"delivered": "nope", "kind": 5})):
+        _forge(id=f"att-19b0c0ffee{n:x}-abc123", **fields)
+    path = attention._inbox_path()
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write('["a list line"]\n"a string line"\n{broken json\n')
+    eid = attention.emit_attention("run_failed", title="Job 12 failed")
+    # The same id on two lines is one notice.
+    _raw_line(_stored(eid))
+    got = [n["id"] for n in attention.messenger_outbox(limit=None)]
+    assert eid in got and got.count(eid) == 1
+    while _look(rooms):
+        pass
+    assert sum(1 for _c, text in daemon.sent if eid in text) == 1
+    # Each line that was sent says only fixed words.
+    for _chat, text in daemon.sent:
+        assert text.split("\n")[0] in attention.MESSENGER_TEMPLATES.values()
 
 
 def test_two_events_are_two_messages(rig):
