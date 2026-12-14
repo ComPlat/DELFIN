@@ -48,6 +48,7 @@ import shutil
 import subprocess
 import sys
 import time
+import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional, Sequence
@@ -516,7 +517,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f'[pre-hess] ERROR: {exc}', file=sys.stderr)
         return 1
     except Exception as exc:  # noqa: BLE001 - the wrapper needs a verdict
+        # Fail closed -- ORCA must not start without this file -- but never
+        # hide why.  An unexpected exception is a bug in this module, and the
+        # traceback is the only thing that can name it; the exit code still
+        # says "no Hessian", while stderr carries the cause.
         print(f'[pre-hess] ERROR: {type(exc).__name__}: {exc}', file=sys.stderr)
+        traceback.print_exc(file=sys.stderr)
         return 1
     print(f'[pre-hess] {arguments.stage}: wrote {output.name} from '
           f'{call.geometry.name} ({time.monotonic() - started:.1f}s)')

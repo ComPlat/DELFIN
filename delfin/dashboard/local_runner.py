@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from datetime import datetime
 from pathlib import Path
 
@@ -207,8 +208,15 @@ def _run_pre_hessian(pre_inp: str, stage: str) -> tuple[bool, str]:
         if call is None:
             return True, ''
         output = mlip_hessian.run(call)
-    except Exception as exc:  # noqa: BLE001 - one line for the job log
+    except mlip_hessian.HessianError as exc:
         return False, f'[pre-hess] ERROR: {exc}'
+    except Exception as exc:  # noqa: BLE001 - one line for the job log
+        # Fail closed, but name the cause: an unexpected exception is a bug in
+        # the module, and ``type: message`` alone has cost a debugging round
+        # before.  The last frame is what says where.
+        frame = traceback.extract_tb(exc.__traceback__)[-1]
+        return False, (f'[pre-hess] ERROR: {type(exc).__name__}: {exc} '
+                       f'({Path(frame.filename).name}:{frame.lineno})')
     return True, (f'[pre-hess] {stage}: wrote {output.name} from '
                   f'{call.geometry.name} ({time.monotonic() - started:.1f}s)')
 

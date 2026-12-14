@@ -782,3 +782,31 @@ def test_local_runner_does_not_make_the_after_hessian_when_the_mlip_failed(
     rc, calls = _run_local(tmp_path, monkeypatch, orca='fail')
     assert rc == 1
     assert [kind for kind, _ in calls] == ['hessian', 'orca'], calls
+
+
+def test_an_unexpected_failure_fails_closed_and_names_itself(monkeypatch):
+    """A bug in the module must not become a silent "no Hessian".
+
+    Both call sites catch broadly on purpose: ORCA must never start without
+    the file it is about to read, so *any* failure has to become "no".  The
+    risk of a bare ``except`` is the opposite -- a ``RuntimeError`` deep in
+    the module reported as a one-line string with no type and no place, which
+    is a debugging round lost.  The verdict stays closed; the cause has to
+    survive it, in the CLI's stderr and in the runner's message alike.
+    """
+    from types import SimpleNamespace
+
+    from delfin.dashboard import local_runner
+    from delfin.mlp_tools import mlip_hessian
+
+    def boom(call, **kwargs):
+        raise RuntimeError('an unforeseen bug')
+
+    fake_call = SimpleNamespace(geometry=Path('g.xyz'), output=Path('o.hess'))
+    monkeypatch.setattr(mlip_hessian, 'plan', lambda pre_inp, stage: fake_call)
+    monkeypatch.setattr(mlip_hessian, 'run', boom)
+
+    assert mlip_hessian.main(['before', 'x_mlip.inp']) == 1
+    ok, note = local_runner._run_pre_hessian('x_mlip.inp', 'before')
+    assert ok is False, 'a bug in the module must not report success'
+    assert 'RuntimeError' in note and 'an unforeseen bug' in note, note
