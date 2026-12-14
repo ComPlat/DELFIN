@@ -243,6 +243,24 @@ def test_the_verdict_helper_matches_orca_reads_vocabulary():
     assert parse_optimization_converged("") is None
 
 
+def test_a_job_section_that_begins_with_the_verdict_is_still_a_verdict():
+    """The phrase at character 0 is a verdict; only ``-1`` means "absent".
+
+    ``str.rfind`` answers ``0`` when the phrase is the first thing in the
+    text and ``-1`` only when it is nowhere.  A job section can begin with
+    the banner -- ``_extract_orca_output_job_text`` hands back the whole file
+    for a single-job output, so a file whose first line is the banner is
+    exactly that case.  Reading "found at 0" as "not found" would report a
+    healthy optimisation as unknown, which is the same unchecked claim in the
+    other direction: the field would say "no verdict" about a run that gave
+    one.
+    """
+    from delfin.reporting.delfin_collector import parse_optimization_converged
+
+    assert parse_optimization_converged("THE OPTIMIZATION HAS CONVERGED") is True
+    assert parse_optimization_converged("OPTIMIZATION DID NOT CONVERGE") is False
+
+
 # ------------------------------- a finished pass is not a convergence verdict
 
 #: ORCA's optimiser marks the end of a pass with this, and marks a converged
