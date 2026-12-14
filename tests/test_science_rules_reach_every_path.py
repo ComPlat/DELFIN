@@ -138,18 +138,46 @@ class TestControlRunsPassScienceRules:
             self, tmp_path, caplog):
         """The metals the SMILES names must reach the rules.
 
-        Platinum is 5d (``_TM_D45`` in ``delfin/utils.py``): it needs a
-        relativistic Hamiltonian. With ``relativity=none`` and a plain basis
-        the rule must speak. RED on base: the base never asked the rules. The
-        mutation this kills is the one that drops ``metals`` from the
-        adapter's kwargs — the rule then sees no metal and stays silent.
+        Platinum is 5d (``_TM_D45`` in ``delfin/utils.py``), so DELFIN's own
+        basis policy (``utils.set_main_basisset``) upgrades a plain
+        ``def2-SVP`` to ``ZORA-def2-SVP`` for it — that basis carries a
+        relativistic mark, so the ``relativistic-required`` rule stays
+        SILENT and the run is not nagged. The defect this test pins is the
+        opposite one: a metal that reaches the adapter but whose basis was
+        NOT upgraded. Both halves are asserted here, because passing
+        ``metals`` through and then ignoring them reproduces the silent
+        run the audit item is about.
+
+        The input that must fail: a spec step whose ``kwargs`` carry no
+        ``metals`` while the SMILES names Pt — that is exactly what
+        dropping ``kwargs["metals"] = metals`` (science_gate.py:182) does.
         """
+        from delfin.tools.science_gate import control_config_to_spec
+
         path = _control(tmp_path, smiles="[Pt+2]", charge=2, mult=1)
-        with caplog.at_level("WARNING", logger="delfin.config"):
-            read_control_file(str(path))
-        assert any("relativistic-required" in r.message
-                   for r in caplog.records), (
-            "a 5d element in the SMILES did not reach the relativity rule")
+        config = read_control_file(str(path))
+        step = control_config_to_spec(config)["steps"][0]["kwargs"]
+        assert step.get("metals") == ["Pt"], (
+            "the Pt in the SMILES did not reach the adapter's kwargs; the "
+            "relativity policy then has nothing to act on")
+        assert "zora" in str(step.get("basis")).lower(), (
+            "a 5d element kept a non-relativistic basis: the policy that "
+            "the metals arg feeds did not run")
+
+    def test_a_metal_free_smiles_keeps_its_plain_basis(self, tmp_path):
+        """Control case, true on BOTH trees: no metal, no basis upgrade.
+
+        Without this the upgrade above could be satisfied by a policy that
+        puts ZORA on every basis, which would change what every calculation
+        runs at. It drives ``utils.set_main_basisset`` -- the policy itself,
+        not the adapter -- so it exists on the base and passes there; that
+        is what makes it a control rather than a second claim.
+        """
+        from delfin.utils import set_main_basisset
+
+        assert set_main_basisset([], {"main_basisset": "def2-SVP"})[0] == "def2-SVP"
+        assert set_main_basisset(["Pt"], {"main_basisset": "def2-SVP"})[0] == \
+            "ZORA-def2-SVP"
 
     def test_gate_fails_closed(self, tmp_path, monkeypatch, caplog):
         """If the rule engine itself breaks, the input is REFUSED, not passed
