@@ -31,7 +31,7 @@ from __future__ import annotations
 import pytest
 
 import _lab_support as L
-from _lab_support import lab_fixture as lab  # noqa: F401  (the lab fixture)
+from _lab_support import lab_fixture  # noqa: F401  (registers the lab fixture)
 from delfin.lab import manifest as M
 from delfin.lab.drivers import REGISTRY, make
 from delfin.lab.drivers.base import DriverError
