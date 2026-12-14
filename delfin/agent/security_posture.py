@@ -84,6 +84,48 @@ LAYERS: tuple[tuple[str, str], ...] = (
 ACTIVE = "active"
 DEGRADED = "degraded"
 UNAVAILABLE = "unavailable"
+#: The audit chain holds positive evidence that a record was changed, cut
+#: or inserted. Not ``degraded`` ("holds with an accepted gap") and not
+#: ``unavailable`` ("could not be checked"): this one WAS checked, and the
+#: check found the evidence broken. It counts as ``missing``, so an
+#: unattended start -- the case whose only durable evidence that log is --
+#: is refused, and a person's accepted exception is what lets it run.
+TAMPERED = "tampered"
+
+#: Chain-problem kinds that prove a record was changed. ``checkpoint`` is
+#: not one: it says NOWHERE TRUSTWORTHY WAS FOUND TO START READING FROM,
+#: which is the bounded check's own limit, not a finding about the bytes --
+#: refusing it would refuse every start on a large checkpointless log.
+#: ``unkeyed`` is not one either: a record without a signature after the
+#: signed chain started is what an agent-session write leaves (no key in
+#: there, by design) -- measured 2026-12-12: a log of two keyed records,
+#: one agent-session record, one keyed, verifies to ``unkeyed`` alone, and
+#: refusing it would brick every unattended start that ever ran a turn.
+#:
+#: This set names the kinds a reader can point at as an edit; it is NOT the
+#: set that refuses. ``_chain_layer`` refuses every kind that is not one of
+#: the two benign ones above, so a kind added to ``audit_log._scan`` after
+#: this code was written refuses too instead of passing unread (see there).
+#:
+#: ``anchor`` is in here with two meanings, because the store reports both
+#: through one kind: the log does not end where the anchor says (a cut or a
+#: rewrite), or the anchor itself could not be read. The second is "the
+#: check could not run", not "a record changed" -- but an unattended start
+#: whose tamper check could not run is not one that may proceed either, so
+#: both refuse and the detail line quotes which of the two it was. A torn
+#: tail from a crash is also in here on purpose: the evidence is broken
+#: either way, and refusing costs a restart where accepting loses a run.
+_TAMPER_KINDS = frozenset({
+    "chain", "mac", "unparseable", "unchained", "link", "head", "anchor",
+    "head_at_write", "unreadable",
+})
+
+#: The one chain-problem kind that is NOT evidence of a change: the
+#: signature-free record an agent-session write leaves behind (the account
+#: key is unreachable inside a session, by design). A report whose
+#: problems are all of this kind says "some record was never signed", not
+#: "a record was changed": DEGRADED, never TAMPERED, never a refusal.
+_BENIGN_UNKEYED = frozenset({"unkeyed"})
 
 #: The settings key that carries a person's accepted exceptions.
 SETTING = "security_posture"
@@ -121,9 +163,10 @@ class Layer:
     """One protection: its state here, why, and whether this start needs it.
 
     ``state`` is ``active`` (holds), ``degraded`` (partly, or holds with an
-    accepted gap) or ``unavailable`` (does not hold). ``required`` and
-    ``required_because`` are about THIS start: a layer can be unavailable and
-    not required, and then the start goes ahead.
+    accepted gap), ``unavailable`` (does not hold) or ``tampered`` (was
+    checked and shows evidence a record changed -- counts as missing).
+    ``required`` and ``required_because`` are about THIS start: a layer can
+    be unavailable and not required, and then the start goes ahead.
     """
 
     key: str
@@ -135,12 +178,13 @@ class Layer:
 
     @property
     def missing(self) -> bool:
-        return self.state == UNAVAILABLE
+        return self.state in (UNAVAILABLE, TAMPERED)
 
     def line(self) -> str:
         """One line, as ``security posture`` prints it."""
         mark = {"active": "active", "degraded": "DEGRADED",
-                "unavailable": "UNAVAILABLE"}.get(self.state, self.state)
+                "unavailable": "UNAVAILABLE",
+                "tampered": "TAMPERED"}.get(self.state, self.state)
         need = "  [required here]" if self.required and self.missing else ""
         return f"{self.label:<22} {mark:<12} {self.detail}{need}"
 
@@ -344,10 +388,38 @@ def _chain_layer(where: str, report: dict, *, bounded: bool) -> Layer:
                          f"{where} is writable; the chain is UNVERIFIED in "
                          f"bounded time -- {problems[0].get('detail')}{more}"
                          "\n`delfin-agent audit verify` reads it all")
-        return Layer("audit_log", "audit log", DEGRADED,
+        if all(p.get("kind") in _BENIGN_UNKEYED for p in problems):
+            # A record without a signature after the signed chain started
+            # is what an agent-session write leaves: inside a session the
+            # account key is unreachable by design. Nothing here shows a
+            # record changed; refusing would end every unattended start on
+            # a host whose log ever carried one (measured 2026-12-12).
+            return Layer("audit_log", "audit log", DEGRADED,
+                         f"{len(problems)} unsigned record(s) in {records} "
+                         f"at {where} ({shown}{more}) -- written by a process "
+                         "without the account key (an agent session); the "
+                         "chain itself lines up")
+        # Everything else refuses: this is an ALLOW-LIST of the two kinds
+        # above, not a deny-list of known edits. A kind that is not one of
+        # them -- including a kind this version has never seen, from a
+        # verifier that is newer than this code -- is not a chain anybody
+        # here has read and cleared, so an unattended start does not run on
+        # it. Rejected: treating an unknown kind as DEGRADED "until it is
+        # understood" -- that is fail-open, and the one thing a tamper check
+        # may not do is answer "probably clean" about bytes it cannot name.
+        # The person's way through is the same as for a proven edit
+        # (``agent.security_posture.allow_missing``), and it is recorded.
+        known = [p for p in problems if p.get("kind") in _TAMPER_KINDS]
+        if known:
+            return Layer("audit_log", "audit log", TAMPERED,
+                         f"{len(problems)} problem(s) in {records} record(s) "
+                         f"at {where} ({shown}{more}) -- an edited, removed "
+                         "or inserted line\n`delfin-agent audit verify`")
+        return Layer("audit_log", "audit log", TAMPERED,
                      f"{len(problems)} problem(s) in {records} record(s) at "
-                     f"{where} ({shown}{more}) -- an edited, removed or "
-                     "inserted line\n`delfin-agent audit verify`")
+                     f"{where} ({shown}{more}) -- a finding this version "
+                     "cannot read, so it cannot be called clean\n"
+                     "`delfin-agent audit verify` names them")
     if bounded and since:
         return Layer("audit_log", "audit log", DEGRADED,
                      f"{where} is writable, verified since the checkpoint at "
@@ -456,7 +528,8 @@ def format_posture(layers: list[Layer], *, header: str = "") -> str:
     width = max((len(l.label) for l in layers), default=0)
     for layer in layers:
         mark = {ACTIVE: "active", DEGRADED: "DEGRADED",
-                UNAVAILABLE: "UNAVAILABLE"}.get(layer.state, layer.state)
+                UNAVAILABLE: "UNAVAILABLE",
+                TAMPERED: "TAMPERED"}.get(layer.state, layer.state)
         lines.append(f"{layer.label:<{width}}  {mark:<12} {layer.detail}")
     missing = missing_required(layers)
     lines.append("")
@@ -666,6 +739,10 @@ _FIXES = {
 
 
 def _fix_for(layer: Layer) -> str:
+    if layer.key == "audit_log" and layer.state == TAMPERED:
+        return ("run `delfin-agent audit verify` to see the line it names; "
+                "if you can explain the change, rotate that log away (the "
+                "writer starts a fresh chain) -- do not edit it back")
     return _FIXES.get(layer.key, "see `delfin-agent security posture`")
 
 
@@ -693,7 +770,8 @@ def _record_exception(missing: list[Layer], source: str, *, log: bool) -> None:
 
 
 __all__ = [
-    "LAYERS", "ACTIVE", "DEGRADED", "UNAVAILABLE", "SETTING", "Layer",
+    "LAYERS", "ACTIVE", "DEGRADED", "UNAVAILABLE", "TAMPERED", "SETTING",
+    "Layer",
     "posture", "posture_report", "format_posture", "missing_required",
     "start_refusal", "source_of_this_process", "exceptions_in_settings",
 ]

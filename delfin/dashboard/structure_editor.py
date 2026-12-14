@@ -32,6 +32,7 @@ import time
 from pathlib import Path
 
 import ipywidgets as widgets
+from delfin.dashboard.manta_toggles import determinism_dropdown, manta2_rebuild_dropdown
 
 
 from . import climb as _climb
@@ -874,14 +875,15 @@ def _manta_gif_src():
     _MANTA_GIF_SRC_CACHE = src
     return src
 
-def _manta_best_env(charge, construction="champion", method="gfn2", rank=True):
+def _manta_best_env(charge, construction="champion", method="gfn2", rank=True, manta2=False):
     """Env for the chosen construction config + GFN2 energy ranking, GFN2 charge
     from the SMILES. construction: 'champion' (full SHIP-31 rich + KAPPA4 reach,
     DEFAULT/maximum richness) | 'builder' (lean core + reach) | 'default' (legacy)."""
     # ONE definition shared with delfin-manta (cli_manta.construction_env): champion
-    # flags, extra env, master switches, rank + charge.  A hand-kept copy here is how
-    # landing 5 once reached the CLI only.
-    return _manta_construction_env(construction, rank=rank, method=method, charge=charge)
+    # flags, extra env, master switches, rank + charge, MANTA2 rebuild.  A hand-kept
+    # copy here is how landing 5 once reached the CLI only.
+    return _manta_construction_env(construction, rank=rank, method=method, charge=charge,
+                                   manta2=manta2)
 
 
 # Power-user knobs (construction / seeds / confs-per-isomer / rank-method /
@@ -898,7 +900,7 @@ _MANTA_OPT_MAP = {'No': -1, 'Top 5': 5, 'Top 10': 10, 'Top 20': 20, 'All': 0}
 
 
 def _manta_button_kwargs(*, rank_sel='No', quality='extreme', seeds=60, max_iso=0,
-                         opt_sel='No', spin='auto', det='On'):
+                         opt_sel='No', spin='auto', det='On', manta2='Off'):
     """MANTA settings row -> keyword arguments of the build (widget-free).
 
     The defaults are the widget defaults, so ``_manta_button_kwargs()`` is exactly
@@ -919,6 +921,8 @@ def _manta_button_kwargs(*, rank_sel='No', quality='extreme', seeds=60, max_iso=
         # Determinism toggle (default On) -> byte-identical, IDENTICAL to the CLI
         # and the development loop (ship = validate).  Off = non-deterministic embed.
         deterministic=(det == 'On'),
+        # MANTA2 rebuild toggle (default Off) -> delfin-manta --manta2-rebuild.
+        manta2_rebuild=(manta2 == 'On'),
         # construction always champion + power-user knobs CLI-only -> pinned here
         **_MANTA_DASH_DEFAULTS,
     )
@@ -932,7 +936,7 @@ from delfin.common.manta_build import optimise_top as _manta_opt_top  # noqa: E4
 def _run_smiles_build(cleaned_data, *, quick, apply_uff, rank=False, quality_mode=None,
                       seeds_override=None, max_isomers=None, opt_topn=None,
                       construction=None, method="gfn2", num_confs=None, collapse=None,
-                      spin="auto", deterministic=True):
+                      spin="auto", deterministic=True, manta2_rebuild=False):
     """The whole SMILES build behind the Convert / Quick / MANTA buttons, without any widget.
 
     Module level so it runs headless: the button worker calls it, and so does the
@@ -955,7 +959,7 @@ def _run_smiles_build(cleaned_data, *, quick, apply_uff, rank=False, quality_mod
     # construction env applies ONLY for MANTA (construction set); the plain
     # convert/build-complex buttons pass construction=None -> unchanged behaviour.
     _best_env = (_manta_best_env(_chg, construction=construction, method=method,
-                                 rank=rank) if construction else {})
+                                 rank=rank, manta2=manta2_rebuild) if construction else {})
     try:
         # MANTA builds the whole string, dots included, exactly as delfin-manta
         # and the development loop do; only Quick and Convert build the parts apart.
@@ -21306,18 +21310,13 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 'GFN2 ground state (parity-correct for open-shell TM). Or FIX it (1=singlet, 2=doublet, '
                 '3=triplet, ...) when you know the state. NOTE: GFN2 spin energetics for TM are '
                 'approximate -> set it explicitly for accuracy.')
-    manta_det = widgets.Dropdown(
-        options=['On', 'Off'], value='On',
-        description='Determinism:', style={'description_width': 'initial'},
-        layout=widgets.Layout(width='160px'),
-        tooltip='DETERMINISTIC construction (DEFAULT On) — byte-identical, reproducible ensemble, '
-                'IDENTICAL to what the CLI and the development loop build (ship = validate). '
-                'Off = non-deterministic embedding (racy frame count; only for exploring extra '
-                'ETKDG variety). Keep On for a stable, reproducible isomer–conformer ensemble.')
+    manta_det = determinism_dropdown()
+    manta_m2 = manta2_rebuild_dropdown()
     manta_settings_row = widgets.VBox([
         widgets.HTML("<b style='color:#1FA9C0'>MANTA settings</b> "
                      "<span style='color:#888;font-size:90%'>— isomer–conformer ensemble</span>"),
-        widgets.HBox([manta_quality, manta_seeds, manta_max_iso, manta_rank, manta_opt, manta_spin, manta_det],
+        widgets.HBox([manta_quality, manta_seeds, manta_max_iso, manta_rank, manta_opt, manta_spin, manta_det,
+                      manta_m2],
                      layout=widgets.Layout(grid_gap='12px', flex_flow='row wrap', align_items='center', width='100%')),
     ], layout=widgets.Layout(border='1px solid #d0e7ec', padding='8px', margin='4px 0'))
 
@@ -22091,7 +22090,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                                  quality_mode=None, seeds_override=None,
                                  max_isomers=None, opt_topn=None, construction=None,
                                  method="gfn2", num_confs=None, collapse=None, spin="auto",
-                                 deterministic: bool = True):
+                                 deterministic: bool = True, manta2_rebuild: bool = False):
         # What is in the box wins whenever it is a SMILES.
         #
         # The quick conversion remembers the SMILES it last built, so that
@@ -22153,7 +22152,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 quality_mode=quality_mode, seeds_override=seeds_override,
                 max_isomers=max_isomers, opt_topn=opt_topn, construction=construction,
                 method=method, num_confs=num_confs, collapse=collapse, spin=spin,
-                deterministic=deterministic)
+                deterministic=deterministic, manta2_rebuild=manta2_rebuild)
 
             schedule_ui_update(
                 _apply_smiles_conversion_result,
@@ -22181,7 +22180,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         _start_smiles_conversion(**_manta_button_kwargs(
             rank_sel=manta_rank.value, quality=manta_quality.value,
             seeds=manta_seeds.value, max_iso=manta_max_iso.value,
-            opt_sel=manta_opt.value, spin=manta_spin.value, det=manta_det.value))
+            opt_sel=manta_opt.value, spin=manta_spin.value, det=manta_det.value,
+            manta2=manta_m2.value))
 
     def handle_weddell_check(button):
         # Read-only: the structure on screen (and the stepper's ensemble when it
