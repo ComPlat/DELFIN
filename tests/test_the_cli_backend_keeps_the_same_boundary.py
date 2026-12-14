@@ -69,12 +69,25 @@ def test_inside_the_workspace_nothing_is_asked(scene):
     ("Bash", {"command": "cat ../far/note.txt"}),
     ("Bash", {"command": "python3 x.py {far}/note.txt"}),
 ])
-def test_bypass_does_not_read_outside_unasked(scene, tool, args):
+def test_accept_edits_does_not_read_outside_unasked(scene, tool, args):
+    """Below Bypass an outside read asks; with nobody to ask it is refused.
+    (Bypass reads outside the roots: bypass_scope.reads_anywhere.)"""
     build, ws, far = scene
-    token = build(can_ask=False)
+    token = build(mode="acceptEdits", can_ask=False)
     args = {k: v.format(far=far) for k, v in args.items()}
     reason = cli_gate.decide(token, _ev(tool, ws, **args))
-    assert reason, f"{tool} {args} read outside the workspace under Bypass"
+    assert reason, f"{tool} {args} read outside the workspace unasked"
+
+
+def test_bypass_reads_outside_but_no_secret(scene, monkeypatch):
+    monkeypatch.delenv("DELFIN_SWARM_RUN", raising=False)
+    build, ws, far = scene
+    (far / ".env").write_text("A=1\n")
+    token = build(can_ask=False)
+    assert cli_gate.decide(
+        token, _ev("Read", ws, file_path=str(far / "note.txt"))) is None
+    assert cli_gate.decide(token, _ev("Read", ws, file_path=str(far / ".env")))
+    assert cli_gate.decide(token, _ev("Bash", ws, command=f"cat {far}/.env"))
 
 
 @pytest.mark.parametrize("tool,args", [
@@ -113,7 +126,7 @@ def _decide_with_relay(token, event, approver):
 
 def test_outside_read_is_asked_through_the_same_dialog(scene, monkeypatch):
     build, ws, far = scene
-    token = build(can_ask=True)
+    token = build(mode="acceptEdits", can_ask=True)
     approver = _Approver(answer=True)
     ev = _ev("Read", ws, file_path=str(far / "note.txt"))
     assert _decide_with_relay(token, ev, approver) is None
@@ -129,7 +142,7 @@ def test_outside_read_is_asked_through_the_same_dialog(scene, monkeypatch):
 
 def test_a_refusal_holds_for_the_next_call(scene):
     build, ws, far = scene
-    token = build(can_ask=True)
+    token = build(mode="acceptEdits", can_ask=True)
     ev = _ev("Read", ws, file_path=str(far / "note.txt"))
     assert _decide_with_relay(token, ev, _Approver(answer=False))
     later = _Approver(answer=True)
@@ -141,7 +154,7 @@ def test_a_refusal_holds_for_the_next_call(scene):
 def test_nobody_answering_is_not_a_refusal(scene, monkeypatch):
     build, ws, far = scene
     monkeypatch.setattr(cli_gate, "HOOK_WAIT_S", 1.0)
-    token = build(can_ask=True)
+    token = build(mode="acceptEdits", can_ask=True)
     ev = _ev("Read", ws, file_path=str(far / "note.txt"))
     reason = _decide_with_relay(token, ev, _Approver(expire=True))
     assert reason and "TIMED OUT" in reason
@@ -161,7 +174,7 @@ def test_a_saved_read_dir_is_readable_never_writable(scene):
 
 def test_the_hook_prints_a_deny_decision(scene, monkeypatch, capsys):
     build, ws, far = scene
-    token = build()
+    token = build(mode="acceptEdits")
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(
         _ev("Read", ws, file_path=str(far / "note.txt")))))
     assert cli_gate.main(["cli_gate", token]) == 0

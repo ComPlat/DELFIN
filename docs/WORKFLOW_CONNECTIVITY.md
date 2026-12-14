@@ -131,7 +131,7 @@ would miss it, which is how two of these were once reported as unused.
 | `multiplicity_red3` | own name | `delfin/cli.py`, `delfin/co2/chain_setup.py`, `delfin/common/control_validator.py` |
 | `BrokenSym_red3` | own name | `delfin/co2/chain_setup.py`, `delfin/common/control_validator.py` |
 | `OCCUPIER_method` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/copy_helpers.py`, `delfin/occupier.py` (+6 more) |
-| `OWN_TREE_PURE_WINDOW` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/occupier_auto.py`, `delfin/workflow_connectivity.py` |
+| `OWN_TREE_PURE_WINDOW` | own name | `delfin/agent/scrub.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/occupier_auto.py` (+1 more) |
 | `OWN_progressive_from` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/occupier_auto.py`, `delfin/workflow_connectivity.py` |
 | `fob_equal_weights` | own name | `delfin/common/control_validator.py`, `delfin/occupier_flat_extraction.py`, `delfin/workflow_connectivity.py` |
 | `OCCUPIER_compare` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/config_manager.py`, `delfin/tools/workflows.py` (+1 more) |

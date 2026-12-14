@@ -195,6 +195,7 @@ _KINDS = {
     "test_tamper":    ("🧪", "Failing test edited"),
     "shell_write_unasked": ("🧪", "Write by a delegate that edits no file"),
     "shell_write_unresolved": ("🧭", "Write to a path the boundary check could not place"),
+    "shell_read_unresolved": ("🧭", "Read of a path the boundary check could not place"),
     # Locked scope: the folder IS the promise, so each way out is named.
     "locked_scope_read":    ("🔒", "Locked scope: read outside the folder"),
     "locked_scope_bash":    ("🔒", "Locked scope: command outside the folder"),
@@ -210,6 +211,11 @@ _KINDS = {
     # The administrator's managed policy (managed_policy.py).
     "managed_policy_deny": ("🏛", "Refused by the managed policy"),
     "managed_policy_ask":  ("🏛", "Asked by the managed policy"),
+    # A rule matcher that raised: the call was refused because no rule
+    # could be checked (fail closed, api_client).
+    "managed_policy_unchecked": ("🏛", "Refused: managed policy could not be checked"),
+    "only_allow_unchecked":     ("🏛", "Refused: allow-only rules could not be checked"),
+    "secret_link_unchecked":    ("🔑", "Refused: secret link could not be checked"),
     # MCP dispatch bypasses the native executor, so its refusals are their
     # own kinds.
     "plan_mode_mcp":     ("📝", "Plan mode: MCP tool refused"),
@@ -233,6 +239,11 @@ _KINDS = {
     "classifier_allow":  ("✅", "Action classifier allowed an unasked command (no isolation)"),
     "classifier_error":  ("⚠️", "Action classifier gave no verdict"),
     "classifier_held":   ("⏸️", "Held: watcher could not judge, nobody to ask"),
+    # The second opinion's own set-up raised: a leaving action asks/waits.
+    "classifier_unchecked": ("⚠️", "Action classifier could not be consulted"),
+    # A switch or a location a guard reads could not be read: it closes.
+    "caged_setting_unchecked": ("🧱", "Caged command asked: its setting could not be read"),
+    "answer_room_unknown": ("🔐", "An answer room could not be located: closed"),
     # Bypass with no classifier at all: a publish/upload/drop held.
     "classifier_absent_hold": ("⏸️", "Held: no action classifier in this bypass session"),
     # Off the auto-allow list, no isolation layer, nobody to ask.
