@@ -135,22 +135,70 @@ def _capture_attention(monkeypatch):
         monkeypatch.setattr(landing_state.time, "time", lambda: NOW)
 
 
+def _tiny_repo(path: Path, *, advance: bool = False) -> str:
+    """A real one-commit repository; returns its HEAD sha.
+
+    The stage's own head comparison (``stages._land_test_wanted``) is what keeps
+    a recorded refusal from being re-measured every tick. It can only be
+    satisfied by a *REAL* HEAD that matches the record, so the fixture builds a
+    real repository rather than a fake sha. ``advance=True`` adds a commit to
+    an existing repository, standing in for the lander pushing new work.
+    """
+    path.mkdir(parents=True, exist_ok=True)
+    if not (path / ".git").exists():
+        for args in (["init", "-q", "-b", "main"],
+                     ["config", "user.email", "t@example.org"],
+                     ["config", "user.name", "t"],
+                     ["commit", "-q", "--allow-empty", "-m", "c"]):
+            subprocess.run(["git", *args], cwd=path, check=True, capture_output=True)
+    elif advance:
+        subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "c2"],
+                       cwd=path, check=True, capture_output=True)
+    out = subprocess.run(["git", "rev-parse", "HEAD"], cwd=path,
+                         check=True, capture_output=True, text=True)
+    return out.stdout.strip()
+
+
+def _write_record(d: Path, tid: str, result: dict, *, age_h=None,
+                  held=True, record_head=None):
+    """Write ``<tid>.landtest_result.json`` and the held-lander markers for the
+    worktree's CURRENT head."""
+    head = _tiny_repo(d / f"{tid}-wt")
+    rec = dict(result)
+    rec["head"] = record_head if record_head is not None else head
+    rp = d / f"{tid}.landtest_result.json"
+    rp.write_text(json.dumps(rec, indent=1, sort_keys=True) + "\n")
+    when = NOW - (age_h if age_h is not None else 30.0) * 3600
+    os.utime(rp, (when, when))
+    if held:
+        from delfin.agent.swarm import landcheck
+        findings = [str(x) for x in rec.get("findings") or []]
+        key = hashlib.sha256("\n".join(findings).encode()).hexdigest()[:16]
+        (d / f"{tid}.landtest_seen").write_text(
+            " ".join([key] * (landcheck.MAX_RESUMES + 1)) + "\n")
+        served = hashlib.sha256(
+            (str(rec.get("head") or "") + "\n" + "\n".join(findings)).encode()
+        ).hexdigest()[:16]
+        (d / f"{tid}.landtest_served").write_text(served + "\n")
+    return rec
+
+
 def _member(root: Path, run: str, tid: str, *, alive=False, final=False,
-            result=None, age_h=None, held=True):
+            result=None, age_h=None, held=True, record_head=None):
     """Write one member's run dir exactly as the incident left it.
 
-    No worktree is created on purpose: a member whose worktree is gone is
-    one of the recorded shapes, and the reader must treat an unknowable
-    head as a match (``_head_of`` -> "") rather than as a reason to stay
-    silent. The head-matching branch against a live worktree is covered by
-    ``test_a_record_for_a_head_the_branch_has_left_is_shown_not_alerted``.
+    The member gets a real worktree whose HEAD is stamped into the land-test
+    record, plus (``held=True``) the markers of a lander whose self-check
+    resumes are spent: ``landtest_seen`` holding the findings key
+    ``MAX_RESUMES + 1`` times. Without both, the stage would either start a
+    *new* duty or resume the member inside the same tick -- and since the
+    tick's landing reader runs after ``stages.advance``, the member would be
+    alive again by the time the reader looked, so the alert would correctly
+    not fire and the test's outcome would depend on host capacity. That is
+    not the shape the incident measured: the incident is a HELD, DEAD lander.
 
-    ``held=True`` writes the land-test markers of a lander whose
-    self-check resumes are spent (``landtest_seen`` holding the findings
-    key ``MAX_RESUMES + 1`` times). Without them the stage would *resume*
-    the member during the same tick, the member would be alive again by
-    the time the landing reader runs, and the test's outcome would depend
-    on host capacity -- which is not the shape the incident measured.
+    ``record_head`` overrides the sha written into the record, to build a
+    record for a head the branch has since left.
     """
     d = root / run
     d.mkdir(parents=True, exist_ok=True)
@@ -162,18 +210,11 @@ def _member(root: Path, run: str, tid: str, *, alive=False, final=False,
     os.utime(log, (stamp, stamp))
     if final:
         (d / f"{tid}.final").write_text("final\n")
+    wt = d / f"{tid}-wt"
+    _tiny_repo(wt)
     if result is not None:
-        rp = d / f"{tid}.landtest_result.json"
-        rp.write_text(json.dumps(result, indent=1, sort_keys=True) + "\n")
-        when = NOW - (age_h or 30.0) * 3600
-        os.utime(rp, (when, when))
-        if held:
-            from delfin.agent.swarm import landcheck, stages
-            findings = list(result.get("findings") or [])
-            key = hashlib.sha256("\n".join(findings).encode()).hexdigest()[:16]
-            (d / f"{tid}.landtest_seen").write_text(
-                " ".join([key] * (landcheck.MAX_RESUMES + 1)) + "\n")
-    wt = ""
+        _write_record(d, tid, result, age_h=age_h, held=held,
+                      record_head=record_head)
     if alive:
         pid, fp = _a_live_pid()
     else:
@@ -181,7 +222,7 @@ def _member(root: Path, run: str, tid: str, *, alive=False, final=False,
     st = wave.load_state(run)
     st.setdefault("agents", {})[tid] = {
         "pid": pid, "proc_start": fp, "log": str(log), "started": stamp,
-        "worktree": wt, "branch": f"wave/{run}/{tid}", "resumes": 1,
+        "worktree": str(wt), "branch": f"wave/{run}/{tid}", "resumes": 1,
         "task": {"id": tid, "base": "main", "brief": "b"}}
     st["driven"] = True
     st["stages"] = True
@@ -335,20 +376,18 @@ def test_a_new_head_re_raises(waves, capsys):
     # The lander commits: the branch moves, the duty runs again, and the new
     # head is refused in turn. The tick must speak again.
     d = waves / "w301"
-    (d / "zz-land.landtest_result.json").write_text(
-        json.dumps(_refused_record(head=_HEAD2,
-                                   findings=["not red on the base: tests/test_new.py::t2"]))
-        + "\n")
+    new_head = _tiny_repo(d / "zz-land-wt", advance=True)
+    _write_record(d, "zz-land",
+                  _refused_record(findings=["not red on the base: tests/test_new.py::t2"]),
+                  age_h=0.0)
     rc, out = _cli(capsys, "tick")
     assert rc == 0 and out["landing_refusals"] == 1, out
     items = _refused_items("w301")
     assert len(items) == 1, BOX
-    # The reader names the new head's classes; the branch's head is
-    # unknowable here (no worktree), so the record's head is a match.
     rc, st = _cli(capsys, "status", "w301")
     row = next(m for m in st["members"] if m["id"] == "zz-land")
     assert row["landing"]["state"] == "refused", row["landing"]
-    assert row["landing"]["head"] == _HEAD2[:12], row["landing"]
+    assert row["landing"]["head"] == new_head[:12], row["landing"]
     assert row["landing"]["classes"] == ["not-red-on-base"], row["landing"]
 
 
@@ -374,22 +413,19 @@ def test_a_defective_result_file_is_not_read_as_clean(waves, capsys):
 
 
 def test_a_record_for_a_head_the_branch_has_left_is_shown_not_alerted(
-        waves, capsys, tmp_path):
+        waves, capsys, monkeypatch):
     """A record for an older head means the stage still owes a re-measure:
     visible in status, silent in the inbox (the held-lander stall reader
-    owns the case where the stage cannot pay that debt)."""
-    d = _member(waves, "w308", "zz-land", result=_refused_record(), age_h=2.0)
-    # A real worktree at a head the record does not name.
-    wt = d / "zz-land-wt"
-    wt.mkdir()
-    for args in (["init", "-q", "-b", "main"],
-                 ["config", "user.email", "t@example.org"],
-                 ["config", "user.name", "t"], ["commit", "-q", "--allow-empty",
-                                                "-m", "c"]):
-        subprocess.run(["git", *args], cwd=wt, check=True, capture_output=True)
-    st = wave.load_state("w308")
-    st["agents"]["zz-land"]["worktree"] = str(wt)
-    wave._save_state("w308", st)
+    owns the case where the stage cannot pay that debt). The duty starter
+    is stubbed so the stage's own re-measure attempt -- not this package's
+    subject -- spawns nothing."""
+    d = _member(waves, "w308", "zz-land", result=_refused_record(), age_h=2.0,
+                record_head=_HEAD)
+    from delfin.agent.swarm import stages
+    monkeypatch.setattr(
+        stages, "_start_land_test",
+        lambda run, tid, wt, base: {"id": tid, "did": "land-test started",
+                                    "why": "stubbed in this test"})
 
     rc, out = _cli(capsys, "status", "w308")
     assert rc == 0
