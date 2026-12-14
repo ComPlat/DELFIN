@@ -485,6 +485,14 @@ class TerminalAgentDialog:
                     else self.transcript.theme.red(f"  {msg}"))
                 self._apply(req, self._allow(req))
                 return
+            if key == "s":
+                ok, msg = self.broker.allow_for_session(
+                    tc.session_pattern(req, suggestion))
+                self.transcript.chrome(
+                    self.transcript.theme.cyan(f"  {msg}") if ok
+                    else self.transcript.theme.red(f"  {msg}"))
+                self._apply(req, self._allow(req))
+                return
             if key in ("A", "k"):
                 pattern = (self.broker.exact_pattern(req.command) if key == "A"
                            else suggestion)
