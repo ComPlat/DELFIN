@@ -168,3 +168,67 @@ def test_the_panel_paints_the_markup_a_page_is_given():
     assert panes[-1].value != "<i>sentinel</i>", (
         "pressing 'Check this host' did not repaint the report")
     assert "Traceback" not in panes[-1].value, panes[-1].value[:400]
+
+
+def test_an_accepted_missing_layer_is_named_in_the_report(monkeypatch):
+    """A gap the person's settings accept is drawn as accepted, and named.
+
+    The panel's verdict has two halves: what refuses an unattended run, and --
+    when the settings carry exceptions -- which missing layers the person has
+    already accepted. The second half is a separate conditional, so dropping it
+    leaves a report that reads "no layer refuses" while a layer is in fact
+    missing and only excused by a setting. Nothing else in the panel would say
+    so, and the refusal the product decides with is unchanged.
+
+    An input that would make this fail: settings that accept a missing layer,
+    with the accepted-exceptions line no longer drawn.
+    """
+    import ipywidgets as widgets
+
+    from delfin.agent import security_posture as sp
+    from delfin.dashboard import posture_panel
+
+    # A host state the module itself can describe, so the rows stay real: the
+    # fixture only decides which layer is absent and which exception is set.
+    layers = [
+        sp.Layer(key="credential_isolation", label="credential isolation",
+                 state="unavailable", detail="no cage", required=True),
+    ]
+    monkeypatch.setattr(sp, "posture", lambda *a, **k: layers, raising=True)
+    monkeypatch.setattr(sp, "source_of_this_process", lambda *a, **k: "",
+                        raising=True)
+    monkeypatch.setattr(sp, "exceptions_in_settings",
+                        lambda *a, **k: ["credential_isolation"], raising=True)
+
+    box = posture_panel.build()
+    panes = [w for w in _walk(box) if isinstance(w, widgets.HTML)]
+    report = panes[-1].value
+
+    assert "credential_isolation" in report or "credential isolation" in report, (
+        "the accepted layer is not named in the report\n" + report[:600])
+    assert "Your settings accept" in report, (
+        "the report no longer says a missing layer is EXCUSED by a setting -- a "
+        "person reads a bare refusal, or a bare pass, with no sign that their "
+        "own settings are what allow it\n" + report[:800])
+
+
+def test_the_report_does_not_invent_an_exception_that_is_not_set(monkeypatch):
+    """The control: with no exceptions set, the accepted half is not drawn."""
+    import ipywidgets as widgets
+
+    from delfin.agent import security_posture as sp
+    from delfin.dashboard import posture_panel
+
+    monkeypatch.setattr(sp, "posture", lambda *a, **k: [], raising=True)
+    monkeypatch.setattr(sp, "source_of_this_process", lambda *a, **k: "",
+                        raising=True)
+    monkeypatch.setattr(sp, "exceptions_in_settings", lambda *a, **k: [],
+                        raising=True)
+
+    box = posture_panel.build()
+    panes = [w for w in _walk(box) if isinstance(w, widgets.HTML)]
+    report = panes[-1].value
+
+    assert "Your settings accept" not in report, (
+        "the report claims a setting accepts something no setting accepts\n"
+        + report[:800])
