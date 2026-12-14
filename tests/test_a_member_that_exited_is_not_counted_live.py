@@ -408,3 +408,184 @@ def test_control_a_liveness_ask_never_takes_an_exit_status(waves):
         if child.poll() is None:
             child.kill()
             child.wait()
+
+
+def test_a_zombie_owned_by_another_process_is_not_live(waves, monkeypatch):
+    """The liveness half where ``exited_child`` CANNOT answer: not our child.
+
+    ``exited_child`` asks the kernel about THIS process's own children, and
+    the kernel refuses every other relation with ``ECHILD``. A zombie whose
+    parent is somebody else -- the shape of a member started by a launcher
+    that has since moved on -- therefore falls through to the state letter,
+    and that letter is the only fact that can answer it (``proc_identity``
+    line ``alive``'s ``return False`` on an ended state).
+
+    Measured on this tree (2026-12-14): the grandchild below is state ``Z``
+    with its real parent still running; ``exited_child`` is ``False`` for it
+    and ``state`` is ``"Z"``. With the state-letter branch mutated to answer
+    "live", ``wave.alive`` reports the zombie as live -- and that is a member
+    the resume loop would wait on forever.
+
+    A real grandchild is started (a real ``fork`` held unreaped by a real
+    child), so nothing here is faked: only the parentage is what it is.
+    """
+    from delfin.agent import proc_identity
+
+    holder = r'''
+import os, sys, time
+g = os.fork()
+if g == 0:
+    os._exit(7)
+with open(sys.argv[1], "w") as fh:
+    fh.write(str(g))
+time.sleep(60)
+'''
+    target = waves["root"].parent / "grandchild.pid"
+    proc = subprocess.Popen([sys.executable, "-c", holder, str(target)],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        deadline = time.time() + 20
+        gpid = None
+        while time.time() < deadline:
+            if target.exists():
+                try:
+                    gpid = int(target.read_text().strip())
+                    break
+                except (OSError, ValueError):
+                    pass
+            time.sleep(0.02)
+        assert gpid, "the holder never wrote its child's pid"
+        state = _wait_ended(gpid)
+        assert state == "Z", (
+            f"expected an uncollected zombie, kernel state {state!r}")
+
+        # The premise this test rests on: the kernel WILL not answer for a pid
+        # that is not our child, so the state letter is the only answer left.
+        assert _unreaped_child_of_mine(gpid) is False, (
+            "the grandchild is this process's own child; the case is not set up")
+        assert proc_identity.exited_child(gpid) is False, (
+            "exited_child answered for a pid that is not this process's child")
+
+        assert wave.alive(gpid) is False, (
+            f"a zombie owned by another process answered live (pid {gpid}); "
+            f"a resume would wait on it forever")
+        assert wave.member_alive({"pid": gpid}) is False, (
+            "the member record of another process's zombie answered live")
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def test_a_pid_the_kernel_refuses_to_answer_about_is_not_live(waves):
+    """The ``except OSError`` arm of ``exited_child``: a refusal is not a yes.
+
+    ``waitid(P_PID, ..)`` raises ``EINVAL`` for a pid that is not positive --
+    measured on this tree (2026-12-14): pid ``0`` (the caller's own process
+    group) and pid ``-1`` (every child) both raise ``OSError errno=22``. The
+    arm answers ``False`` ("not an exited child of mine"), which is the
+    fail-closed answer: it makes ``ended`` fall through to the state letter
+    instead of claiming an ended child it cannot see.
+
+    Mutated to answer "yes", the arm would make ``ended`` true for every
+    such pid, and ``wave.alive`` would report a RUNNING process-group leader
+    as not live. That is the dangerous direction: the tick would relaunch a
+    member that is still working.
+
+    The callers are the product's own liveness question, ``wave.alive``,
+    which normalises a non-positive pid to "not live" -- so this pins the
+    arm's answer at the helper that holds it AND at the entry point every
+    consumer uses.
+    """
+    from delfin.agent import proc_identity
+
+    for pid in (0, -1):
+        try:
+            os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT | os.WNOHANG)
+        except OSError as exc:
+            assert exc.errno == 22, (
+                f"pid {pid} raised errno {exc.errno}, not the EINVAL the arm "
+                f"is written for")
+        else:
+            pytest.fail(f"the kernel answered for pid {pid}; the arm is "
+                        f"not reachable that way on this host")
+        # The arm itself: a refusal by the kernel is "not my exited child".
+        assert proc_identity.exited_child(pid) is False, (
+            f"exited_child({pid}) claimed an ended child the kernel refused "
+            f"to report; ended() then answers for a pid it cannot see")
+        # And the fail direction the arm protects: a refusal must NOT be
+        # reported as an ended process by the helper built on it.
+        assert proc_identity.ended(pid) is False, (
+            f"ended({pid}) reported an ended process off a refused waitid")
+
+
+def test_a_chain_step_whose_runner_is_a_strangers_zombie_reads_interrupted(
+        tmp_path, monkeypatch):
+    """The state letter answers where ``exited_child`` cannot, through the product.
+
+    ``test_a_zombie_owned_by_another_process_is_not_live`` pins the helper
+    ``wave.alive`` uses. The OTHER entry point that asks about a pid is the
+    chain: ``chain_liveness.runner_liveness`` asks ``proc_identity.alive``
+    (with the fingerprint, host and pid namespace), which is a different
+    function from ``proc_identity.ended`` and reaches the state-letter branch
+    directly.
+
+    Measured on this tree (2026-12-14): a zombie whose parent is another
+    process has state ``Z``; ``proc_identity.alive`` answers ``False`` and the
+    chain says the step was interrupted. With that branch mutated to "live",
+    the chain reads ``RUNNING`` for a step nobody is running -- so a resume is
+    never offered, and the person waits on a dead step.
+
+    The step is a real ``ChainState`` step (the product's own object), and the
+    answer is ``runner_liveness``'s, not a helper's.
+    """
+    from delfin.agent import proc_identity
+    from delfin.tools import chain_liveness as cl
+    from delfin.tools import chain_state as cs
+
+    holder = r'''
+import os, sys, time
+g = os.fork()
+if g == 0:
+    os._exit(7)
+with open(sys.argv[1], "w") as fh:
+    fh.write(str(g))
+time.sleep(60)
+'''
+    target = tmp_path / "grandchild.pid"
+    proc = subprocess.Popen([sys.executable, "-c", holder, str(target)],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        deadline = time.time() + 20
+        gpid = None
+        while time.time() < deadline:
+            if target.exists():
+                try:
+                    gpid = int(target.read_text().strip())
+                    break
+                except (OSError, ValueError):
+                    pass
+            time.sleep(0.02)
+        assert gpid, "the holder never wrote its child's pid"
+        assert _wait_ended(gpid) == "Z", "the grandchild is not a zombie"
+        # The premise: not our child, so only the state letter can answer.
+        assert proc_identity.exited_child(gpid) is False, (
+            "the grandchild is this process's child; the case is not set up")
+        fingerprint = proc_identity.process_start(gpid)
+        assert fingerprint, "a zombie still has a readable start time"
+
+        chain = cs.ChainState.create(name="demo", work_dir=tmp_path)
+        chain.add_step("xtb_opt", "xtb_opt", params={"charge": 0})
+        chain.steps[0].mark_submitted("local", runner={
+            "pid": gpid, "start": fingerprint,
+            "host": __import__("socket").gethostname(),
+            "pid_ns": cl._pid_namespace()})
+        chain.save()
+        alive, why = cl.runner_liveness(chain.steps[0])
+        assert alive == cl.GONE, (
+            f"a chain step whose runner is another process's zombie read "
+            f"{alive!r} ({why!r}); a resume would never be offered")
+    finally:
+        proc.kill()
+        proc.wait()
