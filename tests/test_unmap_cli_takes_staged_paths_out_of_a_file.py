@@ -9,10 +9,11 @@ trees again.  That contract is fixed: these tests pin exactly it, because the
 caller cannot see inside and a silent change of behaviour is a user's input
 coming back rewritten.
 """
-import os
 import pathlib
 import subprocess
 import sys
+
+from conftest import child_env
 
 MAP_A = (
     "/src/mlip-envs/orca-mlips-venv=>/ssd/delfin_mlips_venv_111;"
@@ -38,9 +39,21 @@ SOURCE_INP = (
 )
 
 
-def _run(files, map_value, tmp_path):
-    env = dict(os.environ)
+def _env(tmp_path):
+    """The child's environment: ``child_env``'s private HOME plus the repo.
+
+    The child is ``python -m delfin.common.rewrite_inp_tool_paths``, so it
+    imports delfin and resolves the ``~/.delfin`` sinks at import time --
+    outside the suite's in-memory redirect, which stops at the process
+    boundary (see ``conftest.child_env``). Its own map is set by the caller.
+    """
+    env = child_env(tmp_path)
     env["PYTHONPATH"] = str(pathlib.Path(__file__).resolve().parents[1])
+    return env
+
+
+def _run(files, map_value, tmp_path):
+    env = _env(tmp_path)
     env.pop("DELFIN_STAGED_PATH_MAP", None)
     if map_value is not None:
         env["DELFIN_STAGED_PATH_MAP"] = map_value
@@ -128,8 +141,7 @@ def test_the_forward_direction_still_works_without_the_flag(tmp_path):
     """The flag is opt-in; the pre-run rewrite must keep its meaning."""
     inp = tmp_path / "source.inp"
     inp.write_text(SOURCE_INP)
-    env = dict(os.environ)
-    env["PYTHONPATH"] = str(pathlib.Path(__file__).resolve().parents[1])
+    env = _env(tmp_path)
     env["DELFIN_STAGED_PATH_MAP"] = MAP_A
 
     result = subprocess.run(
