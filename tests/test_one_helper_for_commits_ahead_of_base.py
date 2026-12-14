@@ -50,7 +50,14 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-PATCH = ROOT / "scratch" / "rvc-protected-files.patch"
+#: The patch is committed under ``tests/fixtures/`` on purpose: ``scratch/`` is
+#: gitignored (``.gitignore:178``), so a test reading it from there passes in the
+#: author's tree and errors in every clean checkout -- it would prove nothing
+#: about the branch. The operator still finds it at
+#: ``scratch/rvc-protected-files.patch`` as the brief asks; the copy here is the
+#: one this test reads, and ``test_the_shipped_patch_and_the_fixture_agree``
+#: holds the two identical.
+PATCH = Path(__file__).resolve().parent / "fixtures" / "rvc-protected-files.patch"
 
 #: The helper itself and the two files this branch may not edit. Everything
 #: else under ``swarm/`` must ask the helper.
@@ -178,6 +185,25 @@ def _patched_state(tree: Path) -> dict:
 # ---------------------------------------------------------------------------
 # 4. The protected callers, in a copy with the patch applied
 # ---------------------------------------------------------------------------
+
+def test_the_shipped_patch_and_the_fixture_agree():
+    """The fixture this suite reads is the patch the operator is given.
+
+    ``scratch/`` is gitignored, so the shipped copy is absent from every clean
+    checkout and cannot be the one a test depends on. It is still the file a
+    person applies, so the two must not drift: when the shipped copy is present
+    (the author's tree, or an operator's after ``git apply``) it must be
+    byte-identical to the fixture. When it is absent -- every CI checkout and
+    every real run -- the fixture alone is the record, and the other four tests
+    in this section still prove the routing end to end.
+    """
+    shipped = ROOT / "scratch" / "rvc-protected-files.patch"
+    assert PATCH.is_file(), f"the fixture is missing: {PATCH}"
+    if shipped.is_file():
+        assert shipped.read_bytes() == PATCH.read_bytes(), (
+            f"{shipped} and {PATCH} have drifted apart; copy the shipped patch "
+            "over the fixture (or the reverse) and commit both")
+
 
 @pytest.fixture
 def patched(tmp_path):
