@@ -1532,6 +1532,45 @@ that then runs without it is written to the audit log and recorded as a
 `posture_exception`, so an exception is findable afterwards rather than
 being a silent downgrade.
 
+### In bypass the cage decides (`bypass_cage`)
+
+In `bypassPermissions` under bubblewrap, the mounts hold what the shell
+gates refuse, whatever the spelling: writes only under the roots, the home
+secrets masked, every path under a write root that the secret deny globs
+name masked (`bypass_cage.secret_paths`; a file by `/dev/null`, a directory
+by an empty tmpfs), and the existing `.delfin` configuration bound
+read-only (`bypass_cage.readonly_configs`). The walk visits every directory
+(dependency trees, environments, caches, `.git` except `.git/objects`);
+nothing a command can create makes it skip one. A directory that holds
+files of HEAD is descended instead of masked, so a commit never records
+them as deleted. A file stays visible when it is in HEAD at the first
+cage of the process AND its bytes hash to that blob (a committed file can
+be read from the history anyway), or when it is a certificate bundle (below).
+A directory that cannot be listed is masked whole. The walk
+counts directories, not files; more than `WALK_DIR_LIMIT` refuse the
+command; the refusal names the way out (a mode that asks runs the command
+without the walk). Listings are reused while a directory's ctime (which
+`touch -d` cannot set) and mtime are unchanged and the ctime is older than
+two seconds; a bypass start warms the cache in a background thread. The
+ref store inside `.git` (`refs/`, `logs/`, `packed-refs`) is never masked.
+A source or documentation file (`.py`, `.js`, `.md`, ...) of HEAD, or new
+in a directory of HEAD, stays visible when changed (the agent edits, tests
+and commits its own credentials module); a real secret file has no such suffix. A
+certificate bundle is exempt only when made solely of CERTIFICATE blocks
+and comment lines. Every mask is built by `bypass_cage.bwrap_masks`; a
+part that cannot be built (a secret name on a fifo, a failing list) raises
+`CageIncomplete`, and the command is refused with one `isolation_missing`
+event (`bypass_cage.refusal`) instead of running with its secrets open.
+
+Landlock and Seatbelt cannot hide a path inside a write root without
+breaking every new file there. Where the workspace holds such secrets or
+configuration, a bypass start runs in `default` (`isolation_posture`,
+banner line) and a bypass command is refused with one event
+(`bypass_cage.unheld_by_layer`); a workspace without them runs as before.
+The text gates stay as the early, readable refusal;
+`tests/test_the_cage_decides_in_bypass.py` drives the holes, the attack
+batteries with the gates off, and every finding of the review.
+
 ## Where a decision is recorded
 
 Every refusal and every routed approval is recorded as a security event
@@ -1608,6 +1647,18 @@ users fall back to the unkeyed form, which they report as unverified.
 
 ## Residual risks
 
+- **Bypass: what the cage does not mask.** A secret-glob file outside the
+  write roots (bypass reads outside them by design) and the shell rc files
+  and tool tokens `unasked_read_kept` lists are held by the text gates only.
+  A secret created on the host WHILE a command runs is readable by that
+  command: the mounts are fixed when it starts. A `.delfin` configuration
+  file that does not exist yet can be created (`workspace_trust` withholds
+  an untrusted definition), and a repository a command creates itself gets
+  no read-only hooks. A secret committed to HEAD is not masked, since the
+  history holds it, and a secret written into a source file of HEAD
+  is source. `.github/**` stays writable so branch switches work. A
+  command that creates more than `WALK_DIR_LIMIT` directories makes every
+  later bypass command refuse until the tree is removed in a mode that asks.
 - **A log read is verified, but a log read long after the fact is verified
   against what is on disk then.** Every reader of the audit log goes through
   one scan, which returns the records and the `verify` verdict on the same

@@ -1034,7 +1034,8 @@ def _cmd_land_test(args: argparse.Namespace, land) -> int:
         print(f"  merged with current {args.base}: {merged.get('why')}")
     print(f"  self-check: {got.get('mutants_chosen', 0)} mutant(s), "
           f"{len(got.get('survived') or [])} survived; "
-          f"{len(got.get('not_red') or [])} added test(s) not red on the base; "
+          f"{len(got.get('not_red') or [])} added test(s) not red on the base "
+          f"(red on base: {got.get('red_on_base') or 'not judged'}); "
           f"{len(got.get('pins_lines') or [])} pinning line numbers; "
           f"{got.get('seconds')} s")
     for line in got.get("findings") or []:
