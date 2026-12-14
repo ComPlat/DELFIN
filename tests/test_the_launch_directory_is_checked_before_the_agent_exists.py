@@ -173,17 +173,16 @@ def test_uncommitted_work_is_counted_and_named(monkeypatch, tmp_path):
     assert "already_mine.txt" in report.render()
 
 
-def test_an_ephemeral_workspace_says_the_write_gate_is_inert(monkeypatch, tmp_path):
+def test_an_ephemeral_workspace_is_named_as_scratch(monkeypatch, tmp_path):
     # $HOME has to sit OUTSIDE /tmp here. pytest's tmp_path is itself under
     # /tmp, so a fake home inside it would make /tmp an ancestor of home and
     # the workspace would be refused as a forbidden root — which is correct
     # behaviour for that arrangement and simply not the case under test.
     monkeypatch.setattr(
         Path, "home", classmethod(lambda cls: Path("/nonexistent/home")))
-    # Under /tmp itself, not under tmp_path: the gate skips writes below the
-    # literal scratch roots only, and on a node with TMPDIR=/scratch pytest's
-    # tmp_path is not one of them -- the test then asserted a notice for a
-    # directory the gate rightly guards in full.
+    # Under /tmp itself, not under tmp_path: the notice names the literal
+    # scratch roots only, and on a node with TMPDIR=/scratch pytest's
+    # tmp_path is not one of them.
     import os
     import shutil
     import tempfile
@@ -197,7 +196,7 @@ def test_an_ephemeral_workspace_says_the_write_gate_is_inert(monkeypatch, tmp_pa
     codes = {f.code for f in report.findings}
     assert not report.refused
     assert "ephemeral_root" in codes, (
-        f"{scratch} is under /tmp, where writes skip the path gate")
+        f"{scratch} is under /tmp, scratch space the system may clear")
 
 
 def test_untrusted_definitions_are_reported_but_not_asked_about(monkeypatch,
