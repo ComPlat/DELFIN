@@ -66,7 +66,19 @@ class SwarmEntry:
 
 
 def _root() -> Path:
-    return Path.home() / ".delfin" / "swarm"
+    """``<state root>/swarm``: where the findings of every run are kept.
+
+    Through ``state_paths.state_root()``, the one function that decides where
+    DELFIN's state lives, so ``DELFIN_STATE`` moves the store with every other
+    one (measured on the base: with the variable set, a run's findings were
+    still written into the real home, beside the user's own runs). Registered
+    in ``state_paths.USER_STATE_RESOLVERS`` under this name, which is how the
+    suite and a benchmark attempt point it at their own copy -- a run's
+    fixture findings must neither be read back as a real run's nor be
+    archived over one.
+    """
+    from .state_paths import state_root
+    return state_root() / "swarm"
 
 
 def _check_run(run_id: str) -> str:
