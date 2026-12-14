@@ -15,7 +15,8 @@ are the product's own (`stages.py` counters read in the test), and both probes
 below reproduce them independently on the real entry point.
 
 **The land stage's remaining non-green item, and its reason.** Its record
-(`scratch/landtest/result.json`, latest, `head: c6e36b887`) is `ok: false` with one
+(`scratch/landtest/result.json`, from before the merge, `head: c6e36b887`) is
+`ok: false` with one
 entry in `not_red`:
 `test_a_clean_result_for_the_head_ends_the_hold_and_removes_the_marker`. That id is
 the file's **control case** and is meant to be green on both sides — it proves the
@@ -26,7 +27,7 @@ fresh fixture where the hold is armed, and that one is red on the base and green
 the branch. Everything else in the stage's record is clean: 6,973 tests,
 `duty_failures: 0`, `merged.ok: true`, and **9 of 9 mutants killed**.
 
-That record measured `c6e36b887`, where the product code and the test file are
+That record measured `c6e36b887`, where the product code and the test file were
 exactly what this commit leaves untouched: the only difference between that tree
 and this one is this report, so the stage's numbers hold for the code. Its next run
 judges the new tip and is the one a person reads.
@@ -35,7 +36,7 @@ judges the new tip and is the one a person reads.
 
 | item | decision | commit | reason (one line) |
 |---|---|---|---|
-| package `hd` (held lander) | **landed, from its arm `hd-a2`** — test: `tests/test_a_held_lander_is_said_once_and_escalated_after_its_deadline.py` (red on the base, green here); probes: `held-said-once`, `held-deadline-reaches-person` | `7cb4ed114` (arm), merged as `f8acc024d` | The integrator's report says *this should land*. Its own branch (`hd-int`, `adac0fde3`) also carries a full implementation of the same feature, so the two could not both land; the arm's was chosen on evidence (table below). |
+| package `hd` (held lander) | **landed, from its arm `hd-a2`** — test: `tests/test_a_held_lander_is_said_once_and_escalated_after_its_deadline.py` (red on the base, green here); probes: `held-said-once`, `held-deadline-reaches-person` | `7cb4ed114` (arm), merged as `f8acc024d`, then merged with `origin/main` as `122020bc3` | The integrator's report says *this should land*. Its own branch (`hd-int`, `adac0fde3`) also carries a full implementation of the same feature, so the two could not both land; the arm's was chosen on evidence (table below). |
 | `hd-int` (integrator branch) | **not merged** | — | Same file, same function: merging both redefines `_land_hold` twice. Against `hd-a2` it adds 2 dead helpers and a wrong number in the person-facing message (below), and its tests mostly call the new helper directly instead of the tick. |
 | `hd-a1` (arm) | **not taken — nothing in it** | — | `git log --oneline origin/main..wave/night-hold-deadline/hd-a1` → **0 commits**, and its worktree is outside this cage's readable roots, so no `UNCOMMITTED.md` could be read. The design its report documents was re-implemented by the integrator and is present in what lands; nothing of a1's is reachable to take. Said here rather than left unsaid. |
 | test configuration | **unchanged** | — | No `conftest.py` at any depth, `pytest.ini`, `setup.cfg`, `tox.ini`, or pytest section of `pyproject.toml` touched: `git diff --name-only origin/main...HEAD` lists only the four files below. |
@@ -113,6 +114,12 @@ code (`grep -c _land_hold` → **0**), and it is the same copy the 152-file cont
 below used — that run demonstrably ran base code, failing with
 `210 held events` (its log, `scratch/zz-base-cons.txt:74`).
 
+**Re-measured after the merge, against current origin/main** (`7d96d4455`, the
+commit this branch now contains; `scratch/zz-base2`, `_land_hold` count **0**):
+**5 failed, 1 passed** in 45.33 s — the same five red and the same one control
+green as the earlier base, so none of the bundle's claims leaned on a stale base.
+On the merged branch (`122020bc3`, worktree matching it): **6 passed** in 50.07 s.
+
 | test | base (`PYTHONPATH` = base) | branch |
 |---|---|---|
 | `test_a_held_lander_is_said_once_over_seven_hours_of_ticks` | FAILED — 210 held events | passed |
@@ -144,36 +151,46 @@ only the half true on both sides and says in its docstring why the other half mo
 
 ## Suites run (all on the finished tree)
 
-Selection: the **152** test files that mention `swarm.stages` / `swarm import`
-(`scratch/zz-cons.txt`), plus the repository-wide invariant suites.
+**Re-measured after the merge with current `origin/main`** (`7d96d4455`), because
+the merge brought in 387 commits of main's changes and the earlier numbers were
+taken against the older base.
 
-| suite | branch HEAD | control |
+Selection: the **169** `.py` test files that mention `swarm.stages` / `swarm
+import` (`scratch/zz-cons2-files.txt`; an earlier pass produced 172 lines because
+`__pycache__/*.pyc` matched the grep, which pytest cannot collect — the list is now
+filtered to `.py`), plus the repository-wide invariant suites.
+
+| suite | merged branch `122020bc3` | control: current `origin/main` |
 |---|---|---|
-| consumers, 152 files, `-p no:randomly` | **22 failed, 1817 passed, 19 skipped, 3 xfailed** in 940.23 s — run twice, same 22 tests | **34 failed, 1805 passed, 19 skipped, 3 xfailed** in 830.68 s (`scratch/zz-base-cons.txt`) |
+| consumers, 169 files, `-p no:randomly` | **22 failed, 2108 passed, 19 skipped, 3 xfailed, 1 error** in 1205.16 s (`scratch/zz-cons2-branch.txt`) | **35 failed, 2095 passed, 19 skipped, 3 xfailed** in 1071.64 s, base code on `PYTHONPATH` (`scratch/zz-cons2-base.txt`) |
 | of those, caused by this host's cage | 73 mentions of `bwrap: loopback: Failed RTM_NEWADDR` | **73, the same number** |
-| invariant suites (`test_no_personal_data_is_committed`, `test_no_secrets_are_committed`, `test_a_dead_helper_is_not_kept_defined`, `test_a_pull_request_carries_no_agent_trailer_and_no_personal_path`, `test_pc1_invariant_selection`, `test_sa0_invariants`, `test_sa0_adversarial_invariants`) | **84 passed** | not re-run (they scan the tree they run in) |
-| ruff, CI's gated selection `F821,F811,F601,F402,F823` | **All checks passed!** (one pre-existing invalid-`# noqa` warning on `tests/test_branch_dropdown_options.py:63`, on main as well) | — |
+| tests that fail on the branch but not on the base (**regressions**) | **0** — `comm -23` of the two sorted `FAILED` lists is empty | — |
+| the bundle's own test file | **6 passed** in 50.07 s | **5 failed, 1 passed** in 45.33 s (`scratch/zz-base2`, `_land_hold` count 0) |
+| invariant suites (`test_no_secrets_are_committed`, `test_no_personal_data_is_committed`) | **52 passed** in 43.70 s | not re-run (they scan the tree they run in) |
+| `test_a_test_is_bound_to_delfin_not_to_a_machine`, `test_a_dashboard_kernel_is_reachable_by_its_user_only` | **7 passed, 1 failed** — `test_a_kernel_of_the_server_listens_on_no_port`, a Jupyter kernel that "died before replying to kernel_info" | **the same test fails on the base copy** (1 failed, 3 passed), so it is this host, not the bundle |
+| ruff, CI's gated selection `F821,F811,F601,F402,F823` | **All checks passed!** | — |
 
 **Read the control correctly, because it is not symmetric.** The base copy is a
 `git archive`: it has **no `.git`**, so tests that shell out to git fail there
 and pass on the real branch. Eight tests appear "fixed" by the branch for that
 reason alone (`test_the_precheck_runs_ci_s_own_shard.py`, `test_the_lander_always_runs_the_invariant_suites.py`, …); that is an artefact of the control, not an improvement, and it is not counted as one. The comparison that
 matters is the other direction — **no test fails on the branch that does not
-already fail on the base**, plus one flaky error
+already fail on the base** (confirmed on the merged tree: 0 by `comm -23`), plus
+one flaky error
 (`test_the_two_sizing_blocks_are_read_once.py::test_the_status_view_still_answers_for_the_swarms_size`)
 that appeared in the first branch run, passed alone on both trees, and did not
-recur in the second branch run.
+recur in the second branch run or the merged-tree run.
 
-**Which tree those consumer figures are from.** Both consumer runs were made on
-the tree *before* the two land-stage fixes (tip `9d14d2e49`). Those fixes touch
-one test file and add no product code, and that file is green in the branch
-run's selection. The land stage re-runs its full duty on the final branch
-(the branch tip, this file's own commit), and its numbers supersede these
-where they differ.
+**Which tree those consumer figures are from.** Not the pre-fix tree: they were
+re-run on the merged tree `122020bc3`, which contains both land-stage fixes
+(release test on a fresh fixture, no-`land_hold_proposal_failed` assertion) and
+all of current `origin/main`. The control is `origin/main` itself, its own code on
+`PYTHONPATH`. The land stage re-runs its full duty on this tip and its numbers
+supersede these where they differ.
 
 **Not run here:** the full `tests/` suite. CI runs it on the PR this branch
 becomes; a lander that runs it on the wave's critical path spends hours
-re-running what CI runs anyway. The land stage's own 6,972-test run covers the
+re-running what CI runs anyway. The land stage's own 6,973-test run covers the
 tree, and its record is `scratch/landtest/result.json`.
 
 ## Mutation checks (run by me, restored afterwards)
@@ -198,17 +215,29 @@ negation and an operator swap), and `:1992`.
 
 ## The land stage's self-check, and what I did with each finding
 
-`scratch/landtest/result.json`, the stage's latest record — it measured
-`head: c6e36b887` against `base_sha: 8d53c5d02`, so these are the numbers for the
-tree this report is attached to: `ok: false`, **6,973 tests run**, 5,108.7 s, cage
-available, `merged.ok: true` (the bundle merged onto current `origin/main` with no
-conflicts), `duty_failures: 0`, **9 mutants chosen and 9 killed, 0 survived**,
-**1 test green on the base** (`not_red`, 1 entry), 6 added test functions, 6
-real-run rows. `control_missing` names this bundle's own test file — the base has
-no such file, which is why its functions are red there.
+`scratch/landtest/result.json`, the stage's record from before the merge — it
+measured `head: c6e36b887` against `base_sha: 8d53c5d02`: `ok: false`, **6,973
+tests run**, 5,108.7 s, cage available, `merged.ok: true` (the bundle merged onto
+`origin/main` as it stood then, with no conflicts), `duty_failures: 0`, **9
+mutants chosen and 9 killed, 0 survived**, **1 test green on the base**
+(`not_red`, 1 entry), 6 added test functions, 6 real-run rows. `control_missing`
+names this bundle's own test file — the base has no such file, which is why its
+functions are red there.
+
+The `not_red` entry is the control case, and its reason is in `## Controls` above,
+written on one line with its **full node id** — the form `landcheck.not_red_reasons`
+matches (`delfin/agent/swarm/landcheck.py:1193-1223`: the line must contain the
+node id and at least four characters after it; a bare function name does not
+match, which is why the earlier wording would not have been read).
 
 The first run reported 8 killed / 1 survived and 8 mutants chosen; the surviving
 mutant is the `stages.py:1909` one below, and it is killed in this record.
+
+The branch has since been merged with current `origin/main`, so the stage's next
+run measures `122020bc3` against `7d96d4455`. Its counts supersede these when it
+lands; nothing in the bundle's product code or test file changed in that merge
+(`delfin/agent/swarm/stages.py` auto-merged, and the merged tree still passes
+**6 of 6** with **5 failed / 1 passed** on the new base).
 
 | finding | what it was | what I did |
 |---|---|---|
@@ -314,7 +343,7 @@ every changed site: `:1104` `_self_check_hold`, `:1638` `_ask_for_self_check`,
 
 - My first attempt at fixing a commit message replayed commits onto `main` and
   flattened the merge; it was reverted to the branch's own commit, and the
-  branch is at `f8acc024d` with the merge's two parents intact. No commit of
+  branch is at `122020bc3` (the arm merge `f8acc024d` followed by the `origin/main` merge) with both merges' parents intact. No commit of
   another session's was rewritten, and nothing was pushed.
 - The three bundle commits were then rebuilt once (same trees, parents and
   subjects) so each carries exactly one `Co-Authored-By:` line: the old tip was
