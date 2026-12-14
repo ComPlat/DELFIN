@@ -1546,7 +1546,7 @@ sync_exclude_rsync_args() {
     [ -n "$manifest" ] && [ -s "$manifest" ] || return 0
     while IFS= read -r excl; do
         [ -n "$excl" ] || continue
-        printf '%s\n' --exclude "$excl"
+        printf '%s\n' "--exclude=/${excl}"
     done < "$manifest"
 }
 
