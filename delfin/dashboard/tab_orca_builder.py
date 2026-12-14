@@ -17,6 +17,7 @@ import uuid
 import numpy as np
 
 from . import structure_editor as _structure_editor
+from .orca_builder_preopt_row import PREOPT_CSS, preopt_widgets
 from . import upload_limits as _upload_limits
 
 from IPython import get_ipython
@@ -424,15 +425,8 @@ def create_tab(ctx):
     # The preview stays the user's own job: the MLIP part is never written
     # into it.  What the MLIP step reads lives in the combined box below,
     # which is filled only while the checkbox is ticked and allowed.
-    # indent=False puts the label beside the box instead of in the 120px
-    # description column the dropdowns use, which cut it to 'MLIP pre-optim...'.
-    # Same width as Method / Job Type; the box itself is enlarged in orca_css.
-    orca_mlip_preopt = widgets.Checkbox(
-        value=False, description='MLIP pre-optimisation', indent=False,
-        layout=widgets.Layout(width='250px'),
-    )
-    orca_mlip_preopt.add_class('orca-mlip-preopt')
-    orca_mlip_note = widgets.HTML(value='')
+    orca_mlip_preopt, orca_preopt_slot, orca_mlip_note = preopt_widgets(
+        widgets, orca_method.layout.width)
     orca_mlip_combined = widgets.Textarea(
         value='',
         layout=widgets.Layout(width='100%', height='620px', box_sizing='border-box'),
@@ -3138,7 +3132,8 @@ def create_tab(ctx):
         orca_template_delete_dialog,
         orca_template_status,
         _row([orca_charge, orca_multiplicity]),
-        _row([orca_method, orca_job_type, orca_mlip_preopt]),
+        _row([orca_method, orca_job_type]),
+        _row([orca_preopt_slot, orca_mlip_preopt]),
         orca_mlip_note,
         _row([orca_basis, orca_dispersion]),
         _row([orca_ri, orca_aux_basis]),
@@ -3211,18 +3206,7 @@ def create_tab(ctx):
         .orca-split-root, .orca-split-root * {
             box-sizing: border-box;
         }
-        .orca-mlip-preopt {
-            align-items: center;
-        }
-        .orca-mlip-preopt input[type="checkbox"] {
-            transform: scale(1.3);
-            margin: 0 8px 0 4px;
-        }
-        .orca-mlip-preopt label {
-            overflow: visible !important;
-            text-overflow: clip !important;
-            white-space: nowrap;
-        }
+""" + PREOPT_CSS + """
         .orca-split-root {
             width: 100% !important;
             overflow-x: hidden !important;
@@ -3476,6 +3460,7 @@ def create_tab(ctx):
         'orca_template_delete_confirm_btn': orca_template_delete_confirm_btn,
         'orca_preview': orca_preview,
         'orca_mlip_preopt': orca_mlip_preopt,
+        'orca_preopt_slot': orca_preopt_slot,
         'orca_mlip_combined': orca_mlip_combined,
         'orca_mlip_note': orca_mlip_note,
         'orca_mlip_header': orca_mlip_header,
