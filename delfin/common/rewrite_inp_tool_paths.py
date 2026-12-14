@@ -20,6 +20,12 @@ The file is rewritten only when a token actually changed, and then
 atomically (a temporary file next to it, ``os.replace`` over it, original
 mode kept), so a reader of the input never sees half a rewrite.
 
+The same two line shapes are read the other way round by ``unrewrite_text``:
+given the text an input holds, it names every staged tool path back to the
+tree it was staged from.  The fingerprint and the provenance record use that,
+because the staged tree is named after the job and nothing that outlives the
+job may carry its name.
+
 Usage: python3 rewrite_inp_tool_paths.py <input-file>
 """
 import os
@@ -27,7 +33,7 @@ import re
 import sys
 import tempfile
 
-from delfin.common.staged_paths import remap_staged
+from delfin.common.staged_paths import remap_staged, unmap_staged
 
 #: ``ProgExt "path"`` -- the path is the quoted argument.
 PROGEXT_RE = re.compile(r'(?P<lead>\bProgExt\s+")(?P<path>[^"]*)(?P<tail>")')
@@ -40,10 +46,27 @@ XTBCMD_RE = re.compile(r'(?P<lead>--xtb-cmd[ \t]+)(?P<path>[^\s"]+)')
 
 def rewrite_line(line: str) -> str:
     """``line`` with every tool path it names remapped, or unchanged."""
+    return _map_line(line, remap_staged)
+
+
+def unrewrite_line(line: str) -> str:
+    """``line`` with every tool path it names mapped back to its source."""
+    return _map_line(line, unmap_staged)
+
+
+def _map_line(line: str, mapper) -> str:
+    """``line`` with both tool-path shapes passed through ``mapper``.
+
+    One implementation for both directions: the forward rewrite puts the
+    staged path into the input ORCA runs, the reverse one takes it out again
+    for anything that outlives the job (the fingerprint, the provenance).
+    Two copies would drift, and the shape of the line -- indented, quoted,
+    possibly inside ``Ext_Params "..."`` -- is the whole difficulty.
+    """
     out = line
     for match in reversed(list(PROGEXT_RE.finditer(out))):
         path = match.group("path")
-        staged = remap_staged(path)
+        staged = mapper(path)
         if staged != path:
             out = out[: match.start("path")] + staged + out[match.end("path"):]
     # Both patterns run on the line as it stands: a ProgExt line carries no
@@ -52,7 +75,7 @@ def rewrite_line(line: str) -> str:
     # the earlier offsets stay valid.
     for match in reversed(list(XTBCMD_RE.finditer(out))):
         path = match.group("path")
-        staged = remap_staged(path)
+        staged = mapper(path)
         if staged != path:
             out = out[: match.start("path")] + staged + out[match.end("path"):]
     return out
@@ -60,8 +83,37 @@ def rewrite_line(line: str) -> str:
 
 def rewrite_text(text: str) -> str:
     """The whole input with its two tool paths remapped."""
+    return _map_text(text, remap_staged)
+
+
+def unrewrite_text(text: str) -> str:
+    """The whole input with its two tool paths mapped back to their source."""
+    return _map_text(text, unmap_staged)
+
+
+def comparable_text(text: str) -> str:
+    """``text`` reduced to what it asks for, across jobs.
+
+    Every staged tree name keeps its tree but carries ``JOBID`` where the job
+    id was (``without_job_id``).  That is the only normalisation that works
+    across jobs: an input written by an earlier job names a staged prefix
+    that is in no map this process holds, so the map alone cannot touch it,
+    and folding only the map's own entries would leave the two spellings in
+    two different forms.
+
+    For the question "is the input on disk the same request as the one I just
+    built?".  Not for the fingerprint: that one resolves the paths through the
+    map instead, so two jobs that staged different source trees into the same
+    job-named directory are told apart.
+    """
+    from delfin.common.staged_paths import without_job_id
+
+    return _map_text(text, without_job_id)
+
+
+def _map_text(text: str, mapper) -> str:
     return "".join(
-        rewrite_line(line) if ("ProgExt" in line or "--xtb-cmd" in line) else line
+        _map_line(line, mapper) if ("ProgExt" in line or "--xtb-cmd" in line) else line
         for line in text.splitlines(keepends=True)
     )
 

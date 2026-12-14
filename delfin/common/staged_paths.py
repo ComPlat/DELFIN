@@ -17,13 +17,63 @@ The match is on whole path components: ``/a/venv2`` does not match a src of
 ``/a/venv``.  A prefix match on the raw string would rewrite ``/a/venv2/bin/x``
 into ``/a/venv/bin/x`` under ``src=/a/venv dst=/staged/venv`` -- the wrong
 tree (or, if only one tree is staged, a path that does not exist).
+
+The staged name carries the job id, so it belongs only in what ORCA executes.
+Anything that outlives the job -- the smart-recalc fingerprint, the provenance
+record -- normalises back through :func:`unmap_staged`, or a finished job would
+look changed the next time it ran and would name a directory the job deleted.
 """
 
 import os
+import re
 from typing import Optional
 
 #: The environment variable holding ``src=>dst`` pairs separated by ``;``.
 STAGED_PATH_MAP_ENV = "DELFIN_STAGED_PATH_MAP"
+
+#: The job-id component of a staged tree's name.  Section 7b names every
+#: staged copy after the job that unpacked it: ``delfin_mlips_venv_9403825``,
+#: ``delfin_xtb_env_9403825``, ``delfin_venv_9403825``.  Two jobs' copies of
+#: one tree differ in that component and in nothing else, which is what lets
+#: a comparison across jobs treat them as the same tree -- an input written
+#: yesterday cannot be un-staged with today's map.
+STAGED_JOB_DIR_RE = re.compile(r"^(?P<tree>delfin_.+?)_(?P<job>\d+)$")
+
+#: The tree names Section 7b gives a staged copy.  Only these are folded by
+#: :func:`without_job_id`; the shape alone would also match an unrelated
+#: directory that ends in digits.
+STAGED_TREE_PREFIXES = frozenset({
+    "delfin_mlips_venv",
+    "delfin_xtb_env",
+    "delfin_venv",
+})
+
+
+def without_job_id(path: Optional[str]) -> str:
+    """``path`` with the job id of a staged tree name replaced by ``JOBID``.
+
+    Cross-job normalisation, for the question "does this input ask for the
+    same run as the one already on disk?".  The map cannot answer it: it
+    knows this job's job id only, so the file an earlier job left behind
+    carries a staged prefix nothing here maps.  The naming scheme in
+    :data:`STAGED_JOB_DIR_RE` can: the job id is the only part of a staged
+    tree's name that is not shared between two copies of one tree.
+
+    Only a ``delfin_*_<digits>`` component is touched.  ``delfin_notes_2024``
+    matches the shape too, so the tree names Section 7b actually writes are
+    listed in :data:`STAGED_TREE_PREFIXES` and nothing else is folded --
+    a user directory that happens to end in digits must compare as itself.
+    Unset or unrelated path: unchanged.
+    """
+    if not path:
+        return ""
+    text = str(path)
+    parts = text.split(os.sep)
+    for index, part in enumerate(parts):
+        match = STAGED_JOB_DIR_RE.match(part)
+        if match and match.group("tree") in STAGED_TREE_PREFIXES:
+            parts[index] = f"{match.group('tree')}_JOBID"
+    return os.sep.join(parts)
 
 
 def parse_staged_path_map(
@@ -80,6 +130,73 @@ def remap_staged(path: Optional[str], map_text: Optional[str] = None) -> str:
         if _under(os.path.realpath(text), os.path.realpath(src)):
             return dst + os.path.realpath(text)[len(os.path.realpath(src)):]
     return text
+
+
+def unmap_staged(path: Optional[str], map_text: Optional[str] = None) -> str:
+    """``path`` as the source it was staged from, or unchanged.
+
+    The reverse of :func:`remap_staged`: a path under a staged dst is
+    rewritten back to the same tail under that dst's src.  Two things need
+    this -- the smart-recalc fingerprint and the provenance record -- because
+    the staged tree is named after the job (``delfin_xtb_env_9403825``), and a
+    path with the job id in it is not part of what the input asks for: hashed,
+    it made every finished MLIP job look changed; recorded, it named a
+    directory that is deleted with the job.
+
+    A dst that several srcs map to (the symlink spelling and its realpath, B4)
+    maps back to the FIRST of them -- the spelling DELFIN resolved and the one
+    a later job's map knows again.  Whole path components, like the forward
+    direction.  Unset variable, empty path, a path under no dst: unchanged.
+    Never raises.
+    """
+    if path is None:
+        return ""
+    text = str(path)
+    if not text:
+        return text
+    for dst, src in _reverse_pairs(map_text):
+        if _under(text, dst):
+            return src + text[len(dst):]
+        # Same realpath fallback as remap_staged, in the other direction: a
+        # staged tree reached through a symlinked parent (a bind-mounted
+        # TMPDIR) is the same tree spelled differently.
+        if _under(os.path.realpath(text), os.path.realpath(dst)):
+            return src + os.path.realpath(text)[len(os.path.realpath(dst)):]
+    return text
+
+
+def is_staged(path: Optional[str], map_text: Optional[str] = None) -> bool:
+    """Whether ``path`` names a staged copy (a path under a dst of the map).
+
+    For the provenance record: the path it stores is the source one, and this
+    is the separate field that says the run actually read a staged tree.
+    Unset map or no match: False.
+    """
+    if not path:
+        return False
+    text = str(path)
+    for dst, _src in _reverse_pairs(map_text):
+        if _under(text, dst) or _under(os.path.realpath(text), os.path.realpath(dst)):
+            return True
+    return False
+
+
+def _reverse_pairs(map_text: Optional[str] = None) -> "list[tuple[str, str]]":
+    """``(dst, first src)`` for every dst of the map, in the map's order.
+
+    A dst with several srcs keeps only the first src: map entries are written
+    src=>dst, so several entries may share one dst, and mapping back to the
+    last one would name a spelling DELFIN did not resolve (the realpath of a
+    symlink, say) in a folder the dump reads.
+    """
+    out: "list[tuple[str, str]]" = []
+    seen: set[str] = set()
+    for src, dst in parse_staged_path_map(map_text):
+        if dst in seen:
+            continue
+        seen.add(dst)
+        out.append((dst, src))
+    return out
 
 
 def _under(path: str, src: str) -> bool:
