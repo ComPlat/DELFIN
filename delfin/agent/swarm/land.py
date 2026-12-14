@@ -122,12 +122,11 @@ _GATE_SELF_PATHS = (
     # reviewer looks at first. A branch that reported its own lines as covered
     # aimed the reviewer away from the code it changed.
     "delfin/agent/swarm/patch_coverage.py",
-    # The lander's self-check (merged from main, w174) -- it decides which
-    # configuration files count and how every caged run is pinned
-    # (``landcheck.is_config_path``, ``harness_pytest_args``) -- and the git
-    # rules the member's bash gate applies, the sibling-branch guard among
-    # them. Both were missing after main merged into w179.
+    # The lander's self-check (w174: config files, caged-run pins, the JUnit
+    # read, the mutation proof) and the member's git rules (sibling-branch guard).
     "delfin/agent/swarm/landcheck.py",
+    "delfin/agent/swarm/junit_cases.py",
+    "delfin/agent/swarm/mutation_proof.py",
     "delfin/agent/reversibility.py",
     # The suites that pin the gate. This tuple is presented as covering them,
     # so it has to: a change to one of these rewrites the proof the gate reads
