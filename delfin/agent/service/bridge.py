@@ -32,12 +32,6 @@ Commands (one JSON object per line, both ways):
                                              enabled for the messenger
     {"cmd": "schedules", "after"?}        -> the user's schedules and the runs
                                             recorded after ``after``
-    {"cmd": "notices", "sent"?}           -> the attention events due for the
-                                            owner's phone (opt-in setting
-                                            agent.attention.messenger; empty
-                                            when off) and how many wait;
-                                            ``sent``: the ids the gateway
-                                            delivered, comma-joined
     {"cmd": "approvals"}                  -> every pending approval of the
                                             service's sessions, numbered,
                                             with the check to answer with
@@ -80,7 +74,7 @@ import time
 import sys
 from pathlib import Path
 
-from . import rundir
+from . import notices_cmd, rundir
 from delfin.messenger import activation
 
 #: Who may connect. On the Pi the gateway runs as the user ``delfin-gw``;
@@ -116,8 +110,7 @@ COMMANDS = {
     "stop": {},
     "create": {"name": "string?", "worktree": "boolean?"},
     "merge": {"path": "string"},
-    "schedules": {"after": "string?"},
-    "notices": {"sent": "string?"},
+    "schedules": {"after": "string?"}, "notices": notices_cmd.SPEC,
     "schedule": {"action": "string", "id": "string?", "text": "string?",
                  "session": "string?", "check": "string?"},
     "profile": {"session": "string?", "workspace": "string?",
@@ -149,13 +142,6 @@ PERSON_FIELD = "person"
 #: Commands a person's context refuses: schedules and freedom profiles stay
 #: the account owner's (they are one store per account today).
 OWNER_ONLY = frozenset({"schedules", "schedule", "profile", "notices"})
-
-#: Notices handed to the gateway per look: this many security alerts and
-#: this many of the other kinds (``waiting`` counts all that are due).
-NOTICES_PER_LOOK = 5
-
-#: Attention ids remembered as handed out (``notices``); the oldest go first.
-NOTICES_OUT_MAX = 256
 
 #: Schedules made from the phone per window of CREATE_WINDOW_S.
 SCHEDULE_LIMIT = 5
@@ -386,9 +372,6 @@ class Bridge:
         self._approvals_issued: dict[tuple, float] = {}
         self._approvals_raw: dict[tuple, dict] = {}
         self._created: list[float] = []
-        #: The attention ids handed to the gateway as notices (id -> when):
-        #: only these can be reported back as sent.
-        self._notices_out: dict[str, float] = {}
 
     # -- the service side ---------------------------------------------------------------
 
@@ -630,7 +613,7 @@ class Bridge:
             return {"error": 'Not available from the phone for this person.'}
         params = {k: v for k, v in request.items() if k != "cmd"}
         try:
-            handler = getattr(self, "_cmd_" + cmd, None)
+            handler = getattr(self, "_cmd_" + cmd, None) or notices_cmd.handler(self, cmd)
             if handler is None:
                 return {"error": f"no command {cmd!r}",
                         "commands": sorted(COMMANDS)}
@@ -1637,51 +1620,6 @@ class Bridge:
             rows.pop()
         reply["last"] = runs[-1]["seq"] if runs else (after if after else head)
         return reply
-
-    async def _cmd_notices(self, params: dict) -> dict:
-        """The attention events due for the owner's phone, as fixed
-        short texts (delfin.agent.attention.messenger_outbox); first
-        the ids in ``sent`` are recorded as delivered. Reads the inbox
-        file only: no service is asked or started. The bridge names no
-        recipient: the gateway sends to the owner's phone of its own
-        pairing store."""
-        from delfin.agent import attention
-        # Only an id this bridge handed out as a notice can come back as
-        # sent (and only once): the gateway cannot mark an event it was
-        # never given, so it cannot keep one from the phone that way.
-        sent = [s for s in str(params.get("sent") or "").split(",")
-                if self._notices_out.pop(s, None) is not None]
-        # The inbox is a file: read and written off the bridge's event
-        # loop, so a slow disk never holds the phone's other commands.
-        recorded = (await asyncio.to_thread(attention.messenger_delivered, sent)
-                    if sent else 0)
-        due = await asyncio.to_thread(attention.messenger_outbox, limit=None)
-        red = self._redactor()
-        # Redacted whole, never cut: a notice is short by construction. A
-        # notice is fixed words, so the redactor must leave it as it is;
-        # one it changed -- it withholds every text when the held
-        # credentials cannot be looked up -- is not handed out. Said once
-        # per failure, and attention.transport_status reports the same.
-        notices, withheld = [], 0
-        for n in attention.messenger_batch(due, NOTICES_PER_LOOK):
-            if red.text(n["text"]) == n["text"] and red.text(n["id"]) == n["id"]:
-                notices.append({"id": n["id"], "text": n["text"]})
-            else:
-                withheld += 1
-        if withheld and not self.__dict__.get("_notices_withheld_said"):
-            import logging
-            logging.getLogger(__name__).warning(
-                "attention notices withheld: redaction failed or changed a "
-                "fixed text (%d this look); nothing goes to the phone until "
-                "it recovers", withheld)
-        self._notices_withheld_said = bool(withheld)
-        now = time.monotonic()
-        for notice in notices:
-            self._notices_out[notice["id"]] = now
-        while len(self._notices_out) > NOTICES_OUT_MAX:
-            self._notices_out.pop(min(self._notices_out, key=self._notices_out.get))
-        return {"ok": True, "notices": notices, "recorded": recorded,
-                "waiting": len(due), "withheld": withheld}
 
     async def _cmd_schedule(self, params: dict) -> dict:
         """Make (as a proposal), confirm and manage a schedule by number.

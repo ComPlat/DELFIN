@@ -29,6 +29,7 @@ import pytest
 
 from delfin.agent import attention
 from delfin.agent.service import bridge as bridge_mod
+from delfin.agent.service import notices_cmd
 from delfin.agent.service.bridge import COMMANDS, OWNER_ONLY, Bridge
 from delfin.messenger import activation, store
 from delfin.messenger.gateway import Rooms
@@ -513,7 +514,7 @@ def test_only_an_id_the_bridge_handed_out_can_be_reported_sent(rig):
 def test_the_handed_out_set_is_bounded(rig, monkeypatch):
     _rooms, _daemon, door, home = rig
     _settings(home, messenger=True)
-    monkeypatch.setattr(bridge_mod, "NOTICES_OUT_MAX", 3)
+    monkeypatch.setattr(notices_cmd, "NOTICES_OUT_MAX", 3)
     for n in range(5):
         attention.emit_attention("security_alert", title=str(n))
     assert len(door.ask({"cmd": "notices"})["notices"]) == 5
@@ -935,7 +936,7 @@ def test_a_failed_redaction_is_said_once_and_shown_in_the_status(rig, monkeypatc
 
     monkeypatch.setattr(web_tools, "_known_secret_values", lookup_down)
     door.bridge.redactor = None                       # a fresh redactor: no cached values
-    caplog.set_level(logging.WARNING, logger="delfin.agent.service.bridge")
+    caplog.set_level(logging.WARNING, logger="delfin.agent.service.notices_cmd")
     reply = door.ask({"cmd": "notices"})
     assert reply["notices"] == [] and reply["withheld"] == 1 and reply["waiting"] == 1
     assert _look(rooms) == 0 and _look(rooms) == 0 and daemon.sent == []
