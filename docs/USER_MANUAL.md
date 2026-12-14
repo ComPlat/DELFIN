@@ -1848,7 +1848,7 @@ The messenger then sends each event once
 to every verified phone of the owner, as a notice of three lines and nothing
 else:
 
-```
+```text
 DELFIN: security alert
 <this machine's name> · <the item's id>
 Notice only. DELFIN never asks you to approve anything in a notice.
