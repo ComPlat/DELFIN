@@ -325,11 +325,27 @@ export OMPI_MCA_rmaps_base_oversubscribe=true
 
 # What a venv holds, as a short hash. Only directory listings are read -- no
 # stat, no file contents -- so asking costs next to nothing on HOME.
+#
+# A tree without pyvenv.cfg is an environment, not a venv (the xtb one), and
+# its bin/ holds the executables themselves: replacing bin/xtb changes nothing
+# a listing of site-packages would see, so such a tree's *contents* are hashed
+# too -- every file under bin/, lib/ and share/, by name, size and mtime. Its
+# tar would otherwise be reused for a tree it was not taken from, and a
+# changed share/xtb/param_*.txt sits a directory deeper than one level, which
+# is where that check used to stop. It is ~600 files for the xtb env, so the
+# full depth costs nothing next to the tar it saves from being packed.
+# A real venv (pyvenv.cfg present) keeps the listing-only key it always had.
 venv_cache_key() {
     local venv="$1" site
     {
         readlink -f "$venv" 2>/dev/null || printf '%s\n' "$venv"
-        cat "$venv/pyvenv.cfg" 2>/dev/null || true
+        if [ -f "$venv/pyvenv.cfg" ]; then
+            cat "$venv/pyvenv.cfg" 2>/dev/null || true
+        else
+            printf '== no pyvenv.cfg\n'
+            find "$venv/bin" "$venv/lib" "$venv/share" \
+                -printf '%P %s %T@\n' 2>/dev/null | LC_ALL=C sort || true
+        fi
         for site in "$venv"/lib/python3*/site-packages; do
             [ -d "$site" ] || continue
             printf '== %s\n' "${site#"$venv"/}"
@@ -383,6 +399,67 @@ ensure_venv_tar() {
     printf '%s\n' "$tar_path"
 }
 
+# Unpack a tree tar into the SSD and report it, with the same free-space
+# check everywhere.
+#
+#   stage_tree_to_ssd SRC DST_NAME LABEL [CACHE_DIR] [TAR] [SAY] [FAIL_SAY] [FREE_TAIL]
+#
+# It prints its log and WARNING lines straight to stdout and hands the staged
+# path back in the global STAGED_TREE_DST (empty on failure). It must NOT be
+# called in $(...): its warnings would then be captured into the variable and
+# thrown away, so a job that fell back to HOME would log nothing at all about
+# why -- the very thing a free-space or tar failure has to be visible for.
+#
+# The DELFIN venv's own block goes through here too, so it sits above that
+# block. Its job log is what users and tests read ("Unpacking venv tarball
+# ...", "venv loaded from local SSD.", "... running the venv from X."), so
+# the wording comes from the caller: SAY is printed before the tar is read
+# and FAIL_SAY -- with the error -- only when something failed. Without them
+# the function logs what the MLIP trees log.
+stage_tree_to_ssd() {
+    local src="$1" tar_path label="$3" kb_needed cache_dir dst
+    local say="${6:-}" fail_say="${7:-}" free_tail="${8:-HOME}"
+    STAGED_TREE_DST=""
+    cache_dir="${4:-${DELFIN_VENV_CACHE_DIR:-$HOME/.cache/delfin/venv}}"
+    if [ -n "${5:-}" ]; then
+        tar_path="$5"
+    else
+        tar_path="$(DELFIN_VENV_CACHE_DIR=$cache_dir ensure_venv_tar "$src")" || tar_path=""
+    fi
+    if [ -z "$tar_path" ] || [ ! -f "$tar_path" ]; then
+        if [ -n "$fail_say" ]; then
+            echo "WARNING: ${fail_say}"
+        fi
+        return 1
+    fi
+    # A tar of kb K unpacks to about K, and the tar itself may still be
+    # written under $STAGE_BASE by a concurrent job, so the room needed is
+    # twice the tar -- the 2x rule a job's local disk has to meet.
+    kb_needed=$(( $(stat -c %s "$tar_path" 2>/dev/null || echo 0) / 1024 * 2 ))
+    local free_kb
+    free_kb="$(df -Pk "$STAGE_BASE" 2>/dev/null | awk 'NR==2 {print $4}')"
+    if [ -n "$free_kb" ] && [ "$free_kb" -lt "$kb_needed" ]; then
+        echo "WARNING: $STAGE_BASE has ${free_kb} KB free and ${label} needs about ${kb_needed} KB; running it from ${free_tail}."
+        return 1
+    fi
+    # After the free-space check: a job that falls back logs the warning and
+    # not the "Unpacking ..." line before it, which would contradict it.
+    if [ -n "$say" ]; then
+        echo "$say"
+    fi
+    dst="$STAGE_BASE/$2"
+    mkdir -p "$dst"
+    if ! tar -xf "$tar_path" --strip-components=1 -C "$dst"; then
+        rm -rf "$dst"
+        if [ -n "$fail_say" ]; then
+            echo "WARNING: ${fail_say}"
+        fi
+        return 1
+    fi
+    STAGED_TREE_DST="$dst"
+    return 0
+}
+
 use_venv() {
     local venv="$1"
     if [ -f "$venv/bin/activate" ]; then
@@ -408,33 +485,557 @@ if [ "${DELFIN_STAGE_VENV:-1}" = "1" ] && [ -n "$VENV_SRC" ] && [ -n "${STAGE_BA
     if [ -z "$VENV_TAR" ]; then
         VENV_TAR="$(ensure_venv_tar "$VENV_SRC")" || VENV_TAR=""
     fi
+    # The cache dir default is stage_tree_to_ssd's own, so the tars this job
+    # already knows stay valid; only the tar itself may be handed in.
+    #
+    # Two sentences the job log must keep, because users and tests grep them:
+    # "Unpacking venv tarball ..." before the work and one of the fallbacks
+    # after it. "no venv tar could be packed" and "unpacking ... failed" are
+    # different situations and stay different lines; only one is ever printed.
+    #
+    # Not `VENV_LOCAL="$(stage_tree_to_ssd ...)"`: inside a command
+    # substitution the function's WARNING lines are captured and thrown away,
+    # so a job that fell back to HOME would never say why. It prints to this
+    # block's own stdout and returns the path in STAGED_TREE_DST.
+    VENV_LOCAL=""
     if [ -n "$VENV_TAR" ] && [ -f "$VENV_TAR" ]; then
-        _venv_tar_kb=$(( $(stat -c %s "$VENV_TAR" 2>/dev/null || echo 0) / 1024 ))
-        _stage_free_kb="$(df -Pk "$STAGE_BASE" 2>/dev/null | awk 'NR==2 {print $4}')"
-        if [ -n "$_stage_free_kb" ] && [ "$_stage_free_kb" -lt $(( _venv_tar_kb * 2 )) ]; then
-            echo "WARNING: $STAGE_BASE has ${_stage_free_kb} KB free and the venv needs about $(( _venv_tar_kb * 2 )) KB; running it from $VENV_SRC."
-        else
+        stage_tree_to_ssd "$VENV_SRC" "delfin_venv_${SLURM_JOB_ID:-$$}" \
+            "the venv" "${DELFIN_VENV_CACHE_DIR:-$HOME/.cache/delfin/venv}" "$VENV_TAR" \
+            "Unpacking venv tarball to local SSD ($STAGE_BASE/delfin_venv_${SLURM_JOB_ID:-$$}) to minimise HOME I/O..." \
+            "unpacking $VENV_TAR failed; running the venv from $VENV_SRC." "$VENV_SRC" || true
+        # The guard keeps a stale destination from an earlier call out of this
+        # one: STAGED_TREE_DST is only meaningful on a 0 return. It must also
+        # be the tree this block asked for -- not the xtb env, not a source
+        # tree -- so the two are compared rather than assumed equal.
+        _venv_expect="$STAGE_BASE/delfin_venv_${SLURM_JOB_ID:-$$}"
+        if [ "$STAGED_TREE_DST" = "$_venv_expect" ] && [ -d "$_venv_expect" ]; then
             VENV_LOCAL="$STAGE_BASE/delfin_venv_${SLURM_JOB_ID:-$$}"
-            echo "Unpacking venv tarball to local SSD ($VENV_LOCAL) to minimise HOME I/O..."
-            mkdir -p "$VENV_LOCAL"
-            if tar -xf "$VENV_TAR" --strip-components=1 -C "$VENV_LOCAL"; then
-                sed -i "s|$VENV_SRC|$VENV_LOCAL|g" "$VENV_LOCAL/bin/activate" 2>/dev/null || true
-                use_venv "$VENV_LOCAL"
-                echo "venv loaded from local SSD."
-            else
-                echo "WARNING: unpacking $VENV_TAR failed; running the venv from $VENV_SRC."
-                rm -rf "$VENV_LOCAL"
-                VENV_LOCAL=""
-            fi
         fi
-        unset _venv_tar_kb _stage_free_kb
+        unset _venv_expect
     else
         echo "WARNING: no venv tar could be packed; running the venv from $VENV_SRC."
+    fi
+    if [ -n "$VENV_LOCAL" ]; then
+        sed -i "s|$VENV_SRC|$VENV_LOCAL|g" "$VENV_LOCAL/bin/activate" 2>/dev/null || true
+        use_venv "$VENV_LOCAL"
+        echo "venv loaded from local SSD."
     fi
 fi
 if [ -z "$VENV_LOCAL" ] && [ -n "$VENV_SRC" ]; then
     echo "Using venv directly: $VENV_SRC"
     use_venv "$VENV_SRC"
+fi
+
+# ======================================================================
+# Section 7b: MLIP tool staging to SSD (orca-mlips venv + xtb env)
+# ======================================================================
+# Every ExtOpt gradient starts orca-mlips from ~/mlip-envs/orca-mlips-venv
+# and its xtb from ~/.delfin/qm_tools/.mamba_env/xtb -- both on HOME -- and
+# reads tens of thousands of files there for each one (~31 M opens per
+# job). Unpacking both once into the job's SSD takes HOME off the path of
+# every gradient. The same gate, cache and free-space logic as the DELFIN
+# venv above; a job whose inputs name no ProgExt/--xtb-cmd pays nothing.
+
+# The job directory. Section 7b's gate reads the inputs and the CONTROL file
+# there, and Section 11 (below) reads it again; both need the same value, so
+# it is set here, before the first reader. Nothing between this line and
+# Section 11 changes the working directory (checked: no `cd`, no `$PWD`),
+# so `$PWD` still is the slurm submit directory here.
+ORIGIN_DIR="${SLURM_SUBMIT_DIR:-$PWD}"
+
+# One CONTROL value, whitespace around it trimmed, or "". `key = value` with
+# spaces around the `=` parses in delfin/config.py:511-514 -- the key is
+# stripped (:132) and so is the value (:514) -- so it has to parse here too.
+# The `I` flag is GNU sed, which `stat -c` above already assumes.
+control_value() {
+    local file="$1" key="$2" value
+    [ -f "$file" ] || return 0
+    value="$(sed -n "s/^[[:space:]]*${key}[[:space:]]*=[[:space:]]*//Ip" "$file" | head -n 1 || true)"
+    value="${value%"${value##*[![:space:]]}"}"
+    printf '%s' "$value"
+}
+
+# Does any INP of this job mention $2? The pre-run INP may sit in a
+# subdirectory of the job dir: Section 12b copies it to
+# $RUN_DIR/$PRE_INP_FILE (:1083-1085), so the job dir copy is
+# $ORIGIN_DIR/$PRE_INP_FILE, not $ORIGIN_DIR/*.inp.
+job_inp_mentions() {
+    local src_dir="$1" pattern="$2" inp origin
+    origin="${ORIGIN_DIR:-$src_dir}"
+    for inp in "$origin"/*.inp "$src_dir"/*.inp ${PRE_INP_FILE:+"$origin/$PRE_INP_FILE"}; do
+        [ -f "$inp" ] || continue
+        if grep -q -- "$pattern" "$inp" 2>/dev/null; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Does this CONTROL start an orca-mlips run without any ProgExt in an input?
+# Two keys do, and both are read the way the running code reads them:
+#
+# * global_opt_method=mlip:<backend> with GOAT on. delfin/xtb_crest.py:378-382
+#   sends XTB_GOAT() to _xtb_goat_mlip (:242) exactly when
+#   _global_opt_mlip_choice returns a choice, which it does when
+#   _as_global_opt_method(config["global_opt_method"]) is non-empty
+#   (:192-193); that helper returns "mlip:<plugin>" for every mlip: value
+#   (delfin/common/control_validator.py:1141-1144). GOAT is on when
+#   global_optimizer=GOAT -- delfin/config.py:349 sets the XTB_GOAT compat key
+#   from it -- or, without that choice, the older XTB_GOAT=yes (:355), which
+#   is also what delfin/mlp_tools/goat_gpu_submit.py:59-61 accepts.
+# * mlp_preopt=<a backend> starts the MLP pre-optimisation.
+#   delfin/workflows/pipeline.py:1495-1497 runs it for every value except
+#   empty/none/no/off/false, so `yes` and `auto` count as well.
+job_has_mlip_control() {
+    local control="${1:-${ORIGIN_DIR:-.}/CONTROL.txt}" method goat backend
+    method="$(control_value "$control" global_opt_method)"
+    case "${method,,}" in
+        mlip:?*)
+            goat="$(control_value "$control" global_optimizer)"
+            if [ "${goat^^}" != "GOAT" ]; then
+                goat="$(control_value "$control" XTB_GOAT)"
+            fi
+            case "${goat,,}" in
+                goat|yes|true|1|on) return 0 ;;
+            esac
+            ;;
+    esac
+    backend="$(control_value "$control" mlp_preopt)"
+    case "${backend,,}" in
+        ""|none|no|off|false) ;;
+        *) return 0 ;;
+    esac
+    return 1
+}
+
+# The one gate of Section 7b: which trees this job needs, one per line.
+# `mlips` for the orca-mlips venv, `xtb` for the xtb environment. An input
+# naming ProgExt or --xtb-cmd opts in; an MLIP CONTROL starts both (GOAT and
+# the pre-opt run an xtb as well); DELFIN_XTB_ENV names an xtb env outright.
+# Nothing else is staged, so a plain DFT job pays nothing.
+job_mlip_staged_trees() {
+    local src_dir="$1" trees=""
+    if job_inp_mentions "$src_dir" 'ProgExt "'; then
+        trees="mlips"
+    fi
+    if job_inp_mentions "$src_dir" '--xtb-cmd '; then
+        trees="$trees xtb"
+    fi
+    if job_has_mlip_control "$ORIGIN_DIR/CONTROL.txt"; then
+        trees="mlips xtb"
+    fi
+    if [ -n "${DELFIN_XTB_ENV:-}" ]; then
+        trees="$trees xtb"
+    fi
+    printf '%s\n' $trees
+}
+
+# The staging decision: which of the two trees this job needs, and why.
+# Sets _mlips_wanted/_xtb_wanted (read by the staging block below) and logs
+# the reason, so a real run's log says what the gate saw rather than leaving
+# the reader to guess.
+#
+# The listing is joined onto ONE line before matching. As a word list
+# (" mlips xtb ") each pattern below finds its tree; one tree per line
+# (" mlips<NL>xtb ") matched neither, and a job needing both was logged as
+# needing nothing -- the defect a real run found (job 9403825).
+mlip_staging_decision() {
+    local origin="${1:-${ORIGIN_DIR:-.}}" trees inp reason word
+    # One line, one space between trees. job_mlip_staged_trees prints one tree
+    # per line; joined here so the patterns below see word boundaries --
+    # matching the raw output let "mlips<NL>xtb" match neither.
+    trees=""
+    for word in $(job_mlip_staged_trees "$origin"); do
+        trees="${trees:+$trees }$word"
+    done
+    _mlips_wanted=0
+    _xtb_wanted=0
+    case " $trees " in *" mlips "*) _mlips_wanted=1 ;; esac
+    case " $trees " in *" xtb "*) _xtb_wanted=1 ;; esac
+    if [ "$_mlips_wanted" != "1" ] && [ "$_xtb_wanted" != "1" ]; then
+        echo "Job uses no MLIP tools; no MLIP staging."
+        return 0
+    fi
+    # Why: the input that carries a marker, else the CONTROL file, else the
+    # environment variable that asked for it.
+    reason=""
+    for inp in "$origin"/*.inp ${PRE_INP_FILE:+"$origin/$PRE_INP_FILE"}; do
+        [ -f "$inp" ] || continue
+        if grep -q -- 'ProgExt "\|--xtb-cmd ' "$inp" 2>/dev/null; then
+            reason="inputs: $(basename "$inp")"
+            break
+        fi
+    done
+    if [ -z "$reason" ] && [ -n "${DELFIN_XTB_ENV:-}" ]; then
+        reason="DELFIN_XTB_ENV"
+    fi
+    if [ -z "$reason" ]; then
+        reason="CONTROL.txt"
+    fi
+    echo "MLIP staging gate: $trees ($reason)"
+}
+
+# The map entries for the xtb binary an input may name, in both spellings: as
+# given, and with its parent directory realpath'd (a symlinked qm_tools/bin).
+# Only a symlink needs them; the binary's own tree is covered by the env's src
+# entry. Prints nothing when there is nothing to add.
+xtb_binary_map_entries() {
+    local bin="$1" dst="$2" realparent name
+    [ -n "$bin" ] && [ -n "$dst" ] && [ -L "$bin" ] || return 0
+    printf '%s=>%s/bin/xtb;' "$bin" "$dst"
+    realparent="$(readlink -f "$(dirname "$bin")" 2>/dev/null || true)"
+    name="$(basename "$bin")"
+    if [ -n "$realparent" ] && [ "$realparent/$name" != "$bin" ]; then
+        printf '%s=>%s/bin/xtb;' "$realparent/$name" "$dst"
+    fi
+}
+
+# Rewrite the shebang of the staged entry points: the source venv's bin/*
+# scripts start with "#!<HOME venv>/bin/python", and ORCA runs them with
+# that path again, undoing the whole staging. Only lines that name the
+# staged source are touched.
+#
+# pip writes two shapes. A short interpreter path fits on the #! line; a long
+# one (an env under $HOME, which is the case here) does not fit in the 127
+# bytes a kernel accepts, so pip emits the /bin/sh polyglot instead:
+#
+#     #!/bin/sh
+#     '''exec' <HOME venv>/bin/python "$0" "$@"
+#     ' '''
+#
+# That exec line is the path the script actually runs with, so it is the one
+# that has to move -- the #! line stays /bin/sh.
+rewrite_mlips_shebangs() {
+    local staged_venv="$1" src_venv="$2" script src_real
+    src_real="$(readlink -f "$src_venv" 2>/dev/null || echo "$src_venv")"
+    for script in "$staged_venv"/bin/*; do
+        [ -f "$script" ] || continue
+        head -c 2 "$script" 2>/dev/null | grep -q '#!' || continue
+        if head -n 1 "$script" | grep -q '^#!'"$src_venv"; then
+            sed -i "1s|^#!$src_venv|#!$staged_venv|" "$script" 2>/dev/null || true
+        elif head -n 1 "$script" | grep -q '^#!'"$src_real"; then
+            sed -i "1s|^#!$src_real|#!$staged_venv|" "$script" 2>/dev/null || true
+        elif head -n 1 "$script" | grep -qx '#!/bin/sh'; then
+            # The long-shebang form: rewrite the interpreter in the exec line,
+            # whichever of the two spellings it carries. sed without -i, then
+            # cmp before mv, so a script naming neither stays byte-identical
+            # (and keeps its mode, which a rewrite must not cost it).
+            #
+            # Two sed runs, one per spelling, rather than one with `\|`
+            # alternation: `|` is the delimiter here, so a `\|` inside the
+            # pattern closes it early and the substitution silently never
+            # matches -- the script would keep running from the source tree
+            # with nothing in the log to say so.
+            for _spelling in "$src_venv" "$src_real"; do
+                head -n 2 "$script" | tail -n 1 \
+                    | grep -q "^'''exec' ${_spelling}/bin/python " || continue
+                # The cause is kept, not silenced: sed failing here means this
+                # script keeps running from the source tree, which is precisely
+                # what the long-shebang rewrite exists to prevent. `continue`
+                # stays (one unreadable script must not abort the copy), but it
+                # is no longer invisible.
+                sed "2s|^'''exec' ${_spelling}/bin/python |'''exec' ${staged_venv}/bin/python |" \
+                    "$script" > "$script.delfin-staged" 2>/dev/null || {
+                        echo "WARNING: could not rewrite the long shebang of $(basename "$script"), it still runs from $src_venv."
+                        rm -f "$script.delfin-staged" 2>/dev/null || true
+                        continue
+                    }
+                if ! cmp -s "$script" "$script.delfin-staged" 2>/dev/null; then
+                    # mv would replace the inode and take the executable bit
+                    # with it, and a pip console script that cannot be run is
+                    # no better than one pointing at HOME. Carry the mode over.
+                    _mode="$(stat -c %a "$script" 2>/dev/null || echo 755)"
+                    mv -f "$script.delfin-staged" "$script" 2>/dev/null || true
+                    chmod "$_mode" "$script" 2>/dev/null || true
+                    unset _mode
+                fi
+                rm -f "$script.delfin-staged" 2>/dev/null || true
+            done
+            unset _spelling
+        fi
+    done
+}
+
+# Rewrite the ProgExt / --xtb-cmd paths of INPs already in RUN_DIR: the
+# pre-run input and anything copied in with the workspace copy. Sed on the
+# two line shapes only -- `ProgExt "..."` and `--xtb-cmd ...` -- so nothing
+# else in the input moves. Each staged src in the map is rewritten to its
+# staged dst; an input naming neither stays byte-identical.
+#
+# It never touches a file that IS the user's: the same file reached through
+# the origin directory, or any file with RUN_DIR == ORIGIN_DIR, is left alone
+# with one line in the log. An input that came back carrying this job's
+# staged paths would fail on resubmit, because the next job's map knows only
+# the HOME source (maintainer review, point 1).
+#
+# What it did rewrite is written to the sync-exclude manifest, so the scratch
+# copy -- which names a tree only this job has -- is not synced back over the
+# original. The manifest is created here rather than at the sync, so it exists
+# before the first periodic sync can read it; whether it is empty or not.
+rewrite_inp_tool_paths() {
+    local run_dir="$1" reason="${2:-}" inp py rel manifest
+    # ${-} throughout: the manifest is a global set in Section 15, which runs
+    # after Section 7b, and under `set -u` an unset one would abort the job.
+    manifest="${SYNC_EXCLUDE_MANIFEST:-}"
+    [ -n "$run_dir" ] || return 0
+    # Same tree: RUN_DIR == ORIGIN_DIR is a job running from HOME (or with the
+    # staging off), and there the file being rewritten IS the user's input.
+    if [ -n "${ORIGIN_DIR:-}" ] && [ "$(readlink -f "$run_dir" 2>/dev/null || echo "$run_dir")" \
+        = "$(readlink -f "$ORIGIN_DIR" 2>/dev/null || echo "$ORIGIN_DIR")" ]; then
+        echo "MLIP inputs run from HOME${reason:+ ($reason)}; no input path is rewritten."
+        return 0
+    fi
+    [ -n "${STAGED_MAP_TEXT:-}" ] || return 0
+    if [ -n "$manifest" ]; then
+        : >> "$manifest" 2>/dev/null || true
+    fi
+    # The job's own interpreter (resolved in Section 9, before this runs at
+    # :2112). A bare python3 on the node may not be the venv that has delfin
+    # importable, so the import is checked rather than assumed.
+    for py in ${PYTHON_BIN:+"$PYTHON_BIN"} python3; do
+        command -v "$py" >/dev/null 2>&1 || continue
+        "$py" -c 'import delfin' >/dev/null 2>&1 || continue
+        break
+    done
+    if ! command -v "$py" >/dev/null 2>&1 || ! "$py" -c 'import delfin' >/dev/null 2>&1; then
+        echo "WARNING: no python that imports delfin; INP paths stay unstaged."
+        return 0
+    fi
+    # Every file under RUN_DIR is a scratch copy, so every one of them is safe
+    # to rewrite: right after the stage-in it is byte-identical to the user's
+    # original, and the manifest below is what keeps it from syncing back over
+    # that original. An "is this still the user's own file?" test on content
+    # would therefore match on every staged input and rewrite none of them,
+    # and ORCA would run orca-mlips from HOME again -- the exact thing the
+    # staging exists to prevent. The one case where rewriting would hit the
+    # user's own input is RUN_DIR == ORIGIN_DIR, and that returned above.
+    #
+    # The pre-run INP may sit in a subdirectory ($RUN_DIR/$PRE_INP_FILE). It is
+    # also matched by the glob when it sits at the top level, so the seen-check
+    # below keeps it from being rewritten twice and listed twice in the
+    # manifest -- rsync would not care, but a "does this list look right?" read
+    # of the manifest would.
+    _seen_inp=""
+    for inp in "$run_dir"/*.inp ${PRE_INP_FILE:+"$run_dir/$PRE_INP_FILE"}; do
+        [ -f "$inp" ] || continue
+        rel="${inp#"$run_dir"/}"
+        case "|$_seen_inp|" in
+            *"|$rel|"*) continue ;;
+        esac
+        _seen_inp="${_seen_inp:+${_seen_inp}|}${rel}"
+        # N2: the manifest records what the rewrite changed, not what it
+        # walked. An input naming none of this job's staged trees passes
+        # through byte-identical; listing it would exclude a result the
+        # sync never should. The staged_dirs come from the same map the
+        # CLI applies, so the check cannot disagree with the rewrite.
+        _hit=0
+        _ifs_save=$IFS
+        while IFS= read -r _d; do
+            [ -n "$_d" ] || continue
+            if grep -qF -e "$_d" -- "$inp" 2>/dev/null; then _hit=1; break; fi
+        done < <(printf '%s\n' "$STAGED_MAP_TEXT" | tr ';' '\n' | sed 's/=>.*//; /\//!d')
+        IFS=$_ifs_save
+        DELFIN_STAGED_PATH_MAP="$STAGED_MAP_TEXT" "$py" -m delfin.common.rewrite_inp_tool_paths "$inp" \
+            || echo "WARNING: rewriting $inp failed; it runs from HOME."
+        if [ -n "$manifest" ] && [ "$_hit" = "1" ]; then
+            printf '%s\n' "$rel" >> "$manifest" 2>/dev/null || true
+        fi
+    done
+    unset _seen_inp
+}
+
+# An INP under ORIGIN_DIR that names this job's staged trees, mapped back to
+# the source paths it was written from. An input DELFIN itself wrote during
+# the job -- the MLIP-GOAT or builder input -- records ProgExt/--xtb-cmd, and
+# syncing that back with a path only this job has makes it fail on resubmit.
+# The staged INP copies of rewrite_inp_tool_paths are not among these: they
+# are in SYNC_EXCLUDE_MANIFEST and never sync back at all.
+#
+# Called after every sync, so it covers what the minimal profile copied as
+# well as the full one, and it is idempotent. In place, and a no-op without a
+# map. A failure is one warning in the job log and never a failed job: the
+# calculation is over by the time this runs, and losing its results over a
+# path rewrite would be the worse trade.
+unmap_inp_tool_paths() {
+    local label="${1:-sync}" inp rel skip py excl d manifest
+    local origin="${ORIGIN_DIR:-}"
+    manifest="${SYNC_EXCLUDE_MANIFEST:-}"
+    [ -n "$origin" ] && [ -d "$origin" ] || return 0
+    # Only a job that staged a tree can have written a path that needs this.
+    local staged_dirs=()
+    [ -n "${MLIPS_VENV_LOCAL:-}" ] && staged_dirs+=("$MLIPS_VENV_LOCAL")
+    [ -n "${XTB_ENV_LOCAL:-}" ] && staged_dirs+=("$XTB_ENV_LOCAL")
+    [ "${#staged_dirs[@]}" -gt 0 ] || return 0
+    local files=()
+    while IFS= read -r inp; do
+        [ -f "$inp" ] || continue
+        # Cheap filter first: only a file naming a staged tree needs the CLI.
+        local hit=0
+        for d in "${staged_dirs[@]}"; do
+            if grep -qF -e "$d" -- "$inp" 2>/dev/null; then hit=1; break; fi
+        done
+        [ "$hit" = "1" ] || continue
+        rel="${inp#"$origin"/}"
+        skip=0
+        if [ -n "$manifest" ] && [ -s "$manifest" ]; then
+            while IFS= read -r excl; do
+                [ -n "$excl" ] && [ "$rel" = "$excl" ] && skip=1
+            done < "$manifest"
+        fi
+        [ "$skip" = "1" ] && continue
+        files+=("$inp")
+    done < <(find "$origin" -type f -name '*.inp' 2>/dev/null)
+    [ "${#files[@]}" -gt 0 ] || return 0
+    # The same interpreter rewrite_inp_tool_paths uses, found the same way.
+    for py in ${PYTHON_BIN:+"$PYTHON_BIN"} python3; do
+        command -v "$py" >/dev/null 2>&1 || continue
+        "$py" -c 'import delfin' >/dev/null 2>&1 || continue
+        break
+    done
+    if ! command -v "$py" >/dev/null 2>&1 || ! "$py" -c 'import delfin' >/dev/null 2>&1; then
+        echo "WARNING: no python that imports delfin; ${#files[@]} INP file(s) keep this job's staged paths."
+        return 0
+    fi
+    DELFIN_STAGED_PATH_MAP="$STAGED_MAP_TEXT" "$py" -m delfin.common.rewrite_inp_tool_paths \
+        --unmap "${files[@]}" \
+        || echo "WARNING: reverse-mapping the tool paths of ${#files[@]} INP file(s) failed (${label}); they keep this job's staged paths."
+}
+
+MLIPS_VENV_LOCAL=""
+XTB_ENV_LOCAL=""
+STAGED_MAP_TEXT=""
+
+if [ "${DELFIN_STAGE_VENV:-1}" = "1" ] && [ -n "${STAGE_BASE:-}" ] && [ -d "${STAGE_BASE}" ]; then
+    # The orca-mlips venv: DELFIN_ORCA_MLIPS_VENV, else the directory of the
+    # ProgExt binary the job's inputs name, else -- when a staged INP uses
+    # ExtOpt at all -- the default HOME location of the plugin environment.
+    MLIPS_VENV_SRC="${DELFIN_ORCA_MLIPS_VENV:-}"
+    if [ -z "$MLIPS_VENV_SRC" ] && [ -n "$HOME" ]; then
+        for _candidate in "$HOME/mlip-envs/orca-mlips-venv" "$HOME/mlip-envs/orca_mlips_venv"; do
+            [ -d "$_candidate" ] && MLIPS_VENV_SRC="$_candidate" && break
+        done
+    fi
+    # The gate: which trees the job needs, decided before anything is unpacked.
+    mlip_staging_decision "$ORIGIN_DIR"
+    if [ "$_mlips_wanted" = "1" ] && [ -n "$MLIPS_VENV_SRC" ] && [ -d "$MLIPS_VENV_SRC" ]; then
+        stage_tree_to_ssd "$MLIPS_VENV_SRC" "delfin_mlips_venv_${SLURM_JOB_ID:-$$}" "the orca-mlips venv" "${DELFIN_VENV_CACHE_DIR:-$HOME/.cache/delfin/venv}/orca-mlips" || true
+        _mlips_dst="$STAGED_TREE_DST"
+        if [ -n "$_mlips_dst" ]; then
+            rewrite_mlips_shebangs "$_mlips_dst" "$MLIPS_VENV_SRC"
+            MLIPS_VENV_LOCAL="$_mlips_dst"
+            echo "orca-mlips venv staged to local SSD: $_mlips_dst"
+            _mlips_real="$(readlink -f "$MLIPS_VENV_SRC" 2>/dev/null || echo "$MLIPS_VENV_SRC")"
+            STAGED_MAP_TEXT="${MLIPS_VENV_SRC}=>${_mlips_dst};"
+            if [ "$_mlips_real" != "$MLIPS_VENV_SRC" ]; then
+                STAGED_MAP_TEXT="${STAGED_MAP_TEXT}${_mlips_real}=>${_mlips_dst};"
+            fi
+        else
+            echo "WARNING: orca-mlips venv staging failed; running it from $MLIPS_VENV_SRC."
+        fi
+    fi
+
+    # The xtb environment: DELFIN_XTB_ENV, else the tree of the xtb DELFIN
+    # itself resolves. Its RPATH is $ORIGIN-based, so the copy is relocatable
+    # as a whole; share/xtb moves with it and XTBPATH names it the way
+    # runtime_setup does.
+    XTB_ENV_SRC="${DELFIN_XTB_ENV:-}"
+    # The binary the env was found through, whatever the route: its symlink
+    # spelling is what an INP may name (`--xtb-cmd ~/.delfin/qm_tools/bin/xtb`).
+    #
+    # SAME ORDER AS delfin/qm_runtime.py:_iter_tool_candidates (:371-400),
+    # which is what "the xtb DELFIN resolves" means. It scans the qm_tools bin
+    # directories first: the chosen root (DELFIN_QM_TOOLS_ROOT/DELFIN_QM_ROOT,
+    # else the user's ~/.delfin/qm_tools when it holds anything, else the
+    # packaged one), then the user's, then the packaged one. Only then
+    # DELFIN_XTB_BINARY (qm_runtime:384-389 -- the generic
+    # DELFIN_<NAME>_BINARY key), the active env, and last the PATH. Reading
+    # them in another order staged one xtb while the job's own resolver chose
+    # a different one.
+    _xtb_bin=""
+    for _xtb_root_candidate in \
+        "${DELFIN_QM_TOOLS_ROOT:-}" "${DELFIN_QM_ROOT:-}" \
+        "${HOME:+$HOME/.delfin/qm_tools}" "${DELFIN_DIR:+$DELFIN_DIR/delfin/qm_tools}"; do
+        [ -n "$_xtb_root_candidate" ] || continue
+        if [ -x "$_xtb_root_candidate/bin/xtb" ]; then
+            _xtb_bin="$_xtb_root_candidate/bin/xtb"
+            break
+        fi
+    done
+    if [ -z "$_xtb_bin" ] && [ -n "${DELFIN_XTB_BINARY:-}" ] && [ -x "${DELFIN_XTB_BINARY}" ]; then
+        _xtb_bin="$DELFIN_XTB_BINARY"
+    fi
+    if [ -z "$_xtb_bin" ] && command -v xtb >/dev/null 2>&1; then
+        _xtb_bin="$(command -v xtb)"
+    fi
+    unset _xtb_root_candidate
+    # The tree the resolved binary lives in, and the tree XTB_ENV_SRC names.
+    # Both are computed HERE, before the branches below: _xtb_root was only
+    # set inside "XTB_ENV_SRC is empty", and the XTBPATH decision further down
+    # read it either way -- an unbound variable under `set -u` on exactly the
+    # job that set DELFIN_XTB_ENV, i.e. a job killed over an environment check.
+    _xtb_root=""
+    if [ -n "$_xtb_bin" ]; then
+        _xtb_real="$(readlink -f "$_xtb_bin" 2>/dev/null || echo "$_xtb_bin")"
+        _xtb_root="$(dirname "$(dirname "$_xtb_real")")"
+    fi
+    _xtb_env_real="$(readlink -f "$XTB_ENV_SRC" 2>/dev/null || echo "$XTB_ENV_SRC")"
+    if [ -z "$XTB_ENV_SRC" ] && [ "${_xtb_wanted:-0}" = "1" ] && [ -n "$_xtb_root" ]; then
+        if [ -d "$_xtb_root/share/xtb" ]; then
+            XTB_ENV_SRC="$_xtb_root"
+            _xtb_env_real="$_xtb_root"
+        fi
+    fi
+    if [ "$_xtb_wanted" = "1" ] && [ -n "$XTB_ENV_SRC" ] && [ -d "$XTB_ENV_SRC" ]; then
+        stage_tree_to_ssd "$XTB_ENV_SRC" "delfin_xtb_env_${SLURM_JOB_ID:-$$}" "the xtb env" "${DELFIN_VENV_CACHE_DIR:-$HOME/.cache/delfin/venv}/xtb" || true
+        _xtb_dst="$STAGED_TREE_DST"
+        if [ -n "$_xtb_dst" ]; then
+            XTB_ENV_LOCAL="$_xtb_dst"
+            echo "xtb env staged to local SSD: $_xtb_dst"
+            STAGED_MAP_TEXT="${STAGED_MAP_TEXT:+${STAGED_MAP_TEXT}}${XTB_ENV_SRC}=>${_xtb_dst};"
+            if [ "$_xtb_env_real" != "$XTB_ENV_SRC" ]; then
+                STAGED_MAP_TEXT="${STAGED_MAP_TEXT}${_xtb_env_real}=>${_xtb_dst};"
+            fi
+            # The symlink an input may name (qm_tools/bin/xtb), in both
+            # spellings, the tail under dst being the staged bin/xtb.
+            STAGED_MAP_TEXT="${STAGED_MAP_TEXT}$(xtb_binary_map_entries "$_xtb_bin" "$_xtb_dst")"
+            # XTBPATH/XTBHOME are job-wide, so they are only set when BOTH hold:
+            #  (1) the staged tree IS the one DELFIN resolves for xtb. A
+            #      command -v xtb that is a different tree from the resolver's
+            #      choice would point the param files at the wrong xtb.
+            #  (2) the user's own XTBPATH is unset, or points into the source
+            #      tree this job staged -- then it is the same install.
+            # A user's XTBPATH pointing somewhere else is theirs: it is left
+            # alone and the log says so, because an XTBPATH the user set for a
+            # reason (custom parameters) must not be overridden job-wide.
+            if [ -d "$_xtb_dst/share/xtb" ]; then
+                # _xtb_root is the tree of the xtb DELFIN resolved, already
+                # computed above; an empty XTBPATH counts as "ours".
+                _xtb_xtbpath_ours=0
+                case "${XTBPATH:-}" in
+                    "") _xtb_xtbpath_ours=1 ;;
+                    "$XTB_ENV_SRC/share/xtb"|"$XTB_ENV_SRC/share/xtb/"*) _xtb_xtbpath_ours=1 ;;
+                    "$_xtb_env_real/share/xtb"|"$_xtb_env_real/share/xtb/"*) _xtb_xtbpath_ours=1 ;;
+                esac
+                if [ -z "$_xtb_root" ] || [ "$_xtb_root" != "$_xtb_env_real" ]; then
+                    echo "XTBPATH left alone: DELFIN resolves xtb from ${_xtb_root:-nowhere}, not the staged $XTB_ENV_SRC."
+                elif [ "$_xtb_xtbpath_ours" = "1" ]; then
+                    export XTBPATH="$_xtb_dst/share/xtb"
+                    export XTBHOME="$_xtb_dst"
+                else
+                    echo "XTBPATH left alone: it is set to ${XTBPATH} and does not point into $XTB_ENV_SRC."
+                fi
+                unset _xtb_xtbpath_ours
+            fi
+        else
+            echo "WARNING: xtb env staging failed; running it from $XTB_ENV_SRC."
+        fi
+    fi
+
+    # One mechanism for every MLIP INP: the job exports the map, and
+    # remap_staged applies it where ProgExt and --xtb-cmd are written.
+    if [ -n "$STAGED_MAP_TEXT" ]; then
+        export DELFIN_STAGED_PATH_MAP="$STAGED_MAP_TEXT"
+    fi
 fi
 
 # ======================================================================
@@ -722,7 +1323,9 @@ fi
 # ======================================================================
 # Section 11: Scratch directory setup
 # ======================================================================
-ORIGIN_DIR="${SLURM_SUBMIT_DIR:-$PWD}"
+# Section 7b already set it (its gate reads the inputs there); re-asserted so
+# Section 11 does not depend on that section having run.
+ORIGIN_DIR="${ORIGIN_DIR:-${SLURM_SUBMIT_DIR:-$PWD}}"
 
 if [ -n "${BEEOND_MOUNTPOINT:-}" ]; then
     export DELFIN_SCRATCH="$BEEOND_MOUNTPOINT/delfin_${SLURM_JOB_ID:-0}"
@@ -934,6 +1537,30 @@ purge_xtb_goat_out_files() {
 }
 
 SYNC_STAMP_MINIMAL="$DELFIN_SCRATCH/.last_result_sync.minimal"
+# RUN_DIR-relative names that must never be synced back: the INP copies
+# rewrite_inp_tool_paths staged for ORCA. They name a tree that exists only
+# for this job, so the user's original would come back unusable (review,
+# point 1). Written by that function, read by every sync profile -- minimal
+# and full -- so the order relative to SYNC_STAMP_MINIMAL cannot matter.
+SYNC_EXCLUDE_MANIFEST="$DELFIN_SCRATCH/.sync_exclude.txt"
+
+# The manifest as rsync options: one --exclude per name, printed one argument
+# per line so the caller reads it into an array and a name holding a space
+# survives. --exclude is anchored at the transfer root, so "pre/mlip.inp" and
+# "mlip.inp" are different patterns; a directory name keeps its subtree out
+# as well. Prints nothing when nothing is excluded.
+#
+# ${VAR:-} rather than $VAR: this function is also reached from a shell slice
+# that carries it without the Section 15 assignment above, and the template
+# runs under `set -u`.
+sync_exclude_rsync_args() {
+    local excl manifest="${SYNC_EXCLUDE_MANIFEST:-}"
+    [ -n "$manifest" ] && [ -s "$manifest" ] || return 0
+    while IFS= read -r excl; do
+        [ -n "$excl" ] || continue
+        printf '%s\n' "--exclude=/${excl}"
+    done < "$manifest"
+}
 
 collect_sync_results() {
     local list_file="$1"
@@ -1023,7 +1650,22 @@ sync_results_back() {
     local list_file="$DELFIN_SCRATCH/.sync_files.txt"
     local file_count
 
-    if [ "$RUN_DIR" = "$ORIGIN_DIR" ]; then return 0; fi
+    if [ "$RUN_DIR" = "$ORIGIN_DIR" ]; then
+        # A job that runs from HOME (DELFIN_STAGE_IO=0) has nothing to copy --
+        # but it can still have written inputs that carry this job's staged
+        # paths: Section 7b stages the tools whenever STAGE_VENV=1 and exports
+        # DELFIN_STAGED_PATH_MAP regardless of STAGE_IO, so XTB_GOAT.inp and
+        # the builder inputs in ORIGIN_DIR name delfin_*_<jobid> trees. The
+        # unmap below the rsync is never reached from here; it runs at the
+        # job-ending syncs only, so the periodic ones never walk ORIGIN_DIR
+        # (point 3), and at the end of the job every input is mapped back.
+        case "$sync_label" in
+            job-end|final-backup|pre-input-failed|preemptive-walltime|signal-*)
+                unmap_inp_tool_paths "$sync_label" ;;
+            *) return 0 ;;
+        esac
+        return 0
+    fi
     if [ ! -d "$RUN_DIR" ]; then
         echo "WARNING: RUN_DIR not found, nothing to copy."
         return 0
@@ -1032,6 +1674,15 @@ sync_results_back() {
     purge_xtb_goat_out_files
     [ "$sync_profile" = "full" ] && rescue_iso_files
     collect_sync_results "$list_file" "$sync_profile"
+
+    # The staged INP copies stay here: they name a tree only this job has, and
+    # syncing one over the user's input would hand back a file that fails on
+    # resubmit. Applied to EVERY profile, so it cannot depend on whether the
+    # minimal stamp exists yet.
+    local exclude_args=()
+    while IFS= read -r _excl_arg; do
+        [ -n "$_excl_arg" ] && exclude_args+=("$_excl_arg")
+    done < <(sync_exclude_rsync_args)
 
     if [ ! -s "$list_file" ]; then
         say_once "No updated result files to copy (${sync_label})."
@@ -1047,7 +1698,7 @@ sync_results_back() {
     local rsync_err
     rsync_err="$(mktemp 2>/dev/null || echo /tmp/delfin_rsync_err.$$)"
     local rsync_rc=0
-    rsync -a --files-from="$list_file" "$RUN_DIR"/ "$ORIGIN_DIR"/ 2>"$rsync_err" \
+    rsync -a "${exclude_args[@]}" --files-from="$list_file" "$RUN_DIR"/ "$ORIGIN_DIR"/ 2>"$rsync_err" \
         || rsync_rc=$?
 
     [ "$sync_profile" = "minimal" ] && touch "$SYNC_STAMP_MINIMAL" 2>/dev/null || true
@@ -1079,6 +1730,21 @@ sync_results_back() {
         [ -n "$free_gb" ] && echo "  | Free on $ORIGIN_DIR: ${free_gb}"
     fi
     rm -f "$rsync_err" 2>/dev/null || true
+
+    # After the copy, never before it: it looks at what is now in ORIGIN_DIR.
+    # The files just synced that name this job's staged trees (the MLIP-GOAT
+    # or builder input) are mapped back to their source paths here, so what
+    # the user keeps names a path that still exists in the next job. The
+    # job-ending syncs only (point 3): a periodic sync runs every few
+    # minutes, and a full walk over ORIGIN_DIR per sync costs the job more
+    # than it buys -- the inputs it would map back are not final until the
+    # job ends, so the map-back waits for the same labels the HOME path
+    # already returns early for.
+    case "$sync_label" in
+        job-end|final-backup|pre-input-failed|preemptive-walltime|signal-*)
+            unmap_inp_tool_paths "$sync_label" ;;
+        *) ;;
+    esac
 }
 
 # ======================================================================
@@ -1356,7 +2022,7 @@ cleanup() {
     echo "Copying results back to $ORIGIN_DIR..."
     sync_results_back "signal-${signal_name}" "full"
 
-    rm -rf "$DELFIN_SCRATCH" "$ORCA_TMPDIR" "${VENV_LOCAL:-}" "${ORCA_LOCAL:-}" "${OMPI_LOCAL:-}" 2>/dev/null || true
+    rm -rf "$DELFIN_SCRATCH" "$ORCA_TMPDIR" "${VENV_LOCAL:-}" "${ORCA_LOCAL:-}" "${OMPI_LOCAL:-}" "${MLIPS_VENV_LOCAL:-}" "${XTB_ENV_LOCAL:-}" 2>/dev/null || true
     echo "Cleanup completed at $(date)"
     exit 1
 }
@@ -1573,6 +2239,15 @@ touch "$SYNC_STAMP_MINIMAL" 2>/dev/null || true
 # non-zero for a failed pre-run and that must not kill the wrapper before the
 # results are synced back and the completion marker is written -- the same
 # reason the main run's exit code is handled below rather than left to `set -e`.
+# The pre-run input names the HOME ProgExt/--xtb-cmd as written; the staged
+# copies are what keep ORCA's ExtOpt off HOME, so the rewrite runs before it.
+# A job that runs from HOME (DELFIN_STAGE_IO=0) has no staging and nothing to
+# rewrite.
+if [ "${STAGE_IO:-1}" = "1" ]; then
+    rewrite_inp_tool_paths "$RUN_DIR"
+else
+    rewrite_inp_tool_paths "$RUN_DIR" "DELFIN_STAGE_IO=0"
+fi
 if _run_pre_input_if_any; then
     :
 else
@@ -1587,7 +2262,7 @@ else
     # the job directory.  Everything here is best-effort, as in the failure
     # paths above.
     sync_results_back "pre-input-failed" "full" || true
-    rm -rf "$DELFIN_SCRATCH" "$ORCA_TMPDIR" "${VENV_LOCAL:-}" "${ORCA_LOCAL:-}" "${OMPI_LOCAL:-}" 2>/dev/null || true
+    rm -rf "$DELFIN_SCRATCH" "$ORCA_TMPDIR" "${VENV_LOCAL:-}" "${ORCA_LOCAL:-}" "${OMPI_LOCAL:-}" "${MLIPS_VENV_LOCAL:-}" "${XTB_ENV_LOCAL:-}" 2>/dev/null || true
     echo "DELFIN WRAPPER COMPLETED (exit $_PRE_RC)"
     exit "$_PRE_RC"
 fi
@@ -1647,7 +2322,7 @@ report_lost_scratch
 sync_results_back "job-end" "full"
 
 # Cleanup scratch and staged binaries
-rm -rf "$DELFIN_SCRATCH" "$ORCA_TMPDIR" "${VENV_LOCAL:-}" "${ORCA_LOCAL:-}" "${OMPI_LOCAL:-}" 2>/dev/null || true
+rm -rf "$DELFIN_SCRATCH" "$ORCA_TMPDIR" "${VENV_LOCAL:-}" "${ORCA_LOCAL:-}" "${OMPI_LOCAL:-}" "${MLIPS_VENV_LOCAL:-}" "${XTB_ENV_LOCAL:-}" 2>/dev/null || true
 
 # Completion marker — if this line is missing in delfin_*.out, the
 # wrapper script itself crashed (DELFIN bug, not an ORCA problem).
