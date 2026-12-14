@@ -1532,6 +1532,25 @@ that then runs without it is written to the audit log and recorded as a
 `posture_exception`, so an exception is findable afterwards rather than
 being a silent downgrade.
 
+### In bypass the cage decides (`bypass_cage`)
+
+In `bypassPermissions` under bubblewrap, the mounts hold what the shell
+gates refuse, whatever the spelling: writes only under the roots (as
+before), the home secrets masked (as before), and now also every path under
+a write root that the secret deny globs name (`bypass_cage.secret_paths`:
+`.env`, `*.key`, `*.pem`, `id_rsa`, `.ssh`, ...; a file by `/dev/null`, a
+directory by an empty tmpfs) and the existing workspace configuration under
+`.delfin` bound read-only (`bypass_cage.readonly_configs`). A file git
+tracked in that root when the process first caged it is not masked (it is
+part of the repository); `.git`, installed environments and caches are not
+walked. Every mask is built by `bypass_cage.bwrap_masks`; a part that
+cannot be built raises `CageIncomplete`, and the command is refused with one
+`isolation_missing` event (`bypass_cage.refusal`) instead of running with
+its secrets open -- in every mode. The text gates stay as the early,
+readable refusal; `tests/test_the_cage_decides_in_bypass.py` drives the hole
+spellings and the attack batteries through the executor with those gates
+switched off.
+
 ## Where a decision is recorded
 
 Every refusal and every routed approval is recorded as a security event
@@ -1608,6 +1627,16 @@ users fall back to the unkeyed form, which they report as unverified.
 
 ## Residual risks
 
+- **Bypass: what the cage does not mask.** A secret-glob file outside the
+  write roots (bypass reads outside them by design) and the shell rc files
+  and tool tokens `unasked_read_kept` lists are held by the text gates only.
+  A workspace configuration file under `.delfin` that does not exist yet can
+  be created (`workspace_trust` withholds an untrusted definition), and a
+  repository a command creates itself gets no read-only hooks. Under
+  Landlock (no working bubblewrap) the in-root secret masks and the
+  read-only configuration do not apply: Landlock cannot carve a hole in a
+  granted tree. A walk cut at `bypass_cage.WALK_LIMIT` entries masks what it
+  found and records one event.
 - **A log read is verified, but a log read long after the fact is verified
   against what is on disk then.** Every reader of the audit log goes through
   one scan, which returns the records and the `verify` verdict on the same

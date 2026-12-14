@@ -40,6 +40,7 @@ from . import tool_args as _tool_args
 from . import tool_output_hygiene as _hygiene
 from . import trash_paths as _trash_paths
 from . import bypass_scope as _bypass_scope
+from . import bypass_cage as _bypass_cage
 from .harness_rows import (
     HarnessRow as _HarnessRow, HarnessText as _HarnessText,
     harness_row as _harness_row, is_harness_row as _is_harness_row,
@@ -33541,7 +33542,9 @@ def _bash_isolation_argv(
     # by renaming a parent. bwrap binds from the host view and recursively,
     # so a later bind of an ancestor would hide an earlier one beneath it:
     # the writable binds go shallow first.
-    _caged_ro = _caged_readonly_paths(perms) if caged_unasked else []
+    _caged_ro = (_caged_readonly_paths(perms) if caged_unasked else
+                 _bypass_cage.readonly_configs(perms, roots)
+                 if _bypass_cage.applies(perms) else [])
     _rooms: list[str] = []
     try:
         from . import approval_guard as _approval_guard
@@ -33590,42 +33593,25 @@ def _bash_isolation_argv(
     args += _member_git_binds(getattr(perms, "workspace", "."), git_roots)
     # What undo_changes restores from: read-only for every command.
     args += _undo_store_binds(perms)
-    if caged_unasked:
-        # Nobody saw this command. The files whose write is asked about in
-        # every mode (git metadata, CI and workspace configuration, the
-        # agent's own source and settings, calc) are read-only for it.
-        for p in _caged_ro:
-            args += ["--ro-bind-try", p, p]
+    # Nobody saw this command (caged admission, or bypass). The files whose
+    # write is asked about in every mode are read-only for it: the caged
+    # admission's whole list, bypass's workspace configuration.
+    for p in _caged_ro:
+        args += ["--ro-bind-try", p, p]
     # Where approvals are answered stays read-only inside a writable root
     # (a granted ~/.delfin): a command that builds the answer path at run
     # time is held by the mount, not by reading its text. A room outside
     # every root is read-only already through the "/" bind.
     for room in _rooms:
         args += ["--ro-bind-try", room, room]
-    # The home secrets (credentials, the stores, in people mode every
-    # person's pairing, activation and runtime directories) after every
-    # bind: a granted ~/.delfin or ~/people bound later covered them again.
-    # Resolved paths (on HPC $HOME is often a symlink; bwrap cannot create
-    # mount points through one).
+    # After every bind (a granted ~/.delfin or ~/people bound later covered
+    # them again): the home secrets, the runtime masked directories, the
+    # run's hidden paths and, in bypass, the secret files under the roots
+    # (bypass_cage). A part that cannot be built refuses the command.
     try:
-        from delfin.agent.sandbox import _bwrap_home_mask_args
-        args += _bwrap_home_mask_args(home)
-    except Exception:
-        pass
-    # The approval-code directory is not readable at all, and masked after
-    # every bind so a granted ~/.delfin cannot re-expose it.
-    try:
-        from delfin.agent.sandbox import runtime_masked_dirs
-        for d in runtime_masked_dirs():
-            args += ["--tmpfs", d]
-    except Exception:
-        pass
-    # The run's own hidden paths (DELFIN_CAGE_HIDE), after every bind.
-    try:
-        from delfin.agent.sandbox import _bwrap_hide_args, run_hidden_paths
-        args += _bwrap_hide_args(run_hidden_paths())
-    except Exception:
-        pass
+        args += _bypass_cage.bwrap_masks(perms, roots, home)
+    except _bypass_cage.CageIncomplete as exc:
+        return _refusal_argv(_bypass_cage.refusal(exc))
     args += ["--chdir", str(Path(run_cwd).resolve())]
     args += (_process_cage_options() if _process_cage_enabled()
              else ["--die-with-parent"])
