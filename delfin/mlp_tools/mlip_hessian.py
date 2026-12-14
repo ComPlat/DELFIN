@@ -69,6 +69,13 @@ _SYMMETRY_RTOL = 1e-6
 #: Stages this module knows, in the order a job runs them.
 STAGES = ('before', 'after')
 
+#: Seconds one call may take before it is given up on.  The measured cost is
+#: 14-89 s for the first call (torch import) and 4:39 min for a 43-atom system
+#: on cpu_il (SLURM 9413941); an hour is far above that.  Without a bound a
+#: wedged plugin holds the SLURM job until the walltime kills it, and the log
+#: says nothing about which step hung.
+DEFAULT_TIMEOUT_S = 3600.0
+
 
 class HessianError(RuntimeError):
     """A Hessian that was asked for and could not be produced or trusted.
@@ -439,7 +446,7 @@ def _cleanup(call: 'HessianCall', extinp: Path) -> None:
 
 
 def run(call: 'HessianCall', runner=subprocess.run,
-        *, timeout: Optional[float] = None) -> Path:
+        *, timeout: Optional[float] = DEFAULT_TIMEOUT_S) -> Path:
     """Run one standalone Hessian call and return the validated result.
 
     ``runner`` is injectable so a test can see the call without a model.
@@ -465,6 +472,10 @@ def run(call: 'HessianCall', runner=subprocess.run,
     except FileNotFoundError as exc:
         raise HessianError(
             f'the model program {call.progext!r} was not found: {exc}') from exc
+    except subprocess.TimeoutExpired as exc:
+        raise HessianError(
+            f'{call.progext} did not finish within {timeout:.0f} s for '
+            f'{Path(call.geometry).name}') from exc
     except OSError as exc:
         raise HessianError(f'{call.progext!r} could not be started: {exc}') from exc
 

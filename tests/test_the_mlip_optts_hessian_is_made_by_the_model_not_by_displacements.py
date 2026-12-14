@@ -587,6 +587,49 @@ def test_an_inline_start_geometry_is_cleaned_up_after_the_before_call(
 
 
 # ---------------------------------------------------------------------------
+# a model plugin that hangs must not hold the job until walltime
+# ---------------------------------------------------------------------------
+#
+# The call is one analytic Hessian in one process; a plugin that wedges --
+# a socket wait, a torch that never returns -- holds the SLURM job until the
+# scheduler kills it, and the job log then says nothing about which step it
+# was.  Both tests inject the runner: no model, no clock, no host.
+
+
+def test_a_hung_plugin_is_a_hessian_error_naming_the_timeout(tmp_path):
+    from delfin.mlp_tools import mlip_hessian
+
+    call = _plan(tmp_path, 'before')
+
+    def hung(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, kwargs.get('timeout'))
+
+    with pytest.raises(mlip_hessian.HessianError) as excinfo:
+        mlip_hessian.run(call, runner=hung)
+    message = str(excinfo.value)
+    assert 'did not finish' in message, message
+    assert f'{mlip_hessian.DEFAULT_TIMEOUT_S:.0f} s' in message, message
+
+
+def test_the_runner_is_always_given_a_finite_timeout(tmp_path):
+    """None is what lets a wedged plugin run until the walltime kills the job."""
+    from delfin.mlp_tools import mlip_hessian
+
+    call = _plan(tmp_path, 'before')
+    seen = {}
+
+    def recording(argv, **kwargs):
+        seen.update(kwargs)
+        raise subprocess.TimeoutExpired(argv, kwargs.get('timeout'))
+
+    with pytest.raises(mlip_hessian.HessianError):
+        mlip_hessian.run(call, runner=recording)
+    assert seen.get('timeout') is not None, seen
+    assert seen['timeout'] == mlip_hessian.DEFAULT_TIMEOUT_S, seen
+    assert 0 < float(seen['timeout']) < 24 * 3600, seen
+
+
+# ---------------------------------------------------------------------------
 # the shell wrapper: the Hessian step runs before ORCA, and stops it
 # ---------------------------------------------------------------------------
 #
