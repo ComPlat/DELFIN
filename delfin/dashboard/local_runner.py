@@ -221,6 +221,40 @@ def _run_pre_hessian(pre_inp: str, stage: str) -> tuple[bool, str]:
                   f'{call.geometry.name} ({time.monotonic() - started:.1f}s)')
 
 
+def _pre_hessian_or_stop(pre_inp: str, stage: str, reader: str) -> bool:
+    """Run one Hessian stage and say whether the job may go on.
+
+    ``reader`` is the input that will read the file, named only in the
+    ``after`` message: the ``before`` Hessian is read by the pre-input
+    itself.  False means "do not start anything that needs this file".
+    """
+    hess_ok, hess_note = _run_pre_hessian(pre_inp, stage)
+    if hess_note:
+        print(hess_note)
+    if hess_ok:
+        return True
+    if stage == 'before':
+        print(f'ERROR: the initial Hessian for {pre_inp} could not be made;')
+        print(f'       not starting {pre_inp}, which reads it.')
+    else:
+        print('ERROR: the Hessian at the MLIP geometry could not be made;')
+        print(f'       not starting {reader}, which reads it.')
+    return False
+
+
+def _first_input_file(skip: str) -> str:
+    """The ``*.inp`` to run when ``DELFIN_INP_FILE`` set none, else ``''``.
+
+    Never the MLIP pre-optimisation input: it is a separate run the wrapper
+    has already done, and picking it here would report the MLIP's numbers as
+    the calculation.  Sorted order is not a guarantee -- it happens to put
+    'job.inp' before 'job_mlip.inp'.
+    """
+    candidates = [path for path in sorted(Path.cwd().glob('*.inp'))
+                  if path.name != skip]
+    return candidates[0].name if candidates else ''
+
+
 def _run_and_tee(cmd: list[str], output_path: Path, *, cwd: Path | None = None) -> int:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with output_path.open('w', encoding='utf-8') as handle:
@@ -576,16 +610,8 @@ def _run_mode(mode: str) -> int:
         from delfin.orca import run_orca
 
         if not inp_file:
-            # Never the MLIP pre-optimisation input: it is a separate run the
-            # wrapper has already done, and picking it here would report the
-            # MLIP's numbers as the calculation.  Sorted order is not a
-            # guarantee -- it happens to put 'job.inp' before 'job_mlip.inp'.
-            pre_inp = str(os.environ.get('DELFIN_PRE_INP_FILE') or '').strip()
-            inp_candidates = [
-                path for path in sorted(Path.cwd().glob('*.inp'))
-                if path.name != pre_inp
-            ]
-            inp_file = inp_candidates[0].name if inp_candidates else ''
+            inp_file = _first_input_file(
+                str(os.environ.get('DELFIN_PRE_INP_FILE') or '').strip())
         if not orca_bin:
             print('ERROR: ORCA executable not found.')
             print('       Set DELFIN_ORCA_BASE to a valid ORCA installation path or add ORCA to PATH.')
@@ -610,16 +636,9 @@ def _run_mode(mode: str) -> int:
                 return 1
             pre_out = f'{Path(pre_inp).stem}.out'
             print(f'Starting pre-run: {pre_inp} -> {pre_out}')
-            # The Hessian the pre-input's OptTS reads.  This has to happen
-            # BEFORE ORCA starts: without the file ORCA aborts with "Hessian
-            # file is required as input", which is a killed job rather than a
-            # message anyone can act on.
-            hess_ok, hess_note = _run_pre_hessian(pre_inp, 'before')
-            if hess_note:
-                print(hess_note)
-            if not hess_ok:
-                print(f'ERROR: the initial Hessian for {pre_inp} could not be made;')
-                print(f'       not starting {pre_inp}, which reads it.')
+            # The Hessian the pre-input's OptTS reads, before ORCA starts:
+            # without it ORCA aborts ("Hessian file is required as input").
+            if not _pre_hessian_or_stop(pre_inp, 'before', pre_inp):
                 return 1
             pre_t0 = time.monotonic()
             pre_ok = run_orca(pre_inp, pre_out)
@@ -628,15 +647,9 @@ def _run_mode(mode: str) -> int:
                 print(f'ERROR: the pre-run {pre_inp} failed; not starting {inp_file},')
                 print('       which reads the geometry that run was to produce.')
                 return 1
-            # The Hessian at the geometry the pre-run just wrote -- what the
-            # main input reads.  After the run, never before: a failed pre-run
-            # wrote no .xyz and there is nothing to differentiate.
-            hess_ok, hess_note = _run_pre_hessian(pre_inp, 'after')
-            if hess_note:
-                print(hess_note)
-            if not hess_ok:
-                print(f'ERROR: the Hessian at the MLIP geometry could not be made;')
-                print(f'       not starting {inp_file}, which reads it.')
+            # What the main input reads, at the geometry the pre-run wrote.
+            # After the run, never before: a failed pre-run wrote no .xyz.
+            if not _pre_hessian_or_stop(pre_inp, 'after', inp_file):
                 return 1
             print(f'Pre-run finished; starting the main input {inp_file}.')
 
