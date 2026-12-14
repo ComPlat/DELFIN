@@ -181,7 +181,7 @@ def test_on_each_event_goes_once_to_the_owners_phone_as_a_short_text(rig):
     # The recipient is the pairing store's owner phone, not a name in the event.
     assert chat == "@7"
     assert text.split("\n") == ["DELFIN: security alert", f"labhost · {eid}",
-                                "Notice only. A reply here approves nothing."]
+                                "Notice only. DELFIN never asks you to approve anything in a notice."]
     # Nothing the event itself says: no title, path, credential, command.
     assert "blocked" not in text and "@99" not in text
     assert str(home) not in text and "/home/" not in text and "project" not in text
@@ -299,7 +299,7 @@ def test_every_notice_ends_with_the_fixed_line(rig):
         pass
     assert len(daemon.sent) == len(attention.ATTENTION_KINDS)
     for _chat, text in daemon.sent:
-        assert text.endswith("\nNotice only. A reply here approves nothing.")
+        assert text.endswith("\nNotice only. DELFIN never asks you to approve anything in a notice.")
         assert text.count("\n") == 2
 
 

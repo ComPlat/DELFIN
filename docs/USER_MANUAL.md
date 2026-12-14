@@ -1847,7 +1847,7 @@ else:
 ```
 DELFIN: security alert
 <this machine's name> · <the item's id>
-Notice only. A reply here approves nothing.
+Notice only. DELFIN never asks you to approve anything in a notice.
 ```
 
 The first line is a fixed sentence for the kind of event (a question, an

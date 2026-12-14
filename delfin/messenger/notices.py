@@ -10,7 +10,7 @@ event.
 
 A notice is NOT authenticated: the inbox behind it is a file every process
 of the account can write. So it says only that something waits, ends with
-a fixed line that a reply approves nothing, and is checked once more here
+a fixed line that no notice asks for an approval, and is checked once more here
 before it is sent (``notice_ok``). For the same reason the number of
 notices is capped (``CAPS``): past the cap the phone gets one line saying
 how many more wait, and the rest stay in the inbox.

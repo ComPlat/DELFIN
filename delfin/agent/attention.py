@@ -181,8 +181,9 @@ _MESSENGER_VAR_RE = re.compile(r"[A-Za-z0-9#._-]{1,32}")
 MESSENGER_ID_RE = re.compile(r"att-[0-9a-f]{1,16}-[0-9a-f]{6}")
 # The last line of every notice. A notice proves nothing about who wrote the
 # inbox line behind it, and the chat it arrives in is one where a reply can
-# mean something: the phone is told that here it does not.
-MESSENGER_FOOTER = "Notice only. A reply here approves nothing."
+# mean something (ok N answers a listed approval). The line is true as it
+# stands: the texts above are fixed and none asks for an approval.
+MESSENGER_FOOTER = "Notice only. DELFIN never asks you to approve anything in a notice."
 # A record dated further ahead than this is not a record of this inbox.
 _MESSENGER_CLOCK_SLACK_S = 60.0
 # An inbox larger than this is not read for the messenger at all: the
