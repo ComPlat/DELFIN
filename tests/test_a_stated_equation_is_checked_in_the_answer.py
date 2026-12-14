@@ -35,12 +35,14 @@ def _agent_with_arithmetic_flag() -> AgentEngine:
     return agent
 
 
-@pytest.mark.xfail(strict=False, reason=(
+@pytest.mark.xfail(strict=True, reason=(
     "wiring pending: the engine edit (scan_for_wrong_arithmetic routed "
     "through _scan_claim_grounding / _enforce_claim_grounding) is blocked "
     "on the protected path delfin/agent/engine.py (self-mod-guard denied "
     "the multi_edit). These tests are the red control for that change; "
-    "they turn green the moment it is applied."))
+    "they turn green the moment it is applied, and a green must be "
+    "reported rather than swallowed (measured failing on the base "
+    "2026-12-13 with --runxfail)."))
 def test_a_wrong_equation_in_the_answer_fires_the_arithmetic_scan():
     agent = _agent_with_arithmetic_flag()
     loc, qty, arith = agent._scan_claim_grounding(
@@ -52,9 +54,10 @@ def test_a_wrong_equation_in_the_answer_fires_the_arithmetic_scan():
     assert arith[0].message()
 
 
-@pytest.mark.xfail(strict=False, reason=(
+@pytest.mark.xfail(strict=True, reason=(
     "wiring pending: engine edit blocked on protected path "
-    "delfin/agent/engine.py; see module-level red-control note."))
+    "delfin/agent/engine.py; see module-level red-control note. STRICT so "
+    "the fix is reported (measured failing on the base 2026-12-13)."))
 def test_a_correct_equation_produces_no_flag():
     agent = _agent_with_arithmetic_flag()
     loc, qty, arith = agent._scan_claim_grounding(
@@ -63,9 +66,10 @@ def test_a_correct_equation_produces_no_flag():
     assert loc == [] and qty == []
 
 
-@pytest.mark.xfail(strict=False, reason=(
+@pytest.mark.xfail(strict=True, reason=(
     "wiring pending: engine edit blocked on protected path "
-    "delfin/agent/engine.py; see module-level red-control note."))
+    "delfin/agent/engine.py; see module-level red-control note. STRICT so "
+    "the fix is reported (measured failing on the base 2026-12-13)."))
 def test_the_correction_turn_names_the_equation():
     stub = _NoStream()
     agent = _agent_with_arithmetic_flag()

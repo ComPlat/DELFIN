@@ -40,14 +40,13 @@ def _clean_env():
 
 
 @pytest.mark.parametrize("rc", list(_BUILD_BY_DEFAULT))
-@pytest.mark.xfail(
-    reason="py3.13 RDKit 'Can't kekulize' env-sensitivity (QEBLOC/YEBPAW); "
-    "py3.11 CI status unverified — un-xfail once confirmed green there. "
-    "(2026-06-26, autonomous; flagged in MORNING_BRIEF)",
-    strict=False,
-)
 def test_clathrochelates_build_by_default(rc):
-    # flag OFF: these decompose to a clean coordination geometry WITHOUT the flag
+    # Flag OFF: these build with a clean coordination geometry WITHOUT the flag.
+    # 2026-12-13: the marker that sat here was removed, not made strict. Its
+    # own reason said "py3.11 CI status unverified -- un-xfail once confirmed
+    # green there"; on this py3.11 interpreter the defect does not reproduce
+    # (measured with --runxfail: both parameters pass), so a strict marker
+    # would be red on the base for a reason that is no longer true.
     os.environ.pop("DELFIN_FFFREE_KEKULIZE_SPLIT", None)
     d = decompose(_BUILD_BY_DEFAULT[rc])
     assert d is not None and d.get("geometry")      # builds by default (does NOT bail)
