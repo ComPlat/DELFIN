@@ -14,6 +14,7 @@ path from the recording host.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -135,7 +136,7 @@ def _capture_attention(monkeypatch):
 
 
 def _member(root: Path, run: str, tid: str, *, alive=False, final=False,
-            result=None, age_h=None):
+            result=None, age_h=None, held=True):
     """Write one member's run dir exactly as the incident left it.
 
     No worktree is created on purpose: a member whose worktree is gone is
@@ -143,6 +144,13 @@ def _member(root: Path, run: str, tid: str, *, alive=False, final=False,
     head as a match (``_head_of`` -> "") rather than as a reason to stay
     silent. The head-matching branch against a live worktree is covered by
     ``test_a_record_for_a_head_the_branch_has_left_is_shown_not_alerted``.
+
+    ``held=True`` writes the land-test markers of a lander whose
+    self-check resumes are spent (``landtest_seen`` holding the findings
+    key ``MAX_RESUMES + 1`` times). Without them the stage would *resume*
+    the member during the same tick, the member would be alive again by
+    the time the landing reader runs, and the test's outcome would depend
+    on host capacity -- which is not the shape the incident measured.
     """
     d = root / run
     d.mkdir(parents=True, exist_ok=True)
@@ -159,6 +167,12 @@ def _member(root: Path, run: str, tid: str, *, alive=False, final=False,
         rp.write_text(json.dumps(result, indent=1, sort_keys=True) + "\n")
         when = NOW - (age_h or 30.0) * 3600
         os.utime(rp, (when, when))
+        if held:
+            from delfin.agent.swarm import landcheck, stages
+            findings = list(result.get("findings") or [])
+            key = hashlib.sha256("\n".join(findings).encode()).hexdigest()[:16]
+            (d / f"{tid}.landtest_seen").write_text(
+                " ".join([key] * (landcheck.MAX_RESUMES + 1)) + "\n")
     wt = ""
     if alive:
         pid, fp = _a_live_pid()
