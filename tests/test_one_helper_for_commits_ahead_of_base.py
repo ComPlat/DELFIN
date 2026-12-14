@@ -49,6 +49,8 @@ from pathlib import Path
 
 import pytest
 
+from conftest import child_env
+
 ROOT = Path(__file__).resolve().parents[1]
 #: The patch is committed under ``tests/fixtures/`` on purpose: ``scratch/`` is
 #: gitignored (``.gitignore:178``), so a test reading it from there passes in the
@@ -276,8 +278,12 @@ def test_the_status_and_package_views_reach_the_helper(patched, tmp_path):
         "       'arm_commits': [r['commits'] for r in stages._arm_commits(\n"
         "           'r1', {'collect': ['r1/a1']}, state)]}\n"
         "print(json.dumps(out, default=str))\n")
-    env = {"PATH": "/usr/bin:/bin", "PYTHONPATH": str(patched),
-           "HOME": str(repo)}
+    # The child imports delfin's own modules, so it comes through
+    # conftest.child_env: a private HOME and DELFIN_SCRATCH_STATE, so its
+    # ~/.delfin sinks resolve outside the real home (the suite's in-memory
+    # redirect stops at the process boundary).
+    env = child_env(tmp_path)
+    env.update({"PATH": "/usr/bin:/bin", "PYTHONPATH": str(patched)})
     r = subprocess.run([sys.executable, str(probe), str(repo)], cwd=repo,
                        capture_output=True, text=True, env=env)
     assert r.returncode == 0, r.stderr[-3000:]
