@@ -674,6 +674,36 @@ def test_the_newest_round_is_never_cut_even_over_budget():
         + repr([len(b) for b in bodies]))
 
 
+def test_row_zero_is_read_when_the_turn_starts_there():
+    """With ``turn_rows_base=0`` row 0 IS a round, so the bound must include it.
+
+    The bound is ``0 <= i < len(messages)``. Every other case here compacts
+    with ``turn_rows_base=1``, where the goal row is excluded and index 0 is
+    never a round's caller -- so ``0 < i`` reads the same and a mutant that
+    writes it survives. The distinguishing input is a turn whose base is 0 and
+    whose FIRST round is pinned by the flag: the pin sits on row 1's partner
+    row 0, and a bound that starts at 1 never reads it.
+
+    Fails on the base: ``compact`` honours no pin at all, so the pinned first
+    round is cut like any other.
+    """
+    msgs = _history(rounds=6)
+    # Row 0 is the goal; make it a round's caller by giving it a tool call and
+    # a matching tool row, then pin the pair through the flag on the caller.
+    msgs[0] = {"role": "assistant", "content": "first reasoning",
+               "_pinned": True,
+               "tool_calls": [{"id": "call-first", "type": "function",
+                               "function": {"name": "bash", "arguments": "{}"}}]}
+    msgs.insert(1, {"role": "tool", "tool_call_id": "call-first",
+                    "content": "y" * 4000})
+
+    new, rec = itc.compact(msgs, 6_000, turn_rows_base=0)
+    assert rec is not None, "nothing compacted; the input is not over budget"
+    # The pinned first round is still there: the bound read row 0.
+    assert "call-first" in _calls(new), (
+        "the pinned round at row 0 was cut; the bound skipped index 0")
+
+
 def test_an_index_basis_past_the_end_names_no_row():
     """A basis index beyond the history protects nothing; it must not raise.
 
