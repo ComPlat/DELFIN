@@ -229,13 +229,13 @@ def main():
     matrix = [[(0.5 if row == col else 0.0) for col in range(ndim)]
               for row in range(ndim)]
 
-    record = {{
+    record = {
         "argv": argv,
         "extinp": entries,
         "xyz": xyz,
         "symbols": symbols,
         "mode": mode,
-    }}
+    }
     with open(os.environ["{record_env}"], "w") as handle:
         json.dump(record, handle)
 
@@ -435,14 +435,16 @@ def test_after_takes_the_geometry_orca_wrote_at_the_end_of_the_mlip_run(
 
     Reading anything else -- the input's start geometry, say -- would put the
     DFT Hessian at the wrong point, and the saddle search would begin from a
-    second derivative of a structure it is not sitting on.
+    second derivative of a structure it is not sitting on.  The file has to
+    exist first: ``plan()`` refuses an 'after' call without it, which is the
+    next test.
     """
-    call = _plan(tmp_path, 'after')
-    assert call is not None
     optimised = tmp_path / f'{STEM}.xyz'
     optimised.write_text(
         '3\nCoordinates from ORCA-job job_mlip E -76.4\n'
         'O 0.0 0.0 0.1\nH 0.8 0.5 0.1\nH -0.8 0.5 0.1\n', encoding='utf-8')
+    call = _plan(tmp_path, 'after')
+    assert call is not None
     output = _run(tmp_path, call, monkeypatch)
 
     record = _record(tmp_path)
@@ -455,6 +457,8 @@ def test_after_takes_the_geometry_orca_wrote_at_the_end_of_the_mlip_run(
 def test_before_and_after_name_different_files(tmp_path):
     """The two calls must never overwrite each other's result."""
     before = _plan(tmp_path, 'before')
+    (tmp_path / f'{STEM}.xyz').write_text(
+        '3\nopt\nO 0 0 0\nH 0 0 1\nH 0 0 -1\n', encoding='utf-8')
     after = _plan(tmp_path, 'after')
     assert Path(before.output).name == f'{STEM}_init.hess'
     assert Path(after.output).name == f'{STEM}_dump.hess'
@@ -511,16 +515,32 @@ def test_a_bad_hessian_stops_before_orca_sees_it(tmp_path, monkeypatch, mode, ex
     assert expected in str(excinfo.value).lower(), str(excinfo.value)
 
 
+def test_an_after_call_without_the_mlip_geometry_is_refused(tmp_path):
+    """No <stem>.xyz means the MLIP run did not finish: say so, do not guess.
+
+    Falling back to the input's start geometry here would produce a Hessian
+    of a structure the DFT run is not at -- the exact wrong-but-plausible
+    result this module exists to prevent.
+    """
+    from delfin.mlp_tools import mlip_hessian
+
+    with pytest.raises(mlip_hessian.HessianError) as excinfo:
+        _plan(tmp_path, 'after')
+    assert f'{STEM}.xyz' in str(excinfo.value)
+
+
 def test_the_file_is_kept_for_debugging_when_the_call_fails(tmp_path, monkeypatch):
     """A failure has to be inspectable: the extinp is what was actually asked."""
     from delfin.mlp_tools import mlip_hessian
 
     call = _plan(tmp_path, 'before')
+    extinp = call.extinp
+    geometry = call.staged_geometry
     with pytest.raises(mlip_hessian.HessianError):
         _run(tmp_path, call, monkeypatch, mode='asymmetric')
     # The extinp the plugin was handed, and the geometry it was asked about.
-    assert Path(_record(tmp_path)['argv'][0]).is_file()
-    assert Path(_record(tmp_path)['xyz']).is_file()
+    assert extinp.is_file(), extinp
+    assert geometry.is_file(), geometry
 
 
 def test_a_successful_call_leaves_only_the_hessian_behind(tmp_path, monkeypatch):
@@ -694,6 +714,8 @@ def test_a_plain_opt_pre_input_still_starts_orca(tmp_path):
 def _run_local(tmp_path: Path, monkeypatch, *, hess: str = 'ok',
                orca: str = 'ok'):
     """``local_runner._run_mode('orca')`` with every external call stubbed."""
+    from types import SimpleNamespace
+
     from delfin.dashboard import local_runner
     from delfin.mlp_tools import mlip_hessian
 
@@ -714,13 +736,20 @@ def _run_local(tmp_path: Path, monkeypatch, *, hess: str = 'ok',
         lambda inp, out: calls.append(('orca', inp)) or (orca == 'ok'))
 
     def fake_plan(pre_inp, stage):
-        return ('call', stage)
+        # A stand-in with the two attributes _run_pre_hessian reads for its
+        # one-line report.  A bare tuple is what this test's first draft
+        # returned, and it crashed the report with AttributeError -- the fake
+        # has to have the shape of the real HessianCall, not a convenient one.
+        return SimpleNamespace(
+            geometry=Path(f'job_mlip_{stage}.xyz'),
+            output=Path(f'job_mlip_{stage}.hess'),
+            stage=stage)
 
     def fake_run(call, **kwargs):
-        calls.append(('hessian', call[1]))
+        calls.append(('hessian', call.stage))
         if hess != 'ok':
             raise mlip_hessian.HessianError('stub hessian failure')
-        return Path('x.hess')
+        return call.output
 
     monkeypatch.setattr(mlip_hessian, 'plan', fake_plan)
     monkeypatch.setattr(mlip_hessian, 'run', fake_run)
