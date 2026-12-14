@@ -587,6 +587,28 @@ def set_control_value(control_text: str, key: str, value: Any) -> str:
     return control_text.rstrip() + f"\n{replacement}\n"
 
 
+def _science_rule_problems(config: Dict[str, Any]) -> List[str]:
+    """Error-level findings from the one science-rule entry point.
+
+    Audit row 9: ``scientific_lint`` used to run only for agent-built specs.
+    CONTROL.txt runs (CLI, dashboard Submit/Recalc, SLURM wrapper via
+    ``local_runner`` -> ``python -m delfin``) never asked it, so a CONTROL
+    with ``multiplicity_0=0`` validated clean and failed only after queue
+    time. This adapter call puts every CONTROL run behind the same 19
+    rules. Warnings are logged, errors are returned and refuse the run;
+    if the rule engine itself cannot run the gate FAILS CLOSED and the
+    input is refused unexamined rather than passed unexamined.
+    """
+    from delfin.tools.science_gate import control_config_to_spec, science_gate
+
+    gate = science_gate(control_config_to_spec(config))
+    if gate.get("gate_error"):
+        return [f"science rules could not run: {gate['gate_error']}"]
+    for msg in gate.get("warning_messages") or []:
+        logger.warning("CONTROL science: %s", msg)
+    return list(gate.get("error_messages") or [])
+
+
 def read_control_file(file_path: str) -> Dict[str, Any]:
     """Parse CONTROL.txt file and return configuration dictionary.
 
@@ -627,6 +649,10 @@ def read_control_file(file_path: str) -> Dict[str, Any]:
     for key, value in defaults.items():
         if key not in user_keys:
             merged[key] = value
+
+    science_errors = _science_rule_problems(merged)
+    if science_errors:
+        raise ValueError("; ".join(science_errors))
 
     return merged
 
@@ -697,6 +723,13 @@ def validate_control_text(control_text: str, *, converts_smiles: Optional[bool] 
             err = err.strip()
             if err:
                 all_errors.append(err)
+
+    # Audit row 9: the same physics rules, for the dashboards and agents
+    # that validate text without starting a run.
+    science_errors = _science_rule_problems(config_for_validation)
+    for err in science_errors:
+        if err not in all_errors:
+            all_errors.append(err)
 
     return all_errors
 
