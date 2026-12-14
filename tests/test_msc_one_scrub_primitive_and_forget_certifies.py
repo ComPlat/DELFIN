@@ -251,6 +251,35 @@ def test_the_typed_writer_uses_the_same_primitive(shape_pass_down, tmp_path,
         assert PROVIDER_TOKEN not in path.read_text(encoding="utf-8")
 
 
+def test_an_anchors_value_is_scrubbed_by_the_same_primitive(tmp_path,
+                                                            monkeypatch):
+    """The ``anchors`` frontmatter quotes a repo line into every recall.
+
+    A memory that cites ``path:line`` stores that line's text in the
+    frontmatter. That text is KEPT and re-read by every later session, so it
+    is scrubbed by the same primitive as the body. RED on the base (measured
+    with the real ``remember`` tool: ``anchors line present: True, raw token
+    on disk: True``): the anchor was written straight from the file.
+
+    The input that would make this fail: a cited line carrying a mock
+    credential whose text reaches the memory file.
+    """
+    monkeypatch.setattr(ms, "_delfin_memory_dir", lambda root: tmp_path / "mem")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "src.py").write_text(
+        f"import os\nAPI = '{PROVIDER_TOKEN}'\nprint(API)\n", encoding="utf-8")
+
+    path, _slug, _type = ms.save_typed_memory(
+        text="see src.py:2 for the deploy key", memory_type="project",
+        repo_root=repo)
+    raw = Path(path).read_text(encoding="utf-8")
+
+    assert "anchors" in raw, "the anchor was not recorded; this test is void"
+    assert PROVIDER_TOKEN not in raw, (
+        "the anchor carried the credential into the memory file")
+
+
 # ---------------------------------------------------------------------------
 # 2. A removal is certified, or it says so
 # ---------------------------------------------------------------------------

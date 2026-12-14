@@ -2251,6 +2251,7 @@ def collect_reference_anchors(
             continue
         if 1 <= line_no <= len(lines):
             anchor = lines[line_no - 1].strip()[:_ANCHOR_MAX_CHARS]
+            anchor = scrub_for_keeping(anchor, store="anchors")
             if anchor:
                 anchors[ref] = anchor
     return anchors
