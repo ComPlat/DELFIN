@@ -305,21 +305,22 @@ def test_the_cost_is_printed_before_the_first_call(repeats, tmp_path, monkeypatc
     assert len(calls) <= cost["calls"] * 2, "the estimate is not an upper bound"
 
 
-def test_every_repeat_is_recorded_in_the_one_store(repeats, tmp_path, monkeypatch):
-    """Records go through ``review_recall.record``: one store, not a second.
+def test_the_repeat_set_is_recorded_once_in_the_one_store(repeats, tmp_path, monkeypatch):
+    """Records go through ``review_recall.record``: one store, the whole set.
 
     The inputs that break it: a module with a store of its own, a run that
-    measures and records nothing -- which is how a measurement is lost when the
-    console scrolls -- and a run that records only at the END, which leaves
-    nothing behind when it is interrupted on repeat two.  The population is
+    measures and records nothing -- which is how a measurement is lost when
+    the console scrolls -- and one write PER REPEAT, where each repeat
+    overwrote the entry before it and the store kept only the LAST repeat's
+    verdict, losing the spread (the shape the base had). The population is
     ``min_scored()`` defects so that a clean sweep CAN meet the threshold and
     exit 0: over 20 defects every role fails for the sample size alone, which is
     a different claim.
 
-    The per-repeat write is pinned by counting the calls: the store keeps only
-    the LAST record under one key (``review_recall.record``'s contract), so the
-    final store content is identical whether each repeat wrote or only the last
-    one did -- the count is the only observable that tells them apart.
+    The write is counted AND the entry is read back: one calibration write
+    for the two-repeat set, and that entry says ``n=2`` and carries both
+    repeats, which is what tells "recorded the set once" apart from
+    "recorded the last repeat once".
     """
     _isolated(monkeypatch, tmp_path)
     need = review_recall.min_scored()
@@ -338,15 +339,18 @@ def test_every_repeat_is_recorded_in_the_one_store(repeats, tmp_path, monkeypatc
                       ask=_Model([set()] * 2, roles_per_repeat=len(
                           review_recall.roles())))
     assert rc == 0
-    # One write per repeat, through the product's own record(): the store holds
-    # the last, and an interrupted run still holds the ones before it.
-    assert len(writes) == 2, f"recorded {len(writes)} time(s), not once per repeat"
+    # ONE write for the whole set, through the product's own record(): the
+    # entry holds both repeats, so nothing is lost between them.
+    assert len(writes) == 1, f"recorded {len(writes)} time(s), not once per set"
     stored = land._read_calibration()
     assert review_recall.roles_key("alias-test") in stored
     rec = stored[review_recall.roles_key("alias-test")]
     assert rec["corpus_digest"]
     assert set(rec["roles"]) == set(review_recall.roles())
-    assert rec["roles"]["behaviour"]["recall"]["of"] == need
+    assert rec["n"] == 2
+    assert rec["roles"]["behaviour"]["recall"]["of"] == 2 * need
+    assert [r["recall"]["of"] for r in rec["roles"]["behaviour"]["repeats"]] \
+        == [need, need]
 
 
 @pytest.mark.parametrize("argv", [
