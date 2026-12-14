@@ -58,16 +58,28 @@ from typing import Any, Optional
 
 from . import expr as _expr
 from . import units as _units
+from . import drivers as _drivers  # driver names are derived from REGISTRY
 
 LEVELS = ("benign", "hazardous", "forbidden")
 _LEVEL_RANK = {"free": 0, "benign": 1, "hazardous": 2, "forbidden": 3}
 _ID = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 _SECRET_KEY = re.compile(r"(pass|secret|token|key|auth|cred)", re.I)
 _SECRET_REF = re.compile(r"^cred:[A-Za-z0-9_.-]{1,64}$")
-DRIVERS_IMPLEMENTED = ("simulator", "shelly_rpc", "tasmota", "mqtt",
-                       "opcua_lads", "gpiod")
-#: Named in the interface and the design doc; refused until written.
 DRIVERS_PLANNED = ("home_assistant", "sila2", "serial", "modbus")
+
+
+def __getattr__(name):
+    """PEP 562: ``DRIVERS_IMPLEMENTED`` is derived, not a list.
+
+    A driver declares itself once (``@register`` in its module); the set of
+    names a manifest may use follows from what is registered. Reading this
+    attribute imports the driver modules lazily, so optional dependencies
+    are not pulled in by importing the manifest.
+    """
+    if name == "DRIVERS_IMPLEMENTED":
+        from . import drivers as _drivers
+        return _drivers.implemented()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def state_str(v: Any) -> str:
@@ -326,7 +338,7 @@ def parse_document(doc: Any) -> Manifest:
             if driver in DRIVERS_PLANNED:
                 problems.append(f"{where}: driver {driver!r} is planned, not "
                                 "implemented in this release")
-            elif driver not in DRIVERS_IMPLEMENTED:
+            elif driver not in _drivers.implemented():
                 problems.append(f"{where}: unknown driver {driver!r}")
             reads = {k: _channel(k, v, f"{where}.reads.{k}", False, problems)
                      for k, v in (d.get("reads") or {}).items()}
