@@ -126,6 +126,42 @@ _GIT_GLOBAL_OPTS_WITH_VALUE = frozenset({
 _GIT_ALIAS_ASSIGN = re.compile(r"^alias\.([A-Za-z0-9_-]+)=([A-Za-z0-9_-]+)$")
 
 
+#: git only where the quoted argument is a message or a pattern; a quoted
+#: ``-c`` value before the subcommand (``alias.x='!...'``, ``core.editor``)
+#: and ``git config alias.x '!...'`` carry a script.
+_GIT_MESSAGE_SUBCOMMANDS = frozenset(
+    {"commit", "tag", "merge", "log", "grep", "show", "notes", "stash"})
+
+
+def _unquoted(word: str) -> "str | None":
+    """The word as the program receives it, or None if it cannot be read."""
+    try:
+        parts = shlex.split(word)
+    except ValueError:
+        return None
+    return parts[0] if len(parts) == 1 else None
+
+
+def _git_message_word(vals: list) -> "int | None":
+    """Index in *vals* (one command's words, unquoted, ``None`` for a word
+    that does not read) of a git subcommand that takes a message or a
+    pattern; None when the command is no such call.
+
+    The subcommand is found past git's global options, as
+    :func:`_git_call_at` reads them: ``git -c user.name=x commit -m "a > b"``
+    is a commit. Leading ``NAME=value`` words are skipped.
+    """
+    if any(v is None for v in vals):
+        return None
+    k = 0
+    while k < len(vals) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", vals[k]):
+        k += 1
+    if k >= len(vals) or os.path.basename(vals[k]) != "git":
+        return None
+    _, sub, _, idx = _git_call_at(vals[k + 1:])
+    return k + 1 + idx if sub in _GIT_MESSAGE_SUBCOMMANDS else None
+
+
 def _git_subcommand(rest: list) -> str:
     """The subcommand in a git argument list, or "" when there is none.
 

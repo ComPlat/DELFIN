@@ -5187,11 +5187,6 @@ _CODE_INTERPRETERS = frozenset({
 _QUOTED_TEXT_PROGRAMS = frozenset({
     "git", "echo", "printf", "grep", "rg", "cp", "mv", "cat", "ls", "touch",
     "mkdir", "test"})
-# git only where the quoted argument is a message or a pattern, named
-# directly: `git -c alias.x='!...'` and `git config alias.x '!...'` carry a
-# script.
-_GIT_MESSAGE_SUBCOMMANDS = frozenset(
-    {"commit", "tag", "merge", "log", "grep", "show", "notes", "stash"})
 
 
 def _quoted_text_spans(cmd: str, owners: Optional[frozenset] = None) -> list:
@@ -5314,10 +5309,12 @@ def _quoted_text_spans(cmd: str, owners: Optional[frozenset] = None) -> list:
         if owners is not None:
             if re.sub(r"^(python[23])\.\d+$", r"\1", name) not in owners:
                 continue
-        elif name == "git" and owners is None:
-            at = _git_message_start(cmd, lo, hi)
+        elif name == "git":
+            words = _word_spans(cmd, lo, hi)
+            at = _git_message_word([_unquoted(cmd[a:b]) for a, b in words])
             if at is None:
                 continue
+            at = words[at][0]
         elif name not in _QUOTED_TEXT_PROGRAMS:
             continue
         out.extend(q for q in qs if q[0] >= at)
@@ -5326,34 +5323,6 @@ def _quoted_text_spans(cmd: str, owners: Optional[frozenset] = None) -> list:
                        r in cmd[b0:b1] for r in ("$(", "`"))))
     return out
 
-
-def _git_message_start(cmd: str, lo: int, hi: int) -> Optional[int]:
-    """Offset of the subcommand word of the git call in ``cmd[lo:hi]`` when
-    that subcommand takes a message or a pattern
-    (:data:`_GIT_MESSAGE_SUBCOMMANDS`); None otherwise.
-
-    The subcommand is found past git's global options (``-c k=v``, ``-C
-    dir``), as :func:`~delfin.agent.shell_words._git_call_at` reads them:
-    ``git -c user.name=x commit -m "a > b"`` is a commit, and its message
-    names no file. Only the quotes from the subcommand on are text; a
-    quoted ``-c`` value before it (``core.editor``, ``core.pager``,
-    ``alias.x='!...'``) is a program git runs, so its ``>`` stays a
-    redirection. A word that does not read as one shell word answers None.
-    """
-    from .shell_words import _git_call_at
-    words = _word_spans(cmd, lo, hi)
-    vals = [_unquoted(cmd[a:b]) for a, b in words]
-    if any(v is None for v in vals):
-        return None
-    k = 0
-    while k < len(vals) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", vals[k]):
-        k += 1
-    if k >= len(vals) or Path(vals[k]).name != "git":
-        return None
-    _, sub, _, idx = _git_call_at(vals[k + 1:])
-    if sub not in _GIT_MESSAGE_SUBCOMMANDS:
-        return None
-    return words[k + 1 + idx][0]
 
 
 def _word_spans(cmd: str, start: int, end: int) -> list:
@@ -5390,16 +5359,6 @@ def _word_spans(cmd: str, start: int, end: int) -> list:
             i += 1
         spans.append((w, min(i, end)))
     return spans
-
-
-def _unquoted(word: str) -> Optional[str]:
-    """The word as the program receives it, or None if it cannot be read."""
-    try:
-        import shlex
-        parts = shlex.split(word)
-    except ValueError:
-        return None
-    return parts[0] if len(parts) == 1 else None
 
 
 def _pattern_spans(cmd: str, start: int, end: int) -> list:
@@ -39675,6 +39634,9 @@ from .shell_words import (
     _GH_OPTS_WITH_VALUE,
     _RUNS_INSIDE,
     _sed_script_is_pure,
+    _unquoted,
+    _git_message_word,
+    _GIT_MESSAGE_SUBCOMMANDS,
 )
 
 # The containment-decision recorder lives in delfin.agent.security_events;
