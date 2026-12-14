@@ -131,6 +131,39 @@ def start_members(spec: dict[str, Any], *, execute: bool = False,
         raise LaunchError(
             "refusing to start without execute=True -- pass --dry-run to "
             "see the plan, or execute to start it")
+    # The posture question, BEFORE any side effect (self-a2 A9). A swarm
+    # member is a start with nobody at it, and until here nothing asked
+    # ``security_posture.start_refusal`` at this entry point: a host whose
+    # audit chain is missing -- or shows an edited record (TAMPERED) --
+    # gained member worktrees, branches and settings anyway, and the
+    # members' own ``chat`` start refused only after the repository had
+    # been changed. The same refusal text the CLI's ``run`` door, the
+    # schedule daemon and the SSH door print, from the same call.
+    #
+    # ``unattended=True`` unconditionally, not ``unattended_here()``: that
+    # helper answers "nobody is at THIS process's stdin", and a person who
+    # types `delfin-agent swarm start` has a terminal -- but the members it
+    # creates do not. Measured (2026-12-12): with ``unattended_here()`` a
+    # person-typed swarm start on a chain with an edited record created the
+    # worktrees and returned them. The start is unattended by what it
+    # starts, which is the question this checks.
+    #
+    # ``perms`` and ``asked_mode`` stay unset as in the schedule path: no
+    # session exists yet to read a mode from, no member mode is bypass (the
+    # spec forbids it), and the layers reachable without a session (audit
+    # log, cage, credentials) are the ones this can refuse for. If the
+    # posture itself cannot be computed, the start is refused for that
+    # reason -- fail closed, like ``scheduled_refusal``.
+    try:
+        from ..security_posture import start_refusal
+        _refusal = start_refusal(unattended=True, source="swarm member")
+    except Exception as exc:                       # noqa: BLE001
+        raise LaunchError(
+            f"a swarm: refused, the security posture could not be verified "
+            f"({type(exc).__name__}); run `delfin-agent security posture` "
+            f"to see why") from exc
+    if _refusal:
+        raise LaunchError(_refusal)
     # Never on a shared login node (issue #640): there a swarm is
     # submitted as a SLURM job (delfin.agent.swarm.job) and its job body
     # calls this on the compute node.

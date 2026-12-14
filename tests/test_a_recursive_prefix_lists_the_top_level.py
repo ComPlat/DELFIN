@@ -55,11 +55,12 @@ def _list(ws, **arguments):
 
 
 @pytest.mark.xfail(
-    strict=False,
+    strict=True,
     reason="needs patches/api_client.all-three.patch applied: the matcher "
            "lives in delfin/agent/api_client.py, which this session may not "
-           "write. xfail = patch not applied (the defect stands); "
-           "xpass = patch applied (the defect is gone).")
+           "write. RED on base for this reason (measured 2026-12-13 with "
+           "--runxfail). STRICT: a pass after the patch is applied must be "
+           "reported and the marker removed, never a silent XPASS.")
 def test_a_recursive_prefix_lists_the_top_level_files_too(ws):
     """``**/*.md`` must find ``pkg/one.md``, not only ``pkg/sub/deep.md``."""
     out = _list(ws, path="pkg", pattern="**/*.md")
