@@ -88,6 +88,19 @@ Written into this file before the first measurement on this tree.
 | P3b | mutating the key-change guard is caught | **caught** — `… != key` → `False` : `test_a_changed_findings_set_is_a_new_hold_and_is_said_again` fails |
 | P4 | mutating the deadline guard is caught | **caught** — `age_h >= hours` → `True` : `test_the_person_is_told_only_after_the_deadline` fails |
 
+## Controls
+
+A CONTROL is a test that asserts behaviour which already holds on `origin/main`,
+kept to show the bundle changes nothing there. The harness reads this section for
+the reason behind a test in its `not_red` list, and it matches the **full node id**
+(file path and function name on one line) followed by the reason — a bare function
+name does not match.
+
+`tests/test_a_held_lander_is_said_once_and_escalated_after_its_deadline.py::test_a_clean_result_for_the_head_ends_the_hold_and_removes_the_marker` — CONTROL: it asserts that a clean record says nothing more, which is true on `origin/main` and on this branch for the same reason (the base emits no held event for a clean record either), so it is green on both by design. It pins that the bundle does not start reporting a clean lander; it is not proof of the new behaviour, and its docstring says so. The release claim that IS new lives in `test_a_clean_result_ends_the_hold_and_records_the_release`, which fails on the base.
+
+Every other test function the bundle adds is red on the base — the per-function
+table below is the measurement.
+
 ## Every test function the bundle adds is red on the base
 
 Base copy: `git archive origin/main` extracted to `scratch/zz-base`, the test file
