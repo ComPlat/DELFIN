@@ -78,7 +78,7 @@ def test_plan_changes_nothing_at_all():
     gate, ws, perms, _seen = _scene("plan")
     assert gate("write_file", {"path": str(ws / "n.txt"), "content": "y"},
                 perms) is not None
-    assert gate("bash", {"command": "ls"}, perms) is not None
+    assert gate("bash", {"command": "touch n.txt"}, perms) is not None
 
 
 @pytest.mark.parametrize("tool,args_for", [
