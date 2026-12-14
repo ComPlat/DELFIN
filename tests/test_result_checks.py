@@ -341,21 +341,6 @@ def test_value_with_source_is_computed(tmp_path):
     assert report["ok"] is True
 
 
-def test_a_source_that_does_not_exist_is_refused(tmp_path):
-    d = _copy_fixture("h2o_optfreq", tmp_path)
-    report = check_run(
-        d, "h2o_optfreq", job_type="minimum",
-        reported={"e_tot": {"value": -76.321269021507,
-                            "source": str(d / "not_there.out"),
-                            "unit": "Eh"}},
-    )
-    trace = report["traceability"]["e_tot"]
-    assert trace["not_computed"] is False
-    assert trace["verified"] is False
-    assert not report["ok"]
-    assert any("does not exist" in c["detail"] for c in report["checks"])
-
-
 def test_reported_missing_totally_is_not_computed(tmp_path):
     d = _copy_fixture("h2o_optfreq", tmp_path)
     report = check_run(d, "h2o_optfreq", job_type="minimum",

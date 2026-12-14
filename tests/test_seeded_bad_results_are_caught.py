@@ -405,12 +405,20 @@ def _good_energy_run(tmp_path: Path) -> Path:
 
 
 def test_a_source_path_that_does_not_exist_is_refused(tmp_path):
+    # The private-fixture store is not on every machine, so this claim lives
+    # here against a hand-written run rather than in test_result_checks.py
+    # where it would have skipped wherever no store is configured.
     _good_energy_run(tmp_path)
     d = tmp_path / "good_sp"
     report = check_run(d, "good_sp", job_type="sp",
                        reported={"e_tot": {"value": -76.321269021507,
-                                           "source": str(tmp_path / "nope.out")}})
+                                           "source": str(tmp_path / "nope.out"),
+                                           "unit": "Eh"}})
     trace = report["traceability"]["e_tot"]
+    # The value WAS computed by the run; what is absent is the file it was
+    # said to come from. A missing source is not the same verdict as a
+    # number the run never produced.
+    assert trace["not_computed"] is False
     assert trace["verified"] is False
     assert report["ok"] is False
     assert any("does not exist" in c["detail"] for c in report["checks"]), (
