@@ -199,6 +199,41 @@ def test_the_dedup_map_does_not_grow_without_bound(monkeypatch):
     assert _titles() == ["kind_0 (bash)"], _titles()
 
 
+def test_eviction_keeps_the_live_entry_and_does_not_re_alert_it(monkeypatch):
+    """The ceiling evicts EXPIRED entries, never a live one.
+
+    Evicting the wrong half is the quiet failure: the map still ends at the
+    ceiling, so a size assertion cannot see it, but a class still inside its
+    window loses its entry and floods the inbox for the rest of that window --
+    exactly what the window exists to prevent.
+    """
+    cap = _alert_ceiling()
+    window = _window()
+    _set_clock(monkeypatch, 0.0)
+    for i in range(cap):
+        _set_clock(monkeypatch, float(i))
+        SE.record(f"old_{i}", "bash", f"event {i}")
+    # Every entry is live at this instant (the whole fill spans less than one
+    # window), so the ceiling has nothing expired to drop and must trim by age.
+    now = float(cap - 1)
+    assert now < window, (now, window)
+    _set_clock(monkeypatch, now)
+    SE.record("live_kind", "bash", "raised last, so it is the newest")
+    assert len(SE._ALERTED) <= cap, len(SE._ALERTED)
+
+    # It is the newest entry: eviction may drop the oldest, never this one.
+    assert ("live_kind", "bash") in SE._ALERTED, sorted(SE._ALERTED)[:5]
+
+    # Still inside its window, so a second incident of it is not news.
+    for ev in attention.list_pending("security_alert"):
+        attention.dismiss_item(ev["id"])
+    assert _titles() == []
+    SE.record("live_kind", "bash", "the same class, still inside the window")
+    assert _titles() == [], (
+        "a live class was evicted by the ceiling and re-alerted inside its "
+        f"window: {_titles()}")
+
+
 # ---------------------------------------------------------------------------
 # 2. The trace failure doctrine
 # ---------------------------------------------------------------------------
