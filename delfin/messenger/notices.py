@@ -14,7 +14,8 @@ before it is sent (``notice_ok``).
 
 The look never wakes a stopped agent service (``wake: false``) and sends
 nothing unless the owner's phone is still verified. An event is reported
-back as sent only after its send returned; one whose send failed is offered
+back as sent only after its send returned the id of the sent item; one
+whose send failed or returned nothing is offered
 again at the next look and stays undelivered in the attention inbox until
 then.
 """
@@ -76,11 +77,17 @@ async def attention_news(rooms) -> int:
         if not rooms.paired() or not rooms._may_send(chat):
             break
         try:
-            await rooms.send(chat, text)
+            items = await rooms.send(chat, text)
         except Exception as exc:  # noqa: BLE001 - offered again at the next look
             failure = type(exc).__name__
             break
-        sent.append(str(notice['id']))
+        if not items:
+            # No item id came back: the gateway refused (unpaired, chat not
+            # allowed) or the daemon confirmed nothing. Not sent, so not
+            # reported as sent.
+            failure = 'no item id'
+            break
+        sent.append(notice['id'])
     if failure != getattr(rooms, '_notice_failure', ''):
         rooms._notice_failure = failure
         if failure:

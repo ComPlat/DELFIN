@@ -543,14 +543,17 @@ def messenger_outbox(settings: dict | None = None, *,
 
 def messenger_delivered(ids, settings: dict | None = None) -> int:
     """Record that the gateway sent these events to the phone; returns how
-    many were noted. Nothing is recorded while the transport is off, or
-    for an id the inbox does not hold. Never raises."""
+    many were noted. Nothing is recorded while the transport is off, for
+    an id the inbox does not hold, or for an event that is no longer
+    pending (answered or dismissed meanwhile). Never raises."""
     try:
         if not attention_settings(settings).get("messenger"):
             return 0
         wanted = {i for i in ids or []
                   if isinstance(i, str) and MESSENGER_ID_RE.fullmatch(i)}
-        known = {str(ev.get("id")) for ev in _load_events()} & wanted
+        known = {ev.get("id") for ev in _load_events()
+                 if ev.get("status") == "pending"
+                 and isinstance(ev.get("id"), str)} & wanted
         for event_id in sorted(known):
             _record_delivery(event_id, ["messenger"])
         return len(known)

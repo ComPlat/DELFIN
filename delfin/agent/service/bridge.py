@@ -149,6 +149,9 @@ PERSON_FIELD = "person"
 #: the account owner's (they are one store per account today).
 OWNER_ONLY = frozenset({"schedules", "schedule", "profile", "notices"})
 
+#: Attention ids remembered as handed out (``notices``); the oldest go first.
+NOTICES_OUT_MAX = 256
+
 #: Schedules made from the phone per window of CREATE_WINDOW_S.
 SCHEDULE_LIMIT = 5
 
@@ -378,6 +381,9 @@ class Bridge:
         self._approvals_issued: dict[tuple, float] = {}
         self._approvals_raw: dict[tuple, dict] = {}
         self._created: list[float] = []
+        #: The attention ids handed to the gateway as notices (id -> when):
+        #: only these can be reported back as sent.
+        self._notices_out: dict[str, float] = {}
 
     # -- the service side ---------------------------------------------------------------
 
@@ -1635,12 +1641,21 @@ class Bridge:
         recipient: the gateway sends to the owner's phone of its own
         pairing store."""
         from delfin.agent import attention
-        sent = [s for s in str(params.get("sent") or "").split(",") if s][:20]
+        # Only an id this bridge handed out as a notice can come back as
+        # sent (and only once): the gateway cannot mark an event it was
+        # never given, so it cannot keep one from the phone that way.
+        sent = [s for s in str(params.get("sent") or "").split(",")
+                if self._notices_out.pop(s, None) is not None]
         recorded = attention.messenger_delivered(sent) if sent else 0
         red = self._redactor()
         # Redacted whole, never cut: a notice is short by construction.
         notices = [{"id": n["id"], "text": red.text(n["text"])}
                    for n in attention.messenger_outbox()]
+        now = time.monotonic()
+        for notice in notices:
+            self._notices_out[notice["id"]] = now
+        while len(self._notices_out) > NOTICES_OUT_MAX:
+            self._notices_out.pop(min(self._notices_out, key=self._notices_out.get))
         return {"ok": True, "notices": notices, "recorded": recorded}
 
     async def _cmd_schedule(self, params: dict) -> dict:

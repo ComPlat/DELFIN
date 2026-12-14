@@ -42,12 +42,16 @@ class Daemon:
     def __init__(self):
         self.sent = []
         self.fail = False
+        self.silent = False
 
     async def send_chat(self, chat, text):
         if self.fail:
             raise ConnectionError("SimpleX connection closed")
+        if self.silent:
+            # Answers, but confirms no sent item.
+            return {"chatItems": []}
         self.sent.append((chat, text))
-        return {"chatItems": []}
+        return {"chatItems": [{"chatItem": {"meta": {"itemId": 1000 + len(self.sent)}}}]}
 
 
 class BridgeDoor:
@@ -357,6 +361,54 @@ def test_a_failed_send_leaves_the_event_undelivered_and_raises_nowhere(rig):
     assert _stored(eid)["delivered"] == ["messenger"]
 
 
+def test_a_send_that_confirms_no_item_is_not_recorded(rig):
+    rooms, daemon, door, home = rig
+    _settings(home, messenger=True)
+    daemon.silent = True
+    eid = attention.emit_attention("security_alert", title="watchpost: new alert")
+    assert _look(rooms) == 0
+    assert _stored(eid)["delivered"] == []
+    assert not any("sent" in call for call in door.calls)
+    daemon.silent = False
+    assert _look(rooms) == 1
+    assert _stored(eid)["delivered"] == ["messenger"]
+
+
+def test_only_an_id_the_bridge_handed_out_can_be_reported_sent(rig):
+    """The gateway's word marks an event as sent only for an id the bridge
+    gave it as a notice, once, and only while the event still waits."""
+    _rooms, _daemon, door, home = rig
+    _settings(home, messenger=True)
+    given = attention.emit_attention("security_alert", title="one")
+    (notice,) = door.ask({"cmd": "notices"})["notices"]
+    assert notice["id"] == given
+    # Emitted after the look: never handed out, so it cannot be marked.
+    other = attention.emit_attention("security_alert", title="two")
+    reply = door.ask({"cmd": "notices", "sent": f"{given},{other},att-0-000000"})
+    assert reply["recorded"] == 1
+    assert _stored(given)["delivered"] == ["messenger"]
+    assert _stored(other)["delivered"] == []
+    # ... and is still offered (that look handed it out).
+    assert [n["id"] for n in reply["notices"]] == [other]
+    # Handed out, then dismissed at the computer: no longer pending, not marked.
+    assert attention.dismiss_item(other)["ok"]
+    assert door.ask({"cmd": "notices", "sent": other})["recorded"] == 0
+    assert "messenger" not in _stored(other)["delivered"]
+    # An id is taken back once.
+    assert door.ask({"cmd": "notices", "sent": given})["recorded"] == 0
+
+
+def test_the_handed_out_set_is_bounded(rig, monkeypatch):
+    _rooms, _daemon, door, home = rig
+    _settings(home, messenger=True)
+    monkeypatch.setattr(bridge_mod, "NOTICES_OUT_MAX", 3)
+    monkeypatch.setattr(attention, "_MESSENGER_BATCH", 5)
+    for n in range(5):
+        attention.emit_attention("security_alert", title=str(n))
+    assert len(door.ask({"cmd": "notices"})["notices"]) == 5
+    assert len(door.bridge._notices_out) == 3
+
+
 def test_a_broken_messenger_never_reaches_emit(rig, monkeypatch):
     _rooms, _daemon, _door, home = rig
     _settings(home, messenger=True)
@@ -451,5 +503,5 @@ def test_the_bridge_hands_out_ids_and_texts_only(rig):
     (notice,) = reply["notices"]
     assert set(notice) == {"id", "text"} and notice["id"] == eid
     # An id the inbox does not hold records nothing.
-    assert door.ask({"cmd": "notices", "sent": "att-nope"})["recorded"] == 0
+    assert door.ask({"cmd": "notices", "sent": "att-0-000000"})["recorded"] == 0
     assert door.ask({"cmd": "notices", "sent": eid})["notices"] == []
