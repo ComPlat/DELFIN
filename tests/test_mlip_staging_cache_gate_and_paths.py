@@ -1,13 +1,22 @@
-"""Review-fix regression tests, one per review point B1-B7.
+"""The MLIP staging cache, its gate, and the INP path mapping.
+
+What Section 7b of ``submit_delfin.sh`` rests on:
+
+* the cache key, so a changed tree gets a new tar and an unchanged one is not
+  packed again;
+* the gate that decides which trees a job needs, and only those;
+* the INP path mapping -- ``remap_staged`` when an input is written, and the
+  reverse for what DELFIN wrote during the job;
+* the xtb binary's symlink spellings, which an input may name either way.
 
 Shell slices run under bash with a synthetic HOME; remap_staged runs
 directly. Machine-independent: everything under pytest tmp_path.
 
-The gate tests (B1) are the ones that failed the first round of this work:
-they only asked whether the helper functions *existed*, so a staging block
-that computed `_mlips_wanted` and then never read it passed. They now run
-the real gate with a SLURM_SUBMIT_DIR and no ORIGIN_DIR in the environment
-(the job's own situation) and assert which trees come back.
+The gate tests are the ones that failed the first round of this work: they
+only asked whether the helper functions *existed*, so a staging block that
+computed `_mlips_wanted` and then never read it passed. They now run the real
+gate with a SLURM_SUBMIT_DIR and no ORIGIN_DIR in the environment (the job's
+own situation) and assert which trees come back.
 """
 import os
 import pathlib
