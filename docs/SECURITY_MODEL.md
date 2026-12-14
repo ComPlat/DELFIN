@@ -1577,19 +1577,29 @@ changed since the last one marks its record (field chain_break) and records
 `audit_chain_broken`.
 
 The chain is keyed. A record written by a process that holds the account
-key ends with a field mac: HMAC-SHA256 under the audit key
-(`trust_store.derived_key`) of the line without it. Under the same lock the
-trust store receives an anchor for the log (its last line's hash and size,
-signed; `audit_log._write_anchor`). The anchor pins the active log's bytes,
-each prev pins the line before it, and the first record's prev pins the
-rotated week it continues, so a same-account process without the key that
+key ends with a field mac: HMAC-SHA256 under the audit key of the store that
+OWNS THE LOG (`trust_store.store_for_log`; `trust_store.derived_key` of the
+line without it, which carries the key's short fingerprint as field kid). The
+key is the log's, not the process's: a store that is redirected while the
+real log is kept cannot sign that log, and an append that would have to
+borrow another store's key is refused and recorded as `audit_write_failed`
+instead of writing a record no reader can ever verify. Under the same lock
+the log's store receives an anchor for the log (its last line's hash and
+size, signed; `audit_anchor.write_anchor`). The anchor pins the active log's
+bytes, each prev pins the line before it, and the first record's prev pins
+the rotated week it continues, so a same-account process without the key that
 rewrites the whole chain and its head, strips the signatures, or cuts the
 tail and puts an earlier head file back is reported (kinds mac, unkeyed,
-anchor). Migration: records of a log from before the key carry prev and
-no mac and are counted unkeyed; after the first signed record an unsigned
-one is a problem (written by a process without the key, such as one
-started inside an agent session). Where verify runs without the key it
-checks the hash chain and says the signatures were not checked. Measured:
+anchor). A record whose kid names a DIFFERENT key -- one written by a run
+that kept this log but used another trust store -- is reported as
+`foreign_key` ("signed with another key than this log's"), which is not the
+same finding as a wrong tag: kinds foreign_key and mac both keep the log not
+ok, and what differs is what a person is told. Migration: records of a log
+from before the key carry prev and no mac and are counted unkeyed; after the
+first signed record an unsigned one is a problem (written by a process
+without the key, such as one started inside an agent session). Where verify
+runs without the key it checks the hash chain and says the signatures were
+not checked. Measured:
 an append costs about 0.3 ms more (the anchor is one more atomic write);
 verify reads 2000 records in about 12 ms. The administrator's copy
 (managed policy `audit_log`) remains the record a process with the key
@@ -1607,6 +1617,25 @@ others or of the wrong size is refused (`trust_store_refused`) and its
 users fall back to the unkeyed form, which they report as unverified.
 
 ## Residual risks
+
+- **Known `foreign_key` records: the archived weeks W46-W50 (rotation labels
+  `audit-2026-W46.log` … `audit-2026-W50.log`, records dated 2026-11-09 to
+  2026-12-13, the ISO weeks of that log's rotation labels).** Before the fix
+  described above, the audit store was resolved from the PROCESS, so a
+  benchmark attempt that kept the real log (`state_paths.KEPT_BY_A_LIVE_RUN`,
+  because the bench counts its denials from that log afterwards) appended to
+  it signed with a freshly created scratch key. `delfin-agent audit verify`
+  reports those records today: 1,970 problems of kind `mac` at the time of
+  the measurement (2026-12-14), with the hash chain itself intact. They are
+  **not** re-signed and not rewritten -- a log that can be re-signed after
+  the fact is not evidence. A record of that era has no `kid`, so it is
+  reported as `mac`; a record written by a run whose key was foreign AND that
+  carried a kid is the `foreign_key` kind. Both are readings of the same
+  event, and neither is tampering by a third party: the records are the
+  attempts' own, their `prev` chain is intact, and their payload names the
+  workspace they were made in. To tell a foreign-key record from an edit,
+  compare the record's `mac` against the store that owns the log; an edited
+  record fails under its own log's key, a foreign one does not.
 
 - **A log read is verified, but a log read long after the fact is verified
   against what is on disk then.** Every reader of the audit log goes through

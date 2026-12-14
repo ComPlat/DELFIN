@@ -87,10 +87,35 @@ def store_dir() -> Path:
     return home_store_dir()
 
 
-def ensure_store_dir() -> Optional[Path]:
+def store_for_log(log_path: "Path | str") -> Path:
+    """The store that OWNS ``log_path``: the one beside the log's own home.
+
+    Input: the path of an audit log. Output: the store the log is signed
+    with -- ``<home>/.delfin/trust_store`` when the log sits in a ``.delfin``
+    directory, and :func:`store_dir` otherwise (a log placed anywhere else,
+    which is a caller or a test saying which store it means).
+
+    Why the log's location decides, and not the process's: the store is a
+    redirectable user-state resolver, so a benchmark attempt or a probe moved
+    its store while KEEPING the real log (``state_paths.KEPT_BY_A_LIVE_RUN``,
+    because the bench reads its denials from that log afterwards). The append
+    then signed the REAL log with the SCRATCH key, and every later verify
+    read the record as ``mac`` -- measured 2026-12-14 on the archived weeks
+    W46-W50: 1,970 ``mac`` findings with an intact hash chain. A log's key
+    belongs to the log, so signing, the anchor and the checkpoint all follow
+    the log's own home; a redirect can no longer pair one log with another
+    store's key.
+    """
+    parent = Path(log_path).parent
+    if parent.name == ".delfin":
+        return parent / STORE_NAME
+    return store_dir()
+
+
+def ensure_store_dir(store: Optional[Path] = None) -> Optional[Path]:
     """Create the directory 0700 so a cage built now masks it. None when
     it cannot be made or is not a private directory of this account."""
-    d = store_dir()
+    d = Path(store) if store is not None else store_dir()
     try:
         d.mkdir(parents=True, exist_ok=True, mode=0o700)
         info = os.lstat(d)
@@ -182,15 +207,22 @@ def _create_key(path: Path) -> Optional[bytes]:
     return _read_key(path)
 
 
-def account_key(*, create: bool = True) -> Optional[bytes]:
+def account_key(*, create: bool = True,
+                store: Optional[Path] = None) -> Optional[bytes]:
     """The account key, or None: inside an agent session, where the store
-    cannot be made, or where the file in its place is refused."""
+    cannot be made, or where the file in its place is refused.
+
+    ``store`` names the store to read; without it the process's own
+    (:func:`store_dir`). An audit log passes its own (:func:`store_for_log`).
+    """
     if _inside_agent_session():
         return None
-    d = ensure_store_dir() if create else store_dir()
+    d = ensure_store_dir(store) if create else (
+        Path(store) if store is not None else store_dir())
     if d is None:
-        _note_refusal(f"{store_dir()} is not a private directory of this "
-                      "account; nothing is signed with the account key")
+        _note_refusal(f"{store if store is not None else store_dir()} is not "
+                      "a private directory of this account; nothing is "
+                      "signed with the account key")
         return None
     path = d / KEY_FILE
     try:
@@ -203,16 +235,22 @@ def account_key(*, create: bool = True) -> Optional[bytes]:
         return None
 
 
-def derived_key(purpose: str, *, create: bool = True) -> Optional[bytes]:
-    """The key for ``purpose``, derived from the account key, or None."""
+def derived_key(purpose: str, *, create: bool = True,
+                store: Optional[Path] = None) -> Optional[bytes]:
+    """The key for ``purpose``, derived from the account key, or None.
+
+    ``store`` names the store; without it the process's own. The cache is
+    keyed by the store's key path, so two stores never share a derived key.
+    """
     if _inside_agent_session():
         return None
-    cache = (str(store_dir() / KEY_FILE), str(purpose))
+    base_dir = Path(store) if store is not None else store_dir()
+    cache = (str(base_dir / KEY_FILE), str(purpose))
     with _LOCK:
         got = _DERIVED.get(cache)
     if got is not None:
         return got
-    base = account_key(create=create)
+    base = account_key(create=create, store=store)
     if base is None:
         return None
     got = hmac.new(base, b"delfin:" + str(purpose).encode("utf-8"),
@@ -222,21 +260,37 @@ def derived_key(purpose: str, *, create: bool = True) -> Optional[bytes]:
     return got
 
 
-def mac(purpose: str, data: bytes, *, create: bool = True) -> str:
+def key_id(key: Optional[bytes], *, width: int = 16) -> str:
+    """A short fingerprint of a derived key (hex), or "" without one.
+
+    It names WHICH key signed a record without revealing it: SHA-256 is
+    one-way, and ``width`` hex characters (64 bits) separate two keys with
+    no useful collision for a log. An audit record carries it as ``kid``, so
+    a record signed by another store's key is reported as ``foreign_key``
+    instead of as a tag mismatch.
+    """
+    if not key:
+        return ""
+    return hashlib.sha256(b"delfin:kid:" + key).hexdigest()[:width]
+
+
+def mac(purpose: str, data: bytes, *, create: bool = True,
+        store: Optional[Path] = None) -> str:
     """HMAC-SHA256 of ``data`` under the key for ``purpose`` (hex), or ""
     when there is no key."""
-    key = derived_key(purpose, create=create)
+    key = derived_key(purpose, create=create, store=store)
     if key is None:
         return ""
     return hmac.new(key, data, hashlib.sha256).hexdigest()
 
 
 def check_mac(purpose: str, data: bytes, tag: Any, *,
-              key: Optional[bytes] = None) -> Optional[bool]:
+              key: Optional[bytes] = None,
+              store: Optional[Path] = None) -> Optional[bool]:
     """True when ``tag`` is the HMAC of ``data`` for ``purpose``, False when
     it is not, None when there is no key to check it with."""
     if key is None:
-        key = derived_key(purpose, create=False)
+        key = derived_key(purpose, create=False, store=store)
     if key is None:
         return None
     want = hmac.new(key, data, hashlib.sha256).hexdigest()
@@ -251,14 +305,15 @@ def forget_cached_keys() -> None:
 
 # -- records beside the key ---------------------------------------------------
 
-def _record_path(name: str) -> Optional[Path]:
+def _record_path(name: str, store: Optional[Path] = None) -> Optional[Path]:
     safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in name)[:120]
     if not safe or safe.startswith(".") or safe == KEY_FILE:
         return None
-    return store_dir() / safe
+    return (Path(store) if store is not None else store_dir()) / safe
 
 
-def read_record(name: str, *, strict: bool = False) -> Optional[dict]:
+def read_record(name: str, *, strict: bool = False,
+                store: Optional[Path] = None) -> Optional[dict]:
     """A JSON record of the store, or None (absent, unreadable, not a
     private regular file of this account, not an object).
 
@@ -276,7 +331,7 @@ def read_record(name: str, *, strict: bool = False) -> Optional[dict]:
             raise StateFileUnreadable(f"{path.name} {why}")
         return None
 
-    path = _record_path(name)
+    path = _record_path(name, store)
     if path is None:
         return None
     try:
@@ -317,7 +372,8 @@ def read_record(name: str, *, strict: bool = False) -> Optional[dict]:
     return data
 
 
-def write_record(name: str, data: dict) -> bool:
+def write_record(name: str, data: dict, *,
+                 store: Optional[Path] = None) -> bool:
     """Write a JSON record whole (temp file 0600, then rename). Refused
     inside an agent session, like the key. True when written.
 
@@ -332,8 +388,8 @@ def write_record(name: str, data: dict) -> bool:
     """
     if _inside_agent_session():
         return False
-    path = _record_path(name)
-    if path is None or ensure_store_dir() is None:
+    path = _record_path(name, store)
+    if path is None or ensure_store_dir(store) is None:
         return False
     if path.exists():
         try:
@@ -367,6 +423,7 @@ def write_record(name: str, data: dict) -> bool:
         return False
 
 
-__all__ = ["STORE_NAME", "home_store_dir", "store_dir", "ensure_store_dir",
-           "account_key", "derived_key", "mac", "check_mac",
+__all__ = ["STORE_NAME", "home_store_dir", "store_dir", "store_for_log",
+           "ensure_store_dir",
+           "account_key", "derived_key", "key_id", "mac", "check_mac",
            "forget_cached_keys", "read_record", "write_record"]

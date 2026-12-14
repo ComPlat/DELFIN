@@ -89,6 +89,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
+from . import audit_anchor
+
 try:
     import fcntl as _fcntl
 except ImportError:          # pragma: no cover - non-POSIX
@@ -206,145 +208,60 @@ def _write_head(path: Path, last: str, size: int) -> None:
                       json.dumps({"last": last, "size": int(size)}) + "\n")
 
 
-#: The trust_store purpose of the record and anchor signatures.
-_PURPOSE = "audit_log"
+#: The trust_store purpose of the record and anchor signatures, and the
+#: end-marker helpers -- anchor, checkpoints -- which sign with the key of the
+#: log's OWN store (``trust_store.store_for_log``), never the process's.
+_PURPOSE = audit_anchor.PURPOSE
 _MAC_TAIL = re.compile(rb', "mac": "([0-9a-f]{64})"\}$')
+_KID_TAIL = re.compile(rb', "kid": "([0-9a-f]{16})"$')
+
+_anchor_name = audit_anchor.anchor_name
+_anchor_bytes = audit_anchor.anchor_bytes
+_write_anchor = audit_anchor.write_anchor
+_read_anchor = audit_anchor.read_anchor
+_checkpoint_name = audit_anchor.checkpoint_name
+_checkpoint_bytes = audit_anchor.checkpoint_bytes
+_write_checkpoint = audit_anchor.write_checkpoint
+_read_checkpoint = audit_anchor.read_checkpoint
+_checkpointed_at = audit_anchor.checkpointed_at
 
 
-def _anchor_name(path: Path) -> str:
-    try:
-        real = os.path.realpath(str(path))
-    except Exception:
-        real = str(path)
-    digest = hashlib.sha256(real.encode("utf-8", "surrogateescape"))
-    return f"audit-anchor-{digest.hexdigest()[:24]}.json"
+_NoKeyForLog = audit_anchor.NoKeyForLog
+_sign_line = audit_anchor.sign_line
+trust_store_key_id = audit_anchor.key_id
 
 
-def _anchor_bytes(path: Path, last: str, size: int) -> bytes:
-    return "\0".join((os.path.realpath(str(path)), str(last),
-                       str(int(size)))).encode("utf-8", "surrogateescape")
+def _audit_key(path: Path, *, create: Optional[bool] = None
+               ) -> Optional[bytes]:
+    """The key of the store that owns ``path``; None when there is none.
 
+    ``create`` defaults to "only if this log does not exist yet": a new log
+    makes its store's key, and an EXISTING log is never handed a key made
+    after the fact -- that silent creation is what let a redirected store
+    mint a fresh key and sign the REAL log with it (measured 2026-12-14:
+    1,970 ``mac`` findings on the archived weeks W46-W50, chain intact).
 
-def _write_anchor(path: Path, last: str, size: int) -> bool:
-    """Record in the trust store where ``path`` ends now. Needs the key."""
-    from . import trust_store
-    tag = trust_store.mac(_PURPOSE, _anchor_bytes(path, last, size))
-    if not tag:
-        return False
-    return trust_store.write_record(_anchor_name(path), {
-        "path": os.path.realpath(str(path)), "last": last,
-        "size": int(size), "mac": tag})
+    The store is the LOG's own (``store_for_log``), and a store that is the
+    process's own is asked in the form every caller already uses, so a suite
+    or a probe that replaces the store's resolution still reaches it.
 
-
-def _read_anchor(path: Path) -> "tuple[Optional[dict], str]":
-    """The store's anchor record for ``path``, and why it could not be
-    read ("" when it could, never a raise).
-
-    The two are separate answers: ``(None, "")`` is "this log carries no
-    anchor" -- a legacy log, or one written before the store had a key --
-    and ``(None, "<why>")`` is "the tamper check could not run": the
-    record exists but is unreadable, damaged or not private
-    (``read_record(strict=True)``), or the store raised. Returning only
-    None made them one answer, and ``verify`` then reported a log as
-    intact because the store that could have shown it was cut could not
-    be read.
-    """
-    from .state_file import StateFileUnreadable
-    try:
-        from . import trust_store
-        return trust_store.read_record(_anchor_name(path), strict=True), ""
-    except StateFileUnreadable as exc:
-        return None, str(exc)     # the record path and the reason, no data
-    except Exception as exc:
-        return None, type(exc).__name__
-
-
-def _checkpoint_name(path: Path) -> str:
-    """The trust store's checkpoint record for ``path``.
-
-    A different record from the anchor, not a second field in it: the anchor
-    is rewritten on EVERY append (it says where the chain ends now), and a
-    checkpoint is a point the reader may start from later. Keeping it beside
-    the anchor rather than in the log keeps it out of the bytes it vouches
-    for -- a checkpoint inside the log would move the very offsets it names.
-    """
-    return _anchor_name(path).replace("audit-anchor-", "audit-checkpoint-", 1)
-
-
-def _checkpoint_bytes(path: Path, last: str, size: int) -> bytes:
-    return "\0".join(("checkpoint", os.path.realpath(str(path)), str(last),
-                      str(int(size)))).encode("utf-8", "surrogateescape")
-
-
-def _write_checkpoint(path: Path, last: str, size: int) -> bool:
-    """Record in the trust store a point ``verify(checkpoint=True)`` may
-    start from. Needs the key; False when there is none (the log is then
-    still written, and a start falls back to the full scan).
-
-    Refused -- not written unverified -- when the key is missing, for the
-    reason the anchor is: an unsigned checkpoint is an attacker's to write,
-    and a reader that trusted one would verify nothing at all.
+    None is a refusal to sign, never a fallback to another key: the caller
+    refuses the append to that log and records one ``audit_write_failed``
+    event instead of writing a record nobody can check.
     """
     from . import trust_store
-    tag = trust_store.mac(_PURPOSE, _checkpoint_bytes(path, last, size))
-    if not tag:
-        return False
-    return trust_store.write_record(_checkpoint_name(path), {
-        "path": os.path.realpath(str(path)), "last": last,
-        "size": int(size), "mac": tag})
-
-
-def _read_checkpoint(path: Path) -> "tuple[Optional[dict], str]":
-    """The store's checkpoint for ``path``, and why it could not be read.
-
-    Same two answers as ``_read_anchor``, and for the same reason:
-    ``(None, "")`` is "this log carries no checkpoint" (a log written before
-    checkpoints existed, or by a process without the key) and
-    ``(None, "<why>")`` is "the checkpoint exists but could not be used".
-    A caller must not treat the second as the first: it is the difference
-    between "verify everything" and "verify everything because the cheap
-    path is broken, and say so".
-    """
-    from .state_file import StateFileUnreadable
-    try:
-        from . import trust_store
-        return trust_store.read_record(_checkpoint_name(path), strict=True), ""
-    except StateFileUnreadable as exc:
-        return None, str(exc)
-    except Exception as exc:
-        return None, type(exc).__name__
-
-
-def _checkpointed_at(path: Path) -> int:
-    """The size the last checkpoint covers, or 0 when there is none yet.
-
-    Read per append rather than cached in the process: two processes append
-    to one log, and each must see the other's checkpoint or both write one.
-    The read is a few hundred bytes; ``_write_anchor`` beside it already
-    rewrites a record on every append, so this is the cheap half.
-    """
-    record, _why = _read_checkpoint(path)
-    try:
-        return int(record.get("size") or 0) if record else 0
-    except (TypeError, ValueError):
-        return 0
-
-
-def _sign_line(line: str, key: Optional[bytes]) -> str:
-    """``line`` (one JSON object) with ``mac`` appended as its last field,
-    or unchanged without a key."""
-    if key is None or not line.endswith("}"):
-        return line
-    tag = hmac.new(key, line.encode("utf-8"), hashlib.sha256).hexdigest()
-    return line[:-1] + f', "mac": "{tag}"}}'
-
-
-def _audit_key() -> Optional[bytes]:
-    try:
-        from . import trust_store
-        return trust_store.derived_key(_PURPOSE)
-    except Exception:  # fail-closed: None leaves the line unsigned, and verify then reports 'the account key is not available here: the signatures were not checked'
-        return None
+    store = trust_store.store_for_log(path)
+    own = store == trust_store.store_dir()
+    if create is None:
+        # A log with its own store is never handed a key made after the
+        # fact; a log that lives in this process's own store mints one as it
+        # always did (there is no second store to confuse it with).
+        try:
+            create = True if own else not Path(path).exists()
+        except OSError:
+            create = own
+    scope = ({"store": store} if not own else {})
+    return trust_store.derived_key(_PURPOSE, create=create, **scope)
 
 
 def _rotate_if_needed(path: Path, now: datetime) -> Optional[str]:
@@ -395,6 +312,9 @@ def _rotate_if_needed(path: Path, now: datetime) -> Optional[str]:
     return _line_hash(last) if last is not None else None
 
 
+_foreign_key_would_sign = audit_anchor.foreign_key_would_sign
+
+
 def _append_chained(path: Path, enriched: dict, now: datetime) -> str:
     """Write ``enriched`` as the next link of the chain; return the line.
 
@@ -409,6 +329,9 @@ def _append_chained(path: Path, enriched: dict, now: datetime) -> str:
             except OSError:
                 pass        # a file system without locks: still written
         link = _rotate_if_needed(path, now)
+        # Whether this log existed BEFORE this append: a new log makes its
+        # store's key, an existing one is never handed one made now.
+        existed = path.exists()
         fd = _open_private(path, os.O_RDWR | os.O_APPEND | os.O_CREAT)
         try:
             size = os.fstat(fd).st_size
@@ -426,8 +349,21 @@ def _append_chained(path: Path, enriched: dict, now: datetime) -> str:
                         "head_last": head.get("last"),
                         "head_size": head.get("size"), "found_size": size}
             rec["prev"] = prev
-            line = _sign_line(json.dumps(rec, ensure_ascii=False),
-                              _audit_key())
+            key = _audit_key(path, create=None if existed else True)
+            if key is None and _foreign_key_would_sign(path):
+                # This log's own store holds no key HERE, and the process's
+                # own store does: signing with THAT is what made 1,970
+                # records of the archived weeks W46-W50 unverifiable forever.
+                # Refused, once, and said -- never signed by a foreign key.
+                # (With no key anywhere the record is written unsigned, as
+                # this module documents, and verify reports it `unkeyed`: a
+                # record that vanishes is not an audit record.)
+                raise _NoKeyForLog(
+                    f"{path} belongs to a store that holds no key here, while "
+                    "this process's own store does: the append is refused "
+                    "rather than signed with another store's key")
+            line = _sign_line(json.dumps(rec, ensure_ascii=False), key,
+                              trust_store_key_id(key))
             data = line.encode("utf-8") + b"\n"
             if size and os.pread(fd, 1, size - 1) != b"\n":
                 data = b"\n" + data     # a torn line stays on its own line
@@ -519,6 +455,12 @@ def append(
             # write. A rotated log keeps the mode it had when it was
             # renamed -- the start-up repair sweep is what fixes those.
             line = _append_chained(path, enriched, now)
+    except _NoKeyForLog as exc:
+        # Refused, not signed with another key -- and not forwarded to the
+        # administrator's destination either: that would put an unsigned
+        # record where the same account's records are signed.
+        _note_write_failure(path, exc)
+        return
     except Exception as exc:
         # The action proceeds without logging (a removed home, a full
         # disk, a link in place of the log) -- and the panel says so.
@@ -802,11 +744,7 @@ def _scan(log_path: Optional[Path] = None, *,
     rep: dict = {"path": str(path), "ok": True, "records": 0, "chained": 0,
                  "legacy": 0, "keyed": 0, "unkeyed": 0, "problems": [],
                  "notes": [], "verified_from": 0, "bytes_checked": 0}
-    try:
-        from . import trust_store
-        key = trust_store.derived_key(_PURPOSE, create=False)
-    except Exception:
-        key = None
+    key = _audit_key(path, create=False)
 
     base = 0                    # the offset the bytes read below start at
     base_lines = 0              # how many lines end before ``base``
@@ -914,12 +852,33 @@ def _scan(log_path: Optional[Path] = None, *,
             if m is None:
                 problem(i, "mac", "the signature is not the record's last "
                         "field: the line was rewritten")
-            elif key is not None and not hmac.compare_digest(
-                    hmac.new(key, raw[:m.start()] + b"}",
-                             hashlib.sha256).hexdigest(),
-                    m.group(1).decode()):
-                problem(i, "mac", "the signature does not match: the record "
-                        "was changed by a process without the account key")
+            else:
+                # The tag covers the line WITHOUT its mac (kid, when there
+                # is one, is inside the signed bytes), so the reader strips
+                # only the mac before recomputing it.
+                body = raw[:m.start()] + b"}"
+                kid = rec.get("kid")
+                km = _KID_TAIL.search(raw[:m.start()])
+                if kid is not None and (km is None
+                                        or km.group(1).decode() != str(kid)):
+                    problem(i, "mac", "the record's kid is not in its "
+                            "signed place: the line was rewritten")
+                elif kid is not None and key is not None \
+                        and str(kid) != trust_store_key_id(key):
+                    # Signed by ANOTHER store's key -- a benchmark attempt
+                    # or a probe that kept the real log and redirected the
+                    # store. Its chain is sound and its tag is not ours to
+                    # check; it is still not a record this log can vouch for.
+                    problem(i, "foreign_key", "the record was signed with "
+                            "another key than this log's (kid "
+                            f"{str(kid)[:16]}): it was written by a run "
+                            "using a different trust store")
+                elif key is not None and not hmac.compare_digest(
+                        hmac.new(key, body, hashlib.sha256).hexdigest(),
+                        m.group(1).decode()):
+                    problem(i, "mac", "the signature does not match: the "
+                            "record was changed by a process without the "
+                            "account key")
         elif keyed_seen:
             rep["unkeyed"] += 1
             problem(i, "unkeyed", "a record without a signature after the "

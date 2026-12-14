@@ -1149,12 +1149,31 @@ PROJECT_LEAVES: dict[str, str] = {
 #: not observed" and the cost axis went dark (2026-09-11). The log does
 #: not reach a prompt on its own, and its records carry the workspace
 #: they were made in, so an attempt's lines never read as the user's.
+#:
+#: The store that signs that log is kept with it, here, in this ONE place.
+#: Keeping the log and moving its store was an inconsistency, and a
+#: measured one: every record a benchmark attempt appended to the real log
+#: was signed with the attempt's scratch key, so the archived weeks W46-W50
+#: carry 1,970 `mac` problems with an intact hash chain (2026-12-14). The
+#: rule is now "a keeper keeps a log with its key", and it is written once:
+#: audit_log signs with trust_store.store_for_log(log), which for the real
+#: log is the real store only while this pair is kept together.
+#:
+#: Chosen over the alternative -- NOT keeping the real log -- because the
+#: bench counts its denials and the paths it wrote FROM that log after the
+#: attempt ends: the counter then read a scratch log that no longer existed,
+#: and every block reported "denials not observed". What is kept is the log,
+#: which carries the workspace each record was made in, and the key that
+#: signs it -- not the rest of the user's store, which stays scratch.
 KEPT_BY_A_LIVE_RUN: frozenset[tuple[str, str]] = frozenset({
     ("delfin.agent.hooks_editor", "_USER_SETTINGS"),
     ("delfin.agent.kit_settings", "USER_SETTINGS_PATH"),
     ("delfin.agent.benchmark", "_DEFAULT_RUNS_DIR"),
     ("delfin.agent.benchmark_runner", "_RUN_LOCK_DIR"),
     ("delfin.agent.audit_log", "_default_log_path"),
+    # ... and the store that owns it. A log kept without its key is a log
+    # signed by whichever key is at hand (see the note above).
+    ("delfin.agent.trust_store", "store_dir"),
     # What earlier runs learned about the models: a live attempt runs with
     # the user's provider and should not re-probe every window from the
     # wire. It is redirected for the SUITE (see USER_STATE_SINKS), which is
