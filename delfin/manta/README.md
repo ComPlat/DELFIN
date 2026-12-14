@@ -49,6 +49,14 @@ DELFIN_FFFREE_GFNFF_RANK=1 DELFIN_CONF_RANK_METHOD=gfn2 python your_script.py
 
 All new behaviour is **flag-gated and default-OFF** (byte-identical to the prior pipeline unless explicitly enabled).
 
+### MANTA2 rebuild (optional, off by default)
+
+With this option MANTA builds the ensemble as usual, then each frame is rebuilt around its metal coordination shell. The shell keeps MANTA's donor positions and metal–ligand distances, and the rest of the molecule is re-embedded by RDKit distance geometry and refined by UFF with the shell held fixed. Systems for which MANTA yields no usable shell get shells of their own. The frames are then emitted in a crystal-free order based on trans influence and d-electron count. The rebuild is deterministic: it uses counted work budgets instead of wall-clock limits. If it fails or returns nothing, MANTA's own frames are kept. Code: `delfin/manta/manta2/`.
+
+Turn it on with `delfin-manta SMILES --manta2-rebuild`, or with the dashboard's **MANTA2 rebuild** setting (Off/On, next to Determinism). Both set `DELFIN_MANTA2=1` in the build environment. With the option off, nothing changes.
+
+Measured against frozen MANTA, judged by WEDDELL with the same inputs, on two sets of one-metal crystal structures (a development set of 1868 systems and a fresh set of 1892, never used in development). The first frame was defect-free in 71.6 % instead of 50.6 % of systems, and in 72.1 % instead of 50.2 % on the fresh set. On the fresh set, the crystal isomer was found in 84.6 % instead of 66.0 % of systems. Against rxembed and Molassembler (development set): metal–ligand distances within 0.05 Å of the crystal in many more systems (+21.6 and +17.2 points), the first frame clean about as often as with rxembed (80.4 vs 79.6 %), but the crystal isomer found less often (about 7 points), partly because those tools emit much larger ensembles (rxembed about 1400 frames per system, MANTA2 about 30–40).
+
 ## Package layout
 
 `delfin/manta/` holds the constructor (about 120 modules). Key entry points:

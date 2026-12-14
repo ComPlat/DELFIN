@@ -2,8 +2,11 @@
 
 Input: a command the person approved in the dashboard (Layer 4) and the
 repository directory. Output: a ``RunResult``. In every mode the command
-first passes the shared-checkout rule (``shared_checkout.refusal``) and then
-runs as ``bash -c`` with the scrubbed shell environment (no provider keys),
+first passes the shared-checkout rule (``shared_checkout.refusal``) and the
+agent's own shell gate (``shell_gate.decide``: the gate the agent's ``bash``
+tool goes through, with this approval given, so the deny list in
+``shell_deny``, the secret paths and every other rule no approval admits
+refuse here as there), and then runs as ``bash -c`` with the scrubbed shell environment (no provider keys),
 in its own session and process group, ended at exit and at the timeout
 (``contained_run.run``).
 
@@ -17,13 +20,13 @@ Layers, as the code applies them:
      (``_read_only_form``: ``git config``, ``git remote``, ``pip config``);
      ``env``, ``nohup`` and ``xargs`` (``_RUNS_ITS_ARGUMENTS``) are judged by
      the command they run (``env -S`` is refused); every other first word
-     must be in ``_ALLOW_FIRST_TOKEN``, which does not contain ``pip``. No
-     segment may match ``_DENY_SUBSTRINGS``, ``unsafe_install_refusal``
-     must pass, and a tree walk rooted at a whole file system is refused.
-     This is a text check, not a sandbox: the list admits ``python``,
-     ``awk``, ``sed``, ``find`` and ``tee``, each of which can run any
-     program or write any file the account can, and a deny substring is
-     matched as text only.
+     must be in ``_ALLOW_FIRST_TOKEN``, which does not contain ``pip``.
+     ``unsafe_install_refusal`` must pass, and a tree walk rooted at a
+     whole file system is refused. This list only narrows what the shell
+     gate admitted; it holds no deny rule of its own. It is a text check,
+     not a sandbox: the list admits ``python``, ``awk``, ``sed``, ``find``
+     and ``tee``, each of which can run any program or write any file the
+     account can.
   2. Confinement, by ``DELFIN_AGENT_SANDBOX`` (``detect_config``); what is
      applied on this host is ``confinement()``, the same value the runner
      builds its argv from and the dashboard prints
@@ -54,12 +57,14 @@ Layers, as the code applies them:
        of the account (``fs=none, net=open``, with a notice); only Layer 1
        applies. If the Landlock argv cannot be built, the command is
        refused, not run unconfined.
-     * ``off``: neither Layer 1 nor confinement.
+     * ``off``: neither the allow-list of Layer 1 nor confinement; the
+       shell gate still decides.
 
-  3. Audit log -- every command, blocked or run, appended to
-     ``$XDG_CACHE_HOME/delfin/agent-audit.jsonl`` (created 0600); a command
-     that ran is recorded with exit code, output sizes and the applied
-     ``fs`` and ``net``.
+  3. Audit log -- every command, blocked or run, is one record of the
+     agent's chained audit log (``audit_log.append``, ``~/.delfin/audit.log``,
+     checked by ``audit_log.verify``), tool ``bash``, ``route``
+     ``approval_runner``: ``denied`` with the reason, or ``confirmed`` with
+     exit code, output sizes and the applied ``fs`` and ``net``.
   4. Approval -- the caller's responsibility: the dashboard shows the full
      command for approval, then prints the applied confinement and its
      notice when it executes it; see ``dashboard/tab_agent.py``.
@@ -71,7 +76,8 @@ Env vars (read on every call so tests can flip them with monkeypatch):
                                      first that works of bwrap -> firejail
                                      (installed) -> allowlist. ``off``
                                      disables both the allow-list and the
-                                     confinement (debug only).
+                                     confinement (debug only); the shell
+                                     gate still decides.
   ``DELFIN_AGENT_SANDBOX_NETWORK``   ``1`` keeps the network inside bwrap,
                                      firejail and the Landlock allowlist
                                      mode. Default: denied there, as far as
@@ -84,7 +90,6 @@ path with different layers; see docs/SECURITY_MODEL.md.
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import shlex
@@ -161,34 +166,6 @@ _GIT_CONFIG_WRITE_WORDS = frozenset({
 #: git config options whose value is the next word.
 _GIT_CONFIG_VALUE_OPTS = frozenset({
     "-f", "--file", "--blob", "--type", "--default", "--comment"})
-
-# Always-deny substrings (case-insensitive). These win even if the
-# first-token check passes — designed to catch obvious destructive or
-# escalation patterns and unsafe redirects.
-_DENY_SUBSTRINGS = (
-    " --no-verify",
-    " --force ", " --force\t",
-    " push --force", " push -f ",
-    " reset --hard",
-    " clean -fd", " clean -ffd",
-    "rm -rf /", "rm -rf ~", "rm -rf .",
-    "rm -fr /", "rm -fr ~", "rm -fr .",
-    "mkfs", "dd if=/", "dd of=/dev/sd",
-    "> /dev/sd", "> /dev/nvme",
-    ":(){ :|:& };:",
-    "sudo ", "sudo\t", " su -", " su\t-",
-    "chmod 777", "chmod -r 777", "chmod -r 7",
-    "git config --global",
-    "ssh-keygen", "ssh-add",
-    "curl http",  # discourage remote-fetch + pipe-to-shell
-    "wget http",
-    " | sh", " | bash", " |sh", " |bash",
-    "/etc/passwd", "/etc/shadow",
-    "~/.ssh", "~/.aws", "~/.gnupg",
-    "/.ssh/id_", "/.ssh/known_hosts",
-    "/.aws/credentials",
-)
-
 
 # Commands that recurse through a directory tree. Harmless on a job folder,
 # but rooted at a whole file system they cost one metadata RPC per file --
@@ -747,25 +724,31 @@ class AllowResult:
     reason: str
 
 
-def is_allowed(cmd: str) -> AllowResult:
-    """Layer 1 — allow-list check on a shell command string.
+def is_allowed(cmd: str, cwd=None) -> AllowResult:
+    """Layer 1 on a shell command string, run in *cwd* (default: here).
 
-    Splits the command into pipeline segments at ``|``, ``||``, ``&&``,
-    ``;``, ``&`` and verifies each segment's first token. Also rejects on
-    any always-deny substring.
+    First the agent's own shell gate (``shell_gate.decide``), which holds
+    the deny list; then the allow-list, which only narrows: the command
+    is split into pipeline segments at ``|``, ``||``, ``&&``, ``;``,
+    ``&`` and each segment's first token is checked.
     """
     cmd_stripped = cmd.strip()
     if not cmd_stripped:
         return AllowResult(False, "empty command")
+    verdict = _gate_verdict(cmd_stripped, cwd)
+    if not verdict.allowed:
+        return AllowResult(False, verdict.reason)
+    return _allow_list(cmd_stripped)
 
-    # Always-deny substring scan (case-insensitive, with surrounding spaces
-    # so word-boundary patterns like " --force " don't false-positive on a
-    # filename like ``--force-tag.txt``).
-    haystack = " " + cmd_stripped.lower() + " "
-    for needle in _DENY_SUBSTRINGS:
-        if needle in haystack:
-            return AllowResult(False, f"matched deny pattern: {needle.strip()!r}")
 
+def _gate_verdict(cmd: str, cwd=None):
+    """``shell_gate.decide`` on *cmd* in *cwd* (default: here)."""
+    from . import shell_gate
+    return shell_gate.decide(cmd, Path(cwd) if cwd else Path.cwd())
+
+
+def _allow_list(cmd_stripped: str) -> AllowResult:
+    """The allow-list half of Layer 1, on a non-empty command."""
     # The same install rule as the gate of the API and terminal sessions.
     install = unsafe_install_refusal(cmd_stripped, _session_python())
     if install:
@@ -784,8 +767,13 @@ def is_allowed(cmd: str) -> AllowResult:
 
 
 def _split_pipeline(cmd: str) -> list[str]:
-    """Split *cmd* at unquoted ``|``, ``||``, ``&&``, ``;``, ``&``."""
-    toks = shlex.split(cmd, posix=True)
+    """Split *cmd* at unquoted ``|``, ``||``, ``&&``, ``;``, ``&``.
+
+    ``|`` and ``;`` split where they touch a word too (``echo x |bash``):
+    a plain ``shlex.split`` read ``|bash`` as one argument of ``echo``."""
+    lexer = shlex.shlex(cmd, posix=True, punctuation_chars="|;")
+    lexer.whitespace_split = True
+    toks = list(lexer)
     out: list[list[str]] = [[]]
     for t in toks:
         if t in ("|", "||", "&&", ";", "&"):
@@ -1459,32 +1447,28 @@ def _command_env(mode: str) -> dict:
 # ---------------------------------------------------------------------------
 # Layer 3 — audit log
 
-def _audit_log_path() -> Path:
-    cache_root = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
-    return Path(cache_root) / "delfin" / "agent-audit.jsonl"
-
-
 def _audit(record: dict) -> None:
-    """Append one JSON record to the per-user audit log (mode 0600)."""
-    path = _audit_log_path()
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        return  # audit must never break the agent
-    line = json.dumps(record, ensure_ascii=False, default=str) + "\n"
-    try:
-        # O_APPEND is atomic for small writes; create with 0600.
-        fd = os.open(
-            str(path),
-            os.O_WRONLY | os.O_CREAT | os.O_APPEND,
-            0o600,
-        )
-        try:
-            os.write(fd, line.encode("utf-8"))
-        finally:
-            os.close(fd)
-    except OSError:
-        return
+    """One record of the agent's chained audit log (``audit_log.append``).
+
+    Input: the runner's record (``cmd``, ``cwd``, ``mode``, ``blocked``,
+    ``block_reason`` or ``exit`` and the output facts). Output: one line
+    of ``~/.delfin/audit.log`` -- tool ``bash``, decision ``denied`` or
+    ``confirmed`` (the person approved it), ``route`` ``approval_runner``
+    -- hash-chained like every agent tool call, so ``audit_log.verify``
+    covers this route too. A failed write never blocks the runner:
+    ``audit_log.append`` does not raise, and records the failure as a
+    security event."""
+    from . import audit_log
+    blocked = bool(record.get("blocked"))
+    extra = {"route": "approval_runner"}
+    extra.update({k: v for k, v in record.items()
+                  if k not in ("cmd", "mode", "blocked", "block_reason", "ts")})
+    audit_log.append(audit_log.make_record(
+        tool="bash", decision="denied" if blocked else "confirmed",
+        mode=str(record.get("mode", "")),
+        command=str(record.get("cmd", "")),
+        reason=str(record.get("block_reason") or "") if blocked else "",
+        extra=extra))
 
 
 # ---------------------------------------------------------------------------
@@ -1533,29 +1517,30 @@ def run_agent_command(
                          stdout="", stderr="", mode=cfg.mode,
                          elapsed_s=time.monotonic() - t0)
 
-    # Layer 1 — allow-list (skipped only in 'off' mode)
-    if cfg.mode != "off":
-        decision = is_allowed(cmd)
-        if not decision.allowed:
-            elapsed = time.monotonic() - t0
-            _audit({
-                "ts": time.time(),
-                "cwd": str(repo_dir),
-                "mode": cfg.mode,
-                "cmd": cmd,
-                "blocked": True,
-                "block_reason": decision.reason,
-                "elapsed_s": round(elapsed, 4),
-            })
-            return RunResult(
-                blocked=True,
-                block_reason=decision.reason,
-                returncode=-1,
-                stdout="",
-                stderr="",
-                mode=cfg.mode,
-                elapsed_s=elapsed,
-            )
+    # Layer 1 — the agent's shell gate in every mode, then the allow-list
+    # (skipped only in 'off' mode).
+    decision = (is_allowed(cmd, repo_dir) if cfg.mode != "off"
+                else _gate_verdict(cmd, repo_dir))
+    if not decision.allowed:
+        elapsed = time.monotonic() - t0
+        _audit({
+            "ts": time.time(),
+            "cwd": str(repo_dir),
+            "mode": cfg.mode,
+            "cmd": cmd,
+            "blocked": True,
+            "block_reason": decision.reason,
+            "elapsed_s": round(elapsed, 4),
+        })
+        return RunResult(
+            blocked=True,
+            block_reason=decision.reason,
+            returncode=-1,
+            stdout="",
+            stderr="",
+            mode=cfg.mode,
+            elapsed_s=elapsed,
+        )
 
     # Layer 2 — choose argv based on sandbox mode
     conf = confinement(cfg)

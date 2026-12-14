@@ -285,14 +285,20 @@ def inspect_launch_dir(
         path, bad = _check_grant(raw, workspace, writable=False)
         (findings.append(bad) if bad else readable.append(path))  # type: ignore[arg-type]
 
-    # 3. Ephemeral roots — legitimate, but the write gate is mostly inert.
+    # 3. Ephemeral roots — legitimate, but scratch space: the system may
+    # clear it, and the gate can no longer tell scratch from work there.
+    # Writes in the workspace are gated as anywhere (_is_ephemeral_sink
+    # keeps full gating for a workspace under a scratch root), and so are
+    # scratch writes outside it, which a workspace elsewhere makes unasked.
     root = _under_ephemeral_root(workspace)
     if root:
         findings.append(LaunchFinding(
             NOTICE, "ephemeral_root",
-            f"{workspace} is under {root}. Writes there are exempt from the "
-            "path gate, so approving a write is not the check it is "
-            "elsewhere."))
+            f"{workspace} is under {root}, which the system may clear. "
+            "Writes are gated here as in any workspace, and writes "
+            "elsewhere in scratch space (/tmp, /var/tmp) are gated too: "
+            "from a workspace in scratch they cannot be told apart from "
+            "your work."))
 
     # 4. Git — what can be undone, and what is already changed.
     git = _git_info(workspace)

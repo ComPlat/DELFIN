@@ -1162,6 +1162,7 @@ If MANTA's refinement already produced a GOAT-optimised winner, the separate
 | `MOLSIMPLIFY` | One molSimplify structure per geometry of the coordination number | Metal complexes |
 | `MACE` | Every epic-MACE stereomer of every geometry that fits the donor sites, ten conformers each, geometry by geometry, lowest energy first | Metal complexes, hapto ligands |
 | `SUBMIT GUPPY` | MANTA's sampling funnel as a submitted job | Robust start structures |
+| `WEDDELL CHECK` | The WEDDELL judge on the structure on screen (realism score, findings with the atoms named) and, for a built ensemble with a SMILES, the isomers built vs. the Pólya count; read-only ([delfin/weddell/README.md](../delfin/weddell/README.md#in-the-dashboard-and-for-the-agent)) | Checking any built or loaded structure |
 
 `CONVERT SMILES` through `MANTA`, `ARCHITECTOR`, `MOLSIMPLIFY` and `MACE` live in the structure
 editor, which the Submit and ORCA Builder tabs both embed (in the ORCA Builder every
@@ -2095,7 +2096,7 @@ A tool reached through MCP runs in a process DELFIN did not start a command line
 
 A stdio server and a hook start with the environment DELFIN's shell commands get: no model provider key, no `GH_TOKEN`/`GITHUB_TOKEN`, no AWS or other cloud secret, and no variable whose name ends in a credential marker such as `_TOKEN`, `_SECRET` or `_API_KEY`. A server or hook that needs one names it in its own entry: `"env": {"GH_TOKEN": "${GH_TOKEN}", "MODE": "ci"}` passes `GH_TOKEN` from your environment and sets `MODE`; `"env": ["GH_TOKEN"]` is the short form for passing names unchanged. For a hook, `env` goes on the command entry beside `command`.
 
-DELFIN ships three servers of its own: `delfin-tools-server` (the tool platform), `delfin-docs-server` (literature and calculation search) and `delfin-ops-server` (typed runtime actions). They can take their roots from your settings with `agent.mcp_isolation: "builtin"`.
+DELFIN ships three servers of its own: `delfin-tools-server` (the tool platform), `delfin-docs-server` (literature and calculation search) and `delfin-ops-server` (typed runtime actions). They can take their roots from your settings with `agent.mcp_isolation: "builtin"`. Among the `delfin-ops` tools is `weddell_judge`, the read-only WEDDELL structure judge of an `.xyz` file or xyz text ([delfin/weddell/README.md](../delfin/weddell/README.md#in-the-dashboard-and-for-the-agent)).
 
 A server's tool descriptions are pinned the first time the server is seen: a hash of each tool's description and parameters, kept in `~/.delfin/trust_store` (no agent tool can read or write it). If the server later changes a description or its parameters, or offers a new tool, the model is not shown that tool until you accept it. In a session with an approval dialog you are asked once, with the new text; with nobody to ask the tool is withheld and the attention inbox names it. From your own shell:
 
@@ -2139,7 +2140,7 @@ delfin-agent audit verify        # is the audit log intact (no edited, removed o
 - **Sessions:** writer locks (live, stale, or held on another node), kept sessions.
 - **Leftovers:** `index.lock` files and whether a git process of yours is working in that checkout, stale session locks, agent worktrees that nothing uses and that hold nothing outside the main branch.
 
-Every problem ends in one line `problem → safe next step`, for example `main is held by <path>; this dashboard (pid N) runs detached at the same commit → to take the name here: git -C <path> checkout --detach, then git -C <here> switch main`. The command only prints; the steps are yours to run. `--json` prints the same as JSON (schema `delfin.ops_status/1`), `--repo <checkout>` inspects another repository. The agent may run it without asking in every mode that runs shell commands (plan mode runs none); a `--repo` outside its workspace still needs the usual read permission. Inside a sandbox that has its own process namespace, the process list is limited to that sandbox, and the output says so.
+Every problem ends in one line `problem → safe next step`, for example `main is held by <path>; this dashboard (pid N) runs detached at the same commit → to take the name here: git -C <path> checkout --detach, then git -C <here> switch main`. The command only prints; the steps are yours to run. `--json` prints the same as JSON (schema `delfin.ops_status/1`), `--repo <checkout>` inspects another repository. The agent may run it without asking in every mode but plan (plan mode runs only read-only commands such as `ls`, `grep` and `git log`, and this is not one of them); a `--repo` outside its workspace still needs the usual read permission. Inside a sandbox that has its own process namespace, the process list is limited to that sandbox, and the output says so.
 
 #### Supervising running sessions as data
 

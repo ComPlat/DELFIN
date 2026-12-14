@@ -2279,6 +2279,25 @@ def tool_geometry_diff(xyz: str, reference_xyz: str) -> str:
     return _dumps(structure_edit.structure_diff(xyz, reference_xyz))
 
 
+def tool_weddell_judge(path: str = "", xyz: str = "", smiles: str = "",
+                       mode: str = "full", config: str = "default",
+                       max_findings: int = 20) -> str:
+    """WEDDELL structure judge (delfin.weddell) of an .xyz file (``path``) or
+    xyz text (``xyz``); read-only, writes nothing, reads no crystal data.
+
+    mode=full: the calibrated battery on the first frame -> realism_score,
+    n_findings, n_hard, findings [{type, where, detail, severity, hard, atoms,
+    atom_names}] (hard first, at most max_findings). mode=coverage: the whole
+    file as an ensemble -> coordination isomers built vs the Polya count (gap,
+    verdict). smiles optional: without it the graph-based checks are skipped
+    (notes say so) and coverage has no theoretical count. config: default |
+    paper_2026 (the judge switches of the MANTA/WEDDELL paper).
+    """
+    return _dumps(delfin_api.weddell_judge(path=path, xyz=xyz, smiles=smiles,
+                                           mode=mode, config=config,
+                                           max_findings=max_findings))
+
+
 # ---------------------------------------------------------------------------
 # Server bootstrap
 # ---------------------------------------------------------------------------
@@ -2350,6 +2369,8 @@ def run_server(argv: list[str] | None = None) -> None:
     mcp.tool(name="geometry_renumber")(_safe("geometry_renumber", tool_geometry_renumber))
     mcp.tool(name="geometry_fix_hydrogens")(_safe("geometry_fix_hydrogens", tool_geometry_fix_hydrogens))
     mcp.tool(name="geometry_diff")(_safe("geometry_diff", tool_geometry_diff))
+    # WEDDELL judge -- reads an xyz, judges it in a child process, writes nothing
+    mcp.tool(name="weddell_judge")(_safe("weddell_judge", tool_weddell_judge))
     # Imaginary-frequency + functional-comparison helpers
     mcp.tool(name="extract_imaginary_frequencies")(_safe("extract_imaginary_frequencies", tool_extract_imaginary_frequencies))
     mcp.tool(name="compare_calculations")(_safe("compare_calculations", tool_compare_calculations))

@@ -2181,6 +2181,8 @@ def create_tab(ctx):
         widgets.HBox([manta_button, architector_button, molsimplify_button, mace_button,
                       rxembed_button, molassembler_button, metallogen_button, mecobi_button],
                      layout=widgets.Layout(gap='10px', flex_flow='row wrap')),
+        # The WEDDELL judge on whatever the constructors above produced.
+        _editor.weddell_check_row,
         spacer_large,
         widgets.HTML('<b>Batch SMILES/XYZ:</b>'),
         smiles_batch_widget, spacer,
