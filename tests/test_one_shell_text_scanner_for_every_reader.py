@@ -282,3 +282,55 @@ def test_importing_the_scanner_still_does_not_pull_api_client(tmp_path):
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True,
                           text=True, cwd=str(ROOT), env=env)
     assert proc.returncode == 0, proc.stderr
+
+
+def test_each_policy_switch_changes_the_answer_the_readers_give():
+    """Every policy switch is load-bearing: flipping it moves a real reader's answer.
+
+    The stage's mutation gate changed these lines one at a time and the suite did
+    not notice (nine survivors in ``shell_words.py`` and ``patch_targets.py``).
+    A switch no test can observe is a switch whose value is guesswork -- and
+    these decide how a command is SPLIT, which is the input to every deny rule
+    in the package.
+
+    Each block names the input where one switch makes the difference, and the
+    answer the reader gives on this tree (measured by driving the reader, not by
+    re-implementing the walk). A negated return, a flipped comparison or a
+    swapped operator turns one of these red.
+    """
+    from delfin import hpc_io_check as gate
+    from delfin.agent import shell_words as W
+
+    # splits_backslash -- every policy the product defines uses
+    # "unquoted+double": an escape works unquoted and inside "...", and is
+    # verbatim inside '...' (reading an escaped quote in single quotes as a
+    # close split a grep pattern into a pseudo-command, 2026-09-25).
+    for policy in (W.AUTO_ALLOW, W.GATE, W.READONLY, W.SHELL_ARGV):
+        assert policy.backslash == "unquoted+double"
+        assert policy.splits_backslash('"') is True
+        assert policy.splits_backslash("") is True
+        assert policy.splits_backslash("'") is False
+    # the other settings exist and mean something different, so the comparison
+    # above is not the only possible answer
+    assert W.ScanPolicy(backslash="unquoted").splits_backslash('"') is False
+    assert W.ScanPolicy(backslash="").splits_backslash('"') is False
+    # and it reaches the walk: the escaped quote does not close the string
+    assert W._scan_segments('echo "a\\"b"') == ['echo "a\\"b"']
+    assert W._scan_segments("echo a\\ b") == ["echo a\\ b"]
+
+    # herestring -- `<<<` is stepped over WHOLE. Taking its first two `<` as a
+    # here-document truncated `sbatch <<< 'text'` to `sbatch <` (a measured bug).
+    assert W.AUTO_ALLOW.herestring == "keep"
+    assert W._scan_segments("sbatch <<< 'text'") == ["sbatch <<< 'text'"]
+    assert gate._split_gate_segments("sbatch <<< 'x'") == ["sbatch <<< 'x'"]
+
+    # lone_ampersand -- the batch gate backgrounds on a bare `&`; the auto-allow
+    # reader does not, which is what keeps `2>&1` and `&>f` in one word.
+    assert W.GATE.lone_ampersand is True
+    assert W.AUTO_ALLOW.lone_ampersand is False
+    assert gate._split_gate_segments("a & b") == ["a ", " b"]
+    assert W._scan_segments("a & b") == ["a & b"]
+
+    # redirect_ampersand -- a redirect's `&` is a word character, never a split.
+    assert W.AUTO_ALLOW.redirect_ampersand is True
+    assert W._scan_segments("cmd 2>&1 | tee f") == ["cmd 2>&1", "tee f"]
