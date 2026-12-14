@@ -674,6 +674,32 @@ def test_the_newest_round_is_never_cut_even_over_budget():
         + repr([len(b) for b in bodies]))
 
 
+def test_an_index_basis_past_the_end_names_no_row():
+    """A basis index beyond the history protects nothing; it must not raise.
+
+    ``compact`` indexes ``messages[i]`` while walking a round's rows, so a
+    basis entry past the end has to be bounded before the lookup. Without the
+    bound the loop raises IndexError inside the cut, which loses the whole
+    turn rather than one protection.
+
+    The input that fails it: the LAST round pinned by an index one past the
+    end of the history, with the history over budget so the loop reaches it.
+    A stale basis is a real shape here -- the caller counts the rows it sent,
+    and the rows it sent are not always the rows compact sees.
+
+    Fails on the base: ``compact`` takes no ``pinned_indices`` at all.
+    """
+    msgs = _history(rounds=6)              # 13 rows, indices 0..12
+    out_of_range = {len(msgs) + 3}
+    new, rec = itc.compact(msgs, 6_000, turn_rows_base=1,
+                           pinned_indices=out_of_range)
+    assert rec is not None, "nothing compacted; the input is not over budget"
+    # Not protected: the round it would have named is cut like any other.
+    assert "call-0" not in _calls(new), "the cut did not fire"
+    assert rec.get("pinned_kept") == 0, (
+        "an index that names no row was counted as room lost: " + repr(rec))
+
+
 @NEEDS_POLICY
 def test_the_whole_request_guard_still_reads_a_bound_threshold():
     """The consumer really uses the policy's number, not just imports it.
