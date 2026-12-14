@@ -45,6 +45,19 @@ session here -- the actor that wants to start is the minute tick. PR #1178's
 decision inbox is not on main (measured on 3cc09a910: no match in the log,
 no such directory under the waves root), so this is the minimal record the
 package allows, in the one module that reads it.
+
+Why a strict reader of its own (``_read_json``): three ``_read_json``
+helpers exist on main (``file_confirm.py``, ``kit_settings.py``,
+``ops_status.py``) and all three answer ``{}``/``None`` for an unreadable
+file, which is the opposite of this gate's rule. The two strict readers
+``state_file.read_json(strict=True)`` and ``rework.load_record`` fail closed
+correctly but raise ``StateFileUnreadable``/``RecordError``; this module's
+callers catch ``ApprovalError`` (``hold_reason`` returns it as the hold's
+reason, ``approve`` raises it). So the local reader is that two-line policy
+over the same ``json.loads``, with ``RecursionError`` handled the way
+``state_file.read_json`` handles it, and no second mechanism: the atomic
+write, the digest and the run-directory rule are all reused
+(``write_json_atomic``, ``change_journal.sha256_file_bytes``, ``wave.run_dir``).
 """
 from __future__ import annotations
 
@@ -115,9 +128,17 @@ def is_staged(run: str) -> bool:
 
 def _read_json(p: Path) -> dict:
     """One JSON object or ApprovalError -- never ``{}`` for an unreadable
-    file: a guard that reads nothing must not answer 'empty means fine'."""
+    file: a guard that reads nothing must not answer 'empty means fine'.
+
+    ``RecursionError`` is caught with the rest: ``json.loads`` raises it (not
+    ``ValueError``) for a document nested past the parser's limit, and the
+    gate owes a refusal with a reason, not a crash out of every caller.
+    ``state_file.read_json(strict=True)`` guards the same case."""
     try:
         body = json.loads(p.read_text())
+    except RecursionError as exc:
+        raise ApprovalError(
+            f"{p.name} is nested too deeply to read ({type(exc).__name__})") from exc
     except (OSError, ValueError) as exc:
         raise ApprovalError(
             f"{p.name} cannot be read ({type(exc).__name__}: {str(exc)[:160]})") from exc

@@ -1728,12 +1728,28 @@ def add_tasks(run: str, tasks: list[dict]) -> dict:
     """Append tasks to a run that exists -- a later stage the orchestrator
     decides on once it has seen the first (reviewers after a lander, a fixer
     after the reviewers). An id the run already has is refused; the tick
-    starts the new tasks when they are ready."""
+    starts the new tasks when they are ready.
+
+    A run a person APPROVED is refused outright: the approval digests the task
+    file's bytes, so appending to it makes the approval stale and every later
+    launch of that wave is held. The stall showed only as the tick's
+    ``start_error`` -- no event, no alert -- while the orchestrator believed
+    its later stage had been added (review 2026-12-14). The refusal names the
+    act: an approved wave is started as composed, and a later stage means
+    re-staging and re-approving (``swarm wave approve``).
+    """
     d = run_dir(run)
     # Read, check and write under the one lock ``start`` holds too: read
     # outside it, a concurrent start's write between the read and this
     # write was lost.
     with _state_lock(run):
+        from . import approval
+        if approval.is_staged(run) and approval.record_path(run).exists():
+            raise WaveError(
+                f"run {run} is approved as composed: appending a task would "
+                "make that approval stale and hold every launch of the wave. "
+                "A later stage is a new composition -- re-stage the wave and "
+                "have its approval given again")
         try:
             current = json.loads((d / "tasks.json").read_text())
         except (OSError, ValueError):
