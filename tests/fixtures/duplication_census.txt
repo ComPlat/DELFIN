@@ -75,7 +75,6 @@ clone-size	158	delfin/config.py::OCCUPIER_parser|delfin/config.py::read_control_
 clone-size	151	delfin/agent/web_tools.py::_brave_search|delfin/agent/web_tools.py::_google_cse_search
 clone-size	151	delfin/dashboard/structure_editor.py::build._path_then_orca._work._watch|delfin/dashboard/structure_editor.py::build._saddle_from_here._work._watch
 clone-size	151	delfin/dashboard/tab_settings.py::create_tab._conda_install_tool|delfin/dashboard/tab_settings.py::create_tab._conda_update_tool
-clone-size	151	delfin/tools/adapters/xtb.py::XtbGoatAdapter.execute|delfin/tools/adapters/xtb.py::XtbOptAdapter.execute
 clone-size	143	delfin/workflows/engine/classic.py::_populate_classic_jobs._filtered_neutral_properties|delfin/workflows/engine/classic.py::_populate_manual_jobs._filtered_neutral_properties|delfin/workflows/engine/occupier.py::build_occupier_jobs._filtered_neutral_properties
 clone-size	141	delfin/agent/code_nav.py::find_definition|delfin/agent/code_nav.py::find_references
 clone-size	135	delfin/dashboard/climb.py::_read_turbomole_gradient|delfin/dashboard/gxtb_engrad.py::_read_turbomole_gradient
@@ -295,7 +294,7 @@ fork	2	delfin/agent/backend_parity.py
 fork	1	delfin/agent/boundaries.py
 fork	1	delfin/agent/cli.py
 fork	1	delfin/agent/context_distiller.py
-fork	3	delfin/agent/engine.py
+fork	1	delfin/agent/engine.py
 fork	1	delfin/agent/job_monitor.py
 fork	5	delfin/agent/model_capabilities.py
 fork	7	delfin/agent/model_setup.py

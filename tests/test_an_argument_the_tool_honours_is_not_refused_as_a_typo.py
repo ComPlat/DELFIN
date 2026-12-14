@@ -25,6 +25,15 @@ failed here.
 Red before the fix: the execute call answers with the refusal above instead
 of a ``cells`` list. The control case is a real typo on the same tool,
 which must still be refused -- the fix must not turn the rule off.
+
+2026-12-13: the xfail marker this file carried is gone, and the test was not
+weakened. It was xfail(strict=False) because the fix lives in
+``delfin/agent/api_client.py``, which this session may not write. Measured on
+the base with ``--runxfail`` and again by calling ``_doc_executor.execute``
+directly: the call now returns ``cells`` (284 chars, ``FINAL RESULT 42`` kept,
+``step 0`` dropped) and no error, so the regression the marker recorded is not
+in the tree any more and the marker was stale -- it reported XPASS on every
+run. The control case below is unchanged and still refuses.
 """
 
 import json
@@ -56,12 +65,6 @@ def _read(ws: Path, nb: dict, **kw) -> dict:
         "notebook_read", {"path": "n.ipynb", **kw}, perms))
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason="needs patches/api_client.all-three.patch applied: the fix "
-           "is in delfin/agent/api_client.py, which this session may not "
-           "write. xfail = patch not applied (a1's rule refuses a working "
-           "call); xpass = patch applied (the regression is gone).")
 def test_an_undocumented_but_honoured_cap_is_not_refused(ws):
     """``max_output_chars`` is accepted, undocumented, and must run."""
     text = "".join(f"step {i}\n" for i in range(2000)) + "FINAL RESULT 42\n"

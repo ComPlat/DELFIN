@@ -211,9 +211,11 @@ HAPTO_ETA2_GAP = ["Cu", "Ag", "Au", "Mo", "W", "Mn", "Os", "Ti", "V"]
 
 
 @pytest.mark.xfail(
-    strict=False,
+    strict=True,
     reason="Gap G4: η^2 (alkene π) centroid distances absent for many "
-    "TMs that form Zeise-type Cu(I)/Ag(I)/Au(I) alkene adducts.",
+    "TMs that form Zeise-type Cu(I)/Ag(I)/Au(I) alkene adducts. All nine "
+    "parameters fail on the base (measured 2026-12-13 with --runxfail); "
+    "STRICT so that filling the gap is reported, not swallowed.",
 )
 @pytest.mark.parametrize("sym", HAPTO_ETA2_GAP)
 def test_hapto_eta2_centroid_known(sym: str) -> None:

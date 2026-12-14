@@ -61,10 +61,16 @@ def run_stream(client, streams):
         sent.append([m for m in (kw.get("messages") or [])])
         def gen():
             try:
-                for c in next(rounds):
-                    yield c
+                chunks = next(rounds)
             except StopIteration:
                 return
+            yield from chunks
+            # A real endpoint ends every round with a finish_reason; a
+            # round scripted without one would read as a stream cut off
+            # mid-answer (stream_contract), which is not what these cases
+            # are about.
+            if chunks and not chunks[-1].choices[0].finish_reason:
+                yield text_chunk(None, finish="stop")
         return gen()  # a generator has .close(), like the real SDK stream
 
     fake = NS(chat=NS(completions=NS(create=create)))

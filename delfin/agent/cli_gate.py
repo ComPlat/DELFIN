@@ -42,7 +42,6 @@ from __future__ import annotations
 import fcntl
 import json
 import os
-import re
 import sys
 import threading
 import uuid
@@ -50,6 +49,8 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+
+from . import plan_readonly
 
 #: Seconds the hook waits for an answer. A little longer than the dialog
 #: itself (300 s), so an expired dialog is seen as expiry, not as a lost
@@ -675,151 +676,6 @@ def _decide_bash(state: dict, token: str, perms, cmd: str, cwd: str,
     return err, None
 
 
-#: Programs a plan-mode command may run: each prints what it reads and
-#: changes nothing, with the options ``_plan_segment_read_only`` refuses.
-_PLAN_READ_PROGRAMS = frozenset({
-    "ls", "pwd", "cat", "head", "tail", "wc", "file", "stat", "which",
-    "basename", "dirname", "realpath", "readlink", "echo", "grep", "egrep",
-    "fgrep", "rg", "diff", "cmp", "comm", "cut", "tr", "uniq", "nl", "sort",
-    "du", "df", "whoami", "uname", "id", "true", "false", "md5sum",
-    "sha1sum", "sha256sum", "sha512sum", "cksum", "find", "cd", "git",
-})
-#: git sub-commands that read the repository.
-_PLAN_GIT_READS = frozenset({
-    "status", "diff", "log", "show", "blame", "ls-files", "ls-tree",
-    "rev-parse", "describe", "shortlog", "cat-file", "rev-list",
-    "merge-base", "name-rev", "for-each-ref", "count-objects",
-    "check-ignore", "grep", "branch", "remote", "tag", "stash",
-})
-_PLAN_GIT_BRANCH_FLAGS = frozenset({
-    "-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose",
-    "--show-current", "--list", "-l"})
-#: Shell text a plan-mode command may not contain: substitution,
-#: redirection, sub-shells and groups, escapes, line breaks.
-_PLAN_REFUSED_CHARS = frozenset("`$<>(){}\\\n\r")
-#: Programs whose options can write or run a program: with an unquoted
-#: glob in the command, a planted file name such as ``--output=x`` or
-#: ``--pre=./y`` would become one of their options.
-_PLAN_GLOB_UNSAFE = frozenset({"find", "sort", "rg", "git", "file", "uniq"})
-
-
-def _unquoted_glob(cmd: str) -> bool:
-    """Whether ``cmd`` has a ``*``, ``?`` or ``[`` outside quotes (one the
-    shell expands into file names)."""
-    quote = ""
-    for c in cmd:
-        if quote:
-            if c == quote:
-                quote = ""
-        elif c in "'\"":
-            quote = c
-        elif c in "*?[":
-            return True
-    return False
-
-
-def _plan_segment_read_only(words: list, globbed: bool = False) -> bool:
-    """Whether one simple command (its words) only reads. ``globbed``: the
-    command has an unquoted glob (``_unquoted_glob``)."""
-    if not words:
-        return False
-    prog, rest = words[0], words[1:]
-    if prog not in _PLAN_READ_PROGRAMS:
-        return False
-    if globbed and prog in _PLAN_GLOB_UNSAFE:
-        return False
-    if prog == "find":
-        return not any(w in ("-exec", "-execdir", "-ok", "-okdir", "-delete",
-                             "-fls") or w.startswith("-fprint") for w in rest)
-    if prog == "sort":
-        # -o FILE / --output writes; --compress-program runs a program.
-        return not any(re.match(r"-[A-Za-z]*o", w) or w.startswith("--o")
-                       or w.startswith("--com") for w in rest
-                       if w.startswith("-"))
-    if prog == "uniq":
-        return len([w for w in rest if not w.startswith("-")]) <= 1
-    if prog == "rg":
-        # --pre runs a program on every file; --hostname-bin runs one.
-        return not any(w.startswith(("--pre", "--hostname-bin"))
-                       for w in rest)
-    if prog == "file":
-        return not any(w in ("-C", "--compile") for w in rest)
-    if prog != "git":
-        return True
-    i = 0
-    while i < len(rest) and rest[i].startswith("-"):
-        if rest[i] == "--no-pager":
-            i += 1
-        elif rest[i] == "-C" and i + 1 < len(rest):
-            i += 2
-        else:
-            return False            # -c, --git-dir, --exec-path, ...
-    if i >= len(rest) or rest[i] not in _PLAN_GIT_READS:
-        return False
-    sub, sargs = rest[i], rest[i + 1:]
-    # --output writes a file; --ext-diff runs a program; -O /
-    # --open-files-in-pager opens the files in one.
-    if any(w.startswith(("--ou", "--ext", "--op")) for w in sargs):
-        return False
-    if sub == "grep" and any(re.match(r"-[A-Za-z]*O", w) for w in sargs):
-        return False
-    if sub == "branch":
-        return all(w in _PLAN_GIT_BRANCH_FLAGS for w in sargs)
-    if sub == "tag":
-        # A pattern after --list, no other option (-d after -l deletes).
-        return not sargs or (sargs[0] in ("-l", "--list") and not any(
-            w.startswith("-") for w in sargs[1:]))
-    if sub == "stash":
-        return bool(sargs) and sargs[0] in ("list", "show")
-    if sub == "remote":
-        # Not `remote show`: it contacts the remote.
-        return (all(w in ("-v", "--verbose") for w in sargs)
-                or (sargs[:1] == ["get-url"] and len(sargs) == 2))
-    return True
-
-
-def _plan_read_only(cmd: str) -> bool:
-    """Whether a shell command only reads, so plan mode may run it.
-
-    An allow list, not a filter: every simple command of a pipeline or
-    list (``|``, ``&&``, ``||``, ``;``) is one of ``_PLAN_READ_PROGRAMS``,
-    spelled by its bare name, with no option that writes or runs a
-    program; the text has no substitution, redirection, sub-shell,
-    escape, background ``&`` or line break; a program whose options can
-    write (``_PLAN_GLOB_UNSAFE``) is not run with an unquoted glob. Anything
-    this reader cannot place is not read-only.
-
-    Rejected: the auto-allow list (it admits touch, mkdir, cp, mv,
-    git commit, python and pytest, which change files); refusing every
-    command as the native plan gate does by name (the external CLI
-    program's plan mode runs read-only commands, and its sessions look at
-    the repository with git log and grep; the program has no list_files
-    equivalent for every such question).
-    """
-    import shlex
-    cmd = str(cmd or "").strip()
-    if not cmd or len(cmd) > 4000 or any(c in _PLAN_REFUSED_CHARS for c in cmd):
-        return False
-    try:
-        lexer = shlex.shlex(cmd, posix=True, punctuation_chars=";&|")
-        lexer.whitespace_split = True
-        tokens = list(lexer)
-    except ValueError:
-        return False
-    globbed = _unquoted_glob(cmd)
-    words: list = []
-    for tok in tokens + [";"]:
-        if tok in ("|", "||", "&&", ";"):
-            if not _plan_segment_read_only(words, globbed):
-                return False
-            words = []
-        elif tok and all(c in ";&|" for c in tok):
-            return False            # &, |&, ;; and the like
-        else:
-            words.append(tok)
-    return True
-
-
 def _plan_refusal(tool: str, what: str) -> str:
     """The plan-mode refusal for a CLI tool, worded as the native one."""
     return (f"plan mode (read-only) — '{tool}' {what}, so DELFIN refused it "
@@ -841,7 +697,7 @@ def _plan_gate(tool: str, args: dict) -> str | None:
 
     Plan mode runs what changes nothing, as the native plan gate
     (``_execute_pinned``, ``_PLAN_READONLY_TOOLS``): the read tools, a
-    command of a read-only form (``_plan_read_only``) and the program's
+    command of a read-only form (``plan_readonly.admits``) and the program's
     own session tools pass on to their gates; a write tool, any other
     command, WebFetch / WebSearch (a request out of the machine, refused
     in plan mode natively) and any other tool are refused. Before this the
@@ -853,13 +709,12 @@ def _plan_gate(tool: str, args: dict) -> str | None:
     if tool in _WRITE_TOOLS:
         return _plan_refusal(tool, "changes files")
     if tool == "Bash":
-        if _plan_read_only(str(args.get("command") or "")):
+        # The rule the native and MCP gates ask too (plan_readonly.admits).
+        if plan_readonly.admits("bash", args):
             return None
         return _plan_refusal(
             "Bash", "runs a command that is not one of the read-only forms "
-            "plan mode runs (ls, cat, head, grep, rg, find without "
-            "-exec/-delete, git status/diff/log/show, ... with no "
-            "redirection or substitution)")
+            f"plan mode runs ({plan_readonly.READ_ONLY_FORMS})")
     if tool in _WEB_TOOLS:
         return _plan_refusal(tool, "sends a request out of this machine")
     if tool in _SUBAGENT_TOOLS:
