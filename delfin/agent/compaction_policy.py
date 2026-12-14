@@ -96,14 +96,14 @@ KEEP_LIST_CATEGORIES = ("goal", "instruction", "constraints", "refusals",
 MACHINE_TURN_PREFIXES = (
     "[Command results]",
     "[Verify]",
-    "[System]",
+    "[System]"
 )
 
 #: The reader's view of machine text (see above; overlapping, not a subset).
 MACHINE_TEXT_PREFIXES = (
     "[Command results]",
     "[Message from the session",
-    "[Error",
+    "[Error"
 )
 
 
