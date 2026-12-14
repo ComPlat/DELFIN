@@ -32,8 +32,18 @@ import pytest
 
 import _lab_support as L
 from _lab_support import lab_fixture as lab  # noqa: F401  (the lab fixture)
-from delfin.lab.drivers import REGISTRY, implemented, make
+from delfin.lab import manifest as M
+from delfin.lab.drivers import REGISTRY, make
 from delfin.lab.drivers.base import DriverError
+
+try:
+    from delfin.lab.drivers import implemented as _impl
+except ImportError:      # base revision: the manifest list is the same set
+    _impl = lambda: M.DRIVERS_IMPLEMENTED  # noqa: E731
+
+
+def implemented():
+    return list(_impl())
 
 FLOW = {"unit": "mL/min", "min": 0, "max": 10, "level": "benign",
         "tolerance": 0.05}
