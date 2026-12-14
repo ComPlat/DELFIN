@@ -158,6 +158,7 @@ def test_a_staged_run_rewrites_the_scratch_copy_only(tmp_path):
     scratch = run / "pre.inp"
     scratch.write_text(original)
     scratch.chmod(0o640)
+    (tmp_path / "scratch").mkdir(exist_ok=True)
     manifest = tmp_path / "scratch" / ".sync_exclude.txt"
 
     # In place, staged->source is NOT what this stub does; it only records the
@@ -185,37 +186,54 @@ def test_a_staged_run_rewrites_the_scratch_copy_only(tmp_path):
     assert (scratch.stat().st_mode & 0o777) == 0o640
 
 
-def test_the_origin_copy_of_a_pre_run_input_is_skipped(tmp_path):
-    """$RUN_DIR/$PRE_INP_FILE and $ORIGIN_DIR/$PRE_INP_FILE can be the same
-    bytes; the user's already-correct copy must not be rewritten."""
+def test_an_identical_pre_run_copy_is_still_handed_to_the_rewrite(tmp_path):
+    """Right after the stage-in the scratch copy is byte-identical to the
+    user's original, and it must STILL be rewritten -- an "is this still the
+    user's own file?" test on content would match every staged input and
+    rewrite none of them, so ORCA would run orca-mlips from HOME again. The
+    origin file is never touched and the manifest keeps the copy from syncing
+    back over it."""
     origin, run = _origin_and_run(tmp_path)
     src_venv, src_xtb, _, _, map_text = _staged_map(tmp_path)
     original = _inp_text(src_venv, src_xtb)
     (origin / "mlip.inp").write_text(original)
     (run / "mlip.inp").write_text(original)
+    assert (run / "mlip.inp").read_bytes() == (origin / "mlip.inp").read_bytes()
 
     stub = _stub_python(tmp_path, 'printf "%s\\n" "$@" > "$STUB_LOG"')
     log = tmp_path / "calls.log"
+    manifest = tmp_path / "excl.txt"
     done = run_bash(
         tmp_path,
         f'ORIGIN_DIR={shquote(origin)}\n'
         f'STAGED_MAP_TEXT={shquote(map_text)}\n'
-        f'SYNC_EXCLUDE_MANIFEST={shquote(tmp_path / "excl.txt")}\n'
+        f'SYNC_EXCLUDE_MANIFEST={shquote(manifest)}\n'
         f'PRE_INP_FILE=mlip.inp\n'
         f'rewrite_inp_tool_paths {shquote(run)}\n',
         {"PYTHON_BIN": stub, "STUB_LOG": log},
     )
 
     assert done.returncode == 0, done.stderr
-    assert str(origin / "mlip.inp") not in (log.read_text() if log.exists() else "")
-    assert "is the user's own file" in done.stdout, done.stdout
+    calls = log.read_text().splitlines()
+    # The scratch copy is handed to the rewrite even though it is identical.
+    assert str(run / "mlip.inp") in calls, calls
+    # The user's own copy never is.
+    assert str(origin / "mlip.inp") not in calls, "the user's input was handed to the rewrite"
+    # And the copy is named in the manifest, so no sync puts it back.
+    assert manifest.read_text().splitlines() == ["mlip.inp"]
 
 
 def test_a_failed_rewrite_is_a_warning_not_a_failed_job(tmp_path):
     origin, run = _origin_and_run(tmp_path)
     src_venv, _, _, _, map_text = _staged_map(tmp_path)
     (run / "x.inp").write_text(_inp_text(src_venv, tmp_path / "home" / "xtb-env"))
-    stub = _stub_python(tmp_path, "exit 1")
+    # Exit 0 for the `-c "import delfin"` probe the function runs to pick an
+    # interpreter, non-zero for the rewrite itself. A blanket `exit 1` fails
+    # the probe too, so the loop falls through to real python3 and the
+    # warning under test is never produced.
+    stub = _stub_python(
+        tmp_path, 'case "$*" in *"import delfin"*) exit 0 ;; esac; exit 1'
+    )
 
     done = run_bash(
         tmp_path,
@@ -252,7 +270,7 @@ def test_the_sync_skips_the_staged_input_copy(tmp_path):
         f'DELFIN_SCRATCH={shquote(scratch)}\n'
         f'SYNC_EXCLUDE_MANIFEST={shquote(manifest)}\n'
         f'SYNC_STAMP_MINIMAL={shquote(scratch / ".minimal")}\n'
-        f'SAY_LAST=""; SAY_REPEATS=0\n'
+        f'_SAY_LAST=""; _SAY_REPEATS=0\n'
         f'sync_results_back "job-end" "full"\n',
     )
 
@@ -287,7 +305,7 @@ def test_the_minimal_profile_honours_the_exclusion_too(tmp_path):
             f'DELFIN_SCRATCH={shquote(scratch)}\n'
             f'SYNC_EXCLUDE_MANIFEST={shquote(manifest)}\n'
             f'SYNC_STAMP_MINIMAL={shquote(stamp)}\n'
-            f'SAY_LAST=""; SAY_REPEATS=0\n'
+            f'_SAY_LAST=""; _SAY_REPEATS=0\n'
             f'sync_results_back "periodic" "minimal"\n',
         )
         assert done.returncode == 0, done.stderr
@@ -324,7 +342,7 @@ def test_an_inp_written_during_the_job_is_unmapped_after_the_sync(tmp_path):
         f'SYNC_STAMP_MINIMAL={shquote(scratch / ".minimal")}\n'
         f'STAGED_MAP_TEXT={shquote(map_text)}\n'
         f'XTB_ENV_LOCAL={shquote(dst_xtb)}\nMLIPS_VENV_LOCAL={shquote(dst_venv)}\n'
-        f'SAY_LAST=""; SAY_REPEATS=0\n'
+        f'_SAY_LAST=""; _SAY_REPEATS=0\n'
         f'sync_results_back "job-end" "full"\n',
         {"PYTHON_BIN": stub, "STUB_LOG": log},
     )
@@ -575,6 +593,11 @@ def test_the_venv_log_lines_are_the_ones_users_grep(tmp_path):
     assert (staged / "pyvenv.cfg").is_file()
     # activate names the staged tree after the sed.
     assert f"VIRTUAL_ENV={staged}" in (staged / "bin" / "activate").read_text()
+    # F2: the destination comes back in STAGED_TREE_DST, not as a bare path
+    # printed by stage_tree_to_ssd. A successful stage logs the two sentences
+    # above and nothing else that is a lone filesystem path.
+    bare = [ln for ln in done.stdout.splitlines() if ln.strip().startswith(str(tmp_path))]
+    assert bare == [], f"a bare path line reached the job log: {bare}"
 
 
 def test_the_venv_free_space_warning_still_names_the_source_venv(tmp_path):
@@ -609,6 +632,76 @@ def test_a_missing_tar_still_says_no_venv_tar_could_be_packed(tmp_path):
     assert done.returncode == 0, done.stderr
     assert "WARNING: no venv tar could be packed" in done.stdout, done.stdout
     assert "Using venv directly" in done.stdout
+
+
+def test_a_tree_warning_reaches_the_job_log_through_the_mlips_caller(tmp_path):
+    """F2: the orca-mlips caller must not run stage_tree_to_ssd in $(...).
+
+    Inside a command substitution the function's WARNING lines are captured
+    into the variable and thrown away, so the job would fall back to HOME
+    without ever saying why. Driven here with a df that reports almost no
+    free space, so the 2x rule fails and the caller falls back."""
+    tree = tmp_path / "home" / "mlips-venv"
+    (tree / "bin").mkdir(parents=True)
+    (tree / "bin" / "python").write_text("#!/bin/sh\n")
+    (tree / "bin" / "python").chmod(0o755)
+    (tree / "pyvenv.cfg").write_text("home = /usr/bin\n")
+    (tmp_path / "ssd").mkdir()
+    shim = tmp_path / "shim"
+    shim.mkdir()
+    real_df = subprocess.run(
+        ["bash", "-c", "command -v df"], capture_output=True, text=True
+    ).stdout.strip()
+    (shim / "df").write_text(
+        '#!/bin/sh\nif [ "$1" = "-Pk" ]; then echo "Filesystem 1024-blocks Used Available";\n'
+        '  echo "dev 1000000 100000 1 1% /x"; exit 0; fi\n'
+        f'exec "{real_df}" "$@"\n'
+    )
+    (shim / "df").chmod(0o755)
+    script = tmp_path / "mlips.sh"
+    script.write_text(
+        "set -euo pipefail\n"
+        + template_functions()
+        + f'\nSTAGE_BASE={shquote(tmp_path / "ssd")}\nSLURM_JOB_ID=9\n'
+        + f'MLIPS_VENV_LOCAL=""; MLIPS_VENV_SRC={shquote(tree)}\n'
+        + "_mlips_wanted=1\n"
+        + "stage_tree_to_ssd \"$MLIPS_VENV_SRC\" \"delfin_mlips_venv_9\" "
+        + "\"the orca-mlips venv\" \"$DELFIN_VENV_CACHE_DIR/orca-mlips\" || true\n"
+        + 'printf "DST=[%s]\\n" "$STAGED_TREE_DST"\n'
+    )
+    done = subprocess.run(
+        ["bash", str(script)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env={
+            "HOME": str(tmp_path / "home"),
+            "PATH": f"{shim}:{os.environ['PATH']}",
+            "DELFIN_VENV_CACHE_DIR": str(tmp_path / "cache"),
+        },
+    )
+    assert done.returncode == 0, done.stderr
+    # The warning is in the log, not swallowed into a variable.
+    assert "WARNING:" in done.stdout, f"the free-space warning was swallowed: {done.stdout}"
+    assert "running it from" in done.stdout, done.stdout
+    # And the destination global is empty, which is how the caller learns it failed.
+    assert "DST=[]" in done.stdout, done.stdout
+
+
+def test_stage_tree_to_ssd_is_never_called_in_a_command_substitution():
+    """F2 at the source: a `$(stage_tree_to_ssd ...)` swallows the warnings.
+
+    Checked structurally because that is what the defect was -- no single
+    runtime input reproduces every caller."""
+    text = TEMPLATE.read_text(encoding="utf-8")
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if "stage_tree_to_ssd" not in line or line.lstrip().startswith("#"):
+            continue
+        assert "$(stage_tree_to_ssd" not in line, (
+            f"submit_delfin.sh:{lineno} runs stage_tree_to_ssd in a command "
+            f"substitution, which discards its WARNING lines: {line.strip()}"
+        )
+        assert "`stage_tree_to_ssd" not in line, f"submit_delfin.sh:{lineno}: {line.strip()}"
 
 
 # ---------------------------------------------------------------------------

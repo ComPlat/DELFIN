@@ -400,9 +400,15 @@ ensure_venv_tar() {
 }
 
 # Unpack a tree tar into the SSD and report it, with the same free-space
-# check everywhere. Prints nothing on success -- the caller logs.
+# check everywhere.
 #
 #   stage_tree_to_ssd SRC DST_NAME LABEL [CACHE_DIR] [TAR] [SAY] [FAIL_SAY] [FREE_TAIL]
+#
+# It prints its log and WARNING lines straight to stdout and hands the staged
+# path back in the global STAGED_TREE_DST (empty on failure). It must NOT be
+# called in $(...): its warnings would then be captured into the variable and
+# thrown away, so a job that fell back to HOME would log nothing at all about
+# why -- the very thing a free-space or tar failure has to be visible for.
 #
 # The DELFIN venv's own block goes through here too, so it sits above that
 # block. Its job log is what users and tests read ("Unpacking venv tarball
@@ -411,8 +417,9 @@ ensure_venv_tar() {
 # and FAIL_SAY -- with the error -- only when something failed. Without them
 # the function logs what the MLIP trees log.
 stage_tree_to_ssd() {
-    local src="$1" tar_path label="$3" kb_needed cache_dir
+    local src="$1" tar_path label="$3" kb_needed cache_dir dst
     local say="${6:-}" fail_say="${7:-}" free_tail="${8:-HOME}"
+    STAGED_TREE_DST=""
     cache_dir="${4:-${DELFIN_VENV_CACHE_DIR:-$HOME/.cache/delfin/venv}}"
     if [ -n "${5:-}" ]; then
         tar_path="$5"
@@ -440,7 +447,7 @@ stage_tree_to_ssd() {
     if [ -n "$say" ]; then
         echo "$say"
     fi
-    local dst="$STAGE_BASE/$2"
+    dst="$STAGE_BASE/$2"
     mkdir -p "$dst"
     if ! tar -xf "$tar_path" --strip-components=1 -C "$dst"; then
         rm -rf "$dst"
@@ -449,7 +456,8 @@ stage_tree_to_ssd() {
         fi
         return 1
     fi
-    printf '%s\n' "$dst"
+    STAGED_TREE_DST="$dst"
+    return 0
 }
 
 use_venv() {
@@ -485,24 +493,25 @@ if [ "${DELFIN_STAGE_VENV:-1}" = "1" ] && [ -n "$VENV_SRC" ] && [ -n "${STAGE_BA
     # after it. "no venv tar could be packed" and "unpacking ... failed" are
     # different situations and stay different lines; only one is ever printed.
     #
-    # Not `VENV_LOCAL="$(stage_tree_to_ssd ...)"`: the function's WARNING also
-    # goes to stdout, so folding its output into a variable would swallow it
-    # out of the job log. Its output is echoed instead and the path is the
-    # LAST line of it, which is the one line that names the staged tree.
+    # Not `VENV_LOCAL="$(stage_tree_to_ssd ...)"`: inside a command
+    # substitution the function's WARNING lines are captured and thrown away,
+    # so a job that fell back to HOME would never say why. It prints to this
+    # block's own stdout and returns the path in STAGED_TREE_DST.
     VENV_LOCAL=""
     if [ -n "$VENV_TAR" ] && [ -f "$VENV_TAR" ]; then
-        _venv_staged="$(stage_tree_to_ssd "$VENV_SRC" "delfin_venv_${SLURM_JOB_ID:-$$}" \
+        stage_tree_to_ssd "$VENV_SRC" "delfin_venv_${SLURM_JOB_ID:-$$}" \
             "the venv" "${DELFIN_VENV_CACHE_DIR:-$HOME/.cache/delfin/venv}" "$VENV_TAR" \
             "Unpacking venv tarball to local SSD ($STAGE_BASE/delfin_venv_${SLURM_JOB_ID:-$$}) to minimise HOME I/O..." \
-            "unpacking $VENV_TAR failed; running the venv from $VENV_SRC." "$VENV_SRC")" || _venv_staged=""
-        [ -n "$_venv_staged" ] && printf '%s\n' "$_venv_staged"
-        if [ -n "$_venv_staged" ]; then
-            _venv_last="${_venv_staged##*$'\n'}"
-            case "$_venv_last" in
-                */delfin_venv_*) [ -d "$_venv_last" ] && VENV_LOCAL="$_venv_last" || true ;;
-            esac
-            unset _venv_last
+            "unpacking $VENV_TAR failed; running the venv from $VENV_SRC." "$VENV_SRC" || true
+        # The guard keeps a stale destination from an earlier call out of this
+        # one: STAGED_TREE_DST is only meaningful on a 0 return. It must also
+        # be the tree this block asked for -- not the xtb env, not a source
+        # tree -- so the two are compared rather than assumed equal.
+        _venv_expect="$STAGE_BASE/delfin_venv_${SLURM_JOB_ID:-$$}"
+        if [ "$STAGED_TREE_DST" = "$_venv_expect" ] && [ -d "$_venv_expect" ]; then
+            VENV_LOCAL="$STAGE_BASE/delfin_venv_${SLURM_JOB_ID:-$$}"
         fi
+        unset _venv_expect
     else
         echo "WARNING: no venv tar could be packed; running the venv from $VENV_SRC."
     fi
@@ -711,23 +720,38 @@ rewrite_mlips_shebangs() {
             # whichever of the two spellings it carries. sed without -i, then
             # cmp before mv, so a script naming neither stays byte-identical
             # (and keeps its mode, which a rewrite must not cost it).
-            if head -n 2 "$script" | tail -n 1 \
-                | grep -q "^'''exec' \(${src_venv}\|${src_real}\)/bin/python "; then
+            #
+            # Two sed runs, one per spelling, rather than one with `\|`
+            # alternation: `|` is the delimiter here, so a `\|` inside the
+            # pattern closes it early and the substitution silently never
+            # matches -- the script would keep running from the source tree
+            # with nothing in the log to say so.
+            for _spelling in "$src_venv" "$src_real"; do
+                head -n 2 "$script" | tail -n 1 \
+                    | grep -q "^'''exec' ${_spelling}/bin/python " || continue
                 # The cause is kept, not silenced: sed failing here means this
                 # script keeps running from the source tree, which is precisely
                 # what the long-shebang rewrite exists to prevent. `continue`
                 # stays (one unreadable script must not abort the copy), but it
                 # is no longer invisible.
-                sed "2s|^'''exec' \(${src_venv}\|${src_real}\)/bin/python |'''exec' ${staged_venv}/bin/python |" \
+                sed "2s|^'''exec' ${_spelling}/bin/python |'''exec' ${staged_venv}/bin/python |" \
                     "$script" > "$script.delfin-staged" 2>/dev/null || {
                         echo "WARNING: could not rewrite the long shebang of $(basename "$script"), it still runs from $src_venv."
+                        rm -f "$script.delfin-staged" 2>/dev/null || true
                         continue
                     }
                 if ! cmp -s "$script" "$script.delfin-staged" 2>/dev/null; then
+                    # mv would replace the inode and take the executable bit
+                    # with it, and a pip console script that cannot be run is
+                    # no better than one pointing at HOME. Carry the mode over.
+                    _mode="$(stat -c %a "$script" 2>/dev/null || echo 755)"
                     mv -f "$script.delfin-staged" "$script" 2>/dev/null || true
+                    chmod "$_mode" "$script" 2>/dev/null || true
+                    unset _mode
                 fi
                 rm -f "$script.delfin-staged" 2>/dev/null || true
-            fi
+            done
+            unset _spelling
         fi
     done
 }
@@ -749,7 +773,7 @@ rewrite_mlips_shebangs() {
 # original. The manifest is created here rather than at the sync, so it exists
 # before the first periodic sync can read it; whether it is empty or not.
 rewrite_inp_tool_paths() {
-    local run_dir="$1" reason="${2:-}" inp py origin rel manifest
+    local run_dir="$1" reason="${2:-}" inp py rel manifest
     # ${-} throughout: the manifest is a global set in Section 15, which runs
     # after Section 7b, and under `set -u` an unset one would abort the job.
     manifest="${SYNC_EXCLUDE_MANIFEST:-}"
@@ -777,26 +801,35 @@ rewrite_inp_tool_paths() {
         echo "WARNING: no python that imports delfin; INP paths stay unstaged."
         return 0
     fi
-    origin="${ORIGIN_DIR:-}"
-    # The pre-run INP may sit in a subdirectory ($RUN_DIR/$PRE_INP_FILE).
+    # Every file under RUN_DIR is a scratch copy, so every one of them is safe
+    # to rewrite: right after the stage-in it is byte-identical to the user's
+    # original, and the manifest below is what keeps it from syncing back over
+    # that original. An "is this still the user's own file?" test on content
+    # would therefore match on every staged input and rewrite none of them,
+    # and ORCA would run orca-mlips from HOME again -- the exact thing the
+    # staging exists to prevent. The one case where rewriting would hit the
+    # user's own input is RUN_DIR == ORIGIN_DIR, and that returned above.
+    #
+    # The pre-run INP may sit in a subdirectory ($RUN_DIR/$PRE_INP_FILE). It is
+    # also matched by the glob when it sits at the top level, so the seen-check
+    # below keeps it from being rewritten twice and listed twice in the
+    # manifest -- rsync would not care, but a "does this list look right?" read
+    # of the manifest would.
+    _seen_inp=""
     for inp in "$run_dir"/*.inp ${PRE_INP_FILE:+"$run_dir/$PRE_INP_FILE"}; do
         [ -f "$inp" ] || continue
-        # The pre-run input of a staged job sits at $RUN_DIR/$PRE_INP_FILE,
-        # and $ORIGIN_DIR/$PRE_INP_FILE is the user's own copy of it.
-        if [ -n "$origin" ]; then
-            rel="${inp#"$run_dir"/}"
-            if [ -f "$origin/$rel" ] && cmp -s "$inp" "$origin/$rel" 2>/dev/null; then
-                echo "MLIP input $rel is the user's own file; its paths are not rewritten."
-                continue
-            fi
-        fi
+        rel="${inp#"$run_dir"/}"
+        case "|$_seen_inp|" in
+            *"|$rel|"*) continue ;;
+        esac
+        _seen_inp="${_seen_inp:+${_seen_inp}|}${rel}"
         DELFIN_STAGED_PATH_MAP="$STAGED_MAP_TEXT" "$py" -m delfin.common.rewrite_inp_tool_paths "$inp" \
             || echo "WARNING: rewriting $inp failed; it runs from HOME."
-        rel="${inp#"$run_dir"/}"
         if [ -n "$manifest" ]; then
             printf '%s\n' "$rel" >> "$manifest" 2>/dev/null || true
         fi
     done
+    unset _seen_inp
 }
 
 # An INP under ORIGIN_DIR that names this job's staged trees, mapped back to
@@ -873,7 +906,8 @@ if [ "${DELFIN_STAGE_VENV:-1}" = "1" ] && [ -n "${STAGE_BASE:-}" ] && [ -d "${ST
     # The gate: which trees the job needs, decided before anything is unpacked.
     mlip_staging_decision "$ORIGIN_DIR"
     if [ "$_mlips_wanted" = "1" ] && [ -n "$MLIPS_VENV_SRC" ] && [ -d "$MLIPS_VENV_SRC" ]; then
-        _mlips_dst="$(stage_tree_to_ssd "$MLIPS_VENV_SRC" "delfin_mlips_venv_${SLURM_JOB_ID:-$$}" "the orca-mlips venv" "${DELFIN_VENV_CACHE_DIR:-$HOME/.cache/delfin/venv}/orca-mlips")" || _mlips_dst=""
+        stage_tree_to_ssd "$MLIPS_VENV_SRC" "delfin_mlips_venv_${SLURM_JOB_ID:-$$}" "the orca-mlips venv" "${DELFIN_VENV_CACHE_DIR:-$HOME/.cache/delfin/venv}/orca-mlips" || true
+        _mlips_dst="$STAGED_TREE_DST"
         if [ -n "$_mlips_dst" ]; then
             rewrite_mlips_shebangs "$_mlips_dst" "$MLIPS_VENV_SRC"
             MLIPS_VENV_LOCAL="$_mlips_dst"
@@ -940,7 +974,8 @@ if [ "${DELFIN_STAGE_VENV:-1}" = "1" ] && [ -n "${STAGE_BASE:-}" ] && [ -d "${ST
         fi
     fi
     if [ "$_xtb_wanted" = "1" ] && [ -n "$XTB_ENV_SRC" ] && [ -d "$XTB_ENV_SRC" ]; then
-        _xtb_dst="$(stage_tree_to_ssd "$XTB_ENV_SRC" "delfin_xtb_env_${SLURM_JOB_ID:-$$}" "the xtb env" "${DELFIN_VENV_CACHE_DIR:-$HOME/.cache/delfin/venv}/xtb")" || _xtb_dst=""
+        stage_tree_to_ssd "$XTB_ENV_SRC" "delfin_xtb_env_${SLURM_JOB_ID:-$$}" "the xtb env" "${DELFIN_VENV_CACHE_DIR:-$HOME/.cache/delfin/venv}/xtb" || true
+        _xtb_dst="$STAGED_TREE_DST"
         if [ -n "$_xtb_dst" ]; then
             XTB_ENV_LOCAL="$_xtb_dst"
             echo "xtb env staged to local SSD: $_xtb_dst"
