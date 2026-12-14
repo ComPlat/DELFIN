@@ -150,11 +150,27 @@ def test_the_gate_and_the_auto_allow_reader_share_one_walk():
 def test_the_dashboard_splitter_is_one_function_for_both_browsers():
     """The two browsers' closures both answer with the shared splitter.
 
+    Both tabs build a JSON-path reader inside ``create_tab`` -- a widget table
+    column resolves a path like ``a[0].c`` against the file it shows -- and each
+    carried its own identical copy of the dot-splitter. This asserts the
+    MECHANISM, not a behaviour: the two rows above would pass on the base too,
+    because the copies answered the same. What is red on the base is that no
+    shared splitter exists and neither tab reads through one.
+
+    Each tab is read as source for the same reason the transfer-panel suite
+    reads it: an import is not a caller. A tab that imported the function and
+    kept its own body would satisfy an import test and still be two copies.
+
     Imported here rather than at module scope so the RED on the base names
     this claim ("the shared splitter does not exist") instead of failing
     collection for the whole file.
     """
+    import inspect
+
+    from delfin.dashboard import tab_calculations_browser as browser
+    from delfin.dashboard import tab_remote_archive as remote
     from delfin.dashboard.json_path import split_json_path
+
     assert split_json_path("a.b") == ["a", "b"]
     assert split_json_path("a[0].c") == ["a[0]", "c"]
     # a dot inside a bracket expression is part of the key
@@ -162,6 +178,50 @@ def test_the_dashboard_splitter_is_one_function_for_both_browsers():
     # an escaped quote inside brackets does not close the run
     assert split_json_path('a["b\\"c"]') == ['a["b\\"c"]']
     assert split_json_path("") == []
+
+    for module in (browser, remote):
+        source = inspect.getsource(module.create_tab)
+        # the tab calls the shared splitter ...
+        assert "split_json_path(path)" in source, module.__name__
+        # ... and the copy's body is gone, so the two cannot drift
+        assert "bracket_depth" not in source, module.__name__
+
+
+def test_the_two_tabs_answer_a_json_path_exactly_as_their_own_copies_did():
+    """The de-duplication changed no answer the tabs give a table column.
+
+    Both tabs resolve a selected file's JSON path (``a[0].c``) through the
+    shared splitter now instead of their own copy. Extracting code is only safe
+    if it is a no-op, so this drives the splitter over the shapes a table column
+    can hold -- including the ones that broke earlier readers -- and pins the
+    answers the two copies gave.
+
+    The expected values are the copies' own output on main, computed from
+    ``origin/main`` and identical for both: the two differed in quote style and
+    a docstring only (``calculations_browser`` writes ``'\\''``, ``remote_archive``
+    ``"\\""``). Nothing here reads git: the values are literal, so the test passes
+    on any machine.
+    """
+    from delfin.dashboard.json_path import split_json_path
+
+    cases = {
+        "a.b": ["a", "b"],
+        "a[0].c": ["a[0]", "c"],
+        "a['b.c'].d": ["a['b.c']", "d"],
+        'a["b\\"c"]': ['a["b\\"c"]'],     # an escaped quote does not close
+        "a[0][1].b": ["a[0][1]", "b"],
+        "x[']'].y": ["x[']']", "y"],      # a bracket inside quotes is a key
+        "['a.b']": ["['a.b']"],           # the dot is inside the bracket
+        "a..b": ["a", "b"],               # empty parts are dropped
+        ".a.b.": ["a", "b"],
+        "": [],                           # nothing to resolve
+        "plain": ["plain"],
+        "a.b[0].c[1].d": ["a", "b[0]", "c[1]", "d"],
+        "a[0]b.c": ["a[0]b", "c"],
+        "a['x": ["a['x"],                 # unterminated quote: still one part
+    }
+    for path, want in cases.items():
+        assert split_json_path(path) == want, path
 
 
 def test_the_deny_reader_sees_the_quoted_pipe_the_scanner_keeps_whole():
