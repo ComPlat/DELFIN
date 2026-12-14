@@ -474,6 +474,24 @@ def messenger_text(event: dict) -> str:
     return "\n".join((head, where, MESSENGER_FOOTER))
 
 
+def messenger_is_alert(text: Any) -> bool:
+    """Whether a notice text is a security alert's: its first line is that
+    kind's fixed sentence. Alerts go first and have a budget of their own
+    at the gateway."""
+    return (isinstance(text, str)
+            and text.split("\n", 1)[0] == MESSENGER_TEMPLATES["security_alert"])
+
+
+def messenger_batch(due: list[dict], limit: int) -> list[dict]:
+    """The notices of one look out of all that are due (in their order):
+    at most ``limit`` security alerts, then at most ``limit`` others --
+    counted apart, so neither can crowd the other out of a look."""
+    limit = max(0, int(limit))
+    alerts = [n for n in due if messenger_is_alert(n.get("text"))]
+    others = [n for n in due if not messenger_is_alert(n.get("text"))]
+    return alerts[:limit] + others[:limit]
+
+
 def _messenger_created_at(event: dict, now: float) -> Optional[float]:
     """The record's creation time when it is a real number not ahead of
     this clock (60 s of slack), else None: such a record is not sent. A
@@ -558,8 +576,9 @@ def _messenger_due(event: Any, cfg: dict, now: float) -> Optional[tuple[float, d
 
 def messenger_outbox(settings: dict | None = None, *,
                      limit: Optional[int] = _MESSENGER_BATCH) -> list[dict]:
-    """What is due for the owner's phone: ``[{"id", "text"}]``, oldest
-    first, at most ``limit`` (None: all of it).
+    """What is due for the owner's phone: ``[{"id", "text"}]``, security
+    alerts first and otherwise the newest first, at most ``limit`` alerts
+    and ``limit`` others (None: all of it).
 
     Empty -- and the inbox is not even read -- unless
     ``agent.attention.messenger`` is true AND the messenger is already
@@ -584,9 +603,11 @@ def messenger_outbox(settings: dict | None = None, *,
                 continue
             seen.add(found[1]["id"])
             due.append(found)
-        due.sort(key=lambda pair: pair[0])
+        # Alerts before every other kind; within each, the newest first:
+        # when not everything can go out, what waits is the old news.
+        due.sort(key=lambda pair: (not messenger_is_alert(pair[1]["text"]), -pair[0]))
         out = [notice for _, notice in due]
-        return out if limit is None else out[:max(0, int(limit))]
+        return out if limit is None else messenger_batch(out, limit)
     except Exception:
         return []
 

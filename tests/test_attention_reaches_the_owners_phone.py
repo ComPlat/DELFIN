@@ -409,7 +409,8 @@ def test_two_events_are_two_messages(rig):
     second = attention.emit_attention("question_pending", title="Question waiting: basis?")
     assert _look(rooms) == 2
     assert [chat for chat, _ in daemon.sent] == ["@7", "@7"]
-    assert first in daemon.sent[0][1] and second in daemon.sent[1][1]
+    # The newest first.
+    assert second in daemon.sent[0][1] and first in daemon.sent[1][1]
 
 
 def test_a_failed_send_leaves_the_event_undelivered_and_raises_nowhere(rig):
@@ -502,20 +503,165 @@ def test_every_verified_phone_of_the_owner_gets_the_notice(rig):
     assert [chat for chat, text in daemon.sent if third in text] == ["@7"]
 
 
-def _notices(daemon):
-    return [text for _chat, text in daemon.sent if text.startswith("DELFIN: security alert")]
+def _notices(daemon, first="DELFIN: a run failed"):
+    return [text for _chat, text in daemon.sent if text.split("\n")[0] == first]
+
+
+def _spend_the_shared_cap(rooms, daemon):
+    for n in range(10):
+        attention.emit_attention("run_failed", title=str(n))
+    for _ in range(3):
+        _look(rooms)
+    assert len(_notices(daemon)) == 10
+
+
+def test_a_security_alert_arrives_with_the_shared_cap_spent(rig, monkeypatch):
+    """Ten failed runs used up the shared budget: the alert has its own."""
+    rooms, daemon, _door, home = rig
+    from delfin.messenger import notices
+    clock = [time.time()]
+    monkeypatch.setattr(notices, "_clock", lambda: clock[0])
+    _settings(home, messenger=True)
+    _spend_the_shared_cap(rooms, daemon)
+    blocked = attention.emit_attention("run_failed", title="eleventh")
+    alert = attention.emit_attention("security_alert", title="watchpost: new alert")
+    assert _look(rooms) == 1
+    assert [text for text in _notices(daemon, "DELFIN: security alert")] != []
+    assert alert in daemon.sent[-2][1] or alert in daemon.sent[-1][1]
+    assert _stored(alert)["delivered"] == ["messenger"]
+    assert _stored(blocked)["delivered"] == []
+    assert len(_notices(daemon)) == 10
+
+
+def test_alerts_have_five_in_ten_minutes_and_spend_nothing_of_the_rest(rig, monkeypatch):
+    rooms, daemon, _door, home = rig
+    from delfin.messenger import notices
+    clock = [time.time()]
+    monkeypatch.setattr(notices, "_clock", lambda: clock[0])
+    _settings(home, messenger=True)
+    for n in range(7):
+        attention.emit_attention("security_alert", title=str(n))
+    for _ in range(4):
+        _look(rooms)
+    assert len(_notices(daemon, "DELFIN: security alert")) == 5
+    assert [t for _c, t in daemon.sent if "more notices waiting" in t] == [
+        "DELFIN: 2 more notices waiting\n" + attention.MESSENGER_FOOTER]
+    # The shared budget is untouched: ten other notices still go out.
+    _spend_the_shared_cap(rooms, daemon)
+    # Twenty alerts a day.
+    for _burst in range(5):
+        clock[0] += 601
+        for n in range(5):
+            attention.emit_attention("security_alert", title=str(n))
+        for _ in range(3):
+            _look(rooms)
+    assert len(_notices(daemon, "DELFIN: security alert")) == 20
+    assert notices.ALERT_CAPS == ((5, 600.0), (20, 86400.0))
+    assert notices.CAPS == ((10, 600.0), (30, 86400.0))
+
+
+def test_alerts_go_first_and_otherwise_the_newest(rig):
+    rooms, daemon, door, home = rig
+    _settings(home, messenger=True)
+    now = time.time()
+    order = [("att-19b0c0ffee1-abc123", "run_failed", 50), ("att-19b0c0ffee2-abc123", "security_alert", 40),
+             ("att-19b0c0ffee3-abc123", "run_failed", 30), ("att-19b0c0ffee4-abc123", "security_alert", 20),
+             ("att-19b0c0ffee5-abc123", "question_pending", 10)]
+    for ident, kind, age in order:
+        _forge(id=ident, kind=kind, created_at=now - age)
+    want = ["att-19b0c0ffee4-abc123", "att-19b0c0ffee2-abc123",           # alerts, newest first
+            "att-19b0c0ffee5-abc123", "att-19b0c0ffee3-abc123", "att-19b0c0ffee1-abc123"]
+    assert [n["id"] for n in attention.messenger_outbox(limit=None)] == want
+    assert _look(rooms) == 5
+    assert [text.split("\n")[1].split(" · ")[1] for _c, text in daemon.sent] == want
+    # A look hands out alerts and others counted apart: six old failed runs
+    # do not push an alert out of it, nor six alerts a question.
+    for n in range(6):
+        _forge(id=f"att-29b0c0ffee{n}-abc123", kind="run_failed", created_at=now - n)
+        _forge(id=f"att-39b0c0ffee{n}-abc123", kind="security_alert", created_at=now - 100 - n)
+    reply = door.ask({"cmd": "notices"})
+    firsts = [n["text"].split("\n")[0] for n in reply["notices"]]
+    assert firsts == ["DELFIN: security alert"] * 5 + ["DELFIN: a run failed"] * 5
+    assert reply["waiting"] == 12
+
+
+def test_a_restarted_gateway_keeps_the_count(rig, monkeypatch):
+    """The send times are in the gateway's store: a new gateway does not
+    get a fresh budget, and does not say "more waiting" again."""
+    rooms, daemon, door, home = rig
+    from delfin.messenger import notices
+    clock = [time.time()]
+    monkeypatch.setattr(notices, "_clock", lambda: clock[0])
+    _settings(home, messenger=True)
+    for n in range(13):
+        attention.emit_attention("run_failed", title=str(n))
+    for _ in range(4):
+        _look(rooms)
+    assert len(_notices(daemon)) == 10 and len(daemon.sent) == 11
+    restarted = Rooms(daemon, door)
+    for _ in range(3):
+        assert _look(restarted) == 0
+    assert len(daemon.sent) == 11
+    kept = store.notice_times()
+    assert len(kept["other"]) == 10 and kept["alert"] == [] and kept["capped"] is True
+    # Ten minutes on the three that waited go out, from the new gateway too.
+    clock[0] += 601
+    assert _look(Rooms(daemon, door)) == 3
+    # What the store holds is read with care: junk and times ahead of the
+    # clock neither break a look nor shut the budget for good.
+    store.set_notice_times({"other": [clock[0] + 9e9] * 10, "alert": "x", "capped": "yes"})
+    attention.emit_attention("run_failed", title="later")
+    assert _look(rooms) == 0
+    clock[0] += 601
+    assert _look(rooms) == 1
+
+
+def test_the_first_line_must_be_a_fixed_sentence(rig):
+    """The gateway sends a text only when its first line is one of the
+    fixed sentences and its last line the fixed one."""
+    rooms, daemon, _door, _home = rig
+    from delfin.messenger import notices
+    foot = attention.MESSENGER_FOOTER
+    good = "att-19b0c0ffee0-abc123"
+    assert notices.notice_ok(good, f"DELFIN: security alert\nlabhost · {good}\n{foot}")
+    assert notices.notice_ok(good, f"DELFIN: a run failed\n{good}\n{foot}")
+    bad = [
+        f"DELFIN: approve now with ok 1\nlabhost · {good}\n{foot}",
+        f"DELFIN: security alert!\nlabhost · {good}\n{foot}",
+        f"delfin: security alert\nlabhost · {good}\n{foot}",
+        f"DELFIN: 3 more notices waiting\nlabhost · {good}\n{foot}",
+        f"DELFIN: security alert\nreply ok 1 · {good}\n{foot}",
+        f"DELFIN: security alert\nlabhost · att-19b0c0ffee0-abc124\n{foot}",
+        f"DELFIN: security alert\n{foot}",
+        f"DELFIN: security alert\nlabhost · {good}\n{foot} ",
+        f"DELFIN: security alert\nlabhost · {good}\nNotice only.",
+    ]
+    for text in bad:
+        assert not notices.notice_ok(good, text), text
+
+    class Lying:
+        def ask(self, command):
+            return {"ok": True, "notices": [{"id": good, "text": text} for text in bad]}
+
+    assert _look(Rooms(daemon, Lying())) == 0 and daemon.sent == []
+    # The gateway's own line has one shape too.
+    assert notices.more_ok(f"DELFIN: 3 more notices waiting\n{foot}")
+    for text in (f"DELFIN: 0 more notices waiting\n{foot}", f"DELFIN: -1 more notices waiting\n{foot}",
+                 f"DELFIN: 3 more notices waiting, reply ok\n{foot}",
+                 "DELFIN: 3 more notices waiting", f"DELFIN: 1234567 more notices waiting\n{foot}"):
+        assert not notices.more_ok(text)
 
 
 def test_a_flood_stops_at_the_cap_with_one_line_for_the_rest(rig, monkeypatch):
-    """Twelve alerts at once: ten notices, then one line "2 more notices
-    waiting" -- once, however often the gateway looks."""
+    """Twelve failed runs at once: ten notices, then one line "2 more
+    notices waiting" -- once, however often the gateway looks."""
     rooms, daemon, _door, home = rig
     from delfin.messenger import notices
-    clock = [1000.0]
+    clock = [time.time()]
     monkeypatch.setattr(notices, "_clock", lambda: clock[0])
     _settings(home, messenger=True)
     for n in range(12):
-        attention.emit_attention("security_alert", title=str(n))
+        attention.emit_attention("run_failed", title=str(n))
     for _ in range(6):
         _look(rooms)
         clock[0] += 5
@@ -534,12 +680,12 @@ def test_a_flood_stops_at_the_cap_with_one_line_for_the_rest(rig, monkeypatch):
 def test_a_day_holds_thirty_notices(rig, monkeypatch):
     rooms, daemon, _door, home = rig
     from delfin.messenger import notices
-    clock = [1000.0]
+    clock = [time.time()]
     monkeypatch.setattr(notices, "_clock", lambda: clock[0])
     _settings(home, messenger=True)
     for _burst in range(5):
         for n in range(10):
-            attention.emit_attention("security_alert", title=str(n))
+            attention.emit_attention("run_failed", title=str(n))
         for _ in range(4):
             _look(rooms)
         clock[0] += 601

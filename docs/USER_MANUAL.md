@@ -1868,9 +1868,11 @@ carries no approval number and asks for no reply. The chat it arrives in
 keeps its own commands, though: `ok N` there still answers a numbered
 approval the messenger listed, so never type one because a notice arrived.
 
-At most 10 notices go out in ten minutes and 30 in a day; past that the
-phone gets one line, `DELFIN: N more notices waiting`, and the rest stay in
-the inbox. Nothing is sent unless a phone is paired and the messenger is
+At most 10 notices go out in ten minutes and 30 in a day. Security alerts
+are counted apart -- 5 in ten minutes and 20 in a day, a budget no other
+kind can use up -- and go first; otherwise the newest goes first. Past a
+limit the phone gets one line, `DELFIN: N more notices waiting`, and the
+rest stay in the inbox. The count survives a restart of the messenger. Nothing is sent unless a phone is paired and the messenger is
 already running -- the setting never starts it -- and an event older than
 one hour is not sent late. An event that could not be sent keeps no `messenger`
 entry in its `delivered` list and is tried again at the messenger's next

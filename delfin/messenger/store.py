@@ -12,6 +12,7 @@ DELFIN_MESSENGER_DIR), ``pair.json``, format 2::
      "revoked": [{"contact", "person", "label", "at", "by", "cleaned"}],
      "handled": {"<person>": {"<request id>": ts}},
      "schedules_room", "schedule_seq",
+     "notice_times": {"alert": [ts, ...], "other": [ts, ...], "capped": bool},
      "mac": "<HMAC-SHA256 of the rest>"}
 
 ``person`` is a person of people mode (delfin.messenger.people), ``""``,
@@ -665,6 +666,25 @@ def set_schedule_seq(seq: int, *, owner: str) -> None:
     with _editing() as data:
         _person_for(data, owner, OWNER)
         data['schedule_seq'] = int(seq)
+
+
+def notice_times() -> dict:
+    """When attention notices went out (delfin.messenger.notices): the
+    send times per budget and whether the "more waiting" line was said.
+    {} when nothing was recorded; the caller checks the values."""
+    value = load().get('notice_times')
+    return dict(value) if isinstance(value, dict) else {}
+
+
+def set_notice_times(times: dict) -> None:
+    """Keep the notices' send times across a gateway restart: at most 64
+    numbers per budget (the caps are far below that)."""
+    kept = {name: [float(at) for at in (times.get(name) or [])
+                   if isinstance(at, (int, float)) and not isinstance(at, bool)][-64:]
+            for name in ('alert', 'other')}
+    kept['capped'] = times.get('capped') is True
+    with _editing() as data:
+        data['notice_times'] = kept
 
 
 def forget_room(chat: str) -> None:

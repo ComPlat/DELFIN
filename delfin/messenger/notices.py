@@ -10,10 +10,16 @@ event.
 
 A notice is NOT authenticated: the inbox behind it is a file every process
 of the account can write. So it says only that something waits, ends with
-a fixed line that no notice asks for an approval, and is checked once more here
-before it is sent (``notice_ok``). For the same reason the number of
-notices is capped (``CAPS``): past the cap the phone gets one line saying
-how many more wait, and the rest stay in the inbox.
+a fixed line that no notice asks for an approval, and is checked once more
+here before it is sent (``notice_ok``): its first line must be one of the
+fixed sentences, its last line the fixed one.
+
+For the same reason the number of notices is capped. Security alerts have
+a budget of their own (``ALERT_CAPS``) that no other kind can use up, and
+go first; everything else shares ``CAPS``. Past a cap the phone gets one
+line saying how many more wait, and the rest stay in the inbox. When each
+notice went out is kept in the gateway's pairing store, so a restart does
+not start the count again.
 
 The look never wakes a stopped agent service (``wake: false``) and sends
 nothing unless the owner's phone is still verified. An event is reported
@@ -24,54 +30,94 @@ undelivered in the attention inbox until then.
 
 from __future__ import annotations
 
+import re
 import sys
 import time
 import unicodedata
-from collections import deque
 
-from delfin.agent.attention import MESSENGER_FOOTER, MESSENGER_ID_RE
+from delfin.agent.attention import (MESSENGER_FOOTER, MESSENGER_ID_RE, MESSENGER_TEMPLATES,
+                                    messenger_is_alert, messenger_var)
 
+from . import store
 from .people import OWNER
 
 #: A notice is one short message; a longer one is refused, never cut.
 MAX_CHARS = 400
-#: The fixed line of the kind, host and id, the fixed last line.
-MAX_LINES = 3
 #: At most this many notices per time span (seconds), all phones together
-#: counted once per notice. Kept in the gateway's memory: a restart starts
-#: the count again.
+#: counted once per notice: every kind but a security alert ...
 CAPS = ((10, 600.0), (30, 86400.0))
+#: ... and security alerts, which only they can spend.
+ALERT_CAPS = ((5, 600.0), (20, 86400.0))
+_BUDGETS = {'alert': ALERT_CAPS, 'other': CAPS}
+
+#: The one line the gateway writes itself, when a cap is reached.
+_MORE_RE = re.compile(r'DELFIN: [1-9][0-9]{0,5} more notices waiting')
 
 
 def _clock() -> float:
-    return time.monotonic()
+    """Wall-clock seconds: the send times outlive the process."""
+    return time.time()
+
+
+def _visible(lines) -> bool:
+    """No control, bidi or zero-width character, no line or paragraph
+    separator, no empty line."""
+    return all(lines) and not any(
+        unicodedata.category(ch)[0] == 'C' or unicodedata.category(ch) in {'Zl', 'Zp'}
+        for line in lines for ch in line)
 
 
 def notice_ok(ident, text) -> bool:
-    """Whether the gateway sends this notice: the id has the shape of an
-    attention id, and the text is short, ends with the fixed last line and
-    holds nothing but visible characters and its own line breaks -- no
-    control, bidi or zero-width character, no line or paragraph separator.
-    The bridge builds notices that pass; this is the gateway's own look at
-    what it is about to send."""
+    """Whether the gateway sends this notice. Three lines exactly: one of
+    the fixed sentences (``MESSENGER_TEMPLATES``); the id -- an attention
+    id -- alone or after a machine name of the admitted shape; the fixed
+    last line. Nothing but visible characters. The bridge builds notices
+    that pass; this is the gateway's own look at what it is about to
+    send."""
     if not isinstance(ident, str) or not MESSENGER_ID_RE.fullmatch(ident):
         return False
     if not isinstance(text, str) or not 0 < len(text) <= MAX_CHARS:
         return False
     lines = text.split('\n')
-    if len(lines) > MAX_LINES or lines[-1] != MESSENGER_FOOTER or not all(lines):
+    if len(lines) != 3 or lines[-1] != MESSENGER_FOOTER or not _visible(lines):
         return False
-    return not any(unicodedata.category(ch)[0] == 'C' or unicodedata.category(ch) in {'Zl', 'Zp'}
-                   for line in lines for ch in line)
+    if lines[0] not in MESSENGER_TEMPLATES.values():
+        return False
+    where = lines[1]
+    if where == ident:
+        return True
+    tail = ' · ' + ident
+    return where.endswith(tail) and bool(messenger_var(where[:-len(tail)]))
 
 
-def _left(rooms, now: float) -> int:
-    """How many notices the caps still allow now."""
-    times = rooms.__dict__.setdefault('_notice_times', deque())
-    longest = max(span for _, span in CAPS)
-    while times and now - times[0] > longest:
-        times.popleft()
-    return max(0, min(count - sum(1 for at in times if now - at <= span) for count, span in CAPS))
+def more_ok(text) -> bool:
+    """Whether ``text`` is the gateway's own "N more notices waiting" line
+    followed by the fixed last line, and nothing else."""
+    if not isinstance(text, str):
+        return False
+    lines = text.split('\n')
+    return len(lines) == 2 and bool(_MORE_RE.fullmatch(lines[0])) and lines[1] == MESSENGER_FOOTER
+
+
+def _times(now: float) -> dict:
+    """When notices went out, per budget, from the pairing store: numbers
+    only, none older than the longest span, none ahead of this clock (a
+    clock set back must not hold a budget shut for good)."""
+    kept = store.notice_times()
+    out = {}
+    for name, caps in _BUDGETS.items():
+        longest = max(span for _, span in caps)
+        values = kept.get(name) if isinstance(kept.get(name), list) else []
+        out[name] = sorted(min(float(at), now) for at in values
+                           if isinstance(at, (int, float)) and not isinstance(at, bool)
+                           and at == at and now - min(float(at), now) <= longest)
+    out['capped'] = kept.get('capped') is True
+    return out
+
+
+def _left(times: list, caps, now: float) -> int:
+    """How many notices this budget still allows now."""
+    return max(0, min(count - sum(1 for at in times if now - at <= span) for count, span in caps))
 
 
 async def _to_phones(rooms, text: str) -> tuple[bool, str]:
@@ -100,9 +146,10 @@ async def _to_phones(rooms, text: str) -> tuple[bool, str]:
 async def attention_news(rooms) -> int:
     """One look: send what is due, report what went out. Output: how many
     notices were sent. With the setting off the bridge answers an empty
-    list and nothing is sent. A failed send ends the look without raising
-    (said once per kind of failure); what was sent before it is still
-    reported."""
+    list and nothing is sent. Security alerts go first and spend their own
+    budget; a notice whose budget is spent waits. A failed send ends the
+    look without raising (said once per kind of failure); what was sent
+    before it is still reported."""
     if not rooms.paired() or rooms._person() != OWNER:
         return 0
     reply = await rooms.ask({'cmd': 'notices', 'wake': False})
@@ -110,33 +157,47 @@ async def attention_news(rooms) -> int:
            if isinstance(n, dict) and notice_ok(n.get('id'), n.get('text'))]
     if reply.get('error') or not due:
         return 0
+    # Alerts first, whatever order the bridge gave (the sort is stable).
+    due.sort(key=lambda n: not messenger_is_alert(n['text']))
     waiting = reply.get('waiting')
     waiting = waiting if isinstance(waiting, int) and not isinstance(waiting, bool) else len(due)
     now = _clock()
-    left = _left(rooms, now)
-    if left:
-        rooms._notice_capped = False
-    sent, failure = [], ''
-    for notice in due:
-        if not left:
-            break
-        got, failure = await _to_phones(rooms, notice['text'])
-        if not got:
-            failure = failure or 'no phone'
-            break
-        failure = ''
-        sent.append(notice['id'])
-        rooms._notice_times.append(now)
-        left -= 1
-    more = max(waiting, len(due)) - len(sent)
-    if not left and more > 0 and not failure and not getattr(rooms, '_notice_capped', False):
-        # The cap is reached: one line, once, until notices go out again.
-        rooms._notice_capped = True
-        await _to_phones(rooms, f'DELFIN: {int(more)} more notices waiting\n{MESSENGER_FOOTER}')
-    if failure != getattr(rooms, '_notice_failure', ''):
-        rooms._notice_failure = failure
-        if failure:
-            print(f'[gateway] attention notice not sent: {failure}', file=sys.stderr, flush=True)
-    if sent:
-        await rooms.ask({'cmd': 'notices', 'sent': ','.join(sent), 'wake': False})
+    times = _times(now)
+    left = {name: _left(times[name], caps, now) for name, caps in _BUDGETS.items()}
+    capped = times['capped']
+    sent, failure, held = [], '', 0
+    try:
+        for notice in due:
+            budget = 'alert' if messenger_is_alert(notice['text']) else 'other'
+            if not left[budget]:
+                held += 1
+                continue
+            got, failure = await _to_phones(rooms, notice['text'])
+            if not got:
+                failure = failure or 'no phone'
+                break
+            failure = ''
+            sent.append(notice['id'])
+            times[budget].append(now)
+            left[budget] -= 1
+        if held and not failure and not capped:
+            # A cap is reached: one line, once, until nothing is held back.
+            more = f'DELFIN: {min(max(waiting, len(due)) - len(sent), 999999)} more notices waiting'
+            text = more + '\n' + MESSENGER_FOOTER
+            if more_ok(text):
+                capped = (await _to_phones(rooms, text))[0]
+        elif not held and not failure:
+            capped = False
+    finally:
+        if failure != getattr(rooms, '_notice_failure', ''):
+            rooms._notice_failure = failure
+            if failure:
+                print(f'[gateway] attention notice not sent: {failure}', file=sys.stderr, flush=True)
+        try:
+            if sent or capped != times['capped']:
+                store.set_notice_times({'alert': times['alert'], 'other': times['other'],
+                                        'capped': capped})
+        finally:
+            if sent:
+                await rooms.ask({'cmd': 'notices', 'sent': ','.join(sent), 'wake': False})
     return len(sent)

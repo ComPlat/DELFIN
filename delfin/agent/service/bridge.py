@@ -150,7 +150,8 @@ PERSON_FIELD = "person"
 #: the account owner's (they are one store per account today).
 OWNER_ONLY = frozenset({"schedules", "schedule", "profile", "notices"})
 
-#: Notices handed to the gateway per look (``waiting`` counts all that are due).
+#: Notices handed to the gateway per look: this many security alerts and
+#: this many of the other kinds (``waiting`` counts all that are due).
 NOTICES_PER_LOOK = 5
 
 #: Attention ids remembered as handed out (``notices``); the oldest go first.
@@ -1658,7 +1659,7 @@ class Bridge:
         red = self._redactor()
         # Redacted whole, never cut: a notice is short by construction.
         notices = [{"id": n["id"], "text": red.text(n["text"])}
-                   for n in due[:NOTICES_PER_LOOK]]
+                   for n in attention.messenger_batch(due, NOTICES_PER_LOOK)]
         now = time.monotonic()
         for notice in notices:
             self._notices_out[notice["id"]] = now
