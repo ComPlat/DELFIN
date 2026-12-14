@@ -647,3 +647,45 @@ def test_the_bridge_sequence_ignores_a_sequence_it_has_already_seen():
     assert 'last_seq' not in body, (
         'the shared reassembly grew a sequence rule; the two entry points '
         'cannot then differ the way the page needs them to')
+
+# ---------------------------------------------------------------------------
+# The column row, at the level the code builds it
+# ---------------------------------------------------------------------------
+
+def test_the_shared_row_builds_every_control_the_page_shows():
+    """``make_column_row`` returns the six controls a column row is made of.
+
+    The six are the contract the two old closures shared: name, type,
+    occurrence, pattern, preset and remove, plus the box the caller lays out.
+    A row missing one of them is a column a person cannot edit, which no test
+    of the reader would catch.
+
+    This checks the ROW THE CODE BUILDS, not a painted page. Measured
+    2026-12-14: the rendered page's markup is identical whether or not
+    ``rebuild_column_rows`` runs (the row classes in it come from the panel's
+    stylesheet), so no page-level assertion here could fail for this reason.
+    What a browser does with these widgets is CI's page check, not this file.
+    """
+    import ipywidgets as widgets
+
+    row = calc_table.make_column_row(
+        {'name': 'energy_eV', 'type': 'text', 'occurrence': 'all',
+         'pattern': ''},
+        ['Donor', 'Acceptor'])
+
+    for slot in ('box', 'name', 'type_dd', 'occ_dd', 'pattern', 'preset_dd',
+                 'remove'):
+        assert isinstance(getattr(row, slot), widgets.Widget), \
+            f'the shared row has no {slot} widget for the page to hold'
+
+    # The three that carry a column's meaning, by kind: a name and a pattern
+    # are typed, and the type/occurrence/preset are chosen from lists.
+    assert isinstance(row.name, widgets.Text)
+    assert isinstance(row.pattern, widgets.Text)
+    for slot in ('type_dd', 'occ_dd', 'preset_dd'):
+        assert isinstance(getattr(row, slot), widgets.Dropdown), \
+            f'{slot} is no longer chosen from a list'
+
+    # The preset choices come from the caller's file, in its order -- the one
+    # thing that legitimately differs between the two panels.
+    assert list(row.preset_dd.options) == ['Donor', 'Acceptor']
