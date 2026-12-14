@@ -11,10 +11,9 @@ the same way).
 """
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 
-from . import wave
+from . import gitrefs, wave
 
 #: The endings that deliver nothing: the endpoint or model refused the
 #: session (``error``), or the run's own allowance ran out (``budget``,
@@ -35,11 +34,11 @@ def branch_commits(run: str, task: dict, a: dict) -> int | None:
     except wave.WaveError:
         return None
     repo = Path(state.get("repo") or ".")
-    base = str(task.get("base") or "origin/main")
+    base = str(task.get("base") or gitrefs.DEFAULT_BASE)
     try:
-        return int(wave._git(repo, "rev-list", "--count",
-                             f"{base}..{a['branch']}") or 0)
-    except (subprocess.CalledProcessError, OSError, ValueError, KeyError):
+        # wave._git keeps its own cwd/env handling; the range is gitrefs'.
+        return gitrefs.count_ahead(wave._git, repo, base, a["branch"])
+    except (*gitrefs.GIT_ERRORS, KeyError):
         return None
 
 
