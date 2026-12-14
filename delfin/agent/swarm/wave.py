@@ -53,6 +53,8 @@ import time
 from pathlib import Path
 from typing import Any, Iterable
 
+from ..child_reap import reap as _reap_children, remember as _keep_child
+
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._-]{0,63}(\.final)?$")
 _PUSH_NOWHERE = "file:///nonexistent/wave-members-commit-locally-only"
@@ -365,24 +367,13 @@ def alive(pid: int) -> bool:
         return True                              # no /proc (macOS): kill(0) answered
 
 
-#: How far a process may have begun after the moment written down beside its
-#: pid and still be the one written down: the launcher's ``Popen`` precedes
-#: its ``time.time()``, so the true gap is negative; ``btime`` is a whole
-#: second and the start a clock tick, so the slack covers the rounding.
-_BEGAN_SLACK_S = 5.0
-
-
 def began_by(pid: int, at: float) -> bool:
     """Whether the process holding ``pid`` now began no later than ``at``
-    (seconds since the epoch, within :data:`_BEGAN_SLACK_S`).
-
-    A process that began after the moment a record was written cannot be
-    the process the record names: the number was handed out again. True
-    where the start cannot be read (no /proc), so a host that cannot answer
-    keeps the plain pid check."""
+    (seconds since the epoch). The one reader of the fact is
+    :func:`delfin.agent.proc_identity.began_by`; this name is kept because
+    the swarm's readers (``stages``, ``guard``) call it here."""
     from .. import proc_identity
-    began = proc_identity.start_epoch(pid)
-    return began is None or began <= float(at) + _BEGAN_SLACK_S
+    return proc_identity.began_by(pid, at)
 
 
 def member_alive(a: dict) -> bool:
@@ -1315,6 +1306,7 @@ def _worktree_back(repo: Path, wt: Path, branch: str, base: str) -> None:
 
 
 def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
+    _reap_children()                             # a member of OURS that ended
     cfg = settings()
     tid = task["id"]
     d = run_dir(run)
@@ -1388,6 +1380,7 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
         proc = subprocess.Popen(_scoped(member_argv(run, task, session=session, cfg=cfg), cfg),
                                 cwd=str(root()), env=env, stdin=subprocess.DEVNULL,
                                 stdout=fh, stderr=subprocess.STDOUT, start_new_session=True)
+        _keep_child(proc)
     from .. import proc_identity
     # The process fingerprint is the member's identity (``member_alive``):
     # its pid alone is handed out again once it ends.
@@ -1559,6 +1552,7 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
     tasks = validate_tasks(tasks)
     repo = Path(repo).resolve()
     _git(repo, "rev-parse", "--git-dir")
+    _reap_children()                             # a member of OURS that ended
     cfg = settings()
     denied = denied_tracked_files(repo, [str(t.get("base") or "origin/main") for t in tasks], cfg)
     if denied:
@@ -1871,6 +1865,7 @@ def resume(run: str, tid: str, note: str = "", *, fresh: bool = False,
     for a caller that resumes many members at once and must neither wait
     for room nor launch them all past the start gate together: clearing a
     host emergency stop (``guard.clear_stop``)."""
+    _reap_children()                             # a member of OURS that ended
     with _state_lock(run):
         a = load_state(run)["agents"].get(tid)
     if a is None:
@@ -2279,6 +2274,7 @@ def observe(run: str, *, silent_min: float = 60.0) -> list[dict]:
     One look at a time per run: the tick (a service), ``watch`` and a tick
     run by hand all call it, and two looks at once recorded each event
     twice and collided on the cursor file (seen 2026-11-24)."""
+    _reap_children()                             # a member of OURS that ended
     with _flock(run_dir(run) / ".observe.lock"):
         return _observe(run, silent_min)
 

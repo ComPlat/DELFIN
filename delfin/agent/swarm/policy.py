@@ -21,6 +21,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from ..shell_deny import BASH_DENY_PATTERNS
+
 
 class PolicyError(ValueError):
     """A role policy cannot be built, with the reason in prose."""
@@ -151,6 +153,9 @@ SECOND_TREE_DENY_PATTERNS: tuple[str, ...] = (
 # ---------------------------------------------------------------------------
 
 COMMON_DENY_PATTERNS: tuple[str, ...] = (
+    # the product's shell deny list, the one definition every shell entry
+    # point reads (``shell_deny``); the member-wide rules below extend it
+    *BASH_DENY_PATTERNS,
     # delete nothing (mv to .gate/ instead)
     r"(?:^|[;|&`(]|\s)rm\s",
     r"\bunlink\b",

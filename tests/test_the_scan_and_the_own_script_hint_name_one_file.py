@@ -63,7 +63,7 @@ CASES = [
     ("cd d; python3 -m mod", "d/mod.py"),
     ("pushd d && ./x.sh; popd", "d/x.sh"),
     ("(cd d && ./x.py)", "d/x.py"),
-    ("cd $W && ./x.py", "d/x.py"),
+    ("cd $DELFIN_W && ./x.py", "d/x.py"),
     ("echo go | ./d/gen.py", "d/gen.py"),
     ("env -C d python3 x.py", "d/x.py"),
     ("bash d/p", "d/p"),
@@ -79,7 +79,7 @@ CASES = [
 def test_the_refusal_names_the_file_the_shell_runs(box, monkeypatch, cmd,
                                                     ran):
     ws, bash = box
-    monkeypatch.setenv("W", str(ws / "d"))
+    monkeypatch.setenv("DELFIN_W", str(ws / "d"))
     out = bash(cmd.format(ws=ws))
     assert "RAN-FLAGGED" not in out, out
     assert SCAN in out, out
@@ -87,11 +87,11 @@ def test_the_refusal_names_the_file_the_shell_runs(box, monkeypatch, cmd,
 
 
 def test_an_unknown_directory_stays_unknown(box, monkeypatch):
-    """W unset: the gate cannot know where ./x.py is. Nothing is scanned in
-    its place and no file is called the session's."""
+    """DELFIN_W unset: the gate cannot know where ./x.py is. Nothing is
+    scanned in its place and no file is called the session's."""
     _, bash = box
-    monkeypatch.delenv("W", raising=False)
-    out = bash("cd $W && ./x.py")
+    monkeypatch.delenv("DELFIN_W", raising=False)
+    out = bash("cd $DELFIN_W && ./x.py")
     assert "RAN-FLAGGED" not in out
     assert "cannot be known" in out, out
     assert OWN not in out

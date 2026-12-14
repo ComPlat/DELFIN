@@ -91,6 +91,9 @@ def _engine(agent_tree, model="model-a"):
     client = MagicMock()
     client.session_id = "s"
     client.model = model
+    # Every real client answers the probe's endpoint from _BaseClient;
+    # a bare mock would hand back a mock that does not unpack.
+    client.capability_endpoint.return_value = ("", "")
     with patch("delfin.agent.engine.create_client", return_value=client):
         engine = AgentEngine(repo_dir=agent_tree, backend="cli",
                              mode="quick", pack_dir=agent_tree)
