@@ -102,6 +102,37 @@ def parse_staged_path_map(
     return pairs
 
 
+def _map_staged(path: Optional[str], pairs: "list[tuple[str, str]]") -> str:
+    """``path`` rewritten under the first pair prefix that matches it.
+
+    The one walk both directions use: *pairs* is ``(from, to)``, so
+    :func:`remap_staged` passes the map's ``(src, dst)`` and
+    :func:`unmap_staged` passes ``(dst, first src)``.  The tail keeps its
+    spelling under *to*; the first matching pair wins, and no match leaves
+    ``path`` as it came in.
+
+    The realpath fallback is the B4 case: the job script writes a path as
+    given, as its realpath (``readlink -f`` resolves a symlinked parent
+    dir), and -- for xtb -- in the qm_tools symlink form.  A path spelled
+    one way matches a prefix recorded another way only through realpath
+    comparison; the tail under *to* is what the target tree holds.  It is
+    tried only after the component-exact match, so an ordinary path never
+    pays for it.
+    """
+    if path is None:
+        return ""
+    text = str(path)
+    if not text:
+        return text
+    for start, end in pairs:
+        if _under(text, start):
+            return end + text[len(start):]
+        real_text, real_start = os.path.realpath(text), os.path.realpath(start)
+        if _under(real_text, real_start):
+            return end + real_text[len(real_start):]
+    return text
+
+
 def remap_staged(path: Optional[str], map_text: Optional[str] = None) -> str:
     """``path`` under the staged copy of its tree, or unchanged.
 
@@ -114,22 +145,7 @@ def remap_staged(path: Optional[str], map_text: Optional[str] = None) -> str:
     ``map_text`` overrides the environment (for tests and callers that hold
     their own map), ``None`` reads ``DELFIN_STAGED_PATH_MAP``.
     """
-    if path is None:
-        return ""
-    text = str(path)
-    if not text:
-        return text
-    for src, dst in parse_staged_path_map(map_text):
-        if _under(text, src):
-            return dst + text[len(src):]
-        # B4: the job script writes the src as given, its realpath spelling
-        # (readlink -f resolves a symlinked parent dir), and -- for xtb --
-        # the qm_tools symlink form. A path spelled the first way matches a
-        # src recorded the second way only through realpath comparison: the
-        # tail under dst is what the staged tree holds.
-        if _under(os.path.realpath(text), os.path.realpath(src)):
-            return dst + os.path.realpath(text)[len(os.path.realpath(src)):]
-    return text
+    return _map_staged(path, parse_staged_path_map(map_text))
 
 
 def unmap_staged(path: Optional[str], map_text: Optional[str] = None) -> str:
@@ -149,20 +165,7 @@ def unmap_staged(path: Optional[str], map_text: Optional[str] = None) -> str:
     direction.  Unset variable, empty path, a path under no dst: unchanged.
     Never raises.
     """
-    if path is None:
-        return ""
-    text = str(path)
-    if not text:
-        return text
-    for dst, src in _reverse_pairs(map_text):
-        if _under(text, dst):
-            return src + text[len(dst):]
-        # Same realpath fallback as remap_staged, in the other direction: a
-        # staged tree reached through a symlinked parent (a bind-mounted
-        # TMPDIR) is the same tree spelled differently.
-        if _under(os.path.realpath(text), os.path.realpath(dst)):
-            return src + os.path.realpath(text)[len(os.path.realpath(dst)):]
-    return text
+    return _map_staged(path, _reverse_pairs(map_text))
 
 
 def is_staged(path: Optional[str], map_text: Optional[str] = None) -> bool:
