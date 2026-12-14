@@ -58,12 +58,17 @@ def h_runs() -> str:
                 states[m["state"]] = states.get(m["state"], 0) + 1
             land = landing_state.landing_state(run, report=report)
             refused = [r for r in land["members"] if r["state"] == "refused"]
+            classes: list[str] = []
+            for r in refused:
+                for c in r["classes"]:
+                    if c not in classes:
+                        classes.append(c)
             out.append({"run": run, "priority": wave.priority(run),
                         "members": len(members), "states": states,
                         "final": sum("final" in m["marks"] for m in members),
                         "landing": {
                             "refused": len(refused),
-                            "classes": sorted({c for r in refused for c in r["classes"]}),
+                            "classes": classes,
                             "oldest_refusal_age_min": land["oldest_refusal_age_min"]}})
         return {"root": str(wave.root()), "runs": out,
                 "stopped": guard._flag().read_text().strip() if guard._flag().exists() else ""}

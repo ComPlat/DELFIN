@@ -187,11 +187,16 @@ def landing_state(run: str, *, now: float | None = None,
         rows.append(row)
     refused = [r for r in rows if r["state"] == "refused"]
     ages = [r["age_min"] for r in refused if r["age_min"] is not None]
+    classes: list[str] = []
+    for r in refused:
+        for c in r["classes"]:
+            if c not in classes:
+                classes.append(c)
     return {
         "run": run,
         "members": rows,
         "refused": len(refused),
-        "classes": sorted({c for r in refused for c in r["classes"]}),
+        "classes": classes,
         "oldest_refusal_age_min": max(ages) if ages else None,
     }
 
