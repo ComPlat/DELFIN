@@ -559,14 +559,24 @@ def _note_once(key: tuple, detail: str) -> None:
         pass
 
 
-def _predecessor(path: Path) -> Optional[Path]:
-    """The log ``path`` continues: for the active log the newest rotated
-    one, for a rotated log the one rotated before it."""
+def _ends_on(path: Path, line_hash: str) -> bool:
+    try:
+        last = _last_line_before(path, path.stat().st_size)[0]
+    except OSError:
+        return False
+    return last is not None and _line_hash(last) == line_hash
+
+
+def _predecessor(path: Path, prev: str = "") -> Optional[Path]:
+    """The log ending on ``prev`` (signed; a clock step names two -W logs)."""
     try:
         rotated = sorted(p for p in path.parent.glob("audit-*.log")
                          if not p.is_symlink())
     except OSError:
         return None
+    for p in (rotated if prev else ()):
+        if p != path and _ends_on(p, prev):
+            return p
     if path not in rotated:
         return rotated[-1] if rotated else None
     i = rotated.index(path)
@@ -657,15 +667,10 @@ def _lines_before(path: Path, offset: int) -> int:
 def _last_line_before(path: Path, offset: int) -> "tuple[Optional[bytes], str]":
     """The last whole line ending at ``offset``, and why it could not be read.
 
-    The checkpoint's own cross-check needs it: the record names a SIZE and
-    the hash of the line that ends there, and a bounded verify that took the
-    hash on trust would never hash those bytes at all. Measured while
-    writing this (tests/test_a_large_chain_is_verified_in_bounded_time.py):
-    with the checkpoint at the very end of the log, an in-place edit of that
-    last line -- same length, same chain -- passed the bounded verify,
-    because the only bytes it hashed were the ones AFTER the checkpoint and
-    there were none. Reading this one line costs one seek, and makes the
-    checkpoint a claim the reader CHECKS rather than one it repeats.
+    A checkpoint names a SIZE and the hash of the line ending there; a
+    bounded verify that took that hash on trust missed a same-length edit of
+    the last line (tests/test_a_large_chain_is_verified_in_bounded_time.py).
+    One seek makes it a claim the reader checks; also finds a predecessor.
     """
     if offset <= 0:
         return None, "no line ends at the checkpoint's offset"
@@ -930,17 +935,12 @@ def _scan(log_path: Optional[Path] = None, *,
                         f"{i - 1 + (_count_before() if base else 0)}: that "
                         "line was edited, or lines were removed or inserted")
         elif got != GENESIS:
-            pred = _predecessor(path)
+            pred = _predecessor(path, got)
             if pred is None:
                 rep["notes"].append("the first record continues a log that "
                                     "is not beside this one")
             else:
-                try:
-                    pdata = _read_private(pred).rstrip(b"\n")
-                    plast = pdata.rsplit(b"\n", 1)[-1]
-                except OSError:
-                    plast = None
-                if plast is None or _line_hash(plast) != got:
+                if not _ends_on(pred, got):
                     problem(i, "link", f"the first record does not continue "
                             f"{pred.name}")
         if isinstance(rec.get("chain_break"), dict):

@@ -59,18 +59,31 @@ def test_the_message_never_claims_the_call_would_change_something(tool):
     assert "would change" not in msg
 
 
-@pytest.mark.parametrize("tool", ["bash", "write_file", "cron_create"])
+@pytest.mark.parametrize("tool", ["bash_background", "write_file",
+                                  "cron_create"])
 def test_the_message_names_the_check_that_was_made(tool):
     msg = _plan_mode_refusal(tool)
     assert "read-only tool list" in msg
     assert tool in msg
 
 
-def test_the_message_says_the_arguments_were_not_looked_at():
+@pytest.mark.parametrize("tool", ["bash_background", "write_file"])
+def test_the_message_says_the_arguments_were_not_looked_at(tool):
     """The one fact that makes the refusal honest AND useful: the model
-    learns that rephrasing the command cannot help, so it stops trying."""
-    msg = _plan_mode_refusal("bash")
+    learns that rephrasing the call cannot help, so it stops trying."""
+    msg = _plan_mode_refusal(tool)
     assert "before its arguments were looked at" in msg
+
+
+def test_a_bash_refusal_names_the_forms_its_command_was_checked_against():
+    """``bash`` is judged on its command (plan_readonly.admits), so the
+    refusal says that, and names the forms that do run; it may not claim
+    the arguments went unread."""
+    from delfin.agent import plan_readonly
+    msg = _plan_mode_refusal("bash")
+    assert "before its arguments were looked at" not in msg
+    assert plan_readonly.READ_ONLY_FORMS in msg
+    assert "this command is not one" in msg
 
 
 # ---------------------------------------------------------------------------
@@ -124,12 +137,16 @@ def test_the_native_gate_and_the_mcp_gate_share_the_wording():
     the other has already dropped."""
     import inspect
 
-    from delfin.agent import api_client
+    from delfin.agent import api_client, plan_readonly
 
     src = inspect.getsource(api_client)
-    assert src.count("_plan_mode_refusal(") >= 3, (
-        "both gates plus the definition")
-    assert "rejected because it can change something" not in src
+    assert src.count("_plan_mode_refusal(") >= 2, (
+        "the executor's gate and the MCP gate")
+    shared = inspect.getsource(plan_readonly)
+    assert shared.count("_plan_mode_refusal(") >= 2, (
+        "the definition and the bash gate's plan branch")
+    assert "rejected because it can change something" not in src + shared
+    assert "' rejected. \"" not in src, "the bash gate's old own wording"
 
 
 def test_the_mcp_gate_adds_only_what_it_alone_establishes():
@@ -166,11 +183,14 @@ def test_plan_mode_tells_the_model_how_to_look_at_a_directory():
     assert "list_files" in text
 
 
-def test_plan_mode_says_the_shell_is_refused_even_read_only():
+def test_plan_mode_says_which_shell_commands_run():
     """Stated where the model plans, so it never spends a round finding
-    out. The reports show two rounds spent finding out."""
+    out. The reports show two rounds spent finding out. Since bash runs a
+    read-only form, the prompt says which and that the rest is refused."""
     text = _addendum().lower()
     assert "bash" in text and "read-only command" in text
+    assert "``git status``" in text and "is refused" in text
+    assert "even for a read-only command" not in text
 
 
 def test_a_question_is_routed_to_the_tool_that_exists():
