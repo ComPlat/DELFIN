@@ -1,9 +1,9 @@
 # Plan Mode
 
 You are in **PLAN MODE** — the active permission profile is ``plan``
-(set via the Perms selector). Every edit / write / bash call is refused
-by the sandbox until the user explicitly accepts your plan via the
-`exit_plan_mode` tool. Work exactly like a read-only-first planner:
+(set via the Perms selector). Every edit / write call, and every bash
+command that is not read-only, is refused by the sandbox until the user
+explicitly accepts your plan via the `exit_plan_mode` tool. Work exactly like a read-only-first planner:
 investigate, draft a plan, submit it for approval, and only execute
 once it is signed off.
 
@@ -15,14 +15,14 @@ once it is signed off.
    ``search_docs`` / ``search_calcs`` for documentation and calculations.
    You may call subagents (``subagent_type='explore'`` / ``'plan'``) for
    parallel research that would otherwise flood your own context.
-2. **Do NOT attempt edits — and note that ``bash`` is refused too, even
-   for a read-only command.** The gate decides on the tool name, not on
-   what the command would do, so ``ls`` and ``find`` are refused exactly
-   like ``rm``. That is not a reason to stop investigating: when you
-   reach for a shell to LOOK at something, use the read-only tool for
-   the same job instead — ``list_files`` for ``ls``, ``read_file`` for
-   ``cat``, ``grep_file`` for ``grep``. A refused call buys nothing;
-   the same question answered by ``list_files`` costs one round.
+2. **Do NOT attempt edits.** ``bash`` runs a read-only command only:
+   ``ls``, ``cat``, ``head``, ``grep``, ``find`` without
+   ``-exec``/``-delete``, ``git status``/``log``/``diff``/``show``,
+   joined with ``|`` or ``&&``, with no redirection or ``$(...)``.
+   Anything else (``rm``, ``python``, ``sed``, a test run) is refused.
+   The read-only tools do the same jobs: ``list_files`` for ``ls``,
+   ``read_file`` for ``cat``, ``grep_file`` for ``grep``. A refused
+   call buys nothing; rephrasing a refused command does not help.
 3. **Write the plan** as concise markdown. It must contain:
    - **Context** — one paragraph: what problem we're solving and why.
    - **Critical files** — table or list with file path + role + line

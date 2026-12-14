@@ -256,7 +256,7 @@ def test_an_allow_rule_the_person_wrote_still_answers(ws, tmp_path, monkeypatch)
         # The command's own dialog ("$ ..."); the write-target question a
         # delete raises in the default mode is a separate site.
         return [p for _, _, p in perms.confirm_callback.asked
-                if "$ rm " in p]
+                if "$ rm " in p and "[SHELL WRITE]" not in p]
 
     # A rule the person wrote is their decision in their own words: it
     # answers the command dialog for what cannot be undone too.
