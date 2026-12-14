@@ -41,7 +41,7 @@ _STAGE_HOLD_EVENTS = ("land_selfcheck_held", "land_final_held")
 _STAGE_MARKS = ("asked", "realrun", "realrun_read_pending", "realrun_refused",
                 "dirty", "dirty_resumed", "deliverable_asked", "no_deliverable",
                 "empty_resumed", "integrator_empty", "error_resumes",
-                "start_retried", "start_failed", "endpoint_failed", "undelivered",
+                "start_retried", "start_failed", "endpoint_failed",
                 "landtest_asked", "landtest_running", "landtest_done",
                 "landtest_failed", "landtest_seen")
 
@@ -144,12 +144,6 @@ def _has_next_step(tid: str, d: Path, marks: set, res: dict) -> str:
     """
     if "start_failed" in marks or "endpoint_failed" in marks:
         return f"held as {'start-failed' if 'start_failed' in marks else 'endpoint-failed'}"
-    if "undelivered" in marks:
-        # The hold this stage added for an ending that delivered nothing: an
-        # endpoint refusal after the member had worked, or a budget/timeout
-        # with no commit. ``final_guard`` owns it; a person or the
-        # mass-failure alarm decides whether it goes on.
-        return "held as undelivered"
     if "no_deliverable" in marks or "empty_resumed" in marks:
         return "held after its one resume"      # no_deliverable / integrator-empty
     if "dirty_resumed" in marks:
