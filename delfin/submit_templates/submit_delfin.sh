@@ -1494,13 +1494,17 @@ SYNC_EXCLUDE_MANIFEST="$DELFIN_SCRATCH/.sync_exclude.txt"
 # survives. --exclude is anchored at the transfer root, so "pre/mlip.inp" and
 # "mlip.inp" are different patterns; a directory name keeps its subtree out
 # as well. Prints nothing when nothing is excluded.
+#
+# ${VAR:-} rather than $VAR: this function is also reached from a shell slice
+# that carries it without the Section 15 assignment above, and the template
+# runs under `set -u`.
 sync_exclude_rsync_args() {
-    local excl
-    [ -s "$SYNC_EXCLUDE_MANIFEST" ] || return 0
+    local excl manifest="${SYNC_EXCLUDE_MANIFEST:-}"
+    [ -n "$manifest" ] && [ -s "$manifest" ] || return 0
     while IFS= read -r excl; do
         [ -n "$excl" ] || continue
         printf '%s\n' --exclude "$excl"
-    done < "$SYNC_EXCLUDE_MANIFEST"
+    done < "$manifest"
 }
 
 collect_sync_results() {
