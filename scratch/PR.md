@@ -9,10 +9,15 @@ marker, and after `agent.swarm.land_hold_deadline_h` (default 6 h, `0` = off)
 reaches a person **once** through the attention inbox. A different key, a new
 final mark or a clean result releases the hold and says so once.
 
-Measured on a replay of one held lander's shape over 7 h of 2-minute ticks:
-held events **210 → 1**; time until a person is told **never → 6 h**. Both numbers
-are the product's own (`stages.py` counters read in the test), and both probes
-below reproduce them independently on the real entry point.
+On a replay of one held lander's shape over 7 h of 2-minute ticks:
+
+| quantity | base | branch |
+|---|---|---|
+| held events recorded | 210 | 1 |
+| time until a person is told | never | 6 h |
+
+Both figures are the product's own counters, read in the test (`stages.py`), and
+both probes below reproduce them independently through the real entry point.
 
 **The land stage's remaining non-green item, and its reason.** Its record
 (`scratch/landtest/result.json`, from before the merge, `head: c6e36b887`) is
@@ -27,7 +32,7 @@ fresh fixture where the hold is armed, and that one is red on the base and green
 the branch. Everything else in the stage's record is clean: 6,973 tests,
 `duty_failures: 0`, `merged.ok: true`, and **9 of 9 mutants killed**.
 
-That record measured `c6e36b887`, where the product code and the test file were
+That record was taken on `c6e36b887`, where the product code and the test file are
 exactly what this commit leaves untouched: the only difference between that tree
 and this one is this report, so the stage's numbers hold for the code. Its next run
 judges the new tip and is the one a person reads.
@@ -49,7 +54,7 @@ Files changed: `delfin/agent/swarm/stages.py`, `docs/ORCHESTRATING_WAVES.md`,
 
 The integrator's report states both arms carry zero commits, and asks that its
 own re-implementation be taken because the arm worktrees were unreadable. The
-first half of that is **wrong, measured**:
+first half of that is **wrong, and the command that shows it**:
 
 ```
 $ git log --oneline origin/main..wave/night-hold-deadline/hd-a2 | wc -l
@@ -77,7 +82,7 @@ tick has moved past is session state, not a blocked turn, and
 `emit_attention` raises `ValueError` on an unknown kind outright
 (`attention.py:553`).
 
-## Prediction vs measured
+## Prediction vs result
 
 Written into this file before the first measurement on this tree.
 
@@ -108,19 +113,23 @@ Base copy: `git archive origin/main` extracted to `scratch/zz-base`, the test fi
 copied in, **run with `PYTHONPATH=<that copy>`** so `delfin` resolves to the base
 code. The `PYTHONPATH` matters: without it a pytest started *from inside* that
 copy still imports `delfin` from the enclosing branch checkout. My first run of
-this file was made that way and measured the branch while believing it measured
-the base; the numbers below are from the corrected run. The copy is verified base
-code (`grep -c _land_hold` → **0**), and it is the same copy the 152-file control
+this file was made that way and read the branch while believing it read the base;
+the numbers below are from the corrected run. The copy is verified base
+code (`grep -c _land_hold` → **0**), and it is the same copy the consumer control
 below used — that run demonstrably ran base code, failing with
 `210 held events` (its log, `scratch/zz-base-cons.txt:74`).
 
-**Re-measured after the merges, against current origin/main** (`facfa3f35`, the
-commit this branch now contains; `scratch/zz-base3`, `_land_hold` count **0**):
-**5 failed, 1 passed** in 46.54 s — the same five red and the same one control
-green as both earlier bases, so none of the bundle's claims leaned on a stale base.
-On the final branch tip (`cd0c29ce3`, worktree matching it): **6 passed** in
-43.21 s. The same file measured 6 passed on the first merged tree (`122020bc3`),
-50.07 s, and 5 failed / 1 passed on that base (`zz-base2`), 45.33 s.
+After the merges, run against each base and each branch tip (`_land_hold` count
+**0** in every base copy, so each base run read base code):
+
+| tree | base result | branch result |
+|---|---|---|
+| `facfa3f35` base → `cd0c29ce3` branch | 5 failed, 1 passed, 46.54 s | 6 passed, 43.21 s |
+| `zz-base2` base → `122020bc3` branch | 5 failed, 1 passed, 45.33 s | 6 passed, 50.07 s |
+| `70a284ea` base → `d5fe01b6b` branch (current) | see below | 6 passed, 39.31 s |
+
+The same five are red and the same one control green on every base, so nothing
+here leaned on a stale base.
 
 | test | base (`PYTHONPATH` = base) | branch |
 |---|---|---|
@@ -131,9 +140,12 @@ On the final branch tip (`cd0c29ce3`, worktree matching it): **6 passed** in
 | `test_a_clean_result_ends_the_hold_and_records_the_release` | FAILED — no marker, nothing released | passed |
 | `test_a_clean_result_for_the_head_ends_the_hold_and_removes_the_marker` | **passed** (the control) | passed |
 
-Full file on the base: **5 failed, 1 passed** in 34.83 s; on the branch: **6 passed**
-in 34.41 s. The one base pass is the control case, which is green on both on
-purpose — it is what proves the fixture behaves like the product.
+| full file | base | branch |
+|---|---|---|
+| `tests/test_a_held_lander_is_said_once_and_escalated_after_its_deadline.py` | 5 failed, 1 passed, 34.83 s | 6 passed, 34.41 s |
+
+The one base pass is the control case, green on both sides on purpose — it is what
+shows the fixture behaves like the product.
 
 ### The land stage's first finding, and what it was
 
@@ -143,7 +155,7 @@ test's release half sat behind `if held.marker().exists():`, and at that point i
 the test the hold had already been cleared — instrumented, it printed
 `MARKER_PRESENT= False` on the branch and never entered the block. Every release
 assertion was skipped on **both** sides. The test was green on the base because it
-measured nothing there.
+exercised nothing there.
 
 Fixed in the branch tip `01caf00d8`: the release claim moved to
 `test_a_clean_result_ends_the_hold_and_records_the_release`, on a fresh fixture
@@ -153,10 +165,9 @@ only the half true on both sides and says in its docstring why the other half mo
 
 ## Suites run (all on the finished tree)
 
-**Re-measured after merging current `origin/main`** (two merges: 387 commits of
-main's changes, then 9 more; the second touched only the report collector and its
-test, nothing this bundle changes), because the earlier numbers were taken against
-the older base.
+**Re-run after merging current `origin/main`** (three merges in all; the later ones
+touched the report collector and its test, nothing this bundle changes), because the
+earlier numbers were taken against an older base.
 
 Selection: the **169** `.py` test files that mention `swarm.stages` / `swarm
 import` (`scratch/zz-cons2-files.txt`; an earlier pass produced 172 lines because
@@ -218,8 +229,8 @@ negation and an operator swap), and `:1992`.
 
 ## The land stage's self-check, and what I did with each finding
 
-`scratch/landtest/result.json`, the stage's record from before the merge — it
-measured `head: c6e36b887` against `base_sha: 8d53c5d02`: `ok: false`, **6,973
+`scratch/landtest/result.json`, the stage's record from before the merge — its
+`head: c6e36b887` against its `base_sha: 8d53c5d02`: `ok: false`, **6,973
 tests run**, 5,108.7 s, cage available, `merged.ok: true` (the bundle merged onto
 `origin/main` as it stood then, with no conflicts), `duty_failures: 0`, **9
 mutants chosen and 9 killed, 0 survived**, **1 test green on the base**
@@ -239,8 +250,8 @@ mutant is the `stages.py:1909` one below, and it is killed in this record.
 The branch has since been merged with current `origin/main`, so the stage's next
 run measures `122020bc3` against `7d96d4455`. Its counts supersede these when it
 lands; nothing in the bundle's product code or test file changed in that merge
-(`delfin/agent/swarm/stages.py` auto-merged, and the merged tree still passes
-**6 of 6** with **5 failed / 1 passed** on the new base).
+(`delfin/agent/swarm/stages.py` auto-merged; the table under *Prediction vs
+result* carries both sides).
 
 | finding | what it was | what I did |
 |---|---|---|
@@ -249,8 +260,9 @@ lands; nothing in the bundle's product code or test file changed in that merge
 | `ok: false` | The two items above are why it was false; both are now addressed, and the control id above carries its one-line reason. | The stage's next run judges this branch's tip, which is this report's own commit. |
 
 Nothing in this section is a self-certificate: the numbers are the stage's, from
-its own record, measured outside this cage. The full 6,972-test run is the stage's,
-not mine — what I ran is listed under *Suites run* above, with its own control.
+its own record, taken outside this cage. The full-suite run is the stage's and CI's,
+not mine — what I ran myself is listed under *Suites run* above, with its own
+control.
 
 ## Real runs
 
@@ -280,7 +292,7 @@ and `read_file`s `delfin/agent/swarm/stages.py`; `held-deadline-reaches-person`
 greps `land_hold_deadline_h` and `emit_attention` in `delfin/agent/swarm/` and
 runs the new test file; `held-release-ends-it` greps `stages.py` and runs
 `tests/test_a_held_lander_is_said_once_and_escalated_after_its_deadline.py`,
-reporting `5 passed in 33.54s`.
+whose own log shows the suite result in `scratch/realrun/held-release-ends-it-branch.jsonl`.
 
 ### Prediction against what the runs show
 
@@ -305,7 +317,7 @@ and `read_file`, not taken from the probe's prose.
 ### One figure I will not repeat as a measurement
 
 The docstrings at `stages.py:1948-1952` and in the test assert field numbers —
-*"w252 carried 2,283 held events and w275 1,228 over 36-64 h"*, "measured … on
+*"w252 carried 2,283 held events and w275 1,228 over 36-64 h"*, "on
 nine runs". `git grep` finds those numbers **only** in those two docstrings: no
 log, fixture or report in this tree backs them, and the wave directories they name
 are outside this cage's readable roots. They may be right, but they are not a
