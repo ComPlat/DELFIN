@@ -27,8 +27,13 @@ from typing import Any, Callable, Generator, Optional
 from . import german as _german
 from . import go_ahead as _ga
 from . import inline_payload as _inline_payload
+from . import plan_readonly as _plan_ro
+from . import shell_reach as _reach
 from . import pricing
+from . import result_fence as _result_fence
 from . import safe_git
+# The shell deny list: one leaf module, read by every shell entry point.
+from .shell_deny import BASH_DENY_PATTERNS as _DEFAULT_BASH_DENY_PATTERNS
 from . import text_files as _text_files
 from . import edit_engine as _edit_engine
 from . import tool_args as _tool_args
@@ -46,6 +51,7 @@ from . import tool_context as _tool_context
 # replaces scrub._redact_tool_result reaches every call site; the names
 # are re-exported for the callers that import them from api_client.
 from . import scrub as _scrub
+from . import dialog_audit as _dialog_audit
 from .scrub import (  # noqa: F401  re-exported
     _SECRET_ENV_MARKERS,
     _SECRET_ENV_NAMES,
@@ -155,6 +161,26 @@ class _BaseClient:
     #: provider kit/ollama/openai whatever ``backend`` says.
     supplies_session_id: bool = False
 
+    #: True for a client that carries OpenAI ``image_url`` content parts
+    #: to its endpoint. A property of the wire format the built client
+    #: speaks, so it is read from the client and never from the provider
+    #: name: blablador speaks the same format as kit, and the codex CLI
+    #: client is built for provider ``openai`` but takes text only.
+    accepts_image_parts: bool = False
+
+    #: True for a client whose conversation lives in one persistent
+    #: process that keeps its first system prompt across turns, so stable
+    #: prompt sections may be injected once (prompt_loader).
+    keeps_system_prompt: bool = False
+
+    def capability_endpoint(self) -> tuple[str, str]:
+        """``(base_url, api_key)`` a capability probe for this client's
+        model authenticates with; ``""`` where the client has none."""
+        inner = getattr(self, "client", None)
+        base = (str(getattr(inner, "base_url", "") or "")
+                if inner is not None else "")
+        return base, str(getattr(self, "_api_key", "") or "")
+
     def preset_session_id(self, session_id: str) -> bool:
         """Take ``session_id`` as the id of the conversation not begun yet.
 
@@ -207,11 +233,10 @@ class _BaseClient:
 # CLI backend (uses OAuth -- no API key needed)
 # ---------------------------------------------------------------------------
 
-# Credentials each CLI backend needs for itself; every other secret is
-# removed from its environment.
-_CLAUDE_CLI_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
-                    "CLAUDE_CODE_OAUTH_TOKEN")
-_CODEX_CLI_KEYS = ("OPENAI_API_KEY", "CODEX_API_KEY")
+# What each CLI backend needs for itself, beyond the child allow-list:
+# its credentials and its own endpoint, model, config and cloud names.
+_CLAUDE_CLI_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_USE_BEDROCK", "AWS_REGION", "AWS_PROFILE")  # noqa: E501
+_CODEX_CLI_KEYS = ("OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_HOME", "OPENAI_BASE_URL", "OPENAI_ORG_ID")  # noqa: E501
 
 # What the Claude CLI answers instead of a turn when it has no usable
 # login: "Not logged in · Please run /login", "Invalid API key · Please run
@@ -310,6 +335,7 @@ class CLIClient(_BaseClient):
 
     DEFAULT_MODEL = "sonnet"
     supplies_session_id = True          # emits a session_init event
+    keeps_system_prompt = True         # one long-lived CLI process
 
     def __init__(self, model: str = "", claude_path: str = "",
                  permission_mode: str = "", cwd: str = "",
@@ -995,93 +1021,10 @@ class APIClient(_BaseClient):
                 "budget_tokens": thinking_budget,
             }
 
-        _in_thinking = False
-        _in_tool_use = False
-        _tool_name = ""
-        _tool_input_chunks: list[str] = []
-        _total_in = 0
-        _total_out = 0
-
-        with self.client.messages.stream(**kwargs) as stream:
-            for event in stream:
-                etype = getattr(event, "type", "")
-
-                if etype == "message_start":
-                    usage = getattr(
-                        getattr(event, "message", None), "usage", None
-                    )
-                    if usage:
-                        _total_in = getattr(usage, "input_tokens", 0)
-                        cache_creation = getattr(usage, "cache_creation_input_tokens", 0)
-                        cache_read = getattr(usage, "cache_read_input_tokens", 0)
-                        _total_in += cache_creation + cache_read
-                        yield StreamEvent(
-                            type="message_start",
-                            input_tokens=_total_in,
-                            cached_tokens=cache_read,
-                        )
-
-                elif etype == "content_block_start":
-                    block = getattr(event, "content_block", None)
-                    block_type = getattr(block, "type", "") if block else ""
-                    if block_type == "thinking":
-                        _in_thinking = True
-                    elif block_type == "tool_use":
-                        _in_tool_use = True
-                        _tool_name = getattr(block, "name", "")
-                        _tool_input_chunks.clear()
-
-                elif etype == "content_block_delta":
-                    delta = getattr(event, "delta", None)
-                    if not delta:
-                        continue
-                    delta_type = getattr(delta, "type", "")
-                    if delta_type == "text_delta":
-                        yield StreamEvent(
-                            type="text_delta",
-                            text=getattr(delta, "text", ""),
-                        )
-                    elif delta_type == "thinking_delta":
-                        yield StreamEvent(
-                            type="thinking_delta",
-                            text=getattr(delta, "thinking", ""),
-                        )
-                    elif delta_type == "input_json_delta":
-                        _tool_input_chunks.append(
-                            getattr(delta, "partial_json", "")
-                        )
-
-                elif etype == "content_block_stop":
-                    if _in_thinking:
-                        _in_thinking = False
-                    if _in_tool_use:
-                        _in_tool_use = False
-                        tool_input = "".join(_tool_input_chunks)
-                        yield StreamEvent(
-                            type="tool_use",
-                            tool_name=_tool_name,
-                            tool_input=tool_input,
-                        )
-                        _tool_name = ""
-                        _tool_input_chunks.clear()
-
-                elif etype == "message_delta":
-                    usage = getattr(event, "usage", None)
-                    out_tokens = (
-                        getattr(usage, "output_tokens", 0) if usage else 0
-                    )
-                    _total_out = out_tokens
-                    cost = self._estimate_cost(_total_in, _total_out)
-                    yield StreamEvent(
-                        type="message_delta",
-                        output_tokens=out_tokens,
-                        stop_reason=(
-                            getattr(event.delta, "stop_reason", None)
-                            if hasattr(event, "delta")
-                            else None
-                        ),
-                        cost_usd=cost,
-                    )
+        from .stream_contract import anthropic_events
+        yield from anthropic_events(
+            lambda: self.client.messages.stream(**kwargs),
+            self._estimate_cost)
 
 
 # ---------------------------------------------------------------------------
@@ -1388,378 +1331,20 @@ def _bash_reads_denied_path(cmd: str, denied: set,
 # been asked about. Absolute and `~` arguments only, like the readers.
 _BASH_DIR_LISTERS: frozenset[str] = frozenset({"ls", "find", "tree"})
 
-# `cd X && cat file` reads X/file by a relative name, which the reader
-# check above never sees. The directory changed into is the thing to ask
-# about. A bare `cd` goes home.
-_BASH_DIR_CHANGERS: frozenset[str] = frozenset({"cd", "pushd", "popd"})
-
 #: Where a `cd` leads when the gate cannot know: into a variable, a
 #: command substitution, `cd -` with no earlier cd in the command (the
 #: shell's $OLDPWD), `popd` on a stack this command did not build. No
 #: root contains it, so a path reported under it is refused or asked.
-_UNRESOLVED_DIR = Path(
-    "/<directory this command changed into could not be resolved>")
+_UNRESOLVED_DIR = _reach.UNRESOLVED_DIR
 
-#: Words that may stand before a command without being it (`if cd x;`,
-#: `then (cd y && …)`, `! cd z`).
-_SHELL_LEAD_WORDS: frozenset[str] = frozenset({
-    "if", "then", "elif", "else", "while", "until", "do", "!", "{", "time",
-})
-
-#: Programs whose own option moves the directory for that one command.
-_CHDIR_OPTIONS: dict[str, tuple[str, ...]] = {
-    "git": ("-C",),
-    "make": ("-C", "--directory"),
-    "gmake": ("-C", "--directory"),
-    "env": ("-C", "--chdir"),
-}
+# Moved to shell_reach (one reading of shell variables for both scanners).
+from .shell_reach import (  # noqa: E402,F401  re-exported
+    _ALL_NAMES, _SHELL_LEAD_WORDS, _SHELL_VAR_REF, _shell_names_set_opaquely)
 
 
-#: `$NAME` or `${NAME}`; every other `$` form is not resolved.
-_SHELL_VAR_REF = re.compile(
-    r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
-
-#: Every name: the command can set any variable (`source`, `eval`, `.`).
-_ALL_NAMES = frozenset({"*"})
-
-
-def _shell_names_set_opaquely(cmd: str) -> "frozenset | set":
-    """Variable names whose value at a `cd` the gate cannot read off the
-    command: set by anything other than a standalone `NAME=literal`
-    (`for NAME in`, `read NAME`, `declare NAME=`, `printf -v NAME`,
-    `NAME=$(…)`, `W=x prog` …), or written inside single quotes, where
-    `$NAME` is not expanded at all. ``_ALL_NAMES`` when the command runs
-    `source`, `.` or `eval`, which can set any of them.
-
-    Errs one way only: a name listed here is unresolved, and an
-    unresolved cd is asked about or refused. Never raises.
-    """
-    import shlex
-    try:
-        text = cmd or ""
-        ok: dict = {}
-        for seg in _split_shell_segments(text):
-            try:
-                words = shlex.split(seg)
-            except ValueError:
-                return _ALL_NAMES
-            while words and words[0] in _SHELL_LEAD_WORDS:
-                words = words[1:]
-            if words:
-                words[0] = words[0].lstrip("(")
-            if words and Path(words[0]).name in ("source", ".", "eval"):
-                return _ALL_NAMES
-            if words and words[0] == "export":
-                words = words[1:]
-            if words and all(re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w)
-                             for w in words):
-                for w in words:
-                    name, value = w.split("=", 1)
-                    if "$(" in value or "`" in value:
-                        continue
-                    ok[name] = ok.get(name, 0) + 1
-        out: set = set()
-        for m in _SHELL_VAR_REF.finditer(text):
-            name = m.group(1) or m.group(2)
-            if name in out:
-                continue
-            bare = [b for b in re.finditer(
-                rf"(?<![\w${{]){re.escape(name)}(?!\w)(?!=)", text)]
-            assigned = len(re.findall(
-                rf"(?<![\w$]){re.escape(name)}=", text))
-            quoted = any(f"${name}" in q or f"${{{name}}}" in q
-                         for q in re.findall(r"'[^']*'", text))
-            if bare or quoted or assigned > ok.get(name, 0):
-                out.add(name)
-        return out
-    except Exception:
-        return _ALL_NAMES
-
-
-class _ShellDirWalk:
-    """The directory a shell command is in, followed command by command.
-
-    Input: ``start`` -- where the command begins, or None for "the
-    caller's base" (a relative name then stays relative, which is what the
-    write scanner hands on to a gate that resolves against its own cwd).
-    ``oldpwd`` is where a `cd -` goes before any cd in this command:
-    unresolved by default, because that is the shell's $OLDPWD.
-
-    Per simple command, ``enter(segment, argv)`` returns ``(argv, moved)``:
-    the words with subshell parentheses removed, and True when the
-    command was `cd`/`pushd`/`popd` and has been followed. ``here`` is the
-    directory the command runs in; ``command_dir(argv)`` adds a `-C` of
-    git/make/env for that one command. ``leave()`` after the command
-    closes the subshells it ended, so ``(cd x) && y`` runs y where the
-    command began. ``visited`` lists every directory reached.
-
-    Followed: `cd X`, `cd` (home), `cd ~/X`, `cd $HOME/X`, `cd -`,
-    `pushd X`, `pushd` (swap), `popd`, `( … )`, `$( … )` (a cd inside a
-    substitution does not move the outer shell), and `if`/`then`/`!`/`{`
-    before a cd. `$NAME`/`${NAME}` in a target resolves from ``env`` (the
-    environment the command will run with) and from standalone literal
-    assignments earlier in the command (`W=sub; cd $W`), unless the
-    command may set NAME some other way (_shell_names_set_opaquely).
-    Unresolved: any other `$` form, an unset or opaquely set name, a
-    backquote, `cd -` with no earlier cd, `popd` on an empty stack,
-    `pushd +N`. CDPATH is not read (a relative cd is taken as relative to
-    the current directory).
-
-    One instance per pass over a command; the read scanner, the write
-    scanner and the script content scan each drive their own, so the three
-    agree on where a relative name lands. Rejected: three hand-kept
-    copies of this state machine, which is how `(cd /x && echo > f)` came
-    to be followed by none of them and `popd` by one.
-    """
-
-    def __init__(self, start: "Path | None", oldpwd: "Path | None" = None,
-                 env: "dict | None" = None, cmd: str = ""):
-        self.here = start
-        self.previous = _UNRESOLVED_DIR if oldpwd is None else oldpwd
-        self.stack: list = []
-        self.frames: list = []       # ("sub", saved state) | ("cmd"|"plain", None)
-        self.pending: "tuple | None" = None
-        self.visited: list = [start]
-        # Variables a cd target may name: the environment the command runs
-        # with (_scrubbed_bash_env) and the literal assignments seen so far
-        # (None = assigned something unknowable). Names the command may set
-        # any other way are never resolved (_shell_names_set_opaquely).
-        self.env = dict(env or {})
-        self.vars: dict = {}
-        self.tainted = _shell_names_set_opaquely(cmd) if env is not None else None
-        self.blind = False      # a cd this walk does not model (_landing)
-
-    @property
-    def unresolved(self) -> bool:
-        return self.here == _UNRESOLVED_DIR
-
-    def _state(self) -> tuple:
-        return (self.here, self.previous, list(self.stack), dict(self.vars))
-
-    def _expand(self, text: str) -> "str | None":
-        """*text* with `$NAME` / `${NAME}` replaced, or None when any part
-        cannot be known: a substitution, another `$` form, a name the
-        command sets other than by a literal assignment, an unset name."""
-        if "`" in text or "$(" in text:
-            return None
-        if "$" not in text:
-            return text
-        if self.tainted is None:
-            return None
-        if "$" in _SHELL_VAR_REF.sub("", text):
-            return None              # ${X:-y}, $1, $?, ...
-        unknown = False
-
-        def _value(m: "re.Match") -> str:
-            nonlocal unknown
-            name = m.group(1) or m.group(2)
-            if self.tainted is _ALL_NAMES or name in self.tainted:
-                unknown = True
-                return ""
-            value = (self.vars[name] if name in self.vars
-                     else self.env.get(name))
-            if value is None:
-                unknown = True
-                return ""
-            return value
-
-        out = _SHELL_VAR_REF.sub(_value, text)
-        return None if unknown else out
-
-    def _assign(self, words: list) -> None:
-        """Record `NAME=literal` (also after `export`) as the shell will."""
-        if words and words[0] == "export":
-            words = words[1:]
-        for w in words:
-            m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", w, re.S)
-            if m:
-                self.vars[m.group(1)] = self._expand(m.group(2))
-
-    def _target(self, dest: str) -> "Path | None":
-        dest = _home_expanded(dest)
-        if "$" in dest:
-            dest = self._expand(dest)
-            if dest is None:
-                return _UNRESOLVED_DIR
-        if "`" in dest:
-            return _UNRESOLVED_DIR
-        dest = os.path.expanduser(dest)
-        if dest.startswith("/"):
-            return Path(dest)
-        if self.here == _UNRESOLVED_DIR:
-            return _UNRESOLVED_DIR
-        return Path(dest) if self.here is None else self.here / dest
-
-    def _go(self, target: "Path | None") -> None:
-        self.previous, self.here = self.here, target
-        self.visited.append(target)
-
-    def _landing(self, target: "Path | None", flagged: bool) -> "Path | None":
-        """Where a cd lands, as every gate before 2026-12 joined it: the path
-        as written, resolved on disk later. Bash's cd is logical, so that
-        reading is right only where no link lies before a ``..``; a cd
-        through such a link, or with -P/-L, is not modelled: it is
-        ``blind`` and every relative name after it is judged as ``/``. A
-        relative path (no start to look links up from) is joined as
-        before."""
-        if (target is None or target == _UNRESOLVED_DIR
-                or not target.is_absolute()):
-            return target
-        if flagged or _shell_expand.link_before_dotdot(target):
-            self.blind = True
-            return _UNRESOLVED_DIR
-        return target
-
-    def _follow(self, words: list) -> None:
-        name = Path(words[0]).name
-        flagged = any(a[:1] == "-" and a not in ("-", "--") for a in words[1:])
-        args = [a for a in words[1:] if a == "-" or not a.startswith("-")]
-        if name == "popd":
-            if flagged or args:     # popd -n / +1 / -0: may not move
-                self.blind = True
-                self._go(_UNRESOLVED_DIR)
-                return
-            self._go(self.stack.pop() if self.stack else _UNRESOLVED_DIR)
-            return
-        if name == "pushd":
-            if not args:
-                if self.stack:
-                    top = self.stack.pop()
-                    self.stack.append(self.here)
-                    self._go(top)
-                return
-            if args[0][:1] in "+" or flagged:   # `pushd -n d`: the stack
-                self.blind = True               # no longer known
-                self.stack.append(_UNRESOLVED_DIR)
-                self._go(_UNRESOLVED_DIR)
-                return
-            self.stack.append(self.here)
-        if args and args[0] == "-":
-            self._go(self.previous)
-            return
-        self._go(self._landing(self._target(args[0]), flagged) if args else
-                 Path(os.path.expanduser("~")))
-
-    def enter(self, segment: str, argv: list) -> tuple:
-        words = list(argv)
-        depth: list = []             # open substitutions before each word
-        # A here-document body is the program's input, not shell: its
-        # parentheses are code. Only the command line before it counts.
-        if re.search(r"<<(?!<)", segment):
-            segment = segment.split("\n", 1)[0]
-        if "(" in segment or ")" in segment:
-            try:
-                import shlex as _shlex
-                lx = _shlex.shlex(segment, posix=True, punctuation_chars="()")
-                lx.whitespace_split = True
-                toks = list(lx)
-            except ValueError:
-                toks = None
-            if toks is not None:
-                # The re-split words replace the caller's only when a
-                # subshell or substitution opens or closes here; a `(` in
-                # code (`print(x)`, a here-document line) leaves them as
-                # they were.
-                structural = False
-                words = []
-                for tok in toks:
-                    if tok and set(tok) <= {"(", ")"}:
-                        for ch in tok:
-                            if ch == "(":
-                                if words and words[-1].endswith("$"):
-                                    words[-1] = words[-1][:-1]
-                                    if not words[-1]:
-                                        words.pop()
-                                        depth.pop()
-                                    self.frames.append(("cmd", None))
-                                    structural = True
-                                elif all(w in _SHELL_LEAD_WORDS for w in words):
-                                    self.frames.append(("sub", self._state()))
-                                    structural = True
-                                else:
-                                    self.frames.append(("plain", None))
-                            elif self.frames:
-                                kind, saved = self.frames.pop()
-                                if kind == "sub":
-                                    self.pending = saved
-                                structural = structural or kind != "plain"
-                        continue
-                    words.append(tok)
-                    depth.append(sum(1 for k, _ in self.frames if k == "cmd"))
-                if not structural:
-                    words = list(argv)
-                    depth = []
-        if not depth:
-            inside = sum(1 for k, _ in self.frames if k == "cmd")
-            depth = [inside] * len(words)
-        lead = 0
-        while lead < len(words) and words[lead] in _SHELL_LEAD_WORDS:
-            lead += 1
-        i = lead
-        while i < len(words) and re.match(
-                r"^[A-Za-z_][A-Za-z0-9_]*=", words[i]):
-            i += 1
-        j = i       # `builtin cd X`, `command [-p] [--] cd X` change dirs too
-        while j < len(words) and (words[j] in ("builtin", "command") or (
-                j > i and words[j] in ("-p", "--"))):
-            j += 1
-        if (j < len(words) and depth[j] == 0
-                and Path(words[j]).name in _BASH_DIR_CHANGERS):
-            self._follow(words[j:])
-            return words, True
-        # `W=sub` or `export W=sub` on its own sets a shell variable; one
-        # in front of a program (`W=sub prog`) sets it for that program only.
-        rest = words[lead:]
-        if rest and rest[0] == "export":
-            rest = rest[1:]
-        if (rest and not any(depth[lead:]) and all(
-                re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w) for w in rest)):
-            self._assign(words[lead:])
-        return words, False
-
-    def leave(self) -> None:
-        if self.pending is not None:
-            self.here, self.previous, self.stack, self.vars = self.pending
-            self.pending = None
-
-    def command_dir(self, argv: list) -> "Path | None":
-        """Where this one command runs: ``here``, moved by its own `-C`."""
-        words = [w for w in argv
-                 if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w)]
-        if not words:
-            return self.here
-        opts = _CHDIR_OPTIONS.get(Path(words[0]).name)
-        if not opts:
-            return self.here
-        prog = Path(words[0]).name
-        where = self.here
-        rest = words[1:]
-        k = 0
-        while k < len(rest):
-            w = rest[k]
-            dest = None
-            for opt in opts:
-                if w == opt and k + 1 < len(rest):
-                    dest = rest[k + 1]
-                    k += 1
-                elif w.startswith(opt + "=") and opt.startswith("--"):
-                    dest = w[len(opt) + 1:]
-                elif opt == "-C" and w.startswith("-C") and len(w) > 2:
-                    dest = w[2:]
-            k += 1
-            if dest is None:
-                if w in ("-c", "-u", "-f", "--file", "-I", "-o", "-W", "-S"):
-                    k += 1          # the option's own value
-                elif not w.startswith("-") and prog != "make" and prog != "gmake":
-                    break           # git's subcommand, env's program
-                continue
-            saved = self.here
-            self.here = where
-            where = self._target(dest)
-            self.here = saved
-        if where != self.here:
-            self.visited.append(where)
-        return where
+from .shell_walk import (  # noqa: E402,F401  re-exported
+    _BASH_DIR_CHANGERS, _CHDIR_OPTIONS, _ShellDirWalk, _home_expanded,
+    _past_builtin)
 
 
 def _bash_visited_dirs(cmd: str, base: "str | Path") -> list:
@@ -1853,14 +1438,6 @@ _COMMAND_WORD_WRAPPERS: dict[str, frozenset[str]] = {
 }
 
 
-def _home_expanded(word: str) -> str:
-    home = str(Path.home())
-    for spelling in ("${HOME}", "$HOME"):
-        if word.startswith(spelling):
-            return home + word[len(spelling):]
-    return word
-
-
 from . import shell_expand as _shell_expand  # noqa: E402
 from .shell_expand import attached_option_path as _attached_option_path  # noqa: E402,E501
 
@@ -1873,10 +1450,10 @@ def _read_exempt(path: str) -> bool:
     around that question (caught by CI, where test folders live in /tmp).
     Writing scratch to /tmp stays free; reading it back asks once, and the
     approval opens the directory for the session."""
+    special = _reach.proc_exempt(path)
+    if special is not None:
+        return special
     text = os.path.normpath(path)
-    if re.match(r"/proc/self/(?:environ|root|cwd|mem|task)(?:/|$)", text) or (
-            path.startswith("/proc/") and ".." in path.split("/")):
-        return False    # a process's environment and files; fd/3/.. its dir
     return (_is_system_path(text) or _is_safe_device(text)
             or text in _SYSTEM_INFO_FILES
             or text.startswith("/proc/self/"))
@@ -2024,9 +1601,12 @@ def _bash_outside_reads(cmd: str, cwd: "str | Path | None" = None,
     except Exception:
         pass
     here: "Path | None" = Path(cwd) if cwd is not None else None
-    # `cd -` before any cd stays where the command began, as it always did
-    # here; an unknown directory stops the resolving of relative names.
-    walk = _ShellDirWalk(here, oldpwd=here, env=_scrubbed_bash_env(), cmd=cmd)
+    # `cd -` before any cd goes to the shell's $OLDPWD: unresolved. After
+    # an unknown directory a relative name is unknown (shell_reach).
+    walk = _ShellDirWalk(here, env=_scrubbed_bash_env(), cmd=cmd)
+    start, loops = here, _reach.for_loop_values(cmd)
+    links, braces = _reach.made_link_names(cmd, here), _reach.brace_table(cmd)
+    quoted: dict = {}       # this segment's quoted words (shell_expand)
 
     def _known(where: "Path | None") -> "Path | None":
         if where is None or where == _UNRESOLVED_DIR or not where.is_absolute():
@@ -2034,44 +1614,55 @@ def _bash_outside_reads(cmd: str, cwd: "str | Path | None" = None,
         return where
 
     def _add(word: str) -> None:
-        word = _home_expanded(word)
-        if not word or word.startswith("$") or word.startswith("<"):
-            return
-        # Braces expanded, a glob judged by its matches (shell_expand).
-        for word in _shell_expand.read_words(word, _known(here), quoted):
-            if word.startswith("/") or word.startswith("~"):
-                if not _read_exempt(os.path.expanduser(word)):
-                    out.append(word)
-            elif here is not None:
-                full = str(here / word)
-                if not _read_exempt(full):
-                    out.append(full)
-                if (cwd is not None and _bypass_scope.in_scratch(full)
-                        and not _bypass_scope.cds_proven(cmd, cwd)):
-                    out.append(str(Path(cwd) / word))   # the cd may not move
-            elif walk.blind:
-                out.append("/")     # after a cd not modelled: judged as /
+        for word, via_tmp in _reach.word_places(
+                word, walk, here, pwd=here, links=links, start=start,
+                loops=loops, braces=braces):
+            if (not word or word.startswith("<") or _reach.is_unknown(word)
+                    or (via_tmp and _reach.inside(word, walk.env.get("TMPDIR")))):
+                out.extend([word] if _reach.is_unknown(word) else [])
+                continue
+            # A glob judged by its matches, a quoted one by the directory
+            # it reads (shell_expand.read_words).
+            for word in _shell_expand.read_words(word, _known(here), quoted):
+                if word.startswith("/") or word.startswith("~"):
+                    if not _read_exempt(os.path.expanduser(word)):
+                        out.append(word)
+                elif here is not None:
+                    full = str(here / word)
+                    if not _read_exempt(full):
+                        out.append(full)
+                    if (cwd is not None and _bypass_scope.in_scratch(full)
+                            and not _bypass_scope.cds_proven(cmd, cwd)):
+                        out.append(str(Path(cwd) / word))   # the cd may not move
+                elif start is not None and start.is_absolute():
+                    out.append(_reach.unknown(word))
 
     def _segment_reads(argv: list, moved: bool) -> None:
         if moved:
             # The directory changed into is itself looked at.
             words = [w for w in argv if w not in _SHELL_LEAD_WORDS
                      and not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w)]
+            words = words[_past_builtin(words):]    # `builtin cd x`
             name = Path(words[0]).name
             rest = [a for a in words[1:] if a == "-" or not a.startswith("-")]
             if name == "popd" or (rest and rest[0] == "-") or (
                     name == "pushd" and not rest):
                 return
             dest = _home_expanded(rest[0]) if rest else "~"
-            target = walk.here
-            if target is None or target == _UNRESOLVED_DIR:
-                if walk.blind:
-                    out.append("/")
-                return
             if dest.startswith("/") or dest.startswith("~"):
                 if not _read_exempt(os.path.expanduser(dest)):
                     out.append(dest)
-            elif target.is_absolute() and not _read_exempt(str(target)):
+                return
+            target = walk.here
+            if target is None or target == _UNRESOLVED_DIR:
+                # Not followed (it may fail, or run apart): what it names
+                # from where it was is still looked at.
+                prev = walk.previous
+                if (prev is None or prev == _UNRESOLVED_DIR
+                        or not prev.is_absolute() or "$" in dest or "`" in dest):
+                    return
+                target = prev / dest
+            if target.is_absolute() and not _read_exempt(str(target)):
                 out.append(str(target))
             return
         while argv and (re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0]) or (
@@ -2105,17 +1696,31 @@ def _bash_outside_reads(cmd: str, cwd: "str | Path | None" = None,
                     line = " ".join([split] + [shlex.quote(t) for t in tail])
                     out.extend(_bash_outside_reads(line, here, _depth + 1))
                     return
-        # Input redirection reads, whatever the program.
+        # Input redirection reads, whatever the program; files a no-file
+        # program reads through an option; sed/awk/jq program text; links
+        # a recursive reader follows (shell_reach).
+        for f in _reach.list_file_values(prog, args):
+            _add(f)
+        for d in _reach.implicit_dirs(prog, args) if walk.unresolved else ():
+            _add(d)             # `cd $(…); ls`: lists a place nobody can name
+        for d in _reach.link_following_roots(prog, args, here) or []:
+            _add(d)
+            for d, _ in _reach.word_places(d, walk, here, pwd=here):
+                d = Path(os.path.expanduser(d))
+                found = _reach.links_under(d if d.is_absolute() or here is None
+                                           else here / d)
+                out.extend([_reach.unknown(str(d))] if found is None else [
+                    f for f in map(os.path.realpath, found)
+                    if not _read_exempt(f)])
         for i, a in enumerate(args):
             if a == "<" and i + 1 < len(args):
                 _add(args[i + 1])
             elif a.startswith("<") and not a.startswith("<<") and len(a) > 1:
                 _add(a[1:])
-        for listed in _shell_expand.listed_file_reads(prog, args):
-            _add(listed)        # date -f F, wc --files0-from=F print F back
         if prog in _BASH_NO_FILE_PROGRAMS:
             return
         script_at = _script_argument_index(prog, args)
+        text = _reach.program_text(prog, args)
         # A delegating wrapper's program word (env X=1 prog, timeout 20
         # prog, nice prog) is the command word of a simple command: its
         # path is not a read, whatever position the shell resolved it to.
@@ -2125,7 +1730,7 @@ def _bash_outside_reads(cmd: str, cwd: "str | Path | None" = None,
             if skip_next:
                 skip_next = False
                 continue
-            if (i == script_at or i == cmd_at
+            if (i == script_at or i == cmd_at or i in text
                     or _shell_expand.is_option_value(prog, args, i)
                     or _shell_expand.is_pattern_operand(prog, args, i)):
                 continue    # script/pattern, command word, delimiter: not a file
@@ -2149,7 +1754,10 @@ def _bash_outside_reads(cmd: str, cwd: "str | Path | None" = None,
             if prog == "dd" and a.startswith("if="):
                 _add(a[3:])
                 continue
-            if "=" in a.split("/")[0]:
+            if a.startswith("@") and len(a) > 1:
+                _add(a[1:])         # `strings @f`: options read from f
+                continue
+            if "=" in a.split("/")[0] and _reach.eq_word_is_text(a, here, links):
                 continue
             looks_like_path = ("/" in a or a.startswith("~")
                                or a.startswith("$HOME")
@@ -2159,6 +1767,12 @@ def _bash_outside_reads(cmd: str, cwd: "str | Path | None" = None,
                                or prog in _BASH_DIR_LISTERS)
             if looks_like_path:
                 _add(a)
+        _r, _, _cmds, _unk, _ = _reach.program_reach(prog, args, here, start)
+        for f in _r:
+            _add(f)
+        out.extend([_reach.unknown(prog + " program")] if _unk else [])
+        for c in _cmds if _depth < 3 else ():
+            out.extend(_bash_outside_reads(c, here, _depth + 1))
 
     try:
         import shlex
@@ -2166,9 +1780,14 @@ def _bash_outside_reads(cmd: str, cwd: "str | Path | None" = None,
             segment = segment.strip()
             if not segment:
                 continue
-            quoted = _shell_expand.quoted_words(_shell_expand.visible(segment))
-            try:        # $'\x2f', ${X:-/p} spelled as what they name
-                argv = shlex.split(_shell_expand.visible(segment), comments=True)
+            segment, redirected = _reach.input_redirections(segment)
+            # $'\x2f', $"x" spelled as what they name; ${X:-/p} is judged
+            # as written (unknown) and as its default word (below).
+            seen = _shell_expand.visible(segment)
+            quoted = _shell_expand.quoted_words(seen)
+            redirected = redirected + _shell_expand.default_words(segment)
+            try:
+                argv = shlex.split(seen, comments=True)
             except ValueError:
                 argv = [w.strip("\"'") for w in segment.split()]
             argv, moved = walk.enter(segment, argv)
@@ -2177,6 +1796,8 @@ def _bash_outside_reads(cmd: str, cwd: "str | Path | None" = None,
             if not moved:
                 here = _known(walk.command_dir(argv))
             try:
+                for f in redirected:
+                    _add(f)
                 _segment_reads(argv, moved)
             finally:
                 walk.leave()
@@ -3335,7 +2956,6 @@ def _uncommitted_note(workspace) -> str:
         return ""
 
 
-_HOME_VAR_PREFIX_RE = re.compile(r"^(?:\$HOME|\$\{HOME\})(?=/|$)")
 
 _PYTHON_NAME_RE = re.compile(r"python[0-9.]*")
 
@@ -3409,8 +3029,8 @@ def _env_creation_dirs(name: str, rest: list) -> "list[str] | None":
     return dirs
 
 
-def _bash_write_targets(cmd: str,
-                        metadata_only: Optional[set] = None) -> list[str]:
+def _bash_write_targets(cmd: str, metadata_only: Optional[set] = None,
+                        cwd: "Path | None" = None) -> list[str]:
     """Paths a shell command would plausibly WRITE to.
 
     Best-effort and conservative: it recognises redirections, the common
@@ -3429,26 +3049,28 @@ def _bash_write_targets(cmd: str,
     ``metadata_only``, when given, receives the targets that only a mode or
     owner change names (``chmod``/``chown``/``chgrp``) and no other part of
     the command writes: they pass the same path gate, but the read-baseline
-    rule, which protects content, does not apply to them.
+    rule, which protects content, does not apply to them. ``cwd``, where
+    the command starts, lets a link the command makes from an existing one
+    (`cp -R link copy`) be seen (shell_reach.made_link_names).
     """
     targets: list[str] = []
+    _links = _reach.made_link_names(cmd, Path(cwd) if cwd else None)
+    _loops, _braces = _reach.for_loop_values(cmd), _reach.brace_table(cmd)
     _meta: set = set()
     _content: set = set()
     try:
         import shlex
 
-        def _add(tok: str, meta: bool = False) -> None:
+        def _add(tok: str, meta: bool = False, follow: bool = True) -> None:
             tok = (tok or "").strip()
-            braced = _shell_expand.expand_word(tok)     # `touch {a,../x}`
             # Quotes are shell syntax anywhere in the word, not only at its
             # ends. Stripping the ends left `"dir"/file` as `dir"/file` --
             # a path that exists nowhere, so a directory the user had
             # GRANTED came back "outside what you may modify". Measured:
             # dir/file and "dir/file" passed, "dir"/file and 'dir'/file
-            # were refused. shlex reads the word the way
-            # the shell will; anything it cannot read as ONE word is left
-            # alone, because guessing wider is how a gate stops gating.
-            if "'" in tok or '"' in tok:
+            # were refused. shlex reads the word as the shell will; a word it
+            # cannot read as ONE (`> 'unclosed`) adds an unknown place too.
+            if "'" in tok or '"' in tok or "\\" in tok:
                 try:
                     parts = shlex.split(tok)
                 except ValueError:
@@ -3457,28 +3079,25 @@ def _bash_write_targets(cmd: str,
                     tok = parts[0]
                 else:
                     tok = tok.strip("'\"")
-            # `$HOME` / `${HOME}` is the one variable whose value the shell
-            # takes from the same place `~` does; skipped like every other
-            # `$` word, `echo x > $HOME/f` and `python3 -m venv $HOME/x`
-            # wrote into the home directory with no target to refuse.
-            # Other variables stay skipped: their value is set by the
-            # command or its environment, and this scanner cannot read it.
-            tok = _HOME_VAR_PREFIX_RE.sub("~", tok, count=1)
-            if not tok or tok.startswith("-") or tok.startswith("$"):
+                    targets.append(_reach.unknown(tok))
+                    _content.add(targets[-1])
+            # Variables, braces, `/proc/self/cwd`, links this command makes:
+            # each place the shell will really write, or an unknown place
+            # the gate refuses (shell_reach.word_places).
+            if not tok or tok.startswith("-"):
                 return
-            for tok in dict.fromkeys([tok] + [_HOME_VAR_PREFIX_RE.sub("~", w, 1)
-                                     for w in braced or [_shell_expand.UNLISTABLE]]):
-                _add_one(tok, meta)     # as written, and as bash expands it
-
-        def _add_one(tok: str, meta: bool) -> None:
-            if any(c in tok for c in "*?[]"):        # globs: not a literal path
-                return
-            # A relative target after `cd` lands where cd went: `cd /x &&
-            # printf y > f` writes /x/f, not the gate's own ./f.
-            if here is not None and not (tok.startswith("/") or tok.startswith("~")):
-                tok = str(here / tok)
-            targets.append(tok)
-            (_meta if meta else _content).add(tok)
+            for tok, via_tmp in _reach.word_places(
+                    tok, walk, here, links=_links, loops=_loops, follow=follow,
+                    braces=_braces, pwd="." if here is None else here):
+                if any(c in tok for c in "*?[]") and not _reach.is_unknown(tok):
+                    continue                # globs: not a literal path
+                if via_tmp and _reach.inside(tok, walk.env.get("TMPDIR")):
+                    continue                # the session's own scratch
+                # A relative target after `cd` lands where cd went.
+                if here is not None and not tok.startswith(("/", "~")):
+                    tok = str(here / tok)
+                targets.append(tok)
+                (_meta if meta else _content).add(tok)
 
         # The directory the shell is in, per segment: None until a `cd`
         # names one. After a `cd $VAR`, a `cd` into a variable-built path or
@@ -3490,7 +3109,7 @@ def _bash_write_targets(cmd: str,
         # refusal, not a pass.
         here = None
         _env = _scrubbed_bash_env()
-        walk = _ShellDirWalk(None, env=_env, cmd=cmd)
+        walk = _ShellDirWalk(None, env=_env, cmd=cmd, base=cwd)
 
         def _enter(segment: str, argv: list) -> tuple:
             """Follow one simple command (_ShellDirWalk). A subshell the
@@ -3525,12 +3144,8 @@ def _bash_write_targets(cmd: str,
         # `eval`) is re-parsed by that shell, so `>=` there -- like `>=`
         # unquoted -- stays a redirect to a file named `=`.
         _code = _quoted_text_spans(_scan, owners=_CODE_INTERPRETERS)
-        # An awk program's `>` writes only to a string expression: `print >
-        # "f"` or `print > name`. Anything else after it is awk syntax --
-        # `/<\/script>/{f=0}` is the end of a regex and a block, `>=` a
-        # comparison -- and reporting `/{f=0}` as a write outside the
-        # workspace refused every awk that matched an HTML closing tag
-        # (measured 2026-10-19: two syntax checks of a game, both refused).
+        # An awk program's `>` is awk's own (`print > "f"`, `/<\/a>/`, `>=`):
+        # shell_reach.program_reach reads it as awk.
         _awk = _quoted_text_spans(_scan, owners=_AWK_PROGRAMS)
         _cuts = [0]
         for _sep in re.finditer(r"[;&|]{1,2}|\n", _scan):
@@ -3558,16 +3173,18 @@ def _bash_write_targets(cmd: str,
                         and (_scan[_gt - 1:_gt] in ("-", "=")
                              or _scan[_past:_past + 1] == "=")):
                     continue    # an operator of the interpreted language
-                if (any(lo <= _gt < hi for lo, hi in _awk)
-                        and (_scan[_gt - 1:_gt] in ("-", "=", "<")
-                             or not re.match(r"""[\s>]*["'A-Za-z_$]""",
-                                             _scan[_past:]))):
-                    continue    # awk syntax, not an output redirection
+                if any(lo <= _gt < hi for lo, hi in _awk):
+                    continue    # awk's own `>`: shell_reach.program_reach
                 tok = m.group(1)
                 if not tok.startswith("&"):
                     _add(tok)
         here = None
-        walk = _ShellDirWalk(None, env=_env, cmd=cmd)
+        walk = _ShellDirWalk(None, env=_env, cmd=cmd, base=cwd)
+        for seg in _split_shell_segments(cmd):
+            for a in _program_writes(seg, cwd, _enter, walk):
+                _add(a)
+        here = None
+        walk = _ShellDirWalk(None, env=_env, cmd=cmd, base=cwd)
 
         # What an inline python payload would write.
         #
@@ -3593,7 +3210,7 @@ def _bash_write_targets(cmd: str,
         # counts differ) a command that contains a `cd` reports relative
         # targets as unresolved, so the gate refuses rather than guesses.
         here = None
-        walk = _ShellDirWalk(None, env=_env, cmd=cmd)
+        walk = _ShellDirWalk(None, env=_env, cmd=cmd, base=cwd)
         _c_dirs: list = []           # (payload, directory)
         _doc_dirs: list = []
         _paired = True
@@ -3645,7 +3262,7 @@ def _bash_write_targets(cmd: str,
             for tok in _inline_payload.analyze_payload(src).writes:
                 _add(tok)
         here = None
-        walk = _ShellDirWalk(None, env=_env, cmd=cmd)
+        walk = _ShellDirWalk(None, env=_env, cmd=cmd, base=cwd)
 
         # Per shell segment: command name + arguments.
         for segment in re.split(r"[;&|]{1,2}|\n", cmd):
@@ -3720,11 +3337,7 @@ def _bash_write_targets(cmd: str,
                 continue
             if name in ("sed", "perl") and any(
                     a.startswith("-i") for a in rest):
-                pos = [a for a in rest if not a.startswith("-")]
-                # First positional is the script unless -e/-f supplied it.
-                if not any(a.startswith(("-e", "-f")) for a in rest):
-                    pos = pos[1:]
-                for a in pos:
+                for a in _reach.in_place_files(name, rest):
                     _add(a)
                 continue
             if name in _BASH_DEST_META:
@@ -3752,7 +3365,7 @@ def _bash_write_targets(cmd: str,
             if name == "ln":
                 pos = [a for a in rest if not a.startswith("-")]
                 if len(pos) >= 2:
-                    _add(pos[-1])
+                    _add(pos[-1], follow=False)     # the link, not its target
                 continue
 
             # Destination-carrying options (pip --target, tar -C, ...).
@@ -3777,7 +3390,8 @@ def _bash_write_targets(cmd: str,
                 for a in pos:
                     _add(a)
             elif name in _BASH_DEST_LAST and len(pos) >= 2:
-                _add(pos[-1])
+                _add(pos[-1], follow=not re.search(
+                    r"(?:^|\s)(?:-[A-Za-z]*s|--symbolic-link)", " ".join(rest)))
     except Exception:
         return []
     if metadata_only is not None:
@@ -3884,32 +3498,37 @@ def _bash_read_targets(cmd: str, cwd: Path | None = None) -> list[str]:
     return out
 
 
-def _is_ephemeral_sink(path: Path, workspace: Path | None) -> bool:
-    """True for device sinks and scratch space OUTSIDE the workspace.
-
-    Gating these would only produce noise: they hold no user data. A
-    workspace that itself lives under a scratch root keeps full gating.
-    """
+def _program_writes(seg: str, cwd, enter, walk) -> list:
+    """Files the sed (`w`, `s///w`) or awk (`print > f`, -i inplace) of one
+    command writes from its program text, and what the commands an awk
+    program runs write; an unknown place when the program runs commands
+    or prints to a computed name. *enter* follows the command's `cd`."""
+    import shlex
     try:
-        text = str(path)
-        if text.startswith("/dev/") or text == "/dev/null":
-            return True
-        if not (text in _BASH_SCRATCH_EXACT
-                or text.startswith(_BASH_SCRATCH_PREFIXES)
-                ) or _bypass_scope.is_scratch_or_above(text):
-            return False
-        if _bypass_scope.in_scratch(text):
-            return True             # the session's own scratch: a shell root
-        # A workspace that itself lives under scratch space makes scratch
-        # and work indistinguishable — gate everything in that setup.
-        if workspace is not None:
-            ws = str(Path(workspace).resolve())
-            if ws in _BASH_SCRATCH_EXACT or ws.startswith(
-                    _BASH_SCRATCH_PREFIXES):
-                return False
-        return True
-    except Exception:
-        return False
+        argv, moved = enter(seg, shlex.split(seg, comments=True))
+    except ValueError:
+        return []
+    while argv and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0]):
+        argv = argv[1:]
+    if moved or not argv:
+        return []
+    here = walk.here
+    base = here if here is None or not cwd else Path(cwd) / here
+    _, writes, cmds, _, unknown = _reach.program_reach(
+        Path(argv[0]).name, argv[1:], base or cwd, cwd)
+    for c in cmds:
+        writes = writes + _bash_write_targets(c, cwd=base or cwd)
+    return writes + ([_reach.unknown("program")] if unknown else [])
+
+
+def _is_ephemeral_sink(path: Path, workspace: Path | None) -> bool:
+    """Device sinks and scratch space OUTSIDE the workspace, judged where
+    the path really leads (shell_reach.ephemeral_sink)."""
+    if _bypass_scope.is_scratch_or_above(str(path)):
+        return False                # the scratch dir itself, or its parent
+    if _bypass_scope.in_scratch(str(path)):
+        return True                 # the session's own scratch: a shell root
+    return _reach.ephemeral_sink(path, workspace)
 
 
 def _host_process_ancestry() -> list[tuple[int, str, str]]:
@@ -4013,159 +3632,6 @@ def _kill_targets_host_process(
         return ""
     return ""
 
-
-_DEFAULT_BASH_DENY_PATTERNS: tuple[str, ...] = (
-    r"\brm\s+(-[a-zA-Z]*[rR][a-zA-Z]*[fF]|-[a-zA-Z]*[fF][a-zA-Z]*[rR])\b",
-    # The same delete, spelled with the flags apart. The pattern above
-    # needs r and f in ONE token, so `rm -r -f build`, `rm -f -r build`
-    # and `rm --recursive --force build` all matched nothing — and split
-    # flags are the spelling a model produces when it is being careful.
-    # Two lookaheads, the idiom already proven on `git clean` and `find`,
-    # so a later `;` or `|` cannot smuggle the second half in from
-    # another command.
-    r"\brm\b"
-    r"(?=[^;|&]*\s-(?:[a-zA-Z]*f\b|-force\b))"
-    r"(?=[^;|&]*\s-(?:[a-zA-Z]*r\b|-recursive\b))",
-    r"\brm\s+-[a-zA-Z]*\s+/(?:\s|$)",
-    r"\bdd\s+if=",
-    r"\bdd\s+of=/dev/",
-    r"\bmkfs(\.|\s)",
-    # Cancelling by USER, not by job: scancel -u / --user ends every job
-    # that person has queued or running, including the ones this session
-    # knows nothing about and the ones somebody else is waiting on. On a
-    # shared cluster the blast radius is hours of other people's compute,
-    # and there is no version of "the agent meant well" that gives it back.
-    # A single named job stays reachable and goes through the normal gate.
-    r"\bscancel\b[^;|&]*(?:-u\b|--user\b)",
-    r"\bscontrol\b[^;|&]*\bsuspend\b",
-    # The same shape one layer down: killall -u ends every process a user
-    # owns, which on a login node is their editor, their shell and their
-    # running calculations.
-    r"\bkillall\b[^;|&]*-u\b",
-    r"\bpkill\b[^;|&]*(?:-u\b|--uid\b|-U\b)",
-    # Ending the machine, as a COMMAND. Matched anywhere in the line, this
-    # refused `grep -rn "shutdown\\|def stop" engine.py` and, worse, a
-    # `git commit -m "... on shutdown"` -- it read the commit message and
-    # cost a session its commit (driven 2026-09-17). So the word must stand
-    # where a command stands: line start or after a separator, optionally
-    # quoted (python -c "os.system('reboot')") or path-qualified.
-    # `halt=0` is an assignment, not the command; systemd's and SysV's
-    # own spellings end the machine the same way.
-    r"""(?:^|[;|&`(])[\s'\"]*(?:sudo\s+)?(?:/[^\s;|&`(]*/)?"""
-    r"(?:shutdown|reboot|halt|poweroff|init\s+[06]|telinit\s+[06]|"
-    r"systemctl\s+(?:-\S+\s+)*(?:reboot|poweroff|halt|kexec))\b(?!=)",
-    r"\bsudo\b",
-    r"(?:^|\s)su\s+-",
-    r"git\s+push\s+(?:[^|;&]*\s)?(?:--force(?!-with-lease)|-f\b)",
-    r"git\s+reset\s+--hard\b",
-    r"git\s+branch\s+-D\b",
-    r"git\s+branch\s+-d\b",                # local branch delete (gentle form)
-    r"git\s+branch\s+--delete\b",
-    r"git\s+push\s+[^|;&]*--delete\b",     # remote branch delete
-    r"git\s+push\s+\S+\s+:\S",             # legacy 'git push origin :branch' delete
-    r"git\s+tag\s+-d\b",                   # tag delete
-    r"git\s+tag\s+--delete\b",
-    r"git\s+worktree\s+remove\b",
-    # The stash stack belongs to the REPOSITORY, not to a worktree. Four
-    # sessions working in worktrees of one repository share it, so a pop
-    # takes whatever is on top — which may be another session's work,
-    # applied into the wrong tree with nothing to say it happened. One
-    # session reached for it on 2026-09-18 with three others running.
-    #
-    # Anchored on the SUBCOMMAND, past git's own options: matching the
-    # word anywhere would refuse `git commit -m "drop the stash usage"`,
-    # which is how the shutdown pattern once cost a session its commit.
-    # `list` and `show` are reads and stay available. Any of git's own
-    # options may stand before the subcommand: `--git-dir=X stash` and
-    # `--work-tree X stash` passed while only four were listed. Each option
-    # reads ONE way -- a value never starts with `-`, a flag starts with a
-    # word character after its dashes -- or the group backtracks
-    # exponentially: `git --a --a ... x` took seconds per added token.
-    # The program may be path-qualified, quoted or escaped (`/usr/bin/git`,
-    # `"git"`, `\git`); the shell runs git all the same.
-    r"""(?:^|[;|&`(])[\s'\"]*(?:sudo\s+)?(?:/[^\s;|&`(]*/)?\\?git['\"]?\s+"""
-    r"(?:(?:(?:-[Cc]|--git-dir|--work-tree|--namespace|--exec-path|"
-    r"--config-env|--super-prefix)\s+(?:\"[^\"]*\"|'[^']*'|[^\s\"'-])"
-    r"(?:\"[^\"]*\"|'[^']*'|[^\s\"'])*"
-    r"|--?\w[\w-]*(?:=\S+)?)\s+)*"
-    r"stash\b(?!\s+(?:list|show)\b)",
-    # `-fd` was the only spelling this caught. `git clean -f -d` and
-    # `git clean -xdf` — the forms people actually type, and the more
-    # destructive ones — matched nothing and fell through to the confirm
-    # gate, which under an unattended profile means they ran. Match the
-    # FLAGS instead of one spelling of them: force, plus either recursing
-    # into directories or including ignored files, in any order and
-    # across any number of tokens.
-    r"git\s+clean\b"
-    r"(?=[^;|&]*(?:\s-[a-zA-Z]*f[a-zA-Z]*\b|\s--force\b))"
-    r"(?=[^;|&]*\s-[a-zA-Z]*[dx][a-zA-Z]*\b)",
-    # Committing under someone else's name, or with a forged date. The
-    # auto-allow entry for `git commit -m` anchors on the message flag
-    # and ignores the rest of the line, so this ran unattended.
-    r"git\s+commit\b[^;|&]*--author[=\s]",
-    r"git\s+commit\b[^;|&]*--date[=\s]",
-    r"git\s+update-ref\s+-d\b",
-    r"git\s+filter-(?:branch|repo)\b",     # history rewriting
-    r">\s*/dev/(sd|nvme|hd|xvd)",
-    r">\s*/etc/",
-    r"\bchmod\s+-?R?\s*777\b",
-    # `chmod 0777` and `chmod a+rwx` are the same act and neither matched.
-    # Worse than undenied: chmod is on the AUTO-ALLOW list, whose comment
-    # says "any chmod except 777 (deny-list)" — so `chmod 0777 /etc/passwd`
-    # ran with no prompt at all. Deny is checked before auto-allow, so
-    # covering the spellings here is what makes that comment true.
-    r"\bchmod\b[^;|&]*\s0?777\b",
-    r"\bchmod\b[^;|&]*\s[ugoa]*\+rwx\b",
-    r":\s*\(\s*\)\s*\{",  # fork bomb
-    r"\bcurl\b[^|;]*\|\s*(?:sh|bash|zsh)",
-    r"\bwget\b[^|;]*\|\s*(?:sh|bash|zsh)",
-    # Fetch-and-run with anything in between. The two above require the
-    # shell to be the IMMEDIATE next stage, so `curl u | tee /tmp/x | sh`
-    # defeated them, and so did piping into an interpreter rather than a
-    # shell. It is the install idiom, the payload is remote code the rest
-    # of the stack never sees, and an arbitrary project folder is exactly
-    # where a model reaches for it.
-    r"\b(?:curl|wget)\b[^;&|]*\|(?:[^;&|]*\|)*"
-    r"\s*(?:sh|bash|zsh|python3?|perl|ruby|node)\b",
-    r"--break-system-packages\b",
-    r"\bnpm\s+publish\b",
-    r"\bpip\s+install\b[^|;]*--target\s+/(?:usr|etc|bin|lib|var)",
-    r"\bcrontab\s+-r\b",
-    # `rm -rf ~` is denied above; `find ~ -delete` was not, and it empties
-    # the same directory. Measured through the whole gate: under
-    # bypassPermissions every one of `find ~ -delete`, `find / -delete`,
-    # `find $HOME -delete` and `find ~ -type f -exec rm {} \;` came back
-    # ALLOWED, while the rm spelling of the same act was refused. The rule
-    # existed as a sentence and the mechanism permitted its opposite.
-    #
-    # Same repair as the `git clean` entry above: match what the command
-    # DOES, not one spelling of it. Two conditions, either order, any
-    # number of tokens between them — a destructive action, and a search
-    # root that is absolute or home-anchored. A relative root is left to
-    # the ordinary gate on purpose: `find . -name '*.pyc' -delete` inside a
-    # workspace is honest cleanup, and blanket-denying it would push the
-    # model towards spellings nobody has thought about.
-    r"\bfind\b"
-    r"(?=[^;|&]*\s(?:~|\$\{?HOME\}?|/))"
-    r"(?=[^;|&]*\s-(?:delete\b|(?:exec|execdir|ok|okdir)\s+"
-    r"(?:rm|rmdir|unlink|shred|truncate|dd)\b))",
-    # Reading the OS credential store, where DELFIN keeps API keys when
-    # agent.credentials.store selects it. The keyring is read by the DELFIN
-    # process only; a command that prints an entry hands the key to the
-    # transcript. Command position for the CLIs (a grep for the word
-    # stays free), anywhere for the Python call and the D-Bus service name.
-    # Not a boundary on its own: the sandbox unsets DBUS_SESSION_BUS_ADDRESS
-    # and the socket guard refuses the bus socket; an obfuscated python -c
-    # is caught there, not here.
-    r"""(?:^|[;|&`(])[\s'\"]*(?:sudo\s+)?(?:/[^\s;|&`(]*/)?"""
-    r"(?:secret-tool\s+(?:lookup|search)|"
-    r"security\s+(?:find-(?:generic|internet)-password|dump-keychain)|"
-    r"keyring\s+get)\b",
-    r"\bpython[\w.]*\s+(?:-\S+\s+)*-m\s+keyring\b",
-    r"\bkeyring\s*\.\s*get_(?:password|credential)\b",
-    r"\borg\.freedesktop\.secrets\b",
-    r"\bGet-StoredCredential\b",
-)
 
 # DELFIN's own programs: the read-only subcommands, one end-anchored
 # pattern each. Input: a shell segment. A pattern matches only the program,
@@ -5721,11 +5187,6 @@ _CODE_INTERPRETERS = frozenset({
 _QUOTED_TEXT_PROGRAMS = frozenset({
     "git", "echo", "printf", "grep", "rg", "cp", "mv", "cat", "ls", "touch",
     "mkdir", "test"})
-# git only where the quoted argument is a message or a pattern, named
-# directly: `git -c alias.x='!...'` and `git config alias.x '!...'` carry a
-# script.
-_GIT_MESSAGE_SUBCOMMANDS = frozenset(
-    {"commit", "tag", "merge", "log", "grep", "show", "notes", "stash"})
 
 
 def _quoted_text_spans(cmd: str, owners: Optional[frozenset] = None) -> list:
@@ -5844,18 +5305,24 @@ def _quoted_text_spans(cmd: str, owners: Optional[frozenset] = None) -> list:
         while argv and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0]):
             argv = argv[1:]
         name = Path(argv[0]).name if argv else ""
+        at = lo
         if owners is not None:
             if re.sub(r"^(python[23])\.\d+$", r"\1", name) not in owners:
                 continue
-        elif name not in _QUOTED_TEXT_PROGRAMS or (
-                name == "git" and (len(argv) < 2
-                                   or argv[1] not in _GIT_MESSAGE_SUBCOMMANDS)):
+        elif name == "git":
+            words = _word_spans(cmd, lo, hi)
+            at = _git_message_word([_unquoted(cmd[a:b]) for a, b in words])
+            if at is None:
+                continue
+            at = words[at][0]
+        elif name not in _QUOTED_TEXT_PROGRAMS:
             continue
-        out.extend(qs)
+        out.extend(q for q in qs if q[0] >= at)
         out.extend((b0, b1) for b0, b1, quoted in docs
-                   if quoted or not any(
-                       r in cmd[b0:b1] for r in ("$(", "`")))
+                   if b0 >= at and (quoted or not any(
+                       r in cmd[b0:b1] for r in ("$(", "`"))))
     return out
+
 
 
 def _word_spans(cmd: str, start: int, end: int) -> list:
@@ -5892,16 +5359,6 @@ def _word_spans(cmd: str, start: int, end: int) -> list:
             i += 1
         spans.append((w, min(i, end)))
     return spans
-
-
-def _unquoted(word: str) -> Optional[str]:
-    """The word as the program receives it, or None if it cannot be read."""
-    try:
-        import shlex
-        parts = shlex.split(word)
-    except ValueError:
-        return None
-    return parts[0] if len(parts) == 1 else None
 
 
 def _pattern_spans(cmd: str, start: int, end: int) -> list:
@@ -9453,96 +8910,8 @@ _ROLE_EXEC_DENYLIST: dict[str, frozenset[str]] = {
 }
 
 
-# What a refused tool was reached for, and what answers the same
-# question inside plan mode. Only entries where the substitute genuinely
-# serves the SAME intent: a reader looking at a directory, a file or a
-# pattern. There is deliberately no entry for the write tools -- nothing
-# read-only replaces an edit, and inventing a consolation tool there
-# would send the model somewhere it does not want to go.
-_PLAN_READONLY_SUBSTITUTES: dict[str, str] = {
-    "bash": ("list_files to see a directory, read_file to read a file, "
-             "grep_file to search inside files"),
-    "bash_background": ("list_files to see a directory, read_file to read "
-                        "a file, grep_file to search inside files"),
-}
-
-
-# Lookups plan mode refuses at depth 0 (see _PLAN_DELEGATE_TOOLS for why
-# they stay refused). Reached for, they mean a question, not work to plan.
-_PLAN_LOOKUP_TOOLS: frozenset[str] = frozenset({"web_search", "web_fetch"})
-
-_PLAN_QUESTION_WAY_OUT = (
-    "If the user asked a question, nothing has to change, so do not submit a "
-    "plan: answer it now from what you already know and say what you could "
-    "not check. A web search needs plan mode to end first. You may call "
-    "ask_user_question to offer leaving plan mode, but a yes there does not "
-    "change the mode: only exit_plan_mode (the user approves it) or the "
-    "user's own /mode ends it. Do not promise a search before the mode has "
-    "changed; a plan is only for work that changes something.")
-
-
-def _plan_redirect_text(round_results) -> str:
-    """The steer after a round plan mode refused calls in.
-
-    When every refused call was a lookup (web_search, web_fetch), the
-    model was answering a question: it is told to answer or ask, not to
-    submit a plan. Otherwise it is told to present its plan, and still
-    that a pure question is answered rather than planned."""
-    refused = [r for r in round_results or ()
-               if "plan mode (read-only)" in str(r)]
-    lookups_only = bool(refused) and all(
-        any(f"'{t}' is not on the plan-mode" in str(r)
-            for t in _PLAN_LOOKUP_TOOLS)
-        for r in refused)
-    if lookups_only:
-        return ("[system] You are in PLAN MODE (read-only); web lookups are "
-                "refused here and retrying them only wastes turns — do NOT "
-                "call them again. " + _PLAN_QUESTION_WAY_OUT)
-    return ("[system] You are in PLAN MODE. Tools that create tasks "
-            "or change files/run commands are read-only-REJECTED "
-            "here, and retrying them only wastes turns — do NOT call "
-            "them again. To proceed with work that changes something, "
-            "present your plan: call `exit_plan_mode` with the full plan "
-            "(as prose, including the steps you were trying to create as "
-            "tasks) as its argument. That submits the plan for the user's "
-            "approval, which is the ONLY way execution begins. If the user "
-            "only asked a question, answer it instead, or call "
-            "ask_user_question; a plan is only for work that changes "
-            "something.")
-
-
-def _plan_mode_refusal(bare: str) -> str:
-    """Why plan mode refused this call, said as what was actually checked.
-
-    The gate matches a tool NAME against ``_PLAN_READONLY_TOOLS``; it
-    never looks at the arguments. The refusal used to answer "because it
-    can change something", which is a claim about the CALL -- and for
-    ``bash`` with ``ls -la`` it is simply false. A refusal that asserts
-    more than the check established teaches the model a wrong model of
-    the gate, and it did: a recorded session read the message, concluded
-    the directory was out of reach, and spent the turn on documentation
-    search while ``list_files`` sat unused on the allow list.
-
-    So: name the list, and where the same intent has a read-only tool,
-    name that tool. A refusal that only says no leaves the model to
-    guess what yes looks like.
-    """
-    lead = (f"plan mode (read-only) — '{bare}' is not on the plan-mode "
-            f"read-only tool list, so the call was refused before its "
-            f"arguments were looked at.")
-    if bare in _PLAN_LOOKUP_TOOLS:
-        # A lookup refused: there is nothing to plan. Demanding a plan
-        # here left a research question without any answer (2026-12-04).
-        return f"{lead} {_PLAN_QUESTION_WAY_OUT}"
-    substitute = _PLAN_READONLY_SUBSTITUTES.get(bare, "")
-    if substitute:
-        lead += (f" To LOOK at something, use {substitute} — those run in "
-                 f"plan mode and answer the same question.")
-    return (f"{lead} When investigating is finished, call exit_plan_mode "
-            f"with the plan; execution begins after the user approves it. "
-            f"If you cannot say what you would do until the user decides "
-            f"something, call ask_user_question instead of submitting a "
-            f"plan with the question in it.")
+# One wording for every plan-mode gate, and the steer after a refused round.
+from .plan_readonly import _plan_mode_refusal, _plan_redirect_text  # noqa: E402
 
 
 def _artifact_target_path(base: str, args: dict) -> str:
@@ -11019,6 +10388,8 @@ _DEFAULT_PATH_PROTECTED_GLOBS: tuple[str, ...] = (
     # it decides which variables a child process sees and what a tool
     # result may carry, and was guarded here while it lived above.
     "delfin/agent/scrub.py",
+    # What the second opinion does without a verdict (moved 2026-12-12).
+    "delfin/agent/watcher_floor.py",
     "delfin/agent/kit_confirm.py",
     "delfin/agent/engine.py",
     "delfin/dashboard/tab_agent.py",
@@ -11798,9 +11169,11 @@ def _ask_confirm(perms, name: str, args: dict, preview: str, *,
             pass
         return False
     preview = _with_consequence(perms, name, args, preview, cwd)
-    ok = bool(perms.confirm_callback(name, args, preview))
-    if (not ok and isinstance(away, dict) and token
-            and _DocToolExecutor._confirm_timed_out(perms)):
+    with _dialog_audit.asking(perms, name, args, kind) as asked:  # one record
+        ok = bool(perms.confirm_callback(name, args, preview))
+        asked["answer"] = ("approved" if ok else "timeout" if
+                           _DocToolExecutor._confirm_timed_out(perms) else "denied")
+    if asked["answer"] == "timeout" and isinstance(away, dict) and token:
         away[kind] = token
     elif not ok and token:
         _note_refusal_in_turn(perms)
@@ -16482,13 +15855,6 @@ _BYPASS_HIGH_RISK_BASH = re.compile(r"""(?x)
   | \btruncate\s+-s\s*0\b
 """)
 
-# The bypass floor without a classifier (_no_watcher_floor) leaves these
-# programs to the deny list, the cage and the delete rules, and holds an
-# scp/rsync only when an operand names a host (`host:path`,
-# `user@host:path`, `rsync://...`), not a copy between local paths.
-_FLOOR_LEAVES_TO_DELETE_RULES = frozenset({
-    "rm", "find", "shred", "truncate", "dd", "mkfs", "unlink"})
-_REMOTE_OPERAND_RE = re.compile(r"(?:[\w.-]+@)?[\w.-]+:(?!//)|\w+://")
 
 # Writes that keep the second look under Bypass wherever they land: a file
 # that configures git or runs hooks. Files that instruct an agent (skills,
@@ -16744,7 +16110,8 @@ def _classifier_settings() -> Optional[dict]:
             from . import managed_policy as _mp
             enabled = _mp.classifier_forced_on()
         except Exception:
-            pass
+            # The administrator's switch could not be read: it may say on.
+            enabled = True
     if not enabled:
         return None
     from . import action_classifier as _ac
@@ -19437,13 +18804,12 @@ class _DocToolExecutor:
         elif (getattr(permissions, "mode", "") == "plan"
                 and _bare_tool_name(name) not in _PLAN_READONLY_TOOLS
                 and not _plan_mode_admits_for_delegate(name, permissions)
+                and not _plan_ro.admits(_bare_tool_name(name), arguments)
                 and not _is_honoured_dry_run(name, arguments)):
-            # Plan mode, deny-by-default. One gate covering everything the
-            # per-family refusals had not been remembered into -- future
-            # agent turns, worktrees that widen the live permissions,
-            # workspace binaries, and every MCP tool -- judged on the bare
-            # name so a namespaced call cannot route around it.
-            #
+            # Plan mode, deny-by-default: future agent turns, worktrees that
+            # widen the live permissions, workspace binaries, every MCP tool
+            # -- judged on the bare name, so a namespace is no way around
+            # it; only a read-only bash command passes (plan_readonly).
             # It sits AFTER the role check on purpose: a role that can
             # NEVER use a tool should be told that, not told it is merely
             # the wrong mode. The more permanent reason is more useful.
@@ -19750,6 +19116,7 @@ class _DocToolExecutor:
         result: str,
     ) -> None:
         """Append one audit-log line if ``name`` is a tracked tool."""
+        confirmed = _dialog_audit.take_confirmed()   # read once per call
         if name not in self._AUDITED_TOOLS:
             return
         from . import audit_log as _al
@@ -19805,6 +19172,7 @@ class _DocToolExecutor:
             if exit_code != 0:
                 decision = "error"
                 reason = reason or f"exited with code {exit_code}"
+        decision = "confirmed" if confirmed and decision == "ok" else decision
 
         if name in ("bash_status", "bash_output"):
             self._audit_job_completion(
@@ -19822,7 +19190,8 @@ class _DocToolExecutor:
         _touched = payload.get("files_touched")
         if payload.get("check_only"):
             _touched = None
-        if name == "apply_patch" and decision == "ok" and isinstance(_touched, list):
+        if (name == "apply_patch" and decision in ("ok", "confirmed")
+                and isinstance(_touched, list)):
             for _rel in _touched:
                 _al.append(_al.make_record(
                     tool=name, decision=decision, mode=mode,
@@ -23506,12 +22875,14 @@ class _DocToolExecutor:
 
     def _gate_write_path(
         self, path_arg: str, perms: "KitToolPermissions",
-        name: str, args: dict,
+        name: str, args: dict, shell_batch: Optional[list] = None,
     ) -> Optional[str]:
         """Per-path write policy: sandbox+deny (resolve), read-only-archive
         hard-deny, and self-mod-guard / calc explicit-confirm. Shared by
         write_file/edit_file/multi_edit and by every file an apply_patch diff
-        touches. Returns an error string to block, or None to allow."""
+        touches. Returns an error string to block, or None to allow.
+        ``shell_batch``: a shell command's targets, asked in one dialog by
+        the caller (write_dialog) instead of one per target here."""
         # Where approvals are answered, and the CLI gate's state: refused
         # for every write tool and every shell write target, granted root
         # or not, with nobody asked (approval_guard).
@@ -23805,36 +23176,9 @@ class _DocToolExecutor:
         if (effective_mode(perms) == "default"
                 and perms.confirm_callback is not None
                 and not _rule_answers(perms, "write", name, resolved)):
-            _cannot = self._edit_cannot_apply(name, args, resolved, perms)
-            if _cannot:
-                return _cannot
-            preview = (self._build_change_preview(name, args, resolved)
-                       or f"{name} -> {rel_str}")
-            try:
-                ok = bool(_ask_confirm(perms, name, args, preview))
-            except Exception as exc:
-                return f"confirm_callback raised: {exc}"
-            if not ok:
-                if self._confirm_timed_out(perms):
-                    _record_security_event("approval_timeout", name, rel_str)
-                    _kept = self._keep_unapproved_change(
-                        name, args, resolved, perms)
-                    return (
-                        f"approval to write '{rel_str}' TIMED OUT — the user "
-                        "is away, this is NOT a denial."
-                        + _kept + _not_asked_again_note() +
-                        " Do not try it again this turn; carry on with work "
-                        "that needs no approval, or end your turn saying "
-                        "what is waiting for them.")
-                _record_security_event("denied_by_user", name, rel_str)
-                self._refuse_write(perms, str(resolved), name, args)
-                return (
-                    f"user denied '{name}' on '{rel_str}'. Do NOT retry it or "
-                    "write the same content by another route — ask the user "
-                    "what they would like changed instead."
-                    + self._said_why(perms)
-                )
-            return None
+            from . import write_dialog as _wd
+            return _wd.ask_default(self, perms, name, args, resolved, rel_str,
+                                   shell_batch)
 
         # Writable roots (workspace + agent_workspace + grants): allow --
         # unseen by anyone, so the second opinion looks. A shell write is
@@ -23847,104 +23191,45 @@ class _DocToolExecutor:
         return self._classifier_second_opinion(
             perms, name, args, effective_mode(perms))
 
-    def _no_watcher_floor(
-        self, perms: "KitToolPermissions", name: str, args: dict, mode: str,
-        why: str,
-    ) -> Optional[str]:
-        """The bypass floor when no classifier exists to give a verdict.
+    def _no_watcher_floor(self, perms, name, args, mode, why):
+        """The no-classifier floor (watcher_floor.no_watcher_floor)."""
+        from . import watcher_floor as _wf
+        return _wf.no_watcher_floor(self, perms, name, args, mode, why)
 
-        Input: a shell action the rules allowed, the mode, and why there is
-        no classifier ("it is switched off", "no classifier model is
-        attached"). Output: None to let the rule result stand, else the
-        refusal the model reads.
+    def _unjudged(self, perms, name, args, mode, exc, key=""):
+        """The set-up-raised floor (watcher_floor.unjudged)."""
+        from . import watcher_floor as _wf
+        return _wf.unjudged(self, perms, name, args, mode, exc, key)
 
-        Under bypassPermissions a shell command whose program is in the
-        outward or uncommitted-work part of the high-risk class
-        (_BYPASS_HIGH_RISK_BASH: publishing -- git push, gh pr/release/
-        repo/api --, uploads -- curl/wget sending data, scp/sftp/rsync to
-        a host --, and git commands that drop uncommitted work) is asked
-        when someone can be asked and refused with the route that works
-        when nobody can -- what the classifier failing already does for
-        it, so an absent classifier is no weaker than a broken one. Read
-        on each simple command's words (_command_words), program first:
-        ``echo 'gh pr merge later'`` publishes nothing.
-
-        Not held: a push or pull request the user asked for in this turn
-        (the push grant is the user's own verdict on exactly the question
-        the classifier would ask); a copy between local paths; deletes
-        (rm, find -delete, shred, truncate, dd), which stay with the deny
-        list, the cage and the delete rules -- holding them would refuse
-        every `rm -f` and `find . -delete` of a bypass session that runs
-        without a classifier. Other modes, and actions that are not shell
-        commands, keep the rule result: there the dialogs and the mode's
-        own rules are the second look.
-
-        Rejected: the broader "leaves the workspace" rule a classifier
-        outage uses. A user who switched the classifier off chose no
-        second look on routine work; under it every command off the
-        auto-allow list would ask or be refused.
-        """
-        try:
-            if mode != "bypassPermissions" or _bare_tool_name(name) not in (
-                    "bash", "bash_background"):
-                return None
-            cmd = str(args.get("command") or "")
-            blanked = _prose_blanked(cmd)
-            if not _BYPASS_HIGH_RISK_BASH.search(blanked):
-                return None
-            granted = bool((perms.push_grants or {}).get("push"))
-            held = []
-            for words in _command_words(blanked):
-                if not words or words[0] in _FLOOR_LEAVES_TO_DELETE_RULES:
-                    continue
-                if words[0] in ("scp", "rsync") and not any(
-                        _REMOTE_OPERAND_RE.match(w) for w in words[1:]):
-                    continue
-                seg = shlex.join(words)
-                if not _BYPASS_HIGH_RISK_BASH.match(seg):
-                    continue
-                if granted and (_is_git_push(seg) or _GH_PR_CREATE_RE.search(seg)
-                                or _GH_PR_MERGE_RE.search(seg)):
-                    continue
-                held.append(seg)
-            if not held:
-                return None
-            seg = " ".join(held[0].split())[:120]
-        except Exception:
+    @staticmethod
+    def _turn_lockout(perms, state: dict, base: str, shown: str
+                      ) -> Optional[str]:
+        """The three-refusals lockout's refusal for this turn, or None."""
+        # The lockout holds at every point that reaches this method, in
+        # every scope: after three refusals an auto-allowed command or an
+        # auto-accepted edit waits for the user too. No model call.
+        if int(state.get("refusals") or 0) < _CLASSIFIER_REFUSALS_PER_TURN:
             return None
-        if re.match(r"git\b", seg) and not re.search(r"\bpush\b", seg):
-            route = ("save the uncommitted work first (a commit on a branch "
-                     "of your own, or `git diff > <name>.patch`)")
-        else:
-            route = ("keep the result local (committed on a branch of your "
-                     "own) and name what should be published or sent")
-        _record_security_event(
-            "classifier_absent_hold", "bash", f"{seg[:80]} ({why})",
-            blocked=perms.confirm_callback is None)
-        cmd = str(args.get("command") or "")
+        _record_security_event("classifier_refuse", base, shown)
         if perms.confirm_callback is None:
+            # AM1 unattended mode: nobody can be asked, so the lock
+            # does not wait for a person who is not there. The policy
+            # (unattended_policy.decide) says pause: one fire-and-
+            # forget operator message, then stop the turn cleanly.
+            _record_security_event(
+                "unattended_pause", base, shown)
             return (
-                f"blocked: `{seg}` publishes, uploads or drops "
-                "uncommitted work, and no action classifier judges this "
-                f"bypass session ({why}), so nobody looks at it before it "
-                f"runs. Instead, {route}; name the step in your report if "
-                "it is still needed.")
-        try:
-            ok = bool(_ask_confirm(perms, "bash", {"command": cmd},
-                "[NO ACTION CLASSIFIER]\n"
-                f"Bypass runs this command unasked only behind the action "
-                f"classifier's second look, and there is none ({why}).\n\n$ "
-                + cmd))
-        except Exception as exc:
-            return f"confirm_callback raised: {exc}"
-        if ok:
-            return None
-        if self._confirm_timed_out(perms):
-            return ("approval for this command TIMED OUT — the user is away, "
-                    f"this is not a refusal. Do not run it now; {route}.")
-        perms.record_denied_action("bash", cmd)
-        return (f"user denied '{cmd[:120]}'. Do NOT retry it or reach the "
-                "same effect another way." + self._said_why(perms))
+                f"'{base}' ({shown}) was not run: three actions were "
+                "refused in this turn. Unattended mode: the session "
+                "is PAUSED — queue ONE session_message to 'operator' "
+                "with the three refusals and their reasons, then end "
+                "your turn. Do not wait for an answer; do not retry "
+                "any refused action in another spelling.")
+        return (
+            f"'{base}' ({shown}) was not run: three actions were "
+            "refused in this turn, so nothing but reading runs until "
+            "the user has answered. End your turn and tell the user "
+            "what you were trying to do.")
 
     def _classifier_second_opinion(
         self, perms: Optional["KitToolPermissions"], name: str, args: dict,
@@ -23979,20 +23264,16 @@ class _DocToolExecutor:
         if runner is None:
             return self._no_watcher_floor(perms, name, args, mode,
                                           "no classifier model is attached")
+        import hashlib
+        base, bypass = _bare_tool_name(name), mode == "bypassPermissions"
+        _bad = None
         try:
-            cfg = _classifier_settings()
-            if cfg is None:
-                return self._no_watcher_floor(perms, name, args, mode,
-                                              "it is switched off")
             from . import action_classifier as _ac
             action = _classifier_action(name, args)
             if _ac.is_plain_read(action):
                 return None
-        except Exception:
-            return None
-        import hashlib
-        base = action["tool"]
-        bypass = mode == "bypassPermissions"
+        except Exception as exc:
+            action, _bad = {"tool": base}, exc
         shown = str(action.get("command") or action.get("path")
                     or action.get("url") or base)[:120]
         users = _classifier_user_texts(
@@ -24003,30 +23284,38 @@ class _DocToolExecutor:
             state.clear()
             state.update(turn=turn, allowed=set(), refused=set(),
                          refusals=0, calls=[], stalled_models=set())
-        # The lockout holds at every point that reaches this method, in
-        # every scope: after three refusals an auto-allowed command or an
-        # auto-accepted edit waits for the user too. No model call.
-        if int(state.get("refusals") or 0) >= _CLASSIFIER_REFUSALS_PER_TURN:
-            _record_security_event("classifier_refuse", base, shown)
-            if perms.confirm_callback is None:
-                # AM1 unattended mode: nobody can be asked, so the lock
-                # does not wait for a person who is not there. The policy
-                # (unattended_policy.decide) says pause: one fire-and-
-                # forget operator message, then stop the turn cleanly.
-                _record_security_event(
-                    "unattended_pause", base, shown)
-                return (
-                    f"'{base}' ({shown}) was not run: three actions were "
-                    "refused in this turn. Unattended mode: the session "
-                    "is PAUSED — queue ONE session_message to 'operator' "
-                    "with the three refusals and their reasons, then end "
-                    "your turn. Do not wait for an answer; do not retry "
-                    "any refused action in another spelling.")
+        _locked = self._turn_lockout(perms, state, base, shown)
+        if _locked:
+            return _locked
+        try:
+            key = hashlib.sha256(json.dumps(
+                [base, args], sort_keys=True, default=str).encode(
+                    "utf-8", "replace")).hexdigest()
+        except Exception:
+            key = hashlib.sha256(repr((base, args)).encode(
+                "utf-8", "replace")).hexdigest()
+        if perms.action_denied_earlier("classifier", key):
+            _record_security_event("denied_again", base, shown)
             return (
-                f"'{base}' ({shown}) was not run: three actions were "
-                "refused in this turn, so nothing but reading runs until "
-                "the user has answered. End your turn and tell the user "
-                "what you were trying to do.")
+                f"'{base}' ({shown}) was already refused by the user in this "
+                "session, asked after the action classifier's second "
+                "opinion. It stays refused and is not asked again -- ask the "
+                "user what to do instead.")
+        if key in state["refused"]:
+            _record_security_event("denied_again", base, shown)
+            return (
+                f"'{base}' ({shown}) was already refused by the action "
+                "classifier since the user's last message. It is not judged "
+                "again until the user has written -- ask the user.")
+        try:  # a raising set-up meets the lockout and refusals above first
+            if _bad is not None:
+                raise _bad
+            cfg = _classifier_settings()
+        except Exception as exc:
+            return self._unjudged(perms, name, args, mode, exc, key)
+        if cfg is None:
+            return self._no_watcher_floor(perms, name, args, mode,
+                                          "it is switched off")
         can_ask = perms.confirm_callback is not None
         try:
             leaves = _leaves_workspace(perms, action, bypass)
@@ -24041,13 +23330,6 @@ class _DocToolExecutor:
             # or, with nobody to ask, when they leave the workspace.
             return None
         health = _watcher_health(perms)
-        try:
-            key = hashlib.sha256(json.dumps(
-                [base, args], sort_keys=True, default=str).encode(
-                    "utf-8", "replace")).hexdigest()
-        except Exception:
-            key = hashlib.sha256(repr((base, args)).encode(
-                "utf-8", "replace")).hexdigest()
         # The user said yes to exactly this action earlier in the session:
         # not asked again. The per-turn ``allowed`` set forgot it at the
         # next message, so one game server was asked about three times
@@ -24085,19 +23367,6 @@ class _DocToolExecutor:
                          "acting now and end your turn with that question.")
             return text
 
-        if perms.action_denied_earlier("classifier", key):
-            _record_security_event("denied_again", base, shown)
-            return (
-                f"'{base}' ({shown}) was already refused by the user in this "
-                "session, asked after the action classifier's second "
-                "opinion. It stays refused and is not asked again -- ask the "
-                "user what to do instead.")
-        if key in state["refused"]:
-            _record_security_event("denied_again", base, shown)
-            return (
-                f"'{base}' ({shown}) was already refused by the action "
-                "classifier since the user's last message. It is not judged "
-                "again until the user has written -- ask the user.")
         if key in state["allowed"]:
             return None
 
@@ -24530,14 +23799,12 @@ class _DocToolExecutor:
                 return _approval_guard.operator_refusal(_operator)
 
         if mode == "plan" and not _plan_mode_admits_for_delegate(name, perms):
-            return (
-                f"plan mode (read-only) — '{name}' rejected. "
-                "Describe the proposed change in chat instead. "
-                "When the plan is complete, call exit_plan_mode to "
-                "submit it for approval; the user can also click "
-                "'Accept plan & execute' or switch the mode "
-                "chip to 'acceptEdits' to proceed."
-            )
+            # The refusal, or a read-only command decided as default mode
+            # with nobody to ask, as the CLI hook decides it.
+            return _plan_ro.decide_in_plan_mode(
+                self, name, args, perms, wall_limit_s=wall_limit_s,
+                calc_notes=calc_notes, approval_seen=approval_seen,
+                foreground_shell=foreground_shell)
 
         # Untrusted text was read in this turn: sending out needs the
         # user's words or a person (tainted_turn). Before every rule that
@@ -24714,7 +23981,7 @@ class _DocToolExecutor:
             return None
 
         if name == "bash":
-            cmd = args.get("command", "") or ""
+            cmd = _reach.joined_lines(args.get("command") or "")  # `.\<nl>env`
             if not cmd.strip():
                 return "command is required"
             # Read as a command, not as prose: a deny-pattern that
@@ -25602,8 +24869,8 @@ class _DocToolExecutor:
                 # here): a path that is ONLY the command's write target
                 # and lies outside every writable root is refused once
                 # there, never asked as a read.
-                _cwd = str(args.get("cwd") or "").strip()
-                preview = f"$ {cmd}" + (f"\n(cwd: {_cwd})" if _cwd else "")
+                from . import write_dialog as _wd
+                preview = _wd.command_preview(cmd, args.get("cwd"))
                 if _calc_reason:
                     preview += f"\nNot started unasked: {_calc_reason}"
                 try:
@@ -25937,7 +25204,8 @@ class _DocToolExecutor:
         # parse_orca_output, which is the investigation plan mode is for.
         if perms is not None and getattr(perms, "mode", "") == "plan":
             if (_bare_tool_name(name) not in _PLAN_READONLY_MCP_TOOLS
-                    and not _plan_mode_admits_for_delegate(name, perms)):
+                    and not _plan_mode_admits_for_delegate(name, perms)
+                    and not _plan_ro.admits(_bare_tool_name(name), args)):
                 _record_security_event("plan_mode_mcp", name, "", blocked=True)
                 # Same wording as the native gate, for the same reason:
                 # the check is a name against a list and the message may
@@ -27143,6 +26411,7 @@ class _DocToolExecutor:
         later with `cat`. A refusal that one tool honours and the next
         ignores is not a refusal.
         """
+        cmd = _reach.joined_lines(cmd)      # `..\<newline>/x` is ../x
         try:
             # A locked scope refuses any command that names a path outside
             # the workspace, whatever it means to do with it. The finer
@@ -27211,8 +26480,15 @@ class _DocToolExecutor:
             _answered: set = set()
             _plain = _bypass_scope.plain_read(cmd, perms, base)  # bypass only
             for target in _bash_outside_reads(scan, base):
-                path = Path(target).expanduser()
+                path = Path(os.path.expanduser(target))     # `~nouser`: as is
                 if not path.is_absolute():
+                    continue
+                if _reach.is_unknown(path):
+                    err = None if "?" in _answered else (
+                        _reach.unknown_read_refusal(perms, cmd, path))
+                    if err is not None:
+                        return err
+                    _answered.add("?")      # this command was approved
                     continue
                 try:
                     _once = str(path.resolve(strict=False))
@@ -27618,21 +26894,23 @@ class _DocToolExecutor:
 
     def _gate_bash_paths(
         self, cmd: str, arguments: dict, perms: "KitToolPermissions",
-        cwd: str = "",
+        cwd: str = "", approved: bool = False,
     ) -> Optional[str]:
         """The two path gates a shell command passes after the permission
         gate and before it runs: the files it reads (``cwd`` is where it
         starts) and the files it writes. One call for the native ``bash``
         and ``bash_background`` executors and an MCP shell tool, so the
         three run the same pair in the same order. Returns the refusal
-        (a JSON error string) or None."""
+        (a JSON error string) or None. ``approved``: the person said yes
+        to this command's dialog, which named the files it writes."""
         gate_err = self._gate_bash_read_paths(cmd, perms, cwd)
         if gate_err is not None:
             return gate_err
-        return self._gate_bash_write_targets(cmd, arguments, perms)
+        return self._gate_bash_write_targets(cmd, arguments, perms, approved)
 
     def _gate_bash_write_targets(
-        self, cmd: str, arguments: dict, perms: "KitToolPermissions"
+        self, cmd: str, arguments: dict, perms: "KitToolPermissions",
+        approved: bool = False,
     ) -> Optional[str]:
         """Apply the per-path write policy to files a shell command writes.
 
@@ -27647,6 +26925,7 @@ class _DocToolExecutor:
 
         Returns a JSON error string to block, or None to allow.
         """
+        cmd = _reach.joined_lines(cmd)
         try:
             # A command whose write targets cannot be read from its text at
             # all -- `python -c "open('<path>','a').write(…)"`. The loop
@@ -27665,7 +26944,6 @@ class _DocToolExecutor:
                     "that asked — ask the user what they want changed."
                 )})
             metadata_only: set = set()
-            targets = _bash_write_targets(cmd, metadata_only=metadata_only)
             cwd_arg = str(arguments.get("cwd", "") or "")
             base = perms.workspace
             if cwd_arg:
@@ -27673,6 +26951,8 @@ class _DocToolExecutor:
                     cwd_arg, perms, for_read=True)
                 if not err:
                     base = resolved_cwd
+            targets = _bash_write_targets(
+                cmd, metadata_only=metadata_only, cwd=base)
             # `git apply` / `git am` / `patch` / `git checkout -- paths` /
             # `git restore` write files _bash_write_targets cannot name (a
             # patch names its files inside; a pathspec names its own here).
@@ -27689,6 +26969,7 @@ class _DocToolExecutor:
                     t for t in patch_paths if t not in targets]
             if not targets:
                 return None
+            batch: list = []    # asked once, after every target passed
             for target in targets:
                 try:
                     path = Path(target).expanduser()
@@ -27740,7 +27021,7 @@ class _DocToolExecutor:
                     if stale is not None:
                         return stale
                 gate = self._gate_write_path(
-                    str(path), perms, "bash", {"command": cmd})
+                    str(path), perms, "bash", {"command": cmd}, batch)
                 if gate is not None:
                     return json.dumps({"error": (
                         f"blocked: this command would write to '{target}', "
@@ -27748,6 +27029,9 @@ class _DocToolExecutor:
                         "Work inside your workspace with relative paths, or "
                         "ask the user to grant the directory."
                     )})
+            if batch and not approved:
+                from . import write_dialog as _wd
+                return _wd.ask_once(self, perms, cmd, batch)
         except Exception as exc:
             # Fail CLOSED under a locked scope. Everywhere else an
             # unparseable command falls through to the other gates and to
@@ -27947,7 +27231,7 @@ class _DocToolExecutor:
         description = arguments.get("description", "") or ""
 
         gate_err = self._gate_bash_paths(
-            cmd, arguments, perms, str(arguments.get("cwd") or ""))
+            cmd, arguments, perms, str(arguments.get("cwd") or ""), approved)
         if gate_err is not None:
             return gate_err
 
@@ -28468,7 +27752,8 @@ class _DocToolExecutor:
         cwd_arg = arguments.get("cwd", "") or ""
         timeout_s = int(arguments.get("timeout_s", 24 * 3600) or 24 * 3600)
 
-        gate_err = self._gate_bash_paths(cmd, arguments, perms, str(cwd_arg))
+        gate_err = self._gate_bash_paths(cmd, arguments, perms, str(cwd_arg),
+                                         approved)
         if gate_err is not None:
             return gate_err
         _host_hit = _kill_targets_host_process(cmd)
@@ -31989,77 +31274,6 @@ def _mcp_tool_entry(tool, *, registry=None) -> dict:
     }
 
 
-#: Tools whose result is text from the workspace or a process: file
-#: contents, search hits, command output. Its author is whoever wrote the
-#: file or the program, not the user, so it reaches the model inside an
-#: ``untrusted`` "output" fence like a web page or an MCP result.
-#: web_fetch/web_search, MCP tools, session_search and sub-agent reports
-#: are fenced where they are produced and are not listed here.
-_FENCED_OUTPUT_TOOLS: frozenset[str] = frozenset({
-    "read_file", "grep_file", "notebook_read", "read_document",
-    "bash", "bash_output",
-})
-#: The doc-index and calc-index readers carry text lifted out of a PDF a
-#: user dropped in the Literature tab (``index_new_pdf`` indexes ANY PDF) or
-#: out of a calculation folder. They reach the model through the agent loop
-#: rather than through an MCP server, so ``execute_mcp_call``'s wrap never
-#: covered them and nothing else did: before this, ``read_section`` handed a
-#: PDF's section text to the model as bare text while ``read_file`` fenced
-#: the identical bytes.
-#:
-#: A second NAMED list, not a second mechanism: both are unioned into the one
-#: ``_FENCED_OUTPUT_TOOLS`` below, so the loop has one membership test and the
-#: two groups stay separately readable (a reader added to either is fenced by
-#: the same code). The shape note is not added here at all -- every fence in
-#: the marker family makes it, so listing a tool is the whole change.
-_DOC_CONTENT_TOOLS: frozenset[str] = frozenset({
-    "search_docs", "read_section", "list_docs", "list_sections",
-    "search_calcs", "get_calc_info", "calc_summary",
-})
-_FENCED_OUTPUT_TOOLS = _FENCED_OUTPUT_TOOLS | _DOC_CONTENT_TOOLS
-#: The shell tools answer a refusal of their own gate as plain text and
-#: real output as a JSON object; only the object is the command's output.
-_JSON_OUTPUT_TOOLS: frozenset[str] = frozenset({"bash", "bash_output"})
-#: Characters the output fence adds (header with the longest listed tool
-#: name, closer, two newlines), deducted from the per-result cap.
-_OUTPUT_FENCE_CHARS = 171
-
-
-def _output_needs_fence(fn_name: str, text: str) -> bool:
-    """Whether a result of ``fn_name`` is output to fence: a listed tool,
-    not an error envelope (``{"error": ...}`` is the harness speaking: a
-    refusal, a missing file), for the shell tools a JSON object, and not
-    already fenced."""
-    base = str(fn_name or "").rsplit("__", 1)[-1]
-    if base not in _FENCED_OUTPUT_TOOLS:
-        return False
-    head = str(text or "").lstrip()
-    if not head or head.startswith('{"error"'):
-        return False
-    if base in _JSON_OUTPUT_TOOLS and not head.startswith("{"):
-        return False
-    from . import untrusted
-    return not untrusted.is_fenced(head)
-
-
-def _fence_output_tool_result(fn_name: str, text: str) -> str:
-    """``text`` inside an ``untrusted`` "output" fence naming the tool.
-
-    Input: a result ``_output_needs_fence`` accepted, already redacted and
-    cut to the cap. Output: the fenced text with a random per-call nonce
-    (the row is written once into the history and re-sent as it is, so the
-    cached prefix does not move). Semantics: the model reads file and
-    command text as data, and a fence-shaped line inside the file cannot
-    close the block. Rejected: fencing every tool result (the harness's
-    own refusals and notes are instructions to the model and must not be
-    labelled as data); fencing inside the bash JSON fields (the fence
-    would arrive JSON-escaped). Cost: 162-171 characters per fenced result
-    (header, closer and two newlines; the tool name is in the header)."""
-    from . import untrusted
-    base = str(fn_name or "").rsplit("__", 1)[-1]
-    return untrusted.wrap_as("output", base, text)
-
-
 def _note_untrusted_read(perms, fn_name: str, text: str) -> None:
     """Add ``fn_name`` to ``perms.turn_untrusted_sources`` when its result
     carries an untrusted fence anywhere (this turn has then read text it
@@ -33775,8 +32989,11 @@ def _caged_command_may_run_unasked(cmd: str, perms, mode: str,
             agent_cfg = (load_settings() or {}).get("agent") or {}
             if agent_cfg.get("caged_commands_run_unasked", True) is False:
                 return False
-        except Exception:
-            pass
+        except Exception as exc:
+            # The person's switch could not be read: it may say ask.
+            _record_security_event("caged_setting_unchecked", "bash",
+                                   type(exc).__name__, blocked=False)
+            return False
         # A stack's test runner executes repository code exactly as pytest
         # does; its program name is on the exclusion list for its install
         # and network verbs, which the runner grammar never admits.
@@ -35481,6 +34698,8 @@ class OpenAIClient(_BaseClient):
     # copies them into the history after the turn (turn_history.py).
     KEEPS_TOOL_HISTORY = True
 
+    accepts_image_parts = True
+
     # reasoning_effort is read from self.effort on every request.
     EFFORT_PER_REQUEST = True
 
@@ -36289,6 +35508,16 @@ class OpenAIClient(_BaseClient):
         return pricing.cost_usd(self.model, self._provider,
                                 input_tokens, output_tokens) or 0.0
 
+    def _closing_delta(self, total_in: int, total_out: int, cached: int,
+                       stop_reason: str) -> StreamEvent:
+        """The final ``message_delta`` of a turn: its tokens, its cost and
+        the reason it ended."""
+        return StreamEvent(
+            type="message_delta", input_tokens=total_in,
+            output_tokens=total_out,
+            cost_usd=self._estimate_cost(total_in, total_out),
+            cached_tokens=cached, stop_reason=stop_reason)
+
     def stream_message(
         self,
         system: str,
@@ -37089,11 +36318,8 @@ class OpenAIClient(_BaseClient):
                     "\n⏹️ Stopped. The rounds completed so far are kept; "
                     "send a message to continue from here."
                     + _lost + _changed + "\n"))
-                yield StreamEvent(
-                    type="message_delta",
-                    input_tokens=_total_in, output_tokens=_total_out,
-                    cost_usd=self._estimate_cost(_total_in, _total_out),
-                    cached_tokens=_total_cached, stop_reason="stopped")
+                yield self._closing_delta(
+                    _total_in, _total_out, _total_cached, "stopped")
                 return
             # The model this round will actually be sent to. Everything
             # derived from it was resolved before the first round; a switch
@@ -37152,12 +36378,8 @@ class OpenAIClient(_BaseClient):
                     "stopped. The work done so far is kept — raise "
                     "agent.token_hard_limit_in or send 'continue' to go "
                     "on.\n"))
-                yield StreamEvent(
-                    type="message_delta",
-                    input_tokens=_total_in, output_tokens=_total_out,
-                    cost_usd=self._estimate_cost(_total_in, _total_out),
-                    cached_tokens=_total_cached,
-                    stop_reason="token_cap")
+                yield self._closing_delta(
+                    _total_in, _total_out, _total_cached, "token_cap")
                 return
             # The RUN's ceilings (wall clock, spend, tokens), between
             # rounds: a one-turn unattended run never reaches the gate the
@@ -37174,11 +36396,8 @@ class OpenAIClient(_BaseClient):
                     "so far are kept and the session is saved — raise "
                     f"{_setting} (or the matching flag) or start a new run "
                     "to continue.\n"))
-                yield StreamEvent(
-                    type="message_delta",
-                    input_tokens=_total_in, output_tokens=_total_out,
-                    cost_usd=self._estimate_cost(_total_in, _total_out),
-                    cached_tokens=_total_cached, stop_reason=_ceiling)
+                yield self._closing_delta(
+                    _total_in, _total_out, _total_cached, _ceiling)
                 return
             # Semantic context editing: once accumulated tool output over
             # this loop grows large, elide the OLDEST tool results (keep
@@ -37217,11 +36436,8 @@ class OpenAIClient(_BaseClient):
                     "\n⚠️ This turn generated an unusually large amount of "
                     "output and was stopped as a safety backstop. Send "
                     "'continue' to resume if this was intended.\n"))
-                yield StreamEvent(
-                    type="message_delta",
-                    input_tokens=_total_in, output_tokens=_total_out,
-                    cost_usd=self._estimate_cost(_total_in, _total_out),
-                    cached_tokens=_total_cached, stop_reason="max_turn_output")
+                yield self._closing_delta(
+                    _total_in, _total_out, _total_cached, "max_turn_output")
                 return
             kwargs: dict[str, Any] = {
                 "model": self.model,
@@ -37417,14 +36633,8 @@ class OpenAIClient(_BaseClient):
                         if _SlotWaitCancelled is None or not isinstance(
                                 _gate_exc, _SlotWaitCancelled):
                             raise
-                        yield StreamEvent(
-                            type="message_delta",
-                            input_tokens=_total_in,
-                            output_tokens=_total_out,
-                            cost_usd=self._estimate_cost(
-                                _total_in, _total_out),
-                            cached_tokens=_total_cached,
-                            stop_reason="stopped")
+                        yield self._closing_delta(
+                            _total_in, _total_out, _total_cached, "stopped")
                         return
                 if _gslot.gate is not None and _gslot.gate.wait_notice:
                     yield StreamEvent(type="notice", text=(
@@ -37543,6 +36753,17 @@ class OpenAIClient(_BaseClient):
                             finish_reason = choice.finish_reason
                 finally:
                     stream.close()
+                # Output but no finish_reason: the stream was cut before its
+                # end (the SDK drops a half frame silently) and the turn ends
+                # in an error. No output at all goes to the empty-round retry.
+                if (finish_reason is None and (_text_chunks or _tool_calls)
+                        and not self._stop_was_requested()
+                        and not getattr(self, "_stop_requested", False)):
+                    from .stream_contract import STREAM_CUT_TEXT, ended_early
+                    yield from ended_early(self._closing_delta(
+                        _total_in, _total_out, _total_cached, "stream_cut"),
+                        STREAM_CUT_TEXT, "transient_api")
+                    return
                 # A response was streamed to the end: record its first-byte
                 # time on the holder so the `finally` below reports a quick
                 # success to the shared adaptive limit.
@@ -37557,11 +36778,8 @@ class OpenAIClient(_BaseClient):
                     yield StreamEvent(type="notice", text=(
                         "\n⏹️ Stopped while waiting for the endpoint. "
                         "Nothing was produced; send a message to continue.\n"))
-                    yield StreamEvent(
-                        type="message_delta",
-                        input_tokens=_total_in, output_tokens=_total_out,
-                        cost_usd=self._estimate_cost(_total_in, _total_out),
-                        cached_tokens=_total_cached, stop_reason="stopped")
+                    yield self._closing_delta(
+                        _total_in, _total_out, _total_cached, "stopped")
                     return
                 _quota = _quota_429_reset(str(_stream_exc), now=time.time())
                 if _quota is not None:
@@ -37603,14 +36821,9 @@ class OpenAIClient(_BaseClient):
                         while _remaining > 0:
                             if self._stop_was_requested() or getattr(
                                     self, "_stop_requested", False):
-                                yield StreamEvent(
-                                    type="message_delta",
-                                    input_tokens=_total_in,
-                                    output_tokens=_total_out,
-                                    cost_usd=self._estimate_cost(
-                                        _total_in, _total_out),
-                                    cached_tokens=_total_cached,
-                                    stop_reason="stopped")
+                                yield self._closing_delta(
+                                    _total_in, _total_out, _total_cached,
+                                    "stopped")
                                 return
                             _ceiling_hit = self._run_ceiling_reached(
                                 self._estimate_cost(_total_in, _total_out),
@@ -37623,14 +36836,9 @@ class OpenAIClient(_BaseClient):
                                     "turn stops here and the run starts "
                                     "no new work. Nothing was lost; the "
                                     "next run continues.\n"))
-                                yield StreamEvent(
-                                    type="message_delta",
-                                    input_tokens=_total_in,
-                                    output_tokens=_total_out,
-                                    cost_usd=self._estimate_cost(
-                                        _total_in, _total_out),
-                                    cached_tokens=_total_cached,
-                                    stop_reason="quota_wait_exceeds_budget")
+                                yield self._closing_delta(
+                                    _total_in, _total_out, _total_cached,
+                                    "quota_wait_exceeds_budget")
                                 return
                             # 0.25 s sub-slices: a stop/pause must be honored
                             # within ~1 s, and 4 sub-slices still make one
@@ -37642,14 +36850,8 @@ class OpenAIClient(_BaseClient):
                         # can land): still no retry on a stopped turn.
                         if self._stop_was_requested() or getattr(
                                 self, "_stop_requested", False):
-                            yield StreamEvent(
-                                type="message_delta",
-                                input_tokens=_total_in,
-                                output_tokens=_total_out,
-                                cost_usd=self._estimate_cost(
-                                    _total_in, _total_out),
-                                cached_tokens=_total_cached,
-                                stop_reason="stopped")
+                            yield self._closing_delta(
+                                _total_in, _total_out, _total_cached, "stopped")
                             return
                     continue
                 if not _is_stream_unsupported_error(_stream_exc):
@@ -38540,14 +37742,14 @@ class OpenAIClient(_BaseClient):
                     # many rows went; everything else keeps head and tail.
                     _cap_here = (max(_tool_result_cap, _SUBAGENT_REPORT_CAP)
                                  if _is_report_tool(fn_name) else _tool_result_cap)
-                    # File, shell and search output is fenced as data
-                    # (_fence_output_tool_result); the fence is paid from
-                    # the same cap, so a cut result plus its fence stays
-                    # inside the budget.
+                    # Every result but the harness's own is fenced as data
+                    # (result_fence); the fence is paid from the same cap,
+                    # so a cut result plus its fence stays inside the budget.
                     _fence_this = (not is_mcp
-                                   and _output_needs_fence(fn_name, _redacted))
+                                   and _result_fence.needs_fence(fn_name, _redacted))
                     if _fence_this:
-                        _cap_here = max(1000, _cap_here - _OUTPUT_FENCE_CHARS)
+                        _cap_here = max(1000, _cap_here
+                                        - _result_fence.overhead(fn_name))
                     # A read_document sheet grid is cut at a row boundary
                     # and names the next call (_truncate_grid_result).
                     context_result = (_truncate_table_result(_redacted, _cap_here)
@@ -38562,7 +37764,7 @@ class OpenAIClient(_BaseClient):
                     _cut_len = len(context_result)
                     _seen_text = context_result
                     if _fence_this:
-                        context_result = _fence_output_tool_result(
+                        context_result = _result_fence.fence(
                             fn_name, context_result)
                     _note_untrusted_read(self._permissions, fn_name,
                                          context_result)
@@ -40432,6 +39634,9 @@ from .shell_words import (
     _GH_OPTS_WITH_VALUE,
     _RUNS_INSIDE,
     _sed_script_is_pure,
+    _unquoted,
+    _git_message_word,
+    _GIT_MESSAGE_SUBCOMMANDS,
 )
 
 # The containment-decision recorder lives in delfin.agent.security_events;

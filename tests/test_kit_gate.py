@@ -381,11 +381,14 @@ def test_plan_mode_blocks_write(workspace):
 
 
 def test_plan_mode_blocks_bash(workspace):
+    """A command that changes something is refused; a read-only form such
+    as ``ls`` runs (plan_readonly.admits)."""
     perms = KitToolPermissions(workspace=workspace, mode="plan")
     err = _gate(perms, "bash",
-                {"command": "ls", "description": "list"})
+                {"command": "touch x", "description": "create"})
     assert err is not None
     assert "plan" in err.lower()
+    assert _gate(perms, "bash", {"command": "ls", "description": "list"}) is None
 
 
 # ---------------------------------------------------------------------------

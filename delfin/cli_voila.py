@@ -1685,9 +1685,8 @@ def main(argv=None):
         # line in a shell file for good, so nothing ever exports it and
         # the old `if _exported:` never looked.
         #
-        # Do it rather than ask for it: an exported key goes into the
-        # 0600 store and the export is commented out, with a copy of the
-        # file kept. Only what could not be decided is left to say.
+        # Said in one line, never asked: the move is the person's command
+        # (`delfin-agent credentials take-exported`).
         _done = _process_guard.put_exported_keys_away(_exported)
         if _done:
             print(_done, file=sys.stderr)

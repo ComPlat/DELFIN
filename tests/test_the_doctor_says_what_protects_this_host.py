@@ -39,7 +39,7 @@ def test_an_exported_key_is_named_never_shown(monkeypatch):
     r = D.check_no_exported_key()
     assert r.status == D.MISSING and "KIT_TOOLBOX_API_KEY" in r.detail
     assert "value-that-must-not-appear" not in r.detail + r.fix_hint
-    assert "credentials set" in r.fix_hint
+    assert "credentials take-exported" in r.fix_hint
     monkeypatch.delenv("KIT_TOOLBOX_API_KEY")
     for name in PG.PROVIDER_KEYS:
         monkeypatch.delenv(name, raising=False)

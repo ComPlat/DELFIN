@@ -94,9 +94,9 @@ def test_provider_keys_are_removed_from_the_bash_environment(monkeypatch):
 
 def test_the_environment_a_command_needs_survives(monkeypatch):
     """Scrubbing that breaks ordinary work would be reverted within a week."""
-    monkeypatch.setenv("PATH_KEEPER", "keep")
+    monkeypatch.setenv("XTBPATH", "keep")
     env = A._scrubbed_bash_env()
-    for name in ("PATH", "HOME", "PATH_KEEPER"):
+    for name in ("PATH", "HOME", "XTBPATH"):
         assert name in env, name
 
 
