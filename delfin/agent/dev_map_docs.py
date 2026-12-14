@@ -34,10 +34,11 @@ DOC_PATH = "docs/ARCHITECTURE_CORE.md"
 #: list: ``_redact_tool_result`` now lives in delfin/agent/scrub.py, which
 #: the mapper does not measure, and ``_scrubbed_bash_env`` stays in
 #: api_client only as the call that hands the scrubber the scratch dir.
+#: ``_ShellDirWalk`` left the list on 2026-12-12 for shell_walk.py.
 CANDIDATES = [
     ("shell_sandbox.py", "bash analysis", [
         "_bash_isolation_argv", "_bash_outside_reads", "_bash_write_targets",
-        "_ShellDirWalk", "_SedBody"]),
+        "_SedBody"]),
     ("permissions.py", "the permission decision", [
         "KitToolPermissions", "_LocalProjectConsent", "_GateRound"]),
     ("messages.py", "message normalisation", [

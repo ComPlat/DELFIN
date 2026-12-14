@@ -90,8 +90,6 @@ The names that make a module stateful, with the write that proves it (first one 
 | `_ENDPOINT_TTFT_S` | mutable-container | `delfin/agent/api_client.py` | `delfin/agent/api_client.py:15233` |
 | `_ROSTER_TRIED_AT` | rebound-global | `delfin/agent/api_client.py` | `delfin/agent/api_client.py:15926` |
 | `_MCP_WITHHELD_REPORTED` | mutable-container | `delfin/agent/api_client.py` | `delfin/agent/api_client.py:30985` |
-| `_FENCED_OUTPUT_TOOLS` | rebound-global | `delfin/agent/api_client.py` | `delfin/agent/api_client.py:31137` |
-| `_FENCED_OUTPUT_TOOLS` | rebound-global | `delfin/agent/api_client.py` | `delfin/agent/api_client.py:31137` |
 | `_doc_executor` | singleton | `delfin/agent/api_client.py` | `delfin/agent/api_client.py:31347` |
 
 (26 further stateful names are in the JSON report.)
@@ -117,7 +115,6 @@ Test files that patch ANY private attribute on each module, which is the populat
 | `delfin/agent/api_client.py` | `_bash_isolation_argv` | 0 / 1 / 0 | 2 / 37 / 0 | 13 |
 | `delfin/agent/api_client.py` | `_bash_outside_reads` | 0 / 1 / 0 | 0 / 5 / 0 | 0 |
 | `delfin/agent/api_client.py` | `_bash_write_targets` | 0 / 13 / 0 | 2 / 8 / 0 | 0 |
-| `delfin/agent/api_client.py` | `_ShellDirWalk` | 0 / 0 / 0 | 0 / 0 / 0 | 0 |
 | `delfin/agent/api_client.py` | `_SedBody` | 0 / 0 / 0 | 0 / 0 / 0 | 0 |
 | `delfin/agent/api_client.py` | `KitToolPermissions` | 5 / 294 / 3 | 1 / 220 / 0 | 0 |
 | `delfin/agent/api_client.py` | `_LocalProjectConsent` | 0 / 0 / 0 | 0 / 0 / 0 | 0 |
@@ -189,7 +186,8 @@ Rules every step obeys:
    the cage builders), so `scrub` imports nothing from `api_client`. Pin:
    `tests/test_the_scrubbers_hold_through_the_dispatch.py`.
 2. **`delfin/agent/shell_sandbox.py` — bash analysis.** `_bash_outside_reads`,
-   `_bash_write_targets`, `_bash_isolation_argv`, `_ShellDirWalk`, `_SedBody`.
+   `_bash_write_targets`, `_bash_isolation_argv`, `_SedBody` (`_ShellDirWalk`
+   moved first, to `delfin/agent/shell_walk.py`).
    Pure functions over argv/text. Measured fan-in is smaller than a grep
    suggests and the difference matters: `_bash_isolation_argv` has 3 product
    files that reach it (`boundaries`, `cli_gate`, `api_client` itself) and
