@@ -1841,7 +1841,8 @@ the machine when it is not this one) and how old it is.
 Attention events can also go to your paired phone. This is off by default;
 `agent.attention.messenger: true` in your own settings file switches it on
 (a shared defaults file cannot). The messenger then sends each event once
-to the owner's verified phone, as a notice of three lines and nothing else:
+to every verified phone of the owner, as a notice of three lines and nothing
+else:
 
 ```
 DELFIN: security alert

@@ -43,9 +43,10 @@ class Daemon:
         self.sent = []
         self.fail = False
         self.silent = False
+        self.dead = set()
 
     async def send_chat(self, chat, text):
-        if self.fail:
+        if self.fail or chat in self.dead:
             raise ConnectionError("SimpleX connection closed")
         if self.silent:
             # Answers, but confirms no sent item.
@@ -406,6 +407,36 @@ def test_the_handed_out_set_is_bounded(rig, monkeypatch):
         attention.emit_attention("security_alert", title=str(n))
     assert len(door.ask({"cmd": "notices"})["notices"]) == 5
     assert len(door.bridge._notices_out) == 3
+
+
+def test_every_verified_phone_of_the_owner_gets_the_notice(rig):
+    """Two phones of the owner: both get each notice, once. "12" sorts
+    before "7" as a string; neither is "the" phone."""
+    rooms, daemon, _door, home = rig
+    _settings(home, messenger=True)
+    store.save("12")
+    assert [cid for cid, _ in store.phones("", verified_only=True)] == ["12", "7"]
+    eid = attention.emit_attention("security_alert", title="watchpost: new alert")
+    assert _look(rooms) == 1
+    assert sorted(chat for chat, _ in daemon.sent) == ["@12", "@7"]
+    assert len({text for _, text in daemon.sent}) == 1 and eid in daemon.sent[0][1]
+    assert _stored(eid)["delivered"] == ["messenger"]
+    assert _look(rooms) == 0 and len(daemon.sent) == 2
+    # One phone cannot be reached: the other still gets it, and it is not
+    # sent there again at the next look.
+    daemon.dead = {"@12"}
+    second = attention.emit_attention("run_failed", title="Job 12 failed")
+    assert _look(rooms) == 1
+    assert [chat for chat, text in daemon.sent if second in text] == ["@7"]
+    assert _stored(second)["delivered"] == ["messenger"]
+    assert _look(rooms) == 0
+    # A phone that is no longer verified gets nothing.
+    daemon.dead = set()
+    store.revoke_contact("12", by="test")
+    assert [cid for cid, _ in store.phones("", verified_only=True)] == ["7"]
+    third = attention.emit_attention("run_failed", title="Job 13 failed")
+    assert _look(rooms) == 1
+    assert [chat for chat, text in daemon.sent if third in text] == ["@7"]
 
 
 def _notices(daemon):

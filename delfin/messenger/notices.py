@@ -3,9 +3,9 @@
 The agent side decides WHAT is due (``agent.attention.messenger`` and its
 filter, delfin.agent.attention.messenger_outbox) and hands fixed short
 texts (a line per kind, host, id -- never an event's own text) through the
-bridge's ``notices`` command. This step decides WHERE they go: the owner's
-first verified phone of the gateway's own pairing store, through the
-gateway's one ``send`` and its checks. No address comes from an
+bridge's ``notices`` command. This step decides WHERE they go: every
+verified phone of the owner in the gateway's own pairing store, each
+through the gateway's one ``send`` and its checks. No address comes from an
 event.
 
 A notice is NOT authenticated: the inbox behind it is a file every process
@@ -75,11 +75,11 @@ def _left(rooms, now: float) -> int:
 
 
 async def _to_phones(rooms, text: str) -> tuple[bool, str]:
-    """``text`` to the owner's first verified phone, with the
+    """``text`` to every verified phone of the owner, each with the
     gateway's own checks. Output: whether at least one phone got it (a
     sent item's id came back), and the last failure ('' for none)."""
     got, failure = False, ''
-    for cid in rooms._phones(OWNER)[:1]:
+    for cid in rooms._phones(OWNER):
         chat = '@' + cid
         if not rooms.paired() or not rooms._may_send(chat):
             continue
