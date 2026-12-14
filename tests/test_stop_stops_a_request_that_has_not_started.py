@@ -9,6 +9,8 @@ and the stream loop ends the turn as stopped instead of retrying.
 
 from __future__ import annotations
 
+import re
+
 import inspect
 import threading
 import time
@@ -68,7 +70,10 @@ def test_the_stream_loop_ends_stopped_before_it_would_retry():
     window = src[i:src.index("_is_transient_api_error(", i) + 30]
     assert "if self._stop_was_requested():" in window
     assert window.index("if self._stop_was_requested():") < window.index("_is_transient_api_error(")
-    assert 'stop_reason="stopped"' in window
+    # The closing delta is built in one place (_closing_delta); the stop
+    # path names its reason there.
+    assert ('stop_reason="stopped"' in window
+            or re.search(r'_closing_delta\([^)]*"stopped"\)', window))
 
 
 def test_the_base_client_stop_is_still_a_no_op():

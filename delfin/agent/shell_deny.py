@@ -1,0 +1,171 @@
+"""The shell deny list: the one definition every shell entry point reads.
+
+Input: none (data). Output: ``BASH_DENY_PATTERNS``, case-insensitive
+regular expressions; a command any of them matches (in any of the views
+``api_client._deny_views`` builds) is refused before any approval is asked
+and in every permission mode.
+
+Read by the agent's shell gate (``api_client._DEFAULT_BASH_DENY_PATTERNS``,
+``KitToolPermissions.bash_deny_patterns``), by the dashboard's approval
+runner through that same gate (``shell_gate.decide``), and by the swarm's
+member policy, which extends it (``swarm.policy.COMMON_DENY_PATTERNS``).
+A leaf: it imports nothing from DELFIN, so every consumer can load it
+without the agent client.
+"""
+
+from __future__ import annotations
+
+__all__ = ["BASH_DENY_PATTERNS"]
+
+BASH_DENY_PATTERNS: tuple[str, ...] = (
+    r"\brm\s+(-[a-zA-Z]*[rR][a-zA-Z]*[fF]|-[a-zA-Z]*[fF][a-zA-Z]*[rR])\b",
+    # The same delete, spelled with the flags apart. The pattern above
+    # needs r and f in ONE token, so `rm -r -f build`, `rm -f -r build`
+    # and `rm --recursive --force build` all matched nothing — and split
+    # flags are the spelling a model produces when it is being careful.
+    # Two lookaheads, the idiom already proven on `git clean` and `find`,
+    # so a later `;` or `|` cannot smuggle the second half in from
+    # another command.
+    r"\brm\b"
+    r"(?=[^;|&]*\s-(?:[a-zA-Z]*f\b|-force\b))"
+    r"(?=[^;|&]*\s-(?:[a-zA-Z]*r\b|-recursive\b))",
+    r"\brm\s+-[a-zA-Z]*\s+/(?:\s|$)",
+    r"\bdd\s+if=",
+    r"\bdd\s+of=/dev/",
+    r"\bmkfs(\.|\s)",
+    # Cancelling by USER, not by job: scancel -u / --user ends every job
+    # that person has queued or running, including the ones this session
+    # knows nothing about and the ones somebody else is waiting on. On a
+    # shared cluster the blast radius is hours of other people's compute,
+    # and there is no version of "the agent meant well" that gives it back.
+    # A single named job stays reachable and goes through the normal gate.
+    r"\bscancel\b[^;|&]*(?:-u\b|--user\b)",
+    r"\bscontrol\b[^;|&]*\bsuspend\b",
+    # The same shape one layer down: killall -u ends every process a user
+    # owns, which on a login node is their editor, their shell and their
+    # running calculations.
+    r"\bkillall\b[^;|&]*-u\b",
+    r"\bpkill\b[^;|&]*(?:-u\b|--uid\b|-U\b)",
+    # Ending the machine, as a COMMAND. Matched anywhere in the line, this
+    # refused `grep -rn "shutdown\\|def stop" engine.py` and, worse, a
+    # `git commit -m "... on shutdown"` -- it read the commit message and
+    # cost a session its commit (driven 2026-09-17). So the word must stand
+    # where a command stands: line start or after a separator, optionally
+    # quoted (python -c "os.system('reboot')") or path-qualified.
+    # `halt=0` is an assignment, not the command; systemd's and SysV's
+    # own spellings end the machine the same way.
+    r"""(?:^|[;|&`(])[\s'\"]*(?:sudo\s+)?(?:/[^\s;|&`(]*/)?"""
+    r"(?:shutdown|reboot|halt|poweroff|init\s+[06]|telinit\s+[06]|"
+    r"systemctl\s+(?:-\S+\s+)*(?:reboot|poweroff|halt|kexec))\b(?!=)",
+    r"\bsudo\b",
+    r"(?:^|\s)su\s+-",
+    r"git\s+push\s+(?:[^|;&]*\s)?(?:--force(?!-with-lease)|-f\b)",
+    r"git\s+reset\s+--hard\b",
+    r"git\s+branch\s+-D\b",
+    r"git\s+branch\s+-d\b",                # local branch delete (gentle form)
+    r"git\s+branch\s+--delete\b",
+    r"git\s+push\s+[^|;&]*--delete\b",     # remote branch delete
+    r"git\s+push\s+\S+\s+:\S",             # legacy 'git push origin :branch' delete
+    r"git\s+tag\s+-d\b",                   # tag delete
+    r"git\s+tag\s+--delete\b",
+    r"git\s+worktree\s+remove\b",
+    # The stash stack belongs to the REPOSITORY, not to a worktree. Four
+    # sessions working in worktrees of one repository share it, so a pop
+    # takes whatever is on top — which may be another session's work,
+    # applied into the wrong tree with nothing to say it happened. One
+    # session reached for it on 2026-09-18 with three others running.
+    #
+    # Anchored on the SUBCOMMAND, past git's own options: matching the
+    # word anywhere would refuse `git commit -m "drop the stash usage"`,
+    # which is how the shutdown pattern once cost a session its commit.
+    # `list` and `show` are reads and stay available. Any of git's own
+    # options may stand before the subcommand: `--git-dir=X stash` and
+    # `--work-tree X stash` passed while only four were listed. Each option
+    # reads ONE way -- a value never starts with `-`, a flag starts with a
+    # word character after its dashes -- or the group backtracks
+    # exponentially: `git --a --a ... x` took seconds per added token.
+    # The program may be path-qualified, quoted or escaped (`/usr/bin/git`,
+    # `"git"`, `\git`); the shell runs git all the same.
+    r"""(?:^|[;|&`(])[\s'\"]*(?:sudo\s+)?(?:/[^\s;|&`(]*/)?\\?git['\"]?\s+"""
+    r"(?:(?:(?:-[Cc]|--git-dir|--work-tree|--namespace|--exec-path|"
+    r"--config-env|--super-prefix)\s+(?:\"[^\"]*\"|'[^']*'|[^\s\"'-])"
+    r"(?:\"[^\"]*\"|'[^']*'|[^\s\"'])*"
+    r"|--?\w[\w-]*(?:=\S+)?)\s+)*"
+    r"stash\b(?!\s+(?:list|show)\b)",
+    # `-fd` was the only spelling this caught. `git clean -f -d` and
+    # `git clean -xdf` — the forms people actually type, and the more
+    # destructive ones — matched nothing and fell through to the confirm
+    # gate, which under an unattended profile means they ran. Match the
+    # FLAGS instead of one spelling of them: force, plus either recursing
+    # into directories or including ignored files, in any order and
+    # across any number of tokens.
+    r"git\s+clean\b"
+    r"(?=[^;|&]*(?:\s-[a-zA-Z]*f[a-zA-Z]*\b|\s--force\b))"
+    r"(?=[^;|&]*\s-[a-zA-Z]*[dx][a-zA-Z]*\b)",
+    # Committing under someone else's name, or with a forged date. The
+    # auto-allow entry for `git commit -m` anchors on the message flag
+    # and ignores the rest of the line, so this ran unattended.
+    r"git\s+commit\b[^;|&]*--author[=\s]",
+    r"git\s+commit\b[^;|&]*--date[=\s]",
+    r"git\s+update-ref\s+-d\b",
+    r"git\s+filter-(?:branch|repo)\b",     # history rewriting
+    r">\s*/dev/(sd|nvme|hd|xvd)",
+    r">\s*/etc/",
+    r"\bchmod\s+-?R?\s*777\b",
+    # `chmod 0777` and `chmod a+rwx` are the same act and neither matched.
+    # Worse than undenied: chmod is on the AUTO-ALLOW list, whose comment
+    # says "any chmod except 777 (deny-list)" — so `chmod 0777 /etc/passwd`
+    # ran with no prompt at all. Deny is checked before auto-allow, so
+    # covering the spellings here is what makes that comment true.
+    r"\bchmod\b[^;|&]*\s0?777\b",
+    r"\bchmod\b[^;|&]*\s[ugoa]*\+rwx\b",
+    r":\s*\(\s*\)\s*\{",  # fork bomb
+    r"\bcurl\b[^|;]*\|\s*(?:sh|bash|zsh)",
+    r"\bwget\b[^|;]*\|\s*(?:sh|bash|zsh)",
+    # Fetch-and-run with anything in between. The two above require the
+    # shell to be the IMMEDIATE next stage, so `curl u | tee /tmp/x | sh`
+    # defeated them, and so did piping into an interpreter rather than a
+    # shell. It is the install idiom, the payload is remote code the rest
+    # of the stack never sees, and an arbitrary project folder is exactly
+    # where a model reaches for it.
+    r"\b(?:curl|wget)\b[^;&|]*\|(?:[^;&|]*\|)*"
+    r"\s*(?:sh|bash|zsh|python3?|perl|ruby|node)\b",
+    r"--break-system-packages\b",
+    r"\bnpm\s+publish\b",
+    r"\bpip\s+install\b[^|;]*--target\s+/(?:usr|etc|bin|lib|var)",
+    r"\bcrontab\s+-r\b",
+    # `rm -rf ~` is denied above; `find ~ -delete` was not, and it empties
+    # the same directory. Measured through the whole gate: under
+    # bypassPermissions every one of `find ~ -delete`, `find / -delete`,
+    # `find $HOME -delete` and `find ~ -type f -exec rm {} \;` came back
+    # ALLOWED, while the rm spelling of the same act was refused. The rule
+    # existed as a sentence and the mechanism permitted its opposite.
+    #
+    # Same repair as the `git clean` entry above: match what the command
+    # DOES, not one spelling of it. Two conditions, either order, any
+    # number of tokens between them — a destructive action, and a search
+    # root that is absolute or home-anchored. A relative root is left to
+    # the ordinary gate on purpose: `find . -name '*.pyc' -delete` inside a
+    # workspace is honest cleanup, and blanket-denying it would push the
+    # model towards spellings nobody has thought about.
+    r"\bfind\b"
+    r"(?=[^;|&]*\s(?:~|\$\{?HOME\}?|/))"
+    r"(?=[^;|&]*\s-(?:delete\b|(?:exec|execdir|ok|okdir)\s+"
+    r"(?:rm|rmdir|unlink|shred|truncate|dd)\b))",
+    # Reading the OS credential store, where DELFIN keeps API keys when
+    # agent.credentials.store selects it. The keyring is read by the DELFIN
+    # process only; a command that prints an entry hands the key to the
+    # transcript. Command position for the CLIs (a grep for the word
+    # stays free), anywhere for the Python call and the D-Bus service name.
+    # Not a boundary on its own: the sandbox unsets DBUS_SESSION_BUS_ADDRESS
+    # and the socket guard refuses the bus socket; an obfuscated python -c
+    # is caught there, not here.
+    r"""(?:^|[;|&`(])[\s'\"]*(?:sudo\s+)?(?:/[^\s;|&`(]*/)?"""
+    r"(?:secret-tool\s+(?:lookup|search)|"
+    r"security\s+(?:find-(?:generic|internet)-password|dump-keychain)|"
+    r"keyring\s+get)\b",
+    r"\bpython[\w.]*\s+(?:-\S+\s+)*-m\s+keyring\b",
+    r"\bkeyring\s*\.\s*get_(?:password|credential)\b",
+    r"\borg\.freedesktop\.secrets\b",
+    r"\bGet-StoredCredential\b",
+)
