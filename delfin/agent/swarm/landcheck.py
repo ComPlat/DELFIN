@@ -225,16 +225,16 @@ LEDGER_ANCHORS = (
 
 #: Where a surviving mutant BLOCKS the landing: a path check, a permission or
 #: gate decision, key or secret handling, or a cage argument. Comparable, not
-#: identical, to ``swarm.spec.PROTECTED_GLOBS``: that list is the write-scope
-#: frame (a spec may not claim those files), this one is "a test must notice a
-#: change here", which also covers the cage and the secret redaction. A path
-#: ending in ``/`` covers the package.
+#: identical, to ``swarm.spec.PROTECTED_GLOBS`` (the write scope a spec may not
+#: claim); this one is "a test must notice a change here", so it also covers
+#: the cage and the secret redaction. A path ending in ``/`` covers a package.
 SECURITY_RELEVANT_MODULES: tuple[str, ...] = (
     "delfin/agent/sandbox.py",              # the path allow/deny decisions
     "delfin/agent/permission_rules.py",     # the permission decisions
     "delfin/agent/approval_guard.py",       # the approval gates
     "delfin/agent/api_client.py",           # the self-modification guard, keys
     "delfin/agent/scrub.py",                # child env and tool-result redaction
+    "delfin/agent/watcher_floor.py",        # the watcher with no verdict
     "delfin/agent/web_tools.py",            # egress, the untrusted text path
     "delfin/agent/swarm/branch_cage.py",    # the cage's arguments and env
     "delfin/agent/swarm/member_files.py",   # the walk that refuses links
@@ -2647,7 +2647,7 @@ def _measure(wt, base: str, result: dict, *, timeout: int, cap: float,
         """
         if not tests:
             return {}
-        got = caged_pytest(land.PYCI, Path(tree), list(tests), tag=tag,
+        got = caged_pytest(land.test_python(wt), Path(tree), list(tests), tag=tag,
                            limit=limit)
         missing = [n for n in expect if not subtree_case(got, n)]
         if missing:

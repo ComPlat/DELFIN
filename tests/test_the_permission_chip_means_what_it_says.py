@@ -195,29 +195,29 @@ def test_a_write_outside_every_root_is_still_refused(scene):
 # ---------------------------------------------------------------------------
 #
 # Found by the live probes, not by reading: under Bypass the agent read a
-# real file outside every granted root with no prompt — through an MCP
-# shell, whose arguments belong to the server so no path check runs on
-# them. `read_file` on the very same path DID ask. Which of the two the
-# model happened to reach for decided whether the user saw a dialog.
+# real file outside every granted root with no prompt through an MCP shell,
+# while `read_file` on the very same path asked. Which tool the model
+# reached for decided whether the user saw a dialog; the two must agree.
 #
-# First resolved toward "bypass skips every question", which let a Bypass
-# session read anything the account could. Reversed by the user (2026-10-09):
-# "bypass does not mean it may walk into everything and read it -- otherwise
-# the working directory would be pointless." Bypass now skips the questions
-# about work INSIDE the roots; reading outside is asked in every rung, and
-# the MCP shell is held by the same bash read gate, so the two tools agree
-# by both asking.
+# History: 2026-10-09 to 2026-12-12 every rung asked before an outside
+# read. Since 2026-12-12 Bypass reads outside the roots without a question
+# (bypass_scope.reads_anywhere) -- after the secret globs, process files,
+# masked directories and the user's own refusals, and never for a swarm
+# member, whose cage decides what it sees. read_file and the shell agree
+# by both reading; the lower rungs still ask.
 
-def test_bypass_asks_before_reading_outside(scene):
+def test_bypass_reads_outside_without_asking(scene, monkeypatch):
+    monkeypatch.delenv("DELFIN_SWARM_RUN", raising=False)
     build, _ws, _arc = scene
     perms, broker = build("all_free")
     outside = Path(tempfile.mkdtemp(prefix="chip-far-")) / "note.txt"
     outside.write_text("CONTENT-OUTSIDE-EVERY-ROOT\n")
-    _doc_executor.execute("read_file", {"path": str(outside)}, perms)
-    assert broker.asked, "Bypass read outside the roots without asking"
+    out = _doc_executor.execute("read_file", {"path": str(outside)}, perms)
+    assert "CONTENT-OUTSIDE-EVERY-ROOT" in out and not broker.asked
 
 
-def test_bypass_asks_before_a_shell_looks_outside(scene):
+def test_bypass_read_file_and_the_shell_agree_outside(scene, monkeypatch):
+    monkeypatch.delenv("DELFIN_SWARM_RUN", raising=False)
     build, _ws, _arc = scene
     far = Path(tempfile.mkdtemp(prefix="chip-far-sh-"))
     (far / "note.txt").write_text("CONTENT-OUTSIDE-EVERY-ROOT\n")
@@ -225,62 +225,48 @@ def test_bypass_asks_before_a_shell_looks_outside(scene):
                 f"ls {far}"):
         perms, broker = build("all_free")
         _run("bash", {"command": cmd}, perms)
-        assert broker.asked, f"Bypass ran {cmd!r} without asking"
+        assert not broker.asked, f"Bypass asked before {cmd!r}"
 
 
-def test_nobody_answering_is_not_a_refusal_in_bypass(scene):
-    """An expired dialog means "not now": the agent carries on in its
-    workspace and may ask again later. Only an explicit no closes the
-    path for the session."""
+def test_a_swarm_member_in_bypass_still_asks_outside(scene, monkeypatch):
+    monkeypatch.setenv("DELFIN_SWARM_RUN", "chip")
     build, _ws, _arc = scene
-    perms, _broker = build("all_free")
-
-    class _Away(_Broker):
-        def callback(self, *args, **kwargs):
-            self.asked.append(args[0] if args else kwargs)
-            self.last_timed_out = True
-            return False
-
-    away = _Away()
-    perms.confirm_callback = away.callback
-    outside = Path(tempfile.mkdtemp(prefix="chip-away-")) / "note.txt"
-    outside.write_text("CONTENT-OUTSIDE-EVERY-ROOT\n")
-    out = _doc_executor.execute("read_file", {"path": str(outside)}, perms)
-    assert "CONTENT-OUTSIDE-EVERY-ROOT" not in out
-    assert "TIMED OUT" in out
-    assert str(outside.resolve()) not in perms.denied_paths
+    far = Path(tempfile.mkdtemp(prefix="chip-far-sw-")) / "note.txt"
+    far.write_text("CONTENT-OUTSIDE-EVERY-ROOT\n")
+    perms, broker = build("all_free")
+    _doc_executor.execute("read_file", {"path": str(far)}, perms)
+    assert broker.asked
+    perms, broker = build("all_free")
+    _run("bash", {"command": f"cat {far}"}, perms)
+    assert broker.asked
 
 
 def test_the_other_rungs_still_ask_before_reading_outside(scene):
-    """No rung is exempt."""
+    """No rung below Bypass is exempt."""
     build, _ws, _arc = scene
     outside = Path(tempfile.mkdtemp(prefix="chip-far2-")) / "note.txt"
     outside.write_text("CONTENT-OUTSIDE-EVERY-ROOT\n")
-    for profile in ("ask_all", "repo_free", "all_free"):
+    for profile in ("ask_all", "repo_free"):
         perms, broker = build(profile)
         _doc_executor.execute("read_file", {"path": str(outside)}, perms)
         assert broker.asked, f"{profile} stopped asking before an outside read"
 
 
-def test_with_nobody_to_ask_bypass_grants_nothing(scene):
-    """Bypass says "do not ask ME". It is not inherited by a run with no
-    one in it.
-
-    A headless run — cmd_run, the scheduler, the benchmark — carries no
-    confirm callback, and its mode may come from a settings file rather
-    than from anyone present. Reaching outside there has to be configured,
-    not merely flagged. Pinned because my first version of the exemption
-    sat ABOVE this check and quietly turned every unattended bypass run
-    into a filesystem-wide reader; the suite caught it.
-    """
+def test_with_nobody_to_ask_bypass_still_reads_no_secret(scene, monkeypatch):
+    """A headless bypass run reads a plain file outside the roots, and no
+    secret: the secret globs are checked before the bypass rule."""
+    monkeypatch.delenv("DELFIN_SWARM_RUN", raising=False)
     _build, ws, _arc = scene
-    outside = Path(tempfile.mkdtemp(prefix="chip-far4-")) / "note.txt"
-    outside.write_text("CONTENT-OUTSIDE-EVERY-ROOT\n")
+    far = Path(tempfile.mkdtemp(prefix="chip-far4-"))
+    (far / "credentials.json").write_text("CONTENT-SECRET\n")
+    (far / ".ssh").mkdir()
+    (far / ".ssh" / "id_ed25519").write_text("CONTENT-SECRET\n")
     headless = KitToolPermissions(
         mode="bypassPermissions", workspace=str(ws))   # no confirm_callback
-    out = _doc_executor.execute("read_file", {"path": str(outside)}, headless)
-    assert "CONTENT-OUTSIDE-EVERY-ROOT" not in out
-    assert "outside the allowed" in out
+    for name in ("credentials.json", ".ssh/id_ed25519"):
+        out = _doc_executor.execute(
+            "read_file", {"path": str(far / name)}, headless)
+        assert "CONTENT-SECRET" not in out and "denied" in out, name
 
 
 def test_no_rule_became_a_question_when_the_question_went(scene):
