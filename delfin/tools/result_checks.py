@@ -34,9 +34,11 @@ overconfident analysis, and wrong job outcomes accepted as correct.
   the ``* xyz <charge> <mult>`` header of the ``.inp``; when that file
   is missing or unreadable the report says
   ``spin.mult_provenance = "unverified"`` and the bound is *untested*
-  rather than silently passed as a closed shell. A ``UHF SPIN
-  CONTAMINATION`` block in the output counts as proof of an open-shell
-  reference even without the ``.inp``. A T1 diagnostic is required for
+  rather than silently passed as a closed shell. The ``Deviation`` value of
+  a ``UHF SPIN CONTAMINATION`` section counts as proof of an open-shell
+  reference even without the ``.inp``; the section heading alone does not
+  (the same reader, :func:`delfin.parser.extract_last_uhf_deviation`, is
+  asked for the value). A T1 diagnostic is required for
   a DLPNO-CCSD(T) run and flagged above the manual's threshold.
 * **Plausibility** — when the task supplies reference values, each
   reported number is compared against them within a stated tolerance.
@@ -60,10 +62,12 @@ see ``s2_bound`` on a UKS run with no bound given.
 from __future__ import annotations
 
 import re
+from io import StringIO
 from pathlib import Path
 
 from delfin.imag import collect_imaginary_modes
 from delfin.orca_read import Quantity, _scf_outcome_text, read
+from delfin.parser import extract_last_uhf_deviation
 
 #: The manual's rule of thumb for a T1 diagnostic on a DLPNO-CCSD(T)
 #: run: a value above this indicates significant static (single-
@@ -381,19 +385,30 @@ def check_run(work_dir, base_name: str, job_type: str,
     # is read from the .inp's ``* xyz <charge> <mult>`` header. Without that
     # file the old code silently assumed a closed shell and PASSED the spin
     # check on a contaminated unrestricted run. Provenance is now reported,
-    # and a UHF SPIN CONTAMINATION block in the output is accepted as
+    # and a UHF SPIN CONTAMINATION section in the output is accepted as
     # independent proof of an open-shell reference.
+    #
+    # The proof is the DEVIATION the section reports, read by the one
+    # established reader (``extract_last_uhf_deviation``), not the section
+    # heading: ORCA prints the heading before the value, so a run killed in
+    # between carries the phrase with nothing behind it, and a bare
+    # substring test read that leftover heading as proof. A heading alone (or
+    # a ``Deviation`` line the reader cannot parse) leaves the provenance
+    # unverified, which is the fail-closed answer.
     mult = reading_mult.value if isinstance(reading_mult.value, int) else None
     s2 = reading_s2.value if isinstance(reading_s2.value, float) else None
     inp_path = work_dir / f"{base_name}.inp"
-    spin_block_in_out = "UHF SPIN CONTAMINATION" in text
+    spin_deviation_in_out = (extract_last_uhf_deviation(StringIO(text))
+                             if text else None)
+    spin_block_in_out = spin_deviation_in_out is not None
     if mult is not None:
         mult_provenance = "inp"
         mult_reason = f"* xyz header of {inp_path.name}"
     elif spin_block_in_out:
         mult_provenance = "output"
-        mult_reason = ("UHF SPIN CONTAMINATION block in the output (the .inp "
-                       "is missing or has no * xyz header)")
+        mult_reason = ("UHF SPIN CONTAMINATION section in the output states a "
+                       f"deviation of {spin_deviation_in_out:g} (the .inp is "
+                       "missing or has no * xyz header)")
     elif inp_path.is_file():
         mult_provenance = "unverified"
         mult_reason = (f"{inp_path.name} carries no readable * xyz charge/mult "

@@ -322,6 +322,33 @@ def test_spin_contamination_block_alone_proves_an_open_shell(tmp_path):
     assert report["ok"] is False
 
 
+def test_a_mention_of_the_contamination_section_is_not_proof_of_an_open_shell(tmp_path):
+    """A headline with no Deviation line proves nothing about the reference.
+
+    ORCA prints the section heading before the ``Deviation`` line, so a run
+    killed in between leaves the phrase in the output with no value behind
+    it. The checker used to decide the provenance with a bare substring test
+    (``"UHF SPIN CONTAMINATION" in text``), which read that leftover heading
+    as proof and reported ``mult_provenance = "output"`` -- a reader was then
+    told the reference was shown to be unrestricted by a line that shows
+    nothing. The section is parsed by one established reader
+    (``delfin.parser.extract_last_uhf_deviation``), and it answers "no
+    deviation here", so the report must say the multiplicity is unverified
+    and the bound untested rather than claim a proof it does not have.
+    """
+    out = ("SCF CONVERGED AFTER  8 ITERATIONS\n"
+           "----------------------\n UHF SPIN CONTAMINATION\n"
+           "----------------------\n"
+           + _TERM)
+    d = _write_run(tmp_path, "truncated_uhf", out, inp_text=None)
+    report = check_run(d, "truncated_uhf", job_type="sp")
+    spin = report["spin"]
+    assert spin["mult_provenance"] == "unverified", spin
+    assert "unknown" in spin["mult_reason"].lower(), spin["mult_reason"]
+    s2_checks = _checks(report, "s2_bound")
+    assert s2_checks and s2_checks[0].get("untested") is True
+
+
 def test_mult_provenance_is_reported_from_the_inp(tmp_path):
     out = "SCF CONVERGED AFTER  8 ITERATIONS\n" + _TERM
     d = _write_run(tmp_path, "closed", out, inp_text="* xyz 0 1\nO 0 0 0\n*\n")
