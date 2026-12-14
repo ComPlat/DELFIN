@@ -114,11 +114,13 @@ code (`grep -c _land_hold` → **0**), and it is the same copy the 152-file cont
 below used — that run demonstrably ran base code, failing with
 `210 held events` (its log, `scratch/zz-base-cons.txt:74`).
 
-**Re-measured after the merge, against current origin/main** (`7d96d4455`, the
-commit this branch now contains; `scratch/zz-base2`, `_land_hold` count **0**):
-**5 failed, 1 passed** in 45.33 s — the same five red and the same one control
-green as the earlier base, so none of the bundle's claims leaned on a stale base.
-On the merged branch (`122020bc3`, worktree matching it): **6 passed** in 50.07 s.
+**Re-measured after the merges, against current origin/main** (`facfa3f35`, the
+commit this branch now contains; `scratch/zz-base3`, `_land_hold` count **0**):
+**5 failed, 1 passed** in 46.54 s — the same five red and the same one control
+green as both earlier bases, so none of the bundle's claims leaned on a stale base.
+On the final branch tip (`cd0c29ce3`, worktree matching it): **6 passed** in
+43.21 s. The same file measured 6 passed on the first merged tree (`122020bc3`),
+50.07 s, and 5 failed / 1 passed on that base (`zz-base2`), 45.33 s.
 
 | test | base (`PYTHONPATH` = base) | branch |
 |---|---|---|
@@ -151,21 +153,22 @@ only the half true on both sides and says in its docstring why the other half mo
 
 ## Suites run (all on the finished tree)
 
-**Re-measured after the merge with current `origin/main`** (`7d96d4455`), because
-the merge brought in 387 commits of main's changes and the earlier numbers were
-taken against the older base.
+**Re-measured after merging current `origin/main`** (two merges: 387 commits of
+main's changes, then 9 more; the second touched only the report collector and its
+test, nothing this bundle changes), because the earlier numbers were taken against
+the older base.
 
 Selection: the **169** `.py` test files that mention `swarm.stages` / `swarm
 import` (`scratch/zz-cons2-files.txt`; an earlier pass produced 172 lines because
 `__pycache__/*.pyc` matched the grep, which pytest cannot collect — the list is now
 filtered to `.py`), plus the repository-wide invariant suites.
 
-| suite | merged branch `122020bc3` | control: current `origin/main` |
+| suite | merged branch (`122020bc3`; the bundle's files are identical on `cd0c29ce3`) | control: current `origin/main` |
 |---|---|---|
 | consumers, 169 files, `-p no:randomly` | **22 failed, 2108 passed, 19 skipped, 3 xfailed, 1 error** in 1205.16 s (`scratch/zz-cons2-branch.txt`) | **35 failed, 2095 passed, 19 skipped, 3 xfailed** in 1071.64 s, base code on `PYTHONPATH` (`scratch/zz-cons2-base.txt`) |
 | of those, caused by this host's cage | 73 mentions of `bwrap: loopback: Failed RTM_NEWADDR` | **73, the same number** |
 | tests that fail on the branch but not on the base (**regressions**) | **0** — `comm -23` of the two sorted `FAILED` lists is empty | — |
-| the bundle's own test file | **6 passed** in 50.07 s | **5 failed, 1 passed** in 45.33 s (`scratch/zz-base2`, `_land_hold` count 0) |
+| the bundle's own test file | **6 passed** on `122020bc3` (50.07 s) and **6 passed** on `cd0c29ce3` (43.21 s) | **5 failed, 1 passed** on the `7d96d4455` base (45.33 s, `zz-base2`) and **5 failed, 1 passed** on the `facfa3f35` base (46.54 s, `zz-base3`), `_land_hold` count 0 in both |
 | invariant suites (`test_no_secrets_are_committed`, `test_no_personal_data_is_committed`) | **52 passed** in 43.70 s | not re-run (they scan the tree they run in) |
 | `test_a_test_is_bound_to_delfin_not_to_a_machine`, `test_a_dashboard_kernel_is_reachable_by_its_user_only` | **7 passed, 1 failed** — `test_a_kernel_of_the_server_listens_on_no_port`, a Jupyter kernel that "died before replying to kernel_info" | **the same test fails on the base copy** (1 failed, 3 passed), so it is this host, not the bundle |
 | ruff, CI's gated selection `F821,F811,F601,F402,F823` | **All checks passed!** | — |
