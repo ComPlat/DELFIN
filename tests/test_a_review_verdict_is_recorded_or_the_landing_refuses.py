@@ -39,6 +39,21 @@ from delfin.agent.swarm import review_record as rr
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PATCH = REPO_ROOT / "tests" / "fixtures" / "land_review_record.patch"
 LAND_PY = REPO_ROOT / "delfin" / "agent" / "swarm" / "land.py"
+BUDGET = REPO_ROOT / "tests" / "fixtures" / "module_size_budget.txt"
+
+
+def _land_ceiling() -> int:
+    """land.py's line ceiling from the repository's own size ratchet.
+
+    Read from the fixture rather than restated, so the proof tests the rule
+    the suite enforces (never above the ceiling, never grown by the patch)
+    instead of one snapshot of main's line count.
+    """
+    for row in BUDGET.read_text(encoding="utf-8").splitlines():
+        parts = row.split("\t")
+        if len(parts) == 3 and parts[0] == "module" and parts[2] == "delfin/agent/swarm/land.py":
+            return int(parts[1])
+    raise AssertionError(f"no land.py row in {BUDGET}")
 
 DIFF_MARK = "a_sentinel_line_only_the_diff_has"
 BRIEF_MARK = "a_sentinel_line_only_the_brief_has"
@@ -184,8 +199,12 @@ def patched_land(tmp_path):
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     target = tree / "delfin" / "agent" / "swarm" / "land.py"
-    # The size ratchet holds after the patch: it is line-neutral.
-    assert len(target.read_text(encoding="utf-8").splitlines()) == 4500
+    # The size ratchet holds after the patch: it is line-neutral, so the file
+    # does not grow and stays within the repository's own ceiling.
+    before = len(LAND_PY.read_text(encoding="utf-8").splitlines())
+    after = len(target.read_text(encoding="utf-8").splitlines())
+    assert after == before, (before, after)
+    assert after <= _land_ceiling(), (after, _land_ceiling())
     spec = importlib.util.spec_from_file_location(
         "delfin.agent.swarm.land_patched", target)
     mod = importlib.util.module_from_spec(spec)
@@ -537,7 +556,9 @@ def test_the_shipped_patch_is_minimal_and_targets_only_the_protected_module():
     added = sum(1 for l in text.splitlines() if l.startswith("+") and not l.startswith("+++"))
     removed = sum(1 for l in text.splitlines() if l.startswith("-") and not l.startswith("---"))
     base_lines = len(LAND_PY.read_text(encoding="utf-8").splitlines())
-    assert base_lines + added - removed == 4500, (base_lines, added, removed)
+    assert added == removed, (added, removed)
+    assert base_lines <= _land_ceiling(), (base_lines, _land_ceiling())
+    assert base_lines + added - removed <= _land_ceiling(), (base_lines, added, removed)
 
 
 # --------------------------------------------------------------------------
