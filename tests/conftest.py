@@ -908,6 +908,7 @@ def _each_test_starts_with_no_failed_wrap(monkeypatch):
 #: covers what the package declares.
 _REPORT_ONCE_MARKERS: tuple[tuple[str, str], ...] = (
     ("delfin.agent.api_client", "_OVERLAY_SAID"),
+    ("delfin.agent.api_client", "_OVERLAY_UNSAID"),
     ("delfin.agent.api_client", "_MCP_WITHHELD_REPORTED"),
     ("delfin.agent.api_client", "_SLOW_TEST_WS"),
     ("delfin.agent.api_client", "_ENDPOINT_TTFT_S"),
