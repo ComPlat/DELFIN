@@ -739,15 +739,32 @@ def test_a_failing_hessian_step_never_starts_orca(tmp_path):
     assert '[pre] ERROR' in result.stdout
 
 
-def test_a_plain_opt_pre_input_still_starts_orca(tmp_path):
-    """A plain Opt pre-input is not refused by the extra step.
+def test_a_plain_opt_pre_input_runs_no_hessian_step(tmp_path):
+    """A plain Opt has no Hessian to make, so the wrapper does not start Python.
 
-    Whether there is a Hessian to make is decided by the module from the
-    input itself (no ``inhess read`` means this is not a saddle pre-step) and
-    its answer is exit 0 with one ``[pre-hess]`` line, so the wrapper needs no
-    second condition and an Opt job behaves as it did before.
+    Whether there is one is decided by the module from the input itself (no
+    ``inhess read`` means this is not a saddle pre-step), but starting a
+    Python interpreter to be told so costs a torch import per stage.  The
+    template greps first; the module's verdict is still the authority for
+    anything that does read a Hessian.
     """
     result = _run_wrapper_pre(tmp_path, pre_text=PLAIN_PRE)
+    assert 'RC=0' in result.stdout, result.stdout + result.stderr
+    assert _calls(tmp_path) == ['orca'], _calls(tmp_path)
+
+
+def test_the_guard_still_reads_a_one_line_geom_block(tmp_path):
+    """The block may be written on one line; the grep must not miss it.
+
+    ``%geom inhess read InHessName "x" end`` is the form the builder can
+    write, and skipping the Hessian step on it would send ORCA to an OptTS
+    without the file it reads -- the very abort the step exists to prevent.
+    """
+    pre_text = (
+        '! OptTS ExtOpt\n%geom inhess read InHessName "job_mlip_init.hess" end\n'
+        '%pal nprocs 8 end\n* xyz 0 1\nO 0 0 0\nH 0 0 1\n*\n'
+    )
+    result = _run_wrapper_pre(tmp_path, pre_text=pre_text)
     assert 'RC=0' in result.stdout, result.stdout + result.stderr
     assert _calls(tmp_path) == ['hessian:before', 'orca', 'hessian:after'], \
         _calls(tmp_path)
