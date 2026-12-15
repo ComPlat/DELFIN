@@ -285,3 +285,36 @@ def test_the_lead_note_reaches_the_member_it_names(waves):
     _wait_ended("runK", "a2")
     assert "LEAD-NOTE-FOR-RUNK-A2" in _log_of("runK", "a2")
     assert _log_lines("runK", "tl-a2") == before_tl
+
+
+def test_the_service_refuses_an_agent_connection_steering_a_member(waves):
+    """swarm.message sits in the supervisor's ACTING set: an agent session's
+    own watch-only connection (may_act=False) must get NOT_ALLOWED, the same
+    refusal it gets for swarm.start/pause/resume/triage.answer. Red on the
+    base, where "swarm.message" is not in ACTING and _dispatch reaches the
+    handler (returning a result or another error code, never NOT_ALLOWED)."""
+    import asyncio
+    from delfin.agent.service import protocol, supervisor as sup
+
+    class _Fake:
+        may_act = False
+        greeted = True
+        closed = False
+
+        def __init__(self):
+            self.sent = []
+
+        def send(self, message):
+            self.sent.append(message)
+
+    inst = object.__new__(sup.Supervisor)
+    inst.closing = False
+    client = _Fake()
+    asyncio.run(inst._dispatch(client, {
+        "id": 1, "method": "swarm.message",
+        "params": {"run": "runQ", "to": "a2", "text": "x"}}))
+    assert client.sent, "dispatch sent nothing"
+    code = client.sent[-1].get("error", {}).get("code")
+    assert code == protocol.NOT_ALLOWED, (
+        "a may_act=False connection was not refused swarm.message: "
+        + json.dumps(client.sent[-1]))

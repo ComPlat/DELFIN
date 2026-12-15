@@ -104,7 +104,7 @@ ACTING = frozenset({"session.create", "session.merge", "session.prompt",
                     # (attention.answer) keeps it from launching a swarm
                     # or answering the swarm's queue for itself.
                     "swarm.start", "swarm.pause", "swarm.resume",
-                    "swarm.triage.answer"})
+                    "swarm.message", "swarm.triage.answer"})
 
 UNKNOWN_SESSION = protocol.UNKNOWN_SESSION
 WORKER_GONE = protocol.WORKER_GONE
