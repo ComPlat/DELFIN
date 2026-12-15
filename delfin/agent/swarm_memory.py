@@ -113,8 +113,16 @@ def _refusals(text: str, evidence: str) -> list[str]:
     for f in instruction_findings(text):
         reasons.append(f"instruction refused ({f.rule}): {f.snippet!r}")
     try:
-        from .output_guard import scrub_secrets
-        if scrub_secrets(text) != text:
+        # The CERTIFIED form: a scan that did not finish may not read as "no
+        # credential here". ``scrub_secrets`` returns its input when a pass
+        # fails, so "clean" and "never scanned" were the same answer and the
+        # finding was written to a store that a later session reads.
+        from .output_guard import scrub_secrets_certified
+        scrubbed, certified = scrub_secrets_certified(text)
+        if not certified:
+            reasons.append("the secret scan did not finish, so this finding "
+                           "was not searched for credentials")
+        elif scrubbed != text:
             reasons.append("carries a credential or token")
     except Exception as exc:
         reasons.append(f"secret scan unavailable ({exc!r})")
