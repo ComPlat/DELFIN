@@ -95,12 +95,68 @@ def scan_for_language_mismatch(answer: str, user_message: str) -> str:
     is too short, too technical or too full of code to say, nothing is
     claimed. That is the same rule the number pool runs on — unobserved
     is not evidence of the opposite.
+
+    One shape escapes the per-text verdict and is still a mismatch: the
+    answer that states everything twice, once per language (the German
+    paragraph followed by its English duplicate). Neither half wins the
+    2x margin, so ``detect_language`` gives no verdict and the guard
+    used to stay silent on a reply that forces the reader through two
+    languages (bug archive P3). That shape has its own test below.
     """
     want = detect_language(user_message)
     got = detect_language(answer)
+    if want and not got and _is_duplicated_translation(answer):
+        return want
     if not want or not got or want == got:
         return ""
     return want
+
+
+# Fenced code, inline code spans, and URLs carry no language signal and
+# must not dilute the block verdicts of the duplicated-translation test.
+_FENCED_CODE_RE = re.compile(r"```.*?```|~~~.*?~~~", re.S)
+_INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
+_URL_RE = re.compile(r"https?://\S+")
+
+
+def _is_duplicated_translation(answer: str) -> bool:
+    """Whether the answer is the same text twice, once per language.
+
+    The shape is the model hedging its language: a German paragraph and
+    its English duplicate, each long enough to say something. Blocks
+    (blank-line separated) are classified individually — code fences,
+    inline code spans and URLs are removed first, they are the same in
+    every language. It is only this shape when BOTH languages carry a
+    substantial share of the words: an English answer that quotes one
+    German sentence, names a German institution, or embeds a code block
+    keeps a single dominant language and is left alone. Never raises.
+    """
+    try:
+        text = _FENCED_CODE_RE.sub(" ", answer or "")
+        text = _INLINE_CODE_RE.sub(" ", text)
+        text = _URL_RE.sub(" ", text)
+        blocks = [b for b in re.split(r"\n\s*\n", text) if b.strip()]
+        if len(blocks) < 2:
+            return False
+        verdicts = [detect_language(b) for b in blocks]
+        langs = {v for v in verdicts if v}
+        if langs != {"de", "en"}:
+            return False
+        shares = {}
+        total = 0
+        for block, verdict in zip(blocks, verdicts):
+            n = len(_WORD_RE.findall(block))
+            total += n
+            if verdict:
+                shares[verdict] = shares.get(verdict, 0) + n
+        if total <= 0:
+            return False
+        # Both languages hold a substantial share: a translated duplicate,
+        # not a quote or a stray sentence inside one language's answer.
+        return all(0.30 * total <= shares.get(lang, 0) <= 0.75 * total
+                   for lang in ("de", "en"))
+    except Exception:  # best-effort: decides only whether a language correction may fire; '' means do not demand a language
+        return False
 
 
 _LANGUAGE_NAMES = {"de": "German", "en": "English"}
