@@ -1952,6 +1952,10 @@ def resume(run: str, tid: str, note: str = "", *, fresh: bool = False,
 STOPPED_BY_A_PERSON = "a person"
 STOPPED_BY_THE_HOST_GUARD = "the host guard"
 
+#: How many 0.1 s polls ``stop`` waits after each signal for the processes to
+#: go. A name, so a test that answers ``alive`` itself can shorten the wait.
+STOP_POLLS = 50
+
 
 def stop(run: str, tid: str = "", *, by: str = STOPPED_BY_A_PERSON,
          only_running: bool = False) -> dict:
@@ -1989,7 +1993,16 @@ def stop(run: str, tid: str = "", *, by: str = STOPPED_BY_A_PERSON,
         # killed five unrelated processes on 2026-12-06 (``member_alive``).
         holders = _worktree_pids(a)
         running = member_alive(a)
-        ours = ([pid] if running else []) + [p for p in holders if p != pid]
+        # A signal cannot be taken back, so the recorded pid gets one only
+        # when it is shown to be the member (``proc_identity.not_the_process``:
+        # ``member_alive`` says yes where the start cannot be read). Otherwise
+        # the run's events say why nothing was sent.
+        from .. import proc_identity
+        doubt = running and proc_identity.not_the_process(
+            pid, a.get("proc_start"), a.get("started"))
+        if doubt:
+            record(run, "not_signalled", t, pid=pid, why=doubt)
+        ours = ([pid] if running and not doubt else []) + [p for p in holders if p != pid]
         # ``only_running`` asks about the MEMBER's own process. A holder of
         # its worktree (a stage's git, a person's shell, a leftover job) is
         # still ended below, but it does not make the member "running": it
@@ -2017,7 +2030,7 @@ def stop(run: str, tid: str = "", *, by: str = STOPPED_BY_A_PERSON,
                             os.kill(p, sig)
                         except OSError:
                             pass
-                for _ in range(50):
+                for _ in range(STOP_POLLS):
                     if not any(alive(p) for p in ours):
                         break
                     time.sleep(0.1)
