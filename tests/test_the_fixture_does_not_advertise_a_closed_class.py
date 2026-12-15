@@ -30,6 +30,7 @@ back, the name is no longer deleted and the marker stops being required.
 from __future__ import annotations
 
 import ast
+import functools
 import sys
 from pathlib import Path
 
@@ -69,8 +70,22 @@ def _mentions_outside_the_fixture(name: str) -> list[str]:
     text -- so the honest test of one package failed the honest fixture of
     the other.
     """
-    hits: list[str] = []
-    for root in (REPO / "delfin", REPO / "tests"):
+    return list(_files_naming(REPO, DELETED_WITH_SHARED_TMP)[name])
+
+
+@functools.lru_cache(maxsize=None)
+def _files_naming(repo: Path, names: tuple) -> dict:
+    """``{name: files naming it in code}`` for every name, from ONE walk.
+
+    The walk parses every file under delfin/ and tests/. Asked per name it
+    was made four times for the four deleted names -- 129 s on a CI runner
+    for one test, a quarter of it needed. Kept per tree and name set, so the
+    control below, which points ``REPO`` at a planted tree, gets its own
+    walk.
+    """
+    hits: dict = {name: [] for name in names}
+    wanted = set(names)
+    for root in (repo / "delfin", repo / "tests"):
         for path in root.rglob("*.py"):
             if path.resolve() == _SELF:
                 continue
@@ -79,16 +94,21 @@ def _mentions_outside_the_fixture(name: str) -> list[str]:
                                                 errors="replace"))
             except (OSError, SyntaxError):
                 continue
+            left = set(wanted)
             for node in ast.walk(tree):
-                named = (
-                    isinstance(node, ast.Name) and node.id == name
-                    or isinstance(node, ast.Attribute) and node.attr == name
-                    or isinstance(node, (ast.Import, ast.ImportFrom))
-                    and any((a.name == name or a.name.rsplit(".", 1)[-1] == name)
-                            for a in node.names)
-                )
-                if named:
-                    hits.append(str(path.relative_to(REPO)))
+                if isinstance(node, ast.Name):
+                    named = {node.id}
+                elif isinstance(node, ast.Attribute):
+                    named = {node.attr}
+                elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                    named = {part for a in node.names
+                             for part in (a.name, a.name.rsplit(".", 1)[-1])}
+                else:
+                    continue
+                for name in named & left:
+                    hits[name].append(str(path.relative_to(repo)))
+                left -= named
+                if not left:
                     break
     return hits
 

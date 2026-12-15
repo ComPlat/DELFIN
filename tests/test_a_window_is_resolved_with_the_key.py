@@ -28,6 +28,7 @@ not hide a call.
 from __future__ import annotations
 
 import ast
+import functools
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -104,16 +105,29 @@ def _passes_key(call: ast.Call) -> bool:
     return len(call.args) >= 4
 
 
-def _offenders() -> list[str]:
-    out: list[str] = []
+@functools.lru_cache(maxsize=1)
+def _modules_binding_the_resolver() -> tuple:
+    """``(path, tree, direct, module)`` for every product module that binds
+    the resolver, in path order.
+
+    One parse of the package for both tests below: each parsed all of it
+    again (about 26 s each on a CI runner) to reach the same few modules.
+    """
+    out = []
     for path in sorted(PRODUCT.rglob("*.py")):
         try:
             tree = ast.parse(path.read_text(errors="replace"))
         except SyntaxError:
             continue
         direct, module = _aliases(tree)
-        if not direct and not module:
-            continue
+        if direct or module:
+            out.append((path, tree, direct, module))
+    return tuple(out)
+
+
+def _offenders() -> list[str]:
+    out: list[str] = []
+    for path, tree, direct, module in _modules_binding_the_resolver():
         for node in ast.walk(tree):
             if (isinstance(node, ast.Call)
                     and _is_resolver_call(node, direct, module)
@@ -127,14 +141,7 @@ def test_the_scan_finds_the_resolver_at_all():
     """A scan that matches nothing would make the assertion below pass
     while checking no call site."""
     found = 0
-    for path in PRODUCT.rglob("*.py"):
-        try:
-            tree = ast.parse(path.read_text(errors="replace"))
-        except SyntaxError:
-            continue
-        direct, module = _aliases(tree)
-        if not direct and not module:
-            continue
+    for _path, tree, direct, module in _modules_binding_the_resolver():
         found += sum(
             1 for n in ast.walk(tree)
             if isinstance(n, ast.Call) and _is_resolver_call(n, direct, module))

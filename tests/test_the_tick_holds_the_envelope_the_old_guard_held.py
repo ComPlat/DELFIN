@@ -130,7 +130,14 @@ def host(tmp_path, monkeypatch):
     # is not in here: pid 0 would not do, because os.kill(0, 0) signals the
     # whole process group and wave.alive(0) answers True.
     alive: set = set()
-    monkeypatch.setattr(wave, "alive", lambda pid: int(pid) in alive)
+    # A member a case really STARTED is running for as long as its process
+    # is: named in ``alive`` it kept answering "running" after the stop under
+    # test had ended it, and that stop then waited out its 5 s after SIGTERM
+    # and 5 s after SIGKILL (10 s in each of two cases, measured 2026-12-15).
+    started: set = set()
+    really_alive = wave.alive
+    monkeypatch.setattr(wave, "alive", lambda pid: int(pid) in alive or (
+        int(pid) in started and really_alive(pid)))
     # ...and what this host says about those pids' start and its own boot. A
     # stand-in pid is a number, not a process: read from /proc, pid 777 is
     # whatever this machine runs under it (a process from before the record's
@@ -171,7 +178,8 @@ def host(tmp_path, monkeypatch):
 
     monkeypatch.setattr(guard, "_now", lambda: clock["now"], raising=False)
     return {"root": root, "repo": repo, "seen": seen, "limits": own,
-            "host": reading, "clock": clock, "advance": advance, "alive": alive}
+            "host": reading, "clock": clock, "advance": advance, "alive": alive,
+            "started": started}
 
 
 def _task(tid, brief="work", **kw):
@@ -277,7 +285,7 @@ def test_two_ticks_outside_the_envelope_stop_everything(host, monkeypatch):
     line no member stops on the first tick outside, the second one stops them
     and writes the hold flag."""
     M.h_start("r1", [_task("a", "sleep:30")], str(host["repo"]))
-    host["alive"].add(wave.load_state("r1")["agents"]["a"]["pid"])
+    host["started"].add(wave.load_state("r1")["agents"]["a"]["pid"])
     # The load is the swarm's own: its members used nine tenths of the busy
     # CPU between the ticks (a load stop weighs whose load it is).
     used = {"busy": 0}
@@ -302,7 +310,7 @@ def test_an_in_envelope_host_is_not_stopped(host):
     """Control for the two tests above: the same member, the same ticks, a host
     at 0.41 load per core and 898 GB free runs on."""
     M.h_start("r2", [_task("a", "sleep:30")], str(host["repo"]))
-    host["alive"].add(wave.load_state("r2")["agents"]["a"]["pid"])
+    host["started"].add(wave.load_state("r2")["agents"]["a"]["pid"])
     host["host"].update(load1=157.0, cores=384, avail_gb=898.0, total_gb=1511.3)
     assert guard.tick()["stopped"] is None
     assert guard.tick()["stopped"] is None

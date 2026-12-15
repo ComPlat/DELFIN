@@ -38,6 +38,7 @@ visible either way.
 
 from __future__ import annotations
 
+import functools
 import sys
 from pathlib import Path
 
@@ -129,8 +130,13 @@ DISPOSITION: dict[str, tuple[int, str, str]] = {
 }
 
 
-def _scan() -> list[dict]:
-    rows = credflow.scan(_ROOT / "delfin")
+@functools.lru_cache(maxsize=1)
+def _scan() -> tuple[dict, ...]:
+    """The scan of this tree's product, made once for the four cases that
+    read it. Each of them scanned ``delfin/`` again (about 21 s per scan on
+    a CI runner, 85 s for the file) for the same rows: nothing in a test run
+    writes into the package, and no case changes a row."""
+    rows = tuple(credflow.scan(_ROOT / "delfin"))
     # The scan must be reading THIS tree, not an installed copy: a scan of
     # the wrong package would report a reviewed list that says nothing about
     # the code under test.
