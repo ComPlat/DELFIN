@@ -45,6 +45,7 @@ import pytest
 
 from conftest import requires_a_working_sandbox
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 from delfin.agent.api_client import KitToolPermissions, _doc_executor
 
 
@@ -178,10 +179,10 @@ def _cage(monkeypatch, kind: str) -> None:
     """Pin the isolation decision; 'none' is a host that cannot isolate."""
     monkeypatch.setattr(A, "_bash_isolation_decision",
                         lambda perms, mode=None: (kind, "auto"))
-    monkeypatch.setattr(A, "_process_cage_enabled", lambda: kind == "bwrap")
+    monkeypatch.setattr(shell_sandbox, "_process_cage_enabled", lambda: kind == "bwrap")
     # Read confinement (Landlock) is part of "the cage holds it"; pinned
     # so the gate-level tables do not depend on this host's kernel.
-    monkeypatch.setattr(A, "_landlock_functional", lambda: kind == "bwrap")
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: kind == "bwrap")
 
 
 def _gate(ws: Path, cmd: str, mode: str, attended: bool):
@@ -265,8 +266,8 @@ def test_control_without_isolation_nothing_changes(cmd, attended, ws,
                                                    monkeypatch):
     """Detection monkeypatched to a host where nothing can isolate: the
     real decision function answers 'none' and the old verdict stands."""
-    monkeypatch.setattr(A, "_bwrap_functional", lambda: False)
-    monkeypatch.setattr(A, "_landlock_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: False)
     monkeypatch.setattr(A, "_seatbelt_functional", lambda: False)
     assert A._bash_isolation_decision(
         KitToolPermissions(mode="default", workspace=str(ws)))[0] == "none"
@@ -287,7 +288,7 @@ def test_control_without_landlock_read_support_asks(cmd, attended, ws,
     _cage(monkeypatch, "none")
     before = _gate(ws, cmd, "default", attended)
     _cage(monkeypatch, "bwrap")
-    monkeypatch.setattr(A, "_landlock_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: False)
     after = _gate(ws, cmd, "default", attended)
     assert after == before and after[2] == []
 
@@ -376,7 +377,7 @@ def landlock_host():
     """The rule needs Landlock for read confinement; on a kernel without
     it the command is asked about (test_without_landlock_... and the
     gate-level control cover that host)."""
-    if not A._landlock_functional():
+    if not shell_sandbox._landlock_functional():
         pytest.skip("no Landlock ABI on this kernel: the caged rule does "
                     "not admit here")
 
@@ -493,7 +494,7 @@ def test_the_caged_command_cannot_read_outside_the_roots(ws, elsewhere,
 @requires_a_working_sandbox
 def test_without_landlock_the_command_is_asked_about(ws, monkeypatch):
     """Read confinement cannot be applied: no admission, the old answer."""
-    monkeypatch.setattr(A, "_landlock_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: False)
     out = _run(ws, "make")
     assert "not on the auto-allow list" in out.get("error", "")
     out = _run(ws, "make", attended=True)
