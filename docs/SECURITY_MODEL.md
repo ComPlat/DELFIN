@@ -1581,7 +1581,11 @@ cage). The list is pinned in
 `tests/test_the_bypass_cage_hides_the_home_stores.py`; a new kept entry is
 hidden unless it is added there. A store that is, or holds, a home or a
 workspace root is not masked (the mask would hide the place the command
-works in). A store list that cannot be built refuses the command with one
+works in). A store that is a link is masked at its target only when that
+target is this account's own path in its home, outside every root, granted
+read directory and `CAGE_READABLE` file; otherwise (`~/.codex -> /usr`, a
+link into the workspace) nothing is masked for it, one event names the
+link, and the read gate alone holds it. A store list that cannot be built refuses the command with one
 `isolation_missing` event; so does an account for which no home is found.
 Under Landlock the stores outside the write roots are hidden the same way
 (`bypass_cage.landlock_hides`); a store inside a write root (a workspace

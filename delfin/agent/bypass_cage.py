@@ -457,6 +457,8 @@ def home_stores(perms, roots: Iterable[str],
     account's other homes (people mode, the password database) are added.
     A store that is, or holds, one of ``roots`` or a directory the session
     was granted to read stays visible: the grant is the user's decision.
+    A linked store whose target is not this account's own path in its home
+    is not masked and is recorded once (``cage_masked``).
     Raises :class:`CageIncomplete` when the list cannot be built, also
     when no home of the account is found."""
     try:
@@ -471,7 +473,17 @@ def home_stores(perms, roots: Iterable[str],
         granted = [str(r) for r in roots]
         granted += [str(r) for r in
                     getattr(perms, "all_readable_roots", tuple)()]
-        return _kept.cage_masked(homes, bound=granted)
+        skipped: list = []
+        found = _kept.cage_masked(homes, bound=granted, skipped=skipped)
+        from . import security_events as _se
+        for link, why in skipped:
+            # Said once a link: the store behind it is not hidden by the
+            # cage (the read gate still names it).
+            _se.record_once(
+                ("bypass_cage", "linked_store", link), "isolation_missing",
+                "bash", f"the bypass cage does not hide {link}: it is a "
+                f"link and {why}", blocked=False)
+        return found
     except Exception as exc:
         raise CageIncomplete(f"the home credential stores: "
                              f"{type(exc).__name__}: {exc}") from exc

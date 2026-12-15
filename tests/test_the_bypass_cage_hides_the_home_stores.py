@@ -154,6 +154,76 @@ def test_a_mask_never_covers_the_home_or_a_root(tmp_path):
     assert str((home / ".mozilla").resolve()) in K.cage_masked([home.resolve()])
 
 
+def test_a_linked_store_masks_only_a_target_of_this_account_in_its_home(
+        tmp_path):
+    """A store that is a link masks its target, so the target is judged:
+    outside the home (``~/.codex -> /usr`` hid ``/usr``), inside a
+    directory the cage binds or the session reads (the mask hid part of the
+    workspace), inside a readable start-up file, or another uid's: not
+    masked, and named in ``skipped``."""
+    home = (tmp_path / "home").resolve()
+    ws = home / "work" / "ws"
+    (ws / "sub").mkdir(parents=True)
+    (home / "real-store").mkdir()
+    (home / ".bashrc").write_text("x\n")
+    system = (tmp_path / "system").resolve()
+    system.mkdir()
+    (home / ".thunderbird").symlink_to(home / "real-store")   # held
+    (home / ".codex").symlink_to(system)                      # outside
+    (home / ".gemini").symlink_to(ws / "sub")                 # in a root
+    (home / ".bashrc.bak").symlink_to(home / ".bashrc")       # readable
+    (home / ".purple").symlink_to("/usr")                     # another uid
+    skipped: list = []
+    masked = K.cage_masked([home], bound=[ws], skipped=skipped)
+    assert str(home / "real-store") in masked
+    for p in (system, ws / "sub", ws, home / ".bashrc", Path("/usr")):
+        assert str(p) not in masked, p
+    assert sorted(os.path.basename(link) for link, _why in skipped) == [
+        ".bashrc.bak", ".codex", ".gemini", ".purple"], skipped
+    if os.getuid() != 0:
+        # The uid alone decides for a target inside the home.
+        real_lstat = os.lstat
+
+        def other_uid(path, *a, **k):
+            st = real_lstat(path, *a, **k)
+            if str(path) == str(home / "real-store"):
+                return os.stat_result((*st[:4], st.st_uid + 1, *st[5:]))
+            return st
+
+        import unittest.mock
+        with unittest.mock.patch.object(K.os, "lstat", other_uid):
+            again: list = []
+            assert str(home / "real-store") not in K.cage_masked(
+                [home], bound=[ws], skipped=again)
+            assert ".thunderbird" in [os.path.basename(l) for l, _ in again]
+
+
+@requires_a_working_sandbox
+def test_a_store_linked_into_the_workspace_hides_nothing_there(scene):
+    """End to end: the link's target in the workspace stays usable, a
+    system directory stays whole, and each skip is said once."""
+    (scene.ws / "linked").mkdir()
+    (scene.ws / "linked" / "data.txt").write_text("workspace data\n")
+    for name, target in ((".irssi", scene.ws / "linked"),
+                         (".weechat", "/usr")):
+        link = scene.home / name          # the scene plants a real store
+        if link.is_dir():
+            shutil.rmtree(link)
+        elif link.exists():
+            link.unlink()
+        link.symlink_to(target)
+    SE.clear()
+    for _ in range(2):
+        result = _run(scene, "cat linked/data.txt && ls /usr/bin/env")
+        assert result.get("exit_code") == 0, result
+        assert "workspace data" in str(result.get("stdout")), result
+    said = [e.detail for e in SE.recent(50) if e.kind == "isolation_missing"]
+    assert len(said) == 2 and all(not e.blocked for e in SE.recent(50)
+                                  if e.kind == "isolation_missing"), said
+    assert any(".irssi" in d for d in said) and any(
+        ".weechat" in d for d in said), said
+
+
 def test_a_home_that_does_not_exist_adds_nothing_and_an_unlistable_one_raises(
         tmp_path):
     assert K.cage_masked([tmp_path / "nope"]) == []
