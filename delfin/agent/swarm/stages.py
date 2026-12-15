@@ -1777,7 +1777,7 @@ def _land_test_gate(run: str, tid: str, wt: Path, task: dict, *,
                         error="the duty process ended without writing a result")
             n = _bump(d / f"{tid}.landtest_failed")
             if n > MAX_RESUMES:
-                _land_hold(run, tid, "duty_failing", f"attempts={n}",
+                _land_hold(run, tid, "duty_failing", "attempts", attempts=n,
                            result=str(d / f"{tid}.landtest.log"))
                 return {"id": tid, "did": "held: the duty keeps failing",
                         "why": f"{n} duty runs without a result; a person decides "
@@ -2166,7 +2166,7 @@ def _self_check_hold(run: str, tid: str, wt: Path) -> dict | None:
         failed.write_text(str(n) + "\n")
         wave.record(run, "land_selfcheck_missing", tid, attempt=n, why=why[:200])
         if n > MAX_RESUMES:
-            _land_hold(run, tid, "no_result", f"attempts={n}",
+            _land_hold(run, tid, "no_result", "attempts", attempts=n,
                        result="scratch/landtest/result.json")
             return {"id": tid, "did": "held: no clean self-check result",
                     "why": f"{why}; {n} attempts. A person decides "
