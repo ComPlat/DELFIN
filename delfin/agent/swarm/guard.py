@@ -1308,7 +1308,7 @@ def _rework_wave_starts() -> list[dict]:
     for rec in pending:
         try:
             started.append(rework.start_from_record(
-                rework._rework_run(rec["pr"]), rec, repo=repo))
+                rework._rework_run(rec["pr"]), rec, repo=repo, automatic=True))
         except Exception as exc:  # noqa: BLE001 -- one record never stops the tick
             started.append({"pr": rec.get("pr") if isinstance(rec, dict) else None,
                             "error": str(exc)[:200]})

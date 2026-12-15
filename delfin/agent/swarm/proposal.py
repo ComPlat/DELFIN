@@ -465,7 +465,9 @@ def rounds_used(run: str, task: str) -> int | None:
 
 
 def offer_repair(run: str, task: str, *, findings, reason: str,
-                 repeated: bool = False) -> dict:
+                 repeated: bool = False, changed=None,
+                 round_no: int | None = None, action: str = "repair",
+                 carry: dict | None = None) -> dict:
     """The ONE door a repair round comes through.
 
     Returns ``{"ran": True, "task": {...}}`` -- the task dict to hand to
@@ -476,16 +478,28 @@ def offer_repair(run: str, task: str, *, findings, reason: str,
 
     ``reason`` is the trigger in a person's words (\"the land test failed with
     this cause\"); it is the round's subject, and therefore the ledger.
+
+    ``changed`` and ``round_no`` are the two facts the decision needs, for a
+    caller that has no member to read them from. A member that already exists
+    supplies neither: both are read from its worktree and its own commits. A
+    caller starting a rework WAVE supplies both, because that wave's members do
+    not exist yet -- the package's own task there is what the PR branch
+    changed. Supplying them adds no second rule: the test below is the same
+    :func:`beyond_own_task` either way.
     """
     from . import landcheck
 
-    used = rounds_used(run, task)
+    if round_no is None:
+        used = rounds_used(run, task)
+        want = None if used is None else used + 1
+    else:
+        used, want = round_no - 1, round_no
     why: str | None = None
-    changed: list[str] = []
     if used is None:
+        changed = [] if changed is None else list(changed)
         why = ("it could not be established how many repair rounds this "
                "package has already run")
-    else:
+    elif changed is None:
         try:
             a = wave.load_state(run)["agents"].get(task) or {}
             wt = Path(a.get("worktree") or wave.run_dir(run) / task)
@@ -494,14 +508,20 @@ def offer_repair(run: str, task: str, *, findings, reason: str,
         except (wave.WaveError, OSError, ValueError, KeyError, RuntimeError) as exc:
             # Fail closed: a package whose changed files cannot be read is one
             # whose round cannot be shown to stay inside them.
+            changed = []
             why = f"the files this package changed could not be read ({exc})"
         else:
-            # The round would touch the files its findings name -- that is the
-            # question, and ``changed`` is the set it must stay inside.
-            why = beyond_own_task(
-                {"round": (used or 0) + 1, "repeated": repeated,
-                 "findings": findings, "paths": named_in(findings)},
-                changed)
+            why = None
+    else:
+        changed = list(changed)
+
+    if why is None:
+        # The round would touch the files its findings name -- that is the
+        # question, and ``changed`` is the set it must stay inside.
+        why = beyond_own_task(
+            {"round": want, "repeated": repeated,
+             "findings": findings, "paths": named_in(findings)},
+            changed)
 
     if why:
         options = ["yes"]
@@ -511,10 +531,15 @@ def offer_repair(run: str, task: str, *, findings, reason: str,
                       f"the package's own task: {why}. Trigger: {reason}"),
             options=options, recommendation="no",
             evidence=[f"rounds already run: {used}", f"changed files: {len(changed)}"],
-            action="repair", carry={"findings": findings, "reason": reason})
+            action=action,
+            # A member's round holds the member; a WAVE start has no member
+            # yet to hold, and the run dir does not even exist. Holding one
+            # there raised OSError out of the tick and started nothing at all.
+            wait_for_a_person=(round_no is None),
+            carry=dict(carry or {}, findings=findings, reason=reason))
         return {"ran": False, "proposal": rec, "why": why}
 
-    n = (used or 0) + 1
+    n = want
     body = (
         f"{ROUND_SUBJECT.format(n=n, max=MAX_AUTOMATIC_ROUNDS, task=task, reason=reason)}\n\n"
         "Repair the findings below, inside the files this package already "
@@ -532,7 +557,7 @@ def offer_repair(run: str, task: str, *, findings, reason: str,
 # -- (2) the person's answer ------------------------------------------------------
 
 def decide(request_id: str, answer: str, *, by: str, note: str = "",
-           resume=None, add_tasks=None) -> dict:
+           resume=None, add_tasks=None, start_wave=None) -> dict:
     """Record a person's answer to ``request_id``, and act on it.
 
     ``answer`` is ``yes``, ``no``, or one of the request's own options. The
@@ -585,6 +610,28 @@ def decide(request_id: str, answer: str, *, by: str, note: str = "",
         return out
 
     action = str(rec.get("action") or "")
+    if action == "rework":
+        # A person's yes on a rework the tick was not allowed to start. It
+        # starts the wave the same way the tick would have, once: the caller's
+        # seam is `start_wave`, and the record's own state file makes a second
+        # yes start nothing.
+        from . import rework as _rework
+
+        carry = rec.get("carry") or {}
+        try:
+            got = (start_wave or _rework.start_from_record)(
+                run, carry.get("record") or {},
+                repo=str(carry.get("repo") or "."))
+        except (wave.WaveError, OSError, ValueError, KeyError) as exc:
+            out["why"] = f"answered, but the wave was not started: {exc}"
+            _record(run, task, request_id, answer, author)
+            return out
+        out["started"] = bool(got.get("started"))
+        out["why"] = got.get("why") or ""
+        _append(dict(row, state="started", started_task=got.get("run")))
+        _release(run, task)
+        _record(run, task, request_id, answer, author)
+        return out
     if action == "repair":
         carry = rec.get("carry") or {}
         findings = carry.get("findings") or []

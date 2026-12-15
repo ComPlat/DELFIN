@@ -538,13 +538,20 @@ def close_recommendation(rec: dict) -> dict:
 
 
 def start_from_record(run: str, rec: dict, *, repo: str | Path = ".",
-                      attempts_path: Path | None = None) -> dict:
+                      attempts_path: Path | None = None,
+                      automatic: bool = False) -> dict:
     """Compose and start the rework wave once, and record the attempt.
 
     ``<run dir>/rework/<pr>.json`` holds ``{"attempts", "verdicts", "wave",
     "pr", "closed", "close_recommended"}``. A second call for the same record
     starts nothing more: the state file is the record that it was acted on,
     and the wave, if one was started, already exists.
+
+    ``automatic`` is the tick's start, and it goes through the ONE repair door
+    (:func:`proposal.offer_repair`, via :func:`may_start_by_itself`). A rework
+    the door refuses is filed as a PROPOSAL and starts nothing until a person
+    answers ``swarm wave decide <id> yes``. A person's own verb passes
+    ``automatic=False``: a person typing the command is the yes.
 
     A SECOND REWORK verdict starts nothing and CLOSES NOTHING. It records
     ``close_recommendation(rec)`` -- in that state file, in the run's event
@@ -584,6 +591,28 @@ def start_from_record(run: str, rec: dict, *, repo: str | Path = ".",
         announce_close(run, line)
         return {"run": run, "pr": rec["pr"], "attempts": attempts(rec),
                 "started": False, "closed": False, "close_recommended": line}
+    if automatic:
+        # An operator's stop outranks the repair door: nothing starts while the
+        # swarm is stopped, and the refusal names the flag. Checked here rather
+        # than only inside ``_start_driven`` because a refused rework would
+        # otherwise be filed as a proposal and the stop would go unmentioned.
+        from . import guard as _guard
+        if _guard._flag().exists():
+            raise wave.WaveError(
+                "the swarm is stopped (EMERGENCY_STOPPED): clear the stop first")
+        # The tick does not decide this: the one door does. A rework wider than
+        # the package's own task is filed as a proposal and starts nothing until
+        # a person answers `swarm wave decide <id> yes`.
+        verdict = may_start_by_itself(run, rec, repo=repo)
+        if not verdict.get("ran"):
+            proposal = verdict.get("proposal") or {}
+            _save_attempts(run, rec["pr"], 0, closed=False,
+                           attempts_path=attempts_path,
+                           verdicts=rec.get("verdicts"))
+            return {"run": run, "pr": rec["pr"], "attempts": 0,
+                    "started": False, "closed": False, "close_recommended": None,
+                    "proposed": proposal.get("id"),
+                    "why": verdict.get("why")}
     out = compose_from_record(run, rec, repo=repo)
     _start_driven(run, out["tasks"], repo, out["priority"])
     _save_attempts(run, rec["pr"], 1, closed=False, attempts_path=attempts_path,
@@ -592,6 +621,109 @@ def start_from_record(run: str, rec: dict, *, repo: str | Path = ".",
             "started": True, "tasks": len(out["tasks"]),
             "priority": out["priority"], "closed": False,
             "close_recommended": None}
+
+
+def may_start_by_itself(run: str, rec: dict, *, repo: str | Path = ".",
+                        repeated: bool = False) -> dict:
+    """The one repair door, asked about a rework WAVE.
+
+    A rework wave's members do not exist yet, so :func:`proposal.offer_repair`
+    cannot read the two facts it decides on. This supplies them -- the package's
+    own task is what the PR branch changed against main, and the round count is
+    read from the run's members' own commit subjects (:func:`_rounds_so_far`,
+    the same ledger :func:`proposal.rounds_used` reads) -- and then asks the
+    SAME predicate. It is the door, not a second copy of it: the widening rules
+    (a third round, repeated findings, a new file, containment code) live in
+    :func:`proposal.beyond_own_task` and are read nowhere else.
+
+    Returns the door's answer unchanged, so a caller reads ``ran`` and
+    ``proposal`` exactly as it would for a member's round.
+    """
+    from . import landcheck
+    from . import proposal
+
+    # What a person's `yes` needs to start the wave later: the record itself
+    # and the repository. Carried in the row, because the yes is read back from
+    # the store, not from this call.
+    carry = {"reason": "the review returned REWORK", "record": rec,
+             "repo": str(repo)}
+    main = "origin/main"
+    try:
+        # The package's OWN task is what the PR branch changed against main --
+        # not the branch against itself, which is always empty.
+        changed = landcheck.changed_paths(
+            repo, main, f"origin/{rec['branch']}")
+    except (OSError, ValueError, KeyError, RuntimeError) as exc:
+        # Fail closed, through the door: a base whose files cannot be read is a
+        # wave whose round cannot be shown to stay inside them.
+        return {"ran": False, "why": f"the files of origin/{rec['branch']} "
+                                      f"could not be read ({exc})",
+                "proposal": proposal.proposal(
+                    run, f"pr-{rec['pr']}", kind="scope",
+                    question=(f"Start the rework wave for PR {rec['pr']}? The "
+                              f"files of its base could not be read, so the "
+                              "wave cannot be shown to stay inside its own "
+                              "task."),
+                    options=["yes"], recommendation="no", action="rework",
+                    wait_for_a_person=False, carry=carry)}
+    return proposal.offer_repair(
+        run, f"pr-{rec['pr']}",
+        findings=list(rec.get("findings") or ()),
+        reason="the review returned REWORK",
+        repeated=repeated or _repeated_findings(run, rec),
+        changed=changed, round_no=_rounds_so_far(run) + 1, carry=carry,
+        action="rework")
+
+
+def _repeated_findings(run: str, rec: dict) -> bool:
+    """Whether a repair round already ran for this record's packages.
+
+    Read from the SAME ledger ``proposal.rounds_used`` reads -- the members'
+    own ``Repair round n/m of <task>: <reason>`` commit subjects -- because
+    that is where a product records a round. The record names the findings once
+    (it is one file per PR), so a run that already repaired them is repairing
+    the same findings again: the case the door refuses as "repaired once
+    already", and the one a person must widen.
+
+    Fail-closed in the safe direction: a git that cannot answer returns False
+    here, and ``rounds_used`` -- called on the same agents -- already refuses on
+    an unknown count, so this can never be the only thing standing between a
+    third round and a start.
+    """
+    from . import proposal
+
+    try:
+        agents = wave.load_state(run).get("agents") or {}
+    except (wave.WaveError, OSError, ValueError, KeyError):
+        return False
+    for tid in agents:
+        used = proposal.rounds_used(run, tid)
+        if used:
+            return True
+    return False
+
+
+def _rounds_so_far(run: str) -> int:
+    """How many repair rounds the packages of ``run`` have already started.
+
+    Read through :func:`proposal.rounds_used` -- the ONE reader, which counts
+    the ``Repair round n/m`` commit subjects on a member's own branch -- and
+    taken as the highest over the run's members. No member yet means no round
+    yet. An unreadable count is NOT zero: it propagates as the door's own
+    "unknown is past the limit" refusal.
+    """
+    from . import proposal
+
+    try:
+        agents = (wave.load_state(run).get("agents") or {})
+    except (wave.WaveError, OSError, ValueError, KeyError):
+        return proposal.MAX_AUTOMATIC_ROUNDS + 1     # fail closed
+    counts = [proposal.rounds_used(run, tid) for tid in agents]
+    if not counts:
+        return 0
+    if any(c is None for c in counts):
+        return proposal.MAX_AUTOMATIC_ROUNDS + 1     # fail closed
+    return max(int(c) for c in counts)
 
 
 def _start_driven(run: str, tasks: list, repo: str | Path, priority: int) -> None:
