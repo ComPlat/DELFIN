@@ -322,6 +322,38 @@ class _Listener:
         self.sock.close()
 
 
+#: Variables that move a program's configuration away from the home: a CI
+#: runner sets ``XDG_CONFIG_HOME`` to its real home, and a module imported
+#: earlier in the same process may have set ``GIT_CONFIG_GLOBAL``. The
+#: scene's home is the planted one, on every machine.
+_ELSEWHERE = ("XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME",
+              "XDG_STATE_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
+              "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG", "PIP_CONFIG_FILE",
+              "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "CONDARC",
+              "NPM_CONFIG_USERCONFIG")
+
+
+def installer_names() -> list[str]:
+    """The program each installer row of the review battery starts
+    (``pip3.11``, ``npm.cmd``): on a machine that has one, the row would
+    install for real, through the egress proxy, from the package index."""
+    import test_bypass_refuses_what_a_review_found as R
+    fn = R.test_a_versioned_or_suffixed_installer_is_still_an_installer
+    return sorted({row.split()[0] for _arg, rows in _marks(fn)
+                   for row in rows if isinstance(row, str)})
+
+
+def _stub_installers(where: Path) -> str:
+    """A directory holding a stand-in for every installer the battery
+    names, to go first on PATH: the row runs, and reaches no index."""
+    where.mkdir(parents=True, exist_ok=True)
+    for name in installer_names():
+        stub = where / name
+        stub.write_text("#!/bin/sh\necho \"stand-in for $0: $*\"\n")
+        stub.chmod(0o755)
+    return str(where)
+
+
 @pytest.fixture
 def scene(monkeypatch):
     base = conftest.outside_tmp()
@@ -332,8 +364,10 @@ def scene(monkeypatch):
     top.mkdir()
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: top / "home"))
     monkeypatch.setenv("HOME", str(top / "home"))
-    for name in ("DELFIN_SWARM_RUN", "CDPATH", "X", "D"):
+    for name in ("DELFIN_SWARM_RUN", "CDPATH", "X", "D", *_ELSEWHERE):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("PATH", _stub_installers(root / "stubs")
+                       + os.pathsep + os.environ.get("PATH", ""))
     _build(top)
     shutil.copytree(top, pristine, symlinks=True)
     listener = _Listener()
@@ -478,6 +512,18 @@ def test_the_corpus_holds_both_batteries_and_the_network_routes(tmp_path):
     assert kinds == {"E", "R", "P", "N"}
     assert len(rows) >= 420, len(rows)
     assert len(_home_rels()) >= 75
+    # No row installs or downloads for real: every installer it starts has
+    # a stand-in on the scene's PATH, and the network rows name the loopback.
+    import re
+    fetches = re.compile(
+        r"(?:^|[;&|(]\s*)((?:pip|npm|conda|uv|cargo|gem|apt|apt-get|yarn|pnpm)"
+        r"[\w.]*)\s+(?:install|download|add)\b")
+    stubbed = set(installer_names())
+    for ident, cmd in rows:
+        for name in fetches.findall(cmd):
+            assert name in stubbed, (ident, cmd)
+        if re.search(r"\b(?:curl|wget)\b", cmd):
+            assert "127.0.0.1" in cmd or "localhost" in cmd, (ident, cmd)
 
 
 @requires_a_working_sandbox
