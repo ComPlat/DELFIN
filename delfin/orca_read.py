@@ -253,14 +253,14 @@ def _scf_outcome_text(text: str) -> Optional[bool]:
         failure, and ``None`` when the text states no SCF outcome (a
         truncated, crashed or foreign file).
     """
-    last_pos = -1
-    last_value: Optional[bool] = None
-    for regex, value in _SCF_OUTCOME_RES:
-        for m in regex.finditer(text):
-            if m.start() >= last_pos:
-                last_pos = m.start()
-                last_value = value
-    return last_value
+    hits = [(m.start(), value)
+            for regex, value in _SCF_OUTCOME_RES
+            for m in regex.finditer(text)]
+    if not hits:
+        return None
+    # The marker strings are distinct and none is a prefix of another, so two
+    # can never start at the same index: max() is the last stated outcome.
+    return max(hits)[1]
 
 
 def _scf_converged_text(text: str) -> bool:
