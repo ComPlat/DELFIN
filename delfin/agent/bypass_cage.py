@@ -536,6 +536,16 @@ def landlock_hides(perms, write_roots: Iterable[str]) -> list[str]:
     return stores
 
 
+def _maskable(paths: Iterable[str]) -> None:
+    """Raise :class:`CageIncomplete` for a path bubblewrap has no mask for
+    (a socket, a FIFO, a device): ``_bwrap_hide_args`` would drop it."""
+    for p in paths:
+        if (os.path.lexists(p) and not os.path.isdir(p)
+                and not os.path.isfile(p)):
+            raise CageIncomplete(f"{p} is neither a file nor a directory "
+                                 "and cannot be masked")
+
+
 def bwrap_masks(perms, roots: Iterable[str], home: Path) -> list[str]:
     """The masks a bubblewrap argv places after every bind.
 
@@ -553,6 +563,7 @@ def bwrap_masks(perms, roots: Iterable[str], home: Path) -> list[str]:
             # First, so every mask below also lands inside a directory
             # that is opened again here.
             stores, reopen = store_plan(perms, roots, home)
+            _maskable(stores)
             args += _sandbox._bwrap_hide_args(stores)
             for g in reopen:
                 args += ["--ro-bind", g, g]
@@ -562,11 +573,7 @@ def bwrap_masks(perms, roots: Iterable[str], home: Path) -> list[str]:
         args += _sandbox._bwrap_hide_args(_sandbox.run_hidden_paths())
         if applies(perms):
             found = secret_paths(perms, roots)
-            for p in found:
-                if (os.path.lexists(p) and not os.path.isdir(p)
-                        and not os.path.isfile(p)):
-                    raise CageIncomplete(f"{p} is neither a file nor a "
-                                         "directory and cannot be masked")
+            _maskable(found)
             args += _sandbox._bwrap_hide_args(found)
         return args
     except CageIncomplete:

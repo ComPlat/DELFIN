@@ -609,6 +609,25 @@ def test_a_workspace_beside_the_stores_is_not_refused_for_them(scene):
     assert result.get("exit_code") == 0 and "ran" in str(result), result
 
 
+@requires_a_working_sandbox
+def test_a_store_that_is_no_file_and_no_directory_refuses_the_command(scene):
+    """Neither mask form fits a socket or a FIFO; the path was dropped from
+    the mask list without a word and stayed reachable."""
+    odd = scene.home / ".my.cnf"
+    if odd.is_dir():
+        shutil.rmtree(odd)
+    elif odd.exists():
+        odd.unlink()
+    os.mkfifo(odd)
+    with pytest.raises(bypass_cage.CageIncomplete, match=".my.cnf"):
+        bypass_cage.bwrap_masks(scene.perms, [str(scene.ws)], scene.home)
+    SE.clear()
+    result = _run(scene, "echo ran > ran.txt")
+    assert not (scene.ws / "ran.txt").exists(), result
+    assert "refused" in json.dumps(result), result
+    assert _events_of("isolation_missing") == 1
+
+
 # --- the container ------------------------------------------------------------
 
 def _container(monkeypatch):
