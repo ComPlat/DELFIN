@@ -26,6 +26,7 @@ from __future__ import annotations
 import pytest
 
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 from delfin.agent import doctor as D
 
 
@@ -45,13 +46,14 @@ def host(monkeypatch, tmp_path):
         monkeypatch.setattr(A.shutil, "which",
                             lambda name: "/usr/bin/bwrap"
                             if mechanism == "bwrap" else None)
-        for name, which in (("_bwrap_functional", "bwrap"),
-                            ("_landlock_functional", "landlock"),
-                            ("_seatbelt_functional", "seatbelt")):
-            monkeypatch.setattr(A, name,
+        for owner, name, which in (
+                (shell_sandbox, "_bwrap_functional", "bwrap"),
+                (shell_sandbox, "_landlock_functional", "landlock"),
+                (A, "_seatbelt_functional", "seatbelt")):
+            monkeypatch.setattr(owner, name,
                                 (lambda w=which: lambda: mechanism == w)())
-        monkeypatch.setattr(A, "_process_cage_functional", lambda: False)
-        monkeypatch.setattr(A, "_PROCESS_CAGE_FUNCTIONAL", False)
+        monkeypatch.setattr(shell_sandbox, "_process_cage_functional", lambda: False)
+        monkeypatch.setattr(shell_sandbox, "_PROCESS_CAGE_FUNCTIONAL", False)
         monkeypatch.delenv(A._PROCESS_CAGE_ENV, raising=False)
         return tmp_path
     return _supply

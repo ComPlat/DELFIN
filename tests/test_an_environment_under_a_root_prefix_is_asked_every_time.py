@@ -50,6 +50,7 @@ from pathlib import Path
 import pytest
 
 import delfin.agent.api_client as A
+from delfin.agent import shell_sandbox
 from delfin.agent import contained_run
 
 MODES = ("default", "acceptEdits", "bypassPermissions")
@@ -124,8 +125,8 @@ def started(monkeypatch):
 def _host(monkeypatch, cage: str, watcher: str) -> None:
     monkeypatch.setattr(A, "_bash_isolation_decision",
                         lambda perms, mode=None: (cage, "auto"))
-    monkeypatch.setattr(A, "_process_cage_enabled", lambda: cage == "bwrap")
-    monkeypatch.setattr(A, "_landlock_functional", lambda: cage == "bwrap")
+    monkeypatch.setattr(shell_sandbox, "_process_cage_enabled", lambda: cage == "bwrap")
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: cage == "bwrap")
     monkeypatch.setattr(A, "_BWRAP_RUNTIME_FAILURE", None)
     from delfin.agent import egress_proxy as EP
     monkeypatch.setattr(EP, "network_mode", lambda: "proxy")

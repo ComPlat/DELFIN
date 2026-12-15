@@ -32,6 +32,7 @@ import pytest
 
 import _egress_test_support as ES
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 from delfin.agent import egress_proxy as EP
 from delfin.agent import landlock_exec as LL
 from delfin.agent import socket_guard as SG
@@ -260,9 +261,10 @@ def test_a_token_without_a_session_keeps_the_old_answer(proxy, web):
 # The runs under the real layers are in the sandbox network test file.
 
 def test_the_bubblewrap_path_without_the_guard_binds_the_proxy_in(tmp_path, monkeypatch):
-    monkeypatch.setattr(A, "_bwrap_functional", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: True)
     monkeypatch.setattr(A.shutil, "which", lambda _x: "/usr/bin/bwrap")
     monkeypatch.setattr(A, "_record_security_event", lambda *a, **k: None)
+    monkeypatch.setattr(shell_sandbox, "_record_security_event", lambda *a, **k: None)
     monkeypatch.setattr(SG, "available", lambda: False)
     monkeypatch.setattr(EP, "_MODE_AT_START", None)
     monkeypatch.setattr(EP, "_settings", lambda: {"mode": "proxy"})
@@ -278,10 +280,10 @@ def test_the_bubblewrap_path_without_the_guard_binds_the_proxy_in(tmp_path, monk
 # -- honesty: where no layer exists, nothing claims one ---------------------
 
 def _no_layers(monkeypatch):
-    monkeypatch.setattr(A, "_bwrap_functional", lambda: False)
-    monkeypatch.setattr(A, "_landlock_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: False)
     monkeypatch.setattr(A, "_seatbelt_functional", lambda: False)
-    monkeypatch.setattr(A, "_process_cage_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_process_cage_functional", lambda: False)
     monkeypatch.setattr(SG, "available", lambda: False)
     monkeypatch.setattr(LL, "abi_version", lambda: 0)
     monkeypatch.setattr(EP, "_MODE_AT_START", None)
@@ -293,6 +295,8 @@ def test_with_no_layer_the_notice_says_the_network_is_not_held(monkeypatch):
     events = []
     monkeypatch.setattr(A, "_record_security_event",
                         lambda kind, tool, detail, blocked=False: events.append((kind, detail)))
+    monkeypatch.setattr(shell_sandbox, "_record_security_event",
+                                    lambda kind, tool, detail, blocked=False: events.append((kind, detail)))
     monkeypatch.setattr(A, "_CHILD_NETWORK_ANNOUNCED", False)
     state = A.child_network_enforcement()
     assert state["enforced"] is False and state["layer"] == "none"
@@ -306,8 +310,8 @@ def test_with_no_layer_the_notice_says_the_network_is_not_held(monkeypatch):
 
 
 def test_with_the_guard_the_capabilities_name_it(monkeypatch):
-    monkeypatch.setattr(A, "_bwrap_functional", lambda: False)
-    monkeypatch.setattr(A, "_landlock_functional", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: True)
     monkeypatch.setattr(SG, "available", lambda: True)
     monkeypatch.setattr(EP, "_MODE_AT_START", None)
     monkeypatch.setattr(EP, "_settings", lambda: {"mode": "proxy"})
@@ -318,8 +322,8 @@ def test_with_the_guard_the_capabilities_name_it(monkeypatch):
 
 
 def test_landlock_tcp_alone_is_reported_as_partial(monkeypatch):
-    monkeypatch.setattr(A, "_bwrap_functional", lambda: False)
-    monkeypatch.setattr(A, "_landlock_functional", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: True)
     monkeypatch.setattr(SG, "available", lambda: False)
     monkeypatch.setattr(LL, "abi_version", lambda: 4)
     monkeypatch.setattr(EP, "_MODE_AT_START", None)
