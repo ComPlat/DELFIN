@@ -1571,7 +1571,10 @@ the account. Measured with both layers on before this, 10 of the 441
 spellings of the review batteries read such a file past the read gate
 (`echo 'cat ~/.bash_histor?' | sh`). Left readable, by decision, is only
 `unasked_read_kept.CAGE_READABLE`: the shell start-up files (a login shell
-a command starts reads them), the configuration of git, pip, conda and the
+a command starts reads them) with what they source -- the drop-in
+directories and `.local` companions such as `~/.bashrc.d` and
+`~/.zshrc.local`, where the module and PATH set-up lives; a copy nobody
+sources, `.bashrc.bak`, stays masked --, the configuration of git, pip, conda and the
 other package managers, the display cookie, and DELFIN's own state (its
 credential store, pairing state and approval codes are masked by every
 cage). The list is pinned in

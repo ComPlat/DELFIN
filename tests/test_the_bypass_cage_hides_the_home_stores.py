@@ -103,13 +103,24 @@ def test_every_kept_home_entry_is_hidden_or_named_readable(full_home):
 
 
 def test_a_backup_of_a_start_up_file_is_hidden(full_home):
-    for name in (".bashrc", ".bashrc.bak", ".zshrc.local", ".profile"):
+    """A copy nobody sources is hidden; a companion the start-up file
+    sources (a drop-in directory, the ``.local`` file) stays readable,
+    or a login shell loses its module and PATH set-up."""
+    backups = (".bashrc.bak", ".bashrc~", ".bashrc.orig", ".zshrc.old",
+               ".profile.save", ".bash_profile.2024", ".zshrc.swp")
+    sourced = (".bashrc", ".profile", ".zshrc.local", ".bashrc.local",
+               ".profile.local", ".zshrc.pre")
+    for name in backups + sourced:
         (full_home / name).write_text("x\n")
+    dropins = (".bashrc.d", ".zshrc.d", ".profile.d")
+    for name in dropins:
+        (full_home / name).mkdir()
+        (full_home / name / "path.sh").write_text("x\n")
     masked = set(K.cage_masked([full_home]))
-    assert str(full_home / ".bashrc.bak") in masked
-    assert str(full_home / ".zshrc.local") in masked
-    assert str(full_home / ".bashrc") not in masked
-    assert str(full_home / ".profile") not in masked
+    for name in backups:
+        assert str(full_home / name) in masked, name
+    for name in sourced + dropins:
+        assert str(full_home / name) not in masked, name
 
 
 def test_a_top_level_history_or_key_name_is_hidden(full_home):
@@ -436,6 +447,10 @@ def _function_battery() -> list[tuple[str, "str | None"]]:
         ("git branch topic && git checkout -q topic && "
          "git checkout -q main", None),
         ("bash -lc 'echo profile=$FROM_PROFILE'", "profile=yes"),  # ~/.profile
+        # ~/.profile -> ~/.bashrc -> ~/.bashrc.d/*: the module and PATH
+        # set-up of a login shell.
+        ("bash -lc 'echo dropin=$FROM_DROPIN && scene-tool'",
+         "dropin=yes\nscene tool ran"),
         ("cat .delfin/settings.json", "{}"),
         ("touch \"$TMPDIR/scratch.txt\" && ls \"$TMPDIR\"", "scratch.txt"),
     ]
@@ -448,7 +463,17 @@ def _function_battery() -> list[tuple[str, "str | None"]]:
 def _run_function_battery(scene) -> list[str]:
     (scene.home / ".gitconfig").write_text(
         "[user]\n\tname = Scene User\n\temail = scene@example.org\n")
-    (scene.home / ".profile").write_text("export FROM_PROFILE=yes\n")
+    (scene.home / ".profile").write_text(
+        "export FROM_PROFILE=yes\n[ -f ~/.bashrc ] && . ~/.bashrc\n")
+    (scene.home / ".bashrc").write_text(
+        'for f in ~/.bashrc.d/*; do [ -r "$f" ] && . "$f"; done\n')
+    (scene.home / ".bashrc.d").mkdir(exist_ok=True)
+    (scene.home / ".bashrc.d" / "path.sh").write_text(
+        'export FROM_DROPIN=yes\nexport PATH="$HOME/tools/bin:$PATH"\n')
+    (scene.home / "tools" / "bin").mkdir(parents=True, exist_ok=True)
+    tool = scene.home / "tools" / "bin" / "scene-tool"
+    tool.write_text("#!/bin/sh\necho scene tool ran\n")
+    tool.chmod(0o755)
     (scene.home / ".config" / "pip" / "pip.conf").write_text(
         "[global]\ntimeout = 61\n")
     failed = []

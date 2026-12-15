@@ -124,11 +124,17 @@ SYSTEM_KEPT: tuple[str, ...] = (
 #: ``.aws`` or ``.npmrc`` from the tools that would use them).
 CAGE_READABLE: tuple[str, ...] = (
     # Shell start-up files: a login or interactive shell a command starts
-    # (``bash -lc``, a job script) reads them. Their backups are masked.
+    # (``bash -lc``, a job script) reads them.
     ".bashrc", ".bash_profile", ".bash_login", ".bash_logout",
     ".bash_aliases", ".profile", ".zshrc", ".zshenv", ".zprofile",
     ".zlogin", ".zlogout", ".kshrc", ".cshrc", ".tcshrc", ".config/fish",
     ".config/zsh",
+    # What those files source: the drop-in directories and the ``.local``
+    # companions (module and PATH set-up). A copy nobody sources
+    # (``.bashrc.bak``, ``.zshrc.old``) is not named and stays masked.
+    ".bashrc.d", ".bashrc.local", ".bash_profile.d", ".bash_profile.local",
+    ".profile.d", ".profile.local", ".zshrc.d", ".zshrc.local", ".zshrc.pre",
+    ".zshenv.d", ".zshenv.local", ".zprofile.local", ".zlogin.local",
     # Configuration of git, the package managers, the downloaders and the
     # notebook tools (an index URL, a proxy, an identity).
     ".gitconfig", ".config/git", ".condarc", ".config/pip", ".pip",
