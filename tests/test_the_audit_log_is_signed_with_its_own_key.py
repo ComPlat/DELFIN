@@ -31,6 +31,7 @@ rather than rewritten.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -151,7 +152,8 @@ def _sign_with_a_foreign_key(log, commands_seen):
     for i, raw in enumerate(log.read_bytes().rstrip(b"\n").split(b"\n")):
         rec = json.loads(raw)
         rec["prev"] = prev
-        rec["kid"] = "0" * 16              # not this log's key
+        rec.pop("kid", None)               # the signature appends its own
+        rec.pop("mac", None)
         body = json.dumps(rec, ensure_ascii=False)
         tag = "0" * 64
         line = (body[:-1] + f', "kid": "{"0" * 16}", "mac": "{tag}"}}')
@@ -200,3 +202,105 @@ def test_an_edited_record_is_still_a_mac_problem(own_home):
     kinds = [(p["line"], p["kind"]) for p in report["problems"]]
     assert (2, "mac") in kinds, kinds
     assert not any(k == "foreign_key" for _, k in kinds), kinds
+
+
+def test_a_kid_out_of_its_signed_place_is_a_mac_problem(own_home):
+    """Red on the base: there is no kid to displace, so the check does not exist.
+
+    ``kid`` must be the field directly before ``mac``: anything else is a
+    line rewritten after it was signed. Whether the reader called this
+    ``foreign_key`` or ``mac``, the record must not verify -- and it must
+    say the kid is not where the signature put it.
+    """
+    _append("echo one")
+    log = own_home / ".delfin" / "audit.log"
+    raw = log.read_bytes().rstrip(b"\n")
+    rec = json.loads(raw)
+    kid = rec.pop("kid")
+    mac = rec.pop("mac")
+    body = json.dumps({"kid": kid, **rec}, ensure_ascii=False)
+    line = (body[:-1] + f', "mac": "{mac}"}}').encode()
+    log.write_bytes(line + b"\n")
+    AL._write_head(log, AL._line_hash(line), len(line) + 1)
+
+    report = AL.verify(log)
+    assert not report["ok"]
+    kinds = [(p["line"], p["kind"]) for p in report["problems"]]
+    assert (1, "mac") in kinds, kinds
+    assert any("kid is not in its signed place" in p.get("detail", "")
+               for p in report["problems"]), report["problems"]
+
+
+def test_a_payload_kid_does_not_become_a_second_kid_field(own_home):
+    """Red on the base: no kid exists there for the record to be signed with.
+
+    The signature owns the ``kid`` field; a caller's payload that carries one
+    must not leave two in the line (json.loads would keep the last, and the
+    reader would check a field the signature did not cover).
+    """
+    rec = AL.make_record(tool="bash", decision="auto", command="echo one")
+    rec["kid"] = "0" * 16
+    AL.append(rec)
+    raw = (own_home / ".delfin" / "audit.log").read_bytes().rstrip(b"\n")
+    assert raw.count(b'"kid"') == 1, raw
+    parsed = json.loads(raw)
+    assert parsed["kid"] == trust_store.key_id(
+        trust_store.derived_key("audit_log", create=False))
+    assert AL.verify(own_home / ".delfin" / "audit.log")["ok"] is True
+
+
+def test_verify_does_not_raise_when_the_logs_store_lookup_fails(own_home,
+                                                                monkeypatch):
+    """Red on the base: ``store_for_log`` does not exist there to fail.
+
+    On the branch the key comes from the log's own store; a lookup that
+    raises must be reported as 'signatures not checked', never escape a
+    reader whose contract is 'Never raises'.
+    """
+    _append("echo one")
+
+    def _boom(path):
+        raise ValueError("the store resolution failed")
+
+    monkeypatch.setattr(trust_store, "store_for_log", _boom)
+    report = AL.verify(own_home / ".delfin" / "audit.log")
+    assert isinstance(report, dict)
+    assert any("signatures were not checked" in n
+               for n in report.get("notes", [])), report
+
+
+def test_a_log_under_the_delfin_home_uses_that_homes_store(tmp_path):
+    """Red on the base: ``store_for_log`` does not exist there.
+
+    The lab log sits at ``<home>/.delfin/lab/audit.log``. It belongs to the
+    same store as the home log, not to the process's own resolver.
+    """
+    home_log = tmp_path / ".delfin" / "audit.log"
+    lab_log = tmp_path / ".delfin" / "lab" / "audit.log"
+    assert trust_store.store_for_log(home_log) == (
+        tmp_path / ".delfin" / trust_store.STORE_NAME)
+    assert trust_store.store_for_log(lab_log) == (
+        tmp_path / ".delfin" / trust_store.STORE_NAME)
+
+
+def test_the_module_docstring_names_the_logs_own_key():
+    """Red on the base: its docstring still names the process's derived_key."""
+    doc = AL.__doc__ or ""
+    assert "store_for_log" in doc, doc
+    assert "kid" in doc, doc
+
+
+def test_the_key_module_is_in_the_guarded_zone_and_the_census():
+    """Red on the base: the module does not exist there.
+
+    ``audit_anchor`` owns the key decision split out of ``audit_log``, so it
+    is a guard: the protected zone and the fail-open census must both name
+    it, or a silent broad handler added to it goes uncounted.
+    """
+    from delfin.agent import auto_guard
+
+    assert auto_guard.protected_reason("delfin/agent/audit_anchor.py")
+    assert "audit_anchor" in auto_guard._GUARD_MODULES
+    pin = json.loads((Path(__file__).resolve().parent / "fixtures"
+                      / "fail_open_census.json").read_text(encoding="utf-8"))
+    assert "delfin/agent/audit_anchor.py" in pin["modules"]

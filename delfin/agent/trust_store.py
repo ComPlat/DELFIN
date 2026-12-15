@@ -91,9 +91,11 @@ def store_for_log(log_path: "Path | str") -> Path:
     """The store that OWNS ``log_path``: the one beside the log's own home.
 
     Input: the path of an audit log. Output: the store the log is signed
-    with -- ``<home>/.delfin/trust_store`` when the log sits in a ``.delfin``
-    directory, and :func:`store_dir` otherwise (a log placed anywhere else,
-    which is a caller or a test saying which store it means).
+    with -- ``<home>/.delfin/trust_store`` when the log sits anywhere under
+    a ``.delfin`` directory (the nearest such ancestor: the lab log at
+    ``<home>/.delfin/lab/audit.log`` belongs to the same store), and
+    :func:`store_dir` otherwise (a log placed anywhere else, which is a
+    caller or a test saying which store it means).
 
     Why the log's location decides, and not the process's: the store is a
     redirectable user-state resolver, so a benchmark attempt or a probe moved
@@ -106,9 +108,10 @@ def store_for_log(log_path: "Path | str") -> Path:
     the log's own home; a redirect can no longer pair one log with another
     store's key.
     """
-    parent = Path(log_path).parent
-    if parent.name == ".delfin":
-        return parent / STORE_NAME
+    path = Path(log_path)
+    for parent in (path.parent, *path.parent.parents):
+        if parent.name == ".delfin":
+            return parent / STORE_NAME
     return store_dir()
 
 

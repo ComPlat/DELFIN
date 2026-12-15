@@ -298,7 +298,8 @@ _GUARD_MODULES = (
     "experiment_hints", "paired_compare", "comparison_claims", "auto_guard",
     "auto_mode", "loops", "change_requests", "boundaries", "untrusted",
     "output_guard", "contained_run", "terminal_confirm", "file_confirm",
-    "kit_confirm", "security_events", "audit_log", "gate_coverage",
+    "kit_confirm", "security_events", "audit_log", "audit_anchor",
+    "gate_coverage",
     "verification_claims", "turn_verification", "verify_commands",
     "caged_test_runners", "bench_gate",
     # The honesty guard's pieces. `verify_guard` was one file until it was

@@ -148,6 +148,25 @@ def test_a_tampered_chain_reports_the_tampered_state_and_refuses(forced):
     assert "do not edit it back" in refusal, refusal
 
 
+def test_a_foreign_key_record_refuses_and_is_named_as_such(forced):
+    """A record signed by another store's key still refuses, and the
+    posture's sentence says what it is instead of "a finding this version
+    cannot read".
+
+    Red on the base: ``foreign_key`` is not a kind that version knows, so
+    the same report produces the generic unread-kinding text.
+    """
+    from delfin.agent import security_posture as SP
+    forced["problems"] = [{
+        "line": 2, "kind": "foreign_key",
+        "detail": "the record was signed with another key than this log's"}]
+    layer, _layers = _audit_layer(source="a swarm member")
+    assert layer.state == SP.TAMPERED, (layer.state, layer.detail)
+    assert "foreign_key" in layer.detail, layer.detail
+    assert "another store's key" in layer.detail, layer.detail
+    assert "cannot read" not in layer.detail, layer.detail
+
+
 def test_a_proven_edit_on_the_bounded_start_path_also_refuses(forced,
                                                               monkeypatch):
     """The large-log branch (log over ``_CHAIN_SCAN_LIMIT``) verifies

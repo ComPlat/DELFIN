@@ -36,12 +36,12 @@ log was changed outside DELFIN), that record carries ``chain_break`` and
 a blocked ``audit_chain_broken`` event is recorded.
 
 The chain is KEYED. A record written by a process that holds the account
-key carries ``mac`` as its last field: HMAC-SHA256, under
-``trust_store.derived_key("audit_log")``, of the line's bytes without
-that field (the line up to its final ``}``). And the trust store keeps an
-anchor per log (``audit-anchor-<hash of the path>.json``: the last line's
-hash and the log's size, signed), written under the same lock as the
-line. The anchor pins the active log's bytes; through ``prev`` it pins
+key carries ``kid`` (its fingerprint) before ``mac``: HMAC-SHA256 under
+the audit key of the log's OWN store (``trust_store.store_for_log``), of
+the line's bytes without ``mac``; an append that would borrow another
+store's key is refused (``audit_write_failed``). The log's own store keeps
+an anchor per log (``audit-anchor-<hash of the path>.json``: the last
+line's hash and size, signed) under the same lock; through ``prev`` it pins
 every line before the last, and through the first record's ``prev`` the
 rotated log it continues. So a same-account process without the key
 that rewrites the whole chain and the head file consistently is found
@@ -241,13 +241,11 @@ def _audit_key(path: Path, *, create: Optional[bool] = None
     mint a fresh key and sign the REAL log with it (measured 2026-12-14:
     1,970 ``mac`` findings on the archived weeks W46-W50, chain intact).
 
-    The store is the LOG's own (``store_for_log``), and a store that is the
-    process's own is asked in the form every caller already uses, so a suite
-    or a probe that replaces the store's resolution still reaches it.
+    The store is the LOG's own (``store_for_log``); a store that is the
+    process's own is asked in the form every caller already uses.
 
-    None is a refusal to sign, never a fallback to another key: the caller
-    refuses the append to that log and records one ``audit_write_failed``
-    event instead of writing a record nobody can check.
+    None is a refusal to sign, never a fallback: the caller refuses the
+    append and records one ``audit_write_failed`` for that log instead.
     """
     from . import trust_store
     store = trust_store.store_for_log(path)
@@ -342,6 +340,7 @@ def _append_chained(path: Path, enriched: dict, now: datetime) -> str:
             rec.pop("prev", None)
             rec.pop("chain_break", None)
             rec.pop("mac", None)
+            rec.pop("kid", None)  # the signature owns kid (sign_line adds it before mac)
             if head is not None:
                 expected = prev if last is not None else None
                 if head.get("last") != expected or head.get("size") != size:
@@ -744,7 +743,8 @@ def _scan(log_path: Optional[Path] = None, *,
     rep: dict = {"path": str(path), "ok": True, "records": 0, "chained": 0,
                  "legacy": 0, "keyed": 0, "unkeyed": 0, "problems": [],
                  "notes": [], "verified_from": 0, "bytes_checked": 0}
-    key = _audit_key(path, create=False)
+    try: key = _audit_key(path, create=False)
+    except Exception: key = None  # fail-closed: the notes say signatures were not checked
 
     base = 0                    # the offset the bytes read below start at
     base_lines = 0              # how many lines end before ``base``

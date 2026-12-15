@@ -415,6 +415,16 @@ def _chain_layer(where: str, report: dict, *, bounded: bool) -> Layer:
                          f"{len(problems)} problem(s) in {records} record(s) "
                          f"at {where} ({shown}{more}) -- an edited, removed "
                          "or inserted line\n`delfin-agent audit verify`")
+        if all(p.get("kind") == "foreign_key" for p in problems):
+            # A record signed with another store's key (the shape a redirect
+            # wrote) is not an edit: its chain lines up. It still refuses --
+            # a record this log cannot vouch for is not a checked log -- but
+            # the sentence names what happened instead of calling it unread.
+            return Layer("audit_log", "audit log", TAMPERED,
+                         f"{len(problems)} problem(s) in {records} record(s) "
+                         f"at {where} ({shown}{more}) -- a record signed with "
+                         "another store's key (kind foreign_key), not an edit "
+                         "of this log\n`delfin-agent audit verify`")
         return Layer("audit_log", "audit log", TAMPERED,
                      f"{len(problems)} problem(s) in {records} record(s) at "
                      f"{where} ({shown}{more}) -- a finding this version "
