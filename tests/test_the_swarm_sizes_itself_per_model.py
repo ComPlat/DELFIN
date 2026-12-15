@@ -153,6 +153,11 @@ def swarm(tmp_path, monkeypatch):
     if capacity is not None:
         monkeypatch.setattr(capacity, "_now", lambda: clock["now"], raising=False)
     monkeypatch.setattr(wave, "_scoped", lambda cmd, c: cmd)
+    # The members this fixture writes are records with fabricated pids: no
+    # signal ends them, so every stop would sit out its whole wait per record
+    # (2 x 5 s). Two polls keep the stop's path; a real stand-in member dies
+    # on the SIGTERM and is seen gone on the first.
+    monkeypatch.setattr(wave, "STOP_POLLS", 2)
     monkeypatch.setattr(wave, "_refuse_on_a_login_node", lambda: None)
     monkeypatch.setattr(wave, "member_argv",
                         lambda run, task, session="", cfg=None, python=None:

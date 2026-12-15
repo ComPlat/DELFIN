@@ -78,6 +78,11 @@ def host(tmp_path, monkeypatch):
     monkeypatch.setattr(_us, "load_settings", lambda: {"agent": {"swarm": own}})
     monkeypatch.setattr(guard, "_systemctl", lambda *a: subprocess.CompletedProcess(a, 0, "", ""))
     monkeypatch.setattr(wave, "_scoped", lambda cmd, cfg: cmd)
+    # ``alive`` below is the fixture's own set: a pid in it stays "alive"
+    # after the stop's signal ended the process, so every stop would sit out
+    # its whole wait (2 x 5 s). Two polls keep the stop's path; the stand-in
+    # member dies on the SIGTERM.
+    monkeypatch.setattr(wave, "STOP_POLLS", 2)
     monkeypatch.setattr(wave, "_refuse_on_a_login_node", lambda: None)
     monkeypatch.setattr(wave, "member_argv", lambda run, task, session="", cfg=None, python=None:
                         [sys.executable, str(member), "-p", task["brief"],

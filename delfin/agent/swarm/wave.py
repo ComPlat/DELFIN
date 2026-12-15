@@ -1952,6 +1952,12 @@ def resume(run: str, tid: str, note: str = "", *, fresh: bool = False,
 STOPPED_BY_A_PERSON = "a person"
 STOPPED_BY_THE_HOST_GUARD = "the host guard"
 
+#: How many 0.1 s polls ``stop`` waits after each signal (SIGTERM, then
+#: SIGKILL) for the member's processes to go. A name, so a test whose members
+#: are fabricated records -- nothing a signal could end -- does not sit out
+#: 2 x 5 s per record.
+STOP_POLLS = 50
+
 
 def stop(run: str, tid: str = "", *, by: str = STOPPED_BY_A_PERSON,
          only_running: bool = False) -> dict:
@@ -2017,7 +2023,7 @@ def stop(run: str, tid: str = "", *, by: str = STOPPED_BY_A_PERSON,
                             os.kill(p, sig)
                         except OSError:
                             pass
-                for _ in range(50):
+                for _ in range(STOP_POLLS):
                     if not any(alive(p) for p in ours):
                         break
                     time.sleep(0.1)
