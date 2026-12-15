@@ -37,14 +37,24 @@ from conftest import child_env
 #: A stand-in member: ``sleep:S`` sleeps, then writes the stream-json line the
 #: run reads. A member with ``sleep:`` stays live (and holds a place under the
 #: live cap) for that long, which is what a pass "with nothing changed" is.
+#: ``hold:S`` holds its place the same way, and ends as soon as the case says
+#: so (``_free_the_place`` writes the file named after ``--release``) instead
+#: of after S seconds: the cases that wait for a place to free waited out
+#: five 12 s sleeps, 60 of this file's 62 s. S stays the ceiling, so a member
+#: nobody releases still ends.
 _MEMBER = r'''
 import json, os, sys, time
 args = sys.argv[1:]
 brief = args[args.index("-p") + 1]
+release = args[args.index("--release") + 1]
 os.chdir(args[args.index("--cwd") + 1])
 for word in brief.split():
     if word.startswith("sleep:"):
         time.sleep(float(word[6:]))
+    if word.startswith("hold:"):
+        deadline = time.time() + float(word[5:])
+        while not os.path.exists(release) and time.time() < deadline:
+            time.sleep(0.02)
 print(json.dumps({"type": "result", "stop_reason": "end_of_turn",
                   "tool_calls": [], "text": "brief was: " + brief[:80],
                   "resumed_from": ""}), flush=True)
@@ -71,6 +81,8 @@ def waves(tmp_path, monkeypatch):
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     member = tmp_path / "member.py"
     member.write_text(_MEMBER)
+    released = tmp_path / "released"      # outside the run directories
+    released.mkdir()
     cfg = dict(wave._DEFAULTS, waves_root=str(root), min_available_gb=0,
                max_load_per_core=1e9, slice=f"delfin-test-{os.getpid()}.slice",
                max_live=1, max_parallel=1)
@@ -82,12 +94,13 @@ def waves(tmp_path, monkeypatch):
     monkeypatch.setattr(wave, "member_argv",
                         lambda run, task, session="", cfg=None, python=None:
                         [sys.executable, str(member), "-p", task["brief"],
-                         "--cwd", str(wave.run_dir(run) / task["id"])])
+                         "--cwd", str(wave.run_dir(run) / task["id"]),
+                         "--release", str(released / f"{run}.{task['id']}")])
     monkeypatch.setattr(guard, "_attention", lambda *a, **k: None)
-    return {"root": root, "repo": repo, "cfg": cfg}
+    return {"root": root, "repo": repo, "cfg": cfg, "released": released}
 
 
-def _task(tid, brief="sleep:12", **kw):
+def _task(tid, brief="hold:12", **kw):
     t = {"id": tid, "brief": brief, "provider": "prov", "model": "m1",
          "base": "main"}
     t.update(kw)
@@ -101,6 +114,18 @@ def _wait(pred, timeout=60.0, what="the condition"):
             return
         time.sleep(0.02)
     raise AssertionError(f"{what} did not happen within {timeout}s")
+
+
+def _free_the_place(waves, what="the place freeing"):
+    """End every member that is live NOW, and wait until none is.
+
+    Only the members live at this moment are released: one started by the
+    next tick holds its place again until the case frees it too."""
+    live = wave.live_members()
+    assert live, f"{what}: no member is live, so no place was held"
+    for m in live:
+        (waves["released"] / f"{m['run']}.{m['id']}").write_text("")
+    _wait(lambda: not wave.live_members(), what=what)
 
 
 def _ended(run: str, tid: str) -> bool:
@@ -197,7 +222,7 @@ def test_the_place_frees_and_the_same_member_starts(waves, monkeypatch):
     """
     runs = [_plant(waves, f"r{n:02d}") for n in range(6)]
     _tick()                                     # r00/m1 takes the only place
-    _wait(lambda: not wave.live_members(), what="r00/m1 ending")
+    _free_the_place(waves, what="r00/m1 ending")
     seen = _attempts(monkeypatch)
 
     did = _tick()
@@ -211,7 +236,7 @@ def test_a_run_with_nothing_ready_is_not_asked_to_start(waves, monkeypatch):
     measurement: the run's waiting task names a dependency that has not ended,
     so no answer of ``wave.start``'s could start anything. Once is enough until
     the dependency moves -- the base asks on every pass."""
-    out = M.h_start("s01", [_task("m0", "sleep:12"),
+    out = M.h_start("s01", [_task("m0", "hold:12"),
                             _task("m1", after=["s01/m0"])],
                     str(waves["repo"]), stages_on=False, parallel=2)
     assert '"error"' not in out, out
@@ -231,7 +256,7 @@ def test_a_run_with_nothing_ready_is_not_asked_to_start(waves, monkeypatch):
         f"again with nothing changed: {again}")
 
     # The dependency moves: m0 ends, and the next pass starts m1.
-    _wait(lambda: not wave.live_members(), what="m0 ending")
+    _free_the_place(waves, what="m0 ending")
     did = _tick()
     assert _started(did) == ["s01/m1"], (
         f"the ended dependency must still start the next task: {did['runs']}")
@@ -251,7 +276,7 @@ def test_a_new_task_wakes_a_run_the_tick_had_stopped_asking(waves, monkeypatch):
     assert not (second["runs"]["r01"].get("started") or []), second["runs"]
     declared = wave.add_tasks("r01", [_task("late", "sleep:0.01")])
     assert declared["added"] == ["late"], declared
-    _wait(lambda: not wave.live_members(), what="the place freeing")
+    _free_the_place(waves)
     seen = _attempts(monkeypatch)
     third = _tick()
     assert seen, ("a run whose task list changed must be asked again, or the "
@@ -260,7 +285,7 @@ def test_a_new_task_wakes_a_run_the_tick_had_stopped_asking(waves, monkeypatch):
     # waiting task before the added one, then the added one.
     assert _started(third) == ["r01/m2"], third["runs"]
     for left in ("m3", "late"):
-        _wait(lambda: not wave.live_members(), what="the place freeing again")
+        _free_the_place(waves, what="the place freeing again")
         did = _tick()
         assert _started(did) == [f"r01/{left}"], (
             f"the queue must reach {left} in order: {did['runs']}")

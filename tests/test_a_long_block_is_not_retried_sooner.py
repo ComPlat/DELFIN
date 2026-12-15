@@ -16,6 +16,8 @@ violation that doubles it. The retry made the outage longer.
 
 from __future__ import annotations
 
+import threading
+
 import pytest
 
 import delfin.agent.api_client as A
@@ -150,10 +152,27 @@ def test_the_round_says_how_long_and_why_it_stopped(client):
         "and why asking again is not the answer")
 
 
-def test_a_short_block_is_still_retried_and_then_succeeds(client):
+def test_a_short_block_is_still_retried_and_then_succeeds(client, monkeypatch):
     """The guard must not have turned every 429 into a dead round. A wait
-    we will sit out is exactly what the header reading was built for."""
+    we will sit out is exactly what the header reading was built for.
+
+    The wait is recorded, not slept: the loop's ``time.sleep`` is the one
+    seam between the decision and the clock, and the 30 s it asks for is
+    the claim -- sitting them out for real added 30 s to every run and
+    asserted nothing about how long the round had waited."""
     calls = []
+    waits = []
+    really_sleep, this_thread = A.time.sleep, threading.get_ident()
+
+    def _sleep(seconds):
+        # ``A.time`` is the ``time`` module itself, so every thread of the
+        # process calls this: only the round under test is recorded, and a
+        # background thread left by an earlier test keeps its real pause.
+        if threading.get_ident() != this_thread:
+            return really_sleep(seconds)
+        waits.append(seconds)
+
+    monkeypatch.setattr(A.time, "sleep", _sleep)
 
     def _create(**kw):
         calls.append(kw.get("model"))
@@ -168,6 +187,8 @@ def test_a_short_block_is_still_retried_and_then_succeeds(client):
                    if getattr(e, "type", "") == "text_delta")
 
     assert len(calls) == 2, "a 30 s wait is sat out and the round retried"
+    assert waits == [30.0], (
+        f"the round waits what the server stated, once: {waits}")
     assert text == "Hallo.", "and the answer arrives"
     assert raised is None
 

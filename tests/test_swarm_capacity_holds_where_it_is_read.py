@@ -201,6 +201,10 @@ def swarm(tmp_path, monkeypatch):
         return row
 
     def members(run="r1", specs=None, *, alive=True, provider="p1"):
+        # Records only: the pids are made up and ``wave.alive`` is told to
+        # answer for them. A case does not ``wave.stop`` such a run -- there
+        # is no process to end, and the stop waits 10 s per member for a
+        # made-up pid to stop answering "alive" (60 of this file's 71 s).
         specs = list(specs or [("a", "model-a-1")])
         st = wave.load_state(run)
         st["driven"] = True
@@ -352,7 +356,6 @@ def test_a_reroute_skips_a_held_sibling_and_takes_an_uncapped_one(swarm,
         assert out["started"] == [] and out["waiting"] == ["q1"], out
     finally:
         wave.stop("r3")
-        wave.stop("r1")
 
 
 # -- 2. a resume is under the model's cap too ----------------------------------------v
@@ -376,7 +379,6 @@ def test_a_direct_resume_honours_the_model_cap(swarm, monkeypatch):
     assert out.get("queued") is True, out
     assert "at its cap" in str(out.get("why") or ""), out
     assert wave.resume_queued("r1", "h0") is True
-    wave.stop("r1")
 
 
 # -- 3. the refusals the members retried through are counted -------------------------
@@ -622,7 +624,6 @@ def test_a_stale_decided_cap_stops_binding_when_capacity_is_switched_off(swarm):
         assert out["started"] == ["q1"], out
     finally:
         wave.stop("r9")
-        wave.stop("r1")
 
 
 # -- 8. a cap belongs to a (provider, model) pair ------------------------------------
@@ -679,5 +680,3 @@ def test_two_providers_serving_one_model_keep_two_caps(swarm):
         wave._save_state("r1", st)
         assert wave.policy_cap("p1", model=M_A)[0] is False
         assert wave.policy_cap("p2", model=M_A)[0] is True
-    wave.stop("r2")
-    wave.stop("r1")

@@ -104,7 +104,13 @@ def waves(tmp_path, monkeypatch):
     return {"root": root, "repo": repo}
 
 
-def _run_wave(waves, run, brief):
+def _run_wave(waves, run, brief, *, until_ended=True):
+    """Start two members and stop the run; the run directory.
+
+    ``until_ended`` waits for both members to end on their own first, for a
+    case that reads what a finished member wrote. A case about the state the
+    START wrote passes False: both members are launched, and the stop ends
+    them where they are."""
     tasks = [{"id": t, "brief": brief, "base": "main", "provider": "blablador"}
              for t in ("a", "b")]
     wave.start(run, tasks, str(waves["repo"]), parallel=2, wait=False)
@@ -113,7 +119,8 @@ def _run_wave(waves, run, brief):
     deadline = time.time() + 60
     while time.time() < deadline:
         agents = wave.load_state(run)["agents"]
-        if len(agents) == 2 and all(not wave.alive(a["pid"]) for a in agents.values()):
+        if len(agents) == 2 and (not until_ended or all(
+                not wave.alive(a["pid"]) for a in agents.values())):
             break
         time.sleep(0.05)
     else:
@@ -146,8 +153,10 @@ def test_state_records_the_credential_name_of_every_member(waves):
     auditable, so a name-less state would not catch key misuse either."""
     # sleep:20 keeps the first member alive while the second launches --
     # pick_key balances over LIVE members; a stopped first member lets
-    # both start on the pool's first name.
-    d = _run_wave(waves, "rt45pool", "sleep:20 " + CONTROL)
+    # both start on the pool's first name. The names are in the state once
+    # both are launched, so the run is stopped there: waiting for the two
+    # sleeps to end was 20 s of this test's 20.5 s and showed nothing more.
+    d = _run_wave(waves, "rt45pool", "sleep:20 " + CONTROL, until_ended=False)
     st = json.loads((d / "state.json").read_text())
     names = sorted(a["key"] for a in st["agents"].values())
     assert names == ["RT45_KEY_A", "RT45_KEY_B"]

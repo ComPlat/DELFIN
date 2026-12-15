@@ -79,6 +79,36 @@ def _confirmed(monkeypatch, root: Path) -> frozenset:
     return cf._confirmed_under_a_generated_root()
 
 
+def _confirmed_through_the_whole_window(monkeypatch, root: Path) -> frozenset:
+    """The confirmed scan for a finding that STAYS: every rescan of the
+    window is made, and none of them is waited for.
+
+    A real leak pays the full window (15 s of gaps) because nothing ever
+    comes back clean. What the two controls below claim is that the
+    finding outlives every rescan, which is a count of scans and not a
+    length of time: nothing else touches this scratch repository, so a
+    gap a hundredth as long sees exactly what the full one would. The
+    count is asserted, so a confirmation that gave up early -- or that
+    stopped rescanning -- fails here instead of passing faster.
+    """
+    scans: list = []
+    raw = cf._unexpected_under_a_generated_root
+
+    def counted():
+        scans.append(raw())
+        return scans[-1]
+
+    gaps = cf._CONFIRM_GAPS_S
+    monkeypatch.setattr(cf, "_CONFIRM_GAPS_S", tuple(g / 100 for g in gaps))
+    monkeypatch.setattr(cf, "_unexpected_under_a_generated_root", counted)
+    reported = _confirmed(monkeypatch, root)
+    assert len(scans) == 1 + len(gaps), (
+        f"the confirmation made {len(scans)} scans, not the first one and "
+        f"one per gap ({len(gaps)})")
+    assert all(scans), "a finding that stays is seen by every rescan"
+    return reported
+
+
 def test_a_deletion_inside_a_neighbours_restore_window_is_waited_out(
         tmp_path, monkeypatch):
     """The incident, as a race: the tracked file is gone when the scan
@@ -122,7 +152,7 @@ def test_a_deletion_that_stays_is_still_a_leak(tmp_path, monkeypatch):
     here, before the fix and after it."""
     root = _make_repo(tmp_path)
     (root / _WS_REL / "buchungen.csv").unlink()
-    reported = _confirmed(monkeypatch, root)
+    reported = _confirmed_through_the_whole_window(monkeypatch, root)
     assert f"{_WS_REL}/buchungen.csv" in reported
 
 
@@ -135,7 +165,7 @@ def test_a_file_no_ignore_rule_describes_is_still_reported(
     root = _make_repo(tmp_path)
     (root / _WS_REL / "not_described_by_any_rule.txt").write_text(
         "leak\n", encoding="utf-8")
-    reported = _confirmed(monkeypatch, root)
+    reported = _confirmed_through_the_whole_window(monkeypatch, root)
     assert f"{_WS_REL}/not_described_by_any_rule.txt" in reported
 
 

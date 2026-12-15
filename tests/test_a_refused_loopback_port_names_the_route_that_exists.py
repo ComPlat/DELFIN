@@ -168,17 +168,22 @@ def _through(p: EP.EgressProxy, url: str) -> str:
             conn.close()
             return
         pair = [conn, up]
-        while True:
+        # Until either side closes. The end of one side's data ended only
+        # the inner loop before: a closed socket stays readable, so the
+        # forwarder spun on it, never closed the client's side, and the
+        # client read into its 15 s timeout (plus the 5 s join below) --
+        # with the thread left spinning for the rest of the test process.
+        open_ = True
+        while open_:
             r, _, _ = select.select(pair, [], [], 10)
             if not r:
                 break
             for s in r:
                 d = s.recv(65536)
                 if not d:
+                    open_ = False
                     break
                 (up if s is conn else conn).sendall(d)
-            if not r:
-                break
         for s in pair:
             try:
                 s.close()

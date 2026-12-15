@@ -23,6 +23,7 @@ The old patterns are copied here verbatim as the reference.
 from __future__ import annotations
 
 import ast
+import functools
 import itertools
 import random
 import re
@@ -71,9 +72,16 @@ def _old_sed_script_writes(cmd: str) -> bool:
 
 # --- the corpus ------------------------------------------------------------
 
-def _suite_strings() -> list[str]:
+@functools.lru_cache(maxsize=1)
+def _suite_strings() -> tuple[str, ...]:
     """Every string literal of up to 300 characters in tests/*.py: the
-    commands the gate tests drive, and much else besides."""
+    commands the gate tests drive, and much else besides.
+
+    Read once, by the first test that asks. As a module constant it parsed
+    every file under tests/ while pytest was still collecting: 18 s on a
+    workstation, paid by every process that imports this file -- each CI
+    shard collects the whole suite, so six times per run for a corpus one
+    shard uses."""
     seen: set[str] = set()
     for path in sorted(_TESTS.glob("*.py")):
         try:
@@ -84,10 +92,7 @@ def _suite_strings() -> list[str]:
             if (isinstance(node, ast.Constant) and isinstance(node.value, str)
                     and len(node.value) <= 300):
                 seen.add(node.value)
-    return sorted(seen)
-
-
-_SUITE = _suite_strings()
+    return tuple(sorted(seen))
 
 
 def _exhaustive(alphabet: str, max_len: int):
@@ -104,7 +109,7 @@ def _random(alphabet: str, count: int, max_len: int, seed: int):
 
 
 def _sed_corpus():
-    yield from _SUITE
+    yield from _suite_strings()
     # Every string of up to 7 characters over the characters the three
     # patterns distinguish: the opener, two delimiters, the escape, a
     # newline and an ordinary letter.
@@ -114,7 +119,7 @@ def _sed_corpus():
 
 
 def _git_corpus():
-    yield from _SUITE
+    yield from _suite_strings()
     tokens = ["git", " ", "\t", " -c", " -C", " x", " !", " k=v", " --a",
               " --b=c", " --", " push", "push", "/usr/bin/", ";", "(", "`",
               "-c", " pushx", "\n", "=", "p"]
@@ -135,9 +140,9 @@ def _git_spans(pattern, text):
 def test_the_corpus_holds_the_gate_tests_commands():
     """The suite strings include the commands the sed and push gates are
     tested with; a corpus that lost them would compare nothing."""
-    assert "sed -i s/a/b/ notes.txt" in _SUITE
-    assert any(s.startswith("git push") for s in _SUITE)
-    assert len(_SUITE) > 5000
+    assert "sed -i s/a/b/ notes.txt" in _suite_strings()
+    assert any(s.startswith("git push") for s in _suite_strings())
+    assert len(_suite_strings()) > 5000
 
 
 def test_git_push_pattern_matches_as_before():

@@ -339,8 +339,11 @@ def test_a_saturated_model_loses_cap_and_its_start_goes_to_the_sibling(swarm):
     seen = wave.events("r2")["events"]
     assert any(e.get("kind") == "rerouted" and e.get("id") == "q1"
                and e.get("asked") == M_HZDR for e in seen), seen[-4:]
+    # r2 holds the one process this case started. r1's twelve members are
+    # records with made-up pids that the fixture answers "alive" for: a stop
+    # there signals nobody and then waits out its full 5 s after SIGTERM and
+    # 5 s after SIGKILL per member -- 120 s of this file's 121 s.
     wave.stop("r2")
-    wave.stop("r1")
 
 
 # -- 2. a cap at or below the live count is not lowered again --------------------------
