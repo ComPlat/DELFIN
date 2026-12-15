@@ -12,8 +12,9 @@ import json
 import pytest
 
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 
-landlock = pytest.mark.skipif(not A._landlock_functional(),
+landlock = pytest.mark.skipif(not shell_sandbox._landlock_functional(),
                               reason="this kernel offers no Landlock")
 
 
@@ -26,9 +27,10 @@ def host_without_bwrap(tmp_path, monkeypatch):
     ws = tmp_path / "ws"
     ws.mkdir()
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setattr(A, "_bwrap_functional", lambda: False)
-    monkeypatch.setattr(A, "_process_cage_enabled", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_process_cage_enabled", lambda: False)
     monkeypatch.setattr(A, "_record_security_event", lambda *a, **k: None)
+    monkeypatch.setattr(shell_sandbox, "_record_security_event", lambda *a, **k: None)
     return tmp_path, home, ws
 
 
@@ -67,7 +69,7 @@ def test_a_test_run_still_reports_under_landlock(host_without_bwrap):
 
 def test_a_locked_session_with_no_isolation_at_all_refuses(host_without_bwrap, monkeypatch):
     tmp, home, ws = host_without_bwrap
-    monkeypatch.setattr(A, "_landlock_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: False)
     monkeypatch.setattr(A, "_ISOLATION_GAP_ANNOUNCED", True)
     perms = A.KitToolPermissions(workspace=str(ws), lock_workspace=True)
     argv = A._bash_isolation_argv(f"echo x > {tmp}/outside.txt", ws, perms)

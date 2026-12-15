@@ -37,6 +37,7 @@ from pathlib import Path
 import pytest
 
 import delfin.agent.api_client as A
+from delfin.agent import shell_sandbox
 
 _REAL_CAGED_RULE = A._caged_command_may_run_unasked
 
@@ -344,6 +345,7 @@ def test_nothing_rides_along_on_a_read_only_entry(ws, ran, cmd):
 @pytest.mark.parametrize("cmd", [
     "delfin-agent credentials", "delfin-agent credentials list",
     "delfin-agent credentials set K", "delfin-agent credentials delete K",
+    "delfin-agent credentials take-exported",
 ])
 def test_every_credentials_form_is_refused_by_the_secret_path_deny(
         ws, ran, cmd):
@@ -434,8 +436,8 @@ def caged(monkeypatch):
     monkeypatch.setattr(A, "_caged_command_may_run_unasked", _REAL_CAGED_RULE)
     monkeypatch.setattr(A, "_bash_isolation_decision",
                         lambda perms, mode=None: ("bwrap", "auto"))
-    monkeypatch.setattr(A, "_process_cage_enabled", lambda: True)
-    monkeypatch.setattr(A, "_landlock_functional", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_process_cage_enabled", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: True)
     monkeypatch.setattr(A, "_BWRAP_RUNTIME_FAILURE", None)
     from delfin.agent import egress_proxy as EP
     monkeypatch.setattr(EP, "network_mode", lambda: "proxy")

@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 from delfin.agent import isolation_posture as P
 
 _OFF_LIST = "expr 2 + 3"
@@ -30,10 +31,10 @@ _OFF_LIST = "expr 2 + 3"
 
 def _host(monkeypatch):
     monkeypatch.setattr(A.shutil, "which", lambda name, *a, **k: None)
-    monkeypatch.setattr(A, "_bwrap_functional", lambda: False)
-    monkeypatch.setattr(A, "_landlock_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: False)
     monkeypatch.setattr(A, "_seatbelt_functional", lambda: False)
-    monkeypatch.setattr(A, "_process_cage_enabled", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_process_cage_enabled", lambda: False)
     import delfin.user_settings as US
     monkeypatch.setattr(US, "load_settings",
                         lambda *a, **k: {"agent": {"bash_isolation": "auto"}})

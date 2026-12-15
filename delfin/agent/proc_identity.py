@@ -124,6 +124,88 @@ def _registered_start_ticks(pid: int) -> Optional[int]:
         return None
 
 
+def state(pid) -> Optional[str]:
+    """The process state letter of *pid* (``R``, ``S``, ``Z``, ...), or None
+    when ``/proc/<pid>/stat`` cannot be read (hidden, gone, no /proc).
+
+    The ONE reader of that letter, taken from the passage after the LAST
+    closing bracket -- the command name is in brackets and may contain
+    spaces, the reason :func:`start_ticks` counts from there too.
+    """
+    try:
+        stat = Path(f"/proc/{int(pid)}/stat").read_text(encoding="utf-8")
+        return stat[stat.rindex(")") + 1:].split()[0]
+    except (OSError, TypeError, ValueError, IndexError):
+        return None
+
+
+#: State letters of a process that has ended although its number still
+#: answers ``kill(pid, 0)``: ``Z`` an exited child nobody collected yet,
+#: ``X``/``x`` a dead task.
+_ENDED_STATES = frozenset({"Z", "X", "x"})
+
+
+def exited_child(pid) -> bool:
+    """Whether *pid* is THIS process's own exited, uncollected child.
+
+    Asks the kernel with ``waitid(P_PID, pid, WEXITED|WNOWAIT|WNOHANG)``,
+    which reports without collecting: the exit status stays where its
+    owner will read it, so a ``Popen`` waiting for the same child still
+    gets the real code. ``waitpid(pid, WNOHANG)`` would answer the same
+    question and take the status -- measured: a child that exited 3 then
+    answered ``Popen.wait()`` with 0.
+
+    It also answers where ``/proc`` does not: a protected (non-dumpable)
+    process under ``hidepid=invisible`` has no readable ``stat``, and this
+    is the one fact about it that stays. Every other relation to the pid
+    -- a stranger's, a running child of ours, one already collected -- is
+    refused by the kernel with ``ECHILD`` or reported as not exited yet.
+    """
+    try:
+        info = os.waitid(os.P_PID, int(pid),
+                         os.WEXITED | os.WNOWAIT | os.WNOHANG)
+    except (ChildProcessError, AttributeError, TypeError, ValueError):
+        return False
+    except OSError:
+        return False
+    return info is not None
+
+
+def ended(pid) -> bool:
+    """Whether *pid* has ended while its number can still be signalled.
+
+    Two answers, because neither covers the other: the kernel knows its
+    own exited child where ``/proc`` cannot be read (:func:`exited_child`),
+    and the state letter knows an ended process that is not our child
+    (:func:`state`). ``None`` from either is "no answer", never "alive".
+    """
+    return exited_child(pid) or state(pid) in _ENDED_STATES
+
+
+#: How far a process may have begun after the moment written down beside its
+#: pid and still be the one written down: the launcher's ``Popen`` precedes
+#: its ``time.time()``, so the true gap is negative; ``btime`` is a whole
+#: second and the start a clock tick, so the slack covers the rounding.
+BEGAN_SLACK_S = 5.0
+
+
+def began_by(pid, at: float) -> bool:
+    """Whether the process holding ``pid`` now began no later than ``at``
+    (seconds since the epoch, within :data:`BEGAN_SLACK_S`).
+
+    A process that began after the moment a record was written cannot be
+    the process the record names: the number was handed out again. True
+    where the start cannot be read (no /proc), so a host that cannot answer
+    keeps the plain pid check.
+
+    Extracted from ``swarm/wave.py`` (2026-12-11), where it lived beside
+    ``wave.alive``; it reads the start time, and this module is the one
+    reader of that fact -- which is exactly what it decides here.
+    """
+    began = start_epoch(pid)
+    return began is None or began <= float(at) + BEGAN_SLACK_S
+
+
 def process_start(pid: int) -> str:
     """A fingerprint telling one life of *pid* from the next, or "".
 
@@ -173,12 +255,10 @@ def alive(pid, proc_start: str = "", host: str = "") -> Optional[bool]:
     # An exited child retains its PID until the parent waits for it. kill(0)
     # and its start time still succeed, but it can no longer serve a port.
     # A proxy process cannot reap a preview launched by a separate kernel.
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
-        if stat[stat.rindex(")") + 1:].split()[0] in {"Z", "X", "x"}:
-            return False
-    except (OSError, IndexError, ValueError):
-        pass  # No readable procfs: retain the portable identity check below.
+    # The state letter is read in ONE place (:func:`state`); an unreadable
+    # entry leaves None, which falls through to the portable check below.
+    if state(pid) in _ENDED_STATES:
+        return False
     # The number is in use -- by the same process, or by whatever the
     # system handed it to next.
     written = str(proc_start or "")
