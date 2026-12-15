@@ -48,8 +48,14 @@ from delfin.agent import bypass_cage
 from delfin.agent import security_events as SE
 from delfin.agent import shell_sandbox
 from delfin.agent import unasked_read_kept as K
-from test_the_review_batteries_are_held_by_the_cage_alone import (  # noqa: F401
-    FAR, READABLE, READABLE_PINNED, SECRET, STORE, scene)
+import test_the_review_batteries_are_held_by_the_cage_alone as _battery
+from test_the_review_batteries_are_held_by_the_cage_alone import (
+    READABLE, READABLE_PINNED, SECRET, STORE)
+
+#: The battery's planted home and workspace, as a fixture of this file too
+#: (an assignment, not an import: a test argument of the same name is then
+#: no redefinition of an unused import).
+scene = _battery.scene
 
 
 def _run(scene, cmd: str) -> dict:
