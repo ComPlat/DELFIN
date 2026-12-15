@@ -302,7 +302,12 @@ def test_a_person_answers_through_the_command_line(world, capsys):
     rid = proposal.request("r1", "m1", world["wt"])["id"]
 
     assert cli_swarm.main(["wave", "decisions"]) == 0
-    assert rid in capsys.readouterr().out
+    listed = capsys.readouterr().out
+    assert rid in listed
+    # The person sees the choices and the recommendation, not just the id:
+    # an answer cannot be picked from a request whose options are hidden.
+    assert "options: model-a, model-b" in listed, listed
+    assert "recommended: model-a" in listed, listed
 
     assert cli_swarm.main(["wave", "decide", rid, "yes", "--by", "a person",
                            "--note", "use model-b"]) == 0
@@ -336,3 +341,93 @@ def test_a_request_whose_hold_cannot_be_written_is_not_taken(world, monkeypatch)
                         lambda *a: (_ for _ in ()).throw(OSError("read-only")))
     with pytest.raises(OSError):
         proposal.request("r1", "m1", world["wt"])
+
+
+# -- what the intake and the store must NOT answer silently -------------------
+
+def test_a_member_held_on_a_request_is_not_read_again(world):
+    """The intake skips a held member, and a member without the file is passed
+    over. The two lines are what a mutant of the tick's intake turned on.
+
+    RED on the base: ``proposal`` is absent there, so the case fails through
+    the autouse fixture for the reason it names.
+    """
+    _write_request(world["wt"])
+    first = proposal.take_requests()
+    assert [t["id"] for t in first] == ["m1"], first
+
+    # Held now: the same file must add no second row, and the file is still
+    # there -- a skip by "already held" is not a skip by "no request file".
+    _write_request(world["wt"])
+    assert proposal.take_requests() == []
+    assert len(proposal.open_requests()) == 1
+
+
+def test_a_member_without_a_request_file_is_passed_over(world):
+    """No file in its worktree: not taken, and the tick does not fail on it."""
+    (world["wt"] / proposal.REQUEST_REL).unlink(missing_ok=True)
+    assert proposal.take_requests() == []
+    assert proposal.open_requests() == []
+
+
+def test_a_request_the_intake_cannot_use_is_reported(world):
+    """A file that is not a usable request names its error, not silence."""
+    _write_request(world["wt"], question="")
+    took = proposal.take_requests()
+    assert len(took) == 1 and "error" in took[0], took
+    assert "question" in took[0]["error"], took
+    assert proposal.open_requests() == []
+
+
+def test_a_line_that_is_not_a_request_record_is_damaged_not_skipped(world):
+    """A JSON line without an ``id`` is a damaged store, never a blank row."""
+    _write_request(world["wt"])
+    proposal.request("r1", "m1", world["wt"])
+    with proposal.requests_path().open("a") as fh:
+        fh.write('{"kind": "capability"}\n')
+    with pytest.raises(proposal.StoreDamaged, match="not a request record"):
+        proposal.open_requests()
+
+
+def test_an_unreadable_store_is_damaged_not_empty(world, monkeypatch):
+    """An OSError that is not FileNotFoundError refuses; it is not "no rows"."""
+    _write_request(world["wt"])
+    proposal.request("r1", "m1", world["wt"])
+    monkeypatch.setattr(Path, "read_text",
+                        lambda self, *a, **k: (_ for _ in ()).throw(
+                            PermissionError("cannot read")))
+    with pytest.raises(proposal.StoreDamaged, match="could not be read"):
+        proposal.open_requests()
+
+
+@pytest.mark.parametrize("kind", ["scope", "conflict"])
+def test_a_widening_kind_is_never_a_self_started_repair(world, kind):
+    """Every widening kind in ``_WIDENING_KINDS`` stays a person's question.
+
+    RED on the base for the module's absence; it is what the constant's
+    dropped element turned on (two kinds, checked one at a time).
+    """
+    assert proposal.beyond_own_task({"kind": kind}, ["pkg/core.py"]) is not None
+
+
+def test_every_declared_kind_is_accepted_and_nothing_else_is(world):
+    """Each kind in ``KINDS`` is stored; a kind outside it is refused by name.
+
+    RED on the base for the module's absence; it is what dropping an element
+    from ``KINDS`` turned on.
+    """
+    for kind in proposal.KINDS:
+        _write_request(world["wt"], kind=kind, question=f"a {kind} question")
+        got = proposal.request("r1", "m1", world["wt"])
+        assert "error" not in got, (kind, got)
+        proposal._release("r1", "m1")
+        proposal._append(dict(got, state="closed"))
+    _write_request(world["wt"], kind="not-a-kind")
+    refused = proposal.request("r1", "m1", world["wt"])
+    assert "not one of" in refused["error"], refused
+
+
+def test_no_findings_is_not_a_concrete_repair(world):
+    """An empty findings list names nothing to start from; a concrete one does."""
+    assert proposal.concrete([]) is False
+    assert proposal.concrete([{"file": "pkg/core.py", "line": 1}]) is True

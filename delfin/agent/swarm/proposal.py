@@ -445,19 +445,18 @@ def rounds_used(run: str, task: str) -> int | None:
     ``None`` means UNKNOWN and the caller must treat it as "past the limit":
     a git that cannot say how many rounds ran is not a package that ran none,
     and answering 0 here would be the fail-open this rule exists to prevent.
+
+    The read goes through ``safe_git``: a member's worktree is a repository
+    this code did not create, and its config could name a program git runs.
     """
-    import subprocess
+    from delfin.agent import safe_git
 
     try:
         a = wave.load_state(run)["agents"].get(task) or {}
         wt = Path(a.get("worktree") or wave.run_dir(run) / task)
     except (wave.WaveError, OSError, ValueError, KeyError):
         return None
-    try:
-        got = subprocess.run(["git", "log", "--format=%s"], cwd=str(wt),
-                             capture_output=True, text=True, timeout=120)
-    except (OSError, subprocess.SubprocessError):
-        return None
+    got = safe_git.run(["log", "--format=%s"], str(wt), timeout=120)
     if got.returncode != 0:
         return None
     return len({int(n) for n, _max, who in _ROUNDS.findall(got.stdout or "")
@@ -696,3 +695,77 @@ def _record(run: str, task: str, rid: str, answer: str, author: str) -> None:
         wave.record(run, "proposal_answered", task, id=rid, answer=answer, by=author)
     except OSError:
         pass
+
+
+def take_requests() -> list[dict]:
+    """Take every member's pending request into the inbox, once each.
+
+    Runs every tick, for each run, over the members whose session has ended:
+    a request is a file in the member's own worktree (:data:`REQUEST_REL`)
+    and the member cannot write the harness's store itself. Idempotent -- the
+    inbox answers "this member already has an open request" -- so the tick that
+    sees the same file again adds no row and raises no second notice.
+
+    A member held on its request is skipped: the question is open and only a
+    person's answer moves it, so re-reading the file every minute would cost a
+    read per held member per tick for an answer that cannot have changed.
+    """
+    took: list[dict] = []
+    for run in wave.runs():
+        try:
+            state = wave.load_state(run)
+        except (wave.WaveError, OSError, ValueError) as exc:
+            took.append({"run": run, "error": f"state unreadable: {str(exc)[:160]}"})
+            continue
+        for tid, a in (state.get("agents") or {}).items():
+            try:
+                if held(run, tid):
+                    continue           # open, and only a person moves it
+                wt = Path(a.get("worktree") or wave.run_dir(run) / tid)
+                if not wave._member_file(wt, REQUEST_REL):
+                    continue
+                got = request(run, tid, wt)
+            except Exception as exc:   # noqa: BLE001 -- one member never stops the tick
+                took.append({"run": run, "id": tid,
+                             "error": f"{type(exc).__name__}: {str(exc)[:160]}"})
+                continue
+            if "error" in got:
+                took.append({"run": run, "id": tid, "error": got["error"]})
+            else:
+                took.append({"run": run, "id": tid, "request": got.get("id")})
+    return took
+
+
+def tick_report() -> dict:
+    """What one tick's decision intake did, for ``guard._tick`` to record.
+
+    The intake itself is :func:`take_requests`; the count is the open inbox.
+    A damaged store is SAID, not answered "nothing is waiting": the members
+    held on those requests would look like members nobody asked about.
+    """
+    from . import guard
+
+    out: dict = {"proposals": take_requests()}
+    try:
+        out["decisions"] = len(open_requests())
+    except StoreDamaged as exc:
+        out["decisions"] = None
+        out["decisions_error"] = str(exc)[:300]
+        guard._attention("session_state", "Swarm decision inbox damaged: requests "
+                         "unreadable", str(exc)[:400])
+    return out
+
+
+def held_row(d: Path, tid: str) -> dict | None:
+    """The tick's row for a member held on its own request, or ``None``.
+
+    ``stages.advance`` reads this before any restart or final mark: a member
+    whose question is open is neither ended nor final, and nothing asks it for
+    more work until a person answers (``decide`` clears the mark).
+    """
+    if not (d / f"{tid}.{HOLD_MARK}").exists():
+        return None
+    return {"id": tid, "did": "held on a request",
+            "why": "a person's decision is owed: `delfin-agent swarm "
+                   "wave decisions` lists it, `wave decide <id> yes` "
+                   "answers it"}

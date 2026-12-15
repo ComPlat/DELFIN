@@ -1008,6 +1008,20 @@ def _endpoint_failed(run: str, tid: str, why: str) -> dict:
     return {"id": tid, "did": "held as endpoint-failed", "why": why[:120]}
 
 
+#: The stage's hold markers and the row each answers with: a member one of
+#: them stands against is not a stage matter any more -- its ending is said
+#: (see ``_endpoint_failed``, ``_final_guard``) and only a person's clear
+#: (removing the marker, ``wave resume``) goes on from it.
+_HELD_STAGES = (
+    ("endpoint_failed", "endpoint-failed",
+     "ended on an endpoint error with its resumes spent"),
+    ("undelivered", "undelivered", "ended without an answer; resume it to go on"),
+    ("no_deliverable", "no-deliverable",
+     "ended without its report twice; resume it to go on"),
+    ("dirty", "dirty", "ended twice with uncommitted work; resume it to go on"),
+)
+
+
 def _held_row(run: str, tid: str, kind: str, why: str) -> dict:
     """The tick's row for a member sitting under a hold marker: the hold is
     said, and when a resume already waits on the caps that is said too --
@@ -1264,36 +1278,14 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None,
         a = st["agents"].get(tid)
         if a is None or wave.member_alive(a) or tid in busy or _in_flight(run, tid):
             continue
-        # A member held as endpoint-failed is not a stage matter any more:
-        # its ending is said (see _endpoint_failed) and only a person's
-        # clear (removing the marker, `wave resume`) goes on from it.
-        if (d / f"{tid}.endpoint_failed").exists():
-            row = _held_row(run, tid, "endpoint-failed",
-                            "ended on an endpoint error with its resumes spent")
-            done.append(row)
-            continue
-        # A member held as undelivered (its session ended on the endpoint's
-        # refusal, or on budget/timeout with zero commits -- see
-        # _final_guard) waits on a person the same way; its event was
-        # recorded when the hold was written.
-        if (d / f"{tid}.undelivered").exists():
-            done.append(_held_row(run, tid, "undelivered",
-                                  "ended without an answer; resume it to go on"))
-            continue
-        # A member held as no-deliverable (ended empty/max_tokens twice
-        # without its report, see below) is likewise not a stage matter
-        # until a person resumes it -- and its event was recorded once.
-        if (d / f"{tid}.no_deliverable").exists():
-            done.append(_held_row(run, tid, "no-deliverable",
-                                  "ended without its report twice; resume it to go on"))
-            continue
-        # A member held as dirty (ended twice with work its worktree still
-        # carried and its branch did not) is not a stage matter either until
-        # a person resumes it. The work is still there; only the hold says
-        # nobody has taken it (package dty).
-        if (d / f"{tid}.dirty").exists():
-            done.append(_held_row(run, tid, "dirty",
-                                  "ended twice with uncommitted work; resume it to go on"))
+        # A member held as endpoint-failed, undelivered, no-deliverable or
+        # dirty is not a stage matter any more: its ending is said and only a
+        # person's clear (`wave resume`) goes on from it. One table for the
+        # four, so the row shape cannot drift between them.
+        held = next(((kind, why) for mark, kind, why in _HELD_STAGES
+                     if (d / f"{tid}.{mark}").exists()), None)
+        if held:
+            done.append(_held_row(run, tid, *held))
             continue
         # A person stopped this member: hold it, and say so. Every step below
         # is a restart or a mark that a later stage's `after` reads as an
@@ -1303,15 +1295,12 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None,
                          "why": "stopped by a person: not resumed and not marked final"})
             continue
         # A member that found it could not go on wrote a request instead of
-        # guessing (``proposal.REQUEST_REL``). The tick took it into the inbox
-        # and set this marker; the member waits for a person's answer -- it is
-        # neither ended nor final, and nothing here asks it for more work.
-        # ``proposal.decide`` is what clears the marker, on an answer.
-        if (d / f"{tid}.{proposal.HOLD_MARK}").exists():
-            done.append({"id": tid, "did": "held on a request",
-                         "why": "a person's decision is owed: `delfin-agent swarm "
-                                "wave decisions` lists it, `wave decide <id> yes` "
-                                "answers it"})
+        # guessing (``proposal.REQUEST_REL``); the tick took it into the inbox
+        # and set the hold. It waits for a person's answer -- neither ended
+        # nor final -- and ``proposal.decide`` clears the mark on an answer.
+        held_row = proposal.held_row(d, tid)
+        if held_row is not None:
+            done.append(held_row)
             continue
         wt = Path(a["worktree"])
         res = wave._last_result(Path(a["log"]))

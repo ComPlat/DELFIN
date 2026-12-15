@@ -38,6 +38,36 @@ def main(argv: list[str] | None = None) -> int:
     return run_args(parser.parse_args(argv))
 
 
+def _add_decisions_parsers(wsub) -> None:
+    """The ``wave decisions`` and ``wave decide`` verbs: the decision inbox.
+
+    Kept out of ``configure_parser`` for the same reason as the recall
+    verb: the parser table stays inside its size budget.
+    """
+    wsub.add_parser(
+        "decisions",
+        help="The requests waiting for a person (one per line, oldest first)",
+        description=("The decision inbox (delfin/agent/swarm/proposal.py): what a "
+                     "member could not do and asked instead of guessing, and what "
+                     "the swarm proposed and did not do. Read-only. Answer one with "
+                     "`swarm wave decide <id> yes|no|<option> --by YOU`. A damaged "
+                     "store is refused by name, never reported as empty."))
+    w = wsub.add_parser(
+        "decide",
+        help="Answer one request: yes|no|<option>. The person's command",
+        description=("delfin/agent/swarm/proposal.py: records WHO answered and WHEN "
+                     "in the append-only store, then acts -- `yes` resumes the member "
+                     "with the answer as its note (or starts the proposed round once), "
+                     "`no` closes the request and leaves the member held. Only a person "
+                     "types this; no stage and no tick answers a request."))
+    w.add_argument("id", help="The request id, as `swarm wave decisions` prints it")
+    w.add_argument("answer", help="yes, no, or one of the request's own options")
+    w.add_argument("--by", required=True,
+                   help="Who decided (a person; recorded with the answer)")
+    w.add_argument("--note", default="",
+                   help="What to tell the member (its note on a resume)")
+
+
 def _add_recall_parser(wsub) -> None:
     """The ``wave recall`` verb: one subparser, kept out of configure_parser
     so the parser table stays inside its size budget."""
@@ -308,28 +338,7 @@ def configure_parser(
     w.add_argument("--every", type=int, default=1, help="Minutes between ticks")
     w.add_argument("--systemd", action="store_true",
                    help="As a systemd user service that survives a reboot")
-    wsub.add_parser(
-        "decisions",
-        help="The requests waiting for a person (one per line, oldest first)",
-        description=("The decision inbox (delfin/agent/swarm/proposal.py): what a "
-                     "member could not do and asked instead of guessing, and what "
-                     "the swarm proposed and did not do. Read-only. Answer one with "
-                     "`swarm wave decide <id> yes|no|<option> --by YOU`. A damaged "
-                     "store is refused by name, never reported as empty."))
-    w = wsub.add_parser(
-        "decide",
-        help="Answer one request: yes|no|<option>. The person's command",
-        description=("delfin/agent/swarm/proposal.py: records WHO answered and WHEN "
-                     "in the append-only store, then acts -- `yes` resumes the member "
-                     "with the answer as its note (or starts the proposed round once), "
-                     "`no` closes the request and leaves the member held. Only a person "
-                     "types this; no stage and no tick answers a request."))
-    w.add_argument("id", help="The request id, as `swarm wave decisions` prints it")
-    w.add_argument("answer", help="yes, no, or one of the request's own options")
-    w.add_argument("--by", required=True,
-                   help="Who decided (a person; recorded with the answer)")
-    w.add_argument("--note", default="",
-                   help="What to tell the member (its note on a resume)")
+    _add_decisions_parsers(wsub)
     w = wsub.add_parser("land", help="Check, review and (with --push) open members' PRs",
                         description="delfin/agent/swarm/land.py: --calibrate [MODEL ...] and "
                                     "--calibrate-pair [A B] measure the reviewers first.")
