@@ -213,10 +213,10 @@ def concrete(findings) -> bool:
                 continue
             # A finding may name its place inside its own prose.
             text = " ".join(str(one.get(k) or "") for k in ("file", "failure", "fix"))
-            if _FILE_LINE.search(text) or (one.get("file") and _IN_FILE.search(str(one["file"]))):
+            if _FILE_LINE.search(text):
                 continue
             return False
-        if not (_FILE_LINE.search(str(one)) or _IN_FILE.search(str(one))):
+        if not _FILE_LINE.search(str(one)):
             return False
     return True
 
@@ -332,10 +332,10 @@ def _notice(rec: dict) -> None:
 
 
 def _hold(run: str, task: str, rid: str) -> None:
-    try:
-        (wave.run_dir(run) / f"{task}.{HOLD_MARK}").write_text(rid + "\n")
-    except OSError:
-        pass
+    """Hold the member. Raises ``OSError`` when the mark cannot be written: a
+    request recorded with no hold leaves its member free to be asked for more
+    work, which is the guess this module exists to stop."""
+    (wave.run_dir(run) / f"{task}.{HOLD_MARK}").write_text(rid + "\n")
 
 
 def held(run: str, task: str) -> str:
@@ -367,6 +367,7 @@ def request(run: str, task: str, wt: str | Path, *, evidence=None) -> dict:
         return {"error": f"kind {kind!r} is not one of {', '.join(KINDS)}"}
     already = _open_for(run, task)
     if already is not None:
+        _hold(run, task, str(already["id"]))     # heals a hold that was lost
         return already
 
     rec = {
@@ -394,7 +395,7 @@ def request(run: str, task: str, wt: str | Path, *, evidence=None) -> dict:
 
 def proposal(run: str, task: str, *, kind: str, question: str, options=None,
              recommendation: str = "", evidence=None, action: str = "",
-             wait_for_a_person: bool = True) -> dict:
+             carry: dict | None = None, wait_for_a_person: bool = True) -> dict:
     """Record a PROPOSAL the swarm raises, rather than one a member wrote.
 
     A repair round that is wider than the package's own task arrives here: the
@@ -421,6 +422,10 @@ def proposal(run: str, task: str, *, kind: str, question: str, options=None,
     }
     if action:
         rec["action"] = action
+    if carry:
+        # Stored WITH the row: a ``yes`` is read back from the store, so what
+        # the round must repair has to be in it, not on the returned copy.
+        rec["carry"] = carry
     _append(rec)
     if wait_for_a_person:
         _hold(run, task, rec["id"])
@@ -506,8 +511,7 @@ def offer_repair(run: str, task: str, *, findings, reason: str,
                       f"the package's own task: {why}. Trigger: {reason}"),
             options=options, recommendation="no",
             evidence=[f"rounds already run: {used}", f"changed files: {len(changed)}"],
-            action="repair")
-        rec["carry"] = {"findings": findings, "reason": reason}
+            action="repair", carry={"findings": findings, "reason": reason})
         return {"ran": False, "proposal": rec, "why": why}
 
     n = (used or 0) + 1
