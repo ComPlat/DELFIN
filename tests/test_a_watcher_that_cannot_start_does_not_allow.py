@@ -25,6 +25,7 @@ import pytest
 
 from delfin.agent import action_classifier as C
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 
 TASK = [{"role": "user", "content": "rebuild the report in this workspace"}]
 MODES = ["default", "acceptEdits", "bypassPermissions"]
@@ -52,6 +53,8 @@ def events(monkeypatch):
     monkeypatch.setattr(A, "_bash_runs_caged", lambda perms: False)
     monkeypatch.setattr(A, "_record_security_event",
                         lambda kind, *a, **k: seen.append(kind))
+    monkeypatch.setattr(shell_sandbox, "_record_security_event",
+                                    lambda kind, *a, **k: seen.append(kind))
     monkeypatch.setattr(A, "_classifier_settings",
                         lambda: {"model": "m", "rules": [], "broad": False})
     return seen
@@ -268,8 +271,8 @@ def caged(tmp_path, monkeypatch):
     ws.mkdir()
     monkeypatch.setattr(A, "_bash_isolation_decision",
                         lambda perms, mode=None: ("bwrap", "auto"))
-    monkeypatch.setattr(A, "_process_cage_enabled", lambda: True)
-    monkeypatch.setattr(A, "_landlock_functional", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_process_cage_enabled", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: True)
     monkeypatch.setattr(A, "_BWRAP_RUNTIME_FAILURE", None)
     from delfin.agent import egress_proxy as EP
     monkeypatch.setattr(EP, "network_mode", lambda: "proxy")

@@ -3331,7 +3331,7 @@ _EXTRA_PROTECTED_PREFIXES: tuple[str, ...] = (
 # Kept for the name check below and for callers that read it; the write
 # scope is decided by _protected_write_prefixes().
 _PROTECTED_GLOB_PREFIXES: tuple[str, ...] = (
-    "delfin/agent/api_client",
+    "delfin/agent/api_client", "delfin/agent/shell_sandbox",
     "delfin/agent/engine",
     "delfin/agent/sandbox",
     "delfin/agent/permission_rules",

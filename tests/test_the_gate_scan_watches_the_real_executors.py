@@ -97,8 +97,6 @@ EXPLAINED = {
         "walks perms.workspace or the folder _resolve_in_workspace returned "
         "(reached through `base = resolved`, which the scan does not "
         "follow); an outside path and a symlink to outside are refused",
-    ("_execute_run_tests", "_git_metadata_roots", "safe_git.run"):
-        "git rev-parse in perms.workspace",
     ("_execute_run_tests", "_member_git_binds", "safe_git.run"):
         "git symbolic-ref HEAD (without a member label) and git "
         "for-each-ref of the own branch's directory, in perms.workspace, a "
