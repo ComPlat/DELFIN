@@ -74,7 +74,7 @@ import time
 import sys
 from pathlib import Path
 
-from . import rundir
+from . import notices_cmd, rundir
 from delfin.messenger import activation
 
 #: Who may connect. On the Pi the gateway runs as the user ``delfin-gw``;
@@ -110,7 +110,7 @@ COMMANDS = {
     "stop": {},
     "create": {"name": "string?", "worktree": "boolean?"},
     "merge": {"path": "string"},
-    "schedules": {"after": "string?"},
+    "schedules": {"after": "string?"}, "notices": notices_cmd.SPEC,
     "schedule": {"action": "string", "id": "string?", "text": "string?",
                  "session": "string?", "check": "string?"},
     "profile": {"session": "string?", "workspace": "string?",
@@ -141,7 +141,7 @@ PERSON_FIELD = "person"
 
 #: Commands a person's context refuses: schedules and freedom profiles stay
 #: the account owner's (they are one store per account today).
-OWNER_ONLY = frozenset({"schedules", "schedule", "profile"})
+OWNER_ONLY = frozenset({"schedules", "schedule", "profile", "notices"})
 
 #: Schedules made from the phone per window of CREATE_WINDOW_S.
 SCHEDULE_LIMIT = 5
@@ -613,7 +613,7 @@ class Bridge:
             return {"error": 'Not available from the phone for this person.'}
         params = {k: v for k, v in request.items() if k != "cmd"}
         try:
-            handler = getattr(self, "_cmd_" + cmd, None)
+            handler = getattr(self, "_cmd_" + cmd, None) or notices_cmd.handler(self, cmd)
             if handler is None:
                 return {"error": f"no command {cmd!r}",
                         "commands": sorted(COMMANDS)}

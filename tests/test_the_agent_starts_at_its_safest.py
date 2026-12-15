@@ -31,6 +31,7 @@ from __future__ import annotations
 import pytest
 
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 
 
 @pytest.fixture()
@@ -55,8 +56,8 @@ def _argv(perms, tmp_path, monkeypatch, *, bwrap=False, landlock=False,
     monkeypatch.setattr(A.shutil, "which",
                         lambda name, *a, **k: "/usr/bin/bwrap" if (
                             name == "bwrap" and bwrap) else None)
-    monkeypatch.setattr(A, "_bwrap_functional", lambda: bwrap)
-    monkeypatch.setattr(A, "_landlock_functional", lambda: landlock)
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: bwrap)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: landlock)
     monkeypatch.setattr(A, "_seatbelt_functional", lambda: seatbelt)
     return A._bash_isolation_argv("echo hi", str(tmp_path), perms)
 

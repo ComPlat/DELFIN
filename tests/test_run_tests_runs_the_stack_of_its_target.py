@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 from delfin.agent import stack_tests as st
 from delfin.agent import test_runner as TR
 from delfin.agent import turn_verification as tv
@@ -195,8 +196,8 @@ def test_two_stacks_are_summed_and_the_worst_status_wins(ws, monkeypatch):
 def _cage(monkeypatch, kind: str) -> None:
     monkeypatch.setattr(A, "_bash_isolation_decision",
                         lambda perms, mode=None: (kind, "auto"))
-    monkeypatch.setattr(A, "_process_cage_enabled", lambda: kind == "bwrap")
-    monkeypatch.setattr(A, "_landlock_functional", lambda: kind == "bwrap")
+    monkeypatch.setattr(shell_sandbox, "_process_cage_enabled", lambda: kind == "bwrap")
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: kind == "bwrap")
 
 
 def test_outside_the_cage_a_stack_run_is_refused_not_reported_green(

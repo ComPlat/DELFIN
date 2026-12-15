@@ -14,6 +14,7 @@ from __future__ import annotations
 import pytest
 
 from delfin.agent import api_client
+from delfin.agent import shell_sandbox
 from delfin.agent import approval_guard
 
 
@@ -32,7 +33,7 @@ def test_when_the_scratch_cannot_be_made_no_variable_is_exported(
     """The block sits in one try; if _session_scratch_dir fails, no
     TMPDIR/DELFIN_SESSION_SCRATCH may appear -- a half-export would point
     code at a directory that does not exist."""
-    monkeypatch.setattr(api_client, "_session_scratch_dir",
+    monkeypatch.setattr(shell_sandbox, "_session_scratch_dir",
                         lambda: (_ for _ in ()).throw(RuntimeError("no scratch")))
     monkeypatch.delenv("TMPDIR", raising=False)
     env = api_client._scrubbed_bash_env()
