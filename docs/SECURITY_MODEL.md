@@ -1585,16 +1585,21 @@ cage). The list is pinned in
 `tests/test_the_bypass_cage_hides_the_home_stores.py`; a new kept entry is
 hidden unless it is added there. A store that is, or holds, a home or a
 workspace root is not masked (the mask would hide the place the command
-works in). A store that is a link is masked at its target only when that
-target is this account's own path in its home, outside every root, granted
-read directory and `CAGE_READABLE` file; otherwise (`~/.codex -> /usr`, a
-link into the workspace) nothing is masked for it, one event names the
-link, and the read gate alone holds it. A store list that cannot be built refuses the command with one
+works in). A store whose path, or whose link target, lies inside a
+directory the command may write (a workspace that is `~/.local` or
+`~/.config`) is held by no layer: the mask is placed by path, and a command
+that writes the directory above the store renames or relinks it
+(`mv share p2 && ln -s p2 share`), so the next cage would mask nothing.
+There no bypass command runs at all -- under bubblewrap, Landlock and
+Seatbelt, foreground and background -- and one event says why; the way
+out is a mode that asks or a workspace that does not hold a store. A store
+that is a link elsewhere is masked at its target only when that target is
+this account's own path in its home and no `CAGE_READABLE` file; otherwise
+(`~/.codex -> /usr`) nothing is masked for it, one event names the link,
+and the read gate alone holds it. A store list that cannot be built refuses the command with one
 `isolation_missing` event; so does an account for which no home is found.
 Under Landlock the stores outside the write roots are hidden the same way
-(`bypass_cage.landlock_hides`); a store inside a write root (a workspace
-that is `~/.config`, a granted home) cannot be hidden there, and the
-command is refused with one event instead (`unheld_by_layer`, below).
+(`bypass_cage.landlock_hides`).
 Seatbelt does not hide the stores outside the roots. Not held by a mount, and so still a question for the
 read gate alone: the `CAGE_READABLE` files, a secret-named file below the
 home's top level or elsewhere outside the roots (the disk is not
@@ -1605,8 +1610,9 @@ every spelling of the shell-gate review batteries with the text gates off
 and with both layers, and judges each by its effect.
 
 Landlock and Seatbelt cannot hide a path inside a write root without
-breaking every new file there. Where the workspace holds such secrets,
-configuration or a home credential store, a bypass start runs in `default` (`isolation_posture`,
+breaking every new file there. Where the workspace holds such secrets or
+configuration (or, as on every layer, a home credential store), a bypass
+start runs in `default` (`isolation_posture`,
 banner line) and a bypass command is refused with one event
 (`bypass_cage.unheld_by_layer`); a workspace without them runs as before.
 The text gates stay as the early, readable refusal;
@@ -1697,8 +1703,13 @@ users fall back to the unkeyed form, which they report as unverified.
   masked parts), the system list and other accounts' homes are held by the
   text gates only: with both layers on, 11 of the 441 battery commands
   still read a `CAGE_READABLE` file. A store reached through a link whose
-  target is outside the home, inside a root or not the account's own is
-  not masked (one event names it). A top-level home directory named like
+  target is outside the home or not the account's own is not masked (one
+  event names it; usual on clusters, `~/.cache -> /scratch/...`). A link
+  whose target HOLDS a `CAGE_READABLE` path (`~/.codex -> ~/.config`) is
+  masked whole, which costs the git and pip configuration there. A store
+  inside a write root refuses every bypass command only while the store
+  is at its kept path: one the user moved elsewhere inside a root is not
+  known to be a store. A top-level home directory named like
   `NAME_KEPT` is masked by an empty tmpfs a command can write into; what
   it writes there is gone when the command ends.
   On macOS (Seatbelt) the home stores are not hidden.

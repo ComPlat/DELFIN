@@ -463,8 +463,13 @@ def home_stores(perms, roots: Iterable[str],
     was granted to read stays visible: the grant is the user's decision.
     A linked store whose target is not this account's own path in its home
     is not masked and is recorded once (``cage_masked``).
-    Raises :class:`CageIncomplete` when the list cannot be built, also
-    when no home of the account is found."""
+
+    ``roots`` are the directories the command may write. A store whose
+    path or link target lies inside one cannot be held by any layer (the
+    command renames or relinks the directory above it and the next cage
+    masks nothing), so that raises :class:`CageIncomplete`: no bypass
+    command runs with such a directory writable. It is raised as well when
+    the list cannot be built or no home of the account is found."""
     try:
         from . import unasked_read_kept as _kept
         homes = [str(h) for h in _kept.own_homes()]
@@ -474,11 +479,20 @@ def home_stores(perms, roots: Iterable[str],
             raise CageIncomplete("no home of this account could be found")
         if home is not None and str(Path(home).resolve()) not in homes:
             homes.append(str(Path(home).resolve()))
-        granted = [str(r) for r in roots]
-        granted += [str(r) for r in
-                    getattr(perms, "all_readable_roots", tuple)()]
         skipped: list = []
-        found = _kept.cage_masked(homes, bound=granted, skipped=skipped)
+        inside: list = []
+        found = _kept.cage_masked(
+            homes, bound=[str(r) for r in roots], skipped=skipped,
+            granted=[str(r) for r in
+                     getattr(perms, "all_readable_roots", tuple)()],
+            inside=inside)
+        if inside:
+            raise CageIncomplete(
+                f"the credential store {inside[0]} lies inside a directory "
+                "this command may write, where a command can move it out "
+                "from under its mask; bypassPermissions runs no command "
+                "with that directory writable. Ask the user to switch to a "
+                "mode that asks")
         from . import security_events as _se
         for link, why in skipped:
             # Said once a link: the store behind it is not hidden by the
@@ -488,36 +502,20 @@ def home_stores(perms, roots: Iterable[str],
                 "bash", f"the bypass cage does not hide {link}: it is a "
                 f"link and {why}", blocked=False)
         return found
+    except CageIncomplete:
+        raise
     except Exception as exc:
         raise CageIncomplete(f"the home credential stores: "
                              f"{type(exc).__name__}: {exc}") from exc
 
 
-def _inside(path: str, roots: Iterable[str]) -> bool:
-    """Whether ``path`` (resolved) is one of ``roots`` or lies in one."""
-    mine = path.rstrip("/") + "/"
-    return any(mine.startswith(os.path.realpath(str(r)).rstrip("/") + "/")
-               for r in roots)
-
-
 def landlock_hides(perms, write_roots: Iterable[str]) -> list[str]:
     """:func:`home_stores` for a Landlock cage of a bypass session; [] in
-    any other mode. A store inside a write root cannot be hidden there
-    (the hide costs every new file of that root): the session's roots are
-    refused for it by :func:`unheld_by_layer` before this is called, and
-    one inside any other write root raises :class:`CageIncomplete` here --
-    such a store is never left readable without a word."""
+    any other mode. Raises :class:`CageIncomplete` as it does, so also for
+    a store inside any write root of the command."""
     if not applies(perms):
         return []
-    write_roots = list(write_roots)
-    stores = home_stores(perms, write_roots)
-    inside = [p for p in stores if _inside(p, write_roots)]
-    if inside:
-        raise CageIncomplete(
-            f"the credential store {inside[0]} lies inside a writable "
-            "directory of this command, where this host's layer cannot "
-            "hide it")
-    return stores
+    return home_stores(perms, list(write_roots))
 
 
 def bwrap_masks(perms, roots: Iterable[str], home: Path) -> list[str]:
@@ -557,9 +555,9 @@ def unheld_by_layer(perms, roots: Iterable[str]) -> str:
 
     Landlock only grants: hiding a file inside a write root grants that
     root entry by entry, and nothing a command then creates there is
-    readable or writable. So where this workspace holds secret files,
-    DELFIN configuration or a home credential store (:func:`home_stores`)
-    that the bubblewrap cage would mask, a bypass command
+    readable or writable. So where this workspace holds secret files or
+    DELFIN configuration that the bubblewrap cage would mask, a bypass
+    command
     is refused (said once as a security event), and
     ``isolation_posture.apply_at_start`` starts such a session in a mode
     that asks. Raises :class:`CageIncomplete` when it cannot tell."""
@@ -568,11 +566,9 @@ def unheld_by_layer(perms, roots: Iterable[str]) -> str:
     roots = list(roots)
     try:
         held = secret_paths(perms, roots) + readonly_configs(perms, roots)
-        # The home stores inside a root are as unhideable as a workspace
-        # secret (a workspace that is ~/.config, a granted home). The list
-        # is built here, so a failure is this refusal with its event.
-        held += [p for p in home_stores(perms, roots)
-                 if _inside(p, roots) and p not in held]
+        # A home store inside a root raises here (home_stores), as does a
+        # list that cannot be built: the refusal with its event.
+        home_stores(perms, roots)
     except CageIncomplete:
         raise
     except Exception as exc:
@@ -582,8 +578,7 @@ def unheld_by_layer(perms, roots: Iterable[str]) -> str:
     names = ", ".join(os.path.basename(p) for p in held[:4])
     reason = (
         "this host has no bubblewrap, and its layer (Landlock or Seatbelt) "
-        "cannot hide the secret files and credential stores or hold the "
-        "DELFIN configuration "
+        "cannot hide the secret files or hold the DELFIN configuration "
         f"inside the workspace ({names}{', ...' if len(held) > 4 else ''}) "
         "without breaking every new file there, so bypassPermissions runs "
         "no command in this workspace. Ask the user to switch to a mode "

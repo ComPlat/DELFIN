@@ -264,24 +264,31 @@ def holds_kept(path: Path, secret_names: tuple[str, ...] = ()) -> bool:
 _NAME_RE = re.compile("|".join(fnmatch.translate(g) for g in NAME_KEPT))
 
 
-def cage_masked(homes=None, bound=(), skipped=None) -> list[str]:
+def cage_masked(homes=None, bound=(), skipped=None, granted=(),
+                inside=None) -> list[str]:
     """The credential stores, profiles and histories a bypass cage hides.
 
-    Input: the account's homes (default :func:`own_homes`) and ``bound``,
-    the directories the cage binds writable or the session reads. Output:
-    the resolved path of every existing entry a :data:`HOME_KEPT` pattern
-    names under a home that is not in :data:`CAGE_READABLE`, and of every
-    top-level home entry named like :data:`NAME_KEPT`, once each. A path
-    that is, or holds, a home or a bound directory is left out: a mask
-    there would hide the place the command works in, which the user
-    granted.
+    Input: the account's homes (default :func:`own_homes`), ``bound``, the
+    directories the cage binds writable, and ``granted``, the directories
+    the session may read. Output: the resolved path of every existing entry
+    a :data:`HOME_KEPT` pattern names under a home that is not in
+    :data:`CAGE_READABLE`, and of every top-level home entry named like
+    :data:`NAME_KEPT`, once each. A path that is, or holds, a home, a bound
+    or a granted directory is left out: a mask there would hide the place
+    the command works in, which the user granted.
 
-    A store reached through a link is masked at its target, so the target
-    is judged first: it is left out, and ``(entry, reason)`` is appended to
-    ``skipped`` (a list, when given), unless it lies under a home of the
-    account, outside every bound directory and every
-    :data:`CAGE_READABLE` path, and belongs to this uid. A link to
-    ``/usr`` or into the workspace would otherwise hide that directory.
+    A store whose path, or whose resolved target, lies INSIDE a bound
+    directory cannot be held by a mask placed by path: a command that
+    writes the directory above it renames it away (or relinks it) and the
+    next cage finds nothing, or a link. It is not masked; its path is
+    appended to ``inside`` (a list, when given) and the caller runs no
+    command there.
+
+    A store reached through a link elsewhere is masked at its target, so
+    the target is judged first: it is left out, and ``(entry, reason)`` is
+    appended to ``skipped`` (a list, when given), unless it lies under a
+    home of the account, outside every :data:`CAGE_READABLE` path, and
+    belongs to this uid. A link to ``/usr`` would otherwise hide ``/usr``.
 
     A home that does not exist adds nothing; one that cannot be listed
     raises ``OSError`` (the cage builder refuses the command).
@@ -291,7 +298,7 @@ def cage_masked(homes=None, bound=(), skipped=None) -> list[str]:
         os.path.realpath(str(h))
         for h in (own_homes() if homes is None else homes)))
     binds = [os.path.realpath(str(p)) for p in bound]
-    keep = [*binds, *homes]
+    keep = [*binds, *(os.path.realpath(str(p)) for p in granted), *homes]
     readable = frozenset(CAGE_READABLE)
     open_paths = [os.path.realpath(os.path.join(h, r))
                   for h in homes for r in CAGE_READABLE]
@@ -301,12 +308,13 @@ def cage_masked(homes=None, bound=(), skipped=None) -> list[str]:
         return any(path == top or path.startswith(top.rstrip("/") + "/")
                    for top in tops)
 
+    def below_a_bind(path: str) -> bool:
+        return any(path.startswith(b.rstrip("/") + "/") for b in binds)
+
     def link_fault(real: str) -> str:
         """Why the target of a linked store is not masked, or ""."""
         if not within(real, homes) or real in homes:
             return "its target is outside the home"
-        if within(real, binds):
-            return "its target is inside a directory of the session"
         if within(real, open_paths):
             return "its target is a file left readable"
         if os.lstat(real).st_uid != os.getuid():
@@ -314,17 +322,22 @@ def cage_masked(homes=None, bound=(), skipped=None) -> list[str]:
         return ""
 
     def add(path: str) -> None:
+        lexical = os.path.abspath(path)
         real = os.path.realpath(path)
+        if below_a_bind(lexical) or below_a_bind(real):
+            if inside is not None and lexical not in inside:
+                inside.append(lexical)
+            return
         if real in out or not os.path.lexists(real):
             return
         below = real.rstrip("/") + "/"
         if any(k == real or k.startswith(below) for k in keep):
             return
-        if real != os.path.abspath(path):
+        if real != lexical:
             why = link_fault(real)
             if why:
                 if skipped is not None:
-                    skipped.append((os.path.abspath(path), why))
+                    skipped.append((lexical, why))
                 return
         out.append(real)
 

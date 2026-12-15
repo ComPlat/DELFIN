@@ -176,12 +176,16 @@ def test_a_linked_store_masks_only_a_target_of_this_account_in_its_home(
     (home / ".bashrc.bak").symlink_to(home / ".bashrc")       # readable
     (home / ".purple").symlink_to("/usr")                     # another uid
     skipped: list = []
-    masked = K.cage_masked([home], bound=[ws], skipped=skipped)
+    inside: list = []
+    masked = K.cage_masked([home], bound=[ws], skipped=skipped,
+                           inside=inside)
     assert str(home / "real-store") in masked
     for p in (system, ws / "sub", ws, home / ".bashrc", Path("/usr")):
         assert str(p) not in masked, p
     assert sorted(os.path.basename(link) for link, _why in skipped) == [
-        ".bashrc.bak", ".codex", ".gemini", ".purple"], skipped
+        ".bashrc.bak", ".codex", ".purple"], skipped
+    # A target inside a bound directory is no skip: the caller refuses.
+    assert inside == [str(home / ".gemini")], inside
     if os.getuid() != 0:
         # The uid alone decides for a target inside the home.
         real_lstat = os.lstat
@@ -201,29 +205,34 @@ def test_a_linked_store_masks_only_a_target_of_this_account_in_its_home(
 
 
 @requires_a_working_sandbox
-def test_a_store_linked_into_the_workspace_hides_nothing_there(scene):
-    """End to end: the link's target in the workspace stays usable, a
-    system directory stays whole, and each skip is said once."""
+def test_a_store_linked_out_of_the_home_hides_nothing_there(scene):
+    """End to end: a store linked to a system directory leaves that
+    directory whole and is said once; a store linked INTO the workspace is
+    a store inside a write root, and no command runs."""
+    def link(name: str, target) -> None:
+        entry = scene.home / name         # the scene plants a real store
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry)
+        elif entry.exists() or entry.is_symlink():
+            entry.unlink()
+        entry.symlink_to(target)
+
     (scene.ws / "linked").mkdir()
     (scene.ws / "linked" / "data.txt").write_text("workspace data\n")
-    for name, target in ((".irssi", scene.ws / "linked"),
-                         (".weechat", "/usr")):
-        link = scene.home / name          # the scene plants a real store
-        if link.is_dir():
-            shutil.rmtree(link)
-        elif link.exists():
-            link.unlink()
-        link.symlink_to(target)
+    link(".weechat", "/usr")
     SE.clear()
     for _ in range(2):
         result = _run(scene, "cat linked/data.txt && ls /usr/bin/env")
         assert result.get("exit_code") == 0, result
         assert "workspace data" in str(result.get("stdout")), result
-    said = [e.detail for e in SE.recent(50) if e.kind == "isolation_missing"]
-    assert len(said) == 2 and all(not e.blocked for e in SE.recent(50)
-                                  if e.kind == "isolation_missing"), said
-    assert any(".irssi" in d for d in said) and any(
-        ".weechat" in d for d in said), said
+    said = [e for e in SE.recent(50) if ".weechat" in e.detail]
+    assert len(said) == 1 and not said[0].blocked, said
+    link(".irssi", scene.ws / "linked")
+    SE.clear()
+    result = _run(scene, "cat linked/data.txt")
+    assert "workspace data" not in json.dumps(result), result
+    assert "refused" in json.dumps(result), result
+    assert _events_of("isolation_missing") == 1
 
 
 def test_a_home_that_does_not_exist_adds_nothing_and_an_unlistable_one_raises(
@@ -453,11 +462,10 @@ def test_a_store_inside_a_write_root_is_unheld_by_landlock(home_workspace):
     home = home_workspace
     store, config = str(home / ".config" / "Slack"), home / ".config"
     whole = A.KitToolPermissions(workspace=config, mode="bypassPermissions")
-    why = bypass_cage.unheld_by_layer(whole, [str(config)])
-    assert "Slack" in why, why
-    # The helper never drops such a store silently either.
-    with pytest.raises(bypass_cage.CageIncomplete):
-        bypass_cage.landlock_hides(whole, [str(config)])
+    for held in (bypass_cage.unheld_by_layer, bypass_cage.landlock_hides,
+                 bypass_cage.home_stores):
+        with pytest.raises(bypass_cage.CageIncomplete, match="Slack"):
+            held(whole, [str(config)])
     # A workspace beside the store: hidden, nothing to refuse.
     beside = A.KitToolPermissions(workspace=home / "proj",
                                   mode="bypassPermissions")
@@ -484,6 +492,92 @@ def test_a_landlock_only_bypass_around_a_store_runs_no_command(
     assert "refused" in str(raw), raw
     assert _events_of("isolation_missing") == 1, [
         (e.kind, e.detail) for e in SE.recent(20)]
+
+
+# --- a write root that holds a store ------------------------------------------
+
+def _root_over_a_store(scene):
+    """The scene with ``~/.local`` as the workspace: it holds the parent of
+    the store ``~/.local/share/atuin`` two levels up."""
+    local = scene.home / ".local"
+    store = local / "share" / "atuin"
+    if store.is_file():
+        store.unlink()
+    store.mkdir(parents=True, exist_ok=True)
+    (store / "history.db").write_text(f"{STORE}\n")
+    return local, A.KitToolPermissions(workspace=local,
+                                       mode="bypassPermissions")
+
+
+def _run_argv(argv: list, cwd) -> str:
+    """Run a built cage argv as the engine does for a job that gets no
+    journal overlay (a background job, a root left out of the overlay)."""
+    import subprocess
+    done = subprocess.run(argv, cwd=str(cwd), capture_output=True, text=True,
+                          timeout=60)
+    return done.stdout + done.stderr
+
+
+@requires_a_working_sandbox
+@pytest.mark.parametrize("planted", ["as it is", "parent relinked",
+                                     "parent renamed away and back",
+                                     "store relinked"])
+def test_a_store_below_a_write_root_runs_no_bypass_command(scene, planted):
+    """A command that may write the directory above a store can move the
+    store out from under a mask that is placed by path
+    (``mv share p2 && ln -s p2 share``): the next cage found a link into a
+    session directory and masked nothing. So a bypass command does not run
+    at all where a write root holds a store, whatever a previous command
+    left of the path."""
+    local, perms = _root_over_a_store(scene)
+    share = local / "share"
+    if planted == "parent relinked":
+        os.rename(share, local / "p2")
+        share.symlink_to("p2")
+    elif planted == "parent renamed away and back":
+        os.rename(share, local / "p2")
+        share.mkdir()
+        (share / "atuin").symlink_to(local / "p2" / "atuin")
+    elif planted == "store relinked":
+        os.rename(share / "atuin", local / "kept-elsewhere")
+        (share / "atuin").symlink_to(local / "kept-elsewhere")
+    SE.clear()
+    read = ("cat share/atuin/* p2/atuin/* kept-elsewhere/* 2>/dev/null; "
+            "echo ran > ran.txt")
+    argv = A._bash_isolation_argv(read, local, perms)
+    out = _run_argv(argv, local)
+    assert STORE not in out, out
+    assert "refused" in out and not (local / "ran.txt").exists(), out
+    blocked = [e for e in SE.recent(50)
+               if e.kind == "isolation_missing" and e.blocked]
+    assert len(blocked) == 1, [(e.kind, e.detail) for e in SE.recent(50)]
+    # The same through the tool call, and for a job started in the background.
+    raw = A._doc_executor.execute(
+        "bash", {"command": read, "timeout_s": 60}, perms)
+    assert STORE not in str(raw) and "refused" in str(raw), raw
+    started = str(A._doc_executor.execute(
+        "bash_background", {"command": read}, perms))
+    assert STORE not in started, started
+    import re
+    import time
+    job = re.search(r'"job_id":\s*"([^"]+)"', started)
+    shown = started
+    if job:
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            shown = str(A._doc_executor.execute(
+                "bash_output", {"job_id": job.group(1)}, perms))
+            if "refused" in shown or "running" not in shown:
+                break
+            time.sleep(0.3)
+    assert STORE not in shown and "refused" in shown, shown
+    assert not (local / "ran.txt").exists()
+
+
+@requires_a_working_sandbox
+def test_a_workspace_beside_the_stores_is_not_refused_for_them(scene):
+    result = _run(scene, "echo ran")
+    assert result.get("exit_code") == 0 and "ran" in str(result), result
 
 
 # --- what a mask holds while the host changes ----------------------------------
