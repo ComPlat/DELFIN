@@ -300,6 +300,7 @@ def session_argv(cmd: str, run_cwd, perms, extra_write=()) -> list[str] | None:
             "bubblewrap, Landlock or Seatbelt, whichever holds here"))
         return None
     from . import api_client as ac
+    from . import shell_sandbox
 
     def _resolved(items) -> list[Path]:
         out = []
@@ -315,7 +316,7 @@ def session_argv(cmd: str, run_cwd, perms, extra_write=()) -> list[str] | None:
     except Exception:
         writable = _resolved([getattr(perms, "workspace", ".")])
     writable += _resolved(extra_write)
-    git_roots = _resolved(ac._git_metadata_roots(getattr(perms, "workspace", ".")))
+    git_roots = _resolved(shell_sandbox._git_metadata_roots(getattr(perms, "workspace", ".")))
     writable += git_roots
     try:
         readable = _resolved(perms.all_readable_roots())

@@ -242,6 +242,7 @@ def test_isolation_offers_bwrap_only_where_something_can_hold_it(monkeypatch):
     line numbers, so an edit under a running suite makes it lie.
     """
     from delfin.agent import api_client as A
+    from delfin.agent import shell_sandbox
     import delfin.user_settings as us
 
     for setting in ("auto", "off", "bwrap"):
@@ -249,9 +250,10 @@ def test_isolation_offers_bwrap_only_where_something_can_hold_it(monkeypatch):
         monkeypatch.setattr(
             us, "load_settings",
             lambda *a, _s=setting, **k: {"agent": {"bash_isolation": _s}})
-        for name in ("_bwrap_functional", "_landlock_functional",
-                     "_seatbelt_functional"):
-            monkeypatch.setattr(A, name, lambda: False)
+        for owner, name in ((shell_sandbox, "_bwrap_functional"),
+                            (shell_sandbox, "_landlock_functional"),
+                            (A, "_seatbelt_functional")):
+            monkeypatch.setattr(owner, name, lambda: False)
         monkeypatch.setattr(A.shutil, "which", lambda name: None)
         rows = D._check_bash_isolation({})
         assert len(rows) == 1, rows

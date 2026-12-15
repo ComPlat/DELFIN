@@ -32,11 +32,19 @@ Default charge/multiplicity: `0 1`; override with `--charge N --multiplicity M` 
 
 | Stage | Slurm | CPU/task | RAM/task | Walltime | Parallelism |
 |---|---|---:|---:|---|---|
-| g-xTB geometry opt | `cpu`, `ntasks=1` | 4 | 4 GB | 2 h | Entire array; **no `%` limit** |
-| ORCA DFT SP | `cpu`, `ntasks=8`, `ntasks-per-node=8`, `cpus-per-task=1` | 8 MPI ranks | 40 GB | 24 h | Entire array; **no `%` limit** |
-| Postprocessor | `cpu` | 1 | 1 GB | 15 min | 1 |
+| g-xTB geometry opt | `ntasks=1` | 4 | 4 GB | 2 h | Entire array; **no `%` limit** |
+| ORCA DFT SP | `ntasks=8`, `ntasks-per-node=8`, `cpus-per-task=1` | 8 MPI ranks | 40 GB | 24 h | Entire array; **no `%` limit** |
+| Postprocessor | – | 1 | 1 GB | 15 min | 1 |
 
 `%pal nprocs 8` matches `--ntasks=8`; `%maxcore 4000`. ORCA runs by its full binary path without a prepended `srun`/`mpirun`. Compute jobs use node-local scratch and copy results back on exit. A read-only output-log snapshot is attempted before walltime if a job lasts that long. Each job has a lock, separate working directory, exit code and log; no existing run directory is overwritten. A frozen `jobs.<stage>.submission.txt` defines the array bounds.
+
+## Partition choice
+
+The shipped scripts name no partition of their own. At submit time each stage gets the **same partition choice as normal DELFIN jobs**: `delfin/slurm_submit.py`'s `choose_partitions` probes each candidate partition with `sbatch --test-only` against the stage's own resources above, and the submit passes the fitting partitions to `sbatch -p`. SLURM then starts a multi-partition job **wherever it can start first**, so a second fitting partition is a second queue at no cost.
+
+Override with `--partition NAME[,NAME...]` (on `prepare` and on `submit`): that partition is used for all three stages and nothing is probed.
+
+When the probe cannot run (delfin not importable from the standalone script, no candidate partitions configured, or the probe fails), the workflow falls back to `cpu` with a `WARNING` line on stderr naming the stage and the reason. `submission.json` records, per stage, the partition given to `sbatch` and where it came from (`partition_source`: `auto`, `manual` or `fallback`, with the fallback reason in `partition_note`). `settings.json`'s `partition` is the `--partition` value, or `auto`.
 
 The SP array has `afterok:<gxtb-array-job-id>`: it starts only if **all** g-xTB array tasks succeeded. Result collection runs `afterany:<sp-array-job-id>`, writes partial status even if an SP task fails, and returns failure if not all are valid. If the entire g-xTB array does not succeed, the dependent SP jobs remain blocked; run the manual reporter to diagnose:
 
