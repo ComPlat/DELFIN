@@ -383,4 +383,4 @@ def session_argv(cmd: str, run_cwd, perms, extra_write=()) -> list[str] | None:
                                       blocked=True)
         except Exception:
             pass
-        return ac._refusal_argv(reason)
+        return shell_sandbox._refusal_argv(reason)

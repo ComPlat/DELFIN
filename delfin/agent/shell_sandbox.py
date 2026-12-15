@@ -408,6 +408,12 @@ def _guard_without_cage(argv: list[str]) -> list[str]:
         return argv
 
 
+def _refusal_argv(reason: str) -> list[str]:
+    """A command that only says why the real one was not run."""
+    return ["/bin/sh", "-c", 'printf "%s\\n" "$1" >&2; exit 126', "refused",
+            f"refused: {reason}. The command was not run."]
+
+
 def _landlock_argv(plain: list[str], perms, extra_write=(), *,
                    strict: bool = False) -> list[str]:
     """``plain`` under Landlock: writes only in the workspace roots, a
@@ -428,11 +434,15 @@ def _landlock_argv(plain: list[str], perms, extra_write=(), *,
     for h in _landlock_hide_paths(write_roots + [_private_tmp_dir()]):
         argv += ["--hide", h]
     # Bypass: the home credential stores, profiles and histories too. A
-    # list that cannot be built raises (bypass_cage.CageIncomplete): the
+    # list that cannot be built (also when it could a moment ago, in
+    # bypass_cage.unheld_by_layer) is the refusal with its one event: the
     # command does not start rather than start with them readable.
     from . import bypass_cage as _bypass_cage
-    for h in _bypass_cage.landlock_hides(perms, write_roots):
-        argv += ["--hide", h]
+    try:
+        for h in _bypass_cage.landlock_hides(perms, write_roots):
+            argv += ["--hide", h]
+    except _bypass_cage.CageIncomplete as exc:
+        return _refusal_argv(_bypass_cage.refusal(exc))
     # git's hooks would run on the user's next git command. bubblewrap and
     # Seatbelt keep them readable-but-not-writable for free; Landlock cannot
     # carve a subpath out of a writable tree without also blocking the new

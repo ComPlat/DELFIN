@@ -302,6 +302,27 @@ def test_a_landlock_store_list_that_cannot_be_built_refuses(
         (e.kind, e.detail) for e in SE.recent(20)]
 
 
+def test_a_landlock_store_list_failing_at_the_last_moment_refuses_too(
+        scene, monkeypatch):
+    """The list was buildable when the layer was judged and fails when the
+    argv is built: still a refusal with its event, not an exception."""
+    if not shell_sandbox._landlock_functional():
+        pytest.skip("Landlock is not available on this host")
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: False)
+
+    def _broken(*a, **k):
+        raise bypass_cage.CageIncomplete("the store list changed")
+
+    monkeypatch.setattr(bypass_cage, "landlock_hides", _broken)
+    scene.perms = _plain_workspace(scene)
+    SE.clear()
+    result = _run(scene, "echo ran > ran.txt")
+    assert not (scene.top / "plain" / "ran.txt").exists(), result
+    assert "refused" in json.dumps(result), result
+    assert _events_of("isolation_missing") == 1, [
+        (e.kind, e.detail) for e in SE.recent(20)]
+
+
 # --- function: ordinary work keeps running -------------------------------------
 
 def _function_battery() -> list[tuple[str, "str | None"]]:
