@@ -26,7 +26,27 @@ from pathlib import Path
 
 import pytest
 
-from delfin.agent.swarm import guard, proposal, rework, wave
+from delfin.agent.swarm import guard, rework, wave
+
+#: The module this bundle adds. On the base tree it does not exist, and an
+#: unguarded import here makes the whole FILE uncollectable: pytest exits 4, no
+#: case is written, and the land duty can only record "not measured" -- an
+#: absence of cases, which is not the red result this file exists to give.
+#: Guarded, each case FAILS on the base through the autouse fixture below, for
+#: the reason it names. On the branch this is the REAL module object, so
+#: ``monkeypatch.setattr(proposal, ...)`` patches what the code under test reads.
+try:
+    from delfin.agent.swarm import proposal
+except ImportError:                      # the base tree
+    proposal = None
+
+
+@pytest.fixture(autouse=True)
+def _the_bundle_s_module():
+    """Every case here is about ``delfin.agent.swarm.proposal``."""
+    if proposal is None:
+        pytest.fail("delfin.agent.swarm.proposal does not exist on this tree, "
+                    "so there is nothing for this case to measure")
 
 _ROSTER = {
     "arms": [{"provider": "prov-a", "model": "model-a-flash"},
