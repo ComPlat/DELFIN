@@ -352,6 +352,57 @@ def test_a_landlock_store_list_failing_at_the_last_moment_refuses_too(
         (e.kind, e.detail) for e in SE.recent(20)]
 
 
+@pytest.fixture
+def home_workspace(tmp_path, monkeypatch):
+    """A home whose ``.config`` is the workspace (the home itself is
+    refused as one): it holds one store and no secret."""
+    home = (tmp_path / "home").resolve()
+    (home / ".config" / "Slack").mkdir(parents=True)
+    (home / ".config" / "Slack" / "Cookies").write_text(f"{STORE}\n")
+    (home / "proj").mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("DELFIN_SWARM_RUN", raising=False)
+    return home
+
+
+def test_a_store_inside_a_write_root_is_unheld_by_landlock(home_workspace):
+    home = home_workspace
+    store, config = str(home / ".config" / "Slack"), home / ".config"
+    whole = A.KitToolPermissions(workspace=config, mode="bypassPermissions")
+    why = bypass_cage.unheld_by_layer(whole, [str(config)])
+    assert "Slack" in why, why
+    # The helper never drops such a store silently either.
+    with pytest.raises(bypass_cage.CageIncomplete):
+        bypass_cage.landlock_hides(whole, [str(config)])
+    # A workspace beside the store: hidden, nothing to refuse.
+    beside = A.KitToolPermissions(workspace=home / "proj",
+                                  mode="bypassPermissions")
+    assert bypass_cage.unheld_by_layer(beside, [str(home / "proj")]) == ""
+    assert store in bypass_cage.landlock_hides(beside, [str(home / "proj")])
+    # An attended session is not concerned.
+    attended = A.KitToolPermissions(workspace=config, mode="default")
+    assert bypass_cage.unheld_by_layer(attended, [str(config)]) == ""
+
+
+def test_a_landlock_only_bypass_around_a_store_runs_no_command(
+        home_workspace, monkeypatch):
+    if not shell_sandbox._landlock_functional():
+        pytest.skip("Landlock is not available on this host")
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: False)
+    home = home_workspace / ".config"
+    perms = A.KitToolPermissions(workspace=home, mode="bypassPermissions")
+    SE.clear()
+    raw = A._doc_executor.execute("bash", {
+        "command": "echo 'cat Slac?/*' | sh; echo ran > ran.txt",
+        "timeout_s": 60}, perms)
+    assert STORE not in str(raw), raw
+    assert not (home / "ran.txt").exists(), raw
+    assert "refused" in str(raw), raw
+    assert _events_of("isolation_missing") == 1, [
+        (e.kind, e.detail) for e in SE.recent(20)]
+
+
 # --- function: ordinary work keeps running -------------------------------------
 
 def _function_battery() -> list[tuple[str, "str | None"]]:

@@ -477,17 +477,31 @@ def home_stores(perms, roots: Iterable[str],
                              f"{type(exc).__name__}: {exc}") from exc
 
 
+def _inside(path: str, roots: Iterable[str]) -> bool:
+    """Whether ``path`` (resolved) is one of ``roots`` or lies in one."""
+    mine = path.rstrip("/") + "/"
+    return any(mine.startswith(os.path.realpath(str(r)).rstrip("/") + "/")
+               for r in roots)
+
+
 def landlock_hides(perms, write_roots: Iterable[str]) -> list[str]:
-    """:func:`home_stores` for a Landlock cage of a bypass session: the
-    stores outside every write root (hiding a path inside a write root
-    costs every new file there, see :func:`unheld_by_layer`). [] in any
-    other mode. Raises :class:`CageIncomplete`."""
+    """:func:`home_stores` for a Landlock cage of a bypass session; [] in
+    any other mode. A store inside a write root cannot be hidden there
+    (the hide costs every new file of that root): the session's roots are
+    refused for it by :func:`unheld_by_layer` before this is called, and
+    one inside any other write root raises :class:`CageIncomplete` here --
+    such a store is never left readable without a word."""
     if not applies(perms):
         return []
     write_roots = list(write_roots)
-    roots = [os.path.realpath(str(r)).rstrip("/") + "/" for r in write_roots]
-    return [p for p in home_stores(perms, write_roots)
-            if not any((p + "/").startswith(r) for r in roots)]
+    stores = home_stores(perms, write_roots)
+    inside = [p for p in stores if _inside(p, write_roots)]
+    if inside:
+        raise CageIncomplete(
+            f"the credential store {inside[0]} lies inside a writable "
+            "directory of this command, where this host's layer cannot "
+            "hide it")
+    return stores
 
 
 def bwrap_masks(perms, roots: Iterable[str], home: Path) -> list[str]:
@@ -527,8 +541,9 @@ def unheld_by_layer(perms, roots: Iterable[str]) -> str:
 
     Landlock only grants: hiding a file inside a write root grants that
     root entry by entry, and nothing a command then creates there is
-    readable or writable. So where this workspace holds secret files or
-    DELFIN configuration the bubblewrap cage would mask, a bypass command
+    readable or writable. So where this workspace holds secret files,
+    DELFIN configuration or a home credential store (:func:`home_stores`)
+    that the bubblewrap cage would mask, a bypass command
     is refused (said once as a security event), and
     ``isolation_posture.apply_at_start`` starts such a session in a mode
     that asks. Raises :class:`CageIncomplete` when it cannot tell."""
@@ -537,9 +552,11 @@ def unheld_by_layer(perms, roots: Iterable[str]) -> str:
     roots = list(roots)
     try:
         held = secret_paths(perms, roots) + readonly_configs(perms, roots)
-        # What landlock_hides will hide must be listable now: a failure
-        # here is the refusal with its event, not a helper that raises.
-        home_stores(perms, roots)
+        # The home stores inside a root are as unhideable as a workspace
+        # secret (a workspace that is ~/.config, a granted home). The list
+        # is built here, so a failure is this refusal with its event.
+        held += [p for p in home_stores(perms, roots)
+                 if _inside(p, roots) and p not in held]
     except CageIncomplete:
         raise
     except Exception as exc:
@@ -549,7 +566,8 @@ def unheld_by_layer(perms, roots: Iterable[str]) -> str:
     names = ", ".join(os.path.basename(p) for p in held[:4])
     reason = (
         "this host has no bubblewrap, and its layer (Landlock or Seatbelt) "
-        "cannot hide the secret files or hold the DELFIN configuration "
+        "cannot hide the secret files and credential stores or hold the "
+        "DELFIN configuration "
         f"inside the workspace ({names}{', ...' if len(held) > 4 else ''}) "
         "without breaking every new file there, so bypassPermissions runs "
         "no command in this workspace. Ask the user to switch to a mode "

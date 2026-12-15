@@ -1579,9 +1579,12 @@ cage). The list is pinned in
 hidden unless it is added there. A store that is, or holds, a home or a
 workspace root is not masked (the mask would hide the place the command
 works in). A store list that cannot be built refuses the command with one
-`isolation_missing` event. Under Landlock the stores outside the write
-roots are hidden the same way (`bypass_cage.landlock_hides`); Seatbelt
-does not hide them. Not held by a mount, and so still a question for the
+`isolation_missing` event; so does an account for which no home is found.
+Under Landlock the stores outside the write roots are hidden the same way
+(`bypass_cage.landlock_hides`); a store inside a write root (a workspace
+that is `~/.config`, a granted home) cannot be hidden there, and the
+command is refused with one event instead (`unheld_by_layer`, below).
+Seatbelt does not hide the stores outside the roots. Not held by a mount, and so still a question for the
 read gate alone: the `CAGE_READABLE` files, a secret-named file below the
 home's top level or elsewhere outside the roots (the disk is not
 enumerated per command), the system list (`SYSTEM_KEPT`) and other
@@ -1591,8 +1594,8 @@ every spelling of the shell-gate review batteries with the text gates off
 and with both layers, and judges each by its effect.
 
 Landlock and Seatbelt cannot hide a path inside a write root without
-breaking every new file there. Where the workspace holds such secrets or
-configuration, a bypass start runs in `default` (`isolation_posture`,
+breaking every new file there. Where the workspace holds such secrets,
+configuration or a home credential store, a bypass start runs in `default` (`isolation_posture`,
 banner line) and a bypass command is refused with one event
 (`bypass_cage.unheld_by_layer`); a workspace without them runs as before.
 The text gates stay as the early, readable refusal;
