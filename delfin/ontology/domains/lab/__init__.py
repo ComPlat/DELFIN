@@ -68,16 +68,16 @@ def registry():
     from . import units as _units  # registers the lab codes; see its docstring
     _units.register()
     # AFTER the registration: a PropertyKind refuses an unknown unit when it
-    # is constructed, and PROPERTY_KINDS constructs at module import (the
-    # same load-order rule the chemistry pack's __init__ documents).
+    # is constructed, so property_kinds() is called here, after the units
+    # register (a module-scope tuple raised on a standalone import).
     from .model import CLASSES
-    from .property_kinds import PROPERTY_KINDS
+    from .property_kinds import property_kinds
     from .rules import LAB_RULES
 
     reg = Registry("lab")
     for kind, cls in CLASSES.items():
         reg.register_class(kind, cls)
-    for kind in PROPERTY_KINDS:
+    for kind in property_kinds():
         reg.register_kind(kind)
     for rule in LAB_RULES:
         reg.register_rule(rule)
