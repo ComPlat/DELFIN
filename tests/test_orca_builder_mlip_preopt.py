@@ -230,26 +230,36 @@ def test_no_base_is_set_because_each_run_takes_its_own_name():
     assert '$base' not in mlip and '$base' not in dft
 
 
-def test_optts_dumps_the_mlip_hessian_under_a_name_of_its_own():
-    """ORCA writes <mlip base>.hess itself, so the dump needs another name.
+def test_optts_names_its_hessians_under_names_of_its_own():
+    """Two Hessians, two names, neither of them ORCA's own <mlip base>.hess.
 
-    The MLIP job's NumHess makes ORCA write <base>_mlip.hess.  If the dump
-    used that name too the DFT job's ``inhess read`` could not tell which
-    file it got -- and the working run's evidence is that it read the MLIP's.
+    The start one is what the MLIP job's ``inhess read`` asks for and the
+    dump one is what the DFT job asks for.  They are different files because
+    they describe different geometries: the input's, and the one the MLIP
+    optimisation ended on -- and one overwriting the other would hand the DFT
+    saddle search a second derivative of a structure it is not sitting on.
     """
     inputs = _build(OPTTS_INPUT)
     assert inputs.hessian_file == f'{BASE}_mlip_dump.hess'
+    assert inputs.init_hessian_file == f'{BASE}_mlip_init.hess'
+    assert inputs.hessian_file != inputs.init_hessian_file
     assert inputs.hessian_file != f'{BASE}_mlip.hess'
+    assert inputs.init_hessian_file != f'{BASE}_mlip.hess'
+    # Neither is passed to the plugin as an argument any more: the Hessian is
+    # made by delfin.mlp_tools.mlip_hessian, not on every optimiser step.
     params = _ext_params(inputs.mlip_text)
-    assert f'--dump-hessian {BASE}_mlip_dump.hess' in params
+    assert '--dump-hessian' not in params
+    assert inputs.init_hessian_file in _geom_body(inputs.mlip_text)
 
 
-def test_optts_mlip_asks_for_a_numerical_hessian_and_no_frequency():
-    """Calc_Hess true alone died in orca_propint (SHARK) on the real run.
+def test_optts_mlip_reads_a_hessian_and_never_asks_orca_for_one():
+    """Calc_Hess true died in orca_propint (SHARK) on the real run.
 
-    An ExtOpt job has no analytic second derivative to compute, so the
-    Hessian has to be numerical; and a Freq belongs to the DFT run, not to
-    the job that only optimises.
+    And its numerical form, ``NumHess true``, is what killed 9409533: 3N
+    displacement gradients, and under ``%pal nprocs`` each one started its own
+    model server on the same socket.  So the MLIP job is GIVEN the Hessian
+    (``inhess read``) instead of being asked for one, and the frequency still
+    belongs to the DFT run.
     """
     mlip, _ = _jobs(OPTTS_INPUT)
     keyword_line = _keyword_line(mlip)
@@ -261,8 +271,10 @@ def test_optts_mlip_asks_for_a_numerical_hessian_and_no_frequency():
         line.strip().split()[0].lower().replace('=', '')
         for line in body.split('\n') if line.strip()
     ]
-    assert 'calc_hess' in settings
-    assert 'numhess' in settings
+    assert 'calc_hess' not in settings
+    assert 'numhess' not in settings
+    assert settings[0] == 'inhess'
+    assert f'InHessName "{BASE}_mlip_init.hess"' in body
     # One %geom in the MLIP input: two would be one silently dropped.
     assert len(re.findall(r'^%geom', mlip, flags=re.MULTILINE)) == 1
 
@@ -296,8 +308,10 @@ def test_optts_without_a_geom_block_gets_one_carrying_the_hessian():
 def test_an_opt_has_no_hessian_file_at_all():
     inputs = _build(OPT_INPUT)
     assert inputs.hessian_file is None
+    assert inputs.init_hessian_file is None
     assert '--dump-hessian' not in _ext_params(inputs.mlip_text)
     assert 'inhess' not in inputs.dft_text.lower()
+    assert 'inhess' not in inputs.mlip_text.lower()
 
 
 def test_optts_wins_over_opt_when_both_are_on_the_line():

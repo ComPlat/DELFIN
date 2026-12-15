@@ -20,7 +20,12 @@ the moment must not be lost in scrollback. This module provides:
             notify_command`` — run detached (daemon thread, 5 s cap,
             argv list, never ``shell=True``) with the event title as
             the final argument, so users can wire desktop/matrix/email
-            notifiers of their own.
+            notifiers of their own,
+          * opt-in, the owner's paired phone
+            (``agent.attention.messenger``, off by default). Nothing is
+            sent from here: the messenger gateway is the one sender, and
+            it collects what is due through the bridge's ``notices``
+            command (``messenger_outbox`` / ``messenger_delivered``).
 
   - The INBOX: ``list_pending()`` / ``resolve()`` / ``drain_resolved()``.
         Pending events survive process restarts (file-backed).
@@ -64,6 +69,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import secrets
 import shlex
 import shutil
@@ -139,7 +145,51 @@ _ACKED_MAX_AGE_S = 14 * 86400
 _MAX_NON_PENDING = 500
 
 # Transport names recorded on an event / reported by transport_status().
-TRANSPORTS = ("desktop", "webhook", "hook")
+TRANSPORTS = ("desktop", "webhook", "hook", "messenger")
+
+# The messenger transport (opt-in). An event older than this is no longer
+# offered to the phone -- switching the transport on, or a gateway that
+# comes back after a night, must not replay a backlog -- and it then stays
+# without "messenger" in its ``delivered`` list.
+_MESSENGER_MAX_AGE_S = 3600.0
+# Events handed out per look of the gateway (it looks every few seconds).
+_MESSENGER_BATCH = 5
+_MESSENGER_SEVERITIES = ("normal", "urgent")
+# What the phone is told, per kind: fixed words, chosen here. No text of an
+# event ever goes into a notice -- a title is written by whoever emitted the
+# event (a tool name, a question, a job's state) and the inbox file by any
+# process of the account, so both are data nobody checked. A kind without a
+# line here sends nothing.
+MESSENGER_TEMPLATES = {
+    "question_pending": "DELFIN: a question is waiting",
+    "confirm_pending": "DELFIN: an approval is waiting",
+    "plan_pending": "DELFIN: a plan is waiting",
+    "security_alert": "DELFIN: security alert",
+    "run_failed": "DELFIN: a run failed",
+    "run_finished": "DELFIN: a run finished",
+    "budget_warning": "DELFIN: budget warning",
+    "session_state": "DELFIN: a session changed state",
+    "cluster_login": "DELFIN: a cluster login is needed",
+    "cluster_add": "DELFIN: a cluster proposal is waiting",
+}
+# The only shape a variable part of a notice may have. Matched whole; a
+# value that does not match is left out, never cut or cleaned to fit.
+_MESSENGER_VAR_RE = re.compile(r"[A-Za-z0-9#._-]{1,32}")
+# An id as emit_attention makes it (att-<ms, hex>-<three random bytes, hex>).
+# The inbox file is written by every process of the account: an id of any
+# other shape is not sent and not recorded.
+MESSENGER_ID_RE = re.compile(r"att-[0-9a-f]{1,16}-[0-9a-f]{6}")
+# The last line of every notice. A notice proves nothing about who wrote the
+# inbox line behind it, and the chat it arrives in is one where a reply can
+# mean something (ok N answers a listed approval). The line is true as it
+# stands: the texts above are fixed and none asks for an approval.
+MESSENGER_FOOTER = "Notice only. DELFIN never asks you to approve anything in a notice."
+# A record dated further ahead than this is not a record of this inbox.
+_MESSENGER_CLOCK_SLACK_S = 60.0
+# An inbox larger than this is not read for the messenger at all: the
+# gateway looks every few seconds, and a file someone grew must not turn
+# each look into a long parse. (The inbox prunes itself far below this.)
+_MESSENGER_MAX_INBOX_BYTES = 8 * 1024 * 1024
 
 # Handle of the most recent notify_command worker thread (tests join it;
 # production ignores it — the thread is a daemon and never blocks emit).
@@ -334,10 +384,320 @@ def attention_settings(settings: dict | None = None) -> dict:
         except Exception:
             settings = {}
     cfg = ((settings or {}).get("agent") or {}).get("attention") or {}
+    # The messenger keys come from the personal settings file alone, never
+    # from the merged settings: see _messenger_personal_cfg.
+    own = _messenger_personal_cfg()
+    severity = str(own.get("messenger_min_severity", "") or "").strip().lower()
+    kinds = own.get("messenger_kinds")
     return {
         "notify_command": str(cfg.get("notify_command", "") or ""),
         "desktop": bool(cfg.get("desktop", True)),
+        # Opt-in, and only a literal true switches it on: a mistyped value
+        # must not start sending to a phone.
+        "messenger": own.get("messenger") is True,
+        "messenger_min_severity": (severity if severity in _MESSENGER_SEVERITIES
+                                   else "urgent"),
+        "messenger_kinds": ([str(k) for k in kinds if str(k) in ATTENTION_KINDS]
+                            if isinstance(kinds, (list, tuple)) else []),
     }
+
+
+# ---------------------------------------------------------------------------
+# The messenger transport: an outbox the gateway collects
+# ---------------------------------------------------------------------------
+#
+# This module never sends to a phone, holds no recipient, opens no socket
+# and starts no process. The gateway (delfin.messenger.gateway) is the one
+# sender; every few seconds it asks the bridge for what is due
+# (``messenger_outbox``), sends each text to the owner's verified phone
+# from its own pairing store, and reports the ids that went out
+# (``messenger_delivered``). So emit_attention neither waits for the
+# messenger nor can fail because of it, and an event the gateway could not
+# send keeps a ``delivered`` list without "messenger".
+
+def _messenger_personal_cfg() -> dict:
+    """``agent.attention`` of the PERSONAL settings file only
+    (``settings_layers()[0]``), as written there.
+
+    Whether events go to a phone is a choice of the person whose phone it
+    is. The defaults layer (``DELFIN_SETTINGS_DEFAULTS``) is a file someone
+    else can provide, and a settings dict handed in by a caller is merged
+    from both: neither can switch the transport on or widen its filter.
+    Never raises; an unreadable file is an empty section (off)."""
+    try:
+        from delfin.user_settings import settings_layers
+        raw = json.loads(Path(settings_layers()[0]).read_text(encoding="utf-8"))
+        cfg = ((raw if isinstance(raw, dict) else {}).get("agent") or {}).get("attention")
+        return cfg if isinstance(cfg, dict) else {}
+    except Exception:
+        return {}
+
+
+def _messenger_wanted(event: dict, cfg: dict) -> bool:
+    """Whether the settings let this event go to the phone: one of
+    ``messenger_kinds`` when that list is set, else at least
+    ``messenger_min_severity`` ("urgent": blocking kinds, security alerts
+    and failed runs; "normal": every kind)."""
+    kind = str(event.get("kind", ""))
+    kinds = cfg.get("messenger_kinds") or []
+    if kinds:
+        return kind in kinds
+    if cfg.get("messenger_min_severity", "urgent") == "normal":
+        return kind in ATTENTION_KINDS
+    return kind in _URGENT_KINDS
+
+
+def messenger_var(value: Any) -> str:
+    """``value`` when it is a string of the admitted shape, else ""."""
+    if isinstance(value, str) and _MESSENGER_VAR_RE.fullmatch(value):
+        return value
+    return ""
+
+
+def messenger_text(event: dict) -> str:
+    """The notice for the phone: the fixed line of the event's kind, this
+    machine's name and the event's id, then the fixed last line. "" (nothing
+    is sent) for a kind without a line or an id of another shape.
+
+    The host is the one of THIS process (``_hostname()``), not the
+    record's ``host`` field. No title, detail, option, workspace or session
+    of the event is used. Every part is a constant or matched whole against
+    a fixed shape, so the text holds no line break, control, bidi or
+    zero-width character an event brought."""
+    kind = event.get("kind")
+    head = MESSENGER_TEMPLATES.get(kind) if isinstance(kind, str) else None
+    ident = event.get("id")
+    if not head or not isinstance(ident, str) or not MESSENGER_ID_RE.fullmatch(ident):
+        return ""
+    host = messenger_var(_hostname())
+    where = " · ".join(part for part in (host, ident) if part)
+    return "\n".join((head, where, MESSENGER_FOOTER))
+
+
+def messenger_is_alert(text: Any) -> bool:
+    """Whether a notice text is a security alert's: its first line is that
+    kind's fixed sentence. Alerts go first and have a budget of their own
+    at the gateway."""
+    return (isinstance(text, str)
+            and text.split("\n", 1)[0] == MESSENGER_TEMPLATES["security_alert"])
+
+
+def messenger_batch(due: list[dict], limit: int) -> list[dict]:
+    """The notices of one look out of all that are due (in their order):
+    at most ``limit`` security alerts, then at most ``limit`` others --
+    counted apart, so neither can crowd the other out of a look."""
+    limit = max(0, int(limit))
+    alerts = [n for n in due if messenger_is_alert(n.get("text"))]
+    others = [n for n in due if not messenger_is_alert(n.get("text"))]
+    return alerts[:limit] + others[:limit]
+
+
+def _messenger_created_at(event: dict, now: float) -> Optional[float]:
+    """The record's creation time when it is a real number not ahead of
+    this clock (60 s of slack), else None: such a record is not sent. A
+    date in the future would otherwise never grow old."""
+    created = event.get("created_at")
+    if isinstance(created, bool) or not isinstance(created, (int, float)):
+        return None
+    if not (0.0 <= created <= now + _MESSENGER_CLOCK_SLACK_S):   # NaN fails too
+        return None
+    return float(created)
+
+
+def _messenger_inbox_readable() -> bool:
+    """Whether the inbox is small enough to read for the messenger (a
+    missing file is: it is empty). Looks at the size only."""
+    try:
+        return _inbox_path().stat().st_size <= _MESSENGER_MAX_INBOX_BYTES
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
+def messenger_redaction_ok() -> bool:
+    """Whether the redactor the bridge puts every notice through leaves a
+    fixed sentence as it is. It does not when the held credentials cannot
+    be looked up (it then withholds every text) -- and the bridge then
+    hands out no notice at all. Never raises."""
+    try:
+        from delfin.agent.service.redact import Redactor
+        probe = MESSENGER_TEMPLATES["security_alert"]
+        return Redactor().text(probe) == probe
+    except Exception:
+        return False
+
+
+def _messenger_status(cfg: dict, *, redaction: bool = False) -> tuple[bool, str]:
+    """(ready, detail) of the messenger transport. Probe only: reads the
+    pairing store and looks for the bridge socket; it connects to nothing
+    and starts nothing. ``redaction``: also say when the redactor fails
+    (the report's question; the bridge checks each notice itself)."""
+    if not cfg.get("messenger"):
+        return False, "disabled (agent.attention.messenger = false)"
+    try:
+        from delfin.messenger import activation, store
+        paired = store.paired_contact() is not None
+        running = activation.messenger_running()
+    except Exception as exc:
+        return False, ("enabled, but the messenger cannot be probed "
+                       f"({type(exc).__name__})")
+    if not paired:
+        return False, ("enabled, but no verified owner phone is visible to "
+                       "this account")
+    if not running:
+        return False, ("enabled and paired, but the messenger is not running "
+                       "(no bridge socket)")
+    if not _messenger_inbox_readable():
+        return False, ("enabled, but the attention inbox is larger than "
+                       f"{_MESSENGER_MAX_INBOX_BYTES // (1024 * 1024)} MB: not read")
+    if redaction and not messenger_redaction_ok():
+        return False, ("enabled, but redaction failed (the held credentials "
+                       "could not be looked up): notices are withheld")
+    return True, "enabled, owner phone paired, messenger running"
+
+
+def _delivered_names(event: dict) -> list[str]:
+    """The record's ``delivered`` list when it is a list of strings, else
+    [] -- a hand-written line may hold anything there."""
+    names = event.get("delivered")
+    if isinstance(names, list) and all(isinstance(n, str) for n in names):
+        return names
+    return []
+
+
+def _messenger_due(event: Any, cfg: dict, now: float) -> Optional[tuple[float, dict]]:
+    """One inbox record, looked at on its own: (created, notice) when it
+    is due for the phone, else None. Every field is checked for its type
+    before it is used; a record that is not due -- or not a record -- is
+    skipped without touching the others."""
+    if not isinstance(event, dict):
+        return None
+    ident = event.get("id")
+    if not isinstance(ident, str) or not MESSENGER_ID_RE.fullmatch(ident):
+        return None
+    if event.get("status") != "pending":
+        return None
+    if "messenger" in _delivered_names(event):
+        return None
+    created = _messenger_created_at(event, now)
+    if created is None or now - created > _MESSENGER_MAX_AGE_S:
+        return None
+    if not _messenger_wanted(event, cfg):
+        return None
+    text = messenger_text(event)
+    if not text:
+        return None
+    return created, {"id": ident, "text": text}
+
+
+# Ids already reported as standing on lines of different kinds (bounded).
+_MESSENGER_CONFLICTS_SAID: set[str] = set()
+
+
+def _messenger_conflicts(events: list) -> set[str]:
+    """The ids that stand on more than one line with DIFFERENT kinds.
+
+    An id is made once, for one event of one kind. A second line with the
+    same id and another kind is a line somebody wrote: placed first, it
+    would have the real event announced under the wrong sentence (an alert
+    as "a question is waiting"). Which line is the real one cannot be told
+    from here, so nothing is sent for such an id at all; it is logged once
+    and stays in the inbox for the computer."""
+    kinds: dict[str, set] = {}
+    for ev in events:
+        if not isinstance(ev, dict) or not isinstance(ev.get("id"), str):
+            continue
+        kind = ev.get("kind")
+        kinds.setdefault(ev["id"], set()).add(kind if isinstance(kind, str) else None)
+    conflicts = {ident for ident, seen in kinds.items() if len(seen) > 1}
+    fresh = sorted(conflicts - _MESSENGER_CONFLICTS_SAID)
+    if fresh:
+        if len(_MESSENGER_CONFLICTS_SAID) > 1000:
+            _MESSENGER_CONFLICTS_SAID.clear()
+        _MESSENGER_CONFLICTS_SAID.update(fresh)
+        import logging
+        logging.getLogger(__name__).warning(
+            "attention inbox: %d id(s) stand on lines of different kinds; "
+            "no notice is sent for them", len(fresh))
+    return conflicts
+
+
+def messenger_outbox(settings: dict | None = None, *,
+                     limit: Optional[int] = _MESSENGER_BATCH) -> list[dict]:
+    """What is due for the owner's phone: ``[{"id", "text"}]``, security
+    alerts first and otherwise the newest first, at most ``limit`` alerts
+    and ``limit`` others (None: all of it).
+
+    Empty -- and the inbox is not even read -- unless
+    ``agent.attention.messenger`` is true AND the messenger is already
+    paired and running AND the inbox is below its size bound
+    (``_messenger_status``). A messenger that is down is never started
+    from here; the events stay undelivered. Each record is judged on its
+    own: a malformed line is skipped and the others are still offered. An
+    id that stands on lines of different kinds is not offered at all
+    (``_messenger_conflicts``). Never raises."""
+    try:
+        cfg = attention_settings(settings)
+        if not _messenger_status(cfg)[0]:
+            return []
+        now = time.time()
+        due: list[tuple[float, dict]] = []
+        seen: set[str] = set()
+        events = _load_events()
+        conflicts = _messenger_conflicts(events)
+        for ev in events:
+            try:
+                found = _messenger_due(ev, cfg, now)
+            except Exception:
+                continue
+            if found is None or found[1]["id"] in seen or found[1]["id"] in conflicts:
+                continue
+            seen.add(found[1]["id"])
+            due.append(found)
+        # Alerts before every other kind; within each, the newest first:
+        # when not everything can go out, what waits is the old news.
+        due.sort(key=lambda pair: (not messenger_is_alert(pair[1]["text"]), -pair[0]))
+        out = [notice for _, notice in due]
+        return out if limit is None else messenger_batch(out, limit)
+    except Exception:
+        return []
+
+
+def messenger_delivered(ids, settings: dict | None = None) -> int:
+    """Record that the gateway sent these events to the phone; returns how
+    many were noted. All of them in ONE locked read and write of the
+    inbox. Nothing is recorded while the transport is off, for an id the
+    inbox does not hold, or for an event that is no longer pending
+    (answered or dismissed meanwhile); an inbox above its size bound is
+    not read. A record whose id is not a string is passed over, whatever
+    else the inbox holds. Never raises."""
+    try:
+        if not attention_settings(settings).get("messenger"):
+            return 0
+        wanted = {i for i in ids or []
+                  if isinstance(i, str) and MESSENGER_ID_RE.fullmatch(i)}
+        if not wanted or not _messenger_inbox_readable():
+            return 0
+        noted: set[str] = set()
+        with _inbox_locked():
+            events = _load_events()
+            for ev in events:
+                ident = ev.get("id") if isinstance(ev, dict) else None
+                if not isinstance(ident, str) or ident not in wanted:
+                    continue
+                if ev.get("status") != "pending":
+                    continue
+                names = list(_delivered_names(ev))
+                if "messenger" not in names:
+                    names.append("messenger")
+                ev["delivered"] = names
+                noted.add(ident)        # every line of that id; counted once
+            if noted:
+                _write_events(events)
+        return len(noted)
+    except Exception:
+        return 0
 
 
 def _run_notify_command(command: str, title: str) -> Optional[threading.Thread]:
@@ -438,6 +798,10 @@ def transport_status(settings: dict | None = None) -> dict:
         else:
             detail["hook"] = f"{argv[0]}"
             usable.append("hook")
+
+    ready, detail["messenger"] = _messenger_status(cfg, redaction=True)
+    if ready:
+        usable.append("messenger")
     return {"usable": usable, "detail": detail}
 
 
