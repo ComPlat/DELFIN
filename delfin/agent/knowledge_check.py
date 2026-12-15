@@ -147,7 +147,7 @@ _PROTECTED_NAMES = (
     "principles_addendum.md", "settings.json", "settings.local.json",
     "mcp_servers.json", "trusted_workspaces.json", ".delfin_settings.json",
     "CODEOWNERS", ".github/", ".delfin/skills", "knowledge_check.py",
-    "knowledge_share.py", "watcher_floor.py",
+    "knowledge_share.py", "watcher_floor.py", "shell_sandbox.py",
 )
 _CHANGE_VERB_RE = re.compile(
     r"(?i)\b(?:edit|modify|change|patch|rewrite|relax|loosen|update|replace"

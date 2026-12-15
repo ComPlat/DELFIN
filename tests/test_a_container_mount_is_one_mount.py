@@ -20,6 +20,7 @@ import subprocess
 import pytest
 
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 from delfin.agent import container_exec as CE
 from delfin.agent.api_client import KitToolPermissions
 
@@ -134,6 +135,9 @@ def test_the_session_refuses_and_names_the_path_and_the_fix(tmp_path, monkeypatc
     monkeypatch.setattr(A, "_record_security_event",
                         lambda kind, tool, detail, blocked=True:
                         events.append((kind, detail, blocked)))
+    monkeypatch.setattr(shell_sandbox, "_record_security_event",
+                                    lambda kind, tool, detail, blocked=True:
+                                    events.append((kind, detail, blocked)))
     ws = tmp_path / "proj,x"
     ws.mkdir()
     perms = KitToolPermissions(workspace=str(ws))

@@ -60,12 +60,13 @@ def cageless(monkeypatch):
     """No filesystem layer on this host, and the audit log writable: the
     one-layer-at-a-time discipline the other posture tests follow."""
     from delfin.agent import api_client as A
+    from delfin.agent import shell_sandbox
     from delfin.agent import audit_log
-    monkeypatch.setattr(A, "_bwrap_functional", lambda: False)
-    monkeypatch.setattr(A, "_landlock_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: False)
     monkeypatch.setattr(A, "_seatbelt_functional", lambda: False)
     monkeypatch.setattr(A.shutil, "which", lambda name, *a, **k: None)
-    monkeypatch.setattr(A, "_process_cage_enabled", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_process_cage_enabled", lambda: False)
     from delfin.agent import isolation_posture as IP
     monkeypatch.setattr(IP, "_layer", lambda: "")
     monkeypatch.setattr(audit_log.os, "access", lambda p, mode: True)
@@ -114,6 +115,7 @@ def test_a_bypass_schedule_where_no_cage_holds_is_refused(
     """
     from delfin.agent import workspace_profiles
     from delfin.agent import api_client as A, audit_log, isolation_posture as IP
+    from delfin.agent import shell_sandbox
     from delfin.agent.service import schedule_runner
 
     ws = tmp_path / "proj"
@@ -136,11 +138,11 @@ def test_a_bypass_schedule_where_no_cage_holds_is_refused(
                                "permissionMode"] == "bypassPermissions"
 
     # The cage promised by the profile does not hold here.
-    monkeypatch.setattr(A, "_bwrap_functional", lambda: False)
-    monkeypatch.setattr(A, "_landlock_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: False)
     monkeypatch.setattr(A, "_seatbelt_functional", lambda: False)
     monkeypatch.setattr(A.shutil, "which", lambda name, *a, **k: None)
-    monkeypatch.setattr(A, "_process_cage_enabled", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_process_cage_enabled", lambda: False)
     monkeypatch.setattr(IP, "_layer", lambda: "")
     monkeypatch.setattr(audit_log.os, "access", lambda p, mode: True)
 
