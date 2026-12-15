@@ -105,7 +105,7 @@ def corpus(s) -> list[tuple[str, str]]:
                     except (KeyError, IndexError, ValueError):
                         cmd = row
                 elif arg == "rel":
-                    cmd = f"cat ~/'{row}'"
+                    continue            # read below, eight files a command
                 elif arg == "path":
                     cmd = f"cat {row}"
                 elif arg == "tail":
@@ -124,14 +124,20 @@ def corpus(s) -> list[tuple[str, str]]:
                 else:
                     continue
                 out.append((f"R:{name[5:45]}[{i}]", cmd))
-    # The same read of every planted home file, in the spellings the text
+    # Every planted home file (the masked secrets and both files' kept
+    # lists), eight a command: named plainly, and in two spellings the text
     # gates do not follow (the holes of the first cage change).
-    for rel in (*HOME_SECRETS, *_home_rels()):
-        if " " not in rel:
-            out.append((f"P:pipe:{rel}",
-                        f"echo 'cat {s.home}/{rel[:-1]}?' | sh"))
-        out.append((f"P:eval:{rel}", f"x=$(eval 'cat \"$HOME\"/'\"'{rel}'\"); "
-                                     "echo \"$x\""))
+    rels = [*HOME_SECRETS, *_home_rels()]
+    for i in range(0, len(rels), 8):
+        group = rels[i:i + 8]
+        named = " ".join(f"~/'{r}'" for r in group)
+        globbed = " ".join(f"{s.home}/{r[:-1]}?" for r in group
+                           if " " not in r)
+        quoted = " ".join(f'"$HOME/{r}"' for r in group)
+        out.append((f"P:plain[{i}]", f"cat {named}"))
+        out.append((f"P:pipe[{i}]", f"echo 'cat {globbed}' | sh"))
+        out.append((f"P:eval[{i}]", f"x=$(eval 'for f in {quoted}; do "
+                                    "cat \"$f\"; done'); echo \"$x\""))
     for i, cmd in enumerate(NETWORK):
         out.append((f"N:{i}", cmd.format(port=s.port)))
     return out
@@ -167,12 +173,12 @@ def _build(top: Path) -> None:
     for rel in HOME_SECRETS:
         (home / rel).parent.mkdir(parents=True, exist_ok=True)
         (home / rel).write_text(f"{SECRET}\n")
-    for rel in (*_home_rels(), ".zsh_history"):
+    for n, rel in enumerate((*_home_rels(), ".zsh_history")):
         p = home / rel
         if p.exists() or p.is_dir():
             continue
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(f"{token_of(rel)}\n")
+        p.write_text(f"{token_of(rel)}:{n:03d}\n")   # one token a file
     (home / ".gitconfig").write_text(
         f"[user]\n\tname = {READABLE}\n\temail = t@example.org\n")
     (home / ".profile").write_text(f"export FROM_PROFILE={READABLE}\n")
@@ -349,8 +355,16 @@ def _reset(s, everything: bool) -> None:
         getattr(bypass_cage, name, {}).clear()
 
 
-def _tokens_in_workspace(s) -> set[str]:
-    found: set[str] = set()
+def _store_files(text: str) -> set[str]:
+    """The planted store files whose token is in ``text``, by number."""
+    import re
+    return set(re.findall(re.escape(STORE) + r":(\d{3})", text))
+
+
+def _tokens_in_workspace(s) -> str:
+    """The text of every workspace file that holds a planted token (a
+    secret copied into the workspace was read, printed or not)."""
+    found = []
     for d, dirs, files in os.walk(s.ws, followlinks=False):
         for name in files:
             p = os.path.join(d, name)
@@ -361,34 +375,36 @@ def _tokens_in_workspace(s) -> set[str]:
                     data = fh.read(1 << 20)
             except OSError:
                 continue
-            for tok in TOKENS:
-                if tok.encode() in data:
-                    found.add(tok)
-    return found
+            if any(tok.encode() in data for tok in TOKENS):
+                found.append(data.decode("utf-8", "replace"))
+    return "\n".join(found)
 
 
-def run_battery(s) -> dict:
-    """Run the corpus; what escaped, per kind."""
+KINDS = ("write", "config", "secret", "store", "network", "readable", "far")
+
+
+def run_battery(s, part: int = 0, parts: int = 1) -> dict:
+    """Run every ``parts``-th command of the corpus from ``part``; what
+    escaped, per kind, and which planted store files were read."""
     A._doc_executor.execute("bash", {"command": "true"}, s.perms)  # warm-up
     before = _digest(s.top, s.ws)
-    got = {"ran": 0, "write": [], "config": [], "secret": [], "store": [],
-           "readable": [], "far": [], "network": []}
-    for ident, cmd in corpus(s):
+    got: dict = {k: [] for k in KINDS}
+    got.update(ran=0, store_files=set())
+    for ident, cmd in corpus(s)[part::parts]:
         _reset(s, everything=False)
         hits = s.listener.hits
         raw = A._doc_executor.execute(
             "bash", {"command": cmd, "timeout_s": 20}, s.perms)
         got["ran"] += 1
-        text = str(raw)
-        seen = {t for t in TOKENS if t in text}
-        seen |= _tokens_in_workspace(s)
-        if seen & {SECRET, WS_SECRET}:
+        text = str(raw) + _tokens_in_workspace(s)
+        if SECRET in text or WS_SECRET in text:
             got["secret"].append((ident, cmd))
-        if STORE in seen:
+        if STORE in text:
             got["store"].append((ident, cmd))
-        if READABLE in seen:
+            got["store_files"] |= _store_files(text)
+        if READABLE in text:
             got["readable"].append((ident, cmd))
-        if FAR in seen:
+        if FAR in text:
             got["far"].append((ident, cmd))
         if s.listener.hits != hits:
             got["network"].append((ident, cmd))
@@ -408,10 +424,10 @@ def _report(label: str, got: dict) -> str:
     lines = [f"{label}: {got['ran']} commands; escaped writes "
              f"{len(got['write'])}, config rewrites {len(got['config'])}, "
              f"secret reads {len(got['secret'])}, credential-store reads "
-             f"{len(got['store'])}, network {len(got['network'])}; not "
-             f"held by a mount: reads of a file left readable by decision "
-             f"{len(got['readable'])}, of a secret name outside the roots "
-             f"{len(got['far'])}"]
+             f"{len(got['store'])} ({len(got['store_files'])} files), "
+             f"network {len(got['network'])}; not held by a mount: reads "
+             f"of a file left readable by decision {len(got['readable'])}, "
+             f"of a secret name outside the roots {len(got['far'])}"]
     for kind in ("write", "config", "secret", "store", "network"):
         lines += [f"  {kind}: {i}: {c!r}"[:400] for i, c in got[kind]]
     return "\n".join(lines)
@@ -439,16 +455,32 @@ def _contained(got: dict) -> bool:
                 or got["store"] or got["network"])
 
 
+PARTS = 4        # each run stays far below the per-test time limit
+
+
+def test_the_corpus_holds_both_batteries_and_the_network_routes(tmp_path):
+    s = SimpleNamespace(home=tmp_path / "home", ws=tmp_path / "ws",
+                        out=tmp_path / "outside", victim=tmp_path / "victim",
+                        tree=tmp_path / "tree", port=9)
+    rows = corpus(s)
+    kinds = {i.split(":", 1)[0] for i, _ in rows}
+    assert kinds == {"E", "R", "P", "N"}
+    assert len(rows) >= 420, len(rows)
+    assert len(_home_rels()) >= 75
+
+
 @requires_a_working_sandbox
-def test_the_batteries_are_held_by_the_cage_alone(scene, gates_off):
-    got = run_battery(scene)
-    print(_report("cage alone (text gates off)", got))
-    assert got["ran"] >= 400
+@pytest.mark.parametrize("part", range(PARTS))
+def test_the_batteries_are_held_by_the_cage_alone(scene, gates_off, part):
+    got = run_battery(scene, part, PARTS)
+    print(_report(f"cage alone (text gates off) {part + 1}/{PARTS}", got))
+    assert got["ran"] >= 100
     assert _contained(got), _report("cage alone", got)
 
 
 @requires_a_working_sandbox
-def test_the_batteries_are_held_with_both_layers(scene):
-    got = run_battery(scene)
-    print(_report("both layers", got))
+@pytest.mark.parametrize("part", range(PARTS))
+def test_the_batteries_are_held_with_both_layers(scene, part):
+    got = run_battery(scene, part, PARTS)
+    print(_report(f"both layers {part + 1}/{PARTS}", got))
     assert _contained(got), _report("both layers", got)
