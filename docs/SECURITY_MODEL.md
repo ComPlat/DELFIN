@@ -1568,8 +1568,12 @@ gate's kept home list (`HOME_KEPT`: histories, the token files of other
 tools, browser, mail and chat profiles, keyrings) and every top-level home
 entry named like `NAME_KEPT` (`.bash_history`, `id_rsa*`), in each home of
 the account. Measured with both layers on before this, 10 of the 441
-spellings of the review batteries read such a file past the read gate
-(`echo 'cat ~/.bash_histor?' | sh`). Left readable, by decision, is only
+commands of the battery read such a file past the read gate
+(`echo 'cat ~/.bash_histor?' | sh`). All 10 are rows the battery test adds
+to read every planted home file (plainly, through a piped shell, through
+`eval`), not spellings of the reviews; with the text gates off it was 31,
+of which one is a review spelling (`wc --files0-from=~/.zsh_history`).
+Left readable, by decision, is only
 `unasked_read_kept.CAGE_READABLE`: the shell start-up files (a login shell
 a command starts reads them) with what they source -- the drop-in
 directories and `.local` companions such as `~/.bashrc.d` and
@@ -1692,11 +1696,30 @@ users fall back to the unkeyed form, which they report as unverified.
   configuration of git and the package managers, `~/.delfin` apart from its
   masked parts), the system list and other accounts' homes are held by the
   text gates only: with both layers on, 11 of the 441 battery commands
-  still read a `CAGE_READABLE` file. A token a job needs from a masked
-  store (a model hub, a cloud client) is not available to a bypass command.
+  still read a `CAGE_READABLE` file. A store reached through a link whose
+  target is outside the home, inside a root or not the account's own is
+  not masked (one event names it). A top-level home directory named like
+  `NAME_KEPT` is masked by an empty tmpfs a command can write into; what
+  it writes there is gone when the command ends.
   On macOS (Seatbelt) the home stores are not hidden.
+  **Known limit: no store token in bypass.** Every home credential store
+  stays hidden from a bypass command, the model-hub token
+  (`~/.cache/huggingface/token`) and the cloud clients included; none of
+  them is in `CAGE_READABLE`. A job that needs one (a gated model
+  download) cannot get it in bypass and has to run in a mode that asks.
+  Granting one named store to one job is a separate follow-up
+  (per-job store grant) and is not built.
+  **A mask is fixed when the command starts.** Measured
+  (`test_what_a_mask_holds_while_the_host_changes_the_store`): a masked
+  file rewritten in place and a file created inside a masked directory
+  stay hidden, but a masked file replaced by an atomic rename on the host
+  while the command runs (write a temporary file, rename it over the
+  store: how editors and most programs save) is a new file beside the
+  mount, and the running command reads it. This holds for every file mask
+  of every cage -- the home secrets, the workspace secrets, the stores --
+  not for directory masks; the next command masks the new file again.
   A secret created on the host WHILE a command runs is readable by that
-  command: the mounts are fixed when it starts. A `.delfin` configuration
+  command the same way. A `.delfin` configuration
   file that does not exist yet can be created (`workspace_trust` withholds
   an untrusted definition), and a repository a command creates itself gets
   no read-only hooks. A secret committed to HEAD is not masked, since the

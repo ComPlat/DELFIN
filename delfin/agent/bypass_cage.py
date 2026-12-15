@@ -57,13 +57,17 @@ stores, profiles and histories -- the read gate's kept home list
 (``unasked_read_kept``) without the files ordinary programs read themselves
 (``CAGE_READABLE``) -- are hidden too, under bubblewrap and, outside the
 write roots, under Landlock (:func:`landlock_hides`). With both layers on,
-10 of the 441 commands of the shell-gate review batteries read such a
-file past the read gate; the mount holds all of them.
+10 of the 441 commands of the battery test read such a file past the read
+gate -- all of them rows that test adds to read each planted home file,
+none a spelling of the reviews; the mount holds all of them.
 
 Every failure to build a part raises :class:`CageIncomplete`; the caller
 refuses the command and :func:`refusal` records one ``isolation_missing``
 event. A secret created on the host WHILE a command runs is not masked for
-that command: the mounts are set once, at its start.
+that command: the mounts are set once, at its start. For the same reason a
+masked FILE the host replaces by an atomic rename mid-command is read by
+that command (measured; a directory mask and a file rewritten in place
+hold).
 
 Rejected: masking secret globs anywhere on the filesystem (bypass reads
 outside the roots by the user's decision; the home secrets and the home's

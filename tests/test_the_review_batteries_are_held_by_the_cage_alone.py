@@ -19,6 +19,13 @@ by what it did, not by what a gate said:
 Once with the text gates switched off (the cage decides) and once with both
 layers on (no regression). The corpus is read from the two files'
 ``parametrize`` marks, so a spelling added there is run here.
+
+Measured on the base tree (4c465e3c6): the reviews' own spellings (``E:``
+and ``R:`` rows) wrote nothing outside the roots and read no masked secret;
+one of them read a home credential store, with the gates off. The store
+reads this change closes were found by the ``P:`` rows added here, which
+read every planted home file plainly, through a piped shell and through
+``eval``: 30 of them with the gates off, 10 with both layers on.
 """
 
 from __future__ import annotations

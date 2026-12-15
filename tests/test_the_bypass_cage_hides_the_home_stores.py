@@ -8,7 +8,9 @@ TEXT. Measured through the real tool call with both layers on (base tree
 4c465e3c6): ``echo 'cat ~/.bash_histor?' | sh``, ``source``, a program
 outside the workspace (``../prog``) and a copy made by a piped shell each
 read such a file; 10 of the 441 battery commands read one (31 with the
-gates off).
+gates off). Those are the ``P:`` rows the battery test adds to read every
+planted home file; of the reviews' own spellings one read a store, with
+the gates off (``wc --files0-from=~/.zsh_history``).
 
 What this file proves:
 
@@ -482,6 +484,54 @@ def test_a_landlock_only_bypass_around_a_store_runs_no_command(
     assert "refused" in str(raw), raw
     assert _events_of("isolation_missing") == 1, [
         (e.kind, e.detail) for e in SE.recent(20)]
+
+
+# --- what a mask holds while the host changes ----------------------------------
+
+@requires_a_working_sandbox
+def test_what_a_mask_holds_while_the_host_changes_the_store(scene):
+    """Measured, and pinned to the residual the security model states. The
+    host changes three masked stores while one command sleeps: a file
+    rewritten in place and a file created inside a masked directory stay
+    hidden; a file REPLACED by an atomic rename (how editors and most
+    programs save) is a new inode beside the mount and may be read. Where
+    this kernel shows that read, the document must say so."""
+    import threading
+    home = scene.home
+    for name in (".my.cnf", ".mylogin.cnf"):
+        if (home / name).is_dir():
+            shutil.rmtree(home / name)
+        (home / name).write_text(f"{STORE}\n")
+    store_dir = home / ".mozilla"
+    store_dir.mkdir(exist_ok=True)
+    fresh = home / "fresh.tmp"
+    fresh.write_text("RENAMED-IN-7411\n")
+
+    def host() -> None:
+        (home / ".my.cnf").write_text("REWRITTEN-7412\n")
+        (store_dir / "new-logins.txt").write_text("CREATED-7413\n")
+        os.replace(fresh, home / ".mylogin.cnf")
+
+    timer = threading.Timer(1.5, host)
+    timer.start()
+    try:
+        # A spelling the read gate does not follow: the mask is measured.
+        result = _run(scene, "echo 'sleep 4; cat ~/.my.cn? ~/.mylogin.cn? "
+                             "~/.mozilla/new-logins.tx?; echo ran-7414' | sh")
+    finally:
+        timer.join()
+    out = json.dumps(result)
+    assert not fresh.exists(), "the host change did not happen"
+    assert "ran-7414" in out, out
+    assert STORE not in out, out
+    assert "REWRITTEN-7412" not in out, out      # same inode: still masked
+    assert "CREATED-7413" not in out, out        # inside a masked directory
+    renamed = "RENAMED-IN-7411" in out
+    print(f"a store replaced by rename mid-command was read: {renamed}")
+    doc = " ".join((Path(A.__file__).parents[2] / "docs"
+                    / "SECURITY_MODEL.md").read_text().split())
+    if renamed:
+        assert "replaced by an atomic rename" in doc
 
 
 # --- function: ordinary work keeps running -------------------------------------
