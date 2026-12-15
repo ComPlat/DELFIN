@@ -334,3 +334,51 @@ def test_each_policy_switch_changes_the_answer_the_readers_give():
     # redirect_ampersand -- a redirect's `&` is a word character, never a split.
     assert W.AUTO_ALLOW.redirect_ampersand is True
     assert W._scan_segments("cmd 2>&1 | tee f") == ["cmd 2>&1", "tee f"]
+    # the SHELL_ARGV reader carries the SAME guard with a different separators
+    # set (its `&` IS a separator), so `2>&1` stays one word only because that
+    # guard fires: flipping its condition split `2>&1` into `2>` and `1`.
+    assert W.SHELL_ARGV.lone_ampersand is False
+    assert W.SHELL_ARGV.redirect_ampersand is True
+    assert W._scan_segments("cmd 2>&1 | tee f", W.SHELL_ARGV) == [
+        "cmd 2>&1 ", " tee f"]
+
+
+def test_the_two_patch_readers_share_one_reader_and_keep_their_answers(tmp_path):
+    """``git apply`` and GNU ``patch`` read a patch through ONE function now.
+
+    The census recorded the two readers as a 62-node clone pair; they are now
+    ``_targets_from_file`` with ``strip_full`` as the only difference. What is
+    red on the base is that no shared reader exists; the answers below are the
+    copies' own (identical) answers, so a change that moved one would fail.
+
+    A mutant that negated the unreadable guard returned UNKNOWABLE for a
+    readable patch, and one that negated the prefix guard crashed on the usual
+    ``prefix=None`` call -- both are caught by the two calls below.
+    """
+    import inspect
+
+    from delfin.agent.patch_targets import (UNKNOWABLE, targets,
+                                            _targets_from_gnupatch,
+                                            _targets_from_patch)
+
+    # the mechanism: both readers are the shared function
+    assert inspect.getsource(_targets_from_patch).count("_targets_from_file") == 1
+    assert inspect.getsource(_targets_from_gnupatch).count("_targets_from_file") == 1
+
+    p = tmp_path / "changes.diff"
+    p.write_text("diff --git a/x/y.py b/x/y.py\n"
+                 "--- a/x/y.py\n+++ b/x/y.py\n"
+                 "@@ -1 +1 @@\n-old\n+new\n", encoding="utf-8")
+
+    # a readable patch: `prefix` is None here, which is the common call
+    assert targets(f"git apply {p}", cwd=str(tmp_path)) == [
+        f"{tmp_path}/x/y.py"]
+    # ... and the readable path is NOT reported UNKNOWABLE
+    assert targets(f"git apply {p}", cwd=str(tmp_path)) is not UNKNOWABLE
+    # an unreadable patch is UNKNOWABLE, not an exception
+    assert targets(f"git apply {tmp_path}/missing.diff",
+                   cwd=str(tmp_path)) is UNKNOWABLE
+    # the prefix option still applies
+    assert targets(f"git apply --directory=sub/dir {p}",
+                   cwd=str(tmp_path)) == [f"{tmp_path}/sub/dir/x/y.py"]
+
