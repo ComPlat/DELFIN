@@ -448,6 +448,29 @@ def test_an_off_by_unit_number_is_a_mismatch(tmp_path):
     assert report["ok"] is False
 
 
+def test_a_real_source_without_the_quantity_reports_no_source(tmp_path):
+    """A real file that states no energy is not a verification.
+
+    The cited file exists, so the source is real -- but it holds no quantity
+    with that unit, and the verdict must say ``no-source`` rather than pass
+    the number as computed. (The name: the file is real, the quantity in it
+    is absent -- a different fact from a path that does not exist.)
+    """
+    d = _write_run(tmp_path, "no_energy",
+                   "SCF CONVERGED AFTER  8 ITERATIONS\n" + _TERM,
+                   inp_text="#\n")
+    report = check_run(d, "no_energy", job_type="sp",
+                       reported={"e_tot": {"value": -76.3,
+                                           "source": str(d / "no_energy.out"),
+                                           "unit": "Eh"}})
+    trace = report["traceability"]["e_tot"]
+    assert trace["verdict"] == "no-source"
+    assert trace["verified"] is False
+    assert report["ok"] is False, _outcome_line(report)
+    assert any("does not report the quantity" in c["detail"]
+               for c in report["checks"]), _outcome_line(report)
+
+
 def test_a_correctly_reported_energy_is_verified(tmp_path):
     d = _good_energy_run(tmp_path)
     report = check_run(d, "good_sp", job_type="sp",
@@ -469,6 +492,8 @@ def test_a_unitless_value_still_needs_a_real_source(tmp_path):
     # source exists; nothing numeric to verify -> unverified but not failed
     assert report["traceability"]["cycles"]["verdict"] == "unverified"
     assert report["ok"] is True, _outcome_line(report)
+    assert any("located in a real source but not a computed quantity"
+               in c["detail"] for c in report["checks"]), _outcome_line(report)
     # but a lying source path still fails
     report2 = check_run(d, "good_sp", job_type="sp",
                         reported={"cycles": {"value": 8,
@@ -509,6 +534,8 @@ def test_the_verifier_fails_closed(monkeypatch, tmp_path):
                                            "unit": "Eh"}})
     assert report["traceability"]["e_tot"]["verdict"] == "verifier-error"
     assert report["ok"] is False, "a broken verifier must refuse, not pass"
+    assert any("could not be verified (verifier failed)" in c["detail"]
+               for c in report["checks"]), report["checks"]
 
 
 def test_the_product_entry_point_reaches_the_new_traceability(tmp_path):
