@@ -360,8 +360,8 @@ def test_write_all_writes_every_format_as_a_readable_file(profile, tmp_path):
 def test_an_unknown_format_is_refused_rather_than_silently_skipped(
         profile, tmp_path):
     with pytest.raises(Exception) as caught:
-        gp_export.write_all(profile, tmp_path / "out", formats=("json", "png"))
-    assert "png" in str(caught.value)
+        gp_export.write_all(profile, tmp_path / "out", formats=("json", "docx"))
+    assert "docx" in str(caught.value)
 
 
 def test_an_output_without_a_level_of_theory_says_not_stated(profile):
