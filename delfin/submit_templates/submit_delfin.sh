@@ -2132,6 +2132,30 @@ _run_pre_input_if_any() {
     echo "[pre] The main input ($INP_FILE) starts only if this run succeeds."
     echo "========================================"
 
+    # The Hessian an OptTS pre-input reads.  ORCA makes none for an external
+    # gradient, and asking it for a numerical one is 3N displacement gradients
+    # -- and one model server per displacement under %pal (SLURM 9409533).
+    # So the model computes it here, once, before ORCA starts.  The module
+    # still decides from the input whether there is anything to do; this grep
+    # only keeps a plain Opt from starting Python for nothing.  It follows the
+    # module's own reading of the keyword ('inhess' then 'read', either case,
+    # '=' or spaces between) rather than anchoring the line, because the block
+    # is also written as one line: '%geom inhess read InHessName "x" end'.
+    local reads_hessian=0
+    if grep -qiE 'inhess[[:space:]=]+read' "$pre_inp"; then
+        reads_hessian=1
+    fi
+    if [ "$reads_hessian" -eq 1 ]; then
+        local hess_rc=0
+        "$PYTHON_BIN" -m delfin.mlp_tools.mlip_hessian before "$pre_inp" || hess_rc=$?
+        if [ "$hess_rc" -ne 0 ]; then
+            echo "[pre] ERROR: the initial Hessian for '$pre_inp' could not be made"
+            echo "[pre]        (exit $hess_rc). ORCA needs it as input and would abort."
+            echo "[pre] The main input $INP_FILE was NOT started."
+            return 1
+        fi
+    fi
+
     local pre_rc=0
     "$orca_bin" "$pre_inp" > "$pre_out" 2>&1 || pre_rc=$?
 
@@ -2148,6 +2172,21 @@ _run_pre_input_if_any() {
         return 1
     fi
     echo "[pre] MLIP pre-optimisation finished; starting the main input."
+
+    # The Hessian the main input reads, at the geometry the MLIP run just
+    # wrote.  After the marker check, never before: a failed pre-run wrote no
+    # .xyz, so there is nothing to differentiate and this must not be reached.
+    # Same condition as above: without 'inhess read' there is no second file.
+    if [ "$reads_hessian" -eq 1 ]; then
+        local after_rc=0
+        "$PYTHON_BIN" -m delfin.mlp_tools.mlip_hessian after "$pre_inp" || after_rc=$?
+        if [ "$after_rc" -ne 0 ]; then
+            echo "[pre] ERROR: the Hessian at the MLIP geometry could not be made"
+            echo "[pre]        (exit $after_rc). The main input $INP_FILE reads it and"
+            echo "[pre]        would abort, so it was NOT started."
+            return 1
+        fi
+    fi
     return 0
 }
 
