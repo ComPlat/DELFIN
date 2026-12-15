@@ -1838,6 +1838,55 @@ runs, budget warnings. A row says what it is about, what it needs, where
 (its folder, `open on <node>` when another process has its session open,
 the machine when it is not this one) and how old it is.
 
+Attention events can also go to your paired phone. This is off by default;
+`agent.attention.messenger: true` in your own settings file switches it on.
+Only that file counts: a shared defaults file (`DELFIN_SETTINGS_DEFAULTS`)
+cannot switch it on, and your own `true` wins over a `false` there. If your
+settings file is a symbolic link, the file it points to is the one read --
+so where it links to an account's shared file, that file's value applies.
+The messenger then sends each event once
+to every verified phone of the owner, as a notice of three lines and nothing
+else:
+
+```text
+DELFIN: security alert
+<this machine's name> · <the item's id>
+Notice only. DELFIN never asks you to approve anything in a notice.
+```
+
+The first line is a fixed sentence for the kind of event (a question, an
+approval or a plan is waiting; security alert; a run failed or finished;
+budget warning; a session changed state; a cluster login is needed; a
+cluster proposal is waiting). The event's own text -- title, detail,
+command, folder, session -- is never sent; open the attention inbox at the
+computer to read it. By default only the urgent kinds go out (a question,
+approval or plan that waits, a security alert, a failed run);
+`agent.attention.messenger_min_severity: "normal"` sends every kind, and
+`agent.attention.messenger_kinds` (a list of kinds) names exactly which.
+
+A notice is not authenticated. The attention inbox is a file every program
+of your account can write, so a notice says that something asks for your
+attention on that machine, not that DELFIN itself raised it: check at the
+computer, and treat no notice as a reason to approve anything. A notice
+carries no approval number and asks for no reply. The chat it arrives in
+keeps its own commands, though: `ok N` there still answers a numbered
+approval the messenger listed, so never type one because a notice arrived.
+
+At most 10 notices go out in ten minutes and 30 in a day. Security alerts
+are counted apart -- 5 in ten minutes and 20 in a day, a budget no other
+kind can use up -- and go first; otherwise the newest goes first. Past a
+limit the phone gets one line, `DELFIN: N more notices waiting`, and the
+rest stay in the inbox. The count survives a restart of the messenger.
+If the same item id stands in the inbox on lines of different kinds --
+which DELFIN never writes -- no notice is sent for that id at all, rather
+than one under the wrong sentence; the item stays in the inbox and the log
+says so once. Nothing is sent unless a phone is paired and the messenger is
+already running -- the setting never starts it -- and an event older than
+one hour is not sent late. An event that could not be sent keeps no `messenger`
+entry in its `delivered` list and is tried again at the messenger's next
+look; `delfin-agent doctor` counts the messenger among the usable
+attention transports once it is ready.
+
 | Key | In the agent view |
 |-----|-------------------|
 | ↑ ↓ | select |
