@@ -22,14 +22,15 @@ def test_the_doctor_names_a_switched_off_isolation(monkeypatch):
 
 def test_the_doctor_reports_what_isolates_commands(monkeypatch):
     import delfin.agent.api_client as A
+    from delfin.agent import shell_sandbox
     import delfin.agent.socket_guard as SG
     monkeypatch.setattr("delfin.user_settings.load_settings",
                         lambda *a, **k: {"agent": {"bash_isolation": "auto"}})
-    monkeypatch.setattr(A, "_bwrap_functional", lambda: False)
-    monkeypatch.setattr(A, "_landlock_functional", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: True)
     monkeypatch.setattr(SG, "available", lambda: True)
     assert D.check_command_isolation().status == D.OK
-    monkeypatch.setattr(A, "_landlock_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: False)
     r = D.check_command_isolation()
     assert r.status == D.MISSING and "Landlock unavailable" in r.detail
 

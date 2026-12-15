@@ -25,6 +25,7 @@ from pathlib import Path
 import pytest
 
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 from delfin.agent import bypass_scope as B
 from delfin.agent import patch_targets as PT
 
@@ -783,7 +784,7 @@ def test_a_quoted_brace_word_is_judged_as_written(ws, out, cmd):
 def test_a_swapped_scratch_dir_is_no_root(ws, tmp_path, monkeypatch):
     scratch = tmp_path / "priv" / "scratch-x"
     scratch.mkdir(parents=True)
-    monkeypatch.setattr(A, "_SESSION_SCRATCH", str(scratch))
+    monkeypatch.setattr(shell_sandbox, "_SESSION_SCRATCH", str(scratch))
     assert B.scratch_root() is None             # never recorded
     B.note_scratch(str(scratch))
     assert B.in_scratch(scratch / "f") and not B.in_scratch(scratch)

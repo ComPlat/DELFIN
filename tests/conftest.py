@@ -907,6 +907,7 @@ def _each_test_starts_with_no_failed_wrap(monkeypatch):
 #: test_a_report_once_marker_is_isolated.py asserts this list still
 #: covers what the package declares.
 _REPORT_ONCE_MARKERS: tuple[tuple[str, str], ...] = (
+    ("delfin.agent.attention", "_MESSENGER_CONFLICTS_SAID"),
     ("delfin.agent.api_client", "_OVERLAY_SAID"),
     ("delfin.agent.api_client", "_OVERLAY_UNSAID"),
     ("delfin.agent.api_client", "_MCP_WITHHELD_REPORTED"),

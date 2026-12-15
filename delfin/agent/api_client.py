@@ -40,6 +40,36 @@ from . import tool_args as _tool_args
 from . import tool_output_hygiene as _hygiene
 from . import trash_paths as _trash_paths
 from . import bypass_scope as _bypass_scope
+# The cage a shell command runs in is built in delfin.agent.shell_sandbox.
+# Its functions and constants are re-exported, so api_client.<name> is the
+# same object. The code below reads them as _shell_sandbox.<name>: one
+# place of lookup, so a patch of that module reaches every caller.
+from . import shell_sandbox as _shell_sandbox
+from .shell_sandbox import (  # noqa: F401
+    _bwrap_functional,
+    _landlock_functional,
+    _private_tmp_dir,
+    _session_scratch_dir,
+    _home_secret_paths,
+    _landlock_hide_paths,
+    _GIT_ROOTS_CACHE,
+    _git_metadata_roots,
+    _in_multi_node_allocation,
+    _sandbox_network_args,
+    _agent_service_door,
+    _ctun_doors,
+    _session_doors,
+    _guard_without_cage,
+    _landlock_argv,
+    _announce_isolation_via_landlock,
+    _PROCESS_CAGE_ENV,
+    _PROCESS_CAGE_UNSET,
+    _process_cage_functional,
+    _process_cage_enabled,
+    _process_cage_options,
+    _undo_store_binds,
+    _in_process_cage,
+)
 from . import bypass_cage as _bypass_cage
 from . import cage_binds as _cage_binds
 from .harness_rows import (
@@ -8955,7 +8985,7 @@ def _installed_program_test(perms, cwd: Path):
     except Exception:
         untrusted.append(str(getattr(perms, "workspace", ".")))
     try:
-        untrusted.append(_session_scratch_dir())
+        untrusted.append(_shell_sandbox._session_scratch_dir())
     except Exception:
         pass
 
@@ -10332,7 +10362,7 @@ def _git_configuration_files(workspace, target: Optional[Path] = None) -> set:
         v = env.get(var)
         if v and v != "/dev/null":
             configs.append(os.path.expanduser(v))
-    git_dirs = list(_git_metadata_roots(workspace))
+    git_dirs = list(_shell_sandbox._git_metadata_roots(workspace))
     if target is not None:
         g = _enclosing_git_dir(target)
         if g:
@@ -10405,6 +10435,8 @@ _DEFAULT_PATH_PROTECTED_GLOBS: tuple[str, ...] = (
     "delfin/agent/scrub.py",
     # What the second opinion does without a verdict (moved 2026-12-12).
     "delfin/agent/watcher_floor.py",
+    # The cage a shell command runs in (moved 2026-12-14).
+    "delfin/agent/shell_sandbox.py",
     "delfin/agent/kit_confirm.py",
     "delfin/agent/engine.py",
     "delfin/dashboard/tab_agent.py",
@@ -31430,39 +31462,7 @@ def _wrap_untrusted(payload: str) -> str:
 _doc_executor = _DocToolExecutor()
 
 
-_BWRAP_FUNCTIONAL: Optional[bool] = None
 _AUTO_ISOLATION_ANNOUNCED = False
-
-
-def _bwrap_functional() -> bool:
-    """True only if bwrap is installed AND actually works here (some CI/HPC
-    containers ship bwrap but forbid the user-namespace it needs). Probed once
-    and cached so the per-command path stays cheap. Never raises."""
-    global _BWRAP_FUNCTIONAL
-    if _BWRAP_FUNCTIONAL is not None:
-        return _BWRAP_FUNCTIONAL
-    ok = False
-    try:
-        if shutil.which("bwrap"):
-            # Probe the SAME namespace shape the real wrap uses (ro-bind /,
-            # /dev, /proc, tmpfs /tmp) — a minimal probe could pass where the
-            # real wrap fails (e.g. /proc or user-namespace restricted), which
-            # would then break every bash command in bypass mode with no
-            # fallback. Match the real wrap so we fail to plain bash instead.
-            r = subprocess.run(
-                ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev",
-                 "--proc", "/proc", "--tmpfs", "/tmp", "true"],
-                capture_output=True, timeout=5,
-            )
-            ok = r.returncode == 0
-    except subprocess.TimeoutExpired:
-        # A slow start on a loaded login node is not an answer. Cached,
-        # it turned isolation off for the whole life of the process.
-        return False
-    except Exception:
-        ok = False
-    _BWRAP_FUNCTIONAL = ok
-    return ok
 
 
 # bwrap's own diagnostic from the first wrap that failed at run time in
@@ -31509,102 +31509,6 @@ def _note_wrap_failure(argv, returncode, stderr: str) -> Optional[str]:
         return None
 
 
-_LANDLOCK_FUNCTIONAL: Optional[bool] = None
-
-
-def _landlock_functional() -> bool:
-    """True when this kernel offers Landlock, the second way to filesystem
-    isolation where bubblewrap cannot run. Probed once. Never raises."""
-    global _LANDLOCK_FUNCTIONAL
-    if _LANDLOCK_FUNCTIONAL is not None:
-        return _LANDLOCK_FUNCTIONAL
-    ok = False
-    try:
-        from . import landlock_exec as _ll
-        ok = (sys.platform.startswith("linux") and _ll.abi_version() >= 1
-              and Path(_ll.__file__).is_file() and Path(sys.executable).is_file())
-    except Exception:
-        ok = False
-    _LANDLOCK_FUNCTIONAL = ok
-    return ok
-
-
-_PRIVATE_TMP: Optional[str] = None
-
-
-def _private_tmp_dir() -> str:
-    """A temp directory only this process's commands use, 0700."""
-    global _PRIVATE_TMP
-    if _PRIVATE_TMP and Path(_PRIVATE_TMP).is_dir():
-        return _PRIVATE_TMP
-    import atexit
-    import tempfile
-    _PRIVATE_TMP = tempfile.mkdtemp(prefix="delfin-cmd-tmp-")
-    atexit.register(shutil.rmtree, _PRIVATE_TMP, True)
-    return _PRIVATE_TMP
-
-
-_SESSION_SCRATCH: Optional[str] = None
-
-
-def _session_scratch_dir() -> str:
-    """The session's persistent scratch directory, 0700, private to it.
-
-    /tmp inside a cage is fresh for every command, so a file one command
-    writes there is gone for the next, and the file tools cannot reach it
-    either. The scratch dir sits under this process's own private temp
-    directory (:func:`_private_tmp_dir`), so it inherits three properties
-    for free: 0700, never shared with another session (one process = one
-    session), and pruned when the session ends (the atexit rmtree of the
-    parent). It is exported as TMPDIR/TMP/TEMP in every cage layer and
-    bound read-write into each one.
-
-    It is **not a file-tool root**, and that is deliberate: it is shell
-    state for caged commands, so ``all_workspace_roots`` and
-    ``all_readable_roots`` do not list it (api_client.py, the comment above
-    ``all_readable_roots``), a ``write_file`` into it is refused, and
-    ``read_file`` cannot read a file a command left there -- the route to
-    it is the cage's own TMPDIR, i.e. another command of the same session.
-    This docstring claimed the opposite until 2026-11-22, which would send
-    a model to read back a file it cannot reach;
-    ``test_write_gate_does_not_treat_scratch_as_a_file_tool_root`` is what
-    states the contract, and it reads this sentence back.
-    /tmp itself stays private and fresh; nothing else becomes writable.
-    """
-    global _SESSION_SCRATCH
-    if _SESSION_SCRATCH and Path(_SESSION_SCRATCH).is_dir():
-        return _SESSION_SCRATCH
-    # Created the way _private_tmp_dir is: tempfile.mkdtemp, mode 0700,
-    # inside this process's private tmp dir -- private per-process state,
-    # never a user path.
-    import tempfile
-    _SESSION_SCRATCH = tempfile.mkdtemp(prefix="scratch-",
-                                        dir=_private_tmp_dir())
-    _bypass_scope.note_scratch(_SESSION_SCRATCH)
-    return _SESSION_SCRATCH
-
-
-def _home_secret_paths() -> list[str]:
-    try:
-        from delfin.agent.sandbox import home_secret_paths
-        out = list(home_secret_paths())
-    except Exception:
-        out = []
-    # The approval-code directory, created and at its redirected location.
-    try:
-        from delfin.agent.sandbox import runtime_masked_dirs
-        out += [d for d in runtime_masked_dirs() if d not in out]
-    except Exception:
-        pass
-    # The run's own hidden paths (DELFIN_CAGE_HIDE).
-    try:
-        from delfin.agent.sandbox import run_hidden_paths
-        out += [d for d in run_hidden_paths() if d not in out]
-    except Exception:
-        pass
-    return out
-
-
 #: A process's own files under /proc (environ, cmdline, mem, fd/, root/,
 #: cwd/) and every device node. Reading /proc/self/environ after one
 #: confirmation put every API key of the agent process into the model's
@@ -31636,50 +31540,6 @@ def _in_runtime_masked_dir(path) -> bool:
         return False
     except Exception:
         return True
-
-
-def _landlock_hide_paths(write_roots) -> list[str]:
-    """``_home_secret_paths()`` for a Landlock cage with these write roots.
-
-    Landlock only grants, and a rule covers everything beneath its path:
-    ``landlock_exec._grant_except`` hides a path inside a write root by
-    granting that root entry by entry, so the root directory itself loses
-    the right to create files and every new top-level file there is
-    refused. For the approval-code directory (``runtime_masked_dirs`` and
-    ``~/.delfin/approval_codes``) inside a write root that cost is not
-    paid: the hide is dropped for this run, and the read gates (path deny
-    globs, the bash read scan, ``approval_guard``) protect the 0600,
-    short-lived code file there. That happens only for a granted
-    ``~/.delfin`` or a workspace holding ``$HOME``. The credential
-    locations keep their behaviour (hidden, at that cost), and so does the
-    account key store (``trust_store``): its key lives as long as the
-    account, unlike a code that lives while one request waits."""
-    hides = _home_secret_paths()
-    soft: set[str] = set()
-    try:
-        from delfin.agent import approval_code as _ac
-        d = _ac.ensure_codes_dir()
-        if d is not None:
-            soft.add(str(d.resolve()))
-        soft.add(str(_ac.home_codes_dir().resolve()))
-    except Exception:
-        pass
-    roots = []
-    for r in write_roots:
-        try:
-            roots.append(os.path.realpath(str(r)).rstrip("/") or "/")
-        except Exception:
-            continue
-
-    def _inside(path: str) -> bool:
-        real = os.path.realpath(path)
-        return any(real == r or real.startswith(r.rstrip("/") + "/")
-                   for r in roots)
-
-    return [h for h in hides if not (h in soft and _inside(h))]
-
-
-_GIT_ROOTS_CACHE: dict = {}
 
 
 #: Inside a git directory, what a sandboxed command may read but not write:
@@ -31722,7 +31582,7 @@ def _overlay_roots(perms) -> "tuple[list[str], dict]":
         skip = (tuple(getattr(perms, "read_only_workspace_dirs", ()) or ())
                 + tuple(getattr(perms, "confirm_write_dirs", ()) or ()))
         try:
-            scratch = (_session_scratch_dir(),)
+            scratch = (_shell_sandbox._session_scratch_dir(),)
         except Exception:
             scratch = ()
         return _ow.eligible_roots(perms.all_workspace_roots(), skip=skip,
@@ -31744,47 +31604,6 @@ def _overlay_covers(perms):
         return any(p == r or p.startswith(r.rstrip(os.sep) + os.sep)
                    for r in roots)
     return covers
-
-
-def _git_metadata_roots(workspace) -> list[str]:
-    """The git directories an isolated command must be able to write for
-    ordinary version control to work: the shared object store and the
-    worktree's own git dir.
-
-    A session in its own worktree checks out under
-    ``<repo>/.delfin/worktrees/<name>``, but git keeps that worktree's
-    metadata in ``<repo>/.git/worktrees/<name>`` and the objects and refs
-    in ``<repo>/.git`` -- both OUTSIDE the workspace. Without them the
-    sandbox refused every git command with "not a git repository". These
-    are the same directories a git worktree shares with its repository
-    anyway; a session still has its own checkout and its own branch.
-
-    Cached per workspace; never raises; empty when the workspace is not in
-    a git repository. The file tools keep their ``.git/**`` deny, so this
-    widens only what the shell needs for git itself."""
-    key = str(workspace)
-    if key in _GIT_ROOTS_CACHE:
-        return _GIT_ROOTS_CACHE[key]
-    roots: list[str] = []
-    try:
-        out = safe_git.run(["rev-parse", "--path-format=absolute",
-                            "--git-dir", "--git-common-dir"], workspace,
-                           timeout=5)
-        if out.returncode == 0:
-            for line in out.stdout.split("\n"):
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    resolved = str(Path(line).resolve())
-                except OSError:
-                    continue
-                if resolved not in roots:
-                    roots.append(resolved)
-    except Exception:
-        roots = []
-    _GIT_ROOTS_CACHE[key] = roots
-    return roots
 
 
 def _member_git_binds(workspace, git_roots) -> list[str]:
@@ -31839,84 +31658,6 @@ def _member_git_binds(workspace, git_roots) -> list[str]:
     return args
 
 
-_SLURM_CONTROLLERS: Optional[list[str]] = None
-
-
-def _in_multi_node_allocation(env=None) -> bool:
-    """Whether this process runs inside a SLURM allocation of more than one
-    node: the one rule, ``delfin.inbound_guard.multi_node_allocation``."""
-    from delfin.inbound_guard import multi_node_allocation
-    return multi_node_allocation(env)
-
-
-def _sandbox_network_args(perms=None, allow_slurm: bool = True) -> tuple[list[str], str]:
-    """Helper flags for an isolated command's network, and the directory of
-    the egress proxy's socket ("" without one).
-
-    ``agent.sandbox_network.mode``: "proxy" (default) -- the command reaches
-    the network only through the egress proxy, which decides per domain
-    for the session ``perms`` belongs to (``EgressProxy.settle``), plus the
-    direct TCP endpoints that are not HTTP (SLURM controller, git remotes
-    over SSH, license servers); "none" -- no network; "open" --
-    unrestricted, cloud metadata still refused.
-
-    ``allow_slurm=False`` is the profile of a command the gate admitted
-    without a question (``caged_unasked``). A job runs outside the cage,
-    and an SSH remote or a license server is a door to another host's
-    processes, so it gets NO direct TCP endpoint at all -- only HTTP(S)
-    through the proxy. A configured "open" becomes "proxy" for it: a
-    command nobody saw never gets an unrestricted network.
-
-    Rejected: keeping the SSH git remotes for it. Whether a remote can
-    start work (a forced command, a hook on the server) is not visible
-    from here, so the conservative answer is none."""
-    global _SLURM_CONTROLLERS
-    from . import egress_proxy as _ep
-    mode = _ep.network_mode()
-    if not allow_slurm and mode == "open":
-        mode = "proxy"
-    args = ["--net", mode]
-    if mode == "open" and _in_multi_node_allocation():
-        # The job's ranks on the other nodes connect to this one: its binds
-        # stay as asked. Everywhere else the socket guard binds every
-        # internet socket to the loopback (socket_guard.Supervisor._bind).
-        args += ["--inbound", "any"]
-    proxy_dir = ""
-    if mode == "proxy":
-        try:
-            proxy = _ep.get_proxy()
-            args += ["--proxy-socket", proxy.socket_path,
-                     "--proxy-token-file", proxy.token_file_for(perms)]
-            proxy_dir = os.path.dirname(proxy.socket_path)
-        except Exception:
-            args = ["--net", "none"]
-        if _SLURM_CONTROLLERS is None:
-            try:
-                _SLURM_CONTROLLERS = _ep.slurm_controllers()
-            except Exception:
-                _SLURM_CONTROLLERS = []
-        direct: list[str] = []
-        if allow_slurm:
-            direct = list(_SLURM_CONTROLLERS)
-            try:
-                direct += _ep.direct_tcp_endpoints(getattr(perms, "workspace", None))
-            except Exception:
-                pass
-        for hp in sorted(set(direct)):
-            args += ["--allow-tcp", hp]
-        # The listening sockets of the session's own background jobs: the
-        # socket guard lets a direct loopback connect reach them, as it does
-        # a server of the command's own tree (socket_guard.owns_loopback).
-        try:
-            from .bash_jobs import own_listening_sockets
-            for inode in sorted(own_listening_sockets(
-                    str(getattr(perms, "task_session_id", "") or ""))):
-                args += ["--own-listener", inode]
-        except Exception:
-            pass
-    return args, proxy_dir
-
-
 _CHILD_NETWORK_ANNOUNCED = False
 
 
@@ -31956,11 +31697,11 @@ def child_network_enforcement() -> dict:
             return out("off", False, "network of commands NOT restricted: "
                        "agent.bash_isolation is \"off\"")
         guard = _sg.available()
-        fs = _bwrap_functional() or _landlock_functional()
+        fs = _shell_sandbox._bwrap_functional() or _shell_sandbox._landlock_functional()
         what = "no network" if mode == "none" else "network only through the egress proxy"
         if guard:
             return out("socket guard", True, f"{what} (socket guard)")
-        if _bwrap_functional():
+        if _shell_sandbox._bwrap_functional():
             return out("network namespace", True, f"{what} (network namespace)")
         if _seatbelt_functional():
             return out("Seatbelt", True, f"{what} (Seatbelt)")
@@ -31993,75 +31734,6 @@ def _announce_child_network() -> None:
         pass
 
 
-def _agent_service_door() -> str:
-    """The agent service's socket directory (``delfin-agent tui``): a window
-    answers a session's approvals and sends it prompts through it, so a
-    command must not reach it, like the tmux and screen sockets."""
-    try:
-        from .service import rundir as _rd
-        return str(_rd.runtime_dir())
-    except Exception:
-        return os.path.join("/tmp", f"delfin-{os.getuid()}")
-
-
-def _ctun_doors() -> list[str]:
-    """cluster-tunnel's directories (``delfin.remote.state_dirs``): the
-    control sockets of the logged-in cluster masters, through which a
-    command would act on a cluster as the user without any login, and the
-    config whose ssh options DELFIN's own process runs with."""
-    try:
-        from delfin.remote import state_dirs
-        return state_dirs()
-    except Exception:
-        return []
-
-
-def _session_doors() -> list[str]:
-    """The sockets through which a command would reach the user's sessions:
-    the same set the bubblewrap process cage masks."""
-    uid = os.getuid()
-    home = Path.home()
-    doors = [f"/run/user/{uid}", "/run/screen", str(home / ".screen"),
-             str(home / ".ssh"),
-             os.path.join(os.environ.get("TMUX_TMPDIR") or "/tmp", f"tmux-{uid}"),
-             "/var/run/docker.sock", "/run/docker.sock", "/tmp/.X11-unix",
-             _agent_service_door(), *_ctun_doors()]
-    agent = os.environ.get("SSH_AUTH_SOCK", "")
-    if agent and os.path.basename(os.path.dirname(agent)).startswith("ssh-"):
-        doors.append(os.path.dirname(agent))
-    return doors
-
-
-def _guard_without_cage(argv: list[str]) -> list[str]:
-    """On a host without the bubblewrap cage, an attended command still
-    cannot reach the user's terminal, SSH agent or session sockets, nor the
-    cloud metadata address: the socket guard, with the filesystem and the
-    network otherwise as they are."""
-    if not argv or argv[0] != "/bin/bash":
-        return argv                 # already guarded, or a refusal
-    if sys.platform == "darwin":
-        try:
-            from . import seatbelt as _sb
-            if _sb.available():
-                return _sb.argv(argv, _sb.profile(restrict_files=False,
-                                                  deny_sockets=_sb.session_doors()))
-        except Exception:
-            pass
-        return argv
-    try:
-        from . import landlock_exec as _ll
-        from . import socket_guard as _sg
-        if not _sg.available():
-            return argv
-        wrapped = [sys.executable, "-I", str(Path(_ll.__file__).resolve()),
-                   "--fs", "0", "--net", "open", "--allow-socket", "/"]
-        for door in _session_doors():
-            wrapped += ["--deny-socket", door]
-        return wrapped + ["--"] + argv
-    except Exception:
-        return argv
-
-
 def _network_only(plain: list[str], perms) -> list[str]:
     """``plain`` with its network held and the filesystem as it is, for a
     host where no filesystem layer works: the socket guard (with the
@@ -32074,10 +31746,10 @@ def _network_only(plain: list[str], perms) -> list[str]:
         if sys.platform == "darwin" or not _sg.available() \
                 or _ep.network_mode() == "open":
             return plain
-        net_args, _proxy_dir = _sandbox_network_args(perms)
+        net_args, _proxy_dir = _shell_sandbox._sandbox_network_args(perms)
         wrapped = [sys.executable, "-I", str(Path(_ll.__file__).resolve()),
                    "--fs", "0", *net_args, "--allow-socket", "/"]
-        for door in _session_doors():
+        for door in _shell_sandbox._session_doors():
             wrapped += ["--deny-socket", door]
         return wrapped + ["--"] + plain
     except Exception:
@@ -32105,11 +31777,11 @@ def _seatbelt_argv(plain: list[str], perms, extra_write=()) -> list[str]:
     except Exception:
         roots = [str(Path(getattr(perms, "workspace", ".")).resolve())]
     roots += [str(Path(p).resolve()) for p in extra_write]
-    git_roots = _git_metadata_roots(getattr(perms, "workspace", "."))
+    git_roots = _shell_sandbox._git_metadata_roots(getattr(perms, "workspace", "."))
     roots += [r for r in git_roots if r not in roots]
     hook_dirs = [str(Path(g) / name) for g in git_roots
                  for name in _GIT_READ_ONLY_IN_THE_SANDBOX]
-    tmp = _private_tmp_dir()
+    tmp = _shell_sandbox._private_tmp_dir()
     mode = _ep.network_mode()
     # TMPDIR/TMP/TEMP point at the session scratch dir. The scratch dir is
     # writable here because it lies under _private_tmp_dir(), which is in
@@ -32117,7 +31789,7 @@ def _seatbelt_argv(plain: list[str], perms, extra_write=()) -> list[str]:
     # all_workspace_roots. The private tmp dir is the fallback when the
     # scratch dir could not be built. Package cache dirs stay under it.
     try:
-        _scratch = _session_scratch_dir()
+        _scratch = _shell_sandbox._session_scratch_dir()
     except Exception:
         _scratch = ""
     env_prefix = ["/usr/bin/env", f"TMPDIR={_scratch or tmp}",
@@ -32136,62 +31808,10 @@ def _seatbelt_argv(plain: list[str], perms, extra_write=()) -> list[str]:
     # The undo store and the overlay layers of each root, made or not yet;
     # a profile that could not name them is not built.
     undo_dirs = _trash_paths.denied(perms)
-    prof = _sb.profile(write_roots=roots + [tmp], hide=_home_secret_paths(),
+    prof = _sb.profile(write_roots=roots + [tmp], hide=_shell_sandbox._home_secret_paths(),
                        allow_sockets=roots + [tmp], net_mode=mode, proxy_port=port,
                        write_deny=hook_dirs + undo_dirs)
     return env_prefix + _sb.argv(plain, prof)
-
-
-def _landlock_argv(plain: list[str], perms, extra_write=(), *,
-                   strict: bool = False) -> list[str]:
-    """``plain`` under Landlock: writes only in the workspace roots, a
-    private temp directory and /dev; the home credential locations
-    unreadable. The helper refuses to run the command if the policy
-    cannot be applied."""
-    from . import landlock_exec as _ll
-    try:
-        roots = [str(Path(r).resolve()) for r in perms.all_workspace_roots()]
-    except Exception:
-        roots = [str(Path(getattr(perms, "workspace", ".")).resolve())]
-    git_roots = _git_metadata_roots(getattr(perms, "workspace", "."))
-    argv = [sys.executable, "-I", str(Path(_ll.__file__).resolve())]
-    write_roots = (list(roots) + [str(Path(p).resolve()) for p in extra_write]
-                   + git_roots)
-    for r in write_roots:
-        argv += ["--write", r]
-    for h in _landlock_hide_paths(write_roots + [_private_tmp_dir()]):
-        argv += ["--hide", h]
-    # git's hooks would run on the user's next git command. bubblewrap and
-    # Seatbelt keep them readable-but-not-writable for free; Landlock cannot
-    # carve a subpath out of a writable tree without also blocking the new
-    # files git creates beside it (index.lock, config.lock), so on a
-    # Landlock-only host the shell-command hook deny (_bash_denied_path) is
-    # what stops a planted hook.
-    # strict: where not even a filter can keep the command from the user's
-    # sessions (tmux, the SSH agent, systemd), a locked or forced isolation
-    # refuses the command; an unattended run proceeds on Landlock alone.
-    net_args, _proxy_dir = _sandbox_network_args(perms)
-    argv += net_args
-    # The session scratch dir: writable, and TMPDIR points at it (the
-    # helper maps the in-cage path; it equals the host path here).
-    # landlock_exec.main keeps the LAST --tmpdir (tmpdir = value, which it
-    # also adds to the write roots), so there must be exactly ONE --tmpdir
-    # and it must be the scratch dir; the private tmp dir stays a write
-    # root of its own (--write) so its non-scratch uses still work, but is
-    # no longer the TMPDIR target.
-    try:
-        scratch = _session_scratch_dir()
-        argv += ["--write", scratch, "--tmpdir", scratch]
-    except Exception:
-        scratch = None
-        # Keep the TMPDIR invariant when the scratch dir cannot be made:
-        # exactly one --tmpdir, falling back to the private tmp dir (what
-        # this argv had before the scratch work), so landlock_exec still
-        # controls TMPDIR/TMP/TEMP for every program in the cage.
-        argv += ["--tmpdir", _private_tmp_dir()]
-    argv += ["--write", _private_tmp_dir(), "--strict",
-             "1" if strict else "0", "--"]
-    return argv + plain
 
 
 def _refusal_argv(reason: str) -> list[str]:
@@ -32256,7 +31876,7 @@ def _scrubbed_bash_env() -> dict:
     imports nothing from this module. ``_session_scratch_dir`` is read at
     each call, so replacing it here still reaches the scrubber.
     """
-    return _scrub.scrubbed_child_env(_session_scratch_dir)
+    return _scrub.scrubbed_child_env(_shell_sandbox._session_scratch_dir)
 
 
 _ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
@@ -32352,26 +31972,7 @@ def _configured_child_env(spec=None) -> dict:
     return env
 
 
-_LANDLOCK_ANNOUNCED = False
 _BYPASS_GAP_ANNOUNCED = False
-
-
-def _announce_isolation_via_landlock(what: str) -> None:
-    """Say once that filesystem isolation holds through Landlock."""
-    global _LANDLOCK_ANNOUNCED
-    if _LANDLOCK_ANNOUNCED:
-        return
-    _LANDLOCK_ANNOUNCED = True
-    try:
-        _record_security_event(
-            "isolation", "bash",
-            f"filesystem isolation active for this {what} through Landlock "
-            "(bubblewrap cannot run here): writes only in the workspace, "
-            "credential folders unreadable, no connection to the user's "
-            "terminal, SSH agent or session sockets, network only through "
-            "the egress proxy (agent.sandbox_network)", blocked=False)
-    except Exception:
-        pass
 
 
 def _announce_bypass_without_isolation() -> None:
@@ -32404,137 +32005,6 @@ def _announce_auto_isolation() -> None:
     )
 
 
-# -- the process cage --------------------------------------------------------
-#
-# Filesystem isolation decides what a command may WRITE. The process cage
-# decides what it may LEAVE BEHIND, and it holds in every mode, "off"
-# included: nothing an agent's command starts outlives the command (a
-# background job: the kernel that started it), and the ways a process could
-# be handed to something that outlives both are closed.
-#
-# * Its own PID namespace. When the command ends, the kernel kills every
-#   process in the namespace -- `setsid`, `nohup`, `disown` and a double
-#   fork all included, which the lifeline ledger cannot see.
-# * --die-with-parent: the cage ends with the kernel or CLI that started it,
-#   however that one ends.
-# * --new-session: no controlling terminal, so nothing can be typed into the
-#   terminal running delfin-voila (TIOCSTI).
-# * The doors to long-lived servers outside are masked: the systemd user
-#   manager and D-Bus (/run/user/<uid>: `systemd-run --user`), running tmux
-#   and screen servers, the SSH directory (keys, and the control sockets a
-#   dashboard transfer leaves open), the SSH agent, and cluster-tunnel's
-#   directories (the control sockets of the logged-in cluster masters).
-#   `crontab` and `at` cannot use their setuid helpers inside a user
-#   namespace.
-#
-# Measured on a bwUniCluster login node, 2026-09-16: every escape above
-# ended with the command; SLURM (sbatch/squeue) keeps working inside, so
-# cluster jobs -- calculations, which end with their walltime -- are the one
-# thing a command still hands on.
-#
-# DELFIN_PROCESS_CAGE=off in the environment of the process that runs the
-# agent (the delfin-voila terminal) turns it off. A setting would be
-# something an agent can write; that environment is not.
-
-_PROCESS_CAGE_ENV = "DELFIN_PROCESS_CAGE"
-_PROCESS_CAGE_FUNCTIONAL: Optional[bool] = None
-_PROCESS_CAGE_GAP_ANNOUNCED = False
-_PROCESS_CAGE_UNSET = ("SSH_AUTH_SOCK", "SSH_AGENT_PID", "TMUX", "TMUX_PANE",
-                       "STY", "DBUS_SESSION_BUS_ADDRESS")
-
-
-def _process_cage_functional() -> bool:
-    """bwrap works here in the shape the cage uses. Probed once."""
-    global _PROCESS_CAGE_FUNCTIONAL
-    if _PROCESS_CAGE_FUNCTIONAL is not None:
-        return _PROCESS_CAGE_FUNCTIONAL
-    ok = False
-    try:
-        if shutil.which("bwrap"):
-            r = subprocess.run(
-                ["bwrap", "--dev-bind", "/", "/", "--proc", "/proc",
-                 *_process_cage_options(), "true"],
-                capture_output=True, timeout=10,
-            )
-            ok = r.returncode == 0
-    except Exception:
-        ok = False
-    _PROCESS_CAGE_FUNCTIONAL = ok
-    return ok
-
-
-def _process_cage_enabled() -> bool:
-    """The cage applies: not turned off, and bwrap works. Says once when it
-    cannot, because then a command's processes can outlive it."""
-    global _PROCESS_CAGE_GAP_ANNOUNCED
-    if os.environ.get(_PROCESS_CAGE_ENV, "").strip().lower() == "off":
-        return False
-    if _process_cage_functional():
-        return True
-    if not _PROCESS_CAGE_GAP_ANNOUNCED:
-        _PROCESS_CAGE_GAP_ANNOUNCED = True
-        try:
-            _record_security_event(
-                "isolation", "bash",
-                "the process cage is NOT active: bubblewrap is missing or "
-                "its namespaces are refused here. A process a command starts "
-                "detached (setsid, nohup, a double fork) can outlive the "
-                "command; delfin-voila's lifeline and `delfin-agent stop-all` "
-                "still end what they can find.",
-                blocked=False,
-            )
-        except Exception:
-            pass
-    return False
-
-
-def _process_cage_options() -> list[str]:
-    """bwrap options for the cage, without the filesystem layout."""
-    opts = ["--unshare-pid", "--new-session", "--die-with-parent"]
-    uid = os.getuid()
-    home = Path.home()
-    doors = [
-        f"/run/user/{uid}",
-        "/run/screen",
-        str(home / ".screen"),
-        str(home / ".ssh"),
-        os.path.join(os.environ.get("TMUX_TMPDIR") or "/tmp", f"tmux-{uid}"),
-        _agent_service_door(),
-        *_ctun_doors(),
-    ]
-    agent_socket = os.environ.get("SSH_AUTH_SOCK", "")
-    # OpenSSH keeps an agent's socket in a directory of its own, ssh-XXXX.
-    # Anything else is left to --unsetenv: masking a directory by where a
-    # variable points could hide the command's own working directory.
-    if agent_socket and os.path.basename(
-            os.path.dirname(agent_socket)).startswith("ssh-"):
-        doors.append(os.path.dirname(agent_socket))
-    never = {"/", "/tmp", "/run", str(home), str(home.resolve())}
-    seen: set[str] = set()
-    for door in doors:
-        try:
-            # bwrap cannot mount through a symlinked path; mask the real one.
-            real = os.path.realpath(door)
-        except OSError:
-            continue
-        if real in never or real in seen or not os.path.isdir(real):
-            continue
-        seen.add(real)
-        opts += ["--tmpfs", real]
-    for var in _PROCESS_CAGE_UNSET:
-        opts += ["--unsetenv", var]
-    return opts
-
-
-def _undo_store_binds(perms) -> list[str]:
-    """bwrap options binding each root's undo store and overlay layers
-    (``overlay_workspace.protected``) read-only, where they exist: what
-    ``undo_changes`` restores from is out of reach of every command, run
-    over the overlay or not. The trash's day folders are writable
-    (``trash_paths.writable``). An error fails the cage's construction."""
-    return _trash_paths.cage_binds(perms)
-
-
 def _undo_store_refusal(resolved, tool: str) -> Optional[str]:
     """The refusal for a write tool, or a shell write target, inside a
     root's undo store or overlay layers; None elsewhere. In every mode:
@@ -32545,21 +32015,6 @@ def _undo_store_refusal(resolved, tool: str) -> Optional[str]:
     _record_security_event("undo_store_write", tool, str(resolved)[:160],
                            blocked=True)
     return _trash_paths.store_refusal(resolved)
-
-
-def _in_process_cage(argv: list[str], run_cwd, perms=None) -> list[str]:
-    """``argv`` inside the process cage, with the filesystem as it is. Where
-    bwrap cannot build the cage (not where the terminal turned it off), the
-    socket guard keeps the session doors shut instead. With ``perms`` the
-    undo store is bound read-only here too (``_undo_store_binds``)."""
-    if not _process_cage_enabled():
-        if os.environ.get(_PROCESS_CAGE_ENV, "").strip().lower() == "off":
-            return argv
-        return _guard_without_cage(argv)
-    return ["bwrap", "--dev-bind", "/", "/", "--proc", "/proc",
-            *(_undo_store_binds(perms) if perms is not None else ()),
-            *_process_cage_options(),
-            "--chdir", str(Path(run_cwd).resolve()), *argv]
 
 
 # Set by a front-end that wants isolation for this process only, e.g.
@@ -32828,27 +32283,27 @@ def _bash_isolation_decision(perms, mode: str | None = None) -> tuple[str, str]:
     if _managed is not None and _managed.require_isolation:
         forced = ("container" if mode == "container"
                   and _managed.container_backend != "bwrap" else "bwrap")
-        if _bwrap_functional():
+        if _shell_sandbox._bwrap_functional():
             return "bwrap", forced
         if _managed.container_backend == "bwrap":
             return "refuse", forced
-        if _landlock_functional():
+        if _shell_sandbox._landlock_functional():
             return "landlock", forced
         if _seatbelt_functional():
             return "seatbelt", forced
         return "refuse", forced
     if getattr(perms, "scope_locked", False):
-        if _bwrap_functional():
+        if _shell_sandbox._bwrap_functional():
             return "bwrap", mode
-        if _landlock_functional():
+        if _shell_sandbox._landlock_functional():
             return "landlock", mode
         if _seatbelt_functional():
             return "seatbelt", mode
         return "refuse", mode
     if mode == "auto":
-        if _bwrap_functional():
+        if _shell_sandbox._bwrap_functional():
             return "bwrap", mode
-        if _landlock_functional():
+        if _shell_sandbox._landlock_functional():
             return "landlock", mode
         if _seatbelt_functional():
             return "seatbelt", mode
@@ -32856,7 +32311,7 @@ def _bash_isolation_decision(perms, mode: str | None = None) -> tuple[str, str]:
     if mode == "bwrap":
         if shutil.which("bwrap"):
             return "bwrap", mode
-        if _landlock_functional():
+        if _shell_sandbox._landlock_functional():
             return "landlock", mode
         if _seatbelt_functional():
             return "seatbelt", mode
@@ -33031,12 +32486,12 @@ def _caged_command_may_run_unasked(cmd: str, perms, mode: str,
         # (_note_wrap_failure): the cage cannot be relied on, so ask.
         if _BWRAP_RUNTIME_FAILURE is not None:
             return False
-        if not _process_cage_enabled():
+        if not _shell_sandbox._process_cage_enabled():
             return False
         # Reads are confined by Landlock inside the cage; without it the
         # command could read outside the roots unseen, which default mode
         # asks about. No Landlock, no admission.
-        if not _landlock_functional():
+        if not _shell_sandbox._landlock_functional():
             return False
         from . import egress_proxy as _ep
         if _ep.network_mode() == "open":
@@ -33104,7 +32559,7 @@ def _caged_read_paths(perms) -> list[str]:
                  "session_read_dirs", "extra_workspace_dirs"):
         for d in tuple(getattr(perms, attr, ()) or ()):
             _add(d)
-    for g in _git_metadata_roots(getattr(perms, "workspace", ".")):
+    for g in _shell_sandbox._git_metadata_roots(getattr(perms, "workspace", ".")):
         _add(g)
     for d in _CAGED_SYSTEM_READ_PATHS:
         _add(d)
@@ -33180,7 +32635,7 @@ def _caged_readonly_paths(perms) -> list[str]:
         roots = [Path(r) for r in perms.all_workspace_roots()]
     except Exception:
         roots = [Path(getattr(perms, "workspace", "."))]
-    for g in _git_metadata_roots(getattr(perms, "workspace", ".")):
+    for g in _shell_sandbox._git_metadata_roots(getattr(perms, "workspace", ".")):
         _add(g)
     rels: set[str] = set()
     for g in tuple(getattr(perms, "path_protected_globs", ()) or ()):
@@ -33368,7 +32823,7 @@ def _bash_isolation_argv(
     _unheld = _bypass_layer_refusal(perms, kind)
     if _unheld:
         return _unheld
-    if caged_unasked and (kind != "bwrap" or not _landlock_functional()
+    if caged_unasked and (kind != "bwrap" or not _shell_sandbox._landlock_functional()
                           or _BWRAP_RUNTIME_FAILURE is not None):
         return _refusal_argv(
             "this command was admitted without a question because the "
@@ -33403,8 +32858,8 @@ def _bash_isolation_argv(
         if kind == "bwrap":
             mode = "bwrap"
         elif kind == "landlock":
-            _announce_isolation_via_landlock("locked session")
-            return _in_process_cage(_landlock_argv(plain, perms, extra_write, strict=True), run_cwd, perms)
+            _shell_sandbox._announce_isolation_via_landlock("locked session")
+            return _shell_sandbox._in_process_cage(_shell_sandbox._landlock_argv(plain, perms, extra_write, strict=True), run_cwd, perms)
         elif kind == "seatbelt":
             return _seatbelt_argv(plain, perms, extra_write)
         else:
@@ -33422,7 +32877,7 @@ def _bash_isolation_argv(
             # approved this one command unconfined ([NO ISOLATION] in the
             # bash gate), which is a decision about this command only.
             if _take_unconfined_approval(perms, cmd):
-                return _in_process_cage(plain, run_cwd, perms)
+                return _shell_sandbox._in_process_cage(plain, run_cwd, perms)
             return _refusal_argv(_REFUSAL_LOCKED)
     elif mode == "auto":
         # Wherever this host can actually hold a command, not only in the
@@ -33440,10 +32895,10 @@ def _bash_isolation_argv(
             mode = "bwrap"
             _announce_auto_isolation()
         elif kind == "landlock":
-            _announce_isolation_via_landlock(
+            _shell_sandbox._announce_isolation_via_landlock(
                 "unattended (bypass) run"
                 if perm_mode == "bypassPermissions" else "attended session")
-            return _in_process_cage(_landlock_argv(plain, perms, extra_write), run_cwd, perms)
+            return _shell_sandbox._in_process_cage(_shell_sandbox._landlock_argv(plain, perms, extra_write), run_cwd, perms)
         elif kind == "seatbelt":
             return _seatbelt_argv(plain, perms, extra_write)
         elif perm_mode == "bypassPermissions":
@@ -33456,26 +32911,26 @@ def _bash_isolation_argv(
             # scope makes, where refusing IS the answer. The banner is
             # what tells the user which of the two they have. Its network
             # is still held where the socket guard works.
-            return _in_process_cage(_network_only(plain, perms), run_cwd, perms)
+            return _shell_sandbox._in_process_cage(_network_only(plain, perms), run_cwd, perms)
     if mode == "bwrap" and kind != "bwrap":
         # Isolation was asked for by name. Landlock gives the same promise;
         # without it the command is refused rather than run without.
         if kind == "landlock":
-            _announce_isolation_via_landlock("forced isolation")
-            return _in_process_cage(_landlock_argv(plain, perms, extra_write, strict=True), run_cwd, perms)
+            _shell_sandbox._announce_isolation_via_landlock("forced isolation")
+            return _shell_sandbox._in_process_cage(_shell_sandbox._landlock_argv(plain, perms, extra_write, strict=True), run_cwd, perms)
         if kind == "seatbelt":
             return _seatbelt_argv(plain, perms, extra_write)
         # Unless the user approved this one command unconfined ([NO
         # ISOLATION] in the bash gate), a decision about this command only.
         if _take_unconfined_approval(perms, cmd):
-            return _in_process_cage(plain, run_cwd, perms)
+            return _shell_sandbox._in_process_cage(plain, run_cwd, perms)
         return _refusal_argv(_REFUSAL_FORCED)
     if kind != "bwrap":
         # "off" (or a mode naming no layer): a plain shell -- never in
         # bypass, where nobody reads the command before it runs.
         if str(getattr(perms, "mode", "") or "").strip() == "bypassPermissions":
             return _refusal_argv(_REFUSAL_BYPASS)
-        return _in_process_cage(plain, run_cwd, perms)
+        return _shell_sandbox._in_process_cage(plain, run_cwd, perms)
 
     try:
         from delfin.agent.sandbox import _HOME_SECRET_DIRS
@@ -33502,7 +32957,7 @@ def _bash_isolation_argv(
         "--setenv", "TEMP", "/tmp",
     ]
     try:
-        _scratch = _session_scratch_dir()
+        _scratch = _shell_sandbox._session_scratch_dir()
         args += ["--bind-try", _scratch, _scratch]
         args += ["--setenv", "TMPDIR", _scratch,
                  "--setenv", "TMP", _scratch,
@@ -33520,7 +32975,7 @@ def _bash_isolation_argv(
     # from the start but is created on first write -- and a plain --bind of
     # it made bwrap refuse to start, so EVERY shell command of the session
     # failed with "Can't find source path …/.delfin/handover" (2026-10-09).
-    git_roots = _git_metadata_roots(getattr(perms, "workspace", "."))
+    git_roots = _shell_sandbox._git_metadata_roots(getattr(perms, "workspace", "."))
     _write_binds = roots + [str(Path(p).resolve()) for p in extra_write]
     # What is bound read-only inside a writable root: the caged overlay and
     # the answer rooms. Each directory on the way to one of them is bound
@@ -33578,7 +33033,7 @@ def _bash_isolation_argv(
     # work writes, every sibling's ref held (_member_git_binds).
     args += _member_git_binds(getattr(perms, "workspace", "."), git_roots)
     # What undo_changes restores from: read-only for every command.
-    args += _undo_store_binds(perms)
+    args += _shell_sandbox._undo_store_binds(perms)
     # Nobody saw this command: what _unasked_readonly lists is read-only.
     for p in _caged_ro:
         args += ["--ro-bind-try", p, p]
@@ -33595,7 +33050,7 @@ def _bash_isolation_argv(
     except _bypass_cage.CageIncomplete as exc:
         return _refusal_argv(_bypass_cage.refusal(exc))
     args += ["--chdir", str(Path(run_cwd).resolve())]
-    args += (_process_cage_options() if _process_cage_enabled()
+    args += (_shell_sandbox._process_cage_options() if _shell_sandbox._process_cage_enabled()
              else ["--die-with-parent"])
     # The network: the socket guard inside the namespace holds the command
     # to the egress proxy (and the SLURM controller). Where the kernel
@@ -33607,7 +33062,7 @@ def _bash_isolation_argv(
         from . import socket_guard as _sg
         # A caged_unasked command: no SLURM or other direct endpoint, and
         # never an open network (_sandbox_network_args, allow_slurm=False).
-        net_args, proxy_dir = _sandbox_network_args(
+        net_args, proxy_dir = _shell_sandbox._sandbox_network_args(
             perms, allow_slurm=not caged_unasked)
         if caged_unasked and net_args[1] == "open":
             raise RuntimeError("a caged_unasked command got an open network")
@@ -33635,7 +33090,7 @@ def _bash_isolation_argv(
                 fs_part = []
                 for r in _write_binds + ["/tmp"]:
                     fs_part += ["--write", r]
-                for h in _home_secret_paths():
+                for h in _shell_sandbox._home_secret_paths():
                     # The cage's /tmp is a fresh tmpfs: a host path under it
                     # is not there unless a root brings it in. Naming it
                     # anyway would make Landlock grant /tmp entry by entry,

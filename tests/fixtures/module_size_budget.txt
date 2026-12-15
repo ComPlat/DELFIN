@@ -4,7 +4,7 @@
 # 300 lines needs a row; every number may only go DOWN. Lower a row when its
 # item shrinks; never raise one -- extract code instead.
 # Columns are TAB-separated: kind, lines, name.
-module	39612	delfin/agent/api_client.py
+module	39067	delfin/agent/api_client.py
 module	10571	delfin/agent/engine.py
 module	9115	delfin/agent/cli.py
 module	7408	delfin/agent/office.py
@@ -101,14 +101,14 @@ function	4894	delfin/dashboard/tab_agent.py::create_tab._handle_slash_command
 function	351	delfin/dashboard/tab_agent.py::create_tab._load_saved_session
 function	3161	delfin/dashboard/tab_agent.py::create_tab._on_send
 function	2581	delfin/dashboard/tab_agent.py::create_tab._on_send._worker
-function	16541	delfin/dashboard/tab_calculations_browser.py::create_tab
+function	16006	delfin/dashboard/tab_calculations_browser.py::create_tab
 function	880	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_open_item
 function	458	delfin/dashboard/tab_calculations_browser.py::create_tab.calc_on_options_change
 function	627	delfin/dashboard/tab_chemdarwin.py::create_tab
 function	609	delfin/dashboard/tab_job_status.py::create_tab
 function	1298	delfin/dashboard/tab_literature.py::create_tab
-function	3305	delfin/dashboard/tab_orca_builder.py::create_tab
-function	5203	delfin/dashboard/tab_remote_archive.py::create_tab
+function	3251	delfin/dashboard/tab_orca_builder.py::create_tab
+function	4858	delfin/dashboard/tab_remote_archive.py::create_tab
 function	5469	delfin/dashboard/tab_settings.py::create_tab
 function	2363	delfin/dashboard/tab_submit.py::create_tab
 function	333	delfin/dashboard/tab_swarm.py::create_tab
@@ -129,10 +129,10 @@ module	1559	delfin/dashboard/saddle.py
 module	3618	delfin/dashboard/spreadsheet_view.py
 module	22786	delfin/dashboard/structure_editor.py
 module	26693	delfin/dashboard/tab_agent.py
-module	16741	delfin/dashboard/tab_calculations_browser.py
+module	16206	delfin/dashboard/tab_calculations_browser.py
 module	1874	delfin/dashboard/tab_chemdarwin.py
-module	3554	delfin/dashboard/tab_orca_builder.py
-module	5315	delfin/dashboard/tab_remote_archive.py
+module	3501	delfin/dashboard/tab_orca_builder.py
+module	4971	delfin/dashboard/tab_remote_archive.py
 module	1821	delfin/dashboard/tab_results_overview.py
 module	5569	delfin/dashboard/tab_settings.py
 module	2452	delfin/dashboard/tab_submit.py
