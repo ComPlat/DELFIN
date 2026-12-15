@@ -875,7 +875,7 @@ def _manta_gif_src():
     _MANTA_GIF_SRC_CACHE = src
     return src
 
-def _manta_best_env(charge, construction="champion", method="gfn2", rank=True, manta2=False):
+def _manta_best_env(charge, construction="champion", method="gfn2", rank=True, manta2=None):
     """Env for the chosen construction config + GFN2 energy ranking, GFN2 charge
     from the SMILES. construction: 'champion' (full SHIP-31 rich + KAPPA4 reach,
     DEFAULT/maximum richness) | 'builder' (lean core + reach) | 'default' (legacy)."""
@@ -900,7 +900,7 @@ _MANTA_OPT_MAP = {'No': -1, 'Top 5': 5, 'Top 10': 10, 'Top 20': 20, 'All': 0}
 
 
 def _manta_button_kwargs(*, rank_sel='No', quality='extreme', seeds=60, max_iso=0,
-                         opt_sel='No', spin='auto', det='On', manta2='Off'):
+                         opt_sel='No', spin='auto', det='On', manta2='On'):
     """MANTA settings row -> keyword arguments of the build (widget-free).
 
     The defaults are the widget defaults, so ``_manta_button_kwargs()`` is exactly
@@ -921,7 +921,7 @@ def _manta_button_kwargs(*, rank_sel='No', quality='extreme', seeds=60, max_iso=
         # Determinism toggle (default On) -> byte-identical, IDENTICAL to the CLI
         # and the development loop (ship = validate).  Off = non-deterministic embed.
         deterministic=(det == 'On'),
-        # MANTA2 rebuild toggle (default Off) -> delfin-manta --manta2-rebuild.
+        # MANTA2 rebuild toggle (default On, as delfin-manta) -> Off = --no-manta2-rebuild.
         manta2_rebuild=(manta2 == 'On'),
         # construction always champion + power-user knobs CLI-only -> pinned here
         **_MANTA_DASH_DEFAULTS,
@@ -936,7 +936,7 @@ from delfin.common.manta_build import optimise_top as _manta_opt_top  # noqa: E4
 def _run_smiles_build(cleaned_data, *, quick, apply_uff, rank=False, quality_mode=None,
                       seeds_override=None, max_isomers=None, opt_topn=None,
                       construction=None, method="gfn2", num_confs=None, collapse=None,
-                      spin="auto", deterministic=True, manta2_rebuild=False):
+                      spin="auto", deterministic=True, manta2_rebuild=True):
     """The whole SMILES build behind the Convert / Quick / MANTA buttons, without any widget.
 
     Module level so it runs headless: the button worker calls it, and so does the
@@ -22090,7 +22090,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                                  quality_mode=None, seeds_override=None,
                                  max_isomers=None, opt_topn=None, construction=None,
                                  method="gfn2", num_confs=None, collapse=None, spin="auto",
-                                 deterministic: bool = True, manta2_rebuild: bool = False):
+                                 deterministic: bool = True, manta2_rebuild: bool = True):
         # What is in the box wins whenever it is a SMILES.
         #
         # The quick conversion remembers the SMILES it last built, so that

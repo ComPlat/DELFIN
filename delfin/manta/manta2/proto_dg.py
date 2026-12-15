@@ -2936,7 +2936,8 @@ def rebuild(smiles, manta_frames, rid="manta2", nconf=3, seed=0xD1F, maxshells=2
 
 
 # -------------------------------------------------------------------------------------------- DELFIN ensemble adapter
-# The switch (delfin.smiles_converter.smiles_to_xyz_isomers, env DELFIN_MANTA2, default OFF) hands MANTA's emitted
+# The switch (delfin.smiles_converter.smiles_to_xyz_isomers, env DELFIN_MANTA2; set to 1 by default by every MANTA entry
+# point through delfin.cli_manta.construction_env) hands MANTA's emitted
 # ensemble -- a list of (xyz_text, label) pairs, the HEADERLESS frames the public emitter produces -- to
 # rebuild_ensemble() below, which converts it to the frame format, calls rebuild(), and converts the rebuilt text
 # blocks back to (xyz_text, label).

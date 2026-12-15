@@ -169,7 +169,7 @@ def test_the_dashboard_splitter_is_one_function_for_both_browsers():
 
     from delfin.dashboard import tab_calculations_browser as browser
     from delfin.dashboard import tab_remote_archive as remote
-    from delfin.dashboard.json_path import split_json_path
+    from delfin.dashboard.calc_table import split_json_path
 
     assert split_json_path("a.b") == ["a", "b"]
     assert split_json_path("a[0].c") == ["a[0]", "c"]
@@ -202,7 +202,7 @@ def test_the_two_tabs_answer_a_json_path_exactly_as_their_own_copies_did():
     ``"\\""``). Nothing here reads git: the values are literal, so the test passes
     on any machine.
     """
-    from delfin.dashboard.json_path import split_json_path
+    from delfin.dashboard.calc_table import split_json_path
 
     cases = {
         "a.b": ["a", "b"],
