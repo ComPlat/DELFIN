@@ -634,3 +634,20 @@ def test_the_feature_catalog_keeps_only_the_category_it_was_asked_for():
     )
     # Case and surrounding space are the caller's, not the filter's problem.
     assert api.list_delfin_features(category=" CONFIG ") == config
+
+
+def test_a_science_rule_finding_survives_the_moved_checker():
+    """``orca_check_input``: the science-rule append and its dedupe (line 414).
+
+    An anion on a basis without diffuse functions trips the diffuse-basis rule
+    through the public entry point, so the finding must come back with the
+    ``science.`` id. The ``continue`` at line 414 skips only an id that is
+    already present; inverted, it drops the finding instead — which is what a
+    mutant of that line does.
+    """
+    check = defined_in_the_new_module("orca_check_input")
+    out = check(json.dumps({"keywords": ["PBE0", "def2-SVP"],
+                            "charge": -1, "mult": 2}))
+    ids = [f["id"] for f in out["findings"]]
+    assert "science.diffuse-basis-required" in ids, ids
+    assert out["n_findings"] == 1, out["n_findings"]
