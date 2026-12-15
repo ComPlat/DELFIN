@@ -283,9 +283,10 @@ def _pretend_bwrap_is_available(monkeypatch):
     missing, which is passing for the wrong reason.
     """
     import delfin.agent.api_client as A
+    from delfin.agent import shell_sandbox
 
     real_which = A.shutil.which
-    monkeypatch.setattr(A, "_bwrap_functional", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: True)
     monkeypatch.setattr(
         A.shutil, "which",
         lambda name, *a, **kw: "/usr/bin/bwrap" if name == "bwrap"

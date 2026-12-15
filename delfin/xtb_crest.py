@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 from .global_manager import get_global_manager
+from .common.staged_paths import is_staged, unmap_staged
 from .orca import run_orca
 from .qm_runtime import find_tool_executable, run_tool
 from .xyz_io import modify_file2
@@ -230,13 +231,49 @@ def _write_if_changed(path: Path, text: str) -> None:
 
 
 def _replace_if_changed(src: Path, dst: Path) -> None:
-    """Move ``src`` over ``dst`` unless both hold the same bytes (mtime kept)."""
+    """Move ``src`` over ``dst``, keeping ``dst``'s mtime when nothing changed.
+
+    ``dst`` is the input ORCA runs, so it has to name THIS job's staged trees:
+    yesterday's ``delfin_xtb_env_9403825`` is deleted with yesterday's job, and
+    leaving it there would make ORCA fail on a path that no longer exists.  It
+    is therefore always written when the bytes differ.
+
+    What must not change is what a reader concludes from it.  Two inputs that
+    differ only in the job id inside a staged path ask for the same run, so
+    the mtime of the old file is put back: nothing that watches the input --
+    the smart-recalc fingerprint's dependencies, a user's ``ls -l`` -- sees a
+    change that did not happen.  The content itself is normalised by the
+    fingerprint (``unmap_staged``), which is what keeps a finished GOAT from
+    being rerun.
+    """
     try:
-        if dst.read_bytes() == src.read_bytes():
-            return
+        same_thing = _comparable(dst) == _comparable(src)
+        times = dst.stat()
     except OSError:
-        pass
+        shutil.copyfile(src, dst)
+        return
+    if same_thing and dst.read_bytes() == src.read_bytes():
+        return
     shutil.copyfile(src, dst)
+    if same_thing:
+        try:
+            os.utime(dst, ns=(times.st_atime_ns, times.st_mtime_ns))
+        except OSError:
+            pass
+
+
+def _comparable(path: Path) -> str:
+    """``path`` as the request it makes, whatever job wrote it.
+
+    ``comparable_text`` folds the staged tool paths back to their source and
+    the job id inside a staged tree name to ``JOBID``; byte-faithful decoding
+    (``surrogateescape``, ``newline=""``) keeps everything else -- a changed
+    line ending is a change, as the byte comparison it replaces decided.
+    """
+    from delfin.common.rewrite_inp_tool_paths import comparable_text
+
+    with open(path, encoding="utf-8", errors="surrogateescape", newline="") as handle:
+        return comparable_text(handle.read())
 
 
 def _xtb_goat_mlip(multiplicity, charge, config, choice: dict):
@@ -340,7 +377,12 @@ def _xtb_goat_mlip(multiplicity, charge, config, choice: dict):
     _write_if_changed(work / "XTB_GOAT.method.json", json.dumps({
         "global_opt_method": choice["global_opt_method"],
         "provider": plan.provider,
-        "progext": progext,
+        # The source path, not the staged copy: the staged tree is named after
+        # the job and is gone once it ends, so a record naming it says nothing
+        # a later reader can check.  staged_from_ssd says the run used a staged
+        # copy, which is the part that is true and useful.
+        "progext": unmap_staged(progext),
+        "progext_staged_from_ssd": is_staged(progext),
         "model": choice["model"],
         "device": choice["device"],
         "goat_workers": plan.workers,

@@ -34,6 +34,7 @@ import pytest
 
 from conftest import requires_a_working_sandbox
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 from delfin.agent import change_journal as CJ
 from delfin.agent.api_client import KitToolPermissions, _doc_executor
 
@@ -60,8 +61,8 @@ def box(tmp_path, monkeypatch):
     # The gate admits the command because the cage holds it ...
     monkeypatch.setattr(A, "_bash_isolation_decision",
                         lambda perms, mode=None: ("bwrap", "auto"))
-    monkeypatch.setattr(A, "_process_cage_enabled", lambda: True)
-    monkeypatch.setattr(A, "_landlock_functional", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_process_cage_enabled", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: True)
     # ... and the executor runs it in a plain shell, so the journal path
     # is exercised on hosts where bubblewrap cannot run.
     seen: list[bool] = []
@@ -338,7 +339,7 @@ def test_a_background_job_is_journalled_when_it_ends(box):
 @requires_a_working_sandbox
 def test_through_the_real_cage(tmp_path, monkeypatch):
     """No argv pinned: the command runs under bubblewrap where it works."""
-    if not A._landlock_functional():
+    if not shell_sandbox._landlock_functional():
         pytest.skip("no Landlock ABI on this kernel: the caged rule does "
                     "not admit here")
     home = tmp_path / "home"
