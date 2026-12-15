@@ -394,3 +394,36 @@ def test_the_probe_exits_zero_when_only_an_absent_route_is_missing(
     out = capsys.readouterr()
     assert code == 0, out.out + out.err
     assert "route absent on this server" in out.out, out.out
+
+# ---------------------------------------------------------------------------
+# 6. A collection id the server answers as a digit string is still that id
+# ---------------------------------------------------------------------------
+
+def test_a_collection_id_the_server_gives_as_a_digit_string_scopes_the_search(
+        eln, capture):
+    """RED on the base, and the mutant of ``_as_id``'s string branch dies here.
+
+    ``collection_api.rb`` answers an id as a number or as a digit string
+    depending on the entity (``_as_id``'s own docstring). A read-only probe
+    has no probe collection, so it searches the FIRST collection the account
+    owns -- read from the ``own`` listing -- and ``search_api.rb`` requires
+    ``collection_id`` in the body. Read as a string id it must still be that
+    id: a digit string dropped to ``None`` leaves the search body without
+    ``collection_id``, the route answers 400, and the shape is unverified.
+    """
+    from delfin.lab import eln_probe
+
+    url, fake = eln
+    fake.own = [{"id": "3", "label": "Synthesis 2026",
+                 "permission_level": 10, "is_shared": False,
+                 "shared_by_id": None}]
+    record = eln_probe.run(_client(url), capture, allow_writes=False)
+    row = record["shapes"]["samples.search"]
+    assert row["status"] == 200, row
+    assert row["verified"] is True, row
+
+    searched = [c for c in fake.calls
+                if c["path"] == "/api/v1/search/samples"]
+    assert searched, fake.calls
+    assert str(searched[0]["body"].get("collection_id")) == "3", \
+        searched[0]["body"]

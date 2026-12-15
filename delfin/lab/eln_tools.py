@@ -42,6 +42,7 @@ from pathlib import Path
 import fnmatch
 import json
 import os
+import re
 from urllib.parse import urlsplit, urlunsplit
 from typing import Optional
 
@@ -253,6 +254,17 @@ def _refuse_secret_path(path: str) -> Optional[dict]:
 # The questions
 # ---------------------------------------------------------------------------
 
+#: An InChIKey is 14 uppercase letters, a hyphen, 10 letters, a hyphen, and
+#: one character that is a letter or a digit (the protonation block). The
+#: InChI Trust's own format; the same shape the ontology's chemistry pack
+#: declares. Written here rather than imported from ``delfin.ontology``:
+#: the ontology is foundation step 1 and stays unmounted until step 3
+#: (``docs/ONTOLOGY.md``), which
+#: ``tests/test_the_foundation_ledger_records_the_ontology_as_step_one.py``
+#: measures.
+_INCHIKEY_RE = re.compile(r"^[A-Z]{14}-[A-Z]{10}-[A-Z0-9]$")
+
+
 def _structure_key(args: dict) -> dict:
     """The InChIKey a ``smiles=``/``inchikey=`` argument asks for.
 
@@ -275,9 +287,9 @@ def _structure_key(args: dict) -> dict:
     string search would come back "no rows", which reads as "this molecule
     is not in the notebook" when the truth is "that was not a molecule".
 
-    A caller-supplied ``inchikey=`` is checked against the registered
-    ``InChIKey`` identifier scheme rather than a regex written here, so the
-    expected form comes from the one table that owns it.
+    A caller-supplied ``inchikey=`` is checked for its SHAPE against
+    :data:`_INCHIKEY_RE` -- the InChI Trust's own form: 14 letters, a
+    hyphen, 10 letters, a hyphen, one letter-or-digit protonation block.
     """
     smiles = str(args.get("smiles") or "").strip()
     wanted = str(args.get("inchikey") or "").strip().upper()
@@ -287,18 +299,9 @@ def _structure_key(args: dict) -> dict:
         return {"error": "give smiles= or inchikey=, not both: one structure "
                          "per search, so the answer cannot be about two"}
     if wanted:
-        from delfin.ontology.core import identifier as _identifier
-        # The chemistry pack registers the scheme on import; the lab reads
-        # it, and a process that never imported the pack says so rather
-        # than accepting any string.
-        try:
-            from delfin.ontology.domains.chemistry import \
-                identifiers as _identifiers  # noqa: F401  (registration import)
-            problem = _identifier.scheme("InChIKey").problem(wanted)
-        except (ImportError, ValueError) as exc:            # noqa: BLE001
-            return {"error": f"cannot check an InChIKey here: {exc}"}
-        if problem:
-            return {"error": problem}
+        if not _INCHIKEY_RE.match(wanted):
+            return {"error": f"{wanted!r} is not an InChIKey "
+                             "(expected AAAAAAAAAAAAAA-BBBBBBBBBB-C)"}
         return {"key": wanted}
     from . import scheme_check
     entry = scheme_check._species(smiles)
