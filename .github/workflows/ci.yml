@@ -82,6 +82,11 @@ jobs:
     # Four shards (702 s each, measured 2026-10-15) had grown to 20-26 min
     # by 2026-11-29, and one on main was cancelled at its 30-minute limit
     # at 98 %; six keep a shard near 15 min.
+    # Re-measured 2026-12-15 (run 49408496052 on main): 6268 s of tests,
+    # 916-1155 s per shard under the plan of 2026-11-29, and around the
+    # tests 103-139 s of collection and 13-31 s between pytest's summary
+    # line and the end of the step, in every shard. The plan was redone
+    # from that run (985 s per shard on its figures).
     #
     # Each shard is its own runner, so no state is shared between them.
     # The plan is a function of the commit alone, so a re-run of one shard
