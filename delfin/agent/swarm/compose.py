@@ -112,6 +112,20 @@ the cost of ignoring it is written next to it.
     scratch/realrun.json (REAL RUNS): you cannot run DELFIN against a
     model yourself, the cage removes every key from your shell.
 
+18b. WHEN YOU CANNOT GO ON, ASK A PERSON -- DO NOT GUESS. If a step needs a
+     capability you do not have, a credential, a machine or the network, work
+     outside your task, a choice between two designs only a person can make,
+     or a fix that collides with another branch, write scratch/decision.json
+     (one object: kind -- capability|scope|design|conflict|access -- then
+     question, options, recommendation, evidence) and end your turn. It is
+     recorded once and you are held, not ended, until someone answers
+     `swarm wave decide <id> yes|no|<option> --by <person>`; the answer comes
+     back to you as a note. Never invent a value, a command or a design to
+     get past a block, and never widen your write scope to work around one.
+     A repair round at most two deep, on findings that name file:line and on
+     files you already changed, you may run yourself; anything wider is this
+     request, and it is not done until the answer is yes.
+
 19. THE LAND GATE READS YOUR PROOF, AND RUNS IT. scratch/PR.md's decision
     table needs one row per package: the package, the test that shows the
     change, and the real-run probe that reached it. The gate RUNS that test
