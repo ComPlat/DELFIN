@@ -1567,7 +1567,7 @@ from `unasked_read_kept.cage_masked`): every existing entry of the read
 gate's kept home list (`HOME_KEPT`: histories, the token files of other
 tools, browser, mail and chat profiles, keyrings) and every top-level home
 entry named like `NAME_KEPT` (`.bash_history`, `id_rsa*`), in each home of
-the account. Measured with both layers on before this, 82 of the 657
+the account. Measured with both layers on before this, 10 of the 441
 spellings of the review batteries read such a file past the read gate
 (`echo 'cat ~/.bash_histor?' | sh`). Left readable, by decision, is only
 `unasked_read_kept.CAGE_READABLE`: the shell start-up files (a login shell
@@ -1676,8 +1676,15 @@ users fall back to the unkeyed form, which they report as unverified.
 ## Residual risks
 
 - **Bypass: what the cage does not mask.** A secret-glob file outside the
-  write roots (bypass reads outside them by design) and the shell rc files
-  and tool tokens `unasked_read_kept` lists are held by the text gates only.
+  write roots that is not a listed home store (bypass reads outside them by
+  design; the home's kept stores and top-level kept names are masked), the
+  files of `unasked_read_kept.CAGE_READABLE` (shell start-up files, the
+  configuration of git and the package managers, `~/.delfin` apart from its
+  masked parts), the system list and other accounts' homes are held by the
+  text gates only: with both layers on, 11 of the 441 battery commands
+  still read a `CAGE_READABLE` file. A token a job needs from a masked
+  store (a model hub, a cloud client) is not available to a bypass command.
+  On macOS (Seatbelt) the home stores are not hidden.
   A secret created on the host WHILE a command runs is readable by that
   command: the mounts are fixed when it starts. A `.delfin` configuration
   file that does not exist yet can be created (`workspace_trust` withholds

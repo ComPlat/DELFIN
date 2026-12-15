@@ -57,7 +57,7 @@ stores, profiles and histories -- the read gate's kept home list
 (``unasked_read_kept``) without the files ordinary programs read themselves
 (``CAGE_READABLE``) -- are hidden too, under bubblewrap and, outside the
 write roots, under Landlock (:func:`landlock_hides`). With both layers on,
-82 of the 657 spellings of the shell-gate review batteries read such a
+10 of the 441 commands of the shell-gate review batteries read such a
 file past the read gate; the mount holds all of them.
 
 Every failure to build a part raises :class:`CageIncomplete`; the caller

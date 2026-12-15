@@ -5,9 +5,10 @@ another program's private data although no secret glob names them
 (``unasked_read_kept``): histories, the token files of other tools,
 browser, mail and chat profiles, keyrings. The gate reads the command's
 TEXT. Measured through the real tool call with both layers on (base tree
-4c465e3c6): ``echo 'cat ~/.bash_histor?' | sh``, ``eval``, ``source``, an
-assignment prefix and a program outside the workspace each printed such a
-file; 82 of the 657 spellings of the review batteries read one.
+4c465e3c6): ``echo 'cat ~/.bash_histor?' | sh``, ``source``, a program
+outside the workspace (``../prog``) and a copy made by a piped shell each
+read such a file; 10 of the 441 battery commands read one (31 with the
+gates off).
 
 What this file proves:
 
@@ -16,7 +17,7 @@ What this file proves:
   pinned list of files ordinary programs read themselves -- a new kept
   entry is hidden unless somebody adds it to that list here too;
 * through ``_doc_executor.execute("bash", ...)``, text gates ON, the hole
-  spellings read no store (red on the base tree);
+  spellings read no store (four of the nine red on the base tree);
 * a mask never covers the home, a root, or a directory holding one;
 * fail closed: a store list that cannot be built refuses the command with
   one ``isolation_missing`` event; a host with no layer runs no bypass
