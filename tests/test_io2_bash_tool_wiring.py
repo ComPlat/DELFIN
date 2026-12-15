@@ -107,6 +107,7 @@ def _run_bash(cmd: str, tmp_path: Path, monkeypatch=None) -> dict:
     fixture; the classifier second opinion needs no model in a test
     (None runner -> None)."""
     from delfin.agent import api_client as A
+    from delfin.agent import shell_sandbox
     from delfin.agent.api_client import KitToolPermissions, _DocToolExecutor
     if monkeypatch is not None:
         # Resolve the shell isolation to the plain in-process path
@@ -114,8 +115,8 @@ def _run_bash(cmd: str, tmp_path: Path, monkeypatch=None) -> dict:
         # test_a2w_adversarial_hook).
         monkeypatch.setattr(A, "_bash_isolation_decision",
                             lambda perms, mode=None: ("none", "off"))
-        monkeypatch.setattr(A, "_process_cage_enabled", lambda: False)
-        monkeypatch.setattr(A, "_landlock_functional", lambda: False)
+        monkeypatch.setattr(shell_sandbox, "_process_cage_enabled", lambda: False)
+        monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: False)
         # _guard_without_cage still wraps in the socket-guard seccomp
         # helper (nested cage -> exit 126 in the gate cage); the
         # documented escape hatch _in_process_cage itself reads is

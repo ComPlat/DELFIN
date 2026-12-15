@@ -109,7 +109,7 @@ def scratch_root() -> Optional[str]:
     recorded, is no root. Never raises."""
     try:
         import stat as _stat
-        from .api_client import _session_scratch_dir
+        from .shell_sandbox import _session_scratch_dir
         path = _session_scratch_dir()
         real = _SCRATCH_REAL.get(path)
         st = os.lstat(path)
