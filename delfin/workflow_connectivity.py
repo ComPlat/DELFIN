@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from delfin.common.control_validator import SMILES_CONVERTER_MODES
 from delfin.config import _CONTROL_KEY_ALIASES, _canonicalize_control_key
 from delfin.define import TEMPLATE
 
@@ -88,8 +89,7 @@ CONTROL_MODULES: Tuple[ControlModule, ...] = (
     ControlModule(
         name="SMILES / structure construction",
         switch="smiles_converter",
-        switch_values=("QUICK", "NORMAL", "MANTA", "ARCHITECTOR", "MOLSIMPLIFY",
-                       "MACE", "RXEMBED", "MOLASSEMBLER", "METALLOGEN"),
+        switch_values=SMILES_CONVERTER_MODES,
         entry="delfin.workflows.pipeline:normalize_input_file",
         handed="the SMILES line in input.txt (or CONTROL's SMILES key)",
         produces="start.txt -- DELFIN coordinate format, the geometry every later step reads",

@@ -94,3 +94,56 @@ rendered script's launcher line and settings against the login-node path.
   during the gap; the heartbeat goes stale and no second supervisor
   starts. The probe measured a requeue, not a timeout+resubmit; the
   walltime-end path above has not been probed live.
+
+## Numbered checkpoints and `sessions rewind` (`delfin/agent/checkpoints.py`)
+
+A saved session can be wound back to a numbered point. The numbering is
+`T<turn>.S<step>` — the step inside the turn where the change happened, so
+`T2.S1` is the first tool step of turn 2 — and `T<turn>.end` for the end of
+a turn. `delfin-agent sessions checkpoints SID` lists them;
+`delfin-agent sessions rewind SID --to T2.S1` performs one.
+
+The index is **pure**: it joins three records that already existed when this
+was added — the saved session's own messages (`session_store.load_session`),
+the step journal (`step_journal.read_steps`) and the change journal
+(`change_journal.list_changes`) — and writes nothing. `rewind` is likewise a
+composition: it hands the change-journal seqs to the existing
+`change_journal.revert(scope="turn", turn_seqs=...)` and the messages to the
+existing save path. There is no second journal and no second revert.
+
+### What is restorable
+
+- **File writes and edits made through the agent's tools**, including the
+  same file touched several times in one session, unwound newest first.
+- **File changes made by a shell command** the agent ran. Those are journaled
+  as overlay rows (`overlay: True`) and `revert` puts the original back from
+  the workspace's trash, so they are restored by the same call, not by a
+  second mechanism.
+- **The conversation**, truncated to the chosen step. Short of a
+  `--files-only` rewind, the rows cut off are kept in the session record
+  (`rewind_dropped_engine`, `rewind_dropped_chat`), which is what makes a
+  second rewind to a later point (`T3.end`) restore them.
+
+### What is NOT restorable, and is reported instead
+
+- **A file a person edited by hand after the agent wrote it.** `revert`
+  compares the file's current hash with the recorded post-image; a mismatch
+  is a **conflict**: the file is left exactly as the person left it, the
+  rewind reports it under `conflicts`, and the rewind is refused rather than
+  done partially. This is the case the design exists for — a partial restore
+  that reports success is worse than a refusal.
+- **A change whose pre-image was over the per-file size cap**, or was dropped
+  at the session-entry cap. Those rows are listed under `uncaptured` with the
+  reason (`over cap`, `dropped at the session cap`, `already undone`).
+- **Anything no journal row describes**: a file another process wrote, a
+  change made before the session began, network effects, a deleted
+  calculation directory, or a command's effect outside the workspace overlay.
+- **File permissions, ownership and timestamps.** Contents are restored, not
+  metadata.
+- **The model's own reasoning** — only the recorded messages come back; a
+  rewind does not re-run anything.
+
+`--dry-run` prints the same report the real call returns (`plan()` builds it,
+`rewind()` reuses it), so the preview and the act cannot disagree. The report
+of a real call is expected to equal its dry run.
+

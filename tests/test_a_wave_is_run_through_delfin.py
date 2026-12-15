@@ -61,7 +61,24 @@ print(json.dumps({"type": "result", "stop_reason": "done", "session_id": "sess-"
 @pytest.fixture
 def waves(tmp_path, monkeypatch):
     """A waves root, a git repository with a main branch, and members that
-    are the stand-in instead of a model session."""
+    are the stand-in instead of a model session.
+
+    Every host seam the start gate reads is pinned here, because a gate
+    reading this machine answers about this machine:
+
+    * ``wave.settings`` -- the load and memory ceilings (``_room``), the
+      parallel limit and the per-model caps;
+    * ``DELFIN_RUNTIME_DIR`` and the service run directory -- the per-provider
+      DAILY REQUEST counter (``agent/daily_quota``) and its settings. ``kit``
+      is the one provider with a shipped quota (2,000/day, reserve 10 %), and
+      the composed wave's ``ds`` arm is started with ``provider: "kit"`` --
+      the ``glm`` arm's provider is untracked. Measured on the operator host
+      (2026-12-06): with the real counter spent, ``can_start("kit")`` is
+      False, ``wave.start`` queues that arm, only ``p-a1`` starts and
+      ``test_a_composed_wave_runs_through_the_tick`` failed 3/3 there while CI
+      passed. Nothing in the test touches the real ``~/.delfin``;
+    * ``load_settings`` -- so a host's own model caps are not read either.
+    """
     root = tmp_path / "waves"
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -79,6 +96,18 @@ def waves(tmp_path, monkeypatch):
     cfg = dict(wave._DEFAULTS, waves_root=str(root), min_available_gb=0, max_load_per_core=1e9,
                slice=f"delfin-test-{os.getpid()}.slice")
     monkeypatch.setattr(wave, "settings", lambda: dict(cfg))
+    # The daily-quota counter and the provider table: a private runtime
+    # directory (both readers write it) and empty settings (the shipped
+    # defaults, and none of this host's caps).
+    rt = tmp_path / "rt"
+    rt.mkdir()
+    monkeypatch.setenv("DELFIN_RUNTIME_DIR", str(rt))
+    import delfin.agent.service.rundir as rundir
+    monkeypatch.setattr(rundir, "ensure_runtime_dir", lambda *a, **k: rt)
+    import delfin.user_settings as us
+    monkeypatch.setattr(us, "load_settings", lambda *a, **k: {})
+    # No member in this file may be held for a reason outside it.
+    monkeypatch.setattr(wave, "held_by_mass_failure", lambda model: None)
     systemctl = []
     monkeypatch.setattr(guard, "_systemctl", lambda *a: systemctl.append(list(a))
                         or subprocess.CompletedProcess(a, 0, "", ""))
@@ -89,7 +118,7 @@ def waves(tmp_path, monkeypatch):
                          "--cwd", str(wave.run_dir(run) / task["id"])]
                         + (["--session", session] if session else []))
     monkeypatch.setattr(guard, "_attention", lambda *a, **k: None)
-    return {"root": root, "repo": repo, "systemctl": systemctl}
+    return {"root": root, "repo": repo, "systemctl": systemctl, "rt": rt}
 
 
 def _wait_ended(run, tid, timeout=30):
@@ -750,6 +779,44 @@ def test_a_composed_wave_runs_through_the_tick(waves):
     guard.tick()
     assert "p-int" in wave.load_state("r20")["agents"]
     assert "zz-land" not in wave.load_state("r20")["agents"]
+
+
+def test_a_spent_daily_quota_on_the_host_cannot_stop_the_composed_wave(waves):
+    """The host dependency this file carried, pinned as its own case.
+
+    ``p-a2`` is composed with ``provider: "kit"`` and ``kit`` is the one
+    provider with a shipped daily quota (2,000 requests, 10 % reserve). The
+    counter lives in the service runtime directory, so on a host where the KIT
+    key is spent -- the operator host, every afternoon of a real wave -- that
+    start is refused while CI, whose counter is empty, passes. Measured
+    2026-12-06: with a spent counter in ``DELFIN_RUNTIME_DIR``,
+    ``can_start("kit")`` is False, the wave's start answers ``{'p-a1'}``, and
+    ``test_a_composed_wave_runs_through_the_tick`` failed 3/3 on that host.
+
+    What is asserted here is the isolation, not a spend: the counter the wave
+    reads is the fixture's own, and this host's answer is not part of the
+    test. A host with a spent quota answers the same as one with an empty
+    one because neither is read.
+    """
+    from delfin.agent import daily_quota
+    from delfin.agent.swarm import compose
+
+    # The three seams the start gate would otherwise read from this machine.
+    assert str(waves["rt"]) in str(daily_quota.root_dir()), daily_quota.root_dir()
+    assert wave.settings()["waves_root"] == str(waves["root"])
+    # And the host's own provider table is not consulted: the shipped defaults
+    # are what the counter would apply, decided inside the fixture's tree.
+
+    tasks = compose.compose("r21", [{"id": "p", "title": "t", "body": "prmd"}],
+                            arms=[_M["glm"], _M["ds"]], integrator=_M["ds"],
+                            lander=_M["ds"], reviewer=_M["glm"], fixer=_M["ds"],
+                            base="main")
+    for t in tasks:
+        t["brief"] = "prmd"
+    M.h_start("r21", tasks, str(waves["repo"]))
+    started = set(wave.load_state("r21")["agents"])
+    assert {"p-a1", "p-a2"} <= started, \
+        f"this host's state held one of the composed arms: {started}"
 
 
 def test_a_real_run_may_name_the_empty_workspace():

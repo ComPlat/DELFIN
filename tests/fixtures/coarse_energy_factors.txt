@@ -1,0 +1,58 @@
+# Energy factors in delfin/ that are NOT taken from delfin.common.units.
+#
+# This file is a ratchet: it may only SHRINK, and every line must name a site
+# that still holds a numeric literal within 1e-6 of one of the four factors
+# delfin/common/units.py states (HARTREE_TO_KCAL_MOL, HARTREE_TO_KJ_MOL,
+# HARTREE_TO_EV, KCAL_TO_KJ). tests/test_one_source_for_energy_factors.py
+# measures the tree and compares it with this file in both directions:
+#
+#   * a site measured and NOT listed here is a NEW second copy of the number
+#     -- the defect this ledger exists to catch. Take the value from
+#     delfin.common.units, or say here why this one cannot;
+#   * a site listed here and NOT measured is stale: it has been migrated or
+#     removed, and its line has to go, or it would grant permission for a
+#     copy nobody can point at.
+#
+# Deleting a line is the normal edit. Adding one is a deliberate act with a
+# reason, alongside the measurement that justifies it.
+#
+# Columns: tier <TAB> file <TAB> literal as written <TAB> the factor it is a
+# copy of <TAB> why it is still open-coded.
+#
+# tier "coarse" -- the literal is NOT the CODATA value to 1e-12. Migrating it
+#   would move a number that has already been published or displayed, so each
+#   needs a measured before/after first. Nobody may migrate one silently.
+# tier "held"   -- the literal IS the CODATA value (to 1e-12), so migrating it
+#   is numerically inert; it is held only because this package's scope does
+#   not include that path, or because the file is an independent oracle.
+#
+# Measured 2026-12-08 with an ast scan of every .py under delfin/ (Python 3.11),
+# excluding delfin/common/units.py. Line numbers are deliberately absent: the
+# scan reports file + literal, so a moved line does not make this file stale.
+coarse	delfin/agent/claim_locator.py	2625.5	HARTREE_TO_KJ_MOL	coarse: 5-digit form, differs from CODATA by 1.4e-7 relative; it is one of the digit runs the existing ontology ratchet already pins
+coarse	delfin/agent/claim_locator.py	27.2114	HARTREE_TO_EV	coarse: 6-digit form, differs by 5.1e-7 relative
+coarse	delfin/agent/claim_locator.py	627.509	HARTREE_TO_KCAL_MOL	coarse: 6-digit form, differs by 7.6e-7 relative
+coarse	delfin/agent/pack/benchmark/accept/chem_energy_ordering.py	627.5095	HARTREE_TO_KCAL_MOL	coarse: acceptance-script literal, differs by 4.1e-8 relative
+coarse	delfin/agent/pack/benchmark/accept/pipeline_weights_the_ensemble.py	2625.4996392852	HARTREE_TO_KJ_MOL	coarse: differs from CODATA by 7.4e-11 relative, so even a 1e-9 test would miss it; needs a measurement
+coarse	delfin/analysis_tools/conformer_fragment_recognition.py	627.509474	HARTREE_TO_KCAL_MOL	coarse: 9-digit form, differs by 1.0e-10 relative
+coarse	delfin/analysis_tools/geometry_classification_tools.py	627.509474	HARTREE_TO_KCAL_MOL	coarse: 9-digit form, differs by 1.0e-10 relative
+coarse	delfin/analysis_tools/pre_gxtb_sp_workflow/prescreen.py	627.509474	HARTREE_TO_KCAL_MOL	coarse: 9-digit form, differs by 1.0e-10 relative
+coarse	delfin/dashboard/energy_labels.py	627.509474	HARTREE_TO_KCAL_MOL	coarse: 9-digit form, differs by 1.0e-10 relative
+coarse	delfin/dashboard/gfn_optimize.py	627.5095	HARTREE_TO_KCAL_MOL	coarse: 7-digit form used for display, differs by 4.1e-8 relative
+coarse	delfin/guppy_sampling.py	627.509474	HARTREE_TO_KCAL_MOL	coarse: 9-digit form, differs by 1.0e-10 relative
+coarse	delfin/reporting/delfin_collector.py	2625.499639	HARTREE_TO_KJ_MOL	coarse: 10-digit form, differs by 1.8e-10 relative; this is the third copy units.py's own docstring complains about, and the one to migrate first once measured
+coarse	delfin/stability_constant.py	2625.5	HARTREE_TO_KJ_MOL	coarse: 5-digit form, differs by 1.4e-7 relative
+coarse	delfin/stability_constant.py	627.5095	HARTREE_TO_KCAL_MOL	coarse: 7-digit form, differs by 4.1e-8 relative
+coarse	delfin/tools/adapters/orca_goat_opi.py	627.509474	HARTREE_TO_KCAL_MOL	coarse: 9-digit form, differs by 1.0e-10 relative
+held	delfin/agent/pack/benchmark/accept/w20_ce1_verify.py	627.5094740631	HARTREE_TO_KCAL_MOL	held: an acceptance script's own arithmetic; a benchmark that imported the product's constant would not be an independent check
+held	delfin/agent/pack/benchmark/setup/fund_sign_unit.py	627.5094740631	HARTREE_TO_KCAL_MOL	held: benchmark setup writes a fixture with a stated value; it is the oracle, not a consumer
+held	delfin/agent/pack/benchmark/setup/w20_ce1_ensemble_fixture.py	627.5094740631	HARTREE_TO_KCAL_MOL	held: same reason as fund_sign_unit.py -- it generates the fixture the product is measured against
+held	delfin/agent/verify_guard_quantities.py	27.211386245988	HARTREE_TO_EV	held: the value sits in _ENERGY_UNITS_IN_EV, a unit table used to recognise that one answer states the same quantity twice; it is not a Hartree->eV conversion, and taking it from units.py would need the other four entries to move too
+held	delfin/api.py	627.5094740631	HARTREE_TO_KCAL_MOL	held: named in this package's do-not-touch list (public API surface, 6492 lines, its own release contract)
+held	delfin/cli_calculations.py	2625.499639479947	HARTREE_TO_KJ_MOL	held: not one of the twelve files this package names
+held	delfin/dashboard/structure_editor.py	627.5094740631	HARTREE_TO_KCAL_MOL	held: named in this package's do-not-touch list
+held	delfin/manta/_gfnff_rank.py	627.5094740631	HARTREE_TO_KCAL_MOL	held: named in this package's do-not-touch list (manta/)
+held	delfin/orca_read.py	627.5094740631	HARTREE_TO_KCAL_MOL	held: named in this package's do-not-touch list
+held	delfin/pka.py	627.5094740631	HARTREE_TO_KCAL_MOL	held: named in this package's do-not-touch list (it is also where the isodesmic cycle's own constant belongs)
+held	delfin/tadf_xtb.py	27.211386245988	HARTREE_TO_EV	held: not one of the twelve files this package names
+held	delfin/workflows/pipeline.py	27.211386245988	HARTREE_TO_EV	held: named in this package's do-not-touch list (workflows/**)

@@ -148,6 +148,8 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 
 import numpy as np
 
+from delfin.common.units import HARTREE_TO_KCAL_MOL
+
 from . import gfn_optimize as _gfn
 from . import saddle as _saddle
 from .model_hessian import model_hessian
@@ -160,7 +162,7 @@ HARTREE_IN_CM = 219474.6313702
 
 #: Kilocalories per mole in a Hartree, which is what an energy difference is
 #: said in everywhere in this editor.
-HARTREE_IN_KCAL = 627.5094740631
+HARTREE_IN_KCAL = HARTREE_TO_KCAL_MOL
 
 #: Electron masses in an atomic mass unit.
 ELECTRON_MASSES_PER_AMU = 1822.888486209

@@ -1652,6 +1652,14 @@ def main(argv: list[str] | None = None) -> int:
         from delfin.provenance_record import main as _provenance_main
 
         return _provenance_main(arg_list[1:])
+    if arg_list and arg_list[0] == "weddell":
+        # Weddell, the structure judge (delfin/weddell/README.md): measure / full /
+        # coverage / inspect / check on an xyz, reference-free unless a
+        # reference is configured.  Same entry as delfin-weddell and
+        # python -m delfin.weddell.
+        from delfin.weddell.eye import main as _weddell_main
+
+        return int(_weddell_main(arg_list[1:]) or 0)
     if arg_list and arg_list[0] == "doctor":
         return _run_doctor_subcommand(arg_list[1:])
     if arg_list and arg_list[0] == "qm_check":
@@ -1672,6 +1680,10 @@ def main(argv: list[str] | None = None) -> int:
         return _run_tadf_xtb_subcommand(arg_list[1:])
     if arg_list and arg_list[0] in {"hyperpol", "hyperpol_xtb"}:
         return _run_hyperpol_subcommand(arg_list[1:])
+    if arg_list and arg_list[0] == "gibbs-profile":
+        from delfin.gibbs_profile.cli import main as _gibbs_profile_main
+
+        return _gibbs_profile_main(arg_list[1:])
     if arg_list and arg_list[0] == "chemdarwin":
         from .chemdarwin.cli import run_cli as _chemdarwin_cli
 
@@ -1682,6 +1694,7 @@ def main(argv: list[str] | None = None) -> int:
         return _chain_main(arg_list[1:])
 
     _load_full_cli_dependencies()
+    from delfin.workflows.gpu_stage import GlobalOptStageDone
 
     if arg_list and arg_list[0] == "cleanup":
         return _run_cleanup_subcommand(arg_list[1:])
@@ -2410,6 +2423,12 @@ def main(argv: list[str] | None = None) -> int:
         # still belong to the CONTROL recorded before it.
         if run_control_text is not None and (not RECALC_MODE or smart_recalc.smart_mode_enabled()):
             recalc_control.record_completed_run(workspace_root, run_control_text, run_geometry_text)
+        return _finalize(0)
+    except GlobalOptStageDone as done:
+        # The GPU job of an MLIP GOAT run ends here; the CPU job after it
+        # runs the rest (delfin/workflows/gpu_stage.py). Not a completed
+        # run: nothing is recorded for recalc_control.
+        logger.info("%s", done)
         return _finalize(0)
     except KeyboardInterrupt:
         logger.warning("Execution interrupted by user; shutting down...")

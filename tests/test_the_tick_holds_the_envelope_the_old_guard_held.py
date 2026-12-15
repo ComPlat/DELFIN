@@ -131,6 +131,18 @@ def host(tmp_path, monkeypatch):
     # whole process group and wave.alive(0) answers True.
     alive: set = set()
     monkeypatch.setattr(wave, "alive", lambda pid: int(pid) in alive)
+    # ...and what this host says about those pids' start and its own boot. A
+    # stand-in pid is a number, not a process: read from /proc, pid 777 is
+    # whatever this machine runs under it (a process from before the record's
+    # ``started`` on a host up for days, one from minutes ago on a freshly
+    # booted CI runner -- where ``member_alive`` then called the "running"
+    # member ended). "Cannot say" keeps the plain pid check, which is the
+    # ``alive`` set above. The boot is a month back: no case here is about a
+    # reboot (``guard._resume_after_a_reboot``), and the host's own uptime
+    # must not decide one.
+    from delfin.agent import proc_identity
+    monkeypatch.setattr(proc_identity, "start_epoch", lambda pid: None)
+    monkeypatch.setattr(guard, "_boot_epoch", lambda: time.time() - 30 * 86400)
     # The two host seams _tick reaches through _children/pids, faked beside the
     # others. Without them a case that uses a LIVE pid (os.getpid()) makes the
     # tick read this machine: listeners_beyond_loopback() shells out to the real

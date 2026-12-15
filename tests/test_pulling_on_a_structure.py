@@ -579,11 +579,20 @@ def test_the_load_comes_off_before_anything_is_kept():
     settled = got['settled']
     assert settled is not None, 'the load was never taken off'
 
-    # Held apart under the load...
+    # The precondition this test rests on, said rather than assumed: the far
+    # end of the ramp really did hold the carbons apart, so "it came back" is
+    # a statement about the release and not about a walk that never pulled.
     assert carbons(last['xyz']) > 3.0, carbons(last['xyz'])
     assert last['energy'] > 50.0, last['energy']
-    # ...and back together the moment it stops.
-    assert carbons(settled['xyz']) < 1.8, carbons(settled['xyz'])
+    # ...and it is back together the moment it stops -- measured against the
+    # length it started from, which is the property (the structure it was
+    # handed over, recovered), not a threshold picked between the two ends of a
+    # continuous number.  A bare "< 1.8" also passed for a structure left at
+    # 1.75 A, which is 0.22 A longer than the ethane it started as and is the
+    # strain surviving the release, not the chemistry.
+    started = carbons(_ETHANE)
+    assert carbons(settled['xyz']) == pytest.approx(started, abs=0.05), (
+        carbons(settled['xyz']), started)
     assert abs(settled['energy']) < 5.0, settled['energy']
 
     # Which is the answer: it gave under the load and did not survive it.

@@ -338,8 +338,9 @@ def test_auto_isolation_engages_in_interactive_mode_too(monkeypatch, tmp_path):
     # predecessor read the real environment and passed on hosts without a
     # functional bwrap while failing on SLURM nodes that have one.
     import delfin.agent.api_client as A
-    A._BWRAP_FUNCTIONAL = None
-    monkeypatch.setattr(A, "_bwrap_functional", lambda: True)
+    from delfin.agent import shell_sandbox
+    shell_sandbox._BWRAP_FUNCTIONAL = None
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: True)
     monkeypatch.setattr(A.shutil, "which", lambda _x: "/usr/bin/bwrap")
     perms = A.KitToolPermissions(workspace=str(tmp_path), mode="default")
     argv = A._bash_isolation_argv("echo hi", tmp_path, perms, mode="auto")
@@ -351,8 +352,9 @@ def test_auto_isolation_engages_in_bypass_mode(monkeypatch, tmp_path):
     # In the unattended bypassPermissions mode "auto" engages bwrap (when it
     # works). Mock the probe + presence so the test is deterministic.
     import delfin.agent.api_client as A
-    A._BWRAP_FUNCTIONAL = None
-    monkeypatch.setattr(A, "_bwrap_functional", lambda: True)
+    from delfin.agent import shell_sandbox
+    shell_sandbox._BWRAP_FUNCTIONAL = None
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: True)
     monkeypatch.setattr(A.shutil, "which", lambda _x: "/usr/bin/bwrap")
     perms = A.KitToolPermissions(workspace=str(tmp_path), mode="bypassPermissions")
     argv = A._bash_isolation_argv("echo hi", tmp_path, perms, mode="auto")
@@ -362,12 +364,13 @@ def test_auto_isolation_engages_in_bypass_mode(monkeypatch, tmp_path):
 
 def test_auto_isolation_falls_back_when_bwrap_unavailable(monkeypatch, tmp_path):
     import delfin.agent.api_client as A
-    A._BWRAP_FUNCTIONAL = None
-    monkeypatch.setattr(A, "_bwrap_functional", lambda: False)
+    from delfin.agent import shell_sandbox
+    shell_sandbox._BWRAP_FUNCTIONAL = None
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: False)
     # Neither isolation works here: a session that asks runs the command
     # (a person reads it); bypass refuses it -- it asks nothing, so it
     # runs only confined.
-    monkeypatch.setattr(A, "_landlock_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: False)
     monkeypatch.setattr(A, "_seatbelt_functional", lambda: False)
     perms = A.KitToolPermissions(workspace=str(tmp_path), mode="default")
     _assert_no_filesystem_isolation(

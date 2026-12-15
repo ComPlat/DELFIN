@@ -6,9 +6,11 @@ in all; the trash rule (``unrestorable``) reads only the targets a command
 names. A deletion inside ``python -c`` of a 3 MiB file passed both and was
 gone. Contract (``overlay_workspace``): the command runs over an overlay
 of the roots; afterwards its changes are applied to the real roots, every
-original it replaced or deleted moved (renamed) into
-``.delfin-trash/<UTC date>/cmd-<id>/``, and each change is journalled so
-``undo_changes`` renames it back.
+original it replaced or deleted moved (renamed) into the root's undo
+store (``trash_paths.undo_dir``: ``undo/<UTC date>/cmd-<id>/`` in the
+workspace's state directory, outside the workspace), and each change is
+journalled so ``undo_changes`` renames it back. Nothing of this is kept in
+the workspace itself.
 
 Where the overlay cannot be mounted (no unprivileged user namespaces, no
 bubblewrap, a filesystem without user xattrs) the tests assert the
@@ -28,6 +30,7 @@ import pytest
 from delfin.agent import api_client as A
 from delfin.agent import change_journal as CJ
 from delfin.agent import overlay_workspace as OW
+from delfin.agent import trash_paths as TP
 from delfin.agent import unrestorable as U
 from delfin.agent.api_client import KitToolPermissions, _doc_executor
 
@@ -83,8 +86,6 @@ def _overlaid(perms) -> bool:
 def _tree(ws: Path) -> dict:
     out = {}
     for p in sorted(ws.rglob("*")):
-        if ".delfin-trash" in p.parts:
-            continue
         out[str(p.relative_to(ws))] = (p.read_bytes() if p.is_file()
                                        else "dir")
     return out
@@ -131,7 +132,8 @@ def test_the_original_is_moved_not_copied(box):
     rec = [r for r in CJ.list_changes(perms.task_session_id)
            if r.get("tool") == "bash"][-1]
     assert os.stat(rec["trash"]).st_ino == ino
-    assert "/.delfin-trash/" in rec["trash"] and "/cmd-" in rec["trash"]
+    assert rec["trash"].startswith(TP.undo_dir(ws) + os.sep)
+    assert "/cmd-" in rec["trash"] and not rec["trash"].startswith(str(ws))
 
 
 def test_an_undo_does_not_overwrite_the_persons_newer_file(box):
@@ -146,15 +148,31 @@ def test_an_undo_does_not_overwrite_the_persons_newer_file(box):
     assert (ws / "other.dat").read_bytes() == b"person"
 
 
-def test_the_trash_is_read_only_and_the_layers_unseen(box):
+def test_the_store_is_read_only_and_the_root_holds_no_layer(box):
     ws, perms = box
     if not _overlaid(perms):
         return
     _bash(perms, "python3 -c \"import os; os.remove('big' + '.dat')\"")
-    out = _bash(perms, "rm -rf .delfin-trash/*/cmd-*; echo rc=$?")
-    assert "rc=0" not in out.get("stdout", ""), out
+    undo, layers = TP.undo_dir(ws), TP.layers_dir(ws)
+    # Named as a target, the store is refused before anything runs ...
+    for cmd in (f"rm -r {undo}/{TP.today()}", f"touch {layers}/x"):
+        out = _bash(perms, cmd)
+        assert out.get("error") and "exit_code" not in out, out
+    # ... and reached from inside a program (the paths spelled so that no
+    # reading of the command's text finds them), the cage holds it.
+    import base64
+    hidden = " ".join(base64.b64encode(d.encode()).decode()
+                      for d in (undo, layers))
+    out = _bash(perms, "python3 -c \"import base64, shutil, sys; "
+                       "u, l = (base64.b64decode(a).decode() "
+                       "for a in sys.argv[1:]); "
+                       "shutil.rmtree(u, ignore_errors=True); "
+                       "open(l + '/x', 'w')\" "
+                       f"{hidden} 2>/dev/null; echo rc=$?")
+    assert out.get("stdout", "").split() == ["rc=1"], out
+    assert not os.path.exists(os.path.join(layers, "x"))
     out = _bash(perms, "find . > /dev/null; echo find=$?; "
-                       "ls -A .delfin-trash/.layers | wc -l")
+                       "find . -name '*delfin*' | wc -l")
     assert out.get("stdout", "").split() == ["find=0", "0"], out
     res = _undo(perms)
     assert (ws / "big.dat").read_bytes() == BIG, res
@@ -269,7 +287,7 @@ def test_the_trash_over_its_budget_loses_its_oldest_commands(tmp_path,
     ws = tmp_path / "ws"
     ws.mkdir()
     ws = Path(os.path.realpath(ws))
-    undo = ws / ".delfin-trash" / ".undo"
+    undo = Path(TP.undo_dir(ws))
     for day, cmd, size in (("2026-11-01", "cmd-090000-1-1", 3000),
                            ("2026-11-02", "cmd-090000-1-2", 3000),
                            ("2026-11-03", "cmd-090000-1-3", 3000)):
@@ -346,10 +364,9 @@ def test_the_gate_lets_a_covered_target_pass(tmp_path):
     perms = KitToolPermissions(mode="bypassPermissions", workspace=str(ws))
     assert U.refusal("rm big.dat", ws, perms)
     assert U.refusal("rm big.dat", ws, perms, covered=lambda p: True) is None
-    (ws / ".delfin-trash").mkdir(exist_ok=True)
-    (ws / ".delfin-trash" / "old").write_bytes(b"x" * (2 * MIB))
-    assert U.refusal("rm .delfin-trash/old", ws, perms,
-                     covered=lambda p: True)
+    old = U.prepare_trash(ws) / "old"
+    old.write_bytes(b"x" * (2 * MIB))
+    assert U.refusal(f"rm {old}", ws, perms, covered=lambda p: True)
 
 
 def test_overlay_records_do_not_count_toward_the_pre_image_cap(tmp_path,

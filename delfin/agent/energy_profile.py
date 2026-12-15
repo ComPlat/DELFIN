@@ -44,6 +44,12 @@ import textwrap
 from collections import Counter
 from dataclasses import dataclass
 
+from delfin.common.units import (
+    HARTREE_TO_EV,
+    HARTREE_TO_KCAL_MOL,
+    HARTREE_TO_KJ_MOL,
+)
+
 #: Width of one state bar, in units of the spacing between states.
 BAR_WIDTH = 0.5
 #: Bar thickness and connector width, in points.
@@ -118,17 +124,20 @@ def check(pw: Pathway, where: str) -> None:
 # energies from ORCA outputs
 
 #: Hartree in the units an energy profile is drawn in (CODATA 2018).
-HARTREE = {"kcal/mol": 627.5094740631, "kj/mol": 2625.4996394799,
-           "ev": 27.211386245988}
+#: Read from ``delfin.common.units``: the numbers were open-coded here and in
+#: a dozen other modules, which is how two of them drift apart.
+HARTREE = {"kcal/mol": HARTREE_TO_KCAL_MOL, "kj/mol": HARTREE_TO_KJ_MOL,
+           "ev": HARTREE_TO_EV}
 
 _FREQ_BLOCK = "VIBRATIONAL FREQUENCIES"
 
 
-def imaginary_modes(text: str) -> int | None:
-    """Imaginary modes in the LAST frequency block, or ``None`` without one.
+def last_frequency_block(text: str) -> str | None:
+    """The LAST ``VIBRATIONAL FREQUENCIES`` block, up to ``NORMAL MODES``.
 
     Only the last block: a restarted or repeated frequency run prints one
-    block per pass, and counting the whole file counts a TS's mode twice.
+    block per pass, and reading the whole file counts a TS's mode twice.
+    ``None`` without a frequency block.
     """
     at = text.rfind(_FREQ_BLOCK)
     if at < 0:
@@ -137,6 +146,14 @@ def imaginary_modes(text: str) -> int | None:
     end = block.find("NORMAL MODES")
     if end > 0:
         block = block[:end]
+    return block
+
+
+def imaginary_modes(text: str) -> int | None:
+    """Imaginary modes in the LAST frequency block, or ``None`` without one."""
+    block = last_frequency_block(text)
+    if block is None:
+        return None
     return block.count("***imaginary mode***")
 
 

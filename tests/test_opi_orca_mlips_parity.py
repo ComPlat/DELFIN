@@ -19,6 +19,13 @@ pytest.importorskip("opi")
 
 from delfin.mlp_tools.orca_mlips import build_orca_mlips_input  # noqa: E402
 
+
+@pytest.fixture(autouse=True)
+def _no_xtb_found(monkeypatch):
+    """The expected texts were written where no xtb was found: a solvent
+    input then has no ``--xtb-cmd`` (tests/test_orca_mlips_paths_come_from_the_settings.py)."""
+    monkeypatch.setattr("delfin.mlp_tools.orca_mlips.xtb_command", lambda: None)
+
 WATER = (["O", "H", "H"], [[0.0, 0.0, 0.0], [0.757, 0.586, 0.0], [-0.757, 0.586, 0.0]])
 
 CASES = {

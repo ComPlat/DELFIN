@@ -30,14 +30,14 @@ _SECRETS = {
     "KIT_TOOLBOX_API_KEY": "fake-kit", "SOME_SERVICE_TOKEN": "fake-svc",
     "LAB_DB_SECRET": "fake-db",
 }
-_NAMES = sorted(_SECRETS) + ["PLAIN_SETTING"]
+_NAMES = sorted(_SECRETS) + ["DELFIN_PLAIN_SETTING"]
 
 
 @pytest.fixture
 def secrets(monkeypatch):
     for k, v in _SECRETS.items():
         monkeypatch.setenv(k, v)
-    monkeypatch.setenv("PLAIN_SETTING", "kept")
+    monkeypatch.setenv("DELFIN_PLAIN_SETTING", "kept")
 
 
 _PROBE = ("import json, os, sys; "
@@ -69,7 +69,7 @@ def test_an_mcp_server_gets_no_credential_it_did_not_name(secrets, tmp_path):
     seen = _spawn_mcp(tmp_path, {})
     leaked = {k: v for k, v in seen.items() if k in _SECRETS and v}
     assert leaked == {}, leaked
-    assert seen["PLAIN_SETTING"] == "kept"
+    assert seen["DELFIN_PLAIN_SETTING"] == "kept"
 
 
 def test_an_mcp_server_receives_what_its_env_list_names(secrets, tmp_path):
@@ -105,7 +105,7 @@ def test_a_hook_gets_no_credential_it_did_not_name(secrets, tmp_path):
     seen = _hook_env(tmp_path)
     leaked = {k: v for k, v in seen.items() if k in _SECRETS and v}
     assert leaked == {}, leaked
-    assert seen["PLAIN_SETTING"] == "kept"
+    assert seen["DELFIN_PLAIN_SETTING"] == "kept"
 
 
 def test_a_hook_receives_what_its_env_list_names(secrets, tmp_path):

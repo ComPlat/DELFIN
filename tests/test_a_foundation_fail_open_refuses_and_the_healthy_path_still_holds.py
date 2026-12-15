@@ -85,9 +85,15 @@ def test_a_docs_only_branch_is_still_measured_by_the_invariant_suites(tmp_path):
                  ["config", "user.email", "t@example.org"],
                  ["config", "user.name", "t"]):
         subprocess.run(["git", *args], cwd=repo, check=True)
-    # The invariant suites and one enumerator, as files the branch's own
-    # listing holds -- the shape land.consuming_tests intersects against.
-    for rel in (land.INVARIANT_SUITES[0], "tests/test_every_capability_has_a_caller.py"):
+    # The invariant suites and the enumerators, as files the branch's own
+    # listing holds -- the shape land.consuming_tests intersects against. The
+    # third name is one the FLOOR alone selects (measured 2026-12-08: emptying
+    # ``INVARIANT_SUITES`` drops ``tests/test_license_guard.py`` from the
+    # derivation while the two named-for-the-job suites stay, because the
+    # naming convention reaches those), so the assertion below has an input
+    # that fails it.
+    for rel in (land.INVARIANT_SUITES[0], "tests/test_every_capability_has_a_caller.py",
+                "tests/test_license_guard.py"):
         p = repo / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text("def test_placeholder():\n    assert True\n")
@@ -102,31 +108,50 @@ def test_a_docs_only_branch_is_still_measured_by_the_invariant_suites(tmp_path):
     assert tests, ("a docs-only branch selected no test, so the duty that "
                    "measures it would measure nothing")
     assert land.INVARIANT_SUITES[0] in tests, tests
-    # The enumerator reaches the selection through the base's listing, not
-    # through INVARIANT_SUITES, so the two assertions above are two rules and
-    # not a restatement of one. Measured 2026-12-08: patching
-    # ``land.INVARIANT_SUITES`` to () left the enumerator selected, which is
-    # what this second name is here for.
+    # The enumerator reaches the selection through the one derivation's naming
+    # convention, not through INVARIANT_SUITES, so the two assertions above are
+    # two rules and not a restatement of one.
     assert "tests/test_every_capability_has_a_caller.py" in tests, tests
+    assert "tests/test_license_guard.py" in tests, tests
 
     # An assertion that cannot fail is not a test, so name the input that
-    # would make each one fail and check that it does. Measured 2026-12-08 on
-    # this repo: emptying ``INVARIANT_SUITES`` drops the first name from the
-    # selection while the enumerator still arrives -- so the two assertions
-    # above are two rules, and the first one is falsifiable.
+    # would make each one fail and check that it does: the floor-only suite
+    # leaves the selection when the floor is emptied, while the suites the
+    # naming convention reaches stay -- so the floor is one rule and the
+    # convention is another. Measured 2026-12-08 on this repo: emptying the
+    # floor drops ``tests/test_license_guard.py`` and keeps
+    # ``tests/test_the_unmounted_ledger_points_at_live_code.py``, which
+    # "ledger"/"unmounted" select.
+    #
+    # The floor may be READ TWICE on this branch -- as ``land.INVARIANT_SUITES``
+    # (the lander's own re-export, used for its enumerator block) and as the
+    # one derivation's own ``INVARIANT_SUITES`` -- so a measurement of the rule
+    # has to empty every read of it, or it measures the other one. On the base
+    # there is only one read, and ``getattr`` keeps this file green there: the
+    # redundancy itself is reported in scratch/PR.md rather than removed here,
+    # because removing it changes main's own selection and two of its suites
+    # pin that selection.
+    from delfin.agent import pre_pr_check as _guards
+
     saved = land.INVARIANT_SUITES
+    saved_floor = getattr(_guards, "INVARIANT_SUITES", None)
     try:
         land.INVARIANT_SUITES = ()
+        if saved_floor is not None:
+            _guards.INVARIANT_SUITES = ()
         without, _ = land.consuming_tests(repo, "HEAD~1")
     finally:
         land.INVARIANT_SUITES = saved
-    assert land.INVARIANT_SUITES[0] not in without, (
-        "the first assertion cannot fail: the invariant name is selected even "
-        f"with INVARIANT_SUITES emptied, so it is not measuring that rule "
-        f"({sorted(without)})")
-    assert "tests/test_every_capability_has_a_caller.py" in without, (
-        "the enumerator is not independent of INVARIANT_SUITES, so the two "
-        f"assertions restate one rule ({sorted(without)})")
+        if saved_floor is not None:
+            _guards.INVARIANT_SUITES = saved_floor
+    assert "tests/test_license_guard.py" not in without, (
+        "the floor's own name is still selected with the floor emptied, so "
+        f"nothing measures that rule ({sorted(without)})")
+    # The independence of the naming-convention rule from the floor is pinned
+    # where that rule lives (tests/test_the_precheck_runs_ci_s_own_shard.py,
+    # which asserts both halves against the one derivation); asserted here too
+    # it would be red on the base for the base's missing rule rather than for
+    # anything this test measures.
 
     # The caller question, decided by the function F1 changed. The shared
     # scaffold is the shape the duty's own result dict has; only ``tests``

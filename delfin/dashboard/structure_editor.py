@@ -32,6 +32,7 @@ import time
 from pathlib import Path
 
 import ipywidgets as widgets
+from delfin.dashboard.manta_toggles import determinism_dropdown, manta2_rebuild_dropdown
 
 
 from . import climb as _climb
@@ -44,7 +45,9 @@ from . import saddle as _saddle
 from . import scan_profile as _scan_profile
 from . import separate_systems as _separate
 from . import solvents as _solvents
+from . import constructor_preview as _constructor_preview
 from . import under_load as _under_load
+from . import weddell_check as _weddell_check
 
 def _input_processing():
     """Import .input_processing on first use.
@@ -872,14 +875,15 @@ def _manta_gif_src():
     _MANTA_GIF_SRC_CACHE = src
     return src
 
-def _manta_best_env(charge, construction="champion", method="gfn2", rank=True):
+def _manta_best_env(charge, construction="champion", method="gfn2", rank=True, manta2=False):
     """Env for the chosen construction config + GFN2 energy ranking, GFN2 charge
     from the SMILES. construction: 'champion' (full SHIP-31 rich + KAPPA4 reach,
     DEFAULT/maximum richness) | 'builder' (lean core + reach) | 'default' (legacy)."""
     # ONE definition shared with delfin-manta (cli_manta.construction_env): champion
-    # flags, extra env, master switches, rank + charge.  A hand-kept copy here is how
-    # landing 5 once reached the CLI only.
-    return _manta_construction_env(construction, rank=rank, method=method, charge=charge)
+    # flags, extra env, master switches, rank + charge, MANTA2 rebuild.  A hand-kept
+    # copy here is how landing 5 once reached the CLI only.
+    return _manta_construction_env(construction, rank=rank, method=method, charge=charge,
+                                   manta2=manta2)
 
 
 # Power-user knobs (construction / seeds / confs-per-isomer / rank-method /
@@ -896,7 +900,7 @@ _MANTA_OPT_MAP = {'No': -1, 'Top 5': 5, 'Top 10': 10, 'Top 20': 20, 'All': 0}
 
 
 def _manta_button_kwargs(*, rank_sel='No', quality='extreme', seeds=60, max_iso=0,
-                         opt_sel='No', spin='auto', det='On'):
+                         opt_sel='No', spin='auto', det='On', manta2='Off'):
     """MANTA settings row -> keyword arguments of the build (widget-free).
 
     The defaults are the widget defaults, so ``_manta_button_kwargs()`` is exactly
@@ -917,6 +921,8 @@ def _manta_button_kwargs(*, rank_sel='No', quality='extreme', seeds=60, max_iso=
         # Determinism toggle (default On) -> byte-identical, IDENTICAL to the CLI
         # and the development loop (ship = validate).  Off = non-deterministic embed.
         deterministic=(det == 'On'),
+        # MANTA2 rebuild toggle (default Off) -> delfin-manta --manta2-rebuild.
+        manta2_rebuild=(manta2 == 'On'),
         # construction always champion + power-user knobs CLI-only -> pinned here
         **_MANTA_DASH_DEFAULTS,
     )
@@ -930,7 +936,7 @@ from delfin.common.manta_build import optimise_top as _manta_opt_top  # noqa: E4
 def _run_smiles_build(cleaned_data, *, quick, apply_uff, rank=False, quality_mode=None,
                       seeds_override=None, max_isomers=None, opt_topn=None,
                       construction=None, method="gfn2", num_confs=None, collapse=None,
-                      spin="auto", deterministic=True):
+                      spin="auto", deterministic=True, manta2_rebuild=False):
     """The whole SMILES build behind the Convert / Quick / MANTA buttons, without any widget.
 
     Module level so it runs headless: the button worker calls it, and so does the
@@ -953,7 +959,7 @@ def _run_smiles_build(cleaned_data, *, quick, apply_uff, rank=False, quality_mod
     # construction env applies ONLY for MANTA (construction set); the plain
     # convert/build-complex buttons pass construction=None -> unchanged behaviour.
     _best_env = (_manta_best_env(_chg, construction=construction, method=method,
-                                 rank=rank) if construction else {})
+                                 rank=rank, manta2=manta2_rebuild) if construction else {})
     try:
         # MANTA builds the whole string, dots included, exactly as delfin-manta
         # and the development loop do; only Quick and Convert build the parts apart.
@@ -1118,11 +1124,15 @@ class Editor:
         keep = ('mol_output', 'mol_status', 'mol_status_fs', 'manta_button',
                 'manta_settings_row', 'architector_button', 'molsimplify_button',
                 'mace_button', 'rxembed_button', 'molassembler_button',
-                'metallogen_button',
+                'metallogen_button', 'mecobi_button',
+                # The WEDDELL check under the constructors (button, panel).
+                'weddell_check_row',
                 'convert_smiles_button',
                 'convert_smiles_quick_button', 'convert_smiles_uff_button',
                 'isomer_nav_row', 'isomer_label', 'isomer_prev_btn',
                 'isomer_next_btn', 'xyz_copy_btn', 'xyz_copy_status',
+                # The one-line constructor preview shown under the SMILES.
+                'constructor_preview_label',
                 # The way in for a drawing that came from somewhere else --
                 # the Calculations browser hands a kept file over this way.
                 'open_drawing')
@@ -1248,6 +1258,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         return widgets.Layout(width='auto', margin='0')
 
     mol_status = widgets.HTML(value='', layout=_status_layout())
+    # One read-only line under the SMILES: what the chosen constructor will
+    # receive, from ``input_for`` -- empty until a constructor is chosen.
+    constructor_preview_label = _constructor_preview.preview_label()
     mol_status.add_class('delfin-structure-status-over')
     # A second one, kept and written but no longer a member of anything.  It
     # existed because fullscreen relocated the status line by hand and
@@ -21235,6 +21248,15 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 'environment: python -m delfin.installer --install metallogen, or '
                 'DELFIN_METALLOGEN_PYTHON.',
     )
+    mecobi_button = widgets.Button(
+        description='MECOBI', button_style='warning',
+        layout=widgets.Layout(width='150px'),
+        tooltip='MeCoBi (TheFreiLab, MIT): build the complex exactly as its CLI '
+                '"mecobi build --all-isomers" does -- every geometry of the coordination '
+                'number, its own GFN2-xTB relaxation (relax=True as shipped; relax=False for '
+                'construction-only comparisons). Runs in its own environment: python -m '
+                'delfin.installer --install mecobi, or DELFIN_MECOBI_PYTHON.',
+    )
 
     # --- MANTA settings (the 5 keys a user actually needs; MANTA button sits BELOW) ---
     # Power-user knobs are CLI-only and pinned in _MANTA_DASH_DEFAULTS (module level).
@@ -21288,19 +21310,48 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 'GFN2 ground state (parity-correct for open-shell TM). Or FIX it (1=singlet, 2=doublet, '
                 '3=triplet, ...) when you know the state. NOTE: GFN2 spin energetics for TM are '
                 'approximate -> set it explicitly for accuracy.')
-    manta_det = widgets.Dropdown(
-        options=['On', 'Off'], value='On',
-        description='Determinism:', style={'description_width': 'initial'},
-        layout=widgets.Layout(width='160px'),
-        tooltip='DETERMINISTIC construction (DEFAULT On) — byte-identical, reproducible ensemble, '
-                'IDENTICAL to what the CLI and the development loop build (ship = validate). '
-                'Off = non-deterministic embedding (racy frame count; only for exploring extra '
-                'ETKDG variety). Keep On for a stable, reproducible isomer–conformer ensemble.')
+    manta_det = determinism_dropdown()
+    manta_m2 = manta2_rebuild_dropdown()
     manta_settings_row = widgets.VBox([
         widgets.HTML("<b style='color:#1FA9C0'>MANTA settings</b> "
                      "<span style='color:#888;font-size:90%'>— isomer–conformer ensemble</span>"),
-        widgets.HBox([manta_quality, manta_seeds, manta_max_iso, manta_rank, manta_opt, manta_spin, manta_det],
+        widgets.HBox([manta_quality, manta_seeds, manta_max_iso, manta_rank, manta_opt, manta_spin, manta_det,
+                      manta_m2],
                      layout=widgets.Layout(grid_gap='12px', flex_flow='row wrap', align_items='center', width='100%')),
+    ], layout=widgets.Layout(border='1px solid #d0e7ec', padding='8px', margin='4px 0'))
+
+    # --- WEDDELL check: the judge on the structure on screen (and its ensemble) ---
+    # The work is delfin.dashboard.weddell_check, run on a background thread;
+    # the judge itself runs in a child process (delfin.common.weddell_judge).
+    weddell_check_button = widgets.Button(
+        description='WEDDELL CHECK', button_style='',
+        layout=widgets.Layout(width='150px'),
+        tooltip='WEDDELL: judge the structure on screen (realism score, findings with the '
+                'atoms named) and, for a built ensemble with a SMILES, the isomers built '
+                'vs. the Polya count. Read-only: nothing is changed.')
+    weddell_check_button.style.button_color = '#7FB8C8'
+    weddell_check_button.style.font_weight = 'bold'
+    weddell_scope = widgets.Dropdown(
+        options=list(_weddell_check.SCOPES), value='shown', description='Frames:',
+        style={'description_width': 'initial'}, layout=widgets.Layout(width='190px'),
+        tooltip='Shown frame = the structure on screen; All frames = every frame the '
+                'isomer stepper walks (one judge run, longer).')
+    weddell_config = widgets.Dropdown(
+        options=list(_weddell_check.CONFIG_CHOICES), value='default',
+        description='Judge:', style={'description_width': 'initial'},
+        layout=widgets.Layout(width='190px'),
+        tooltip='Default = the judge as installed (as delfin weddell on the command line); '
+                'Paper 2026 = the judge switches of the MANTA/WEDDELL paper '
+                '(delfin/weddell/configs/paper_2026.env).')
+    weddell_smiles = widgets.Text(
+        value='', placeholder='SMILES (empty: the one it was built from)',
+        layout=widgets.Layout(width='320px'))
+    weddell_output = widgets.HTML(value='')
+    weddell_check_row = widgets.VBox([
+        widgets.HBox([weddell_check_button, weddell_scope, weddell_config, weddell_smiles],
+                     layout=widgets.Layout(grid_gap='12px', flex_flow='row wrap',
+                                           align_items='center', width='100%')),
+        weddell_output,
     ], layout=widgets.Layout(border='1px solid #d0e7ec', padding='8px', margin='4px 0'))
 
 
@@ -21340,6 +21391,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 rxembed_button,
                 molassembler_button,
                 metallogen_button,
+                mecobi_button,
                 isomer_prev_btn,
                 isomer_next_btn,
             ],
@@ -22038,7 +22090,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                                  quality_mode=None, seeds_override=None,
                                  max_isomers=None, opt_topn=None, construction=None,
                                  method="gfn2", num_confs=None, collapse=None, spin="auto",
-                                 deterministic: bool = True):
+                                 deterministic: bool = True, manta2_rebuild: bool = False):
         # What is in the box wins whenever it is a SMILES.
         #
         # The quick conversion remembers the SMILES it last built, so that
@@ -22100,7 +22152,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 quality_mode=quality_mode, seeds_override=seeds_override,
                 max_isomers=max_isomers, opt_topn=opt_topn, construction=construction,
                 method=method, num_confs=num_confs, collapse=collapse, spin=spin,
-                deterministic=deterministic)
+                deterministic=deterministic, manta2_rebuild=manta2_rebuild)
 
             schedule_ui_update(
                 _apply_smiles_conversion_result,
@@ -22128,7 +22180,37 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         _start_smiles_conversion(**_manta_button_kwargs(
             rank_sel=manta_rank.value, quality=manta_quality.value,
             seeds=manta_seeds.value, max_iso=manta_max_iso.value,
-            opt_sel=manta_opt.value, spin=manta_spin.value, det=manta_det.value))
+            opt_sel=manta_opt.value, spin=manta_spin.value, det=manta_det.value,
+            manta2=manta_m2.value))
+
+    def handle_weddell_check(button):
+        # Read-only: the structure on screen (and the stepper's ensemble when it
+        # belongs to it) is judged on a thread; the panel shows the answer.
+        shown = coords_widget.value or ''
+        if not shown.strip():
+            weddell_output.value = _weddell_check.check_html(
+                {'error': 'no structure on screen: build or load one first'})
+            return
+        state['weddell_task_id'] = state.get('weddell_task_id', 0) + 1
+        task_id = state['weddell_task_id']
+        request = dict(isomers=list(state.get('isomers') or []),
+                       typed_smiles=weddell_smiles.value,
+                       built_from=(state.get('converted_xyz_cache') or {}).get('smiles'),
+                       scope=weddell_scope.value, config=weddell_config.value)
+        weddell_output.value = "<i style='color:#888'>WEDDELL is judging...</i>"
+
+        def _show_weddell_answer(html_text):
+            if state.get('weddell_task_id') == task_id:
+                weddell_output.value = html_text
+
+        def _judge_in_background():
+            try:
+                result = _weddell_check.run_check(shown, **request)
+            except Exception as exc:              # noqa: BLE001 - shown, not raised
+                result = {'error': f'{type(exc).__name__}: {exc}'}
+            schedule_ui_update(_show_weddell_answer, _weddell_check.check_html(result))
+
+        _start_background(_judge_in_background, 'The WEDDELL check')
 
     def handle_convert_smiles_uff(button):
         _convert_smiles(apply_uff=True)
@@ -22140,7 +22222,12 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         The input is read the way the convert buttons read it, and the result
         goes through the same ``_apply_smiles_conversion_result`` as MANTA's
         manifold, so every frame lands where the other constructors put theirs.
+        Choosing the tool is also when the one-line preview under the SMILES
+        is recomputed -- lazily, on selection, never at tab build time.
         """
+        _constructor_preview.update_preview(
+            constructor_preview_label, tool, (read_input() or ''))
+
         from delfin.common.external_builders import TOOLS as _EXT_TOOLS
         display_name = _EXT_TOOLS[tool]['display']
         typed = (read_input() or '').strip()
@@ -22185,6 +22272,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     def handle_metallogen(button):
         _start_external_build('metallogen')
 
+    def handle_mecobi(button):
+        _start_external_build('mecobi')
+
 
     def _clean_xyz_block(raw_xyz):
         text = (raw_xyz or '').strip()
@@ -22206,12 +22296,14 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     convert_smiles_uff_button.on_click(handle_convert_smiles_uff)
 
     manta_button.on_click(handle_manta)
+    weddell_check_button.on_click(handle_weddell_check)
     architector_button.on_click(handle_architector)
     molsimplify_button.on_click(handle_molsimplify)
     mace_button.on_click(handle_mace)
     rxembed_button.on_click(handle_rxembed)
     molassembler_button.on_click(handle_molassembler)
     metallogen_button.on_click(handle_metallogen)
+    mecobi_button.on_click(handle_mecobi)
 
     isomer_prev_btn.on_click(handle_isomer_prev)
     isomer_next_btn.on_click(handle_isomer_next)

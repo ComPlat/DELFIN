@@ -208,7 +208,10 @@ def test_control_accepts_mace_and_the_pipeline_builds_with_it(tmp_path, monkeypa
     from delfin.workflows import pipeline
 
     assert _as_smiles_converter("mace") == "MACE"
-    assert "smiles_converter=[QUICK|NORMAL|MANTA|ARCHITECTOR|MOLSIMPLIFY|MACE|RXEMBED|MOLASSEMBLER|METALLOGEN]" in TEMPLATE
+    from delfin.common.control_validator import SMILES_CONVERTER_MODES
+
+    # The template offers exactly the one list (and so MACE among it).
+    assert "smiles_converter=[" + "|".join(SMILES_CONVERTER_MODES) + "]" in TEMPLATE
     assert pipeline._resolve_smiles_converter({"smiles_converter": "MACE"}) == "MACE"
 
     calls = []

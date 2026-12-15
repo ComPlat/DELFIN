@@ -53,27 +53,49 @@ def start_ticks(pid) -> Optional[int]:
         return None
 
 
+def boot_epoch() -> Optional[float]:
+    """The moment this machine booted, in seconds since the epoch (None off
+    Linux, or when ``/proc/stat`` cannot be read).
+
+    The ONE reader of ``/proc/stat``'s ``btime`` -- the boot moment, whole
+    seconds -- so the two questions that need it cannot drift apart:
+    :func:`start_epoch` converts a process's start ticks into a date with it,
+    and the swarm tick asks whether a member's log stopped growing BEFORE it
+    (a member the host's reboot ended, not the member's own ending).
+    ``tests/test_one_reader_of_a_process_start_time.py`` refuses a second
+    place that turns ticks into a date; this is the same rule one level down,
+    and the file is named there.
+    """
+    try:
+        for line in Path("/proc/stat").read_text(encoding="utf-8").splitlines():
+            if line.startswith("btime "):
+                return float(int(line.split()[1]))
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
 def start_epoch(pid) -> float | None:
     """When *pid* began, in seconds since the epoch, or None off Linux.
 
     :func:`start_ticks` counted from the boot moment ``btime`` that
-    ``/proc/stat`` names. It is comparable with a ``time.time()`` written
-    down by whoever started the process, which :func:`start_ticks` alone is
-    not: a record that holds only the wall-clock moment of its launch can
-    still tell its own process from a later holder of the same pid. The
-    resolution is one clock tick plus the second ``btime`` is rounded to.
+    ``/proc/stat`` names, which :func:`boot_epoch` is the one reader of. It is
+    comparable with a ``time.time()`` written down by whoever started the
+    process, which :func:`start_ticks` alone is not: a record that holds only
+    the wall-clock moment of its launch can still tell its own process from a
+    later holder of the same pid. The resolution is one clock tick plus the
+    second ``btime`` is rounded to.
     """
     ticks = start_ticks(pid)
     if ticks is None:
         return None
-    try:
-        hz = os.sysconf("SC_CLK_TCK")
-        for line in Path("/proc/stat").read_text(encoding="utf-8").splitlines():
-            if line.startswith("btime "):
-                return int(line.split()[1]) + ticks / float(hz)
-    except (OSError, ValueError, IndexError):
+    boot = boot_epoch()
+    if boot is None:
         return None
-    return None
+    try:
+        return boot + ticks / float(os.sysconf("SC_CLK_TCK"))
+    except (OSError, ValueError):
+        return None
 
 
 def _registered_start_ticks(pid: int) -> Optional[int]:
@@ -100,6 +122,88 @@ def _registered_start_ticks(pid: int) -> Optional[int]:
         return int(ticks) if ticks is not None else None
     except (ValueError, TypeError, ImportError):
         return None
+
+
+def state(pid) -> Optional[str]:
+    """The process state letter of *pid* (``R``, ``S``, ``Z``, ...), or None
+    when ``/proc/<pid>/stat`` cannot be read (hidden, gone, no /proc).
+
+    The ONE reader of that letter, taken from the passage after the LAST
+    closing bracket -- the command name is in brackets and may contain
+    spaces, the reason :func:`start_ticks` counts from there too.
+    """
+    try:
+        stat = Path(f"/proc/{int(pid)}/stat").read_text(encoding="utf-8")
+        return stat[stat.rindex(")") + 1:].split()[0]
+    except (OSError, TypeError, ValueError, IndexError):
+        return None
+
+
+#: State letters of a process that has ended although its number still
+#: answers ``kill(pid, 0)``: ``Z`` an exited child nobody collected yet,
+#: ``X``/``x`` a dead task.
+_ENDED_STATES = frozenset({"Z", "X", "x"})
+
+
+def exited_child(pid) -> bool:
+    """Whether *pid* is THIS process's own exited, uncollected child.
+
+    Asks the kernel with ``waitid(P_PID, pid, WEXITED|WNOWAIT|WNOHANG)``,
+    which reports without collecting: the exit status stays where its
+    owner will read it, so a ``Popen`` waiting for the same child still
+    gets the real code. ``waitpid(pid, WNOHANG)`` would answer the same
+    question and take the status -- measured: a child that exited 3 then
+    answered ``Popen.wait()`` with 0.
+
+    It also answers where ``/proc`` does not: a protected (non-dumpable)
+    process under ``hidepid=invisible`` has no readable ``stat``, and this
+    is the one fact about it that stays. Every other relation to the pid
+    -- a stranger's, a running child of ours, one already collected -- is
+    refused by the kernel with ``ECHILD`` or reported as not exited yet.
+    """
+    try:
+        info = os.waitid(os.P_PID, int(pid),
+                         os.WEXITED | os.WNOWAIT | os.WNOHANG)
+    except (ChildProcessError, AttributeError, TypeError, ValueError):
+        return False
+    except OSError:
+        return False
+    return info is not None
+
+
+def ended(pid) -> bool:
+    """Whether *pid* has ended while its number can still be signalled.
+
+    Two answers, because neither covers the other: the kernel knows its
+    own exited child where ``/proc`` cannot be read (:func:`exited_child`),
+    and the state letter knows an ended process that is not our child
+    (:func:`state`). ``None`` from either is "no answer", never "alive".
+    """
+    return exited_child(pid) or state(pid) in _ENDED_STATES
+
+
+#: How far a process may have begun after the moment written down beside its
+#: pid and still be the one written down: the launcher's ``Popen`` precedes
+#: its ``time.time()``, so the true gap is negative; ``btime`` is a whole
+#: second and the start a clock tick, so the slack covers the rounding.
+BEGAN_SLACK_S = 5.0
+
+
+def began_by(pid, at: float) -> bool:
+    """Whether the process holding ``pid`` now began no later than ``at``
+    (seconds since the epoch, within :data:`BEGAN_SLACK_S`).
+
+    A process that began after the moment a record was written cannot be
+    the process the record names: the number was handed out again. True
+    where the start cannot be read (no /proc), so a host that cannot answer
+    keeps the plain pid check.
+
+    Extracted from ``swarm/wave.py`` (2026-12-11), where it lived beside
+    ``wave.alive``; it reads the start time, and this module is the one
+    reader of that fact -- which is exactly what it decides here.
+    """
+    began = start_epoch(pid)
+    return began is None or began <= float(at) + BEGAN_SLACK_S
 
 
 def process_start(pid: int) -> str:
@@ -151,12 +255,10 @@ def alive(pid, proc_start: str = "", host: str = "") -> Optional[bool]:
     # An exited child retains its PID until the parent waits for it. kill(0)
     # and its start time still succeed, but it can no longer serve a port.
     # A proxy process cannot reap a preview launched by a separate kernel.
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
-        if stat[stat.rindex(")") + 1:].split()[0] in {"Z", "X", "x"}:
-            return False
-    except (OSError, IndexError, ValueError):
-        pass  # No readable procfs: retain the portable identity check below.
+    # The state letter is read in ONE place (:func:`state`); an unreadable
+    # entry leaves None, which falls through to the portable check below.
+    if state(pid) in _ENDED_STATES:
+        return False
     # The number is in use -- by the same process, or by whatever the
     # system handed it to next.
     written = str(proc_start or "")

@@ -627,6 +627,36 @@ def _has_metalloid_donor(smiles) -> bool:
     return False
 
 
+def _manta2_rebuild_filter(isomers, smiles):
+    """DELFIN_MANTA2 (env, default OFF, read at CALL time): the MANTA2 rebuild gate -- thin hook.
+
+    OFF (the default): the MANTA ensemble is returned as it is -- not one byte changes, and the
+    MANTA2 module is NOT even imported.  ON: the substance is delfin.manta.manta2.proto_dg's
+    manta2_rebuild_gate() -- the whole rebuild, its conversion, its metal gate, its fallback and
+    its logging live there, next to rebuild(); this hook is only the environment check and the
+    lazy import, so one place holds the feature and the ensemble path only calls it.  The hook
+    must never raise: a failed rebuild is not allowed to cost the user their manifold."""
+    if os.environ.get("DELFIN_MANTA2", "0") != "1":
+        return isomers
+    try:
+        from delfin.manta.manta2.proto_dg import manta2_rebuild_gate
+    except Exception as _m2_exc:                      # noqa: BLE001
+        logger.debug("MANTA2 rebuild not applied (import failed), keeping MANTA frames: %s", _m2_exc)
+        return isomers
+    try:
+        rebuilt = manta2_rebuild_gate(isomers, smiles)
+    except Exception as _m2_exc:                      # noqa: BLE001
+        logger.debug("MANTA2 rebuild not applied (gate raised), keeping MANTA frames: %s", _m2_exc)
+        return isomers
+    # The finite-coordinate contract (#36) holds for the rebuilt frames too: a
+    # non-finite frame is dropped, and if none is left, MANTA's (finite) frames stay.
+    finite = _filter_nonfinite_isomers(rebuilt)
+    if not finite and isomers:
+        logger.debug("MANTA2 rebuild left no finite frame, keeping MANTA frames")
+        return isomers
+    return finite
+
+
 def smiles_to_xyz_isomers(*args, **kwargs):
     """Public entry point.  Thin wrapper enforcing the finite-coordinate output
     contract (#36) over EVERY return path of the implementation, applying the
@@ -789,10 +819,23 @@ def smiles_to_xyz_isomers(*args, **kwargs):
         from delfin.manta import frame_realism as _frr_mod
         _frr = ((lambda x: _frr_mod.rank_isomers_realism(x, _smi))
                 if (outermost and _frr_mod.rank_enabled()) else (lambda x: x))
+        # --- MANTA2 rebuild (DELFIN_MANTA2, default OFF -> not one byte changes) ----------------
+        # THE SINGLE CONVERGENCE POINT: this wrapper is the one function BOTH the CLI (cli_manta
+        # -> manta_build.build_isomers_isolated -> subprocess) and the dashboard (input_processing
+        # -> manta_build.run_isomers_isolated -> subprocess) run, so one env switch here reaches
+        # both -- the same mechanism the earlier landings used (_CHAMPION_EXTRA_ENV).  On: MANTA
+        # builds exactly as now, and afterwards delfin.manta.manta2 rebuilds the frames by
+        # distance geometry; if the rebuild returns nothing or raises, the MANTA frames are
+        # returned unchanged and the reason is logged.  Off: the identity branch below, as today.
+        # The whole rebuild lives in delfin/manta/manta2/proto_dg.py; this hook only converts and
+        # calls it.  Read at CALL time, so one process can serve both settings in turn.
+        _m2 = (lambda x: _manta2_rebuild_filter(x, _smi)) if outermost else (lambda x: x)
         if isinstance(r, tuple) and len(r) == 2 and isinstance(r[0], list):
-            return _frr(_emir(_rank_emitted_isomers(_coordint_late(_cofix(_sdeclash(_hdeclash(_grank(_pdedup(_clean_gate_filter(_topology_gate_filter(_apply_pi_coplanar_final(_apply_pi_inplane_final(_conf(_coord_integrity_filter(_filter_nonfinite_isomers(r[0])))))))))))))))), r[1]
+            _ens = _frr(_emir(_rank_emitted_isomers(_coordint_late(_cofix(_sdeclash(_hdeclash(_grank(_pdedup(_clean_gate_filter(_topology_gate_filter(_apply_pi_coplanar_final(_apply_pi_inplane_final(_conf(_coord_integrity_filter(_filter_nonfinite_isomers(r[0]))))))))))))))))
+            return _m2(_ens), r[1]
         if isinstance(r, list):
-            return _frr(_emir(_rank_emitted_isomers(_coordint_late(_cofix(_sdeclash(_hdeclash(_grank(_pdedup(_clean_gate_filter(_topology_gate_filter(_apply_pi_coplanar_final(_apply_pi_inplane_final(_conf(_coord_integrity_filter(_filter_nonfinite_isomers(r))))))))))))))))
+            _ens = _frr(_emir(_rank_emitted_isomers(_coordint_late(_cofix(_sdeclash(_hdeclash(_grank(_pdedup(_clean_gate_filter(_topology_gate_filter(_apply_pi_coplanar_final(_apply_pi_inplane_final(_conf(_coord_integrity_filter(_filter_nonfinite_isomers(r))))))))))))))))
+            return _m2(_ens)
         return r
     finally:
         if outermost:
@@ -4813,9 +4856,12 @@ def smiles_to_xyz_mace(smiles: str) -> Tuple[Optional[str], Optional[str]]:
 def smiles_to_xyz_rxembed(smiles: str) -> Tuple[Optional[str], Optional[str]]:
     """Convert a SMILES to XYZ using rxembed (first frame).
 
-    Same shared build as the dashboard's RXEMBED button: ``rx.embed(rx.isomers(smiles))``
-    (every isomer on rxembed's default polyhedron), in rxembed's own environment
-    (``DELFIN_RXEMBED_PYTHON``, or the one the installer built).  The first frame is the
+    Same shared build as the dashboard's RXEMBED button, in rxembed's own
+    environment (``DELFIN_RXEMBED_PYTHON``, or the one the installer built).
+    ``build_frames`` applies the best-input rule
+    (``delfin.common.constructor_inputs.input_for``): rxembed builds the dative
+    form of DELFIN's split, strictly the same molecule as the SMILES, on every
+    polyhedron of its register for the site count.  The first frame is the
     first conformer of the first species rxembed lists.
     """
     from delfin.common.external_builders import build_first_xyz
@@ -4825,10 +4871,13 @@ def smiles_to_xyz_rxembed(smiles: str) -> Tuple[Optional[str], Optional[str]]:
 def smiles_to_xyz_molassembler(smiles: str) -> Tuple[Optional[str], Optional[str]]:
     """Convert a SMILES to XYZ using Molassembler (first frame).
 
-    Same shared build as the dashboard's MOLASSEMBLER button: every stereoisomer,
-    ten distance-geometry conformers each, in Molassembler's own environment
-    (``DELFIN_MOLASSEMBLER_PYTHON``).  Dative bonds (``->``) cannot be read by
-    Molassembler; such a SMILES is an error, never another builder.
+    Same shared build as the dashboard's MOLASSEMBLER button: every stereoisomer
+    of every shape combination per metal centre, ten distance-geometry
+    conformers each, in Molassembler's own environment
+    (``DELFIN_MOLASSEMBLER_PYTHON``).  Molassembler's reader has no dative bond;
+    ``build_frames`` writes a SMILES with arrows charge-separated first
+    (``delfin.common.constructor_inputs.input_for``).  The first frame is the
+    first conformer of the first isomer of the shape Molassembler infers.
     """
     from delfin.common.external_builders import build_first_xyz
     return build_first_xyz('molassembler', smiles)
@@ -4844,6 +4893,59 @@ def smiles_to_xyz_metallogen(smiles: str) -> Tuple[Optional[str], Optional[str]]
     """
     from delfin.common.external_builders import build_first_xyz
     return build_first_xyz('metallogen', smiles)
+
+
+def smiles_to_xyz_mecobi(smiles: str, relax: bool = True) -> Tuple[Optional[str], Optional[str]]:
+    """Convert a metal-complex SMILES to XYZ using MeCoBi (first frame).
+
+    Same shared build as the dashboard's MECOBI button, in MeCoBi's own
+    environment (``DELFIN_MECOBI_PYTHON``, or the one the installer built):
+    every geometry MeCoBi offers for the coordination number, all isomers, as
+    its CLI ``mecobi build --all-isomers`` builds them from DELFIN's split.
+    With *relax* (the default, MeCoBi as shipped; CONTROL ``MECOBI_RELAX=yes``)
+    each structure is relaxed with its own GFN2-xTB and the first frame is the
+    one of lowest GFN2-xTB energy; ``relax=False`` (``MECOBI_RELAX=no``, for
+    construction-only comparisons) gives no energies, and the first frame is
+    the first isomer of MeCoBi's default geometry.
+    """
+    from delfin.common.external_builders import build_first_xyz
+    if relax:
+        return build_first_xyz('mecobi', smiles)
+    return build_first_xyz('mecobi', smiles, options={'relax': False})
+
+
+#: Converter mode -> the function that builds it with an external constructor (first
+#: frame).  The one table for CONTROL and the pipeline block (delfin.workflows.pipeline.
+#: build_smiles_geometry) and the thermodynamics workflow; QUICK, NORMAL and MANTA are
+#: DELFIN's own and are dispatched there.  Every other mode of
+#: delfin.common.control_validator.SMILES_CONVERTER_MODES must be a key here (pinned by
+#: tests/test_one_converter_list_everywhere.py).
+CONSTRUCTOR_BUILDS = {
+    'ARCHITECTOR': 'smiles_to_xyz_architector',
+    'MOLSIMPLIFY': 'smiles_to_xyz_molsimplify',
+    'MACE': 'smiles_to_xyz_mace',
+    'RXEMBED': 'smiles_to_xyz_rxembed',
+    'MOLASSEMBLER': 'smiles_to_xyz_molassembler',
+    'METALLOGEN': 'smiles_to_xyz_metallogen',
+    'MECOBI': 'smiles_to_xyz_mecobi',
+}
+
+
+def smiles_to_xyz_with(mode: str, smiles: str,
+                       config: Optional[Dict[str, Any]] = None) -> Tuple[Optional[str], Optional[str]]:
+    """Build *smiles* with the external constructor of converter *mode* (first frame).
+
+    *config* is the run's CONTROL; the one constructor option it carries is
+    ``MECOBI_RELAX`` (yes, the default: MeCoBi as shipped; no: without its
+    relaxation).  The function is looked up when called, so a test that
+    replaces one of them is seen.
+    """
+    build = globals()[CONSTRUCTOR_BUILDS[mode]]
+    if mode == 'MECOBI':
+        relax = str((config or {}).get('MECOBI_RELAX', 'yes') or 'yes').strip().lower()
+        if relax in ('no', 'false', '0', 'off'):
+            return build(smiles, relax=False)
+    return build(smiles)
 
 
 # ---------------------------------------------------------------------------
