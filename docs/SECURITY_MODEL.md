@@ -1599,7 +1599,7 @@ Seatbelt, foreground and background -- and one event says why; the way
 out is a mode that asks or a workspace that does not hold a store. A store
 that is a link elsewhere is masked at its target only when that target is
 this account's own path in its home and no `CAGE_READABLE` file; otherwise
-(`~/.codex -> /usr`) nothing is masked for it, one event names the link,
+(`~/.codex -> /usr`) nothing is masked for it, one event (`store_link_unmasked`) names the link,
 and the read gate alone holds it. A store list that cannot be built refuses the command with one
 `isolation_missing` event; so does an account for which no home is found.
 Under Landlock the stores outside the write roots are hidden the same way

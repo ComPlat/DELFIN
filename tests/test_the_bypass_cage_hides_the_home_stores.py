@@ -227,6 +227,10 @@ def test_a_store_linked_out_of_the_home_hides_nothing_there(scene):
         assert "workspace data" in str(result.get("stdout")), result
     said = [e for e in SE.recent(50) if ".weechat" in e.detail]
     assert len(said) == 1 and not said[0].blocked, said
+    # Named for what it is: one link is not hidden; the cage is active.
+    assert said[0].kind == "store_link_unmasked", said
+    assert "NOT active" not in SE._KINDS[said[0].kind][1]
+    assert _events_of("isolation_missing") == 0
     link(".irssi", scene.ws / "linked")
     SE.clear()
     result = _run(scene, "cat linked/data.txt")
@@ -684,8 +688,9 @@ def test_what_a_mask_holds_while_the_host_changes_the_store(scene):
     host changes three masked stores while one command sleeps: a file
     rewritten in place and a file created inside a masked directory stay
     hidden; a file REPLACED by an atomic rename (how editors and most
-    programs save) is a new inode beside the mount and may be read. Where
-    this kernel shows that read, the document must say so."""
+    programs save) is a new inode beside the mount and may be read
+    (printed, not asserted: it depends on the kernel). The security model
+    states that residual, whatever this host shows."""
     import threading
     home = scene.home
     for name in (".my.cnf", ".mylogin.cnf"):
@@ -711,6 +716,9 @@ def test_what_a_mask_holds_while_the_host_changes_the_store(scene):
     finally:
         timer.join()
     out = json.dumps(result)
+    doc = " ".join((Path(A.__file__).parents[2] / "docs"
+                    / "SECURITY_MODEL.md").read_text().split())
+    assert "replaced by an atomic rename" in doc
     assert not fresh.exists(), "the host change did not happen"
     assert "ran-7414" in out, out
     assert STORE not in out, out
@@ -718,10 +726,6 @@ def test_what_a_mask_holds_while_the_host_changes_the_store(scene):
     assert "CREATED-7413" not in out, out        # inside a masked directory
     renamed = "RENAMED-IN-7411" in out
     print(f"a store replaced by rename mid-command was read: {renamed}")
-    doc = " ".join((Path(A.__file__).parents[2] / "docs"
-                    / "SECURITY_MODEL.md").read_text().split())
-    if renamed:
-        assert "replaced by an atomic rename" in doc
 
 
 # --- function: ordinary work keeps running -------------------------------------

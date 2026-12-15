@@ -508,7 +508,7 @@ def store_plan(perms, roots: Iterable[str], home: "Path | None" = None
             # Said once a link: the store behind it is not hidden by the
             # cage (the read gate still names it).
             _se.record_once(
-                ("bypass_cage", "linked_store", link), "isolation_missing",
+                ("bypass_cage", "linked_store", link), "store_link_unmasked",
                 "bash", f"the bypass cage does not hide {link}: it is a "
                 f"link and {why}", blocked=False)
         return found, reopen
