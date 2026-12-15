@@ -389,3 +389,48 @@ def test_a_note_cannot_forge_the_briefs_own_lines(waves):
     # The surrounding task line itself still appears (the member's own task).
     assert "Your task was:" in brief
     assert "\nRULES:" not in log.replace("| > ", "| ")
+
+
+def test_a_second_note_to_an_already_queued_member_is_refused(waves):
+    """A member already on the resume queue carries one note. A second note
+    must be refused with "already queued" rather than answer sent for a text
+    that is dropped or overwrites the first; the queued note is untouched.
+    Red on the base, where the second note answers sent and the queue keeps
+    the first text (or replaces it)."""
+    # runP/a2 is on provider "prov", which will be capped to one live member.
+    out_p = M.h_start("runP", [_task("a2", "done", provider="prov")],
+                      str(waves["repo"]), stages_on=False)
+    assert '"error"' not in out_p, out_p
+    _wait_ended("runP", "a2")
+    waves["cfg"]["cfg"] = dict(waves["cfg"]["cfg"], provider_caps={"prov": 1})
+    out = json.loads(M.h_start(
+        "runQ", [_task("keeper", "sleep:60 done", provider="prov")],
+        str(waves["repo"]), stages_on=False))
+    assert '"error"' not in out, out
+    # Wait for the keeper to be live (it holds the one provider place).
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        a = wave.load_state("runQ")["agents"].get("keeper")
+        if a and wave.alive(a["pid"]):
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("keeper never started")
+
+    # First note is queued because the provider is at its cap.
+    first = M.h_note("runP", "a2", "FIRST-NOTE")
+    first_obj = json.loads(first)
+    assert first_obj.get("queued"), first_obj
+    assert wave.resume_queued("runP", "a2")
+    queued_before = [e for e in wave.resume_queue()
+                     if e.get("run") == "runP" and e.get("id") == "a2"]
+    assert len(queued_before) == 1 and queued_before[0].get("note") == "FIRST-NOTE", queued_before
+
+    second = json.loads(M.h_note("runP", "a2", "SECOND-NOTE"))
+    assert "error" in second, (
+        "a second note to an already-queued member was accepted: " + json.dumps(second))
+    assert "already queued" in str(second["error"]).lower(), second
+    queued_after = [e for e in wave.resume_queue()
+                    if e.get("run") == "runP" and e.get("id") == "a2"]
+    assert [e.get("note") for e in queued_after] == ["FIRST-NOTE"], queued_after
+    wave.stop("runQ", "keeper")

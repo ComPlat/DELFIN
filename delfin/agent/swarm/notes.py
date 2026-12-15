@@ -144,6 +144,15 @@ def note(run: str, tid: str, text: str, *, fresh: bool = False,
             "member session, so the note was not queued anywhere. It reaches "
             "the member when it ends and is resumed, or stop it first with "
             "`wave stop`")
+    if wave.resume_queued(run, tid):
+        # The queued entry carries the note it was queued with; a second note
+        # would either be dropped (the old note runs) or silently overwrite
+        # the first. Say so instead of answering sent for a text that waits
+        # behind the entry already there.
+        raise NoteRefused(
+            f"{run}/{tid} is already queued for a resume: its queued note is "
+            "the one that will be delivered, so this note was not added. "
+            "Wait for the queue to launch it, or withdraw it first")
     got = wave.resume(run, tid, body, fresh=fresh, after_stop=after_stop,
                       wait_for_room=False)
     got = got if isinstance(got, dict) else {}
