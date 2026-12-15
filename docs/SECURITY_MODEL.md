@@ -1562,6 +1562,34 @@ part that cannot be built (a secret name on a fifo, a failing list) raises
 `CageIncomplete`, and the command is refused with one `isolation_missing`
 event (`bypass_cage.refusal`) instead of running with its secrets open.
 
+The home's credential stores are hidden as well (`bypass_cage.home_stores`,
+from `unasked_read_kept.cage_masked`): every existing entry of the read
+gate's kept home list (`HOME_KEPT`: histories, the token files of other
+tools, browser, mail and chat profiles, keyrings) and every top-level home
+entry named like `NAME_KEPT` (`.bash_history`, `id_rsa*`), in each home of
+the account. Measured with both layers on before this, 82 of the 657
+spellings of the review batteries read such a file past the read gate
+(`echo 'cat ~/.bash_histor?' | sh`). Left readable, by decision, is only
+`unasked_read_kept.CAGE_READABLE`: the shell start-up files (a login shell
+a command starts reads them), the configuration of git, pip, conda and the
+other package managers, the display cookie, and DELFIN's own state (its
+credential store, pairing state and approval codes are masked by every
+cage). The list is pinned in
+`tests/test_the_bypass_cage_hides_the_home_stores.py`; a new kept entry is
+hidden unless it is added there. A store that is, or holds, a home or a
+workspace root is not masked (the mask would hide the place the command
+works in). A store list that cannot be built refuses the command with one
+`isolation_missing` event. Under Landlock the stores outside the write
+roots are hidden the same way (`bypass_cage.landlock_hides`); Seatbelt
+does not hide them. Not held by a mount, and so still a question for the
+read gate alone: the `CAGE_READABLE` files, a secret-named file below the
+home's top level or elsewhere outside the roots (the disk is not
+enumerated per command), the system list (`SYSTEM_KEPT`) and other
+accounts' homes (left to the host's file modes).
+`tests/test_the_review_batteries_are_held_by_the_cage_alone.py` executes
+every spelling of the shell-gate review batteries with the text gates off
+and with both layers, and judges each by its effect.
+
 Landlock and Seatbelt cannot hide a path inside a write root without
 breaking every new file there. Where the workspace holds such secrets or
 configuration, a bypass start runs in `default` (`isolation_posture`,

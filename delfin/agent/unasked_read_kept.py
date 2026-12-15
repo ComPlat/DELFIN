@@ -11,9 +11,17 @@ system's key material, DELFIN's own state, and every other account's home.
 
 A path on this list is not forbidden: it falls back to the rule of every
 other mode (the dialog, or a refusal with nobody to ask), and the user's
-allow rules (``permission_rules``) still answer it. The cage masks and the
-workspace deny globs are deliberately left as they are -- masking a shell's
-rc file or a tool's token would cost legitimate commands their function.
+allow rules (``permission_rules``) still answer it.
+
+The read gate judges the command's text, and a spelling it does not follow
+(``echo 'cat ~/.bash_histor?' | sh``) read every file of this list
+(measured through the real tool call, text gates on). So in
+``bypassPermissions`` the cage hides the part of the home list that is a
+credential store, a profile or a history (:func:`cage_masked`); only
+:data:`CAGE_READABLE` -- shell start-up files, the configuration of git and
+the package managers, DELFIN's own state -- stays readable, because the
+programs of ordinary work read those files themselves. The system list and
+other accounts' homes are left to the file modes of the host.
 
 Input of :func:`kept`: a resolved absolute path. Output: True when the
 path, or a directory above it, is on the list. Fails closed.
@@ -104,6 +112,35 @@ SYSTEM_KEPT: tuple[str, ...] = (
     "/etc/ldap.secret", "/etc/nslcd.conf", "/etc/slurm/slurmdbd.conf",
 )
 
+
+#: The part of :data:`HOME_KEPT` a bypass cage leaves READABLE, as exact
+#: home-relative paths: files a program of ordinary work reads to do its
+#: job, so hiding them costs function. The read gate still refuses a
+#: command that names one; a spelling the gate does not follow reads it.
+#: Everything else under :data:`HOME_KEPT`, and a top-level home entry
+#: named like :data:`NAME_KEPT`, is a credential store, a profile or a
+#: history: :func:`cage_masked` lists it and the bypass cage hides it,
+#: like ``sandbox._HOME_SECRET_DIRS`` (which already hides ``.netrc``,
+#: ``.aws`` or ``.npmrc`` from the tools that would use them).
+CAGE_READABLE: tuple[str, ...] = (
+    # Shell start-up files: a login or interactive shell a command starts
+    # (``bash -lc``, a job script) reads them. Their backups are masked.
+    ".bashrc", ".bash_profile", ".bash_login", ".bash_logout",
+    ".bash_aliases", ".profile", ".zshrc", ".zshenv", ".zprofile",
+    ".zlogin", ".zlogout", ".kshrc", ".cshrc", ".tcshrc", ".config/fish",
+    ".config/zsh",
+    # Configuration of git, the package managers, the downloaders and the
+    # notebook tools (an index URL, a proxy, an identity).
+    ".gitconfig", ".config/git", ".condarc", ".config/pip", ".pip",
+    ".curlrc", ".wgetrc", ".yarnrc.yml", ".m2/settings.xml",
+    ".gradle/gradle.properties", ".terraformrc", ".jupyter", ".ipython",
+    # The display's cookie: a plotting program opens a window with it.
+    ".Xauthority", ".ICEauthority",
+    # DELFIN's own state: a command runs DELFIN's workflows, which read
+    # its settings. The credential store, the pairing state and the
+    # approval codes in it are masked by every cage (``sandbox``).
+    ".delfin", ".delfin-swarm", "delfin-swarm/ops", ".local/share/delfin",
+)
 
 #: Entries a directory may hold before the walk stops and refuses.
 WALK_LIMIT = 5000
@@ -219,3 +256,49 @@ def holds_kept(path: Path, secret_names: tuple[str, ...] = ()) -> bool:
 
 
 _NAME_RE = re.compile("|".join(fnmatch.translate(g) for g in NAME_KEPT))
+
+
+def cage_masked(homes=None, bound=()) -> list[str]:
+    """The credential stores, profiles and histories a bypass cage hides.
+
+    Input: the account's homes (default :func:`own_homes`) and ``bound``,
+    the directories the cage binds writable. Output: the resolved path of
+    every existing entry a :data:`HOME_KEPT` pattern names under a home
+    that is not in :data:`CAGE_READABLE`, and of every top-level home entry
+    named like :data:`NAME_KEPT`, once each. A path that is, or holds, a
+    home or a bound directory is left out: a mask there would hide the
+    place the command works in, which the user granted. A home that does
+    not exist adds nothing; one that cannot be listed raises ``OSError``
+    (the cage builder refuses the command).
+    """
+    import glob
+    homes = list(dict.fromkeys(
+        os.path.realpath(str(h))
+        for h in (own_homes() if homes is None else homes)))
+    keep = [os.path.realpath(str(p)) for p in (*bound, *homes)]
+    readable = frozenset(CAGE_READABLE)
+    out: list[str] = []
+
+    def add(path: str) -> None:
+        real = os.path.realpath(path)
+        if real in out or not os.path.lexists(real):
+            return
+        below = real.rstrip("/") + "/"
+        if any(k == real or k.startswith(below) for k in keep):
+            return
+        out.append(real)
+
+    for home in homes:
+        if not os.path.isdir(home):
+            continue
+        base = glob.escape(home)
+        for entry in HOME_KEPT:
+            for hit in glob.glob(os.path.join(base, entry)):
+                rel = os.path.relpath(hit, home).replace(os.sep, "/")
+                if rel not in readable:
+                    add(hit)
+        with os.scandir(home) as it:
+            for e in it:
+                if _NAME_RE.match(e.name):
+                    add(e.path)
+    return out

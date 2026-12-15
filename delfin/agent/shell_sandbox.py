@@ -427,6 +427,12 @@ def _landlock_argv(plain: list[str], perms, extra_write=(), *,
         argv += ["--write", r]
     for h in _landlock_hide_paths(write_roots + [_private_tmp_dir()]):
         argv += ["--hide", h]
+    # Bypass: the home credential stores, profiles and histories too. A
+    # list that cannot be built raises (bypass_cage.CageIncomplete): the
+    # command does not start rather than start with them readable.
+    from . import bypass_cage as _bypass_cage
+    for h in _bypass_cage.landlock_hides(perms, write_roots):
+        argv += ["--hide", h]
     # git's hooks would run on the user's next git command. bubblewrap and
     # Seatbelt keep them readable-but-not-writable for free; Landlock cannot
     # carve a subpath out of a writable tree without also blocking the new
