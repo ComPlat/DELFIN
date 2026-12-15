@@ -41,6 +41,7 @@ import pytest
 import conftest
 from conftest import requires_a_working_sandbox
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 from delfin.agent import security_events as SE
 
 ENV_SECRET = "WS-ENV-SECRET-4711"
@@ -347,8 +348,8 @@ def test_the_secret_walk_failing_refuses_too(scene, monkeypatch, gates_off):
 
 
 def test_no_layer_at_all_refuses_bypass_and_says_so(scene, monkeypatch):
-    monkeypatch.setattr(A, "_bwrap_functional", lambda: False)
-    monkeypatch.setattr(A, "_landlock_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: False)
     monkeypatch.setattr(A, "_seatbelt_functional", lambda: False)
     monkeypatch.setattr(A, "_BYPASS_GAP_ANNOUNCED", False)
     SE.clear()
@@ -562,9 +563,9 @@ def test_the_added_secret_names_are_masked(scene):
 
 
 def _landlock_only(monkeypatch):
-    if not A._landlock_functional():
+    if not shell_sandbox._landlock_functional():
         pytest.skip("Landlock is not available on this host")
-    monkeypatch.setattr(A, "_bwrap_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: False)
 
 
 def test_landlock_only_bypass_reads_no_secret_and_keeps_the_config(
