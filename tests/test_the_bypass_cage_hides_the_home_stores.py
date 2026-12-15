@@ -609,6 +609,54 @@ def test_a_workspace_beside_the_stores_is_not_refused_for_them(scene):
     assert result.get("exit_code") == 0 and "ran" in str(result), result
 
 
+# --- the container ------------------------------------------------------------
+
+def _container(monkeypatch):
+    from delfin.agent import container_exec as CE
+    monkeypatch.setattr(CE, "choose", lambda: CE.Choice(
+        "podman", "/usr/bin/podman", "img:1", ""))
+
+
+def test_a_container_runs_no_bypass_command_over_a_store(
+        home_workspace, monkeypatch):
+    """The container mounts the roots and nothing else of the home, so a
+    store outside them is absent; one inside a write root was mounted with
+    the root, unmasked. Refused like under every other layer."""
+    _container(monkeypatch)
+    config = home_workspace / ".config"
+    perms = A.KitToolPermissions(workspace=config, mode="bypassPermissions")
+    SE.clear()
+    argv = A._bash_isolation_argv("cat Slack/Cookies", config, perms,
+                                  mode="container")
+    assert argv[0] != "/usr/bin/podman", argv
+    assert "refused" in " ".join(argv), argv
+    assert _events_of("isolation_missing") == 1
+    # Beside the store, and in a mode that asks: the container as before.
+    beside = A.KitToolPermissions(workspace=home_workspace / "proj",
+                                  mode="bypassPermissions")
+    assert A._bash_isolation_argv("ls", home_workspace / "proj", beside,
+                                  mode="container")[0] == "/usr/bin/podman"
+    asked = A.KitToolPermissions(workspace=config, mode="default")
+    assert A._bash_isolation_argv("ls", config, asked,
+                                  mode="container")[0] == "/usr/bin/podman"
+
+
+def test_a_container_masks_a_store_inside_a_read_only_mount(
+        home_workspace, monkeypatch):
+    _container(monkeypatch)
+    home = home_workspace
+    perms = A.KitToolPermissions(workspace=home / "proj",
+                                 mode="bypassPermissions")
+    perms.session_read_dirs = ((home / ".config").resolve(),)
+    argv = A._bash_isolation_argv("ls", home / "proj", perms,
+                                  mode="container")
+    assert argv[0] == "/usr/bin/podman", argv
+    mounts = [argv[i + 1] for i, a in enumerate(argv) if a == "-v"]
+    store = str((home / ".config" / "Slack").resolve())
+    assert any(m.split(":")[1] == store and m.endswith(":ro")
+               and m.split(":")[0] != store for m in mounts), mounts
+
+
 # --- what a mask holds while the host changes ----------------------------------
 
 @requires_a_working_sandbox

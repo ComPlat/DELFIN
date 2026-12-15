@@ -1603,7 +1603,12 @@ this account's own path in its home and no `CAGE_READABLE` file; otherwise
 and the read gate alone holds it. A store list that cannot be built refuses the command with one
 `isolation_missing` event; so does an account for which no home is found.
 Under Landlock the stores outside the write roots are hidden the same way
-(`bypass_cage.landlock_hides`).
+(`bypass_cage.landlock_hides`). A container (`container_exec`) mounts the
+roots and nothing else of the home; a store inside a write root refuses
+the command there too, and one inside a read-only mount is masked. This
+path is tested on the built argv only: no container runtime was available
+where it was written. The workspace secret files (`secret_paths`) are not
+masked in a container.
 Seatbelt does not hide the stores outside the roots. Not held by a mount, and so still a question for the
 read gate alone: the `CAGE_READABLE` files, a secret-named file below the
 home's top level or elsewhere outside the roots (the disk is not
