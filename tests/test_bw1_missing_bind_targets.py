@@ -78,7 +78,7 @@ def _run(argv):
     return out
 
 
-@pytest.mark.skipif(not getattr(A, "_process_cage_enabled", bool)(),
+@pytest.mark.skipif(not shell_sandbox._process_cage_enabled(),
                     reason="process cage disabled")
 class TestCageRunsWhenMaskTargetVanishes:
     @requires_a_working_sandbox
