@@ -683,7 +683,7 @@ def caps_room(provider: str, cfg: dict | None = None,
 #: (``resume``'s and ``_launch_resume``'s unlink). One tuple, so the two
 #: places that clear them and ``wave.status`` cannot disagree about the set.
 HOLD_MARKERS = ("endpoint_failed", "no_deliverable", "dirty", "start_failed",
-                "undelivered")
+                "undelivered", "held")
 
 
 def _resume_queue_path() -> Path:

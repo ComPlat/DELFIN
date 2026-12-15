@@ -42,7 +42,7 @@ _STAGE_MARKS = ("asked", "realrun", "realrun_read_pending", "realrun_refused",
                 "dirty", "dirty_resumed", "deliverable_asked", "no_deliverable",
                 "empty_resumed", "integrator_empty", "error_resumes",
                 "start_retried", "start_failed", "endpoint_failed", "undelivered",
-                "landtest_asked", "landtest_running", "landtest_done",
+                "held", "landtest_asked", "landtest_running", "landtest_done",
                 "landtest_failed", "landtest_seen")
 
 #: The ``(kind, id)`` of one run's events, in the order they were written. One
@@ -150,6 +150,10 @@ def _has_next_step(tid: str, d: Path, marks: set, res: dict) -> str:
         # with no commit. ``final_guard`` owns it; a person or the
         # mass-failure alarm decides whether it goes on.
         return "held as undelivered"
+    if "held" in marks:
+        # The land stage's own hold (``<tid>.held``, land_hold): a held lander
+        # waits on a person, and its hold is a step the stage stopped at.
+        return "held on its self-check"
     if "no_deliverable" in marks or "empty_resumed" in marks:
         return "held after its one resume"      # no_deliverable / integrator-empty
     if "dirty_resumed" in marks:
