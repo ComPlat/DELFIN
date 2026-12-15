@@ -352,3 +352,23 @@ def test_a_clean_result_ends_the_hold_and_records_the_release(held):
     assert len(released) == 1, (
         f"{len(released)} release events for one hold that ended; the end of a "
         f"hold is recorded once, so a person can see it ended")
+
+
+def test_only_the_clock_seam_moves_and_the_deadline_still_fires(held, monkeypatch):
+    """RED if ``_now`` ignores its seam and falls through to ``time.time()``.
+
+    The fixture above moves ``stages._now`` and ``time.time`` to the SAME
+    clock, so a ``_now`` that dropped the seam branch would read the same fake
+    time and no assertion would notice. Here only the seam advances: the
+    ``time`` module is frozen at the start. A ``_now`` that honours the seam
+    ages the hold 7 h and reaches a person; one that falls through to
+    ``time.time()`` sees age 0 and says nothing.
+    """
+    frozen = held.clock[0]
+    monkeypatch.setattr(stages.time, "time", lambda: frozen)
+    _tick(held)
+    assert held.marker().exists(), "the hold is recorded"
+    items = _attention_items(held.home)
+    assert len(items) == 1, (
+        f"{len(items)} attention items; the stage clock seam moved 7 h and the "
+        f"hold outlived the 6 h deadline")
