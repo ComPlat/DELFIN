@@ -413,11 +413,13 @@ def test_a_widening_kind_is_never_a_self_started_repair(world, kind):
 def test_every_declared_kind_is_accepted_and_nothing_else_is(world):
     """Each kind in ``KINDS`` is stored; a kind outside it is refused by name.
 
-    RED on the base for the module's absence; it is what dropping an element
-    from ``KINDS`` turned on.
+    The five names are written out, not read from the constant: a test that
+    iterates ``KINDS`` shrinks with a mutant that drops an element from it,
+    and so measures nothing. RED on the base for the module's absence.
     """
-    for kind in proposal.KINDS:
-        _write_request(world["wt"], kind=kind, question=f"a {kind} question")
+    for kind in ("capability", "scope", "design", "conflict", "access"):
+        _write_request(world["wt"], kind=kind, question=f"a {kind} question",
+                       options=[], recommendation="")
         got = proposal.request("r1", "m1", world["wt"])
         assert "error" not in got, (kind, got)
         proposal._release("r1", "m1")
@@ -425,6 +427,23 @@ def test_every_declared_kind_is_accepted_and_nothing_else_is(world):
     _write_request(world["wt"], kind="not-a-kind")
     refused = proposal.request("r1", "m1", world["wt"])
     assert "not one of" in refused["error"], refused
+
+
+@pytest.mark.parametrize("round_no,may_run", [(2, True), (3, False)])
+def test_the_round_limit_is_two_and_the_third_is_a_persons(world, round_no, may_run):
+    """Two rounds run by themselves; the third is refused with its number said.
+
+    Written as the boundary pair, so ``>`` turned into ``>=`` fails the
+    round-2 side. RED on the base for the module's absence.
+    """
+    why = proposal.beyond_own_task(
+        {"round": round_no, "findings": [{"file": "pkg/core.py", "line": 1}],
+         "paths": ["pkg/core.py"]},
+        ["pkg/core.py"])
+    if may_run:
+        assert why is None, why
+    else:
+        assert why is not None and "past the 2" in why, why
 
 
 def test_no_findings_is_not_a_concrete_repair(world):
