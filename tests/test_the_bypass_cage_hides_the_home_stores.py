@@ -238,6 +238,35 @@ def test_a_store_list_that_cannot_be_built_refuses_with_one_event(
         (e.kind, e.detail) for e in SE.recent(20)]
 
 
+def test_an_account_with_no_home_to_list_is_a_cage_that_cannot_be_built(
+        tmp_path, monkeypatch):
+    """No home found is a failed lookup, not an account without stores."""
+    monkeypatch.setattr(K, "own_homes", lambda: [])
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    perms = A.KitToolPermissions(workspace=ws, mode="bypassPermissions")
+    with pytest.raises(bypass_cage.CageIncomplete):
+        bypass_cage.home_stores(perms, [str(ws)])
+    with pytest.raises(bypass_cage.CageIncomplete):
+        bypass_cage.home_stores(perms, [str(ws)], tmp_path)
+    with pytest.raises(bypass_cage.CageIncomplete):
+        bypass_cage.landlock_hides(perms, [str(ws)])
+    with pytest.raises(bypass_cage.CageIncomplete):
+        bypass_cage.unheld_by_layer(perms, [str(ws)])
+
+
+@requires_a_working_sandbox
+def test_no_home_to_list_refuses_the_command_with_one_event(
+        scene, monkeypatch):
+    monkeypatch.setattr(K, "own_homes", lambda: [])
+    SE.clear()
+    result = _run(scene, "echo ran > ran.txt")
+    assert not (scene.ws / "ran.txt").exists(), result
+    assert "refused" in json.dumps(result), result
+    assert _events_of("isolation_missing") == 1, [
+        (e.kind, e.detail) for e in SE.recent(20)]
+
+
 def test_no_layer_at_all_runs_no_bypass_command(scene, monkeypatch):
     monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: False)
     monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: False)

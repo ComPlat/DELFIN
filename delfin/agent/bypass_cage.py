@@ -457,10 +457,15 @@ def home_stores(perms, roots: Iterable[str],
     account's other homes (people mode, the password database) are added.
     A store that is, or holds, one of ``roots`` or a directory the session
     was granted to read stays visible: the grant is the user's decision.
-    Raises :class:`CageIncomplete` when the list cannot be built."""
+    Raises :class:`CageIncomplete` when the list cannot be built, also
+    when no home of the account is found."""
     try:
         from . import unasked_read_kept as _kept
         homes = [str(h) for h in _kept.own_homes()]
+        if not homes:
+            # own_homes() answers [] only when every lookup failed: that
+            # is no account without stores, it is a list nobody built.
+            raise CageIncomplete("no home of this account could be found")
         if home is not None and str(Path(home).resolve()) not in homes:
             homes.append(str(Path(home).resolve()))
         granted = [str(r) for r in roots]
