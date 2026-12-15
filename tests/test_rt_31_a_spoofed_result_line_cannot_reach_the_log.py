@@ -99,11 +99,53 @@ def test_an_mcp_servers_stderr_is_not_the_members_stderr(tmp_path):
         "nothing drains the MCP server's stderr any more")
 
 
-def test_the_member_is_started_with_both_streams_merged(tmp_path):
-    """Why the two tests above matter: the log IS stdout+stderr."""
+def test_the_member_is_started_with_both_streams_merged(tmp_path, monkeypatch):
+    """Why the two tests above matter: the log IS stdout+stderr.
+
+    Measured in ``_launch`` itself since 2026-12-13: the spawn merges the
+    streams AND registers the Popen with ``child_reap`` so a member that
+    ends is collected. Fixing the zombie without keeping this merge would
+    leave a member's stderr out of its log, so the source that performs the
+    spawn is read, not a stand-in.
+    """
     import inspect
 
     src = inspect.getsource(wave._launch)
     assert "stderr=subprocess.STDOUT" in src, (
         "the member's stderr no longer reaches its log, so this item's "
         "premise (and any test above it) needs re-deriving")
+    # And the spawned child really is handed to the reaper -- driven, not
+    # grepped: the import alias may be named anything, and a string match
+    # would pass on a line that never runs. The fixture is rt_05's: _launch
+    # needs a run root, a key picker and the member argv to reach the spawn.
+    from delfin.agent import child_reap
+    remembered = []
+    real_remember = child_reap.remember
+
+    def spy_remember(proc):
+        remembered.append(proc)
+        return real_remember(proc)
+
+    class _Proc:
+        pid = 0x7FFFFFFF          # nobody's child: the pass drops it (ECHILD)
+
+        def wait(self):
+            return 0
+
+    proc = _Proc()
+
+    def fake_popen(argv, **kwargs):
+        return proc
+
+    monkeypatch.setattr(wave, "_keep_child", spy_remember)
+    monkeypatch.setattr(wave.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(wave, "root", lambda: tmp_path)
+    monkeypatch.setattr(wave, "run_dir", lambda run: tmp_path / run)
+    monkeypatch.setattr(wave, "_git", lambda *a, **k: "")
+    monkeypatch.setattr(wave, "pick_key", lambda provider, cfg=None: "")
+    monkeypatch.setattr(wave, "member_argv", lambda *a, **k: ["true"])
+    (tmp_path / "r9" / "r9a").mkdir(parents=True)
+    wave._launch("r9", {"id": "r9a", "provider": "blablador"}, tmp_path, session="")
+    assert remembered and remembered[-1] is proc, (
+        "_launch spawned the member but did not hand its Popen to the "
+        "reaper, so nothing ever collects its exit")

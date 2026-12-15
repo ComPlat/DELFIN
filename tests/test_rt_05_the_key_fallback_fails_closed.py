@@ -106,7 +106,19 @@ def test_the_launch_environment_does_not_hand_it_over(monkeypatch):
     seen = {}
 
     class _Proc:
-        pid = 0
+        # A pid that is nobody's child: ``_launch`` hands the Popen to
+        # ``child_reap.remember``, and a stand-in with ``pid = 0`` would
+        # register the REAP-ANY sentinel -- ``waitpid(0, ...)`` collects the
+        # exit of whatever child this process happens to have, stealing it
+        # from another test. A very large pid fails ECHILD and is dropped.
+        pid = 0x7FFFFFFF
+
+        def wait(self):
+            # ``wave._launch`` hands the Popen to ``child_reap.remember``,
+            # which waits on it in a later pass (a member that ended is
+            # collected, not left a zombie). A stand-in must answer ``wait``
+            # or it is not a stand-in for that object.
+            return 0
 
     def fake_popen(argv, **kwargs):
         seen.update(kwargs.get("env") or {})

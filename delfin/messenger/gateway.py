@@ -1306,6 +1306,11 @@ class Rooms:
                 await self.send(chat, self.run_text(run))
             store.set_schedule_seq(int(run['seq']), owner=owner)
 
+    async def attention_news(self):
+        """Attention events due for the owner's phone (delfin.messenger.notices)."""
+        from . import notices
+        return await notices.attention_news(self)
+
     async def approvals_news(self):
         """Pending approvals of EVERY session of the service -- interactive,
         scheduled, unattended -- one batched message to the paired chat.
@@ -2443,6 +2448,7 @@ class Rooms:
                         steps = [self.refresh, self.approvals_news]
                         if person == OWNER:
                             steps.insert(1, self.schedule_news)
+                            steps.insert(2, self.attention_news)
                         for step in steps:
                             try:
                                 await step()
