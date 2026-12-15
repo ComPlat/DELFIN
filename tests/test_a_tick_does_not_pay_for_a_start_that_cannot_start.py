@@ -30,6 +30,8 @@ import time
 
 import pytest
 
+import _swarm_stand_ins as stand_ins
+
 from delfin.agent.swarm import guard, mcp_server as M, wave
 
 from conftest import child_env
@@ -71,6 +73,7 @@ def waves(tmp_path, monkeypatch):
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     member = tmp_path / "member.py"
     member.write_text(_MEMBER)
+    launched = stand_ins.started_by(monkeypatch, wave)
     cfg = dict(wave._DEFAULTS, waves_root=str(root), min_available_gb=0,
                max_load_per_core=1e9, slice=f"delfin-test-{os.getpid()}.slice",
                max_live=1, max_parallel=1)
@@ -84,7 +87,10 @@ def waves(tmp_path, monkeypatch):
                         [sys.executable, str(member), "-p", task["brief"],
                          "--cwd", str(wave.run_dir(run) / task["id"])])
     monkeypatch.setattr(guard, "_attention", lambda *a, **k: None)
-    return {"root": root, "repo": repo, "cfg": cfg}
+    yield {"root": root, "repo": repo, "cfg": cfg}
+    # The stand-in members this test started are real processes in their
+    # own sessions: nothing else ends them when the test returns.
+    stand_ins.end_stand_ins(launched, member)
 
 
 def _task(tid, brief="sleep:12", **kw):
