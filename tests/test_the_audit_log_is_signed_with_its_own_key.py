@@ -127,7 +127,10 @@ def test_a_refusal_is_recorded_when_no_key_of_the_log_is_reachable(own_home,
     with state_paths.RedirectedUserState(tmp_path / "scratch",
                                          keep=state_paths.KEPT_BY_A_LIVE_RUN):
         # The kept log, but its store cannot be read: a cage that hides it,
-        # a mode that forbids it, a home that was unmounted.
+        # a mode that forbids it, a home that was unmounted. The redirected
+        # store (the process's own) does hold a key -- the pair that once
+        # produced the foreign signatures.
+        trust_store.derived_key("audit_log", create=True)
         monkeypatch.setattr(trust_store, "store_for_log",
                             lambda path: tmp_path / "unreachable" / "store")
         _append("echo during")

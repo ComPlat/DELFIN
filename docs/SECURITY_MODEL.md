@@ -1631,7 +1631,7 @@ rewrites the whole chain and its head, strips the signatures, or cuts the
 tail and puts an earlier head file back is reported (kinds mac, unkeyed,
 anchor). A record whose kid names a DIFFERENT key -- one written by a run
 that kept this log but used another trust store -- is reported as
-`foreign_key` ("signed with another key than this log's"), which is not the
+foreign_key ("signed with another key than this log's"), which is not the
 same finding as a wrong tag: kinds foreign_key and mac both keep the log not
 ok, and what differs is what a person is told. Migration: records of a log
 from before the key carry prev and no mac and are counted unkeyed; after the
