@@ -83,10 +83,15 @@ def test_every_keyword_of_a_template_input_resolves(call):
     and after the change because every one of these words is in the
     dictionary. Without this case the first test could be satisfied by a
     check that accuses every input.
+
+    The solvent is written as ``CPCM(water)``: a bare ``CPCM`` is a real
+    science finding (a solvation model with no solvent does nothing in
+    ORCA), and its discovery by the lint gate is the intended behaviour,
+    not a false accusation.
     """
     out = call(_desc(
         keywords=["B3LYP", "def2-TZVPP", "DLPNO-CCSD(T)", "TightPNO",
-                  "TightSCF", "RIJCOSX", "def2/J", "D4", "CPCM"],
+                  "TightSCF", "RIJCOSX", "def2/J", "D4", "CPCM(water)"],
         job="opt"))
     unknown = [f for f in out.get("findings", [])
                if f.get("kind") == "unknown_keyword"]

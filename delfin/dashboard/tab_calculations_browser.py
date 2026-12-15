@@ -25,6 +25,7 @@ from IPython.display import HTML, clear_output, display
 
 
 from delfin.ensemble_nmr import CENSO_NMR_SOLVENT_CHOICES
+from delfin.dashboard.prescreen_status import prescreen_job_info
 from delfin.ssh_transfer_jobs import (
     create_transfer_job,
     ensure_jobs_dir,
@@ -10381,11 +10382,7 @@ def create_tab(ctx):
                 if submission.is_file():
                     try:
                         ids = json.loads(submission.read_text())
-                        job_info = (
-                            f" | SLURM g-xTB={ids.get('gxtb_array')}, "
-                            f"DFT-SP={ids.get('sp_array')}, "
-                            f"report={ids.get('collect_job')}"
-                        )
+                        job_info = prescreen_job_info(ids)
                     except (ValueError, OSError):
                         pass
                 verb = 'Submitted' if submit_jobs else 'Prepared only'
