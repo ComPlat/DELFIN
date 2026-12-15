@@ -206,6 +206,54 @@ def began_by(pid, at: float) -> bool:
     return began is None or began <= float(at) + BEGAN_SLACK_S
 
 
+#: How long before the moment a record wrote down as its launch the process it
+#: names may have begun. The launcher writes ``time.time()`` right after its
+#: ``Popen`` returns, so the true gap is milliseconds; a process a minute or
+#: more older than its record was running before the record's launch and is
+#: somebody else's.
+BEGAN_BEFORE_S = 60.0
+
+
+def not_the_process(pid, proc_start: str = "", started=None) -> str:
+    """Why the process holding ``pid`` now cannot be shown to be the one a
+    record names, or "" when it can. For an act that cannot be taken back --
+    a signal -- where :func:`alive` and :func:`began_by` are for looking.
+
+    Those two answer "yes" where the start cannot be read, which is right for
+    a look and wrong for a signal: a number nobody can vouch for is somebody
+    else's process until shown otherwise. Here every doubt is a reason:
+
+    * a written fingerprint (``proc_start``) must be readable now and equal;
+    * without one, the wall-clock launch moment (``started``) must enclose the
+      process's own start: no later than :data:`BEGAN_SLACK_S` after it, no
+      earlier than :data:`BEGAN_BEFORE_S` before it;
+    * a record with neither names a number and nothing else.
+    """
+    try:
+        pid = int(pid or 0)
+    except (TypeError, ValueError):
+        pid = 0
+    if pid <= 0:
+        return "the record names no pid"
+    written = proc_start if isinstance(proc_start, str) else ""
+    if written:
+        now = process_start(pid)
+        if not now:
+            return f"the start of pid {pid} cannot be read"
+        return "" if now == written else (
+            f"pid {pid} began at {now}, the record's process at {written}")
+    if isinstance(started, (int, float)) and not isinstance(started, bool):
+        began = start_epoch(pid)
+        if began is None:
+            return f"the start of pid {pid} cannot be read"
+        if began > float(started) + BEGAN_SLACK_S:
+            return f"pid {pid} began after the record was written"
+        if began < float(started) - BEGAN_BEFORE_S:
+            return f"pid {pid} was running before the record's launch"
+        return ""
+    return "the record holds neither a start fingerprint nor a launch time"
+
+
 def process_start(pid: int) -> str:
     """A fingerprint telling one life of *pid* from the next, or "".
 
