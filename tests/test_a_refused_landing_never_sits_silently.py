@@ -24,6 +24,8 @@ from pathlib import Path
 
 import pytest
 
+from conftest import child_env
+
 from delfin.agent import cli
 from delfin.agent.swarm import guard, wave
 
@@ -68,18 +70,19 @@ _EXPECTED_CLASSES = [
 ]
 
 
-def _a_gone_pid() -> int:
+def _a_gone_pid(env=None) -> int:
     """A pid that has been started and reaped, so it is nobody's. A fixed
     large constant is an ordinary pid on some host (``pid_max`` is 2**22
     here and wraps) -- the same rule as ``tests/conftest.py``'s ``gone_pid``."""
-    p = subprocess.Popen([sys.executable, "-c", "pass"])
+    p = subprocess.Popen([sys.executable, "-c", "pass"], env=env)
     p.wait()
     return p.pid
 
 
-def _a_live_pid() -> tuple[int, str]:
+def _a_live_pid(env=None) -> tuple[int, str]:
     from delfin.agent import proc_identity
-    p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"])
+    p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"],
+                         env=env)
     _ALIVE.append(p)
     for _ in range(200):
         fp = proc_identity.process_start(p.pid)
@@ -215,10 +218,11 @@ def _member(root: Path, run: str, tid: str, *, alive=False, final=False,
     if result is not None:
         _write_record(d, tid, result, age_h=age_h, held=held,
                       record_head=record_head)
+    env = child_env(root.parent)
     if alive:
-        pid, fp = _a_live_pid()
+        pid, fp = _a_live_pid(env)
     else:
-        pid, fp = _a_gone_pid(), ""
+        pid, fp = _a_gone_pid(env), ""
     st = wave.load_state(run)
     st.setdefault("agents", {})[tid] = {
         "pid": pid, "proc_start": fp, "log": str(log), "started": stamp,

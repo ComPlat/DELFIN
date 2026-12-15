@@ -58,6 +58,11 @@ _CLASSES: tuple[tuple[str, str], ...] = (
 
 _COMPILED = tuple((name, re.compile(pat, re.IGNORECASE)) for name, pat in _CLASSES)
 
+#: The refusal states a member row can carry. A membership test, not a text
+#: prefix on the state name: the state strings are this module's own vocabulary,
+#: not an allow/deny decision matched against command text.
+REFUSED_STATES = ("refused", "refused-stale-head")
+
 
 def classify_findings(findings) -> list[str]:
     """The refusal classes of a result's finding lines, in first-seen order.
@@ -169,14 +174,14 @@ def landing_state(run: str, *, now: float | None = None,
         row = {
             "id": tid,
             "state": landing,
-            "classes": classes if landing.startswith("refused") else [],
-            "n_findings": len(findings) if landing.startswith("refused") else 0,
+            "classes": classes if landing in REFUSED_STATES else [],
+            "n_findings": len(findings) if landing in REFUSED_STATES else 0,
             "head": head[:12],
             "result_file": str(rec_path) if rec_path is not None else "",
             "age_min": _age_min(rec_path, now),
             "alive": alive,
         }
-        if landing.startswith("refused"):
+        if landing in REFUSED_STATES:
             row["findings"] = findings[:12]
             row["decision"] = ("a person decides: rework the findings, waive them "
                                "with a reason line in scratch/PR.md, or close the branch")
@@ -191,7 +196,7 @@ def landing_state(run: str, *, now: float | None = None,
     # refusal, only one the stage owes a re-measure on (``state`` per member
     # says which). Alerting does not read this count; ``refused_landings``
     # filters members on ``state == "refused"`` itself.
-    refused = [r for r in rows if r["state"].startswith("refused")]
+    refused = [r for r in rows if r["state"] in REFUSED_STATES]
     ages = [r["age_min"] for r in refused if r["age_min"] is not None]
     classes: list[str] = []
     for r in refused:
