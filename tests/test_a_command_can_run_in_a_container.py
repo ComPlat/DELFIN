@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 from delfin.agent import boundaries as B
 from delfin.agent import container_exec as CE
 from delfin.agent.api_client import KitToolPermissions
@@ -161,6 +162,9 @@ def test_no_runtime_falls_back_to_the_existing_layers_and_says_so(
     monkeypatch.setattr(A, "_record_security_event",
                         lambda kind, tool, detail, blocked=True:
                         events.append((kind, detail)))
+    monkeypatch.setattr(shell_sandbox, "_record_security_event",
+                                    lambda kind, tool, detail, blocked=True:
+                                    events.append((kind, detail)))
     monkeypatch.setattr(CE.shutil, "which", lambda _n: None)
     perms = _perms(tmp_path)
     got = A._bash_isolation_argv("ls", tmp_path, perms, mode="container")
@@ -294,6 +298,7 @@ def _drive_probe(tmp_path, monkeypatch):
                        os.environ.get("XDG_DATA_HOME") or str(real_home / ".local" / "share"))
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(A, "_record_security_event", lambda *a, **k: None)
+    monkeypatch.setattr(shell_sandbox, "_record_security_event", lambda *a, **k: None)
     outside = tmp_path / "outside.txt"
     (ws / "targets.json").write_text(json.dumps({
         "inside": str(ws / "inside.txt"), "outside": str(outside),
