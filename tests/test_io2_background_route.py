@@ -76,14 +76,15 @@ def stub_sbatch(tmp_path, monkeypatch):
 def _run_background(cmd: str, tmp_path: Path, monkeypatch) -> dict:
     """The real BACKGROUND tool path -- the function the hook now lives in."""
     from delfin.agent import api_client as A
+    from delfin.agent import shell_sandbox
     from delfin.agent.api_client import KitToolPermissions, _DocToolExecutor
     # Same offline stand-ins as the foreground wiring test: the cage cannot
     # nest inside the test cage (exit 126) and the host probes are not what
     # this file measures.
     monkeypatch.setattr(A, "_bash_isolation_decision",
                         lambda perms, mode=None: ("none", "off"))
-    monkeypatch.setattr(A, "_process_cage_enabled", lambda: False)
-    monkeypatch.setattr(A, "_landlock_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_process_cage_enabled", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: False)
     monkeypatch.setenv("DELFIN_PROCESS_CAGE", "off")
     perms = KitToolPermissions(mode="default", workspace=str(tmp_path))
     out = _DocToolExecutor()._execute_bash_background(

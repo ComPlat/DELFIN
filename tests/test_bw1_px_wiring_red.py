@@ -52,10 +52,11 @@ def _argv(ws, monkeypatch):
     """Build the bwrap argv the way the real builder does (the same
     decision points _cage_decision pins in the sibling test file)."""
     from delfin.agent import api_client as A
+    from delfin.agent import shell_sandbox
     monkeypatch.setattr(A, "_bash_isolation_decision",
                         lambda perms, mode=None: ("bwrap", "auto"))
-    monkeypatch.setattr(A, "_process_cage_enabled", lambda: True)
-    monkeypatch.setattr(A, "_landlock_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_process_cage_enabled", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: False)
     from delfin.agent import egress_proxy as _ep
     monkeypatch.setattr(_ep, "network_mode", lambda: "none")
     perms = A.KitToolPermissions(mode="acceptEdits", workspace=str(ws))

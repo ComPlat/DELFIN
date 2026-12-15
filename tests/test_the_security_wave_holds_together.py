@@ -21,6 +21,7 @@ import time
 import pytest
 
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 from delfin.agent import output_guard as OG
 from delfin.agent.api_client import KitToolPermissions, _doc_executor
 
@@ -293,8 +294,8 @@ def test_held_an_mcp_shell_is_not_admitted_by_the_caged_rule(home, ws,
     off the auto-allow list is asked about, never silently caged."""
     monkeypatch.setattr(A, "_bash_isolation_decision",
                         lambda perms, mode=None: ("bwrap", "auto"))
-    monkeypatch.setattr(A, "_process_cage_enabled", lambda: True)
-    monkeypatch.setattr(A, "_landlock_functional", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_process_cage_enabled", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: True)
     perms = KitToolPermissions(mode="default", workspace=str(ws),
                                confirm_callback=None)
     # Native path admits it (caged).
@@ -366,8 +367,8 @@ def test_held_a_caged_unasked_command_never_gets_an_open_network(home, ws,
     unrestricted network."""
     monkeypatch.setattr(A, "_bash_isolation_decision",
                         lambda perms, mode=None: ("bwrap", "auto"))
-    monkeypatch.setattr(A, "_process_cage_enabled", lambda: True)
-    monkeypatch.setattr(A, "_landlock_functional", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_process_cage_enabled", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: True)
     monkeypatch.setattr("delfin.agent.egress_proxy.network_mode",
                         lambda: "open")
     perms = KitToolPermissions(mode="default", workspace=str(ws))

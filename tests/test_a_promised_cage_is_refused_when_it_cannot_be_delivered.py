@@ -41,6 +41,7 @@ from pathlib import Path
 import pytest
 
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 from delfin.agent import remote_gate as G
 from delfin.agent import security_posture as SP
 
@@ -55,10 +56,10 @@ def _simulate_host(monkeypatch, tmp_path, *, cage=False):
     Every probe the product consults is set here, so no layer can be found by
     accident and the test says the same thing wherever it runs.
     """
-    monkeypatch.setattr(A, "_bwrap_functional", lambda: cage)
-    monkeypatch.setattr(A, "_landlock_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: cage)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: False)
     monkeypatch.setattr(A, "_seatbelt_functional", lambda: False)
-    monkeypatch.setattr(A, "_process_cage_enabled", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_process_cage_enabled", lambda: False)
     from delfin.agent import isolation_posture as IP
     monkeypatch.setattr(IP, "_layer", lambda: ("bwrap" if cage else ""))
     monkeypatch.setattr(

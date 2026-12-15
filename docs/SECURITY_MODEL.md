@@ -373,7 +373,7 @@ The undo store and the layers are out of a command's reach: they lie
 outside the roots and beside the trash, not in it, so no cage -- bubblewrap,
 Landlock or Seatbelt -- grants a write there. Every bubblewrap cage -- over
 the overlay or not, in every mode, foreground or background -- binds them
-read-only besides (`api_client._undo_store_binds`), the Seatbelt profile
+read-only besides (`shell_sandbox._undo_store_binds`), the Seatbelt profile
 denies writes there (a profile or a cage that cannot name them is not
 built), and the file tools and every shell write target the gate reads are
 refused there (`api_client._undo_store_refusal`, security event
@@ -735,7 +735,7 @@ The mechanisms of `auto`, in order of preference:
   metadata writable, a fresh `/tmp`, the credential locations of
   `sandbox._HOME_SECRET_DIRS` masked, `.git/hooks` and the approval answer
   locations bound read-only. Around every command (filesystem isolation or
-  not) the **process cage** (`api_client._process_cage_options`): its own PID
+  not) the **process cage** (`shell_sandbox._process_cage_options`): its own PID
   namespace, so nothing it starts outlives it; `--die-with-parent`;
   `--new-session` (no controlling terminal to type into); the systemd user
   manager, D-Bus, tmux and screen servers, `~/.ssh` and the SSH agent masked.
@@ -775,7 +775,7 @@ Two guards complete the Linux mechanisms:
   command with a direct route on a host whose nsswitch resolves through
   them; with inet datagrams refused as well, a command behind the proxy
   resolves no names (the proxy resolves for it). For an unisolated command on a host without the process cage,
-  every socket except the session doors (`api_client._guard_without_cage`).
+  every socket except the session doors (`shell_sandbox._guard_without_cage`).
   Abstract Unix sockets, datagram Unix sockets and io_uring are refused; the
   cloud metadata addresses and link-local ranges are refused in every
   network mode. If the supervisor dies, every later connect fails.
@@ -796,7 +796,7 @@ Two guards complete the Linux mechanisms:
   listened on 0.0.0.0:1024-1025 (OpenMPI's TCP transport) and mpirun on
   four more wildcard ports while only `connect()` was judged; OpenMPI's
   and PMIx's interface settings do not keep mpirun off the wildcard. With
-  `--inbound any` (`api_client._sandbox_network_args`: an open network
+  `--inbound any` (`shell_sandbox._sandbox_network_args`: an open network
   inside a SLURM allocation of several nodes) binds are carried out as
   asked.
 - The **process guard** (`process_guard.protect`) marks the terminal agent
@@ -828,7 +828,7 @@ stores happens only on request (`delfin-agent credentials`).
 
 `egress_proxy` runs inside the agent process, outside every sandbox, on a
 Unix socket in a 0700 directory with a per-process token. An isolated
-command reaches the network only through it (`api_client._sandbox_network_args`):
+command reaches the network only through it (`shell_sandbox._sandbox_network_args`):
 `CONNECT host:port` and plain `http://` to the domains in
 `egress_proxy.DEFAULT_ALLOWED_DOMAINS` (PyPI, conda, GitHub) plus
 `agent.sandbox_network.allowed_domains` and the hosts the configuration
