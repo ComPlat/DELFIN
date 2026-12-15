@@ -170,6 +170,20 @@ def test_only_bypass_hides_the_stores(full_home, tmp_path):
     assert bypass_cage.landlock_hides(attended, [str(ws)]) == []
 
 
+def test_a_store_the_session_was_granted_to_read_stays_visible(
+        full_home, tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (full_home / ".pulumi").unlink()
+    (full_home / ".pulumi" / "state").mkdir(parents=True)
+    perms = A.KitToolPermissions(workspace=ws, mode="bypassPermissions")
+    store, other = str(full_home / ".pulumi"), str(full_home / ".kaggle")
+    assert store in bypass_cage.home_stores(perms, [str(ws)], full_home)
+    perms.session_read_dirs = (full_home / ".pulumi" / "state",)
+    hidden = bypass_cage.home_stores(perms, [str(ws)], full_home)
+    assert store not in hidden and other in hidden
+
+
 # --- the holes, through the real tool call, text gates on ---------------------
 
 HOLES = {

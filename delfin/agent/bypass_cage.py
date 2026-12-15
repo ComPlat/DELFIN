@@ -448,19 +448,25 @@ def readonly_configs(perms, roots: Iterable[str]) -> list[str]:
                              f"{type(exc).__name__}: {exc}") from exc
 
 
-def home_stores(home: "Path | None", roots: Iterable[str]) -> list[str]:
+def home_stores(perms, roots: Iterable[str],
+                home: "Path | None" = None) -> list[str]:
     """The credential stores, profiles and histories under this account's
     homes that a bypass cage hides (``unasked_read_kept.cage_masked``:
     the kept home list without the files ordinary programs read
     themselves), resolved. ``home`` is the home the cage was built for; the
     account's other homes (people mode, the password database) are added.
+    A store that is, or holds, one of ``roots`` or a directory the session
+    was granted to read stays visible: the grant is the user's decision.
     Raises :class:`CageIncomplete` when the list cannot be built."""
     try:
         from . import unasked_read_kept as _kept
         homes = [str(h) for h in _kept.own_homes()]
         if home is not None and str(Path(home).resolve()) not in homes:
             homes.append(str(Path(home).resolve()))
-        return _kept.cage_masked(homes, bound=list(roots))
+        granted = [str(r) for r in roots]
+        granted += [str(r) for r in
+                    getattr(perms, "all_readable_roots", tuple)()]
+        return _kept.cage_masked(homes, bound=granted)
     except Exception as exc:
         raise CageIncomplete(f"the home credential stores: "
                              f"{type(exc).__name__}: {exc}") from exc
@@ -473,8 +479,9 @@ def landlock_hides(perms, write_roots: Iterable[str]) -> list[str]:
     other mode. Raises :class:`CageIncomplete`."""
     if not applies(perms):
         return []
+    write_roots = list(write_roots)
     roots = [os.path.realpath(str(r)).rstrip("/") + "/" for r in write_roots]
-    return [p for p in home_stores(None, write_roots)
+    return [p for p in home_stores(perms, write_roots)
             if not any((p + "/").startswith(r) for r in roots)]
 
 
@@ -501,7 +508,7 @@ def bwrap_masks(perms, roots: Iterable[str], home: Path) -> list[str]:
                     raise CageIncomplete(f"{p} is neither a file nor a "
                                          "directory and cannot be masked")
             args += _sandbox._bwrap_hide_args(found)
-            args += _sandbox._bwrap_hide_args(home_stores(home, roots))
+            args += _sandbox._bwrap_hide_args(home_stores(perms, roots, home))
         return args
     except CageIncomplete:
         raise
@@ -527,7 +534,7 @@ def unheld_by_layer(perms, roots: Iterable[str]) -> str:
         held = secret_paths(perms, roots) + readonly_configs(perms, roots)
         # What landlock_hides will hide must be listable now: a failure
         # here is the refusal with its event, not a helper that raises.
-        home_stores(None, roots)
+        home_stores(perms, roots)
     except CageIncomplete:
         raise
     except Exception as exc:
