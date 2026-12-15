@@ -24,10 +24,15 @@ The hand-over is two files ORCA itself writes:
 * ``<basename>_mlip.xyz`` -- ORCA writes ``<base>.xyz`` at the end of an
   Opt, and the MLIP run's base is ``<basename>_mlip``.  The user's job reads
   it with ``* xyzfile <charge> <mult> <basename>_mlip.xyz``.
-* for a saddle search, ``<basename>_mlip_dump.hess`` -- the Hessian the MLIP
-  dumped through ``--dump-hessian``.  It has its own name because ORCA also
-  writes ``<basename>_mlip.hess`` of its own (the ``NumHess`` one), and the
-  DFT job's ``%geom inhess read`` must find the MLIP's.
+* for a saddle search, ``<basename>_mlip_init.hess`` -- the Hessian the
+  model computed at the starting geometry, before ORCA starts.  ORCA's
+  OptTS reads it through ``%geom inhess read``; without it ORCA aborts with
+  "Hessian file is required as input".  ORCA is *not* asked for a numerical
+  Hessian: that is 3N displacement gradients, and under ``%pal nprocs`` they
+  each start their own model server (SLURM 9409533, OOM-killed 88 times).
+* for a saddle search, ``<basename>_mlip_dump.hess`` -- the same analytic
+  Hessian, computed again at the geometry the MLIP optimisation ended on,
+  which is what the user's own ``%geom inhess read`` asks for.
 
 Nothing here touches a widget, a file or a path lookup: the ProgExt and xtb
 paths arrive as arguments, so the caller decides where the tools live and
@@ -72,9 +77,11 @@ ISSUE_METALS = 'https://github.com/ComPlat/DELFIN/issues/1143'
 #:
 #: No ``Freq`` on the saddle row: a frequency is a property of the DFT run,
 #: and asking the MLIP job for one put a second Hessian where the point is
-#: that the MLIP already made the only one the DFT job reads.  The MLIP job's
-#: own Hessian comes from ``%geom Calc_Hess true NumHess true`` -- a numerical
-#: Hessian for the saddle search itself.
+#: that the model already made the only ones this job reads.  The saddle
+#: search's initial Hessian comes from :mod:`delfin.mlp_tools.mlip_hessian`
+#: and reaches ORCA through ``%geom inhess read`` -- never from ORCA's own
+#: numerical ``Calc_Hess``/``NumHess``, which is 3N displacement gradients and
+#: a model server per displacement under ``%pal nprocs`` (9409533).
 GEOMETRY_KINDS: dict[str, tuple[str, ...]] = {
     'opt': ('Opt',),
     'optts': ('OptTS',),
@@ -185,8 +192,14 @@ class PreoptInputs:
     dft_text: str
     #: The geometry file the MLIP run writes and the DFT run reads.
     geometry_file: str
-    #: The Hessian the MLIP dumps for a saddle search, else None.
+    #: The Hessian dumped at the MLIP-optimised geometry (what the DFT job
+    #: reads), or None when the job is not a saddle search.
     hessian_file: Optional[str]
+    #: The Hessian at the START geometry, made before ORCA starts and read by
+    #: the MLIP job's own ``%geom inhess read``, or None for a plain Opt.
+    #: Declared last, and with a default, so a caller that built the tuple
+    #: positionally before this field existed keeps working.
+    init_hessian_file: Optional[str] = None
 
 
 @dataclass
@@ -971,7 +984,7 @@ def _mlip_job(
     head: str,
     *,
     coords: str,
-    hessian_file: Optional[str],
+    init_hessian_file: Optional[str],
     progext: str,
     xtb_cmd: str,
     device: str,
@@ -980,8 +993,15 @@ def _mlip_job(
     """The ExtOpt job: the MLIP optimises the user's own starting structure.
 
     No ``%base`` is written: ORCA takes the input's own name as the base, so
-    ``<basename>_mlip.inp`` makes it write ``<basename>_mlip.xyz`` and
-    ``<basename>_mlip.hess`` -- the two files the user's job looks for.
+    ``<basename>_mlip.inp`` makes it write ``<basename>_mlip.xyz`` -- the file
+    the user's job reads.
+
+    A saddle search additionally reads ``<init_hessian_file>`` through
+    ``%geom inhess read``.  That Hessian is made standalone by
+    :mod:`delfin.mlp_tools.mlip_hessian` *before* this input is started, so
+    ORCA never has to compute one: a numerical one is 3N displacement
+    gradients and, under ``%pal nprocs``, one model server per displacement
+    (SLURM 9409533).
     """
     kind = parsed.kind or 'opt'
     if kind not in GEOMETRY_KINDS:
@@ -1011,11 +1031,6 @@ def _mlip_job(
         # orca-mlips start xtb at all, and passing the command without one
         # would name a program the run never uses.
         extra.append(f'--xtb-cmd {xtb_cmd}')
-    if kind == 'optts':
-        # The Hessian the MLIP dumps, under a name of its own: ORCA also
-        # writes <mlip base>.hess itself (the NumHess one below), and the DFT
-        # job's ``%geom inhess read`` must find the MLIP's, not ORCA's.
-        extra.append(f'--dump-hessian {hessian_file}')
     ext_params = ext_params_for(
         backend, device=device,
         # None, not 'none': a solvent the ALPB table does not hold means no
@@ -1037,18 +1052,21 @@ def _mlip_job(
 
     geom: list = []
     if kind == 'optts':
-        # The MLIP's own Hessian, for the saddle search it is running:
-        # ``Calc_Hess true`` asks ORCA for one and ``NumHess true`` makes it
-        # numerical.  Measured, the analytic form dies here -- ``Calc_Hess
-        # true`` in an ExtOpt OptTS crashed in orca_propint (SHARK), because
+        # ``inhess read`` instead of ``Calc_Hess``/``NumHess``: the Hessian
+        # was computed before this run started, standalone and in one process
+        # (delfin.mlp_tools.mlip_hessian), and ORCA is given it rather than
+        # asked for one.  ``Calc_Hess true`` died in orca_propint (SHARK) --
         # there is no analytic second derivative of an external gradient --
-        # and a numerical one walks the gradients ProgExt provides, which is
-        # what the working run did.
+        # and ``NumHess true`` is 3N displacement gradients: under
+        # ``%pal nprocs 8`` eight of them ran at once, each started its own
+        # model server on the same socket without a lock, and the job was
+        # OOM-killed 88 times (SLURM 9409533).  With no numerical Hessian
+        # ORCA calls ProgExt once per optimiser step, so %pal stays harmless.
         #
         # No ``Freq`` on the keyword line: the frequency belongs to the DFT
         # run, and asking the MLIP job for one put a second Hessian where
         # this one is the only one the DFT job reads.
-        geom.extend(['  Calc_Hess true', '  NumHess true'])
+        geom.extend(['  inhess read', f'  InHessName "{init_hessian_file}"'])
     constraints = _constraints_section(head)
     if constraints:
         geom.extend(constraints)
@@ -1075,9 +1093,11 @@ def _dft_job(
     ``<geometry_file>``, and for a saddle search ``%geom`` reads the MLIP's
     dumped Hessian instead of computing an analytic one.
 
-    Two files make the hand-over and both are written by the MLIP run:
+    Two files make the hand-over, and neither is written by this run:
     ``<geometry_file>`` is what ORCA writes as ``<base>.xyz`` at the end of
-    an Opt, and ``<hessian_file>`` is what ``--dump-hessian`` left behind.
+    the MLIP Opt, and ``<hessian_file>`` is what
+    :mod:`delfin.mlp_tools.mlip_hessian` computed standalone at that same
+    optimised geometry, after the MLIP run and before this one.
     This input must stay a plain DFT input otherwise -- no ProgExt, no
     ExtOpt -- because that is what keeps the MLIP out of this run: ORCA
     carried ``%method ProgExt`` across ``$new_job`` into the DFT job and
@@ -1158,16 +1178,22 @@ def build_inputs(
         )
 
     geometry_file = f'{stem}_mlip.xyz'
-    # A name of its own, not <stem>_mlip.hess: ORCA writes that one itself
-    # for the MLIP job's NumHess, and the DFT job has to find the MLIP's.
-    hessian_file = f'{stem}_mlip_dump.hess' if parsed.kind == 'optts' else None
+    # Two Hessians, two names, both made by delfin.mlp_tools.mlip_hessian:
+    # the start one ORCA's OptTS reads, and the one at the optimised geometry
+    # the user's own job reads.  Neither is <stem>_mlip.hess, which is the
+    # name ORCA would give a Hessian of its own -- there is none any more.
+    if parsed.kind == 'optts':
+        hessian_file: Optional[str] = f'{stem}_mlip_dump.hess'
+        init_hessian_file: Optional[str] = f'{stem}_mlip_init.hess'
+    else:
+        hessian_file = init_hessian_file = None
 
     head, coords, tail = _split_at_coords(user_text)
     return PreoptInputs(
         mlip_name=f'{stem}_mlip.inp',
         mlip_text=_mlip_job(
             parsed, head, coords=coords, progext=progext, xtb_cmd=xtb_cmd,
-            hessian_file=hessian_file, device=device, backend=backend,
+            init_hessian_file=init_hessian_file, device=device, backend=backend,
         ),
         dft_name=f'{stem}.inp',
         dft_text=_dft_job(
@@ -1176,6 +1202,7 @@ def build_inputs(
         ),
         geometry_file=geometry_file,
         hessian_file=hessian_file,
+        init_hessian_file=init_hessian_file,
     )
 
 
@@ -1216,6 +1243,13 @@ def provenance(
     The ``note`` is not decoration.  A pre-optimised geometry is a starting
     point, and the only energies the calculation reports are the DFT job's --
     the MLIP's own energy is never written out and never compared with them.
+
+    ``hessian`` says where a saddle search's two second derivatives come from,
+    which is a measurement and not a default: they are the model's analytic
+    AIMNet2 Hessian (orca-mlips ``--dump-hessian``), computed standalone in a
+    single process, once at the start geometry and once at the optimised one.
+    ORCA computed neither.  It also states the surface: the same ALPB solvent
+    term the MLIP potential carried (``--solvent``), or none.
 
     ``progext`` and ``xtb_cmd`` are recorded as the trees they were staged
     from, whatever spelling the caller passed: a staged tree carries the job
@@ -1260,11 +1294,40 @@ def provenance(
         'charge': parsed.charge,
         'mult': parsed.mult,
         'delfin_commit': delfin_commit,
+        'hessian': _hessian_provenance(parsed, solvent),
         'note': (
             'The MLIP geometry is a starting point for the DFT job and nothing '
             'more: every reported energy is the DFT job\'s. The MLIP energy is '
             'not reported, not stored and not comparable with it -- it is a '
             'different method on a different surface. Solvation: '
             + start + '.'
+            + ('' if parsed.kind != 'optts' else
+               ' Hessian: the model\'s analytic AIMNet2 Hessian (orca-mlips '
+               '--dump-hessian, standalone, single process) at the start '
+               'geometry, and the same at the MLIP-optimised geometry for the '
+               'DFT job. Neither is a DFT Hessian.')
         ),
+    }
+
+
+def _hessian_provenance(parsed: FinalInput, alpb: Optional[str]) -> dict:
+    """Where a saddle search's two Hessians came from, or {} for a plain Opt.
+
+    Stated as the call that made them rather than as 'a Hessian', because
+    what a reader has to be able to tell apart is this Hessian from a DFT one
+    -- and from the numerical Hessian ORCA would have made from 3N
+    displacement gradients, which is what killed SLURM 9409533.
+    """
+    if parsed.kind != 'optts':
+        return {}
+    surface = (f'with the xTB ALPB {alpb} solvent term included'
+               if alpb else 'in the gas phase (no solvent term)')
+    return {
+        'method': 'analytic AIMNet2 Hessian (orca-mlips --dump-hessian)',
+        'computed_by': 'delfin.mlp_tools.mlip_hessian, standalone, single process',
+        'orca_computed_a_hessian': False,
+        'surface': surface,
+        'initial': 'at the start geometry, read by the MLIP job (inhess read)',
+        'handed_to_dft': 'at the MLIP-optimised geometry, read by the DFT job',
+        'comparable_with_dft': False,
     }

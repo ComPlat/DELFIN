@@ -105,12 +105,27 @@ def _run_pre(tmp_path, *, orca_script: str, pre_name: str = "job_mlip.inp",
     orca = fake_bin / "orca"
     orca.write_text("#!/bin/bash\n" + orca_script)
     orca.chmod(0o755)
+    # The Hessian step the wrapper runs before and after ORCA.  It is a stub
+    # that answers "nothing to do" (exit 0, no file), which is what the real
+    # module returns for a pre-input with no `inhess read` -- the only kind
+    # this file's fixtures build.  The Hessian call itself is exercised in
+    # tests/test_the_mlip_optts_hessian_is_made_by_the_model_not_by_displacements.py.
+    python = fake_bin / "python3"
+    python.write_text("#!/bin/bash\nexit 0\n")
+    python.chmod(0o755)
 
     script = (
         "set -uo pipefail\n"
         'INP_FILE="job.inp"\n'
         f'PRE_INP_FILE="{pre_name}"\n'
         f'DELFIN_MODE="{mode}"\n'
+        # The wrapper resolves PYTHON_BIN before this function runs (Section
+        # 15).  Standalone the variable has to be supplied, and with `set -u`
+        # a missing one aborts the function before ORCA -- which is right, and
+        # is why the hessian step is exercised here rather than skipped: a
+        # python that answers "nothing to do" (exit 0, no output) is what a
+        # plain pre-input gets from the real module.
+        f'PYTHON_BIN="{fake_bin}/python3"\n'
         f'export PATH="{fake_bin}:$PATH"\n'
         + _function("_run_pre_input_if_any")
         + "\n_run_pre_input_if_any; rc=$?\n"
