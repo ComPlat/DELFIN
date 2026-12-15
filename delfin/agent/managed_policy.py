@@ -492,9 +492,10 @@ def isolation_available(backend: str = "") -> bool:
         return bool(_ISOLATION_PROBE(backend))
     try:
         from . import api_client as ac
+        from . import shell_sandbox as ss
         if backend == "bwrap":
-            return bool(ac._bwrap_functional())
-        return bool(ac._bwrap_functional() or ac._landlock_functional()
+            return bool(ss._bwrap_functional())
+        return bool(ss._bwrap_functional() or ss._landlock_functional()
                     or ac._seatbelt_functional())
     except Exception:
         return False

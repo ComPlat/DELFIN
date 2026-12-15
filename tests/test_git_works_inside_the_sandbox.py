@@ -16,6 +16,7 @@ import sys
 import pytest
 
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 from delfin.agent import socket_guard as SG
 
 
@@ -52,9 +53,10 @@ def _commit(ws, perms):
     return subprocess.run(argv, cwd=str(ws), capture_output=True, text=True, timeout=90)
 
 
-@pytest.mark.skipif(not A._bwrap_functional(), reason="needs bubblewrap")
+@pytest.mark.skipif(not shell_sandbox._bwrap_functional(), reason="needs bubblewrap")
 def test_git_commits_under_bubblewrap(worktree, monkeypatch):
     monkeypatch.setattr(A, "_record_security_event", lambda *a, **k: None)
+    monkeypatch.setattr(shell_sandbox, "_record_security_event", lambda *a, **k: None)
     _repo, ws = worktree
     perms = A.KitToolPermissions(workspace=str(ws), lock_workspace=True)
     out = _commit(ws, perms)
@@ -65,8 +67,9 @@ def test_git_commits_under_bubblewrap(worktree, monkeypatch):
                     reason="needs Landlock and the socket guard")
 def test_git_commits_under_landlock(worktree, monkeypatch):
     monkeypatch.setattr(A, "_record_security_event", lambda *a, **k: None)
-    monkeypatch.setattr(A, "_bwrap_functional", lambda: False)
-    monkeypatch.setattr(A, "_process_cage_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_record_security_event", lambda *a, **k: None)
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_process_cage_functional", lambda: False)
     _repo, ws = worktree
     perms = A.KitToolPermissions(workspace=str(ws), lock_workspace=True)
     out = _commit(ws, perms)
@@ -74,9 +77,10 @@ def test_git_commits_under_landlock(worktree, monkeypatch):
 
 
 def test_bubblewrap_binds_the_hooks_dir_read_only(worktree, monkeypatch):
-    monkeypatch.setattr(A, "_bwrap_functional", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: True)
     monkeypatch.setattr(A.shutil, "which", lambda _x: "/usr/bin/bwrap")
     monkeypatch.setattr(A, "_record_security_event", lambda *a, **k: None)
+    monkeypatch.setattr(shell_sandbox, "_record_security_event", lambda *a, **k: None)
     repo, ws = worktree
     perms = A.KitToolPermissions(workspace=str(ws), lock_workspace=True)
     argv = A._bash_isolation_argv("git status", str(ws), perms)
@@ -90,6 +94,7 @@ def test_bubblewrap_binds_the_hooks_dir_read_only(worktree, monkeypatch):
 
 def test_the_command_gate_refuses_a_literal_hook_write(worktree, monkeypatch):
     monkeypatch.setattr(A, "_record_security_event", lambda *a, **k: None)
+    monkeypatch.setattr(shell_sandbox, "_record_security_event", lambda *a, **k: None)
     _repo, ws = worktree
     perms = A.KitToolPermissions(workspace=str(ws), mode="bypassPermissions")
     out = json.loads(A._doc_executor._execute_bash(
@@ -109,9 +114,10 @@ def test_bubblewrap_binds_the_git_config_read_only(worktree, monkeypatch, name):
     info/attributes lives) are what git reads to decide which programs it
     runs. A command must not be able to change them for the git commands
     that run outside the sandbox later -- DELFIN's own and the user's."""
-    monkeypatch.setattr(A, "_bwrap_functional", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: True)
     monkeypatch.setattr(A.shutil, "which", lambda _x: "/usr/bin/bwrap")
     monkeypatch.setattr(A, "_record_security_event", lambda *a, **k: None)
+    monkeypatch.setattr(shell_sandbox, "_record_security_event", lambda *a, **k: None)
     repo, ws = worktree
     perms = A.KitToolPermissions(workspace=str(ws), lock_workspace=True)
     argv = A._bash_isolation_argv("git status", str(ws), perms)
@@ -123,12 +129,13 @@ def test_bubblewrap_binds_the_git_config_read_only(worktree, monkeypatch, name):
         assert argv.index("--bind", 0, i) < i
 
 
-@pytest.mark.skipif(not A._bwrap_functional(), reason="needs bubblewrap")
+@pytest.mark.skipif(not shell_sandbox._bwrap_functional(), reason="needs bubblewrap")
 def test_a_sandboxed_command_leaves_the_git_config_as_it_was(worktree, monkeypatch):
     """Driven, not read from the argv: a git command and a script that both
     try to change the repository config leave it byte for byte as it was,
     and a commit in the same command still lands."""
     monkeypatch.setattr(A, "_record_security_event", lambda *a, **k: None)
+    monkeypatch.setattr(shell_sandbox, "_record_security_event", lambda *a, **k: None)
     repo, ws = worktree
     config = repo / ".git" / "config"
     before = config.read_bytes()
@@ -149,6 +156,7 @@ def test_seatbelt_denies_writing_the_git_config(worktree, monkeypatch):
     config.worktree and info/ of every git dir -- read here from the
     profile text, since Seatbelt does not run on this host."""
     monkeypatch.setattr(A, "_record_security_event", lambda *a, **k: None)
+    monkeypatch.setattr(shell_sandbox, "_record_security_event", lambda *a, **k: None)
     from delfin.agent import seatbelt as SB
     seen = {}
     monkeypatch.setattr(SB, "argv", lambda plain, prof: seen.setdefault("p", prof) and plain)

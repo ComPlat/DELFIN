@@ -62,7 +62,7 @@ logger = get_logger(__name__)
 
 __all__ = [
     "ImagResult", "eliminate_imaginary_modes", "run_IMAG",
-    "hessian_frequencies", "imaginary_modes", "saddle_reason",
+    "hessian_frequencies", "hessian_matrix", "imaginary_modes", "saddle_reason",
     "collect_imaginary_modes", "search_imaginary_mode2", "displaced_geometries",
 ]
 
@@ -389,6 +389,69 @@ def _hessian_atoms(lines: List[str]) -> List[Atom]:
         atoms.append((el, float(x) * _BOHR_IN_ANGSTROM, float(y) * _BOHR_IN_ANGSTROM,
                       float(z) * _BOHR_IN_ANGSTROM))
     return atoms
+
+
+def hessian_matrix(path: Path) -> List[List[float]]:
+    """The ``$hessian`` block of a .hess file as an ``n x n`` matrix, in Eh/bohr^2.
+
+    ORCA prints the matrix in column blocks: the line after the dimension is
+    a header of column indices, then one row per matrix row, each row starting
+    with its own index.  The block width is *not* fixed -- ORCA writes 5 or 6
+    columns and orca-mlips writes 5 -- so it is read from the header's width
+    rather than assumed, and the last block is usually narrower.
+
+    Plain Python lists and floats: the callers that only need the numbers
+    (a symmetry check, a dimension check) must not pull numpy in for it.
+    """
+    lines = Path(path).read_text(encoding="utf-8", errors="ignore").splitlines()
+    start = _hessian_block(lines, "$hessian")
+    try:
+        size = int(lines[start + 1].split()[0])
+    except (IndexError, ValueError) as exc:
+        raise ValueError(f"{path}: $hessian is not followed by a dimension") from exc
+    matrix = [[0.0] * size for _ in range(size)]
+    filled = 0
+    i = start + 2
+    while filled < size:
+        while i < len(lines) and not lines[i].strip():
+            i += 1
+        if i >= len(lines):
+            break
+        header = [int(token) for token in lines[i].split()]
+        i += 1
+        read_rows = 0
+        for _row in range(size):
+            if i >= len(lines):
+                break
+            parts = lines[i].split()
+            i += 1
+            read_rows += 1
+            try:
+                index = int(parts[0])
+                values = [float(token) for token in parts[1:1 + len(header)]]
+            except (IndexError, ValueError) as exc:
+                raise ValueError(f"{path}: unreadable $hessian row {lines[i - 1]!r}") from exc
+            if len(values) != len(header):
+                raise ValueError(
+                    f"{path}: $hessian row {index} has {len(values)} values, "
+                    f"the header names {len(header)} columns")
+            if not 0 <= index < size:
+                raise ValueError(f"{path}: $hessian row index {index} outside 0..{size - 1}")
+            for column, value in zip(header, values):
+                if not 0 <= column < size:
+                    raise ValueError(
+                        f"{path}: $hessian column index {column} outside 0..{size - 1}")
+                matrix[index][column] = value
+        # A block whose rows were not all there has NOT been read: counting
+        # the header alone let a truncated file pass as a sparse matrix of
+        # zeros, which is a perfectly plausible Hessian to the symmetry check.
+        if read_rows < size:
+            break
+        filled += len(header)
+    if filled < size:
+        raise ValueError(
+            f"{path}: $hessian declares {size} columns but only {filled} were printed")
+    return matrix
 
 
 def _normal_mode(lines: List[str], mode: int) -> List[float]:
