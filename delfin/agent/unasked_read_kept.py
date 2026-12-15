@@ -265,7 +265,7 @@ _NAME_RE = re.compile("|".join(fnmatch.translate(g) for g in NAME_KEPT))
 
 
 def cage_masked(homes=None, bound=(), skipped=None, granted=(),
-                inside=None) -> list[str]:
+                inside=None, reopen=None) -> list[str]:
     """The credential stores, profiles and histories a bypass cage hides.
 
     Input: the account's homes (default :func:`own_homes`), ``bound``, the
@@ -273,9 +273,13 @@ def cage_masked(homes=None, bound=(), skipped=None, granted=(),
     the session may read. Output: the resolved path of every existing entry
     a :data:`HOME_KEPT` pattern names under a home that is not in
     :data:`CAGE_READABLE`, and of every top-level home entry named like
-    :data:`NAME_KEPT`, once each. A path that is, or holds, a home, a bound
-    or a granted directory is left out: a mask there would hide the place
-    the command works in, which the user granted.
+    :data:`NAME_KEPT`, once each. A path that is, or holds, a home or a
+    bound directory, or that is a granted directory, is left out: a mask
+    there would hide the place the command works in, which the user
+    granted. A store that HOLDS a granted directory stays masked; the grant
+    is appended to ``reopen`` (a list, when given), for the caller to bind
+    back over the mask or to refuse -- one granted directory does not show
+    the rest of the store.
 
     A store whose path, or whose resolved target, lies INSIDE a bound
     directory cannot be held by a mask placed by path: a command that
@@ -298,7 +302,8 @@ def cage_masked(homes=None, bound=(), skipped=None, granted=(),
         os.path.realpath(str(h))
         for h in (own_homes() if homes is None else homes)))
     binds = [os.path.realpath(str(p)) for p in bound]
-    keep = [*binds, *(os.path.realpath(str(p)) for p in granted), *homes]
+    grants = [os.path.realpath(str(p)) for p in granted]
+    keep = [*binds, *homes]
     readable = frozenset(CAGE_READABLE)
     open_paths = [os.path.realpath(os.path.join(h, r))
                   for h in homes for r in CAGE_READABLE]
@@ -331,8 +336,12 @@ def cage_masked(homes=None, bound=(), skipped=None, granted=(),
         if real in out or not os.path.lexists(real):
             return
         below = real.rstrip("/") + "/"
-        if any(k == real or k.startswith(below) for k in keep):
+        if real in grants or any(k == real or k.startswith(below)
+                                 for k in keep):
             return
+        if reopen is not None:
+            reopen.extend(g for g in grants
+                          if g.startswith(below) and g not in reopen)
         if real != lexical:
             why = link_fault(real)
             if why:

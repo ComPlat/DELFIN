@@ -1585,7 +1585,11 @@ cage). The list is pinned in
 `tests/test_the_bypass_cage_hides_the_home_stores.py`; a new kept entry is
 hidden unless it is added there. A store that is, or holds, a home or a
 workspace root is not masked (the mask would hide the place the command
-works in). A store whose path, or whose link target, lies inside a
+works in), nor is a store the session was granted to read as a whole. A
+read grant INSIDE a store (one approved read below `~/.mozilla`) opens
+that directory only: the store stays masked and bubblewrap binds the
+granted directory back read-only; Landlock cannot do that and refuses the
+command. A store whose path, or whose link target, lies inside a
 directory the command may write (a workspace that is `~/.local` or
 `~/.config`) is held by no layer: the mask is placed by path, and a command
 that writes the directory above the store renames or relinks it

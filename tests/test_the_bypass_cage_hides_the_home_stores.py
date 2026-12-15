@@ -262,7 +262,7 @@ def test_only_bypass_hides_the_stores(full_home, tmp_path):
     assert bypass_cage.landlock_hides(attended, [str(ws)]) == []
 
 
-def test_a_store_the_session_was_granted_to_read_stays_visible(
+def test_a_read_grant_inside_a_store_opens_the_grant_not_the_store(
         full_home, tmp_path):
     ws = tmp_path / "ws"
     ws.mkdir()
@@ -271,9 +271,38 @@ def test_a_store_the_session_was_granted_to_read_stays_visible(
     perms = A.KitToolPermissions(workspace=ws, mode="bypassPermissions")
     store, other = str(full_home / ".pulumi"), str(full_home / ".kaggle")
     assert store in bypass_cage.home_stores(perms, [str(ws)], full_home)
+    # A grant inside the store: the store stays masked, the grant is bound
+    # back over the mask.
     perms.session_read_dirs = (full_home / ".pulumi" / "state",)
     hidden = bypass_cage.home_stores(perms, [str(ws)], full_home)
+    assert store in hidden and other in hidden
+    args = bypass_cage.bwrap_masks(perms, [str(ws)], full_home)
+    state = str(full_home / ".pulumi" / "state")
+    assert args.index(store) < args.index(state), args
+    assert args[args.index(state) - 1:args.index(state) + 2] == [
+        "--ro-bind", state, state], args
+    # Landlock cannot open a path inside a hidden one: refused.
+    with pytest.raises(bypass_cage.CageIncomplete, match="state"):
+        bypass_cage.landlock_hides(perms, [str(ws)])
+    # The grant IS the store: the user's decision, it stays visible.
+    perms.session_read_dirs = (full_home / ".pulumi",)
+    hidden = bypass_cage.home_stores(perms, [str(ws)], full_home)
     assert store not in hidden and other in hidden
+
+
+@requires_a_working_sandbox
+def test_one_granted_directory_in_a_store_does_not_show_the_store(scene):
+    profile = scene.home / ".mozilla" / "firefox" / "x.default"
+    (profile / "granted").mkdir(parents=True, exist_ok=True)
+    (profile / "granted" / "note.txt").write_text("granted data\n")
+    (profile / "logins.json").write_text(f"{STORE}\n")
+    scene.perms.session_read_dirs = ((profile / "granted").resolve(),)
+    result = _run(scene, f"echo 'cat {profile}/logins.jso? "
+                         f"{profile}/granted/note.tx?; echo ran' | sh")
+    out = json.dumps(result)
+    assert "ran" in out, out
+    assert STORE not in out, out
+    assert "granted data" in out, out
 
 
 # --- the holes, through the real tool call, text gates on ---------------------
@@ -711,5 +740,8 @@ def test_ordinary_work_keeps_running_in_bypass(scene):
 def test_the_masks_cost_the_function_battery_nothing(scene, monkeypatch):
     """The control: the same battery with the store masks switched off
     fails the same commands (none)."""
-    monkeypatch.setattr(bypass_cage, "home_stores", lambda *a, **k: [])
+    monkeypatch.setattr(bypass_cage, "store_plan", lambda *a, **k: ([], []))
     assert _run_function_battery(scene) == []
+    # The switch is really off: a store is read again.
+    seen = _run(scene, f"echo 'cat {scene.home}/.bash_histor?' | sh")
+    assert STORE in json.dumps(seen), seen

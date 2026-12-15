@@ -454,13 +454,22 @@ def readonly_configs(perms, roots: Iterable[str]) -> list[str]:
 
 def home_stores(perms, roots: Iterable[str],
                 home: "Path | None" = None) -> list[str]:
+    """The masks of :func:`store_plan`."""
+    return store_plan(perms, roots, home)[0]
+
+
+def store_plan(perms, roots: Iterable[str], home: "Path | None" = None
+               ) -> tuple[list[str], list[str]]:
     """The credential stores, profiles and histories under this account's
     homes that a bypass cage hides (``unasked_read_kept.cage_masked``:
     the kept home list without the files ordinary programs read
-    themselves), resolved. ``home`` is the home the cage was built for; the
+    themselves), resolved, and the granted directories to open again
+    inside them. ``home`` is the home the cage was built for; the
     account's other homes (people mode, the password database) are added.
-    A store that is, or holds, one of ``roots`` or a directory the session
-    was granted to read stays visible: the grant is the user's decision.
+    A store that is, or holds, one of ``roots``, or that is a directory the
+    session was granted to read, stays visible: the grant is the user's
+    decision. A grant INSIDE a store opens that directory only: the store
+    is masked and the grant is the second list.
     A linked store whose target is not this account's own path in its home
     is not masked and is recorded once (``cage_masked``).
 
@@ -481,11 +490,12 @@ def home_stores(perms, roots: Iterable[str],
             homes.append(str(Path(home).resolve()))
         skipped: list = []
         inside: list = []
+        reopen: list = []
         found = _kept.cage_masked(
             homes, bound=[str(r) for r in roots], skipped=skipped,
             granted=[str(r) for r in
                      getattr(perms, "all_readable_roots", tuple)()],
-            inside=inside)
+            inside=inside, reopen=reopen)
         if inside:
             raise CageIncomplete(
                 f"the credential store {inside[0]} lies inside a directory "
@@ -501,7 +511,7 @@ def home_stores(perms, roots: Iterable[str],
                 ("bypass_cage", "linked_store", link), "isolation_missing",
                 "bash", f"the bypass cage does not hide {link}: it is a "
                 f"link and {why}", blocked=False)
-        return found
+        return found, reopen
     except CageIncomplete:
         raise
     except Exception as exc:
@@ -512,10 +522,18 @@ def home_stores(perms, roots: Iterable[str],
 def landlock_hides(perms, write_roots: Iterable[str]) -> list[str]:
     """:func:`home_stores` for a Landlock cage of a bypass session; [] in
     any other mode. Raises :class:`CageIncomplete` as it does, so also for
-    a store inside any write root of the command."""
+    a store inside any write root of the command, and for a read grant
+    inside a store: Landlock cannot open a path inside a hidden one, and
+    the whole store is not shown for it."""
     if not applies(perms):
         return []
-    return home_stores(perms, list(write_roots))
+    stores, reopen = store_plan(perms, list(write_roots))
+    if reopen:
+        raise CageIncomplete(
+            f"the granted directory {reopen[0]} lies inside a credential "
+            "store, and this host's layer cannot open it without showing "
+            "the whole store. Ask the user to switch to a mode that asks")
+    return stores
 
 
 def bwrap_masks(perms, roots: Iterable[str], home: Path) -> list[str]:
@@ -524,12 +542,21 @@ def bwrap_masks(perms, roots: Iterable[str], home: Path) -> list[str]:
     Every mode: the home secrets, the runtime masked directories (created
     now) and the run's hidden paths. Bypass: :func:`secret_paths` under the
     roots as well, each of which must be a file or a directory, and
-    :func:`home_stores`. Raises
+    :func:`store_plan` (the stores masked, a read grant inside one bound
+    back read-only). Raises
     :class:`CageIncomplete` when any part cannot be built; the caller
     refuses the command (:func:`refusal`)."""
     try:
         from . import sandbox as _sandbox
-        args = list(_sandbox._bwrap_home_mask_args(home))
+        args: list[str] = []
+        if applies(perms):
+            # First, so every mask below also lands inside a directory
+            # that is opened again here.
+            stores, reopen = store_plan(perms, roots, home)
+            args += _sandbox._bwrap_hide_args(stores)
+            for g in reopen:
+                args += ["--ro-bind", g, g]
+        args += _sandbox._bwrap_home_mask_args(home)
         for d in _sandbox.runtime_masked_dirs():
             args += ["--tmpfs", d]
         args += _sandbox._bwrap_hide_args(_sandbox.run_hidden_paths())
@@ -541,7 +568,6 @@ def bwrap_masks(perms, roots: Iterable[str], home: Path) -> list[str]:
                     raise CageIncomplete(f"{p} is neither a file nor a "
                                          "directory and cannot be masked")
             args += _sandbox._bwrap_hide_args(found)
-            args += _sandbox._bwrap_hide_args(home_stores(perms, roots, home))
         return args
     except CageIncomplete:
         raise
