@@ -40,6 +40,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from conftest import child_env
+
 ROOT = Path(__file__).resolve().parents[1]
 CORE = ROOT / "delfin" / "ontology" / "core"
 
@@ -150,7 +152,7 @@ print("OK", units.dimension("J"), units.dimension("K"), len(units.known()))
 """
 
 
-def test_the_core_imports_cleanly_with_delfin_lab_blocked():
+def test_the_core_imports_cleanly_with_delfin_lab_blocked(tmp_path):
     """The import closure, measured in a real interpreter: importing the
     core's unit table while every import of ``delfin.lab`` raises must
     succeed.
@@ -162,14 +164,15 @@ def test_the_core_imports_cleanly_with_delfin_lab_blocked():
     """
     proc = subprocess.run(
         [sys.executable, "-c", _GUARD_PROGRAM],
-        cwd=str(ROOT), capture_output=True, text=True, timeout=120)
+        cwd=str(ROOT), env=child_env(tmp_path),
+        capture_output=True, text=True, timeout=120)
     assert proc.returncode == 0, (
         "importing delfin.ontology.core.units reaches a blocked module:\n"
         + proc.stderr[-1200:])
     assert proc.stdout.startswith("OK energy temperature"), proc.stdout
 
 
-def test_the_guard_really_blocks_a_forbidden_import():
+def test_the_guard_really_blocks_a_forbidden_import(tmp_path):
     """Control on the instrument: the SAME guard program, with one forbidden
     import asked for, must die naming it. Green on both trees -- it measures
     the guard, so the test above cannot pass by the guard doing nothing."""
@@ -177,7 +180,8 @@ def test_the_guard_really_blocks_a_forbidden_import():
         [sys.executable, "-c",
          _GUARD_PROGRAM.replace("from delfin.ontology.core import units",
                                 "import delfin.lab.units")],
-        cwd=str(ROOT), capture_output=True, text=True, timeout=120)
+        cwd=str(ROOT), env=child_env(tmp_path),
+        capture_output=True, text=True, timeout=120)
     assert proc.returncode != 0
     # The guard fires on the parent name first ("delfin.lab" is asked for
     # before "delfin.lab.units"), so that is the name it reports.

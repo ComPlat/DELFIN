@@ -42,6 +42,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from conftest import child_env
 
 from delfin.ontology import domains
 from delfin.ontology.core import rules as core_rules
@@ -82,7 +83,7 @@ def test_the_domain_registry_lists_the_lab_next_to_chemistry():
     assert domains.registered() == ["chemistry", "lab"]
 
 
-def test_the_listing_does_not_import_a_pack_or_the_kernel():
+def test_the_listing_does_not_import_a_pack_or_the_kernel(tmp_path):
     """A caller asking "which domains exist?" pays no registration side
     effect. Measured in a fresh interpreter, because inside a test process
     other tests may have imported anything: the child imports ONLY the
@@ -99,6 +100,7 @@ def test_the_listing_does_not_import_a_pack_or_the_kernel():
         "  if m in sys.modules]\n"
         "print(names, leaked)\n")
     proc = subprocess.run([sys.executable, "-c", prog], cwd=str(ROOT),
+                          env=child_env(tmp_path),
                           capture_output=True, text=True, timeout=120)
     assert proc.returncode == 0, proc.stderr[-800:]
     assert proc.stdout.strip() == "['chemistry', 'lab'] []", proc.stdout

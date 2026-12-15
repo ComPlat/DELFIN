@@ -26,6 +26,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from conftest import child_env
+
 ROOT = Path(__file__).resolve().parents[1]
 
 _PROGRAM = """
@@ -39,10 +41,12 @@ print("KERNEL_IMPORTED", "delfin.lab.units" in sys.modules)
 """
 
 
-def test_the_lab_property_kinds_module_imports_without_registering_units():
+def test_the_lab_property_kinds_module_imports_without_registering_units(
+        tmp_path):
     proc = subprocess.run(
         [sys.executable, "-c", _PROGRAM],
-        cwd=str(ROOT), capture_output=True, text=True, timeout=120)
+        cwd=str(ROOT), env=child_env(tmp_path),
+        capture_output=True, text=True, timeout=120)
     assert proc.returncode == 0, (
         "importing delfin.ontology.domains.lab.property_kinds failed:\n"
         + proc.stderr[-1200:])
