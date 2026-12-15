@@ -47,6 +47,7 @@ from dataclasses import dataclass
 from typing import Optional, Sequence
 
 from delfin.dashboard import solvents
+from delfin.common.staged_paths import is_staged, unmap_staged
 from delfin.mlp_tools import registry
 from delfin.mlp_tools.orca_mlips import ext_params_for
 
@@ -1215,6 +1216,11 @@ def provenance(
     The ``note`` is not decoration.  A pre-optimised geometry is a starting
     point, and the only energies the calculation reports are the DFT job's --
     the MLIP's own energy is never written out and never compared with them.
+
+    ``progext`` and ``xtb_cmd`` are recorded as the trees they were staged
+    from, whatever spelling the caller passed: a staged tree carries the job
+    id and does not outlive the job, and this record does.  Whether a staged
+    copy actually ran is its own field, ``staged_from_ssd``.
     """
     plan = mlip_solvent(parsed, xtb_cmd)
     solvent = plan.alpb
@@ -1238,8 +1244,14 @@ def provenance(
             f'{parsed.solvation}({parsed.orca_solvent})'
             if parsed.solvation and parsed.orca_solvent else None
         ),
-        'progext': progext,
-        'xtb_cmd': xtb_cmd if solvent else None,
+        # Source paths, and a field that says whether a staged copy ran.  A
+        # staged tree is named after the job (delfin_mlips_venv_9403825) and
+        # is deleted with it, so a record that stored that spelling would name
+        # a directory nobody can look at afterwards; the staged paths still
+        # reach ORCA, which is where they are needed.
+        'progext': unmap_staged(progext),
+        'xtb_cmd': unmap_staged(xtb_cmd) if solvent else None,
+        'staged_from_ssd': is_staged(progext) or is_staged(xtb_cmd),
         'xtb_found': _xtb_usable(xtb_cmd),
         'xtb_solvent_wanted': plan.wanted,
         'solvent_stand_in': plan.stand_in,

@@ -445,6 +445,14 @@ class ProtocolBroker(tc.TerminalConfirmBroker):
                 return False, "the request ended before this answer arrived"
             _ok, message = self.persist_read(tc.read_dir_for(req))
             return True, message
+        if choice == "s":
+            # This session only (session_allow): nothing saved, so no second
+            # confirmation, as in the REPL.
+            if not self.resolve(req, True):
+                return False, "the request ended before this answer arrived"
+            _ok, message = self.allow_for_session(tc.session_pattern(
+                req, str(getattr(req, "protocol_suggestion", "") or "")))
+            return True, message
         if choice in ("A", "k"):
             # The REPL asks a second time before persisting: the pattern is
             # global and permanent. Over the protocol that second "yes" is the

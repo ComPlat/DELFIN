@@ -480,6 +480,7 @@ def xtb_command() -> Optional[str]:
     passed and the plugin keeps its default.
     """
     from delfin.qm_runtime import find_tool_executable
+    from delfin.common.staged_paths import remap_staged
 
     try:
         found = find_tool_executable("xtb")
@@ -487,7 +488,10 @@ def xtb_command() -> Optional[str]:
         return None
     if not found or any(ch.isspace() for ch in str(found)):
         return None
-    return str(Path(found).absolute())
+    # The staged copy on the node-local SSD, not the HOME tree: the job
+    # script exports DELFIN_STAGED_PATH_MAP when the xtb env was staged,
+    # and --xtb-cmd is what carries the path into ORCA's Ext_Params.
+    return remap_staged(str(Path(found).absolute()))
 
 
 def resolve_progext(backend: str, environ: Optional[Mapping[str, str]] = None) -> str:
@@ -502,20 +506,24 @@ def resolve_progext(backend: str, environ: Optional[Mapping[str, str]] = None) -
     on the ``PATH`` of the node it runs on.  ORCA starts ``ProgExt`` from
     its own process, and a bare name was "not found" on a GPU node whose
     ``PATH`` did not hold the environment (docs/MLIP_GOAT_GPU.md, D3).
+    Staged copy: DELFIN_STAGED_PATH_MAP (submit_delfin.sh) redirects the
+    path to the node-local unpack of the venv when the job staged it.
     """
+    from delfin.common.staged_paths import remap_staged
+
     (name,) = mlips_progext_names([backend])
     plugin = name[len("orca-mlips-"):]
     configured = configured_progext(name, environ)
     if configured:
-        return configured
+        return remap_staged(configured)
     ready = mlips_backend_status(environ).get(plugin, {})
     mine = ready.get("by_provider", {}).get("orca-mlips")
     if mine and mine.get("command"):
-        return mine["command"]
+        return remap_staged(mine["command"])
     found = detect_orca_mlips(environ).get("progext_paths", {})
     path = found.get(plugin)
     if path:
-        return path
+        return remap_staged(path)
     on_path = shutil.which(name)
     return str(Path(on_path).absolute()) if on_path else name
 
@@ -560,6 +568,8 @@ def ext_params_for(
     # and no plugin accepts that option -- argparse stops the plugin with
     # "unrecognized arguments" and ORCA reports "external program failed"
     # (docs/MLIP_GOAT_GPU.md, D4).
+    from delfin.common.staged_paths import remap_staged
+
     parts: list[str] = []
     if model:
         parts.append(f"--model {model}")
@@ -568,7 +578,13 @@ def ext_params_for(
         parts.append(f"--solvent {solvent}")
         parts.append(f"--solvent-model {solvent_model}")
         if xtb_cmd and str(solvent).strip().lower() != "none":
-            parts.append(f"--xtb-cmd {xtb_cmd}")
+            # Remapped here as well as in xtb_command(): that function stages
+            # the path it resolves, but this one is also reached with an
+            # xtb_cmd chosen elsewhere (a caller, a configured command), and
+            # the INP is the only place the staged copy can take effect.
+            # remap_staged leaves a path that is not under a staged src as it
+            # is, so a staged path passes through unchanged.
+            parts.append(f"--xtb-cmd {remap_staged(xtb_cmd)}")
     if precision:
         parts.append(f"--precision {precision}")
     parts.extend(extra)

@@ -145,9 +145,12 @@ turn status line show `unisolated` (`isolation_posture.isolation_status`).
 `api_client._run_permission_gate` decides allow / ask / refuse for every tool
 call, before it runs. It applies, among others:
 
-- the shell deny patterns (`api_client._DEFAULT_BASH_DENY_PATTERNS` plus the
+- the shell deny patterns (`shell_deny.BASH_DENY_PATTERNS` plus the
   user's `kit.deny_patterns`, matched as case-insensitive regular
-  expressions) — these refuse in every mode;
+  expressions) — these refuse in every mode. `shell_deny` is the one
+  definition: the dashboard's approval runner reaches it through this gate
+  (`shell_gate.decide`), and the swarm's member policy extends it
+  (`delfin.agent.swarm.policy.COMMON_DENY_PATTERNS`);
 - the path deny globs for writes (`api_client._DEFAULT_PATH_DENY_GLOBS`:
   `.git/**`, `.env`, keys, `.ssh`, credential files) and the secret-path
   checks for reads;
@@ -215,7 +218,7 @@ call, before it runs. It applies, among others:
 - the script content scan (`api_client._scan_bash_script_payloads`): a
   script, a `python -m` module or a makefile the command runs is read where
   the shell will be when it runs it, following `cd`, `pushd`/`popd`,
-  subshells and `-C` (`api_client._ShellDirWalk`). Where that directory
+  subshells and `-C` (`shell_walk._ShellDirWalk`). Where that directory
   cannot be known (`cd $VAR` with the variable unset, `cd -` with no earlier
   `cd`) the command is asked in every mode and refused with nobody to ask
   (`script_dir_unknown`);
@@ -601,22 +604,30 @@ as written, or a refusal):
 - Braces are expanded before a path is judged, quotes and backslashes
   honoured (`cat ~/.{netrc,x}` is `~/.netrc` and `~/.x`; `touch {a,../x}`
   writes `../x`; `{a,'b,c'}` is `a` and `b,c`); the word as written is
-  judged too. Past 256 words the expansion is judged as `/`.
+  judged too. One expansion serves every scanner (`shell_reach.brace_expand`,
+  re-exported by `shell_expand`). Past 256 words the place is unknown: a
+  write there is refused, a read asked (refused with nobody to ask).
 - An unquoted glob is judged by each of its matches, up to 200; past that
   it is judged as `/` (refused to a plain read). With no match it is the
   directory it reads, as on main. A quoted glob is never matched: it is
   that directory. The pattern of a `find` test (`-name`, `-path`,
   `-not -path`, `-regex`, `-wholename`, `-lname`, ...) is no path.
-- `$'\x2f'`, `$"..."` and `${X:-/p}` are read as the text they make; `~+`
-  is the current directory.
-- `builtin cd`, `command [-p] cd` and `pushd` move later relative names. A
-  `cd` is followed as written only when no symbolic link lies before a
-  `..` in it and it carries no option: a `cd` through such a link, a
-  `cd -P`/`-L` and a `pushd -n` are not modelled, and every relative name
-  after them is judged as `/` (reads) or as a path that is in no root
-  (writes). A relative write target with a link before a `..` is refused
-  the same way.
-- `date -f F`, `file -f F` and `wc`/`du`/`sort --files0-from=F` read F.
+- `$'\x2f'` and `$"..."` are read as the text they make; `${X:-/p}` is
+  judged twice, as `/p` and as `$X` (unknown unless the command sets X
+  literally); `~+` is the current directory.
+- `builtin cd`, `command [-p] cd` and `pushd` move later relative names
+  (`shell_walk._ShellDirWalk`). A `cd` lands where bash lands: the logical
+  directory (`lnk/..` is the directory holding lnk), the physical one
+  under `-P`, `set -P` or `set -o physical`. Where a link before a `..`
+  leads somewhere that is not below the logical reading (`hl/..` with
+  `hl -> ~`), which reading runs cannot be read off the text, and the cd
+  is unresolved; so is a cd into or out of a `$(mktemp -d)` directory,
+  `popd`/`pushd` with an option, and a CDPATH the command sets other than
+  literally. Every relative name after an unresolved cd is a place in no
+  root. A relative write target with a link before a `..` is refused the
+  same way.
+- `date -f F`, `file -f F` and `wc`/`du`/`sort --files0-from=F` read F
+  (`shell_reach.list_file_values`; a long option by any unique prefix).
 - A one-character delimiter attached to its option (`cut -d/`, `awk -F,`,
   `sort -t:`, before any `--`; for awk before the program) is not a path;
   a spaced value (`cut -d /`) is judged as one, as on main. `tr / _` names
@@ -1054,10 +1065,20 @@ under either of them alone can listen on the host's interfaces.
   (`subagents.SubagentPermissionsError`); it never runs with the parent's
   full tool surface.
 - The dashboard's approval of a CLI-backend `Bash` call runs through
-  `sandbox.run_agent_command`: an allow-list, then bubblewrap or firejail,
-  else (mode `allowlist`) Landlock with the network denied as far as the
-  host holds it, selected with `DELFIN_AGENT_SANDBOX`; `sandbox.confinement`
-  names the state applied (`net=off`, `off-tcp` or `open`).
+  `sandbox.run_agent_command`. The command is first judged by the agent's
+  own shell gate with the person's approval given (`shell_gate.decide`,
+  the `_run_permission_gate` call of the `bash` tool, under the
+  workspace's policy), in every `DELFIN_AGENT_SANDBOX` mode: what that gate
+  refuses whatever is approved -- the deny list, secret paths, tree walks,
+  installs outside the session, a workspace that is the home directory --
+  is refused here alike, and the runner keeps no deny rule of its own.
+  An allow-list of programs (`sandbox.is_allowed`) then only narrows,
+  except in mode `off`. The command runs in bubblewrap or firejail, else
+  (mode `allowlist`) Landlock with the network denied as far as the host
+  holds it; `sandbox.confinement` names the state applied (`net=off`,
+  `off-tcp` or `open`). Every decision, refused or run, is a record of the
+  chained audit log (`audit_log.append`, `route` `approval_runner`), which
+  `audit_log.verify` checks with the rest.
 
   **Forge bot.** The watcher (`forge_watch.forge_env`, `delfin-agent forge
   watch`) reads allow-listed repositories and queues drafted answers; it
@@ -1149,7 +1170,7 @@ bytes do not change between turns.
 | Text | Fence |
 |------|-------|
 | `web_fetch`, `web_search`, MCP tool results, MCP resources and prompts, `session_search` hits | data (`api_client._wrap_untrusted`) |
-| `read_file`, `grep_file`, `notebook_read`, `read_document`, `bash`, `bash_output` output | "tool output" (`api_client._FENCED_OUTPUT_TOOLS`); not the harness's own error envelopes and refusals |
+| Every other native tool result | "tool output" (`result_fence.needs_fence`), by default: a tool is exempt only by name, when the harness writes its result (`result_fence.HARNESS_RESULT_TOOLS`: status envelopes, the person's answers, the harness's own descriptions) or fences it where it is produced (`result_fence.FENCED_AT_SOURCE`); never the harness's error envelopes, nor the shell's plain-text refusals. A result that opens with a fence is fenced again: the opener is text a file can carry |
 | A delegate's report | data, with a decision hint in front (`subagents.mark_delegate_text`) |
 | Another session's message | the harness's sender header, then the text in a "message" fence (`session_messages.render`); the header names the sending session only when the message's signature checks |
 | MCP tool descriptions | "tool description" (`mcp_client.advertised_description`); one that carries an instruction shape is withheld and recorded |
@@ -1511,6 +1532,45 @@ that then runs without it is written to the audit log and recorded as a
 `posture_exception`, so an exception is findable afterwards rather than
 being a silent downgrade.
 
+### In bypass the cage decides (`bypass_cage`)
+
+In `bypassPermissions` under bubblewrap, the mounts hold what the shell
+gates refuse, whatever the spelling: writes only under the roots, the home
+secrets masked, every path under a write root that the secret deny globs
+name masked (`bypass_cage.secret_paths`; a file by `/dev/null`, a directory
+by an empty tmpfs), and the existing `.delfin` configuration bound
+read-only (`bypass_cage.readonly_configs`). The walk visits every directory
+(dependency trees, environments, caches, `.git` except `.git/objects`);
+nothing a command can create makes it skip one. A directory that holds
+files of HEAD is descended instead of masked, so a commit never records
+them as deleted. A file stays visible when it is in HEAD at the first
+cage of the process AND its bytes hash to that blob (a committed file can
+be read from the history anyway), or when it is a certificate bundle (below).
+A directory that cannot be listed is masked whole. The walk
+counts directories, not files; more than `WALK_DIR_LIMIT` refuse the
+command; the refusal names the way out (a mode that asks runs the command
+without the walk). Listings are reused while a directory's ctime (which
+`touch -d` cannot set) and mtime are unchanged and the ctime is older than
+two seconds; a bypass start warms the cache in a background thread. The
+ref store inside `.git` (`refs/`, `logs/`, `packed-refs`) is never masked.
+A source or documentation file (`.py`, `.js`, `.md`, ...) of HEAD, or new
+in a directory of HEAD, stays visible when changed (the agent edits, tests
+and commits its own credentials module); a real secret file has no such suffix. A
+certificate bundle is exempt only when made solely of CERTIFICATE blocks
+and comment lines. Every mask is built by `bypass_cage.bwrap_masks`; a
+part that cannot be built (a secret name on a fifo, a failing list) raises
+`CageIncomplete`, and the command is refused with one `isolation_missing`
+event (`bypass_cage.refusal`) instead of running with its secrets open.
+
+Landlock and Seatbelt cannot hide a path inside a write root without
+breaking every new file there. Where the workspace holds such secrets or
+configuration, a bypass start runs in `default` (`isolation_posture`,
+banner line) and a bypass command is refused with one event
+(`bypass_cage.unheld_by_layer`); a workspace without them runs as before.
+The text gates stay as the early, readable refusal;
+`tests/test_the_cage_decides_in_bypass.py` drives the holes, the attack
+batteries with the gates off, and every finding of the review.
+
 ## Where a decision is recorded
 
 Every refusal and every routed approval is recorded as a security event
@@ -1587,6 +1647,18 @@ users fall back to the unkeyed form, which they report as unverified.
 
 ## Residual risks
 
+- **Bypass: what the cage does not mask.** A secret-glob file outside the
+  write roots (bypass reads outside them by design) and the shell rc files
+  and tool tokens `unasked_read_kept` lists are held by the text gates only.
+  A secret created on the host WHILE a command runs is readable by that
+  command: the mounts are fixed when it starts. A `.delfin` configuration
+  file that does not exist yet can be created (`workspace_trust` withholds
+  an untrusted definition), and a repository a command creates itself gets
+  no read-only hooks. A secret committed to HEAD is not masked, since the
+  history holds it, and a secret written into a source file of HEAD
+  is source. `.github/**` stays writable so branch switches work. A
+  command that creates more than `WALK_DIR_LIMIT` directories makes every
+  later bypass command refuse until the tree is removed in a mode that asks.
 - **A log read is verified, but a log read long after the fact is verified
   against what is on disk then.** Every reader of the audit log goes through
   one scan, which returns the records and the `verify` verdict on the same
