@@ -48,11 +48,22 @@ CLAIM = ("## Item\n\n"
          "`tests/test_panel.py` | a section moved and a person sees the same "
          "page |\n")
 
-#: The helper a bundle ships for the move, as the gate looks for it.
+#: The helper a bundle ships for the move, as the gate looks for it. It has
+#: the two callable functions and the normalisation anchors an intact helper
+#: is made of (the IPY_MODEL reference matcher and the get_state trait walk).
 HELPER = "tests/support/render_equality.py"
 HELPER_SOURCE = ('"""Two renders of a page section, compared."""\n\n\n'
+                 '_PROBE = "IPY_MODEL_... get_state ..."\n\n\n'
+                 "def renders_identical(**kwargs):\n"
+                 "    return True, ''\n\n\n"
                  "def assert_renders_identical(**kwargs):\n"
                  "    pass\n")
+
+#: The same-named stub: one call name and none of the normalisation it stands
+#: for. The gate must not accept it as the helper.
+GUTTED_HELPER_SOURCE = ('"""Two renders of a page section, compared."""\n\n\n'
+                        "def assert_renders_identical(**kwargs):\n"
+                        "    pass\n")
 
 #: A test that calls the helper: the proof of a move.
 CALLS_IT = ("from tests.support.render_equality import "
@@ -60,10 +71,31 @@ CALLS_IT = ("from tests.support.render_equality import "
             "def test_the_strip_is_the_same_after_the_move():\n"
             "    assert_renders_identical(ref='origin/main', tree='.')\n")
 
+#: The other public entry point, called through the module.
+CALLS_RENDERS_IDENTICAL = (
+    "from tests.support import render_equality\n\n\n"
+    "def test_the_strip_is_the_same_after_the_move():\n"
+    "    render_equality.renders_identical(ref='origin/main', tree='.')\n")
+
 #: A test that only NAMES it -- in prose, never in code. Not a proof.
 MENTIONS_IT = ("def test_the_strip_is_built():\n"
                '    """Rendered by the helper; see render_equality."""\n'
                "    assert True\n")
+
+#: The CALL name in a docstring -- still prose, not a call.
+DOCSTRING_MENTIONS_IT = ("def test_the_strip_is_built():\n"
+                         '    """Checked with assert_renders_identical."""\n'
+                         "    assert True\n")
+
+#: The CALL name in a comment -- still prose, not a call.
+COMMENT_MENTIONS_IT = ("def test_the_strip_is_built():\n"
+                       "    # assert_renders_identical would go here\n"
+                       "    assert True\n")
+
+#: A test file that does not parse: nothing in it is a call.
+BROKEN_SYNTAX = ("def test_the_strip(\n"
+                 "    # assert_renders_identical\n"
+                 "    pass\n")
 
 
 @pytest.fixture
@@ -72,11 +104,11 @@ def repo(tmp_path, monkeypatch):
 
 
 def _bundle(repo, test_source: str, *, ship_helper: bool, name="test_panel.py",
-            claim: str = CLAIM):
+            claim: str = CLAIM, helper: str = HELPER_SOURCE):
     repo.change(PANEL, PANEL_SOURCE)
     repo.change(f"tests/{name}", test_source)
     if ship_helper:
-        repo.change(HELPER, HELPER_SOURCE)
+        repo.change(HELPER, helper)
     repo.change("scratch/PR.md", claim)
     repo.commit()
 
@@ -85,6 +117,12 @@ def _findings(repo) -> list[str]:
     result = landcheck.run(repo.wt, repo.base, caged_pytest=_real_pytest,
                            cage=(True, ""))
     return [f for f in result["findings"] if "no test drives it" in f]
+
+
+def _ui_claims_findings(repo) -> list[str]:
+    """The UI-rule findings alone, without running the added tests."""
+    lines, _ = landcheck.ui_findings(repo.wt, repo.base)
+    return lines
 
 
 def test_a_render_equality_test_proves_a_move(repo):
@@ -181,6 +219,125 @@ def test_a_twelve_character_claim_is_still_a_claim(repo):
     assert named, "a 12-character claim was dropped"
 
 
+def test_a_test_that_merely_names_the_call_in_a_docstring_is_not_a_proof(repo):
+    """CONTROL: a docstring that names ``assert_renders_identical`` is prose.
+
+    The input that fails when the rule matches the raw file text: the only
+    occurrence of the call name is inside the docstring, while the helper is
+    shipped, so text matching accepts the file as a proof.
+    """
+    _bundle(repo, DOCSTRING_MENTIONS_IT, ship_helper=True)
+    assert _ui_claims_findings(repo), ("a docstring mention of the call was "
+                                       "accepted as proof")
+
+
+def test_a_test_that_merely_names_the_call_in_a_comment_is_not_a_proof(repo):
+    """CONTROL: a comment naming the call proves nothing either.
+
+    The input that fails when the rule reads raw text: ``# `` before the call
+    name does not make it a call.
+    """
+    _bundle(repo, COMMENT_MENTIONS_IT, ship_helper=True)
+    assert _ui_claims_findings(repo), ("a comment mention of the call was "
+                                       "accepted as proof")
+
+
+def test_a_test_that_does_not_parse_is_not_a_proof(repo):
+    """FAIL CLOSED: a test file that cannot be parsed has no call in it."""
+    _bundle(repo, BROKEN_SYNTAX, ship_helper=True)
+    assert _ui_claims_findings(repo), ("a test that does not parse was "
+                                       "accepted as proof")
+
+
+def test_a_gutted_shipped_helper_is_not_a_proof(repo):
+    """FAIL CLOSED: a same-named stub at the helper path is not the helper.
+
+    The input that fails when ``helper_available`` only checks the path: a
+    bundle shipping ``tests/support/render_equality.py`` with one empty
+    function and no normalisation would be accepted as a proof of a move.
+    """
+    _bundle(repo, CALLS_IT, ship_helper=True, helper=GUTTED_HELPER_SOURCE)
+    assert _ui_claims_findings(repo), ("a gutted helper was accepted as proof")
+
+
+def test_a_helper_without_the_trait_walk_is_not_a_proof(repo):
+    """An anchor-free helper proves nothing: the trait walk must be there."""
+    helper = HELPER_SOURCE.replace(" get_state", "")
+    _bundle(repo, CALLS_IT, ship_helper=True, helper=helper)
+    assert _ui_claims_findings(repo), ("a helper without get_state was "
+                                       "accepted as proof")
+
+
+def test_a_helper_without_the_reference_normaliser_is_not_a_proof(repo):
+    """An anchor-free helper proves nothing: IPY_MODEL must be there."""
+    helper = HELPER_SOURCE.replace("IPY_MODEL", "MODEL")
+    _bundle(repo, CALLS_IT, ship_helper=True, helper=helper)
+    assert _ui_claims_findings(repo), ("a helper without IPY_MODEL was "
+                                       "accepted as proof")
+
+
+def test_a_helper_that_does_not_parse_is_not_a_proof(repo):
+    """FAIL CLOSED: a helper that does not parse is not the intact helper."""
+    _bundle(repo, CALLS_IT, ship_helper=True,
+            helper="def assert_renders_identical(:\n    pass\n")
+    assert _ui_claims_findings(repo), ("a helper that does not parse was "
+                                       "accepted as proof")
+
+
+def test_a_helper_missing_one_entry_point_is_not_a_proof(repo):
+    """The intact helper defines BOTH public functions, not just one.
+
+    The input that fails when ``RENDER_FUNCS`` drops a name: a helper with
+    both normalisation anchors and only ``renders_identical``.
+    """
+    helper = HELPER_SOURCE.replace(
+        "def assert_renders_identical(**kwargs):\n    pass\n", "")
+    assert "assert_renders_identical" not in helper
+    _bundle(repo, CALLS_IT, ship_helper=True, helper=helper)
+    assert _ui_claims_findings(repo), ("a helper missing "
+                                       "assert_renders_identical was "
+                                       "accepted as proof")
+
+
+def test_a_config_file_naming_the_call_is_not_a_proof(repo):
+    """A run-configuration file is not the test that proves the move.
+
+    The input that fails when the loop scans every ``tests/*.py``: the only
+    occurrence of the call name is in ``tests/conftest.py``, a file that
+    decides how a run REPORTS and is never evidence elsewhere in the gate.
+    """
+    repo.change(PANEL, PANEL_SOURCE)
+    repo.change(HELPER, HELPER_SOURCE)
+    repo.change("tests/conftest.py",
+                "# the render is proven by assert_renders_identical\n")
+    repo.change("tests/test_panel.py", "def test_the_strip_is_built():\n"
+                                        "    assert True\n")
+    repo.change("scratch/PR.md", CLAIM)
+    repo.commit()
+    assert _ui_claims_findings(repo), ("a conftest comment silenced the "
+                                       "UI rule")
+
+
+def test_a_test_that_calls_renders_identical_proves_a_move(repo):
+    """Both helper entry points count: ``renders_identical`` too.
+
+    The input that fails when the accepted-call set drops the second name.
+    """
+    _bundle(repo, CALLS_RENDERS_IDENTICAL, ship_helper=True)
+    assert _findings(repo) == [], _findings(repo)
+
+
+def test_a_dash_bullet_claim_counts_its_content_not_the_dash():
+    """A bullet's dash is formatting, not part of the claimed sentence.
+
+    The input that fails when the strip set drops ``-``: ``- the tab is``
+    would become a 12-character claim instead of the 10-character content
+    below the floor.
+    """
+    assert landcheck.ui_claims("- the tab is x"), "a bullet claim at the floor "
+    assert landcheck.ui_claims("- the tab is") == []
+
+
 def test_an_unreadable_base_is_not_a_shipped_helper(repo, monkeypatch):
     """FAIL CLOSED: a helper that cannot be read at the base is not assumed there.
 
@@ -201,3 +358,20 @@ def test_an_unreadable_base_is_not_a_shipped_helper(repo, monkeypatch):
     lines, why = landcheck.ui_findings(repo.wt, repo.base)
     assert lines, ("a helper that could not be read at the base counted as "
                    f"shipped (why={why!r})")
+
+
+def test_an_unreadable_shipped_helper_is_not_a_shipped_helper(repo, monkeypatch):
+    """FAIL CLOSED: a shipped helper that cannot be read is not intact."""
+    _bundle(repo, CALLS_IT, ship_helper=True)
+    from delfin.agent.swarm import member_files
+    real = member_files.read_text
+
+    def refuse(wt, rel, **kwargs):
+        if rel == HELPER:
+            raise OSError("the helper cannot be read")
+        return real(wt, rel, **kwargs)
+
+    monkeypatch.setattr(member_files, "read_text", refuse)
+    lines, why = landcheck.ui_findings(repo.wt, repo.base)
+    assert lines, ("an unreadable shipped helper counted as shipped "
+                   f"(why={why!r})")

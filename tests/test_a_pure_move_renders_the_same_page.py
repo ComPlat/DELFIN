@@ -23,6 +23,7 @@ test, so it means the same thing on every machine.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -41,6 +42,18 @@ FOOT = "    qm_status_box.children = [widgets.HTML("
 END = "    save_btn.disabled = True"
 
 
+def _make_repo(tmp_path: Path, name: str, message: str) -> Path:
+    """A throwaway repository holding the product, committed as *message*."""
+    root = tmp_path / name
+    shutil.copytree(REPO / "delfin", root / "delfin",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    git = _git_for(root, tmp_path)
+    git("init", "-q", "-b", "main")
+    git("add", "-A")
+    git("commit", "-qm", message)
+    return root
+
+
 @pytest.fixture()
 def tree(tmp_path):
     """A throwaway repository holding the product, so a mutation never touches
@@ -51,14 +64,7 @@ def tree(tmp_path):
     a test reading ``origin/main`` says something different in a ``git archive``
     copy of the base, where that ref does not exist.
     """
-    root = tmp_path / "tree"
-    shutil.copytree(REPO / "delfin", root / "delfin",
-                    ignore=shutil.ignore_patterns("__pycache__"))
-    git = _git_for(root, tmp_path)
-    git("init", "-q", "-b", "main")
-    git("add", "-A")
-    git("commit", "-qm", "the tree before the mutation")
-    return root
+    return _make_repo(tmp_path, "tree", "the tree before the mutation")
 
 
 def _mutate(tree: Path, old: str, new: str) -> None:
@@ -157,13 +163,8 @@ def _lift_the_footer(tmp_path: Path, drop: str = "") -> Path:
     A throwaway repository, not this checkout: a test that read the real
     history would mean something different on every machine.
     """
-    repo = tmp_path / "repo"
-    shutil.copytree(REPO / "delfin", repo / "delfin",
-                    ignore=shutil.ignore_patterns("__pycache__"))
+    repo = _make_repo(tmp_path, "repo", "the footer inline")
     git = _git_for(repo, tmp_path)
-    git("init", "-q", "-b", "main")
-    git("add", "-A")
-    git("commit", "-qm", "the footer inline")
 
     source = (repo / SETTINGS).read_text(encoding="utf-8")
     start = source.index(FOOT)
@@ -209,7 +210,7 @@ def _git_for(repo: Path, home: Path):
     config = home / "gitconfig"
     config.write_text("[user]\n\tname = person\n\temail = p@example.org\n")
     env = {"GIT_CONFIG_GLOBAL": str(config), "HOME": str(home),
-           "PATH": "/usr/bin:/bin:/usr/local/bin",
+           "PATH": os.environ["PATH"],
            "GIT_AUTHOR_NAME": "person", "GIT_AUTHOR_EMAIL": "p@example.org",
            "GIT_COMMITTER_NAME": "person", "GIT_COMMITTER_EMAIL": "p@example.org"}
 

@@ -10,7 +10,7 @@ the same on both sides.
 HOW. One side is a git ref exported with ``delfin.agent.quality.export_rev``
 (the repository's own extractor: the commit's blobs, never the working tree's
 uncommitted files); the other is a tree on disk. Each renders in its OWN
-interpreter, started with ``python -P`` and ``sys.path[0] = <that tree>``, so
+interpreter, with ``PYTHONPATH`` cleared and ``sys.path[0] = <that tree>``, so
 neither can import the other's modules and no stale ``.pyc`` can answer for the
 tree. A side that fails to render raises; it is never "identical".
 
@@ -134,7 +134,8 @@ def render(tree, *, module="delfin.dashboard.tab_settings", factory="create_tab"
         probe, out = Path(work) / "_render_probe.py", Path(work) / "out.json"
         probe.write_text(_PROBE)
         env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
-        done = subprocess.run([sys.executable, "-P", str(probe), tree, module,
+        env["PYTHONPATH"] = ""
+        done = subprocess.run([sys.executable, str(probe), tree, module,
                                factory, section, json.dumps(ctx), str(out)],
                               cwd=cwd or work, capture_output=True, text=True,
                               env=env, timeout=timeout)

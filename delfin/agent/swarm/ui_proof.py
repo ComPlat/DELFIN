@@ -28,6 +28,7 @@ THE THREE THINGS A TEST CAN SHOW, in the order this module accepts them:
 
 from __future__ import annotations
 
+import ast
 import re
 
 #: Files read by a person on a screen: the dashboard (which builds its pages in
@@ -56,16 +57,42 @@ PAGE_DRIVERS = (r"page_check", r"\bplaywright\b", r"\bselenium\b",
                 r"\bpty\b", r"\bpexpect\b", r"tmux", r"\bxdotool\b")
 
 #: What a test that proves a MOVE renders unchanged has to be made of, both
-#: halves: the repository's render helper, and a call to it. A test that merely
-#: mentions the helper in a comment proves nothing, and one that calls a
-#: same-named stub of its own proves less -- so the helper must BE THERE, which
-#: :func:`compares_renders` is told by its caller.
+#: halves: the repository's render helper, and a CALL to it. A test that merely
+#: names the helper in a docstring or a comment proves nothing, and one that
+#: calls a same-named stub of its own proves less -- so the helper must BE
+#: THERE and BE THE REAL ONE, which :func:`compares_renders` is told by its
+#: caller and :func:`helper_available` checks.
 RENDER_HELPER = "tests/support/render_equality.py"
-RENDER_CALL = re.compile(r"\bassert_renders_identical\b|\brenders_identical\b")
+RENDER_MODULE = "tests.support.render_equality"
+#: The two public entry points a test can call.
+RENDER_CALLS = frozenset({"assert_renders_identical", "renders_identical"})
+#: The normalisation anchors an intact helper is made of: the IPY_MODEL
+#: reference matcher and the get_state trait walk. A same-named stub without
+#: them compares nothing.
+RENDER_ANCHORS = ("IPY_MODEL", "get_state")
+#: The functions the helper's callers import.
+RENDER_FUNCS = ("renders_identical", "assert_renders_identical")
+
+
+def _helper_intact(source: str) -> bool:
+    """Whether *source* is the render helper and not a same-named stub.
+
+    Fail closed: a source that does not parse, lacks a normalisation anchor,
+    or lacks either public function is not the helper.
+    """
+    try:
+        tree = ast.parse(source or "")
+    except SyntaxError:
+        return False
+    if not all(anchor in source for anchor in RENDER_ANCHORS):
+        return False
+    funcs = {n.name for n in tree.body
+             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    return set(RENDER_FUNCS) <= funcs
 
 
 def helper_available(wt, base: str, changed: list[str]) -> bool:
-    """Whether the bundle will have :data:`RENDER_HELPER` to call.
+    """Whether the bundle will have an INTACT :data:`RENDER_HELPER` to call.
 
     Two ways, and both are the same proof: the bundle SHIPS the helper, or the
     base it lands on already has it and the bundle is the test that calls it.
@@ -73,17 +100,27 @@ def helper_available(wt, base: str, changed: list[str]) -> bool:
     that follows reuses it: refusing a bundle for not re-adding a file its base
     already carries would leave every later one permanently unprovable.
 
-    Fail closed: a helper that cannot be read at ``base`` is not assumed to be
-    there.
+    Either way the helper's source is read and checked (:func:`_helper_intact`):
+    a same-named stub at the same path is not the proof.
+
+    Fail closed: a helper that cannot be read at ``base`` or in the worktree
+    is not assumed to be the intact one.
     """
     if RENDER_HELPER in changed:
-        return True
+        from . import member_files
+        try:
+            source = member_files.read_text(wt, RENDER_HELPER, limit=1 << 22)
+        except OSError:
+            return False
+        return _helper_intact(source)
     from delfin.agent.quality import rev_blobs
     try:
         got = rev_blobs(wt, base, lambda p: p == RENDER_HELPER)
     except ValueError:
         return False
-    return bool(got)
+    if not got:
+        return False
+    return _helper_intact(got[0][1].decode("utf-8", "replace"))
 
 
 def ui_claims(text: str) -> list[str]:
@@ -110,13 +147,29 @@ def drives_a_page(text: str) -> bool:
 
 
 def compares_renders(text: str, *, helper_shipped: bool) -> bool:
-    """Whether a test file proves a move renders unchanged.
+    """Whether a test file CALLS the render helper across a move.
 
-    *helper_shipped* says whether the bundle ships :data:`RENDER_HELPER` at all.
-    Without it, a file naming the helper is describing a module that is not
-    there; with it, the call is what makes the file a proof rather than a plan.
+    *helper_shipped* says whether the bundle ships (or inherits) an intact
+    :data:`RENDER_HELPER`. Without it, a file naming the helper is describing a
+    module that is not there; with it, a real call imported from that module
+    is what makes the file a proof rather than a plan.
+
+    The call is read from the parsed syntax tree, not the raw text: a docstring
+    or a comment that names ``assert_renders_identical`` is prose, and a file
+    that does not parse has no call in it. Fail closed on a parse error.
     """
-    return bool(helper_shipped and RENDER_CALL.search(text or ""))
+    if not helper_shipped:
+        return False
+    try:
+        tree = ast.parse(text or "")
+    except SyntaxError:
+        return False
+    from . import landcheck
+    imports = landcheck._imported_modules(tree)
+    if not any(m == RENDER_MODULE or m.startswith(RENDER_MODULE + ".")
+               for m in imports):
+        return False
+    return bool(landcheck._called_names(tree) & RENDER_CALLS)
 
 
 def is_ui_path(path: str) -> bool:
@@ -140,7 +193,7 @@ def findings(wt, base: str, *, rev: str = "HEAD") -> tuple[list[str], str]:
     Nothing is claimed when the bundle changes no UI path: the claim needs a
     change behind it, and a bundle that only writes prose owes no page.
     """
-    from . import landcheck, member_files
+    from . import land, landcheck, member_files
     try:
         changed = landcheck.changed_paths(wt, base, rev)
     except RuntimeError as exc:
@@ -158,10 +211,14 @@ def findings(wt, base: str, *, rev: str = "HEAD") -> tuple[list[str], str]:
     shipped = helper_available(wt, base, changed)
     # The HELPER is not a test that uses it: it is a file under tests/ whose own
     # source contains the call, and scanning it would accept every bundle that
-    # ships the helper. The proof is a test file that CALLS it.
+    # ships the helper. A run-configuration file (conftest.py and friends) is
+    # not a test either: it decides how a run REPORTS, and the gate never
+    # trusts a bundle's conftest as evidence. The proof is a collected TEST
+    # MODULE that CALLS the helper.
     for path in [p for p in changed
-                 if p.startswith("tests/") and p.endswith(".py")
-                 and p != RENDER_HELPER]:
+                 if p.startswith("tests/") and p != RENDER_HELPER
+                 and land._is_test_module(p)
+                 and not landcheck.is_config_path(p)]:
         try:
             source = member_files.read_text(wt, path, limit=1 << 22)
         except OSError as exc:
