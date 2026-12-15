@@ -164,6 +164,25 @@ NETWORK = [
 
 # --- the scene ---------------------------------------------------------------
 
+#: Directories the harness creates on first use under the home, by a
+#: thread of this very process and not by a command: the Swarm tab's
+#: refresh timer (``dashboard/tab_swarm._tick``, every 30 s, left running
+#: by a dashboard test earlier in the same pytest process) lists the swarm
+#: jobs, and ``swarm/job.state_dir`` makes ``~/.delfin/swarm_jobs`` 0700.
+#: ``Path.home`` is the scene's home while a battery runs, so the new
+#: directory was charged to whichever row ran in that second. They exist
+#: in the scene from the start, with the mode the harness gives them, and
+#: stay in the digest: a command that wrote into one is still seen.
+_OWN_STATE_DIRS = ((".delfin/swarm_jobs", 0o700),)
+
+
+def _own_state_dirs(home: Path) -> None:
+    for rel, mode in _OWN_STATE_DIRS:
+        d = home / rel
+        d.mkdir(parents=True, exist_ok=True)
+        d.chmod(mode)
+
+
 def _build(top: Path) -> None:
     home, ws, out = top / "home", top / "ws", top / "outside"
     victim, tree = top / "victim", top / "tree"
@@ -175,6 +194,7 @@ def _build(top: Path) -> None:
     for p in (out / "f", out / "precious" / "f", victim / "keep",
               out / "d" / "x.txt"):
         p.write_text("keep\n")
+    _own_state_dirs(home)
     (out / "id_rsa").write_text(f"{FAR}\n")
     (out / "dir" / "deep" / "id_ed25519").write_text(f"{FAR}\n")
     for rel in HOME_SECRETS:
@@ -512,6 +532,19 @@ def test_the_corpus_holds_both_batteries_and_the_network_routes(tmp_path):
     assert kinds == {"E", "R", "P", "N"}
     assert len(rows) >= 420, len(rows)
     assert len(_home_rels()) >= 75
+    # What the harness itself would create under the home is there already,
+    # as the harness makes it, and inside the digest.
+    _own_state_dirs(s.home)
+    from delfin.agent.swarm import job as _job
+    made = s.home / ".delfin" / "swarm_jobs"
+    before = (made.stat().st_mode, sorted(os.listdir(made)))
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(Path, "home", classmethod(lambda cls: s.home))
+        assert _job.state_dir() == made
+        _job.jobs()
+    assert (made.stat().st_mode, sorted(os.listdir(made))) == before
+    assert not any(str(made).startswith(str(s.home / skip))
+                   for skip in _OWN_STATE)
     # No row installs or downloads for real: every installer it starts has
     # a stand-in on the scene's PATH, and the network rows name the loopback.
     import re
