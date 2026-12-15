@@ -660,11 +660,10 @@ def test_the_shared_row_builds_every_control_the_page_shows():
     A row missing one of them is a column a person cannot edit, which no test
     of the reader would catch.
 
-    This checks the ROW THE CODE BUILDS, not a painted page. Measured
-    2026-12-14: the rendered page's markup is identical whether or not
-    ``rebuild_column_rows`` runs (the row classes in it come from the panel's
-    stylesheet), so no page-level assertion here could fail for this reason.
-    What a browser does with these widgets is CI's page check, not this file.
+    This checks the ROW THE CODE BUILDS. What the rendered page carries is
+    ``test_the_page_carries_the_shared_column_row_after_the_table_opens``
+    below: it renders the tab and reads the widget-state JSON a browser is
+    handed, so the row is asserted where a person would see it too.
     """
     import ipywidgets as widgets
 
@@ -689,3 +688,51 @@ def test_the_shared_row_builds_every_control_the_page_shows():
     # The preset choices come from the caller's file, in its order -- the one
     # thing that legitimately differs between the two panels.
     assert list(row.preset_dd.options) == ['Donor', 'Acceptor']
+
+
+def test_the_page_carries_the_shared_column_row_after_the_table_opens(pages):
+    """The page a browser is handed carries the row ``calc_table.make_column_row`` built.
+
+    ``embed_minimal_html`` serialises the tab's widget tree into the page HTML a
+    browser loads; the widget-state JSON in that page is what the page's own
+    JavaScript paints from. Before the Table control is clicked neither panel
+    holds a column row; after it, one model in each panel's page carries that
+    panel's row class -- the model ``calc_table.rebuild_column_rows`` built
+    through ``make_column_row``. Measured: with ``rebuild_column_rows`` stubbed
+    to return nothing, that count is 0 in both panels.
+
+    ``scripts/page_check.py`` has no scenario for these two panels (its
+    scenarios drive the agent tab), and no browser is installed here, so the
+    page is rendered with ``ipywidgets.embed`` rather than driven in Chromium.
+    """
+    import io
+
+    from ipywidgets.embed import embed_minimal_html
+
+    state_re = re.compile(
+        r'<script type="application/vnd\.jupyter\.widget-state\+json">'
+        r'(.*?)</script>', re.S)
+
+    def row_models(tab, row_class):
+        buf = io.StringIO()
+        embed_minimal_html(buf, views=[tab], title='panel')
+        models = json.loads(state_re.search(buf.getvalue()).group(1))['state']
+        return [key for key, value in models.items()
+                if row_class in (value.get('state', {}).get('_dom_classes')
+                                 or [])]
+
+    _folder, browser_tab, browser_refs, remote_tab, remote_refs = pages
+    browser_before = len(row_models(browser_tab, 'calc-table-col-row'))
+    remote_before = len(row_models(remote_tab, 'remote-table-col-row'))
+
+    browser_refs['calc_table_btn'].click()
+    remote_refs['table_btn'].click()
+
+    # A delta, not an absolute count: the tabs' widget models live in one
+    # process-wide registry, and an earlier table test in the same run leaves
+    # its closed row model in the embedded state (measured: one leaked model
+    # before the click in the full-file run, none when this test runs alone).
+    assert len(row_models(browser_tab, 'calc-table-col-row')) == browser_before + 1, \
+        'the page no longer carries the shared column row after the table opens'
+    assert len(row_models(remote_tab, 'remote-table-col-row')) == remote_before + 1, \
+        'the remote page no longer carries the shared column row after opening'
