@@ -32,6 +32,8 @@ from pathlib import Path
 
 import pytest
 
+import _swarm_stand_ins as stand_ins
+
 from delfin.agent.swarm import friction, guard, mcp_server as M, wave
 
 _MEMBER = r'''
@@ -64,6 +66,7 @@ def host(tmp_path, monkeypatch):
     subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True)
     member = tmp_path / "member.py"
     member.write_text(_MEMBER)
+    launched = stand_ins.started_by(monkeypatch, wave)
     # The shipped slice and root belong to the live swarm: an emergency stop
     # in a test must never reach them (measured 2026-11-24).
     cfg = dict(wave._DEFAULTS, waves_root=str(root), min_available_gb=0,
@@ -175,8 +178,11 @@ def host(tmp_path, monkeypatch):
         clock["now"] += d
 
     monkeypatch.setattr(guard, "_now", lambda: clock["now"], raising=False)
-    return {"root": root, "repo": repo, "seen": seen, "limits": own,
-            "host": reading, "clock": clock, "advance": advance, "alive": alive}
+    yield {"root": root, "repo": repo, "seen": seen, "limits": own,
+           "host": reading, "clock": clock, "advance": advance, "alive": alive}
+    # The stand-in members this test started are real processes in their
+    # own sessions: nothing else ends them when the test returns.
+    stand_ins.end_stand_ins(launched, member)
 
 
 def _task(tid, brief="work", **kw):

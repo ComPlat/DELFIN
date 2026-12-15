@@ -33,6 +33,8 @@ from pathlib import Path
 
 import pytest
 
+import _swarm_stand_ins as stand_ins
+
 from delfin.agent.swarm import guard, wave
 
 try:                          # the branch writes this module; origin/main does not
@@ -106,6 +108,11 @@ def swarm(tmp_path, monkeypatch):
     subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True)
     member_py = tmp_path / "member.py"
     member_py.write_text(_MEMBER)
+    launched = stand_ins.started_by(monkeypatch, wave)
+    # Fabricated member records get pids from a range of their own, and a
+    # test that reaches kill/killpg with one fails: on this machine the
+    # number may be somebody's process.
+    fabricated = stand_ins.no_signal_for_a_fabricated_pid(monkeypatch)
     metrics = tmp_path / "turn_metrics"
     metrics.mkdir()
     clock = {"now": 1_700_000_000.0}
@@ -165,11 +172,6 @@ def swarm(tmp_path, monkeypatch):
     if autoscale is not None:
         monkeypatch.setattr(autoscale, "_now", lambda: clock["now"], raising=False)
     monkeypatch.setattr(wave, "_scoped", lambda cmd, c: cmd)
-    # The members this fixture writes are records with fabricated pids: no
-    # signal ends them, so every stop would sit out its whole wait per record
-    # (2 x 5 s). Two polls keep the stop's path; a real stand-in member dies
-    # on the SIGTERM and is seen gone on the first.
-    monkeypatch.setattr(wave, "STOP_POLLS", 2)
     monkeypatch.setattr(wave, "_refuse_on_a_login_node", lambda: None)
     monkeypatch.setattr(wave, "member_argv",
                         lambda run, task, session="", cfg=None, python=None:
@@ -206,7 +208,7 @@ def swarm(tmp_path, monkeypatch):
         wave.run_dir(run).mkdir(parents=True, exist_ok=True)
         pids = {}
         for i, tid in enumerate(tids):
-            pid = 900000 + i
+            pid = fabricated + i
             pids[pid] = bool(alive)
             st.setdefault("agents", {})[tid] = {
                 "pid": pid, "branch": f"wave/{run}/{tid}",
@@ -227,9 +229,12 @@ def swarm(tmp_path, monkeypatch):
         _autoscale()._save({"at": clock["now"] - 61, "target": target,
                             "clean": clean})
 
-    return {"root": root, "repo": repo, "host": host, "clock": clock,
-            "turn": turn, "members": members, "advance": advance,
-            "settings": settings, "seed": seed, "own": own, "metrics": metrics}
+    yield {"root": root, "repo": repo, "host": host, "clock": clock,
+           "turn": turn, "members": members, "advance": advance,
+           "settings": settings, "seed": seed, "own": own, "metrics": metrics}
+    # The stand-in members this test started are real processes in their
+    # own sessions: nothing else ends them when the test returns.
+    stand_ins.end_stand_ins(launched, member_py)
 
 
 def _task(tid, brief="work", **kw):
