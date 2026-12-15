@@ -481,7 +481,10 @@ The arms (their branches are in this repository's refs):
 
 STEPS
 1. Control: on your untouched tree ({base}) run the suites the package
-   names and record the numbers in scratch/PR.md.
+   names, leaving each report on disk (pytest -q <selection>
+   --junitxml=scratch/control.xml), and record the numbers in scratch/PR.md.
+   Every number or "measured" you write is checked against the reports you
+   leave in scratch/ the moment you end: claim only what they show.
 2. For each arm: `git log --oneline {base}..<its branch>`, read the diff and
    its report. Do not trust the report: re-run its new tests on {base}
    (red, for the reason they name) and on its branch (green). An arm may

@@ -8,13 +8,22 @@ check (the measured shape: 2026-12-11, a member ended on the endpoint's
 path finalised it whatever its stop_reason was; the integrator proceeded as
 if the arm delivered; an arm that ended 'budget' with no commit was finalised
 the same way).
+
+2026-12-14, package clm: the guard is also where the INTEGRATOR's PR.md
+claims are checked, because ``_mark_final`` is the one door every final path
+walks through -- so an integrator whose report claims what ``scratch/`` does
+not show is told at the END of the integrate stage, before the lander ever
+sees it (14 of 20 refused land-tests had named exactly such a claim, at up
+to 47 minutes each). The check itself lives in :mod:`.claim_gate`, imported:
+it is the same implementation the land-test duty runs, so the two cannot
+drift.
 """
 from __future__ import annotations
 
 import subprocess
 from pathlib import Path
 
-from . import wave
+from . import claim_gate, wave
 
 #: The endings that deliver nothing: the endpoint or model refused the
 #: session (``error``), or the run's own allowance ran out (``budget``,
@@ -70,6 +79,12 @@ def final_guard(run: str, tid: str) -> dict | None:
         decides.
       * 'budget'/'timeout' with ZERO commits on its branch -- the run spent
         its allowance and left nothing measurable.
+      * an INTEGRATOR whose ``scratch/PR.md`` claims what nothing in its
+        worktree shows -- :func:`claim_gate.integrator_end` resumes it once
+        with the findings, then holds it. This runs for every ending, not
+        only the undelivered ones, and only for ``<pkg>-int`` members: the
+        arms' reports are the integrator's to read, the land-test is the
+        lander's, and this check is the integrator's own report's.
 
     A member that never ran (its log names a start failure) keeps its own,
     better-informed hold shape -- ``stages.advance`` classifies that ending
@@ -84,14 +99,21 @@ def final_guard(run: str, tid: str) -> dict | None:
         return None
     res = wave._last_result(Path(a["log"]))
     stop = str(res.get("stop_reason") or "")
-    if stop not in ENDED_WITHOUT_ANSWER:
-        return None
-    if stop != "error" and (branch_commits(run, a.get("task") or {}, a) or 0) > 0:
-        return None
-    if wave.never_started(Path(a["log"])):
-        return None                      # the start's hold owns that ending
-    err = str(res.get("error") or "")[:160]
-    why = (f"ended {stop}" + (f" ({err})" if err else "")
-           + (" with no commit on its branch" if stop != "error" else "")
-           + ": not final until a person or the mass-failure alarm decides")
-    return undelivered(run, tid, why)
+    if stop in ENDED_WITHOUT_ANSWER:
+        if not (stop != "error" and (branch_commits(run, a.get("task") or {}, a) or 0) > 0):
+            if not wave.never_started(Path(a["log"])):
+                err = str(res.get("error") or "")[:160]
+                why = (f"ended {stop}" + (f" ({err})" if err else "")
+                       + (" with no commit on its branch" if stop != "error" else "")
+                       + ": not final until a person or the mass-failure alarm decides")
+                # The undelivered hold outranks the claim check: an ending
+                # that delivered nothing is the more fundamental fact, and
+                # the claim check would otherwise hold the member on a
+                # report it may never have been able to write.
+                return undelivered(run, tid, why)
+    wt = str(a.get("worktree") or "")
+    if wt and claim_gate.is_integrator(tid):
+        held = claim_gate.integrator_end(run, tid, wt)
+        if held:
+            return held
+    return None

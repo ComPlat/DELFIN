@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 
 from . import stages, wave
+from .claim_gate import CLAIMS_HOLD
 
 
 #: The events ``stages.advance`` writes when it DECIDES to stop working a
@@ -19,7 +20,7 @@ from . import stages, wave
 #: keeps failing), and a final mark the land hold refused. Both are the
 #: stage's own words, so the tick reads them rather than re-deriving the
 #: counts that produced them.
-_STAGE_HOLD_EVENTS = ("land_selfcheck_held", "land_final_held")
+_STAGE_HOLD_EVENTS = ("land_selfcheck_held", "land_final_held", "claims_held")
 
 #: The ``<tid>.<mark>`` markers that say a STEP the stage took about a member:
 #: ``asked``, ``realrun``, ``dirty_resumed`` … All of them are read together to
@@ -42,6 +43,7 @@ _STAGE_MARKS = ("asked", "realrun", "realrun_read_pending", "realrun_refused",
                 "dirty", "dirty_resumed", "deliverable_asked", "no_deliverable",
                 "empty_resumed", "integrator_empty", "error_resumes",
                 "start_retried", "start_failed", "endpoint_failed", "undelivered",
+                "claims_resumed", "claims_unsupported",
                 "landtest_asked", "landtest_running", "landtest_done",
                 "landtest_failed", "landtest_seen")
 
@@ -154,6 +156,12 @@ def _has_next_step(tid: str, d: Path, marks: set, res: dict) -> str:
         return "held after its one resume"      # no_deliverable / integrator-empty
     if "dirty_resumed" in marks:
         return "held as dirty after its one dirty resume"
+    if CLAIMS_HOLD in marks:
+        # claim_gate's hold: the integrator was resumed once with the PR.md
+        # claims nothing shows and ended still carrying them. It is re-derived
+        # from PR.md on every pass, so a member that fixes its report clears
+        # it on the next tick -- the report here is the hold's own reason.
+        return "held after its one claim resume"
     # A run whose log was collected away cannot be shown to have a step left,
     # so it answers "" (a late report beats a false alarm). A stat answers the
     # same question as the read that used to sit here: the log's CONTENT was
