@@ -71,12 +71,13 @@ def repo(tmp_path, monkeypatch):
     return Repo(tmp_path, monkeypatch)
 
 
-def _bundle(repo, test_source: str, *, ship_helper: bool, name="test_panel.py"):
+def _bundle(repo, test_source: str, *, ship_helper: bool, name="test_panel.py",
+            claim: str = CLAIM):
     repo.change(PANEL, PANEL_SOURCE)
     repo.change(f"tests/{name}", test_source)
     if ship_helper:
         repo.change(HELPER, HELPER_SOURCE)
-    repo.change("scratch/PR.md", CLAIM)
+    repo.change("scratch/PR.md", claim)
     repo.commit()
 
 
@@ -122,3 +123,81 @@ def test_a_helper_already_on_the_base_is_enough(repo):
     repo.advance_main(HELPER, HELPER_SOURCE)
     _bundle(repo, CALLS_IT, ship_helper=False)
     assert _findings(repo) == [], _findings(repo)
+
+
+#: A claim whose only UI word is "window".
+WINDOW_CLAIM = "the window stays the same after the move"
+#: A test that drives a terminal with xdotool and nothing else.
+XDOTOOL_TEST = ("import subprocess\n\n\n"
+                "def test_the_strip_is_typed():\n"
+                "    subprocess.run(['xdotool', 'type', 'ok'], check=True)\n")
+
+
+def test_a_page_check_driver_change_is_a_ui_change(repo):
+    """A change to ``scripts/page_check.py`` is what a person sees too.
+
+    The input that fails when the UI path tuple loses its last entry: a bundle
+    that touches only the page-check driver and claims a UI behaviour without a
+    test proving it.
+    """
+    repo.change("scripts/page_check.py", "def render():\n    return '<html/>'\n")
+    repo.change("tests/test_panel.py", MENTIONS_IT)
+    repo.change("scratch/PR.md", CLAIM)
+    repo.commit()
+    named = _findings(repo)
+    assert named, "a changed page_check driver was not treated as a UI path"
+
+
+def test_a_claim_that_uses_window_alone_is_a_claim(repo):
+    """The UI word list includes "window", not only page/tab/panel.
+
+    The input that fails when "window" is dropped from the word tuple: a claim
+    whose only UI word is "window".
+    """
+    _bundle(repo, MENTIONS_IT, ship_helper=False, claim=WINDOW_CLAIM)
+    named = _findings(repo)
+    assert named, "a claim using 'window' was not reported"
+    assert "window" in named[0], named[0]
+
+
+def test_an_xdotool_test_drives_the_page(repo):
+    """The page-driver tuple still recognises xdotool, not just a browser.
+
+    The input that fails when ``\\bxdotool\\b`` is dropped: a test that drives a
+    terminal session with xdotool and nothing else.
+    """
+    _bundle(repo, XDOTOOL_TEST, ship_helper=False)
+    assert _findings(repo) == [], _findings(repo)
+
+
+def test_a_twelve_character_claim_is_still_a_claim(repo):
+    """A 12-character sentence is long enough to be a UI claim.
+
+    The input that fails when the length floor changes from ``>= 12`` to
+    ``> 12``: a claim of exactly 12 characters whose UI word is "tab".
+    """
+    _bundle(repo, MENTIONS_IT, ship_helper=False, claim="the tab is x")
+    named = _findings(repo)
+    assert named, "a 12-character claim was dropped"
+
+
+def test_an_unreadable_base_is_not_a_shipped_helper(repo, monkeypatch):
+    """FAIL CLOSED: a helper that cannot be read at the base is not assumed there.
+
+    The input that fails when ``helper_available`` returns True on a
+    ``ValueError``: a bundle that does not ship the helper, whose test calls
+    it, while the base tree cannot be read.
+    """
+    repo.change(PANEL, PANEL_SOURCE)
+    repo.change("tests/test_panel.py", CALLS_IT)
+    repo.change("scratch/PR.md", CLAIM)
+    repo.commit()
+    from delfin.agent import quality
+
+    def refuse(*args, **kwargs):
+        raise ValueError("git could not read the base")
+
+    monkeypatch.setattr(quality, "rev_blobs", refuse)
+    lines, why = landcheck.ui_findings(repo.wt, repo.base)
+    assert lines, ("a helper that could not be read at the base counted as "
+                   f"shipped (why={why!r})")
