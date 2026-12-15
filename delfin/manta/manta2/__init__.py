@@ -1,7 +1,7 @@
-"""MANTA2: the distance-geometry rebuild of MANTA's frames (the "MANTA2 rebuild" option, default off).
+"""MANTA2: the distance-geometry rebuild of MANTA's frames (the "MANTA2 rebuild" option, on by default).
 
-MANTA builds the isomer-conformer ensemble as usual; with the option on (``delfin-manta --manta2-rebuild``,
-the dashboard's "MANTA2 rebuild" setting, or ``DELFIN_MANTA2=1`` in the build environment) every frame's
+MANTA builds the isomer-conformer ensemble as usual; with the option on (the default of ``delfin-manta``,
+the dashboard's MANTA button and CONTROL runs; ``DELFIN_MANTA2=1`` in the build environment) every frame's
 metal coordination shell is kept and the whole molecule is rebuilt around it by distance geometry
 (``proto_dg``), with own shells for systems MANTA gives none, and emitted in a crystal-free order
 (``transinf``: the trans-influence score).  Entry points: ``proto_dg.manta2_rebuild_gate`` (what
