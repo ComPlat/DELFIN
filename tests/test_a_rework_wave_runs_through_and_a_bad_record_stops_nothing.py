@@ -109,28 +109,30 @@ def world(tmp_path, monkeypatch):
     return {"root": root, "repo": repo, "cfg": cfg, "starts": starts, "gh": gh}
 
 
-def _narrow(rec: dict) -> dict:
-    """The same record with findings a package may repair by itself.
+def _record(world, **over) -> dict:
+    """Write the record, with findings a package may repair by itself unless
+    the call names its own.
 
     The shipped fixture's findings name ``delfin/agent/swarm/guard.py``, which
     the one repair door classifies as containment code, so under the binding
-    rule that rework is a PROPOSAL -- not a start. A test that asserts a wave
-    STARTS therefore needs findings inside the package's own task, which is
-    what this produces: files the fixture PR branch changed, each with a line.
+    rule that rework is a PROPOSAL -- not a start. Every case here asserts a
+    wave STARTS, which needs findings inside the package's own task: files the
+    fixture PR branch changed, each with a line.
     """
-    narrow = [{"id": "n1", "severity": "should fix", "verdict": "REWORK",
-               "file": "delfin/agent/cli_swarm.py", "line": 12,
-               "failure": "the verb reads the wrong flag", "fix": "read it"},
-              {"id": "n2", "severity": "note", "verdict": "REWORK",
-               "file": "delfin/agent/rework_mod.py", "line": 7,
-               "failure": "the helper drops its argument", "fix": "pass it"}]
-    return dict(rec, findings=narrow)
-
-
-def _record(world, **over) -> dict:
+    if "findings" not in over:
+        over = dict(over, findings=_narrow_this())
     rec = dict(_RECORD, **over)
     (world["root"] / "reviews" / f"{rec['pr']}.json").write_text(json.dumps(rec))
     return rec
+
+
+def _narrow_this() -> list[dict]:
+    return [{"id": "n1", "severity": "should fix", "verdict": "REWORK",
+             "file": "delfin/agent/cli_swarm.py", "line": 12,
+             "failure": "the verb reads the wrong flag", "fix": "read it"},
+            {"id": "n2", "severity": "note", "verdict": "REWORK",
+             "file": "delfin/agent/rework_mod.py", "line": 7,
+             "failure": "the helper drops its argument", "fix": "pass it"}]
 
 
 def _events(run: str) -> list[dict]:
@@ -144,7 +146,7 @@ def test_the_tick_starts_a_driven_wave_in_the_operators_repository(world):
     """Fails if the started run is not driven with its stages on (no stage
     after the arms would ever start), or if it is started anywhere but
     ``agent.swarm.rework_repo``."""
-    rec = _record(world, **_narrow(dict(_RECORD, verdicts=["REWORK"])))
+    rec = _record(world, verdicts=["REWORK"])
     out = guard._rework_wave_starts()
     assert out and out[0].get("started") is True, out
     assert world["starts"][0]["repo"] == str(world["repo"])
@@ -156,7 +158,7 @@ def test_the_tick_starts_a_driven_wave_in_the_operators_repository(world):
 def test_a_stopped_swarm_starts_no_rework_wave(world):
     """Fails if a rework wave starts while EMERGENCY_STOPPED is set -- from
     the tick or from the person's verb."""
-    _record(world, **_narrow(dict(_RECORD, verdicts=["REWORK"])))
+    _record(world, verdicts=["REWORK"])
     guard._flag().write_text("stopped\n")
     out = guard._rework_wave_starts()
     assert world["starts"] == [] and "EMERGENCY_STOPPED" in out[0]["error"]
@@ -167,7 +169,7 @@ def test_a_stopped_swarm_starts_no_rework_wave(world):
 
 def test_no_operator_repository_starts_nothing_and_says_which_key(world):
     world["cfg"]["repo"] = ""
-    _record(world, **_narrow(dict(_RECORD, verdicts=["REWORK"])))
+    _record(world, verdicts=["REWORK"])
     out = guard._rework_wave_starts()
     assert world["starts"] == []
     assert "agent.swarm.rework_repo" in out[0]["error"]
@@ -179,7 +181,7 @@ def test_an_empty_dot_git_is_not_the_operators_repository(world, tmp_path):
     fake = tmp_path / "not-a-repo"
     (fake / ".git").mkdir(parents=True)
     world["cfg"]["repo"] = str(fake)
-    _record(world, **_narrow(dict(_RECORD, verdicts=["REWORK"])))
+    _record(world, verdicts=["REWORK"])
     out = guard._rework_wave_starts()
     assert world["starts"] == []
     assert "is not a git repository" in out[0]["error"]
@@ -197,7 +199,7 @@ def test_a_malformed_record_never_stops_the_tick(world, bad):
     """Fails if one malformed record raises out of the tick, or keeps the
     valid record beside it from starting its wave."""
     (world["root"] / "reviews" / "0bad.json").write_text(json.dumps(bad))
-    _record(world, **_narrow(dict(_RECORD, verdicts=["REWORK"])))
+    _record(world, verdicts=["REWORK"])
     out = guard._rework_wave_starts()
     assert [o for o in out if o.get("started")], out
     assert len(world["starts"]) == 1
@@ -247,10 +249,10 @@ def test_a_second_rework_after_a_started_wave_is_announced_once(world):
     """The usual order: the first REWORK starts a wave, the second arrives
     later. Fails if the close recommendation never reaches the run's log, or
     reaches it on every tick."""
-    rec = _record(world, **_narrow(dict(_RECORD, verdicts=["REWORK"])))
+    rec = _record(world, verdicts=["REWORK"])
     first = guard._rework_wave_starts()
     assert first and first[0].get("started") is True, first
-    _record(world, **_narrow(dict(_RECORD, verdicts=["REWORK", "REWORK"])))
+    _record(world, verdicts=["REWORK", "REWORK"])
     guard._rework_wave_starts()
     guard._rework_wave_starts()
     run = rework._rework_run(rec["pr"])
