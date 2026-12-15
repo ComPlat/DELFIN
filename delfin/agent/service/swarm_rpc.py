@@ -205,7 +205,10 @@ def swarm_message(params: dict[str, Any]) -> dict[str, Any]:
     from ..swarm import notes as _notes
     try:
         return _notes.note(run, to_key, text)
-    except _notes.NoteRefused as exc:
+    except (ValueError, RuntimeError) as exc:
+        # NoteRefused and any WaveError the resolution or the launch raises
+        # (both ValueError subclasses) become the protocol refusal, never a
+        # traceback.
         raise SwarmRpcError(str(exc)) from None
 
 

@@ -121,7 +121,9 @@ def swarm_message(member: str, text: str, *, run: str = "",
     from . import notes as _notes
     try:
         return _notes.note(run, member, text)
-    except _notes.NoteRefused as exc:
+    except (ValueError, RuntimeError) as exc:
+        # NoteRefused and a WaveError from the resolution or the launch are
+        # both refusals with a reason, answered as data.
         return {"sent": False, "to": str(member or ""), "run": str(run or ""),
                 "refused": str(exc)}
 

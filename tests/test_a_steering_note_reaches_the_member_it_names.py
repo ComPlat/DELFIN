@@ -318,3 +318,47 @@ def test_the_service_refuses_an_agent_connection_steering_a_member(waves):
     assert code == protocol.NOT_ALLOWED, (
         "a may_act=False connection was not refused swarm.message: "
         + json.dumps(client.sent[-1]))
+
+
+# -- a note is text, not a file path or a marker; a refused note holds nothing
+
+def test_a_note_with_a_nul_character_is_refused_and_holds_stay(waves):
+    """A NUL (or other control character) in a note text or a target id is
+    refused BEFORE resolve/resume: it would be written into the run's file
+    path or the member's prompt and could forge a marker. The refusal names
+    the pair by its stripped values only, and the member stays held and
+    untouched -- no resume, no hold mark removed."""
+    _planted(waves, "runN", ["a2"])
+    # Hold the member with a real hold marker; the note must not clear it.
+    d = wave.run_dir("runN")
+    hold = d / "a2.endpoint_failed"
+    hold.write_text("held\n")
+    with pytest.raises(swarm_rpc.SwarmRpcError) as exc:
+        swarm_rpc.swarm_message({"to": "a2", "text": "bad\x00note", "run": "runN"})
+    assert "control" in str(exc.value).lower() or "character" in str(exc.value).lower(), str(exc.value)
+    assert hold.exists(), "the refused note cleared the member's hold marker"
+
+    out = lead.swarm_message("a2", "bad\x00note", run="runN")
+    assert out.get("sent") is not True, out
+    assert hold.exists(), "the lead's refused note cleared the member's hold marker"
+
+    from delfin.agent.swarm import mcp_server as M
+    res = json.loads(M.h_note("runN", "a2", "bad\x00note"))
+    assert "error" in res, res
+    assert hold.exists(), "the verb's refused note cleared the member's hold marker"
+    # The control-char refusal happens before resolve: an unknown run with a
+    # NUL note is still refused for the control character, not "no run".
+    with pytest.raises(swarm_rpc.SwarmRpcError) as exc2:
+        swarm_rpc.swarm_message({"to": "a2", "text": "x", "run": "no\nsuch-run"})
+    assert "control" in str(exc2.value).lower() or "character" in str(exc2.value).lower(), str(exc2.value)
+
+
+def test_a_note_target_id_with_a_newline_is_refused_not_matched(waves):
+    """A newline in the target id is not stripped into a near miss: the note
+    is refused for the control character, and no member is resumed."""
+    _planted(waves, "runO", ["a2"])
+    before = _log_lines("runO", "a2")
+    with pytest.raises(swarm_rpc.SwarmRpcError):
+        swarm_rpc.swarm_message({"to": "a2\n", "text": "x", "run": "runO"})
+    assert _log_lines("runO", "a2") == before, (
+        "a refused target id still started a session")

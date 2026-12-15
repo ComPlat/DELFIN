@@ -43,6 +43,22 @@ class NoteRefused(wave.WaveError):
     run from a running member."""
 
 
+def _bad_control(value: str, *, allow_newline_tab: bool) -> str:
+    """The first control character in ``value`` that is not allowed, or "".
+
+    A note reaches the member's prompt and the run's log, and the target is
+    part of a file path: a NUL cannot be written to either, and a CR or other
+    control character can forge a line. Text may keep ``\n`` and ``\t``; a
+    run id or a member id may keep neither.
+    """
+    for ch in value:
+        if ord(ch) < 32 or ord(ch) == 127:
+            if allow_newline_tab and ch in "\n\t":
+                continue
+            return ch
+    return ""
+
+
 def resolve(run: str, tid: str) -> dict:
     """The member record of ``run``/``tid``, or :class:`NoteRefused`.
 
@@ -101,7 +117,20 @@ def note(run: str, tid: str, text: str, *, fresh: bool = False,
     ``wait_for_room=False``: a note is a person's or a lead's nudge, not a
     stage's obligation, so it never blocks the caller for the host's room.
     """
-    body = str(text or "").strip()
+    raw_run = str(run or "")
+    raw_tid = str(tid or "")
+    raw_text = str(text or "")
+    for label, value, allow in (("run id", raw_run, False),
+                                ("member id", raw_tid, False),
+                                ("note", raw_text, True)):
+        bad = _bad_control(value, allow_newline_tab=allow)
+        if bad:
+            raise NoteRefused(
+                f"the {label} contains the control character {bad!r}, which "
+                "is refused before any target is resolved: nothing was sent")
+    run = raw_run.strip()
+    tid = raw_tid.strip()
+    body = raw_text.strip()
     if not body:
         raise NoteRefused("a note with no text is not a note: nothing was sent")
     if len(body) > MAX_NOTE:
