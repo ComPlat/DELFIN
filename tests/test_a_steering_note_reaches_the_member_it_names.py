@@ -434,3 +434,48 @@ def test_a_second_note_to_an_already_queued_member_is_refused(waves):
                     if e.get("run") == "runP" and e.get("id") == "a2"]
     assert [e.get("note") for e in queued_after] == ["FIRST-NOTE"], queued_after
     wave.stop("runQ", "keeper")
+
+
+def test_a_note_with_no_text_or_over_the_cap_is_refused_before_resume(waves):
+    """An empty note and an over-long note are refused before any target is
+    resolved or resumed, and leave a held member held. Red on the base, where
+    the verb does not exist (and the helper has no such refusal)."""
+    _planted(waves, "runR", ["a2"])
+    hold = wave.run_dir("runR") / "a2.endpoint_failed"
+    hold.write_text("held\n")
+    for text in ("", "   ", "x" * (4000 + 1)):
+        out = json.loads(M.h_note("runR", "a2", text))
+        assert "error" in out, out
+        assert hold.exists(), "a refused note cleared the hold marker"
+        assert wave.resume_queued("runR", "a2") is False, out
+
+
+def test_a_note_to_a_running_member_is_refused_and_queued_nowhere(waves, monkeypatch):
+    """A member that is still running has no steer channel: the note is
+    refused, nothing is queued and no hold is cleared. Red on the base (the
+    verb is absent); the mutant dropping this raise would skip the refusal."""
+    _planted(waves, "runS", ["a2"])
+    monkeypatch.setattr(wave, "member_alive", lambda record: True)
+    hold = wave.run_dir("runS") / "a2.endpoint_failed"
+    hold.write_text("held\n")
+    out = json.loads(M.h_note("runS", "a2", "STEER-A-LIVE-MEMBER"))
+    assert "error" in out, out
+    assert "running" in str(out["error"]).lower(), out
+    assert wave.resume_queued("runS", "a2") is False, out
+    assert hold.exists()
+
+
+def test_a_note_whose_resume_could_not_start_is_not_reported_sent(waves, monkeypatch):
+    """When wave.resume answers resumed: False, the note is not reported sent:
+    the verb answers an error naming the reason, and the refusal is logged.
+    Red on the base (no verb); the mutant dropping this raise would answer
+    sent: True for a note delivered to nobody."""
+    _planted(waves, "runT", ["a2"])
+    monkeypatch.setattr(wave, "resume",
+                        lambda run, tid, note="", **kw: {
+                            "run": run, "id": tid, "resumed": False,
+                            "why": "stopped by a person"})
+    out = json.loads(M.h_note("runT", "a2", "A-NOTE-THAT-NEVER-LAUNCHES"))
+    assert "error" in out, out
+    assert "stopped by a person" in str(out["error"]), out
+    assert "delivered to nobody" in str(out["error"]), out
