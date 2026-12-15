@@ -9,7 +9,6 @@ import threading
 import time
 from pathlib import Path
 from collections import Counter
-from itertools import permutations, product
 
 import ipywidgets as widgets
 import html
@@ -41,6 +40,7 @@ from .mlip_preopt import (
     mlip_solvent, read_final_input,
 )
 
+from . import calc_table
 from .helpers import js_string_literal
 from .molecule_viewer import (
     strip_xyz_header,
@@ -642,55 +642,17 @@ def create_tab(ctx):
         return f'{len(symbols)}\n{comment}\n{body}'
 
     def _orca_sq_distance_matrix(a, b):
-        a = np.asarray(a, dtype=float)
-        b = np.asarray(b, dtype=float)
-        diff = a[:, None, :] - b[None, :, :]
-        return np.einsum('ijk,ijk->ij', diff, diff)
+        return calc_table.square_distance_matrix(a, b)
 
     def _orca_element_assignment_for_rotation(ref_symbols_lc, target_symbols_lc, ref_rot_centered, target_centered):
-        try:
-            from scipy.optimize import linear_sum_assignment
-        except Exception:
-            return None
-
-        mapping = np.full(len(ref_symbols_lc), -1, dtype=int)
-        ref_groups = {}
-        target_groups = {}
-        for idx, symbol in enumerate(ref_symbols_lc):
-            ref_groups.setdefault(symbol, []).append(idx)
-        for idx, symbol in enumerate(target_symbols_lc):
-            target_groups.setdefault(symbol, []).append(idx)
-        if set(ref_groups) != set(target_groups):
-            return None
-
-        for symbol, ref_idx in ref_groups.items():
-            target_idx = target_groups.get(symbol, [])
-            if len(ref_idx) != len(target_idx):
-                return None
-            if len(ref_idx) == 1:
-                mapping[ref_idx[0]] = target_idx[0]
-                continue
-            costs = _orca_sq_distance_matrix(
-                ref_rot_centered[np.asarray(ref_idx, dtype=int)],
-                target_centered[np.asarray(target_idx, dtype=int)],
-            )
-            row_ind, col_ind = linear_sum_assignment(costs)
-            for row_pos, col_pos in zip(row_ind, col_ind):
-                mapping[int(ref_idx[row_pos])] = int(target_idx[col_pos])
-        if np.any(mapping < 0):
-            return None
-        return mapping
+        # This is one guess among several here, so a missing SciPy simply
+        # yields None; the calculations browser's copy raises instead.
+        return calc_table.element_assignment_for_rotation(
+            ref_symbols_lc, target_symbols_lc, ref_rot_centered,
+            target_centered, on_missing_scipy='return_none')
 
     def _orca_generate_proper_axis_rotations():
-        mats = []
-        for perm in permutations((0, 1, 2)):
-            for signs in product((-1.0, 1.0), repeat=3):
-                mat = np.zeros((3, 3), dtype=float)
-                for new_axis, old_axis in enumerate(perm):
-                    mat[old_axis, new_axis] = signs[new_axis]
-                if np.linalg.det(mat) > 0.0:
-                    mats.append(mat)
-        return mats
+        return calc_table.proper_axis_rotations()
 
     def _orca_topology_mapping_from_xyz(ref_symbols, ref_coords, target_symbols, target_coords):
         try:
