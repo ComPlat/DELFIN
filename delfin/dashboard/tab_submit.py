@@ -1676,12 +1676,12 @@ def create_tab(ctx):
     spacer_large = widgets.Label(value='', layout=widgets.Layout(height='20px'))
 
     def _step(number, title, note=''):
-        """A step's heading: the order on screen is the order of the work."""
-        extra = (f" <span style='color:#888;font-weight:normal;font-size:12px'>"
+        """A step's heading, bold as every tab's: the order on screen is the order of the work."""
+        extra = (f" <span style='color:#6b7280;font-weight:normal;font-size:12px'>"
                  f"{html.escape(note)}</span>") if note else ''
         return widgets.HTML(
-            f"<div style='font-size:15px;font-weight:bold;color:#1565c0;"
-            f"border-bottom:1px solid #d0dbe8;margin:14px 0 6px 0'>"
+            f"<div style='font-weight:bold;border-top:1px solid #e5e7eb;"
+            f"padding-top:8px;margin:12px 0 4px 0'>"
             f"{number} {html.escape(title)}{extra}</div>")
 
     batch_panel = widgets.VBox([

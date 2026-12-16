@@ -326,27 +326,28 @@ def _hover(scope_id: Optional[str], atoms: Sequence[int], names: Sequence[str]) 
             f"window.__delfinWeddellPin({scope},{marked},{named},this)\"")
 
 
-#: The panel's look: a finding lights up under the pointer, a kept one stays
-#: lit, and each line reads as one row.
+#: The panel's look, in the dashboard's own: status colours as everywhere,
+#: greys #6b7280 / #9ca3af, borders #e5e7eb, group labels as the agent
+#: activity's, a finding as a skill proposal's card (3px edge). A finding
+#: lights up under the pointer, a kept one stays lit.
 _STYLE = (
     "<style>"
     ".delfin-weddell{font-size:13px;line-height:1.4;max-width:760px}"
     ".delfin-weddell .wd-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}"
     ".delfin-weddell .wd-verdict{font-size:15px;font-weight:bold;margin:4px 0 6px}"
-    ".delfin-weddell .wd-group{font-size:11px;font-weight:bold;text-transform:uppercase;"
-    "letter-spacing:.04em;color:#666;margin:8px 0 2px}"
-    ".delfin-weddell-finding{padding:4px 8px;margin:2px 0;border-left:3px solid #ddd;"
-    "border-radius:3px}"
+    ".delfin-weddell .wd-group{font-size:10px;font-weight:600;text-transform:uppercase;"
+    "letter-spacing:0.4px;color:#6b7280;margin:8px 0 2px}"
+    ".delfin-weddell-finding{padding:6px 10px;margin:3px 0;border-left:3px solid #e5e7eb}"
     ".delfin-weddell-finding.hard{border-left-color:#c62828}"
     ".delfin-weddell-finding.soft{border-left-color:#ef6c00}"
     ".delfin-weddell-finding.marks{cursor:pointer}"
     ".delfin-weddell-finding.marks:hover{background:#fdecea}"
     ".delfin-weddell-finding.kept{background:#fdecea;box-shadow:inset 0 0 0 1px #e57373}"
-    ".delfin-weddell .wd-atoms{font-family:monospace;background:#f3f3f3;padding:0 4px;"
+    ".delfin-weddell .wd-atoms{font-family:monospace;background:#f3f4f6;padding:0 4px;"
     "border-radius:3px}"
-    ".delfin-weddell .wd-detail{color:#777;font-size:12px}"
-    ".delfin-weddell .wd-code{color:#aaa;font-size:11px}"
-    ".delfin-weddell .wd-quiet{color:#888;font-size:12px}"
+    ".delfin-weddell .wd-detail{color:#6b7280;font-size:12px}"
+    ".delfin-weddell .wd-code{color:#9ca3af;font-size:11px}"
+    ".delfin-weddell .wd-quiet{color:#6b7280;font-size:12px}"
     ".delfin-weddell table{border-collapse:collapse;font-size:12px;margin:4px 0}"
     ".delfin-weddell td,.delfin-weddell th{padding:2px 8px 2px 0;text-align:left}"
     "</style>"
@@ -439,7 +440,7 @@ def _score_badge(frame: Dict[str, Any]) -> str:
     if not text:
         return ""
     return (f"<span class='wd-quiet' title='{html.escape(_SCORE_HELP, quote=True)}' "
-            f"style='cursor:help;border-bottom:1px dotted #aaa'>{_esc(text)}</span>")
+            f"style='cursor:help;border-bottom:1px dotted #9ca3af'>{_esc(text)}</span>")
 
 
 def _isomer_line(iso: Dict[str, Any]) -> str:
