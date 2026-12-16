@@ -342,3 +342,45 @@ def test_no_core_module_names_the_lab_domain(lab_registered):
         assert "lab" not in tokens, (path, "core code names the lab domain")
         assert "chemistry" not in tokens, (
             path, "core code names the chemistry domain")
+
+
+# -- the listing's fail-closed refusal and the mirror's one-meaning rule -------
+
+def test_a_declared_domain_without_a_registry_is_refused_by_name(monkeypatch):
+    """A name in PACKAGES whose module declares no registry() is a refusal
+    naming the domain, not a silent None and not a TypeError from calling it.
+
+    Named input that would fail it: ``PACKAGES`` holds a name whose module
+    is ``delfin.ontology.core.units`` (no ``registry`` attribute); the
+    mutation that removes the ``raise AttributeError`` reaches ``build()``
+    with ``None`` and raises TypeError instead.
+    """
+    monkeypatch.setitem(domains.PACKAGES, "noregistry",
+                        "delfin.ontology.core.units")
+    with pytest.raises(AttributeError, match="noregistry"):
+        domains.registry("noregistry")
+
+
+def test_a_lab_alias_that_means_another_core_code_is_refused(monkeypatch):
+    """One spelling, one meaning: a kernel alias the core already resolves to
+    a DIFFERENT code is refused, never silently registered or skipped.
+
+    Named input that would fail it: the kernel's ``joule`` mapped to
+    ``degC`` while the core's ``joule`` is ``J``; the mutation that removes
+    the ``raise core_units.UnitError`` lets register() succeed silently.
+    """
+    from delfin.lab import units as kernel
+    from delfin.ontology.domains.lab import units as lab_units
+
+    names = ("_TABLE", "_BASE", "_ALIASES")
+    saved = [(n, copy.copy(getattr(core_units, n))) for n in names]
+    core_units._TABLE.pop("degC", None)
+    monkeypatch.setitem(kernel._ALIASES, "joule", "degC")
+    try:
+        with pytest.raises(core_units.UnitError, match="one spelling"):
+            lab_units.register()
+    finally:
+        for name, items in saved:
+            table = getattr(core_units, name)
+            table.clear()
+            table.update(items)
