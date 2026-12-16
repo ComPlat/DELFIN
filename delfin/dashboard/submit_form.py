@@ -153,6 +153,41 @@ def _is_a_choice_list(value: str) -> bool:
     return value.startswith("[") and value.endswith("]")
 
 
+#: What a calculation other than the DELFIN workflow reads from the CONTROL
+#: (the workflow reads all of it): key, the word the form shows, and whether
+#: the run needs it set (else an empty value means its default).
+SETTINGS_FROM_CONTROL: Dict[str, Tuple[Tuple[str, str, bool], ...]] = {
+    "goat": (("charge", "charge", True),
+             ("multiplicity_global_opt", "multiplicity", False),
+             ("implicit_solvation_model", "solvation", False),
+             ("solvent", "solvent", False),
+             ("global_opt_method", "method", False)),
+    "fukui": (("charge", "charge", True),
+              ("functional", "functional", True),
+              ("main_basisset", "basis", True),
+              ("disp_corr", "dispersion", False),
+              ("implicit_solvation_model", "solvation", False),
+              ("solvent", "solvent", False)),
+}
+
+
+def settings_from_control(calculation: str, control_text: str) -> List[Tuple[str, str, str]]:
+    """``(word, value, state)`` for each key *calculation* takes from the CONTROL.
+
+    *state* is ``set``; ``open`` for a choice list still to be picked, or an
+    empty key the run needs; ``default`` for an empty one it does not.
+    """
+    text = str(control_text or "")
+    rows = []
+    for key, word, needed in SETTINGS_FROM_CONTROL.get(calculation, ()):
+        value = (_value_of(text, key) or "").strip()
+        if value and not _is_a_choice_list(value):
+            rows.append((word, value, "set"))
+        else:
+            rows.append((word, value, "open" if value or needed else "default"))
+    return rows
+
+
 def only_global_optimisation(control_text: str, site_template: Optional[str] = None) -> str:
     """The CONTROL of a run that is only the global optimisation.
 

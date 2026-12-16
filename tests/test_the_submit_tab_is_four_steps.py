@@ -6,11 +6,12 @@
 * ② one method and one BUILD button press the editor's own button for it;
   only MANTA's settings show, and only for MANTA; on a login node the
   metal-complex constructors offer to build in the job instead.
-* ③ the CONTROL field starts without input_file, NAME, SMILES, PAL and
-  maxcore -- the tab fills those -- and an older CONTROL that names PAL or
-  maxcore still works: they are read into the form.
-* ④ the calculation (DELFIN workflow, global optimisation only, Fukui) and
-  its resources stand above VALIDATE and SUBMIT; SUBMIT checks the CONTROL
+* ③ the calculation (DELFIN workflow -- the default --, global optimisation
+  only, Fukui) comes first; the CONTROL stands whole under the workflow, and
+  for GOAT and Fukui folds to one line of what they take from it. The field
+  starts without input_file, NAME, SMILES, PAL and maxcore -- the tab fills
+  those -- and an older CONTROL that names PAL or maxcore still works.
+* ④ the resources stand above VALIDATE and SUBMIT; SUBMIT checks the CONTROL
   itself, and writes the form's PAL and maxcore into the job's CONTROL.
   A submit nobody pressed in the tab (the agent's /submit, which judged the
   CONTROL text alone) never asks for more than that text implies.
@@ -269,3 +270,46 @@ def test_a_submit_nobody_pressed_never_asks_for_more_than_was_checked(tab, capsy
     refs["pal_widget"].value = 8                    # less than was judged: fine
     refs["handle_submit"](None)
     assert len(ctx.backend.calls) == 1, _out(refs, capsys)
+
+
+def test_goat_and_fukui_say_what_they_take_from_the_control():
+    text = ("charge=0\nsolvent=[SOLVENT]\nimplicit_solvation_model=CPCM\n"
+            "functional=PBE0\nmain_basisset=\n")
+    goat = {word: (value, state) for word, value, state in sf.settings_from_control("goat", text)}
+    assert goat["charge"] == ("0", "set")
+    assert goat["solvent"] == ("[SOLVENT]", "open")       # a choice still to be made
+    assert goat["multiplicity"] == ("", "default")         # empty: the run's own
+    fukui = {word: (value, state) for word, value, state in sf.settings_from_control("fukui", text)}
+    assert fukui["functional"] == ("PBE0", "set")
+    assert fukui["basis"] == ("", "open")                  # needed, and empty
+    assert sf.settings_from_control("delfin", text) == []  # the workflow reads all of it
+
+
+def test_the_control_is_whole_for_the_workflow_and_one_line_for_the_others(tab):
+    refs, _ctx = tab
+    calc, control, fold = refs["calculation_widget"], refs["control_widget"], refs["control_fold"]
+    assert calc.value == "delfin"
+    assert control.layout.display == "" and fold.row.layout.display == "none"
+    calc.value = "goat"
+    assert control.layout.display == "none" and fold.row.layout.display == ""
+    assert "From CONTROL.txt:" in fold.line.value and "charge" in fold.line.value
+    fold.edit.value = True                                 # the whole text, on request
+    assert control.layout.display == ""
+    fold.edit.value = False
+    calc.value = "fukui"
+    assert control.layout.display == "none" and "functional" in fold.line.value
+    control.value = set_control_value(control.value, "charge", "2")
+    assert "charge <b>2</b>" in fold.line.value            # follows the text
+    calc.value = "delfin"
+    assert control.layout.display == "" and fold.row.layout.display == "none"
+
+
+def test_the_viewer_tools_appear_with_a_structure(tab):
+    refs, _ctx = tab
+    coords = refs["coords_widget"]
+    tools = (refs["submit_view_panel"], refs["xyz_copy_row"])
+    assert all(t.layout.display == "none" for t in tools)  # empty box
+    coords.value = "CCO"
+    assert all(t.layout.display == "none" for t in tools)  # a SMILES: nothing to turn yet
+    coords.value = WATER_XYZ
+    assert all(t.layout.display == "" for t in tools)

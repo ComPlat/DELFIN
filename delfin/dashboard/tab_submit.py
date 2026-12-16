@@ -46,6 +46,7 @@ from . import tool_install as _tool_install
 from . import mopac_optimize as _mopac
 from . import solvents as _solvents
 from . import submit_form as _submit_form
+from . import submit_steps as _submit_steps
 from . import structure_editor as _structure_editor
 from . import constructor_preview as _constructor_preview
 from . import ketcher as _ketcher
@@ -1675,14 +1676,8 @@ def create_tab(ctx):
     spacer = widgets.Label(value='', layout=widgets.Layout(height='10px'))
     spacer_large = widgets.Label(value='', layout=widgets.Layout(height='20px'))
 
-    def _step(number, title, note=''):
-        """A step's heading, bold as every tab's: the order on screen is the order of the work."""
-        extra = (f" <span style='color:#6b7280;font-weight:normal;font-size:12px'>"
-                 f"{html.escape(note)}</span>") if note else ''
-        return widgets.HTML(
-            f"<div style='font-weight:bold;border-top:1px solid #e5e7eb;"
-            f"padding-top:8px;margin:12px 0 4px 0'>"
-            f"{number} {html.escape(title)}{extra}</div>")
+    _step = _submit_steps.step
+    _control_fold = _submit_steps.ControlFold(calculation_widget, control_widget)
 
     batch_panel = widgets.VBox([
         smiles_batch_widget,
@@ -1732,14 +1727,15 @@ def create_tab(ctx):
                      layout=widgets.Layout(gap='10px', flex_flow='row wrap')),
         submit_draw_sync, submit_draw_tools,
         structure_step,
-        _step('③', 'CONTROL.txt', 'the settings of the calculation'),
-        goat_method_status,
-        control_widget,
-        control_check,
-        _step('④', 'Run'),
+        _step('③', 'Calculation', 'what to compute, and its settings'),
         widgets.HBox([calculation_widget, fukui_skip_cubes],
                      layout=widgets.Layout(gap='10px', align_items='center',
                                            flex_flow='row wrap')),
+        goat_method_status,
+        _control_fold.row,
+        control_widget,
+        control_check,
+        _step('④', 'Run'),
         widgets.HBox([pal_widget, maxcore_widget, resource_note],
                      layout=widgets.Layout(gap='10px', align_items='center',
                                            flex_flow='row wrap')),
@@ -1769,6 +1765,7 @@ def create_tab(ctx):
         [xyz_copy_btn, xyz_copy_status],
         layout=widgets.Layout(gap='6px', align_items='center', flex_flow='row wrap'),
     )
+    _submit_steps.tools_with_a_structure(coords_widget, _editor.submit_view_panel, xyz_copy_row)
     # What travels into the overlay, and what it is once it is there. These are
     # the same names the ORCA Builder, the Calculations browser and the Archive
     # use: there is one fullscreen, and a fix to it is a fix in all of them.
@@ -1956,6 +1953,9 @@ def create_tab(ctx):
         'output_area': output_area,
         'batch_panel': batch_panel,
         'structure_step': structure_step,
+        'control_fold': _control_fold,
+        'submit_view_panel': _editor.submit_view_panel,
+        'xyz_copy_row': xyz_copy_row,
         # Everything the editor is made of, under the names it uses.
         **_editor.exported,
         'submit_draw_open_btn': submit_draw_open_btn,
