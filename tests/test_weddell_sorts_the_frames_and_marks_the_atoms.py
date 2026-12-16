@@ -117,7 +117,7 @@ def test_a_finding_marks_its_atoms_in_this_editors_viewer(monkeypatch):
             "config": "default", "notes": [], "frames": [
                 _frame(0, "", hard=1, score=3.0, atoms=[1])]}})
     part.weddell_check_button.click()
-    assert _wait_for(part.weddell_output, "1 hard problem")
+    assert _wait_for(part.weddell_output, "1 problem to fix")
     page = part.weddell_output.value
     assert part.submit_scope_id in page and "onmouseenter" in page and "onmouseleave" in page
     assert any("__delfinWeddellMark=function" in s for s in scripts)

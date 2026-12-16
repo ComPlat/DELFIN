@@ -173,70 +173,232 @@ def reorder(result: Dict[str, Any], order: Sequence[int]) -> Dict[str, Any]:
     return dict(result, full=full)
 
 
-def mark_js() -> str:
-    """The two functions a finding calls on hover: mark its atoms, unmark.
-
-    Red spheres on the atoms in the viewer of the editor whose scope is
-    given; the viewer is looked up the way the editor looks it up.
-    """
-    return (
-        "window.__delfinWeddellUnmark=function(scope){"
-        "var v=(window._submitMolViewerByScope||{})[scope];"
-        "var m=window.__delfinWeddellMarks=window.__delfinWeddellMarks||{};"
-        "(m[scope]||[]).forEach(function(s){try{v&&v.removeShape(s);}catch(e){}});"
-        "m[scope]=[];try{v&&v.render();}catch(e){}};"
-        "window.__delfinWeddellMark=function(scope,atoms){"
-        "window.__delfinWeddellUnmark(scope);"
-        "var v=(window._submitMolViewerByScope||{})[scope];if(!v)return;"
-        "var model=v.getModel&&v.getModel();if(!model)return;"
-        "var all=model.selectedAtoms({});"
-        "var m=window.__delfinWeddellMarks;"
-        "(atoms||[]).forEach(function(i){var a=all[i];if(!a)return;"
-        "m[scope].push(v.addSphere({center:{x:a.x,y:a.y,z:a.z},radius:0.85,"
-        "color:'#e53935',opacity:0.45}));});"
-        "try{v.render();}catch(e){}};"
-    )
-
-
-def _hover(scope_id: Optional[str], atoms: Sequence[int]) -> str:
-    if not scope_id or not atoms:
-        return ""
-    import json
-    scope = html.escape(json.dumps(str(scope_id)), quote=True)
-    marked = html.escape(json.dumps([int(a) for a in atoms]), quote=True)
-    return (f" onmouseenter=\"window.__delfinWeddellMark&amp;&amp;"
-            f"window.__delfinWeddellMark({scope},{marked})\""
-            f" onmouseleave=\"window.__delfinWeddellUnmark&amp;&amp;"
-            f"window.__delfinWeddellUnmark({scope})\""
-            " style='cursor:crosshair'")
+#: What a finding means, in words a chemist reads at a glance. The judge's
+#: own name for it stays beside the words (small, grey) for whoever wants to
+#: look it up; a kind not listed here shows that name alone.
+_PLAIN = {
+    "missing": "Bond from the SMILES is missing",
+    "topology": "Bonding differs from the SMILES",
+    "topoloss": "Bonding differs from the SMILES",
+    "hyb-angle": "Angle does not fit the atom's hybridisation",
+    "aromatic_bla": "Aromatic ring with alternating bond lengths",
+    "equiv_bond_alternance": "Equivalent bonds with alternating lengths",
+    "aromatic_homa_loss": "Aromatic ring has lost its aromatic shape",
+    "aromatic-nonplanar": "Aromatic ring is not flat",
+    "non-planar": "Group that should be flat is bent",
+    "severe_overlap": "Atoms overlap",
+    "intclash_pair": "Atoms too close together",
+    "h-nonbonded-crush": "Hydrogen pressed against another atom",
+    "ml-nonbonded-collapse": "Atom pressed against the metal",
+    "metal_overlap": "Atom too close to the metal",
+    "stretched": "Bond stretched too far",
+    "org-too-long": "Bond stretched too far",
+    "geomfault_overstretch": "Bond stretched too far",
+    "compressed": "Bond too short",
+    "bond_too_short": "Bond too short",
+    "ml-too-long": "Metal-ligand bond too long",
+    "ml-donor-uncoordinated": "Donor atom not bound to the metal",
+    "coordgeom_decoord": "Donor atom not bound to the metal",
+    "metal_decoord": "Donor atom not bound to the metal",
+    "mdbreak": "Donor atom not bound to the metal",
+    "hapto_decoord": "η-ligand has come off the metal",
+    "hapto_slip": "η-ligand slipped sideways on the metal",
+    "pi_face_slip": "η-ligand slipped sideways on the metal",
+    "hapto_nonplanar": "η-ring is not flat",
+    "coord-angle-off": "Angles at the metal are off",
+    "coordangle_rmsd": "Angles at the metal are off",
+    "donor-angle-off": "Donor points away from the metal",
+    "mer_fac_mismatch": "Wrong mer/fac arrangement",
+    "cis_trans_mismatch": "Ligands in the wrong cis/trans arrangement",
+    "arrangement-swap": "Ligands in swapped positions",
+    "stereo_cip_inverted": "Stereocentre inverted (R/S)",
+    "stereo_rs_inverted": "Stereocentre inverted (R/S)",
+    "rs_inverted": "Stereocentre inverted (R/S)",
+    "chirality_mismatch": "Wrong chirality",
+    "ez_half_rotated": "Double bond twisted out of E/Z",
+    "ez_swapped": "Double bond has the wrong E/Z geometry",
+    "atropisomer_sign_mismatch": "Wrong atropisomer",
+    "helical_mismatch": "Wrong helicity",
+    "ring_pierced": "A ring is pierced by another part of the molecule",
+    "mechanical_interlock": "Parts interlocked like chain links",
+    "ring_high_energy_pucker": "Ring in a strained conformation",
+    "macrocycle_broken": "Macrocycle broken open",
+    "geomfault_fragmented": "Molecule has fallen apart",
+    "geomfault_isolated": "Atom stranded away from the molecule",
+    "h-missing": "Hydrogen missing",
+    "h-dissociated": "Hydrogen has come off",
+    "h-misparented": "Hydrogen sits on the wrong atom",
+    "h-impossible": "Hydrogen with impossible bonding",
+    "proton_valence_impossible": "Hydrogen with impossible bonding",
+    "metal_hydride_too_short": "Metal-hydride bond too short",
+    "hydride-too-long": "Metal-hydride bond too long",
+    "mm_distance": "Unusual metal-metal distance",
+    "methyl_broken": "Methyl group distorted",
+    "nitrate_broken": "Nitrate group distorted",
+    "sp-not-linear": "Linear group is bent",
+    "linear-centre-bent": "Linear group is bent",
+    "graph-linear-bent": "Linear group is bent",
+    "torsion-band": "Unusual twist around a bond",
+    "torsion-wrong-fold": "Unusual twist around a bond",
+}
 
 
 def _humane(kind: Any) -> str:
     return str(kind or "finding").replace("_", " ")
 
 
+def plain_words(kind: Any) -> str:
+    """The finding *kind* in plain words; the judge's name when none are known.
+
+    A detector prefix (``smiles_``, ``topodiag_``) is read past, so
+    ``smiles_hyb-angle`` reads as ``hyb-angle`` does.
+    """
+    name = str(kind or "")
+    if name in _PLAIN:
+        return _PLAIN[name]
+    for prefix in ("smiles_", "topodiag_"):
+        if name.startswith(prefix) and name[len(prefix):] in _PLAIN:
+            return _PLAIN[name[len(prefix):]]
+    words = _humane(name)
+    return words[:1].upper() + words[1:]
+
+
+def mark_js() -> str:
+    """What a finding calls on the pointer: mark its atoms, unmark, keep.
+
+    Pointing at a finding draws a red sphere on each of its atoms, its atom
+    names beside them and, for two atoms, the bond between them, in the
+    viewer of the editor whose scope is given (looked up the way the editor
+    looks it up). Moving away clears it; a click keeps it until clicked
+    again, so the structure can be turned with the atoms still marked.
+    """
+    return (
+        "(function(){"
+        "var W=window;"
+        "W.__delfinWeddellMarks=W.__delfinWeddellMarks||{};"
+        "W.__delfinWeddellPins=W.__delfinWeddellPins||{};"
+        "function viewer(scope){return (W._submitMolViewerByScope||{})[scope];}"
+        "function clear(scope){var v=viewer(scope),m=W.__delfinWeddellMarks[scope]||[];"
+        "m.forEach(function(s){try{if(s.label){v&&v.removeLabel(s.label);}"
+        "else{v&&v.removeShape(s.shape);}}catch(e){}});"
+        "W.__delfinWeddellMarks[scope]=[];try{v&&v.render();}catch(e){}}"
+        "function draw(scope,atoms,names){clear(scope);var v=viewer(scope);if(!v)return;"
+        "var model=v.getModel&&v.getModel();if(!model)return;"
+        "var all=model.selectedAtoms({}),m=W.__delfinWeddellMarks[scope],at=[];"
+        "(atoms||[]).forEach(function(i,k){var a=all[i];if(!a)return;at.push(a);"
+        "try{m.push({shape:v.addSphere({center:{x:a.x,y:a.y,z:a.z},radius:0.7,"
+        "color:'#e53935',opacity:0.5})});}catch(e){}"
+        "var name=(names||[])[k];if(name){try{m.push({label:v.addLabel(String(name),"
+        "{position:{x:a.x,y:a.y,z:a.z},fontSize:13,fontColor:'white',"
+        "backgroundColor:'#c62828',backgroundOpacity:0.9,inFront:true,"
+        "screenOffset:{x:14,y:-14}})});}catch(e){}}});"
+        "if(at.length===2){try{m.push({shape:v.addCylinder({"
+        "start:{x:at[0].x,y:at[0].y,z:at[0].z},end:{x:at[1].x,y:at[1].y,z:at[1].z},"
+        "radius:0.2,color:'#e53935',dashed:true,fromCap:1,toCap:1})});}catch(e){}}"
+        "try{v.render();}catch(e){}}"
+        "W.__delfinWeddellMark=function(scope,atoms,names){draw(scope,atoms,names);};"
+        "W.__delfinWeddellUnmark=function(scope){var p=W.__delfinWeddellPins[scope];"
+        "if(p){draw(scope,p.atoms,p.names);}else{clear(scope);}};"
+        "W.__delfinWeddellPin=function(scope,atoms,names,el){"
+        "var p=W.__delfinWeddellPins[scope],key=JSON.stringify(atoms);"
+        "var box=el&&el.closest?el.closest('.delfin-weddell'):null;"
+        "if(box){box.querySelectorAll('.delfin-weddell-finding.kept').forEach("
+        "function(r){r.classList.remove('kept');});}"
+        "if(p&&p.key===key){W.__delfinWeddellPins[scope]=null;clear(scope);return;}"
+        "W.__delfinWeddellPins[scope]={key:key,atoms:atoms,names:names};"
+        "if(el&&el.classList){el.classList.add('kept');}draw(scope,atoms,names);};"
+        "})();"
+    )
+
+
+def _hover(scope_id: Optional[str], atoms: Sequence[int], names: Sequence[str]) -> str:
+    if not scope_id or not atoms:
+        return ""
+    import json
+    scope = html.escape(json.dumps(str(scope_id)), quote=True)
+    marked = html.escape(json.dumps([int(a) for a in atoms]), quote=True)
+    named = html.escape(json.dumps([str(n) for n in names]), quote=True)
+    return (f" onmouseenter=\"window.__delfinWeddellMark&amp;&amp;"
+            f"window.__delfinWeddellMark({scope},{marked},{named})\""
+            f" onmouseleave=\"window.__delfinWeddellUnmark&amp;&amp;"
+            f"window.__delfinWeddellUnmark({scope})\""
+            f" onclick=\"window.__delfinWeddellPin&amp;&amp;"
+            f"window.__delfinWeddellPin({scope},{marked},{named},this)\"")
+
+
+#: The panel's look: a finding lights up under the pointer, a kept one stays
+#: lit, and each line reads as one row.
+_STYLE = (
+    "<style>"
+    ".delfin-weddell{font-size:13px;line-height:1.4;max-width:760px}"
+    ".delfin-weddell .wd-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}"
+    ".delfin-weddell .wd-verdict{font-size:15px;font-weight:bold;margin:4px 0 6px}"
+    ".delfin-weddell .wd-group{font-size:11px;font-weight:bold;text-transform:uppercase;"
+    "letter-spacing:.04em;color:#666;margin:8px 0 2px}"
+    ".delfin-weddell-finding{padding:4px 8px;margin:2px 0;border-left:3px solid #ddd;"
+    "border-radius:3px}"
+    ".delfin-weddell-finding.hard{border-left-color:#c62828}"
+    ".delfin-weddell-finding.soft{border-left-color:#ef6c00}"
+    ".delfin-weddell-finding.marks{cursor:pointer}"
+    ".delfin-weddell-finding.marks:hover{background:#fdecea}"
+    ".delfin-weddell-finding.kept{background:#fdecea;box-shadow:inset 0 0 0 1px #e57373}"
+    ".delfin-weddell .wd-atoms{font-family:monospace;background:#f3f3f3;padding:0 4px;"
+    "border-radius:3px}"
+    ".delfin-weddell .wd-detail{color:#777;font-size:12px}"
+    ".delfin-weddell .wd-code{color:#aaa;font-size:11px}"
+    ".delfin-weddell .wd-quiet{color:#888;font-size:12px}"
+    ".delfin-weddell table{border-collapse:collapse;font-size:12px;margin:4px 0}"
+    ".delfin-weddell td,.delfin-weddell th{padding:2px 8px 2px 0;text-align:left}"
+    "</style>"
+)
+
+_SCORE_HELP = ("WEDDELL score: how far the structure lies from what real (crystal) "
+               "structures look like. 0 is as realistic as it gets; lower is better.")
+
+
+def _finding_row(f: Dict[str, Any], scope_id: Optional[str]) -> str:
+    hard = bool(f.get("hard"))
+    names = [str(n) for n in (f.get("atom_names") or [])]
+    atoms = ", ".join(names) or str(f.get("where") or "")
+    severity = f.get("severity")
+    try:
+        severity = round(float(severity), 3)
+    except (TypeError, ValueError):
+        pass
+    title = html.escape(
+        f"{'must be fixed' if hard else 'worth a look'} · severity {severity} "
+        "(how far outside the usual range)", quote=True)
+    hover = _hover(scope_id, f.get("atoms") or [], names)
+    classes = "delfin-weddell-finding " + ("hard" if hard else "soft")
+    if hover:
+        classes += " marks"
+    return (f"<div class='{classes}' title='{title}'{hover}>"
+            f"<span style='color:{'#c62828' if hard else '#ef6c00'};font-weight:bold'>"
+            f"{'✗' if hard else '⚠'}</span> "
+            f"<b>{_esc(plain_words(f.get('type')))}</b>"
+            + (f" <span class='wd-atoms'>{_esc(atoms)}</span>" if atoms else "")
+            + f" <span class='wd-code'>{_esc(_humane(f.get('type')))}</span>"
+            + (f"<div class='wd-detail'>{_esc(f.get('detail'))}</div>"
+               if f.get("detail") else "")
+            + "</div>")
+
+
 def _findings_list(findings: Sequence[Dict[str, Any]], scope_id: Optional[str]) -> str:
     if not findings:
-        return "<div style='color:#2e7d32'>no findings</div>"
-    rows = []
-    for f in findings:
-        hard = bool(f.get("hard"))
-        colour = "#c62828" if hard else "#ef6c00"
-        atoms = ", ".join(f.get("atom_names") or []) or str(f.get("where") or "")
-        title = html.escape(f"{'hard' if hard else 'advisory'} finding, severity "
-                            f"{f.get('severity')}", quote=True)
-        rows.append(
-            f"<div class='delfin-weddell-finding' title='{title}'"
-            f"{_hover(scope_id, f.get('atoms') or [])}>"
-            f"<span style='color:{colour};font-weight:bold'>{'✗' if hard else '⚠'}</span> "
-            f"<b>{_esc(_humane(f.get('type')))}</b>"
-            f"{(' at ' + _esc(atoms)) if atoms else ''}"
-            f" <span style='color:#777'>{_esc(f.get('detail'))}"
-            f" (severity {_esc(f.get('severity'))})</span></div>")
-    hint = ("<div style='color:#888;font-size:11px'>Point at a finding to mark its "
-            "atoms in the viewer.</div>") if scope_id and any(
-                f.get("atoms") for f in findings) else ""
-    return "".join(rows) + hint
+        return ""
+    hard = [f for f in findings if f.get("hard")]
+    soft = [f for f in findings if not f.get("hard")]
+    parts = []
+    if hard:
+        parts.append("<div class='wd-group'>Must be fixed</div>"
+                     + "".join(_finding_row(f, scope_id) for f in hard))
+    if soft:
+        parts.append("<div class='wd-group'>Worth a look</div>"
+                     + "".join(_finding_row(f, scope_id) for f in soft))
+    if scope_id and any(f.get("atoms") for f in findings):
+        parts.append("<div class='wd-quiet' style='margin-top:4px'>Point at a line to "
+                     "mark its atoms in the 3D view; click it to keep them marked.</div>")
+    return "".join(parts)
 
 
 def _verdict(frame: Dict[str, Any]) -> Tuple[str, str]:
@@ -246,30 +408,51 @@ def _verdict(frame: Dict[str, Any]) -> Tuple[str, str]:
     hard = int(frame.get("n_hard") or 0)
     total = int(frame.get("n_findings") or 0)
     advisories = max(0, total - hard)
+    check = f"{advisories} point{'s' if advisories != 1 else ''} to check"
     if hard:
-        words = f"{hard} hard problem{'s' if hard != 1 else ''}"
-        if advisories:
-            words += f", {advisories} advisor{'ies' if advisories != 1 else 'y'}"
-        return "✗ " + words, "#c62828"
+        words = f"{hard} problem{'s' if hard != 1 else ''} to fix"
+        return "✗ " + words + (f", {check}" if advisories else ""), "#c62828"
     if advisories:
-        return f"⚠ {advisories} advisor{'ies' if advisories != 1 else 'y'}", "#ef6c00"
-    return "✓ no problems found", "#2e7d32"
+        return "⚠ " + check, "#ef6c00"
+    return "✓ looks realistic", "#2e7d32"
+
+
+def _headline(frame: Dict[str, Any]) -> Tuple[str, str]:
+    """The one sentence a single structure is summed up in."""
+    words, colour = _verdict(frame)
+    if frame.get("error"):
+        return "✗ WEDDELL could not judge this structure", colour
+    if int(frame.get("n_hard") or 0):
+        return "✗ Not realistic yet: " + words[2:], colour
+    if int(frame.get("n_findings") or 0):
+        return "⚠ Realistic, with " + words[2:], colour
+    return "✓ Looks realistic: no problems found", colour
 
 
 def _score_text(frame: Dict[str, Any]) -> str:
     score = _score(frame)
-    return "" if score is None else f"score {round(score, 3)}"
+    return "" if score is None else f"score {round(score, 2)}"
+
+
+def _score_badge(frame: Dict[str, Any]) -> str:
+    text = _score_text(frame)
+    if not text:
+        return ""
+    return (f"<span class='wd-quiet' title='{html.escape(_SCORE_HELP, quote=True)}' "
+            f"style='cursor:help;border-bottom:1px dotted #aaa'>{_esc(text)}</span>")
 
 
 def _isomer_line(iso: Dict[str, Any]) -> str:
     if not iso:
         return ""
     if iso.get("error"):
-        return f"isomer axis: {_esc(iso['error'])}"
-    return (f"isomers built {_esc(iso.get('n_built_distinct'))} vs. Polya "
-            f"{_esc(iso.get('n_theory'))}, gap {_esc(iso.get('gap'))} "
-            f"({_esc(iso.get('verdict'))}; metal {_esc(iso.get('metal'))}, "
-            f"CN {_esc(iso.get('cn'))}, dedup {_esc(iso.get('dedup_method'))})")
+        return f"isomer count: {_esc(iso['error'])}"
+    built, theory = iso.get("n_built_distinct"), iso.get("n_theory")
+    return (f"{_esc(built)} of {_esc(theory)} possible isomers built "
+            f"(<b>{_esc(iso.get('verdict'))}</b>) "
+            f"<span class='wd-quiet'>Pólya count for {_esc(iso.get('metal'))}, "
+            f"CN {_esc(iso.get('cn'))}; duplicates by {_esc(iso.get('dedup_method'))}; "
+            f"gap {_esc(iso.get('gap'))}</span>")
 
 
 def _frames_table(frames: Sequence[Dict[str, Any]], shown_index: Optional[int]) -> str:
@@ -277,11 +460,13 @@ def _frames_table(frames: Sequence[Dict[str, Any]], shown_index: Optional[int]) 
     hard = sum(1 for f in frames if int(f.get("n_hard") or 0))
     broken = sum(1 for f in frames if f.get("error"))
     advisory = len(frames) - clean - hard - broken
-    summary = (f"<div><b>{len(frames)} frames judged:</b> "
-               f"<span style='color:#2e7d32'>{clean} clean</span> · "
-               f"<span style='color:#ef6c00'>{advisory} with advisories only</span> · "
-               f"<span style='color:#c62828'>{hard} with hard problems</span>"
-               + (f" · {broken} not judged" if broken else "") + "</div>")
+    summary = (f"<div class='wd-verdict' style='font-size:14px'>{len(frames)} frames judged: "
+               f"<span style='color:#2e7d32'>{clean} look realistic</span> · "
+               f"<span style='color:#ef6c00'>{advisory} with points to check</span> · "
+               f"<span style='color:#c62828'>{hard} with problems to fix</span>"
+               + (f" · {broken} not judged" if broken else "") + "</div>"
+               "<div class='wd-quiet'>Most realistic first. Step through them with "
+               "the isomer arrows; the one on screen is highlighted.</div>")
     rows = []
     for frame in frames[:TABLE_ROWS]:
         index = int(frame.get("index", 0))
@@ -293,44 +478,44 @@ def _frames_table(frames: Sequence[Dict[str, Any]], shown_index: Optional[int]) 
             f"<td>{index + 1}</td><td style='max-width:260px;overflow:hidden;"
             f"text-overflow:ellipsis;white-space:nowrap' title='{_esc(label)}'>{_esc(label)}</td>"
             f"<td style='color:{colour}'>{_esc(words)}</td>"
-            f"<td>{_esc(_score_text(frame))}</td>"
+            f"<td title='{html.escape(_SCORE_HELP, quote=True)}'>"
+            f"{_esc(_score_text(frame)[len('score '):])}</td>"
             f"<td>{'◀ on screen' if here else ''}</td></tr>")
-    more = (f"<div style='color:#888'>... and {len(frames) - TABLE_ROWS} more frames</div>"
+    more = (f"<div class='wd-quiet'>... and {len(frames) - TABLE_ROWS} more frames</div>"
             if len(frames) > TABLE_ROWS else "")
-    return (summary + "<table style='border-collapse:collapse;font-size:12px;margin:4px 0'>"
-            "<tr><th align='left'>#</th><th align='left'>frame</th>"
-            "<th align='left'>verdict</th><th align='left'>score</th><th></th></tr>"
-            + "".join(rows) + "</table>" + more)
+    return (summary + "<table><tr><th>#</th><th>structure</th><th>result</th>"
+            "<th>score</th><th></th></tr>" + "".join(rows) + "</table>" + more)
 
 
 def check_html(result: Dict[str, Any], *, scope_id: Optional[str] = None,
                shown_index: Optional[int] = 0) -> str:
     """The panel's HTML for one :func:`run_check` answer (or an error dict).
 
-    The verdict first, in words and colour; the findings below it, each
-    marking its atoms in the viewer while the pointer rests on it (given the
-    editor's *scope_id*). With every frame judged, a table of the frames with
-    the one on screen (*shown_index*) highlighted, and the findings of that
-    one. The score is the judge's gate score: lower is better.
+    One sentence first, in words and colour: realistic or not, and how many
+    problems. Below it the findings, those that must be fixed apart from
+    those worth a look, each in plain words with its atoms; pointing at one
+    marks those atoms in the viewer (given the editor's *scope_id*), a click
+    keeps them marked. With every frame judged, a table of the frames, most
+    realistic first, the one on screen highlighted, and that one's findings.
+    What the judge ran with stands last, small.
     """
-    parts = ["<div style='font-size:13px'><b style='color:#1FA9C0'>WEDDELL</b>"]
+    parts = [_STYLE, "<div class='delfin-weddell'><div class='wd-head'>"
+             "<b style='color:#1FA9C0'>WEDDELL</b>"
+             "<span class='wd-quiet'>is this structure realistic?</span>"]
     if result.get("error"):
-        parts.append(f"<div style='color:#c62828'>{_esc(result['error'])}</div></div>")
+        parts.append(f"</div><div style='color:#c62828'>{_esc(result['error'])}</div></div>")
         return "".join(parts)
     full = result.get("full") or {}
-    smiles = result.get("smiles")
-    parts.append(f" <span style='color:#888;font-size:12px'>judge {_esc(full.get('config'))}"
-                 f" · SMILES {_esc(smiles) if smiles else 'none'}"
-                 " · score: lower is better</span>")
-    if full.get("error"):
-        parts.append(f"<div style='color:#c62828'>judge error: {_esc(full['error'])}</div>")
     frames = list(full.get("frames") or [])
     if len(frames) == 1:
+        parts.append(_score_badge(frames[0]))
+    parts.append("</div>")
+    if full.get("error"):
+        parts.append(f"<div style='color:#c62828'>judge error: {_esc(full['error'])}</div>")
+    if len(frames) == 1:
         frame = frames[0]
-        words, colour = _verdict(frame)
-        parts.append(f"<div style='font-size:14px;color:{colour};margin:4px 0'><b>"
-                     f"{_esc(words)}</b> <span style='color:#888;font-size:12px'>"
-                     f"{_esc(_score_text(frame))}</span></div>")
+        words, colour = _headline(frame)
+        parts.append(f"<div class='wd-verdict' style='color:{colour}'>{_esc(words)}</div>")
         if frame.get("error"):
             parts.append(f"<div style='color:#c62828'>{_esc(frame['error'])}</div>")
         else:
@@ -340,20 +525,24 @@ def check_html(result: Dict[str, Any], *, scope_id: Optional[str] = None,
         shown = next((f for f in frames if int(f.get("index", -1)) == shown_index), None)
         if shown is not None and not shown.get("error"):
             words, colour = _verdict(shown)
-            parts.append(f"<div style='margin-top:4px'><b>Frame on screen</b> "
+            parts.append(f"<div style='margin-top:6px'><b>Structure on screen:</b> "
                          f"<span style='color:{colour}'>{_esc(words)}</span></div>"
                          + _findings_list(shown.get("findings") or [], scope_id))
     coverage = result.get("coverage")
     if coverage:
         if coverage.get("error"):
-            parts.append(f"<div style='color:#c62828'>coverage: {_esc(coverage['error'])}</div>")
+            parts.append(f"<div style='color:#c62828'>isomer count: "
+                         f"{_esc(coverage['error'])}</div>")
         else:
             cov = coverage.get("coverage") or {}
-            parts.append(f"<div style='margin-top:4px'><b>Ensemble</b> "
+            parts.append(f"<div style='margin-top:8px'><b>Ensemble</b> "
                          f"({_esc(coverage.get('n_frames'))} frames): "
                          + _isomer_line(cov.get("isomers") or {}) + "</div>")
     notes = list(result.get("notes") or []) + list(full.get("notes") or [])
     for note in notes:
-        parts.append(f"<div style='color:#888;font-size:12px'>{_esc(note)}</div>")
-    parts.append("</div>")
+        parts.append(f"<div class='wd-quiet'>{_esc(note)}</div>")
+    smiles = result.get("smiles")
+    parts.append(f"<div class='wd-quiet' style='margin-top:6px'>checked against SMILES "
+                 f"{_esc(smiles) if smiles else '(none)'} · judge "
+                 f"{_esc(full.get('config'))}</div></div>")
     return "".join(parts)
