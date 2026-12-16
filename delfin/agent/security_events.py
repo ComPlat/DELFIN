@@ -100,6 +100,9 @@ _KINDS = {
     "unattended_pause": ("⏸", "Unattended session paused after three refusals"),
     "isolation":      ("🔒", "Filesystem isolation active"),
     "isolation_missing": ("⚠", "Filesystem isolation NOT active"),
+    # The cage is active; one home credential store is a link the cage
+    # cannot mask at its target (bypass_cage.store_plan). Never blocked.
+    "store_link_unmasked": ("⚠", "Linked credential store not hidden by the cage"),
     # An unattended start ran without a layer its posture requires, under an
     # exception the person wrote in the settings. Recorded rather than only
     # printed: nobody is at the terminal of a swarm member or a schedule.
