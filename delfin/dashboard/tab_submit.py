@@ -51,7 +51,6 @@ from . import structure_editor as _structure_editor
 from . import constructor_preview as _constructor_preview
 from . import ketcher as _ketcher
 from . import separate_systems as _separate
-from .construction_batch import create_construction_batch_panel
 from .molecule_viewer import (
     apply_molecule_view_style, structure_viewer_fullscreen_bootstrap_js,
     structure_viewer_fullscreen_css, structure_viewer_fullscreen_kind_js,
@@ -147,8 +146,6 @@ def create_tab(ctx):
     )
 
     smiles_batch_output = output_guard.guarded_output()
-    # Many SMILES with one builder: delfin cluster behind four buttons (construction_batch.py).
-    construction_batch_panel = create_construction_batch_panel(ctx, smiles_batch_widget)
 
     smiles_prev_button = widgets.Button(
         description='\u25c0', button_style='info',
@@ -1788,7 +1785,6 @@ def create_tab(ctx):
             layout=widgets.Layout(gap='2px', align_items='center', flex_flow='row wrap'),
         ),
         smiles_batch_output,
-        construction_batch_panel,
         spacer_large,
         widgets.HTML('<b>CONTROL.txt:</b>'),
         goat_method_status,
@@ -2010,7 +2006,6 @@ def create_tab(ctx):
         'submit_button': submit_button,
         'job_name_widget': job_name_widget,
         'smiles_batch_widget': smiles_batch_widget,
-        'construction_batch_panel': construction_batch_panel,
         'job_type_widget': job_type_widget,
         'custom_time_widget': custom_time_widget,
         'handle_submit': handle_submit,
