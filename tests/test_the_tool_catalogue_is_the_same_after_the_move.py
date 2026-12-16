@@ -86,12 +86,17 @@ PINNED_NAMES_SHA256 = (
 # stopped one module (the Pi). Measured: estimate 12,167 -> 12,168, report
 # total 12,077 -> 12,078;
 # the count and the name order are unmoved.
+# Re-taken on 2026-12-16. THE DELIBERATE CAUSE: web search as other agents take
+# it -- web_search gains allowed_domains, blocked_domains, mode and the
+# Sources sentence, web_fetch gains `question` and says it reads PDFs
+# (tests/test_tool_schema_budget.py names the cost). Measured: estimate
+# 12,168 -> 12,252, report total 12,078 -> 12,162; count and names unmoved.
 PINNED_BLOB_SHA256 = (
-    "dc5d802a265b474fc0be01ef78d57cf365e8f6508fe5f2d1edda2c39a13351f2")
-PINNED_ESTIMATE = 12168
+    "f7ddf164fc2b1bcce885b5ff81a5213e0979c436068f9150264a500adde1c28c")
+PINNED_ESTIMATE = 12252
 PINNED_REPORT_SHA256 = (
-    "ab8e4508eab4eb19aa14a10696c5b0eeb7a7ecc2acf14f62d6136f935222a685")
-PINNED_REPORT_TOTAL_TOKENS = 12078
+    "1508f39bf8b2def54e6b499b93be20ab2a8bcd32bf369b26ecd66a6585dabf66")
+PINNED_REPORT_TOTAL_TOKENS = 12162
 
 
 def _names_sha256() -> str:

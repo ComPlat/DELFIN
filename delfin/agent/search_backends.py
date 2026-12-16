@@ -48,9 +48,9 @@ LABELS = {
     "builtin": "DELFIN's own reader only",
 }
 
-#: The key names, as the credential store holds them.
-TAVILY_KEY = "TAVILY_API_KEY"
-BRAVE_KEY = "BRAVE_SEARCH_API_KEY"
+#: The credential each keyed engine reads, as the credential store names it.
+KEY_NAMES = {"tavily": "TAVILY_API_KEY", "brave": "BRAVE_SEARCH_API_KEY",
+             "google": "GOOGLE_CSE_API_KEY"}
 
 #: The day Google switches its whole-web JSON API off.
 GOOGLE_ENDS = _dt.date(2027, 1, 1)
@@ -108,9 +108,16 @@ def save(*, backend: str | None = None, searxng_url: str | None = None,
     return settings()
 
 
-def _credential(name: str) -> str:
+def _credential(engine: str) -> str:
+    """The engine's key (or, by its own name, a value such as
+    ``GOOGLE_CSE_CX``) from the credential store -- the one place this
+    module reads one, through ``web_tools._credential``."""
     from . import web_tools as _wt
-    return _wt._credential(name)
+    return _wt._credential(KEY_NAMES.get(engine, engine))
+
+
+#: The same, for the Settings section.
+key = _credential
 
 
 def ddgs_installed() -> bool:
@@ -123,9 +130,9 @@ def ddgs_installed() -> bool:
 
 def is_set_up(name: str, today: _dt.date | None = None) -> bool:
     if name == "tavily":
-        return bool(_credential("TAVILY_API_KEY"))
+        return bool(_credential("tavily"))
     if name == "brave":
-        return bool(_credential("BRAVE_SEARCH_API_KEY"))
+        return bool(_credential("brave"))
     if name == "searxng":
         return bool(settings()["searxng_url"])
     if name == "ddgs":
@@ -133,7 +140,7 @@ def is_set_up(name: str, today: _dt.date | None = None) -> bool:
         return _sources.metasearch_enabled() and ddgs_installed()
     if name == "google":
         return ((today or _dt.date.today()) < GOOGLE_ENDS
-                and bool(_credential("GOOGLE_CSE_API_KEY"))
+                and bool(_credential("google"))
                 and bool(_credential("GOOGLE_CSE_CX")))
     return False
 
@@ -249,8 +256,8 @@ def _get_json(url: str, timeout_s: float, headers: dict | None = None) -> dict:
 
 
 def tavily_search(query: str, max_results: int, timeout_s: float) -> list[dict]:
-    key = _credential("TAVILY_API_KEY")
-    if not key:
+    token = _credential("tavily")
+    if not token:
         return []
     opts = options()
     payload = {"query": query, "max_results": max(1, min(int(max_results), 20)),
@@ -261,7 +268,7 @@ def tavily_search(query: str, max_results: int, timeout_s: float) -> list[dict]:
     if opts["exclude"]:
         payload["exclude_domains"] = list(opts["exclude"])
     data = _post_json("https://api.tavily.com/search", payload, timeout_s,
-                      {"Authorization": f"Bearer {key}"})
+                      {"Authorization": f"Bearer {token}"})
     return _finish([_hit(r.get("title"), r.get("url"), r.get("content"), "tavily",
                          r.get("published_date"))
                     for r in (data.get("results") or []) if isinstance(r, dict)],
@@ -269,8 +276,8 @@ def tavily_search(query: str, max_results: int, timeout_s: float) -> list[dict]:
 
 
 def brave_search(query: str, max_results: int, timeout_s: float) -> list[dict]:
-    key = _credential("BRAVE_SEARCH_API_KEY")
-    if not key:
+    token = _credential("brave")
+    if not token:
         return []
     opts = options()
     params = {"q": with_sites(query, opts["include"], opts["exclude"]),
@@ -279,7 +286,7 @@ def brave_search(query: str, max_results: int, timeout_s: float) -> list[dict]:
         params["extra_snippets"] = "true"
     data = _get_json("https://api.search.brave.com/res/v1/web/search?"
                      + urllib.parse.urlencode(params), timeout_s,
-                     {"Accept": "application/json", "X-Subscription-Token": key})
+                     {"Accept": "application/json", "X-Subscription-Token": token})
     hits = []
     for r in ((data.get("web") or {}).get("results") or []):
         if isinstance(r, dict):
@@ -316,12 +323,12 @@ def ddgs_search(query: str, max_results: int, timeout_s: float) -> list[dict]:
 
 
 def google_cse_search(query: str, max_results: int, timeout_s: float) -> list[dict]:
-    key, cx = _credential("GOOGLE_CSE_API_KEY"), _credential("GOOGLE_CSE_CX")
-    if not key or not cx or _dt.date.today() >= GOOGLE_ENDS:
+    token, cx = _credential("google"), _credential("GOOGLE_CSE_CX")
+    if not token or not cx or _dt.date.today() >= GOOGLE_ENDS:
         return []
     opts = options()
     data = _get_json("https://www.googleapis.com/customsearch/v1?" + urllib.parse.urlencode(
-        {"key": key, "cx": cx, "q": with_sites(query, opts["include"], opts["exclude"]),
+        {"key": token, "cx": cx, "q": with_sites(query, opts["include"], opts["exclude"]),
          "num": max(1, min(int(max_results), 10))}), timeout_s)
     return _finish([_hit(r.get("title"), r.get("link"), r.get("snippet"), "google")
                     for r in (data.get("items") or []) if isinstance(r, dict)],

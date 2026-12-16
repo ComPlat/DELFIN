@@ -19,11 +19,11 @@ import time
 
 from delfin.agent import search_backends as _backends
 
-#: The keyed engines this section stores a key for: (name, key, where to get one).
+#: The keyed engines this section stores a key for: (label, engine, where to get one).
 KEYS = (
-    ("Tavily", "TAVILY_API_KEY",
+    ("Tavily", "tavily",
      "free key, 1,000 searches a month, no card: app.tavily.com"),
-    ("Brave", "BRAVE_SEARCH_API_KEY",
+    ("Brave", "brave",
      "key with a monthly credit: api-dashboard.search.brave.com"),
 )
 
@@ -38,10 +38,9 @@ def chain_text(choice: str | None = None) -> str:
     return " → ".join(shown + ["DELFIN's own reader"])
 
 
-def _key_stored(name: str) -> bool:
+def _key_stored(engine: str) -> bool:
     try:
-        from delfin.agent import credentials as _cred
-        return bool(str(_cred.load_credential(name) or "").strip())
+        return bool(_backends.key(engine).strip())
     except Exception:
         return False
 
@@ -49,9 +48,9 @@ def _key_stored(name: str) -> bool:
 def _status_html(note: str = "", *, error: bool = False) -> str:
     current = _backends.settings()
     rows = [f"Searches now: <b>{html.escape(chain_text())}</b>"]
-    for label, key, _where in KEYS:
+    for label, engine, _where in KEYS:
         rows.append(f"{html.escape(label)} key: " + (
-            "<b style='color:#2e7d32'>stored</b>" if _key_stored(key)
+            "<b style='color:#2e7d32'>stored</b>" if _key_stored(engine)
             else "<span style='color:#78909c'>not stored</span>"))
     rows.append("SearXNG: " + (f"<code>{html.escape(current['searxng_url'])}</code>"
                                if current["searxng_url"]
@@ -126,13 +125,14 @@ def build():
     test.on_click(_test)
 
     key_rows = []
-    for label, key, where in KEYS:
+    for label, keyed, where in KEYS:
         field = widgets.Password(placeholder=f"paste the {label} key (not shown)",
                                  layout=widgets.Layout(width="280px"))
         store = widgets.Button(description=f"Store {label} key", icon="key",
                                layout=widgets.Layout(width="170px"))
 
-        def _store(_b=None, field=field, key=key, label=label) -> None:
+        def _store(_b=None, field=field, name=_backends.KEY_NAMES[keyed],
+                   label=label) -> None:
             value = field.value
             field.value = ""                    # first, before anything can fail
             if not value.strip():
@@ -140,7 +140,7 @@ def build():
                 return
             try:
                 from delfin.agent import credentials as _cred
-                _cred.set_credential(key, value.strip())
+                _cred.set_credential(name, value.strip())
             except Exception as exc:                    # noqa: BLE001
                 # Only the type: a credential error's message may carry the value.
                 status.value = _status_html(

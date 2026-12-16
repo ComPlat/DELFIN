@@ -256,7 +256,7 @@ def test_the_settings_tab_has_the_section_and_a_stored_key_leaves_no_trace(monke
     from delfin.agent import credentials
     monkeypatch.setattr(credentials, "set_credential",
                         lambda name, value: stored.__setitem__(name, value))
-    monkeypatch.setattr(S, "_key_stored", lambda name: name in stored)
+    monkeypatch.setattr(S, "_key_stored", lambda engine: B.KEY_NAMES[engine] in stored)
     box = S.build()
     fields = [w for row in box.children if hasattr(row, "children")
               for w in row.children if type(w).__name__ == "Password"]
