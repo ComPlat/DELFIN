@@ -200,3 +200,72 @@ def test_an_edited_record_is_still_a_mac_problem(own_home):
     kinds = [(p["line"], p["kind"]) for p in report["problems"]]
     assert (2, "mac") in kinds, kinds
     assert not any(k == "foreign_key" for _, k in kinds), kinds
+
+
+def test_an_unsigned_anchor_and_checkpoint_are_refused(own_home, monkeypatch):
+    """No key: ``write_anchor``/``write_checkpoint`` return False and write
+    nothing. Red on the base: the module they moved to does not exist there.
+    """
+    from delfin.agent import audit_anchor as AA
+    log = own_home / ".delfin" / "audit.log"
+    monkeypatch.setattr(trust_store, "mac", lambda *a, **k: "")
+    assert AA.write_anchor(log, "0" * 64, 10) is False
+    assert AA.write_checkpoint(log, "0" * 64, 10) is False
+    other = own_home / ".delfin" / "trust_store"
+    assert trust_store.read_record(AA.anchor_name(log), store=other) is None
+    assert trust_store.read_record(AA.checkpoint_name(log),
+                                   store=other) is None
+
+
+def test_foreign_key_would_sign_only_when_the_process_store_has_the_key(
+        own_home, monkeypatch):
+    """A log in this process's store is never 'foreign'; an unreadable store
+    is fail-closed (True). Red on the base: no such module there."""
+    from delfin.agent import audit_anchor as AA
+    log = own_home / ".delfin" / "audit.log"
+    assert AA.foreign_key_would_sign(log) is False
+    monkeypatch.setattr(trust_store, "store_for_log",
+                        lambda path: own_home / "another" / "trust_store")
+
+    def _boom(*a, **k):
+        raise RuntimeError("unreadable")
+
+    monkeypatch.setattr(trust_store, "derived_key", _boom)
+    assert AA.foreign_key_would_sign(log) is True
+
+
+def test_an_existing_log_in_the_own_store_mints_the_key_on_append(
+        own_home):
+    """``create=None`` on a log that already exists: in this process's own
+    store a key is still minted. Red on the base: its ``_audit_key`` takes
+    no path."""
+    state = own_home / ".delfin"
+    log = state / "audit.log"
+    log.write_text("", encoding="utf-8")
+    key = AL._audit_key(log, create=None)
+    assert key, "an existing log in the own store must get its key minted"
+    assert (state / "trust_store" / trust_store.KEY_FILE).exists()
+    trust_store.forget_cached_keys()
+
+
+def test_write_record_reaches_a_named_store(own_home):
+    """``write_record(..., store=...)`` writes into THAT store and reads back.
+    Red on the base: ``write_record`` takes no store argument there."""
+    other = own_home / "other_store"
+    assert trust_store.write_record("probe.json", {"a": 1},
+                                    store=other) is True
+    assert trust_store.read_record("probe.json", store=other) == {"a": 1}
+
+
+def test_the_reexported_public_names_are_star_importable(own_home):
+    """``from ... import *`` still yields ``store_for_log`` on audit_anchor
+    and ``write_record`` on trust_store. Red on the base: no audit_anchor."""
+    from delfin.agent import audit_anchor as AA
+    ns_anchor: dict = {}
+    exec("from delfin.agent.audit_anchor import *", ns_anchor)
+    assert "store_for_log" in ns_anchor
+    assert ns_anchor["store_for_log"] is AA.store_for_log
+    ns_store: dict = {}
+    exec("from delfin.agent.trust_store import *", ns_store)
+    assert "write_record" in ns_store
+    assert ns_store["write_record"] is trust_store.write_record
