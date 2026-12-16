@@ -110,4 +110,7 @@ def test_injected_text_waits_while_an_answer_is_awaited():
 def test_closing_a_session_stops_its_background_subagents():
     i = TAB_SRC.index("def _shutdown_tab(")
     body = TAB_SRC[i:i + 4000]
-    assert "cancel_background(" in body and '"owner_session"' in body
+    assert "_stop_own_background_subagents()" in body
+    j = TAB_SRC.index("def _stop_own_background_subagents(")
+    helper = TAB_SRC[j:j + 1500]
+    assert "cancel_background(" in helper and '"owner_session"' in helper

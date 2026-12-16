@@ -112,6 +112,9 @@ def no_opi(monkeypatch):
         raise ImportError("OPI forced off for the fallback parity test")
 
     monkeypatch.setattr(orca_mlips, "_build_with_opi", _raise)
+    # The expected texts were written where no xtb was found: a solvent
+    # input then has no ``--xtb-cmd``.
+    monkeypatch.setattr(orca_mlips, "xtb_command", lambda: None)
 
 
 @pytest.mark.parametrize("name", sorted(CASES))

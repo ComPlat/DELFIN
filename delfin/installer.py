@@ -27,7 +27,9 @@ installer can read the list with any Python before DELFIN's venv exists::
 from __future__ import annotations
 
 import os
+import re
 import shlex
+import shutil
 import subprocess
 import sys
 import threading
@@ -63,7 +65,10 @@ class Tool:
     when it is not the environment's own (an extra stack added to an
     environment that already exists, like orca-mlips' MACE). ``notice`` is
     said before the tool is installed: the licence a licensed tool comes
-    under and what its user has to do.
+    under and what its user has to do. ``unpackaged`` says why a tool cannot
+    be installed at all (no package exists, only a repository of scripts or a
+    web service): it is in no profile, and naming it says so instead of
+    running an installer that can only fail.
     """
 
     name: str
@@ -77,6 +82,7 @@ class Tool:
     own_env: str = ""
     dist: str = ""
     notice: str = ""
+    unpackaged: str = ""
 
 
 _TORCH = "it brings PyTorch with it, which is a large download"
@@ -118,19 +124,36 @@ TOOLS: Tuple[Tool, ...] = (
     Tool("molformer", "ai", "MoLFormer", switch="INSTALL_MOLFORMER", modules=("transformers",)),
     Tool("chemberta", "ai", "ChemBERTa", switch="INSTALL_CHEMBERTA", modules=("transformers",)),
     Tool("unimol", "ai", "Uni-Mol", switch="INSTALL_UNIMOL", modules=("unimol_tools",)),
-    Tool("reinvent", "ai", "REINVENT4", switch="INSTALL_REINVENT", modules=("reinvent",)),
+    # REINVENT4, MatterGen, CDVAE and AiZynthFinder each in an environment of
+    # their own (micromamba): pip cannot put any of them beside DELFIN (REINVENT4
+    # and CDVAE are not on PyPI; MatterGen pins a CUDA 11.8 torch and numpy<2,
+    # AiZynthFinder Python < 3.13 and numpy<2, CDVAE Python 3.8 and torch 1.8).
+    Tool("reinvent", "ai", "REINVENT4", switch="INSTALL_REINVENT", modules=("reinvent",),
+         own_env="reinvent", size=_TORCH),
     Tool("synthemol", "ai", "SyntheMol", switch="INSTALL_SYNTHEMOL", modules=("synthemol",)),
-    Tool("geomol", "ai", "GeoMol", switch="INSTALL_GEOMOL", modules=("geomol",)),
+    # No package exists for these four: they are in no profile, and naming one
+    # says where it is instead of a pip that can only fail.
+    Tool("geomol", "ai", "GeoMol", switch="INSTALL_GEOMOL", modules=("geomol",),
+         unpackaged="it is a repository of training and sampling scripts with no package "
+                    "(github.com/PattanaikL/GeoMol); nothing installs it"),
     Tool("torsional_diffusion", "ai", "torsional-diffusion", switch="INSTALL_TORSIONAL_DIFFUSION",
-         modules=("torsional_diffusion",), aliases=("torsional-diffusion",)),
-    Tool("mattergen", "ai", "MatterGen", switch="INSTALL_MATTERGEN", modules=("mattergen",)),
-    Tool("cdvae", "ai", "CDVAE", switch="INSTALL_CDVAE", modules=("cdvae",)),
+         modules=("torsional_diffusion",), aliases=("torsional-diffusion",),
+         unpackaged="it is a repository of training and sampling scripts with no package "
+                    "(github.com/gcorso/torsional-diffusion); nothing installs it"),
+    Tool("mattergen", "ai", "MatterGen", switch="INSTALL_MATTERGEN", modules=("mattergen",),
+         own_env="mattergen", size=_TORCH),
+    Tool("cdvae", "ai", "CDVAE", switch="INSTALL_CDVAE", modules=("cdvae",),
+         own_env="cdvae", size=_TORCH),
     Tool("aizynthfinder", "ai", "AiZynthFinder", switch="INSTALL_AIZYNTHFINDER",
-         modules=("aizynthfinder",)),
-    Tool("localretro", "ai", "LocalRetro", switch="INSTALL_LOCALRETRO", modules=("localretro",)),
+         modules=("aizynthfinder",), own_env="aizynthfinder"),
+    Tool("localretro", "ai", "LocalRetro", switch="INSTALL_LOCALRETRO", modules=("localretro",),
+         unpackaged="it is a repository of training and prediction scripts with no package "
+                    "(github.com/kaist-amsg/LocalRetro); nothing installs it"),
     Tool("rxnmapper", "ai", "RXNMapper", switch="INSTALL_RXNMAPPER", modules=("rxnmapper",)),
     Tool("deepchem", "ai", "DeepChem", switch="INSTALL_DEEPCHEM", modules=("deepchem",)),
-    Tool("admetlab", "ai", "ADMETlab", switch="INSTALL_ADMETLAB", modules=("admetlab3",)),
+    Tool("admetlab", "ai", "ADMETlab", switch="INSTALL_ADMETLAB", modules=("admetlab3",),
+         unpackaged="ADMETlab 3.0 is a web service (admetlab3.scbdd.com) with no package to "
+                    "install"),
     Tool("molsimplify", "ai", "molSimplify", switch="INSTALL_MOLSIMPLIFY", modules=("molSimplify",)),
     Tool("architector", "ai", "architector", switch="INSTALL_ARCHITECTOR", modules=("architector",)),
     # Python 3.7 + RDKit 2020.09 in an environment of its own (micromamba).
@@ -145,6 +168,10 @@ TOOLS: Tuple[Tool, ...] = (
          modules=("scine_molassembler",), aliases=("scine-molassembler",), own_env="molassembler"),
     Tool("metallogen", "ai", "MetalloGen", switch="INSTALL_METALLOGEN", modules=("MetalloGen",),
          own_env="metallogen"),
+    # MeCoBi (MIT, v0.1.1, pinned commit 1e6b047ec3db), in an environment of its own
+    # (micromamba); its GFN2-xTB relaxation needs xtb beside its interpreter.
+    Tool("mecobi", "ai", "MeCoBi", switch="INSTALL_MECOBI", modules=("mecobi",),
+         own_env="mecobi"),
     # orca-mlips, the ProgExt program of ORCA's ExtOpt (MLIP GOAT / Opt), in an
     # environment of its own (micromamba): a CUDA build of PyTorch and the
     # aimnet2 (MIT) and orb (Apache-2.0) plugins, whose pins DELFIN's own
@@ -215,14 +242,14 @@ def names(group: Optional[str] = None) -> List[str]:
 
 
 def profile(which: str) -> List[str]:
-    """What a profile installs. Licensed tools are in none of them."""
+    """What a profile installs. Licensed and unpackaged tools are in none of them."""
     if which == "core":
         return []
     if which == "standard":
         return [tool.name for tool in TOOLS
                 if not tool.licensed and tool.group in ("qm", "analysis", "py", "ketcher")]
     if which == "all":
-        return [tool.name for tool in TOOLS if not tool.licensed]
+        return [tool.name for tool in TOOLS if not tool.licensed and not tool.unpackaged]
     raise KeyError(f"unknown profile: {which} (one of {', '.join(PROFILES)})")
 
 
@@ -278,7 +305,8 @@ def packages() -> Dict[str, Dict[str, str]]:
     """Python modules that can be installed on demand, and what installs each."""
     out: Dict[str, Dict[str, str]] = {}
     for tool in TOOLS:
-        if tool.group not in ("analysis", "mlp", "ai") or tool.licensed or tool.own_env:
+        if (tool.group not in ("analysis", "mlp", "ai") or tool.licensed or tool.own_env
+                or tool.unpackaged):
             continue
         for module in tool.modules:
             if module in out:
@@ -366,6 +394,65 @@ def _core_constraints(root: Path) -> Optional[Path]:
     return target
 
 
+_COMPILER_VARS = (("CC", "gcc"), ("CXX", "g++"), ("FC", "gfortran"), ("F77", "gfortran"), ("F90", "gfortran"))
+_FLAG_VARS = ("CFLAGS", "CXXFLAGS", "FFLAGS", "FCFLAGS")
+# "gcc (GCC) 13", "GNU Fortran ...", and Debian/Ubuntu's "gcc (Ubuntu 13.3.0-...) 13.3.0".
+_GNU_BANNER = re.compile(r"GCC|GNU|^(gcc|g\+\+|cc|c\+\+) \(")
+_INTEL_FLAG = re.compile(r"(^|\s)-a?x[A-Z]")
+
+
+def _compiler_is_gnu(command: str) -> bool:
+    try:
+        done = subprocess.run([command.split()[0], "--version"], capture_output=True, text=True, timeout=20)
+    except (OSError, IndexError, subprocess.SubprocessError):
+        return False
+    first = (done.stdout or "").splitlines()[:1]
+    return bool(first) and bool(_GNU_BANNER.search(first[0]))
+
+
+def _has_foreign_toolchain(env: Dict[str, str]) -> bool:
+    if any(env.get(var) and not _compiler_is_gnu(env[var]) for var, _ in _COMPILER_VARS):
+        return True
+    return any(_INTEL_FLAG.search(env.get(var, "")) for var in _FLAG_VARS)
+
+
+def gnu_build_env(env: Dict[str, str]) -> Tuple[Dict[str, str], str]:
+    """The environment a tool build runs in, and what was set aside ('' if nothing).
+
+    The same rule install.sh applies (use_gnu_toolchain / use_own_openmpi), for
+    the two routes that do not go through it: the Settings tab's install
+    buttons and the install a calculation starts when it needs a tool. Beside a
+    compiler module that is not GNU (HAICORE loads Intel oneAPI: CC=icx,
+    CFLAGS=-xCORE-AVX2, MPICC at an icx-built OpenMPI 5.0) builds get the
+    system's gcc/g++/gfortran without the shell's flags, and MPI builds the
+    OpenMPI ~/.delfin_env.sh names. Anything else is returned unchanged;
+    DELFIN_KEEP_COMPILER_ENV=1 keeps it in any case.
+    """
+    if env.get("DELFIN_KEEP_COMPILER_ENV") == "1" or not _has_foreign_toolchain(env):
+        return env, ""
+    out = dict(env)
+    changed = [var for var in _FLAG_VARS if out.pop(var, "")]
+    for var, gnu in _COMPILER_VARS:
+        was = out.get(var, "")
+        if shutil.which(gnu, path=out.get("PATH")):
+            if was and was != gnu:
+                changed.append(var)
+            out[var] = gnu
+        elif was:
+            changed.append(var)
+            out.pop(var)
+    ompi = out.get("OPENMPI_PREFIX", "")
+    if ompi and os.access(os.path.join(ompi, "bin", "mpicc"), os.X_OK):
+        out.update(MPICC=os.path.join(ompi, "bin", "mpicc"), MPICXX=os.path.join(ompi, "bin", "mpicxx"),
+                   MPIFC=os.path.join(ompi, "bin", "mpifort"), MPIRUN=os.path.join(ompi, "bin", "mpirun"),
+                   MPI_ROOT=ompi)
+        out["PATH"] = os.path.join(ompi, "bin") + os.pathsep + out.get("PATH", "")
+        lib = os.path.join(ompi, "lib")
+        out["LD_LIBRARY_PATH"] = lib + (os.pathsep + out["LD_LIBRARY_PATH"] if out.get("LD_LIBRARY_PATH") else "")
+    return out, ("builds use the system GNU compilers; set aside from this shell: " + " ".join(changed)
+                 + " (DELFIN_KEEP_COMPILER_ENV=1 keeps them)")
+
+
 def _install_family(group: str, tools: List[Tool], *, on_line, env, timeout) -> Tuple[bool, List[str]]:
     import sysconfig
 
@@ -391,6 +478,9 @@ def _install_family(group: str, tools: List[Tool], *, on_line, env, timeout) -> 
         run_env.setdefault("INSTALL_STD2_FROM_SOURCE", "1")
     if env:
         run_env.update({str(key): str(value) for key, value in env.items()})
+    run_env, toolchain_note = gnu_build_env(run_env)
+    if toolchain_note:
+        _say(on_line, toolchain_note)
     command = ["bash", str(script)]
     if group == "qm":
         command.extend(tool.name for tool in tools)
@@ -477,6 +567,14 @@ def install(requested: Iterable[str], *, on_line: Optional[Callable[[str], None]
     """
     results: List[Dict[str, object]] = []
     for group, tools in plan(requested).items():
+        for tool in [tool for tool in tools if tool.unpackaged and not present(tool)]:
+            line = f"{tool.label} cannot be installed: {tool.unpackaged}"
+            _say(on_line, line)
+            results.append({"group": group, "tools": [tool.name], "ok": False,
+                            "missing": [tool.name], "lines": [line]})
+        tools = [tool for tool in tools if not tool.unpackaged]
+        if not tools:
+            continue
         for tool in tools:
             if tool.notice:
                 _say(on_line, f"{tool.label}: {tool.notice}")
@@ -821,6 +919,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         licensed = [tool.name for tool in TOOLS if tool.licensed]
         if licensed:
             print(f"licensed, installed only when named: {' '.join(licensed)}")
+        unpackaged = [tool.name for tool in TOOLS if tool.unpackaged]
+        if unpackaged:
+            print(f"no package to install, only looked for: {' '.join(unpackaged)}")
         return 0
     if args.status:
         for tool in TOOLS:

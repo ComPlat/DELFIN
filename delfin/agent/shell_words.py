@@ -20,7 +20,13 @@ def _shell_segments(cmd: str) -> list[str]:
 
     Splitting inside quotes cut `sh -c "a; b"` into pieces with a stray
     quote each, and the stray quote then became part of a "path"."""
-    out: list[str] = []
+    return [seg for seg, _ in _shell_segments_ops(cmd)]
+
+
+def _shell_segments_ops(cmd: str) -> list:
+    """``(segment, operator after it)`` for each of :func:`_shell_segments`:
+    ``;``, ``&``, ``&&``, ``|``, ``||``, ``|&``, a newline, or "" at the end."""
+    out: list = []
     cur: list[str] = []
     quote = ""
     i = 0
@@ -46,13 +52,16 @@ def _shell_segments(cmd: str) -> list[str]:
                             or (i + 1 < len(text) and text[i + 1] == ">")):
             cur.append(ch)          # 2>&1, &>file: a redirection, not a split
         elif ch in ";&|\n":
-            out.append("".join(cur))
+            if not "".join(cur).strip() and out:
+                out[-1][1] += ch        # `&&`, `||`, `|&`, `;\n`
+            else:
+                out.append(["".join(cur), ch])
             cur = []
         else:
             cur.append(ch)
         i += 1
-    out.append("".join(cur))
-    return [seg for seg in out if seg.strip()]
+    out.append(["".join(cur), ""])
+    return [(seg, op) for seg, op in out if seg.strip()]
 
 
 
@@ -104,6 +113,141 @@ def _command_words(cmd: str) -> list:
             out.append([os.path.basename(words[0])] + words[1:])
     return out
 
+
+#: git's own options that carry a value, so the subcommand is not mistaken
+#: for one of their arguments.
+_GIT_GLOBAL_OPTS_WITH_VALUE = frozenset({
+    "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path",
+})
+
+#: ``alias.<name>=<sub>`` -- the only ``-c`` value that changes which
+#: subcommand runs. A bare name on each side; anything else is left to fail
+#: closed.
+_GIT_ALIAS_ASSIGN = re.compile(r"^alias\.([A-Za-z0-9_-]+)=([A-Za-z0-9_-]+)$")
+
+
+#: git only where the quoted argument is a message or a pattern; a quoted
+#: ``-c`` value before the subcommand (``alias.x='!...'``, ``core.editor``)
+#: and ``git config alias.x '!...'`` carry a script.
+_GIT_MESSAGE_SUBCOMMANDS = frozenset(
+    {"commit", "tag", "merge", "log", "grep", "show", "notes", "stash"})
+
+
+def _unquoted(word: str) -> "str | None":
+    """The word as the program receives it, or None if it cannot be read."""
+    try:
+        parts = shlex.split(word)
+    except ValueError:
+        return None
+    return parts[0] if len(parts) == 1 else None
+
+
+def _git_message_word(vals: list) -> "int | None":
+    """Index in *vals* (one command's words, unquoted, ``None`` for a word
+    that does not read) of a git subcommand that takes a message or a
+    pattern; None when the command is no such call.
+
+    The subcommand is found past git's global options, as
+    :func:`_git_call_at` reads them: ``git -c user.name=x commit -m "a > b"``
+    is a commit. Leading ``NAME=value`` words are skipped.
+    """
+    if any(v is None for v in vals):
+        return None
+    k = 0
+    while k < len(vals) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", vals[k]):
+        k += 1
+    if k >= len(vals) or os.path.basename(vals[k]) != "git":
+        return None
+    _, sub, _, idx = _git_call_at(vals[k + 1:])
+    return k + 1 + idx if sub in _GIT_MESSAGE_SUBCOMMANDS else None
+
+
+def _git_subcommand(rest: list) -> str:
+    """The subcommand in a git argument list, or "" when there is none.
+
+    Also resolves a ``-c alias.<name>=<sub>`` given on the SAME command line:
+    ``git -c alias.c=clone c a b`` runs ``clone``, so the subcommand is what
+    the alias expands to, not the alias name. Measured 2026-12-07: the parser
+    answered ``"c"`` for that call, so a rule keyed on ``clone`` let it
+    through. An alias whose body is shell text (``alias.x='!git clone'``,
+    ``alias.x='status; clone'``) is not resolved here -- it answers the alias
+    name, which no list of subcommands calls harmless.
+    """
+    i, sub, _ = _git_call(rest)
+    return sub
+
+
+def _git_call(rest: list) -> tuple[str, str, list]:
+    """``(program, subcommand, args)`` of one git argument list.
+
+    See :func:`_git_call_at`, which also answers where the subcommand is.
+    """
+    program, sub, args, _ = _git_call_at(rest)
+    return program, sub, args
+
+
+def _git_call_at(rest: list) -> tuple[str, str, list, int]:
+    """``(program, subcommand, args, index)`` of one git argument list;
+    ``index`` is the position of the subcommand word in *rest*, or
+    ``len(rest)`` when there is none.
+
+    ``program`` is the word the call runs (``git``, or what a
+    ``-c alias.<n>=<sub>`` on the same line makes it), ``subcommand`` the
+    word that decides what it does, and ``args`` the rest of the line with
+    the global options already resolved away -- the value ``-C``/``-c``
+    carried is not an argument, so it is not one here.
+
+    A subcommand alone is not enough for a deny pattern: ``worktree add`` and
+    ``init --bare`` are rules about the FLAG or the VERB after it, so the
+    caller gets the whole call, not one word.
+    """
+    aliases: dict[str, str] = {}
+    args: list = []
+    i = 0
+    program = "git"
+    while i < len(rest):
+        arg = rest[i]
+        if arg == "-c" and i + 1 < len(rest):
+            m = _GIT_ALIAS_ASSIGN.match(rest[i + 1])
+            if m:
+                aliases[m.group(1)] = m.group(2)
+            i += 2                  # a config, not an argument
+            continue
+        if arg.startswith("-c") and len(arg) > 2:
+            m = _GIT_ALIAS_ASSIGN.match(arg[2:])
+            if m:
+                aliases[m.group(1)] = m.group(2)
+            i += 1
+            continue
+        if not arg.startswith("-"):
+            sub = aliases.get(arg, arg)
+            program = aliases.get(program, program)
+            return program, sub, args + list(rest[i + 1:]), i
+        if "=" not in arg and arg in _GIT_GLOBAL_OPTS_WITH_VALUE:
+            i += 2                  # the option AND its value: a destination,
+                                    # not something the call does
+            continue
+        args.append(arg)            # --bare, --no-pager: the reach it carries
+        i += 1
+    return program, "", args, len(rest)
+
+
+def _git_calls(cmd: str) -> list:
+    """Every git call *cmd* runs, as ``(subcommand, flags)``: the global
+    options before the subcommand, and the flags after it.
+
+    Only a REAL call yields an entry. *cmd* may be the whole line or one of
+    its views; a view that mentions git inside a quoted argument
+    (``grep -rn "git clone" docs/``) yields nothing, because
+    :func:`_command_words` names ``grep`` as the program there.
+    """
+    out = []
+    for w in _command_words(cmd or ""):
+        if w and w[0] == "git":
+            _, sub, args = _git_call(w[1:])
+            if sub:
+                out.append((sub, list(args)))
+    return out
 
 
 def _split_shell_segments(cmd: str) -> list[str]:
@@ -301,3 +445,33 @@ def _lines_from(text: str, start: int):
         yield pos, text[pos:nl]
         pos = nl + 1
 
+
+#: Shapes that RUN inside an argument. A token holding one is never
+#: blanked: ``grep "$(cat ~/.delfin/credentials.json)" f`` runs the cat.
+_RUNS_INSIDE: tuple[str, ...] = ("$(", "${", "`", "<(", ">(")
+
+_SED_ADDR = r"(?:\d+|\$|/(?:[^/\\\n]|\\.)*/)"
+#: One sed statement that can only select, print or substitute: an
+#: optional address or range, then p, d, n, q, Q or =, or one s-command with a
+#: punctuation delimiter that neither part holds unescaped, and flags from
+#: g p i I M and digits -- never w
+#: (writes a file) and never e (runs the pattern space as a command).
+#: Anything else -- w, W, r, R, e, a, i, c, braces, labels -- fails.
+_SED_PURE_STMT = re.compile(
+    r"\s*(?:" + _SED_ADDR + r"(?:\s*,\s*" + _SED_ADDR + r")?)?\s*"
+    r"(?:[pdnqQ=]"
+    r"|s(?P<d>[/|#,:@!])(?:(?!(?P=d))[^\\\n]|\\.)*(?P=d)"
+    r"(?:(?!(?P=d))[^\\\n]|\\.)*(?P=d)"
+    r"[gpiIM0-9]*)\s*")
+
+
+def _sed_script_is_pure(script: str) -> bool:
+    """Whether a sed script can only select, print and substitute.
+
+    False for anything that can write a file or run a command, and for
+    anything the statement pattern does not fully recognise.
+    """
+    if not script.strip() or any(r in script for r in _RUNS_INSIDE):
+        return False
+    return all(_SED_PURE_STMT.fullmatch(stmt)
+               for stmt in script.split(";") if stmt.strip())

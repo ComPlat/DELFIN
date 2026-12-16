@@ -374,6 +374,17 @@ def _whole_message(_read_line, first: str, *, cont: str = "") -> str:
     return first
 
 
+def _read_whole_messages() -> None:
+    """Make every prompt read one complete message.
+
+    The block grammar lives in ``repl_shell`` (``read_block`` and
+    ``read_block_wakeable`` both call its ``_read_block_tail``), so that is the
+    name to replace: a patch on ``repl`` would not reach the code that reads it.
+    """
+    from .. import repl_shell
+    repl_shell._read_block_tail = _whole_message
+
+
 def _agent_class():
     """``TerminalAgent`` subclass, built on first use (the import is heavy)."""
     import signal
@@ -2049,7 +2060,7 @@ def main(argv: list[str] | None = None) -> int:
     # * the idle read sleeps a quarter second between looks at the
     #   keyboard. The worker's look (``ProtocolAgent._line_ready``) waits
     #   for a message itself, so the sleep would only delay every prompt.
-    _repl._read_block_tail = _whole_message
+    _read_whole_messages()
     _wakeable = _repl.read_block_wakeable
 
     def _read_without_sleep(read_line, wake, *, ready, prompt="> ",

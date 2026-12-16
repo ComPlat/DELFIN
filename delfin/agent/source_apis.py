@@ -58,6 +58,7 @@ import threading
 import time
 import urllib.error
 import urllib.parse
+from typing import Optional
 
 from . import web_tools
 
@@ -332,7 +333,10 @@ def verify_doi(doi: str) -> dict:
 # --- PubChem: compound lookup -------------------------------------------------
 
 _PUBCHEM_HOST = "pubchem.ncbi.nlm.nih.gov"
-_PUBCHEM_PROPS = "MolecularFormula,InChIKey,MolecularWeight"
+_PUBCHEM_PROPS = ("MolecularFormula,InChIKey,MolecularWeight,SMILES,"
+                  "IUPACName")
+#: A CAS Registry Number: 2-7 digits, 2 digits, one check digit.
+_CAS_RE = re.compile(r"^(\d{2,7})-(\d{2})-(\d)$")
 # An InChIKey is three hyphen-separated blocks of letters.
 _INCHIKEY_RE = re.compile(r"^[A-Z]{14}-[A-Z]{10}-[A-Z]$")
 
@@ -348,8 +352,50 @@ def _pubchem_record(payload: dict) -> dict:
         "formula": row.get("MolecularFormula"),
         "inchikey": row.get("InChIKey"),
         "molar_mass_g_mol": row.get("MolecularWeight"),
+        # PubChem renamed CanonicalSMILES/IsomericSMILES to
+        # ConnectivitySMILES/SMILES; either spelling is read.
+        "smiles": (row.get("SMILES") or row.get("IsomericSMILES")
+                   or row.get("CanonicalSMILES")),
+        "iupac_name": row.get("IUPACName"),
         "source": "pubchem",
     }
+
+
+def cas_valid(text: str) -> bool:
+    """Whether *text* is a CAS Registry Number whose check digit holds."""
+    m = _CAS_RE.match(str(text or "").strip())
+    if not m:
+        return False
+    digits = (m.group(1) + m.group(2))[::-1]
+    total = sum((i + 1) * int(d) for i, d in enumerate(digits))
+    return total % 10 == int(m.group(3))
+
+
+def _pubchem_cas(cid) -> Optional[str]:
+    """The CAS number among a compound's PubChem synonyms, or None.
+
+    PubChem has no CAS property; the registry number is one of the
+    synonyms. The first one whose check digit holds is taken. One
+    request, cached like the property lookup; a failure gives None,
+    never a guessed number."""
+    if not isinstance(cid, int):
+        return None
+    key = f"pubchem:cas:{cid}"
+    hit = _cached(key)
+    if hit is not None:
+        return hit.get("cas")
+    try:
+        payload = fetch_json(f"https://{_PUBCHEM_HOST}/rest/pug/compound/"
+                             f"cid/{cid}/synonyms/JSON")
+    except (urllib.error.HTTPError, ValueError, OSError):
+        return None
+    info = ((payload.get("InformationList") or {}).get("Information")) or []
+    names = (info[0].get("Synonym") if info and isinstance(info[0], dict)
+             else None) or []
+    cas = next((n for n in names if isinstance(n, str) and cas_valid(n)),
+               None)
+    _store(key, {"cas": cas})
+    return cas
 
 
 def _pubchem_lookup(route: str, value: str) -> dict:
@@ -372,6 +418,8 @@ def _pubchem_lookup(route: str, value: str) -> dict:
                "source": "pubchem"}
         return rec
     rec = _pubchem_record(payload)
+    if rec.get("cid") is not None:
+        rec["cas"] = _pubchem_cas(rec.get("cid"))
     _store(key, rec)
     return dict(rec)
 

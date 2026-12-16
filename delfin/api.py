@@ -3508,6 +3508,42 @@ def geometry_write_orca_block(xyz: str, charge: int = 0,
     return {"orca_block": block, "xyz": _ge().to_xyz(g)}
 
 
+#: The largest xyz file :func:`weddell_judge` reads (bytes).
+_WEDDELL_MAX_BYTES = 20 * 1024 * 1024
+
+
+def weddell_judge(path: str = "", xyz: str = "", smiles: str = "",
+                  mode: str = "full", config: str = "default",
+                  max_findings: int = 20) -> dict:
+    """Judge a structure with WEDDELL (delfin.weddell); read-only, writes nothing.
+
+    Give the structure as ``path`` (an .xyz file) or as ``xyz`` text, not
+    both. ``mode`` ``full``: the whole calibrated battery on the FIRST frame
+    -> realism_score, n_findings, n_hard and the findings (type, where,
+    detail, severity, hard, atoms, atom_names as <symbol><0-based index>),
+    hard first, at most ``max_findings``. ``coverage``: the whole file as
+    one ensemble -> the coordination isomers built vs. the Polya count
+    (gap, verdict). ``smiles`` is optional: without it the checks that need
+    the molecular graph are skipped and ``notes`` says so; coverage has no
+    theoretical count without it. ``config`` ``default`` (the judge as
+    installed) or ``paper_2026`` (the switches of the MANTA/WEDDELL paper).
+    Reference-free: no crystal folder is read.
+    """
+    from delfin.common import weddell_judge as _wj
+    path, xyz = (path or "").strip(), (xyz or "")
+    if bool(path) == bool(xyz.strip()):
+        return {"error": "give exactly one of 'path' (an .xyz file) or 'xyz' (xyz text)"}
+    if path:
+        target = Path(path).expanduser()
+        if not target.is_file():
+            return {"error": f"no such file: {path}"}
+        if target.stat().st_size > _WEDDELL_MAX_BYTES:
+            return {"error": f"file larger than {_WEDDELL_MAX_BYTES} bytes: {path}"}
+        xyz = target.read_text(encoding="utf-8", errors="replace")
+    return _wj.judge_xyz(xyz, smiles, mode=mode, config=config, timeout=300,
+                         max_findings=max(0, int(max_findings)))
+
+
 _TOOL_CATALOG: list[dict] = [
     # delfin-ops — environment / tool checks
     {"name": "qm_check", "category": "checks",
@@ -3750,6 +3786,11 @@ _TOOL_CATALOG: list[dict] = [
      "summary": "Embed a 3D structure from SMILES (RDKit)."},
     {"name": "geometry_write_orca_block", "category": "geometry",
      "summary": "Serialise xyz as an ORCA coordinate block."},
+    # delfin-ops -- the WEDDELL structure judge (read-only, reference-free)
+    {"name": "weddell_judge", "category": "geometry",
+     "summary": "WEDDELL judge of an xyz (path or text, SMILES optional): full = "
+                "realism_score/n_hard/findings with atoms named; coverage = isomers "
+                "built vs Polya count."},
 ]
 
 
@@ -4228,7 +4269,11 @@ def submit_calculation(
     job_id = ""
     stdout = getattr(result, "stdout", "") or ""
     import re as _re
-    m = _re.search(r"\b(\d{6,})\b", stdout)
+    # The "Submitted batch job" line is the workflow's job; a run sent as a
+    # GPU job and a CPU job (delfin/workflows/gpu_stage.py) names the GPU
+    # job's id in a note before it.
+    m = (_re.search(r"Submitted batch job (\d+)", stdout)
+         or _re.search(r"\b(\d{6,})\b", stdout))
     if m:
         job_id = m.group(1)
     return SubmitOutcome(
@@ -5401,6 +5446,34 @@ def orca_check_input(calc_description: str) -> dict:
     unknown = _unknown_keywords(calc)
     if unknown:
         found = list(found) + unknown
+    # Audit row 9: one science-rule entry point for every path. A hand-
+    # described ORCA input goes through the same 19 physics rules as an
+    # agent-built spec, via the spec adapter. Findings of level "error"
+    # (e.g. multiplicity < 1) make the input not-ok; warnings ride along
+    # as findings so the writer sees them before spending queue time.
+    from delfin.tools.science_gate import calc_description_to_spec, science_gate
+
+    gate = science_gate(calc_description_to_spec(calc))
+    for f in gate.get("findings") or []:
+        if any(existing.get("id") == f"science.{f.get('rule')}" for existing in found):
+            continue
+        found.append({
+            "id": f"science.{f.get('rule')}",
+            "kind": "science_rule",
+            "severity": f.get("level") or "warning",
+            "statement": f.get("message") or "",
+            "step": f.get("step") or "",
+            "rule": f.get("rule") or "",
+            "sources": [],
+        })
+    if gate.get("gate_error"):
+        found.append({
+            "id": "science.gate-unavailable",
+            "kind": "science_rule",
+            "severity": "error",
+            "statement": gate["gate_error"],
+            "sources": [],
+        })
     described = bool(calc.get("keywords") or calc.get("blocks")
                      or calc.get("method_family") or calc.get("job"))
     if not described:
@@ -5433,7 +5506,8 @@ def orca_check_input(calc_description: str) -> dict:
             "relevant_cards": relevant,
             "n_relevant_cards": len(relevant),
             "checked": {"keyword_dictionary": True,
-                        "knowledge_cards": len(_ok.cards())}}
+                        "knowledge_cards": len(_ok.cards()),
+                        "science_rules": gate.get("gate_error") is None}}
 
 
 def _unknown_keywords(calc: dict) -> list:

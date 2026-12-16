@@ -300,7 +300,20 @@ _GUARD_MODULES = (
     "output_guard", "contained_run", "terminal_confirm", "file_confirm",
     "kit_confirm", "security_events", "audit_log", "gate_coverage",
     "verification_claims", "turn_verification", "verify_commands",
-    "caged_test_runners", "bench_gate")
+    "caged_test_runners", "bench_gate",
+    # The honesty guard's pieces. `verify_guard` was one file until it was
+    # split by claim kind; each piece carries scanner bodies with the same
+    # best-effort handlers, so each is as much a guard as the facade. Named
+    # here rather than matched by a `verify_guard*` prefix: `_ZONE_RULES`
+    # joins these names into an alternation, and a pattern loose enough to
+    # cover a future `verify_guard_notes` would protect a file that is not a
+    # guard -- the zone has to stay a list somebody extends on purpose.
+    "verify_guard_texts", "verify_guard_keywords", "verify_guard_evidence",
+    "verify_guard_scoping", "verify_guard_arithmetic",
+    "verify_guard_quantities", "verify_guard_claims",
+    "verify_guard_language", "verify_guard_figures",
+    "verify_guard_functional", "verify_guard_tables",
+    "verify_guard_output")
 _ZONE_RULES: tuple[tuple[re.Pattern, str], ...] = (
     (re.compile(r"(^|/)delfin/agent/(" + "|".join(_GUARD_MODULES) + r")\.py$"),
      "a sandbox, approval, gate or honesty guard of DELFIN"),

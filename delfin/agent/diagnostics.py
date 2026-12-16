@@ -26,6 +26,16 @@ Only NEW findings are reported: findings present in the pre-edit text
 edit that touches one line does not re-report the file's legacy debt.
 The pre-edit text reaches ruff on stdin (``--stdin-filename``), so the
 check writes nothing to disk.
+
+A text that does not PARSE is a separate question, answered in-process
+by ``edit_engine.python_syntax_error`` (``ast.parse``) and NOT left to
+ruff: a field report (2026-12-07) had a long ``write_file`` carry
+foreign tokens into a Python module, and where ruff was not on PATH the
+result said only "diagnostics unavailable: ruff not found" -- the model
+was never told the file it had just written was not Python. The AST
+answer needs no tool, so it cannot be unavailable, and it carries the
+column and the offending line, which a line number alone does not (the
+report's file was over 800 lines long).
 """
 from __future__ import annotations
 
@@ -37,11 +47,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from . import edit_engine as _edit_engine
+
 MAX_SECONDS_PER_TOOL = 5.0
 MAX_DIAGNOSTICS = 20
 #: 10 MB plus slack so a real ruff run never trips the cap, but a
 #: hostile flood is cut before json parsing (and before memory grows).
 _MAX_OUTPUT_BYTES = 10 * 1024 * 1024 + 65536
+
+#: How much of the offending line a parse finding quotes back. A
+#: malformed long line is shown from the error's column, so the foreign
+#: token that made it invalid is inside this window; the whole line of a
+#: minified file is not something the model needs echoed to it.
+_PARSE_LINE_CHARS = 200
 
 PYTHON_EXTS = {".py", ".pyi"}
 
@@ -236,6 +254,39 @@ def _take_unavailability(note: str) -> str:
     return note
 
 
+def _parse_finding(path: Path) -> Optional["Diagnostic"]:
+    """The file's own syntax error as ONE error diagnostic, or None.
+
+    Read from the file as it now stands on disk, in-process: ``ast.parse``
+    needs no installed tool, so unlike a ruff run this answer cannot be
+    unavailable. Quotes the offending LINE (capped at ``_PARSE_LINE_CHARS``;
+    the ``column`` field says where on it) so the model that has to remove a
+    foreign token sees the line it is on -- a line number alone does not
+    locate one, which is what the report measured.
+
+    Only the FIRST error is reported. ``ast.parse`` raises on the first one
+    it meets, and inventing the rest would be a claim about a text that
+    was never parsed that far.
+
+    Never raises: an unreadable file or a decode that a caller's own
+    encoding disagrees with collapses to None (nothing to say about a text
+    this function did not read).
+    """
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    error = _edit_engine.python_syntax_error(text)
+    if error is None:
+        return None
+    snippet = error.text.strip()[:_PARSE_LINE_CHARS]
+    message = error.message
+    if snippet:
+        message = f"{message}: {snippet}"
+    return Diagnostic(line=error.line, column=error.offset, code="invalid-syntax",
+                      message=message, severity="error")
+
+
 def check_detailed(path, workspace,
                    old_text: Optional[str] = None) -> CheckResult:
     """Like :func:`check`, but carries the unavailability note (shown
@@ -255,14 +306,30 @@ def check_detailed(path, workspace,
             return CheckResult(
                 [], _take_unavailability(
                     "diagnostics unavailable: file outside workspace"))
+        # The parse comes FIRST and without ruff: it is the finding the
+        # model cannot get any other way when ruff is not installed, and
+        # ruff's own ``invalid-syntax`` row for the same error is dropped
+        # below so one defect is not reported twice.
+        parse = _parse_finding(path)
         findings, note = _ruff_findings(path, workspace)
+        if parse is not None:
+            findings = [d for d in findings if d.code != "invalid-syntax"]
+            findings.insert(0, parse)
         seen = {}
         for d in findings:
             seen.setdefault(_key_of(d), d)
         if old_text:
             old_codes = _old_findings(path, workspace, old_text)
             findings = [
-                d for d in seen.values() if _key_of(d) not in old_codes]
+                d for d in seen.values() if _key_of(d) not in old_codes
+            ]
+            # A parse error the PRE-EDIT text already had is not this
+            # write's to report: the same rule the edit path keeps
+            # (``edit_engine.syntax_regression``), so a file rewritten
+            # in two passes is not blamed twice for one broken line.
+            if parse is not None and _edit_engine.python_syntax_error(
+                    old_text) is not None:
+                findings = [d for d in findings if d is not parse]
         else:
             findings = list(seen.values())
         final_note = _take_unavailability(note)

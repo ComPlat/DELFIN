@@ -376,6 +376,8 @@ Within OCCUPIER this is split once more: keys that only the stage frequency jobs
 | `global_opt_mlip_model` | (empty) | Model name for the orca-mlips plugin (`--model`); empty = its default |
 | `global_opt_mlip_device` | `cuda` | `cuda` or `cpu`; `cuda` without a visible GPU stops the GOAT step |
 | `global_opt_mlip_provider` | `auto` | ExtOpt provider: `auto` takes orca-external-tools (one model server per job) when it is installed with the backend, else orca-mlips; `oet` or `orca-mlips` forces one |
+| `global_opt_gpu_stage` | `yes` | An MLIP GOAT on `cuda` runs in a GPU job of its own and the rest of the workflow in a CPU job after it (docs/MLIP_GOAT_GPU.md); `no` keeps one GPU job |
+| `global_opt_time_limit` | (empty) | Time limit of that GPU job, e.g. `02:00:00`; empty = 30 min (the short GPU partitions start such a job soonest), or the workflow's limit when shorter. A GOAT that does not finish in it ends the GPU job, and the log says to raise it |
 | `goat_max_workers` | (empty) | GOAT workers of an MLIP GOAT, a multiple of 4; empty = DELFIN's measured choice (docs/MLIP_GOAT_GPU.md) |
 | `mlip_fast_client` | `auto` | orca-external-tools client: `auto` (measured default, the documented `oet_client`), `yes` (the same request sent with curl), `no` |
 | `refuse_noncommercial_weights` | `no` | `yes` refuses MLIP weights under a non-commercial licence (`mlip:mace`) |
@@ -1160,6 +1162,7 @@ If MANTA's refinement already produced a GOAT-optimised winner, the separate
 | `MOLSIMPLIFY` | One molSimplify structure per geometry of the coordination number | Metal complexes |
 | `MACE` | Every epic-MACE stereomer of every geometry that fits the donor sites, ten conformers each, geometry by geometry, lowest energy first | Metal complexes, hapto ligands |
 | `SUBMIT GUPPY` | MANTA's sampling funnel as a submitted job | Robust start structures |
+| `WEDDELL CHECK` | The WEDDELL judge on the structure on screen (realism score, findings with the atoms named) and, for a built ensemble with a SMILES, the isomers built vs. the Pólya count; read-only ([delfin/weddell/README.md](../delfin/weddell/README.md#in-the-dashboard-and-for-the-agent)) | Checking any built or loaded structure |
 
 `CONVERT SMILES` through `MANTA`, `ARCHITECTOR`, `MOLSIMPLIFY` and `MACE` live in the structure
 editor, which the Submit and ORCA Builder tabs both embed (in the ORCA Builder every
@@ -1835,6 +1838,55 @@ runs, budget warnings. A row says what it is about, what it needs, where
 (its folder, `open on <node>` when another process has its session open,
 the machine when it is not this one) and how old it is.
 
+Attention events can also go to your paired phone. This is off by default;
+`agent.attention.messenger: true` in your own settings file switches it on.
+Only that file counts: a shared defaults file (`DELFIN_SETTINGS_DEFAULTS`)
+cannot switch it on, and your own `true` wins over a `false` there. If your
+settings file is a symbolic link, the file it points to is the one read --
+so where it links to an account's shared file, that file's value applies.
+The messenger then sends each event once
+to every verified phone of the owner, as a notice of three lines and nothing
+else:
+
+```text
+DELFIN: security alert
+<this machine's name> · <the item's id>
+Notice only. DELFIN never asks you to approve anything in a notice.
+```
+
+The first line is a fixed sentence for the kind of event (a question, an
+approval or a plan is waiting; security alert; a run failed or finished;
+budget warning; a session changed state; a cluster login is needed; a
+cluster proposal is waiting). The event's own text -- title, detail,
+command, folder, session -- is never sent; open the attention inbox at the
+computer to read it. By default only the urgent kinds go out (a question,
+approval or plan that waits, a security alert, a failed run);
+`agent.attention.messenger_min_severity: "normal"` sends every kind, and
+`agent.attention.messenger_kinds` (a list of kinds) names exactly which.
+
+A notice is not authenticated. The attention inbox is a file every program
+of your account can write, so a notice says that something asks for your
+attention on that machine, not that DELFIN itself raised it: check at the
+computer, and treat no notice as a reason to approve anything. A notice
+carries no approval number and asks for no reply. The chat it arrives in
+keeps its own commands, though: `ok N` there still answers a numbered
+approval the messenger listed, so never type one because a notice arrived.
+
+At most 10 notices go out in ten minutes and 30 in a day. Security alerts
+are counted apart -- 5 in ten minutes and 20 in a day, a budget no other
+kind can use up -- and go first; otherwise the newest goes first. Past a
+limit the phone gets one line, `DELFIN: N more notices waiting`, and the
+rest stay in the inbox. The count survives a restart of the messenger.
+If the same item id stands in the inbox on lines of different kinds --
+which DELFIN never writes -- no notice is sent for that id at all, rather
+than one under the wrong sentence; the item stays in the inbox and the log
+says so once. Nothing is sent unless a phone is paired and the messenger is
+already running -- the setting never starts it -- and an event older than
+one hour is not sent late. An event that could not be sent keeps no `messenger`
+entry in its `delivered` list and is tried again at the messenger's next
+look; `delfin-agent doctor` counts the messenger among the usable
+attention transports once it is ready.
+
 | Key | In the agent view |
 |-----|-------------------|
 | ↑ ↓ | select |
@@ -2093,7 +2145,7 @@ A tool reached through MCP runs in a process DELFIN did not start a command line
 
 A stdio server and a hook start with the environment DELFIN's shell commands get: no model provider key, no `GH_TOKEN`/`GITHUB_TOKEN`, no AWS or other cloud secret, and no variable whose name ends in a credential marker such as `_TOKEN`, `_SECRET` or `_API_KEY`. A server or hook that needs one names it in its own entry: `"env": {"GH_TOKEN": "${GH_TOKEN}", "MODE": "ci"}` passes `GH_TOKEN` from your environment and sets `MODE`; `"env": ["GH_TOKEN"]` is the short form for passing names unchanged. For a hook, `env` goes on the command entry beside `command`.
 
-DELFIN ships three servers of its own: `delfin-tools-server` (the tool platform), `delfin-docs-server` (literature and calculation search) and `delfin-ops-server` (typed runtime actions). They can take their roots from your settings with `agent.mcp_isolation: "builtin"`.
+DELFIN ships three servers of its own: `delfin-tools-server` (the tool platform), `delfin-docs-server` (literature and calculation search) and `delfin-ops-server` (typed runtime actions). They can take their roots from your settings with `agent.mcp_isolation: "builtin"`. Among the `delfin-ops` tools is `weddell_judge`, the read-only WEDDELL structure judge of an `.xyz` file or xyz text ([delfin/weddell/README.md](../delfin/weddell/README.md#in-the-dashboard-and-for-the-agent)).
 
 A server's tool descriptions are pinned the first time the server is seen: a hash of each tool's description and parameters, kept in `~/.delfin/trust_store` (no agent tool can read or write it). If the server later changes a description or its parameters, or offers a new tool, the model is not shown that tool until you accept it. In a session with an approval dialog you are asked once, with the new text; with nobody to ask the tool is withheld and the attention inbox names it. From your own shell:
 
@@ -2137,7 +2189,7 @@ delfin-agent audit verify        # is the audit log intact (no edited, removed o
 - **Sessions:** writer locks (live, stale, or held on another node), kept sessions.
 - **Leftovers:** `index.lock` files and whether a git process of yours is working in that checkout, stale session locks, agent worktrees that nothing uses and that hold nothing outside the main branch.
 
-Every problem ends in one line `problem → safe next step`, for example `main is held by <path>; this dashboard (pid N) runs detached at the same commit → to take the name here: git -C <path> checkout --detach, then git -C <here> switch main`. The command only prints; the steps are yours to run. `--json` prints the same as JSON (schema `delfin.ops_status/1`), `--repo <checkout>` inspects another repository. The agent may run it without asking in every mode that runs shell commands (plan mode runs none); a `--repo` outside its workspace still needs the usual read permission. Inside a sandbox that has its own process namespace, the process list is limited to that sandbox, and the output says so.
+Every problem ends in one line `problem → safe next step`, for example `main is held by <path>; this dashboard (pid N) runs detached at the same commit → to take the name here: git -C <path> checkout --detach, then git -C <here> switch main`. The command only prints; the steps are yours to run. `--json` prints the same as JSON (schema `delfin.ops_status/1`), `--repo <checkout>` inspects another repository. The agent may run it without asking in every mode but plan (plan mode runs only read-only commands such as `ls`, `grep` and `git log`, and this is not one of them); a `--repo` outside its workspace still needs the usual read permission. Inside a sandbox that has its own process namespace, the process list is limited to that sandbox, and the output says so.
 
 #### Supervising running sessions as data
 

@@ -1,12 +1,11 @@
-"""Chemotion ELN exporter: run record -> ELN objects, dry-run, upload.
+"""Chemotion ELN exporter: run record -> the ELN objects and the requests.
 
 The exporter (delfin/lab/chemotion.py) maps a ``delfin.lab.run/1`` record
-into a research-plan style ELN element with its samples and attachments,
-writes the exact HTTP request bodies to a folder in a dry run (sending
-nothing), and can POST them to a Chemotion server through an injectable
-transport. Upload needs a token by reference and a confirmation; the tests
-only exercise the transport against a fake in-process HTTP server on
-127.0.0.1, never a real server and never a real token.
+into a research-plan style ELN element with its samples and attachments, and
+writes the exact HTTP request bodies to a folder in a dry run. It sends
+nothing: the one sender is ``delfin.lab.eln_upload`` through
+``eln_api.Client.send_approved``, and ``tests/test_one_eln_transport.py`` holds
+that line. Nothing here contacts a server, real or fake.
 """
 
 from __future__ import annotations
@@ -132,51 +131,6 @@ def test_dry_run_writes_exact_bodies_without_any_transport():
         for p in out.iterdir():
             p.unlink()
         out.rmdir()
-
-
-def test_upload_needs_confirmation_and_sends_nothing_when_refused():
-    from delfin.lab import chemotion
-
-    model = chemotion.build_import(_record())
-    try:
-        chemotion.upload(model, "http://127.0.0.1:1", token="chemtoken_test",
-                         collection_id=7, confirm=False)
-        raise AssertionError("upload with confirm=False must refuse")
-    except chemotion.ChemotionError as exc:
-        assert "confirm" in str(exc).lower()
-
-
-def test_upload_sends_request_sequence_to_fake_server():
-    """Transport is injected: the sandbox refuses real sockets, so the fake
-    server is an in-process function with the same contract (path, body,
-    bearer header), not a TCP listener. Everything else is asserted as for a
-    real server: ordering, the exact create body, the bearer token."""
-    from delfin.lab import chemotion
-
-    seen = []
-
-    def fake_server(req, base_url, token):
-        import json as _json
-        seen.append({
-            "method": req.method, "path": req.path,
-            "body": req.data if isinstance(req.data, dict) else
-            (_json.loads(req.data) if req.kind == "json" else None),
-            "auth": f"Bearer {token}" if req.auth else None,
-        })
-        return {"status": 200, "body": '{"ok": true}'}
-
-    model = chemotion.build_import(_record())
-    chemotion.upload(model, "http://192.0.2.1", token="chemtoken_test",
-                     collection_id=7, confirm=True, transport=fake_server)
-    paths = [r["path"] for r in seen]
-    assert paths[0] == "/api/v1/research_plans"
-    assert "/api/v1/samples" in paths
-    assert "/api/v1/attachments/upload_chunk_complete" in paths
-    # the create body reaches the server with a collection id
-    rp = [r for r in seen if r["path"] == "/api/v1/research_plans"][0]
-    assert rp["body"]["collection_id"] == 7
-    # the token travels as a bearer header (by reference, never embedded)
-    assert rp["auth"] == "Bearer chemtoken_test"
 
 
 def test_a_sample_request_carries_the_container_the_analyses_live_in():

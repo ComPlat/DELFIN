@@ -11,6 +11,7 @@ from typing import Any, Dict, Iterable, Optional
 import json
 
 from delfin.common.logging import get_logger
+from delfin.common.units import HARTREE_TO_EV
 from delfin.orca_plot_densities import recorded_densities_available
 from delfin.orca_plot_menu import finish_script
 
@@ -23,8 +24,6 @@ try:
     DOCX_AVAILABLE = True
 except ImportError:  # pragma: no cover - optional dependency
     DOCX_AVAILABLE = False
-
-HARTREE_TO_EV = 27.211386245988
 
 
 def _orca_plot_binary() -> Optional[str]:
