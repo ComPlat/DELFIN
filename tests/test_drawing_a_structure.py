@@ -338,6 +338,9 @@ def test_the_editor_stands_between_drawing_and_converting(tmp_path, monkeypatch)
             order.append("input")
         elif child is refs["submit_draw_frame"]:
             order.append("editor")
+        elif child is refs.get("structure_step"):
+            # Step 2, the method and its BUILD button.
+            order.append("convert")
         elif isinstance(child, widgets.HBox):
             labels = [getattr(k, "description", "") for k in child.children]
             if "DRAW" in labels:

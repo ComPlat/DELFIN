@@ -281,7 +281,7 @@ def test_the_panel_shows_scores_findings_atoms_and_the_isomer_axis():
                 "severity": 1.092, "hard": False, "atoms": [1, 9],
                 "atom_names": ["C1", "N9"]}]}]}}
     page = wc.check_html(result)
-    for text in ("realism_score 0.0", "n_findings 1", "n_hard 0", "aromatic_bla",
+    for text in ("score 0.0", "1 advisory", "aromatic bla",
                  "C1, N9", "advisory", "1.092", "a note",
                  "isomers built 2 vs. Polya 2, gap 0", "complete"):
         assert text in page, text
@@ -300,7 +300,7 @@ def test_the_whole_check_on_ex_0001_as_the_dashboard_runs_it(tmp_path):
     assert frame["n_findings"] == _cli_full(EX1, SMI1, tmp_path)["n_findings"]
     assert out["coverage"]["coverage"]["isomers"]["metal"] == "Pd"
     page = wc.check_html(out)
-    assert "realism_score" in page and "Ensemble" in page
+    assert "score " in page and "Ensemble" in page
 
 
 def _an_editor(text):
@@ -355,7 +355,7 @@ def test_the_button_on_a_real_editor(monkeypatch):
     part.weddell_smiles.value = "O"
     part.weddell_config.value = "paper_2026"
     part.weddell_check_button.click()
-    assert _wait_for(part.weddell_output, "realism_score 0.25")
+    assert _wait_for(part.weddell_output, "score 0.25")
     assert seen["shown"] == WATER and seen["config"] == "paper_2026"
     assert seen["typed_smiles"] == "O" and seen["scope"] == "shown"
 

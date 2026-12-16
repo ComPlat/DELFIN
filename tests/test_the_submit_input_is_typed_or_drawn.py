@@ -1,6 +1,6 @@
 """One input in the Submit tab, typed or drawn, and a short line under it.
 
-Text | Draw beside "Input (XYZ or SMILES)" replaces the DRAW / TO SMILES
+SMILES | Draw (| Batch) beside "Input" replaces the DRAW / TO SMILES
 buttons there: Draw puts Ketcher where the box was, with the box's SMILES in
 it; Text reads the drawing back into the box. A drawing that is still the
 molecule that was typed leaves the typed SMILES alone (dative arrows do not
@@ -39,7 +39,7 @@ def submit_tab(tmp_path, monkeypatch):
 def test_the_toggle_stands_beside_the_input_and_the_old_buttons_are_out_of_sight(submit_tab):
     refs, _scripts = submit_tab
     mode = refs["submit_input_mode"]
-    assert [value for _label, value in mode.options] == ["text", "draw"]
+    assert [value for _label, value in mode.options] == ["text", "draw", "batch"]
     assert mode.value == "text"
     assert refs["submit_draw_open_btn"].layout.display == "none"
     assert refs["submit_draw_get_btn"].layout.display == "none"
@@ -121,7 +121,8 @@ def test_the_switch_reads_smiles_and_a_plain_converter_says_nothing():
 
 def test_the_switch_is_labelled_smiles(submit_tab):
     refs, _scripts = submit_tab
-    assert [label for label, _value in refs["submit_input_mode"].options] == ["SMILES", "Draw"]
+    assert [label for label, _value in refs["submit_input_mode"].options] == [
+        "SMILES", "Draw", "Batch"]
 
 
 def test_load_js_asks_only_when_told_to():
