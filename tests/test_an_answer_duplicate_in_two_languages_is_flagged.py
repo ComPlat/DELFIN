@@ -1,0 +1,108 @@
+"""A German answer followed by its English duplicate slipped the guard.
+
+Bug archive P3: the model hedged its language and said everything twice,
+once in German and once in English. ``scan_for_language_mismatch`` needs
+a 2x margin between the two function-word vocabularies, so a 50/50 text
+has no verdict at all: ``detect_language`` answers "" and the guard said
+nothing about a reply that forces the reader through two languages.
+
+The fix detects the duplicated-translation SHAPE -- blank-line-separated
+blocks, each with a verdict, both languages holding a substantial share
+of the words -- and only then. Legitimately bilingual text is left
+alone: a German quote inside an English answer, code (identical in every
+language), and German institution names keep one language dominant.
+
+The first test is red on the base: the base returns "" on the reported
+text (no verdict, no shape check). The controls are green on both trees;
+they would fail if the shape test flagged every two-language text.
+"""
+
+from __future__ import annotations
+
+from delfin.agent import verify_guard as vg
+
+# An English question whose own verdict is 'en' (question rules out the
+# empty-want exit; the guard's silence then rests only on the answer).
+QUESTION_EN = ("What is the HOMO-LUMO gap in this calculation and is the "
+               "first bright transition in the visible range? Please show "
+               "what the excited states table says about it.")
+
+# The reported shape: the German paragraph and its English duplicate,
+# each long enough to say everything on its own (50/50 overall).
+ANSWER_DUPLICATED = (
+    "Die Lücke zwischen HOMO und LUMO beträgt 2,31 eV. Sie ist damit zu "
+    "klein für einen Übergang im sichtbaren Bereich. Deshalb ist die "
+    "berechnete Absorption im UV-Bereich zu erwarten, so wie die Tabelle "
+    "der angeregten Zustände es zeigt.\n\n"
+    "The gap between HOMO and LUMO is 2.31 eV. It is therefore too small "
+    "for a transition in the visible range. So the calculated absorption "
+    "is expected in the UV range, as the table of excited states shows."
+)
+
+
+def test_the_duplicated_answer_had_no_language_verdict_at_all():
+    """Why the old guard could not see it: 50/50 is no verdict, not 'de'."""
+    assert vg.detect_language(ANSWER_DUPLICATED) == ""
+
+
+def test_the_duplicated_translation_is_flagged_for_the_users_language():
+    """RED on the base: the base returns '' (no verdict, no shape check)."""
+    assert vg.scan_for_language_mismatch(ANSWER_DUPLICATED,
+                                         QUESTION_EN) == "en"
+
+
+# --- the bilingual controls: one language stays dominant ------------------
+
+ANSWER_QUOTE = (
+    "The gap between HOMO and LUMO is 2.31 eV, which is too small for a "
+    "transition in the visible range, so the first bright line stays in "
+    "the UV. The report puts it well: „Die Absorption liegt klar im "
+    "UV-Bereich und ist damit für die Farbstoffanwendung ungeeignet.“ "
+    "The excited states table confirms the picture for every folder."
+)
+
+ANSWER_CODE = (
+    "I checked every folder and pulled the gap from the orbital block.\n\n"
+    "```python\n"
+    "# Lücke aus der ORCA-Ausgabe holen und in eV umrechnen\n"
+    "gap_ev = (lumo - homo) * 27.2114\n"
+    "print(f'Lücke im sichtbaren Bereich? {gap_ev:.2f} eV')\n"
+    "```\n\n"
+    "The value sits at 2.31 eV for the structure you asked about, so the "
+    "brightest line is not in the visible range and every bright "
+    "transition this run has lies in the UV instead."
+)
+
+ANSWER_NAMES = (
+    "The calculation was run for the group at the Max-Planck-Institut für "
+    "Kohlenforschung with the Bundesanstalt für Materialforschung as "
+    "partner, and the report der Gemeinschaftsausgabe lists the same "
+    "values. The gap itself is 2.31 eV, so the absorption stays in the "
+    "UV, the excited states table shows no bright line in the visible "
+    "range, and the answer for every folder you gave me is the same."
+)
+
+
+def test_an_english_answer_quoting_one_german_sentence_is_left_alone():
+    assert vg.scan_for_language_mismatch(ANSWER_QUOTE, QUESTION_EN) == ""
+
+
+def test_an_english_answer_with_a_german_commented_code_block_is_left_alone():
+    assert vg.scan_for_language_mismatch(ANSWER_CODE, QUESTION_EN) == ""
+
+
+def test_german_institution_names_do_not_make_an_english_answer_bilingual():
+    assert vg.scan_for_language_mismatch(ANSWER_NAMES, QUESTION_EN) == ""
+
+
+# --- controls that pass on both trees (the guard's existing verdicts) -----
+
+def test_a_purely_german_answer_to_an_english_question_is_flagged():
+    """Green on base too: the plain mismatch this guard always caught."""
+    de = ANSWER_DUPLICATED.split("\n\n")[0]
+    assert vg.scan_for_language_mismatch(de, QUESTION_EN) == "en"
+
+
+def test_a_monolingual_answer_in_the_users_language_is_left_alone():
+    en = ANSWER_DUPLICATED.split("\n\n")[1]
+    assert vg.scan_for_language_mismatch(en, QUESTION_EN) == ""
