@@ -29,7 +29,10 @@ Global geometry optimisation:
 ----------
 xTB_method=XTB2
 XTB_preOPT=no
-global_optimizer=[GOAT|CREST]
+global_optimizer=[none|GOAT|CREST]
+global_opt_method=[xtb|mlip:aimnet2|mlip:orb|mlip:mace|mlip:uma]
+global_opt_mlip_model=
+global_opt_time_limit=
 multiplicity_global_opt=
 ------------------------------------------------------
 Imaginary mode elimination:

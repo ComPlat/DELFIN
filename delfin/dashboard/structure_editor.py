@@ -22243,7 +22243,18 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         _set_mol_status(f'Building with {display_name}...', spinner=True)
 
         def _external_build_in_background():
-            result = _run_external_build(cleaned_data, tool)
+            # A tool used for the first time is installed first (its own
+            # environment, via delfin.installer); a licensed one is not.
+            from delfin.dashboard import tool_install as _tool_install
+            ok, message = _tool_install.ensure(
+                [_tool_install.BUILDER_TOOLS[tool]], builder=tool,
+                on_line=lambda line: schedule_ui_update(
+                    _set_mol_status, f'{display_name}: {str(line).strip()[:120]}',
+                    spinner=True))
+            if not ok:
+                result = {'error': message, 'isomers': []}
+            else:
+                result = _run_external_build(cleaned_data, tool)
             schedule_ui_update(
                 _apply_smiles_conversion_result,
                 task_id,
@@ -22327,6 +22338,19 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     )
     submit_draw_frame = widgets.HTML(value='', layout=widgets.Layout(
         width='100%', display='none'))
+    #: One input, two ways to fill it: typed, or drawn. A tab that places this
+    #: beside its input label (the Submit tab) sets state['draw_by_toggle'];
+    #: the DRAW / TO SMILES buttons then stay out of sight and Draw / Text do
+    #: what they did. A tab that does not (the ORCA Builder) keeps its buttons.
+    submit_input_mode = widgets.ToggleButtons(
+        options=[('SMILES', 'text'), ('Draw', 'draw')], value='text',
+        tooltips=['Type or paste a SMILES (or an XYZ block).',
+                  'Draw it in Ketcher. Back to SMILES puts the drawing into the '
+                  'box as a SMILES; an unchanged drawing leaves the box as typed.'],
+        style={'button_width': '88px'},
+        layout=widgets.Layout(width='auto', margin='0 0 0 12px'),
+    )
+    submit_input_mode.add_class('delfin-input-mode')
     submit_draw_frame.add_class('submit-ketcher-frame')
     # Also stamped with this editor's scope further down, once it has one:
     # both tabs put their drawing frame outside the scope container, so the
@@ -22389,9 +22413,13 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         # element to draw with.
         drawn = bool(submit_draw_open_btn.value)
         ready = _ketcher.is_installed()
+        by_toggle = bool(state.get('draw_by_toggle'))
         submit_draw_frame.layout.display = '' if (drawn and ready) else 'none'
-        submit_draw_get_btn.layout.display = '' if (drawn and ready) else 'none'
+        submit_draw_get_btn.layout.display = (
+            '' if (drawn and ready and not by_toggle) else 'none')
         submit_draw_update_btn.layout.display = '' if (drawn and ready) else 'none'
+        if by_toggle:
+            submit_draw_open_btn.layout.display = 'none'
 
     #: Keep the pane where it is while the editor loads.
     #:
@@ -22635,8 +22663,16 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 f'The drawing could not be read: {trouble}')
             return
         outcome = _ketcher.smiles_from_drawing(molfile)
+        loaded = state.pop('draw_loaded_from', None)
         if not outcome['ok']:
             _set_mol_status(outcome['status'])
+            return
+        if loaded is not None and _same_molecule(loaded, outcome['smiles']):
+            # Back to Text without a change: the box keeps what was typed --
+            # a SMILES with dative arrows does not survive a round trip
+            # through the editor letter for letter, and nothing was drawn.
+            _set_mol_status('Back to the text: the drawing is the same '
+                            'molecule, so the input keeps what was typed.')
             return
         # Kept with the SMILES it produced, so that submitting can put the
         # drawing beside the job -- and can tell whether the drawing is still
@@ -22745,7 +22781,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                         f'It is in {_ketcher.DRAWINGS_FOLDER}, beside the '
                         'calculations, and the Calculations tab opens it.')
 
-    def open_drawing(text, name=''):
+    def open_drawing(text, name='', *, ask=True):
         """Put a drawing into this editor, whatever format it is written in.
 
         Named without the submit_ prefix on purpose: it is a way in for other
@@ -22769,10 +22805,46 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         # One script. run_js clears its output before displaying the next, so
         # the focus binding travels with the drawing rather than after it.
         _run_manip_js(_draw_wiring()
-                      + _ketcher.load_js(_draw_frame_selector(), body))
+                      + _ketcher.load_js(_draw_frame_selector(), body, ask=ask))
         _set_mol_status(f'{name or "The drawing"} is in the editor.')
         return True
 
+    def _same_molecule(first, second):
+        """Whether two SMILES are one molecule (any notation of the metal bonds)."""
+        try:
+            from delfin.common.constructor_inputs import _rdkit_mol_any, strict_key
+            a, b = _rdkit_mol_any(first), _rdkit_mol_any(second)
+            return a is not None and b is not None and strict_key(a) == strict_key(b)
+        except Exception:                               # noqa: BLE001
+            return False
+
+    def on_submit_input_mode(change):
+        """Draw: Ketcher takes the input's place, with the SMILES in it.
+        Text: the drawing comes back into the box, and the box comes back."""
+        if change.get('name') != 'value':
+            return
+        if change['new'] == 'draw':
+            typed = (read_input() or '').strip()
+            cleaned, kind = (_input_processing().clean_input_data(typed)
+                             if typed else ('', ''))
+            coords_widget.layout.display = 'none'
+            if kind == 'smiles' and _ketcher.is_installed():
+                state['draw_loaded_from'] = cleaned
+                open_drawing(cleaned, 'The SMILES from the input box', ask=False)
+            else:
+                state.pop('draw_loaded_from', None)
+                submit_draw_open_btn.value = True
+                if kind == 'xyz':
+                    _set_mol_status('An XYZ block cannot be drawn; the editor '
+                                    'opens empty and the coordinates stay '
+                                    'unless something is drawn.')
+            return
+        if submit_draw_open_btn.value and _ketcher.is_installed():
+            on_submit_draw_get()
+        submit_draw_open_btn.value = False
+        coords_widget.layout.display = ''
+
+    submit_input_mode.observe(on_submit_input_mode, names='value')
     submit_draw_file_sync.observe(on_submit_draw_file_sync, names='value')
     submit_draw_open_btn.observe(on_submit_draw_open, names='value')
     submit_draw_get_btn.on_click(on_submit_draw_get)

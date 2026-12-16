@@ -24,6 +24,8 @@ _OPTION_PLACEHOLDER_DEFAULTS: Dict[str, Any] = {
     # Left as the shipped "[GOAT|CREST]" this means no global optimiser at all,
     # which is what the two keys it replaces (XTB_GOAT=no, CREST=no) used to say.
     "global_optimizer": "",
+    # Shipped as the list of choices: untouched it is the xTB GOAT.
+    "global_opt_method": "",
     # The ESD lists are opt-in: shipped bracketed so the template shows the
     # shape, but an untouched template must not switch ESD on.
     "states": "",

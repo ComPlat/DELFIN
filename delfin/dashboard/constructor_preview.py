@@ -17,9 +17,69 @@ failure to preview is shown as the note, not as a kernel traceback.
 
 from __future__ import annotations
 
-__all__ = ["preview_line", "preview_label", "update_preview"]
+__all__ = ["preview_line", "short_line", "preview_label", "update_preview"]
 
 import html
+import re
+
+
+def _chosen(tool, smiles):
+    """``(input_for answer, None)`` or ``(None, why)``; never raises."""
+    try:
+        from delfin.common.constructor_inputs import input_for
+        return input_for(tool, smiles), None
+    except Exception as exc:                            # noqa: BLE001
+        return None, str(exc)[:120]
+
+
+_FORMS = {"dative": "dative form", "charge-separated": "charge-separated form",
+          "as drawn": "as typed"}
+
+
+def _on_login_node():
+    """A dashboard build on a login node builds rxembed's and Molassembler's
+    default shape only (delfin.dashboard.structure_editor.LOGIN_NODE_SHAPES)."""
+    try:
+        from delfin import hpc_guard
+        return bool(hpc_guard.on_login_node())
+    except Exception:                                   # noqa: BLE001
+        return False
+
+
+def short_line(tool, smiles):
+    """The visible line: a few words, not the SMILES again.
+
+    ``rxembed · dative form ✓ · 5 sites · all polyhedra``. What the tool
+    gets in full, and why, is :func:`preview_line`, which the tab puts in the
+    line's tooltip. A form the rule had to fall back from is marked with ⚠.
+    """
+    chosen, why = _chosen(tool, smiles)
+    name = str(tool or "the tool")
+    if chosen is None:
+        return "%s · no preview" % name
+    form = str(chosen.get("form", "") or "")
+    note = str(chosen.get("note", "") or "")
+    polyhedra = str(chosen.get("polyhedra", "") or "")
+    geometries = chosen.get("geometries")
+    parts = [name]
+    if form:
+        same = "strictly the same molecule" in note or "which the SMILES is" in note
+        refused = bool(re.search(r"refuse|cannot|not the same", note))
+        parts.append(_FORMS.get(form, form) + (" ✓" if same else " ⚠" if refused else ""))
+    sites = re.search(r"\((\d+) sites\)", polyhedra)
+    if sites:
+        parts.append("%s sites" % sites.group(1))
+    if geometries and not isinstance(geometries, str):
+        parts.append(", ".join(str(g) for g in geometries))
+    elif polyhedra.startswith("every polyhedron"):
+        parts.append("default polyhedron (login node)" if _on_login_node() else "all polyhedra")
+    elif polyhedra.startswith("every shape"):
+        parts.append("default shape (login node)" if _on_login_node() else "all shapes")
+    elif polyhedra:
+        parts.append(re.sub(r"\s*\(\d+ sites\)", "", polyhedra)[:40])
+    if len(parts) == 2 and parts[1] == "as typed":
+        return ""   # the tool builds from what was typed: nothing to say
+    return " · ".join(parts)
 
 
 def preview_line(tool, smiles):
@@ -96,5 +156,11 @@ def update_preview(label, tool, smiles):
     if not tool or not smiles:
         label.value = ''
         return
-    line = preview_line(tool, smiles)
-    label.value = '<code>%s</code>' % html.escape(line)
+    full = preview_line(tool, smiles)
+    short = short_line(tool, smiles)
+    if not short:
+        label.value = ''
+        return
+    label.value = ('<span title="%s" style="color:#555;font-size:12px;cursor:help;">'
+                   '%s <span style="opacity:.6">ⓘ</span></span>'
+                   % (html.escape(full, quote=True), html.escape(short)))

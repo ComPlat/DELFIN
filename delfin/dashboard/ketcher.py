@@ -1554,7 +1554,7 @@ def wire_js(host_selector: str, sync_selector: str) -> str:
     )
 
 
-def load_js(host_selector: str, text: str) -> str:
+def load_js(host_selector: str, text: str, *, ask: bool = True) -> str:
     """Put a kept drawing back into the editor.
 
     ``setMolecule`` and not one call per format: Indigo reads what it is given,
@@ -1571,6 +1571,10 @@ def load_js(host_selector: str, text: str) -> str:
     an editor that is still folded away, is not the size it will be looked at.
     That is how a structure ends up at 10% zoom somewhere off the side.  Fitted
     again a moment later, when the frame has the size it is going to keep.
+
+    ``ask=False`` replaces the canvas without the unsaved-changes question:
+    for the Submit tab's SMILES / Draw switch, whose canvas was just read
+    back into the input box, so nothing on it is lost.
     """
     return (
         "(function(){\n"
@@ -1583,6 +1587,7 @@ def load_js(host_selector: str, text: str) -> str:
         "       anything into has nothing to warn about. */\n"
         "    var w=api.__delfinWindow||window;\n"
         "    var clean=w.__delfinKetcherClean;\n"
+        + ("    go(true); return;\n" if not ask else "") +
         "    if(clean===undefined||clean===null){ go(true); return; }\n"
         "    try{\n"
         "      Promise.resolve(api.getKet()).then(function(now){\n"

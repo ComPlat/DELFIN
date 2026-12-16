@@ -134,6 +134,7 @@ def control_config_to_spec(config: Mapping[str, Any]) -> Dict[str, Any]:
     cfg: Dict[str, Any] = dict(config or {})
     from delfin.utils import (
         _rel_method_token,
+        _should_use_rel,
         set_main_basisset,
         smiles_transition_metals,
     )
@@ -156,7 +157,13 @@ def control_config_to_spec(config: Mapping[str, Any]) -> Dict[str, Any]:
     # The basis the run will ACTUALLY use, decided by DELFIN's own policy
     # (utils.set_main_basisset) — reused, not re-implemented.
     main_basis, _metal_basis = set_main_basisset(metals, cfg)
-    relativity = _rel_method_token(cfg).lower()
+    # Relativity as the run applies it: DELFIN uses the CONTROL's relativity
+    # only for 4d/5d/4f/5f metals (utils._should_use_rel, the same rule that
+    # picks main_basisset_rel above). For a light-element or 3d system the run
+    # has no ZORA at all, and judging "relativity=ZORA" against the
+    # non-relativistic basis it then uses was a false alarm on every template.
+    relativity = (_rel_method_token(cfg).lower()
+                  if _should_use_rel(metals) else "")
 
     charge = _as_int_or_none(cfg.get("charge"))
     mult = _as_int_or_none(cfg.get("multiplicity_0"))
@@ -198,8 +205,15 @@ def control_config_to_spec(config: Mapping[str, Any]) -> Dict[str, Any]:
         # reach no chain rule, and the rules are about that order.
         steps.append({"step": "orca_opt", "label": f"CONTROL/{method}",
                       "kwargs": kwargs})
+        # The conditions the frequency step runs at: xyz_io._build_freq_block
+        # writes "%freq Temp <temperature>" from CONTROL into every input, and
+        # DELFIN sets no pressure, so ORCA's 1 atm applies -- stated here, not
+        # left for the rule to call implicit.
+        freq_kwargs = dict(kwargs)
+        freq_kwargs["freq_temp"] = _text(cfg.get("temperature")) or "298.15"
+        freq_kwargs["freq_pressure"] = "1.0"
         steps.append({"step": "orca_freq", "label": "CONTROL/freq",
-                      "kwargs": dict(kwargs)})
+                      "kwargs": freq_kwargs})
     elif method == "occupier":
         steps.append({"step": "occupier", "label": "CONTROL/OCCUPIER",
                       "kwargs": kwargs})

@@ -343,7 +343,8 @@ def test_the_editor_stands_between_drawing_and_converting(tmp_path, monkeypatch)
             elif "CONVERT SMILES" in labels:
                 order.append("convert")
 
-    assert order.index("input") < order.index("draw") < order.index("editor")
+    # SMILES / Draw: the editor takes the input box's place, right under it.
+    assert order.index("editor") == order.index("input") + 1
     assert order.index("editor") < order.index("convert"), (
         "the convert buttons belong below the editor, not above it"
     )

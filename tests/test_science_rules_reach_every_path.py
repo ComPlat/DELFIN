@@ -93,11 +93,18 @@ class TestControlRunsPassScienceRules:
         """ZORA with a non-relativistic basis is a *warning*: it must be
         visible in the log but must not block the run, because the run is
         still scientifically interpretable (it is only suboptimal)."""
+        # A 4d metal, so DELFIN does run ZORA (utils._should_use_rel), and a
+        # relativistic basis line that names a non-relativistic basis: the
+        # basis the run then really uses is def2-SVP under ZORA. (With a 3d
+        # metal such as Zn the run has no ZORA at all; warning there was the
+        # false alarm on every template.)
         path = _control(tmp_path, basis="def2-SVP")
         text = path.read_text(encoding="utf-8")
         text = text.replace("relativity=none", "relativity=ZORA")
         text = text.replace("SMILES=CCO",
-                            "SMILES=[Zn+2]([NH3])([NH3])([NH3])[NH3]")
+                            "SMILES=[Pd+2]([NH3])([NH3])([NH3])[NH3]")
+        text = text.replace("main_basisset=def2-SVP",
+                            "main_basisset=def2-SVP\nmain_basisset_rel=def2-SVP")
         path.write_text(text, encoding="utf-8")
         with caplog.at_level("WARNING", logger="delfin.config"):
             config = read_control_file(str(path))
@@ -389,20 +396,40 @@ class TestControlReachesTheChainRules:
 
     def test_a_classic_run_is_linted_as_the_sequence_it_performs(
             self, tmp_path, caplog):
-        """The freq step must be seen, so the thermochemistry rung can fire.
+        """The freq step is seen, with the conditions the run states.
 
-        ``thermochemistry-conditions-missing`` is a CHAIN rule: it fires only
-        when a frequency block is present in the walked sequence. RED on the
-        base copy (no science rule ran at all) and RED on an adapter that
-        collapses the run to one step, where no chain rule can fire.
+        ``thermochemistry-conditions-missing`` is a CHAIN rule on the
+        frequency block. A classic CONTROL run states both conditions: xyz_io
+        writes "%freq Temp <temperature>" from CONTROL into the input and the
+        pressure is ORCA's 1 atm, which DELFIN never changes -- so the adapter
+        emits opt then freq, the freq step carrying them, and the rule (which
+        warned on every template) has nothing to say.
         """
+        from delfin.tools.science_gate import control_config_to_spec
+
         path = _chain_control(tmp_path)
         with caplog.at_level("WARNING", logger="delfin.config"):
+            config = read_control_file(str(path))
+        assert not any("thermochemistry-conditions-missing" in r.message
+                       for r in caplog.records)
+        steps = control_config_to_spec(config)["steps"]
+        assert [s["step"] for s in steps][:2] == ["orca_opt", "orca_freq"]
+        freq = steps[1]["kwargs"]
+        assert freq["freq_temp"] == str(config.get("temperature") or "298.15")
+        assert freq["freq_pressure"] == "1.0"
+
+    def test_a_light_molecule_with_relativity_zora_is_no_false_alarm(
+            self, tmp_path, caplog):
+        """relativity=ZORA in the template, ethanol in SMILES: the run uses no
+        ZORA (utils._should_use_rel), so there is nothing to warn about."""
+        path = _control(tmp_path, basis="def2-SVP")
+        text = path.read_text(encoding="utf-8").replace("relativity=none",
+                                                        "relativity=ZORA")
+        path.write_text(text, encoding="utf-8")
+        with caplog.at_level("WARNING", logger="delfin.config"):
             read_control_file(str(path))
-        assert any("thermochemistry-conditions-missing" in r.message
-                   for r in caplog.records), (
-            "the frequency block of a classic CONTROL was invisible to the "
-            "chain rules: the adapter did not emit the run's sequence")
+        assert not any("relativity-without-rel-basis" in r.message
+                       for r in caplog.records)
 
     def test_the_optimisation_is_closed_by_its_frequency_partner(
             self, tmp_path, caplog):
