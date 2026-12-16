@@ -303,4 +303,5 @@ it; both are export formats.
   reference dG reproduced within 0.01 kcal/mol with `standard_state: 1atm`;
   with `1M` the bimolecular states move by exactly one
   `standard_state_shift_kcal(298.15)` relative to the unimolecular ones.
-* Tests run on SLURM, never on a login node (`delfin-agent test-on-slurm`).
+* The suite runs on SLURM (`delfin-agent test-on-slurm`); on a login node only a
+  few named test files (see the manual, "What runs on a login node").

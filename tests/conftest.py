@@ -2002,12 +2002,20 @@ def _hypothesis_store_removed() -> None:
 
 
 def pytest_configure(config):
-    # Tests never run on a shared cluster login node (account suspension
-    # 2026-11-10, issue #640): `delfin-agent test-on-slurm` runs them on a
-    # compute node from a node-local copy.
-    from delfin.hpc_guard import on_login_node, refusal_text
-    if on_login_node():
-        pytest.exit(refusal_text("tests", "delfin-agent test-on-slurm"), returncode=2)
+    # On a shared cluster login node only a small run (account suspension
+    # 2026-11-10, issue #640; proportional since 16.12.): named test files,
+    # at most hpc_guard.LOGIN_TEST_FILES, no parallel workers, the slow
+    # tests left out unless -m says otherwise, one thread, lowest priority,
+    # a time cap and the load watcher. The whole suite runs on a compute
+    # node: `delfin-agent test-on-slurm`.
+    from delfin import hpc_guard
+    if hpc_guard.on_login_node():
+        why = hpc_guard.login_test_refusal(config.invocation_params.args)
+        if why:
+            pytest.exit(why, returncode=2)
+        if not config.option.markexpr:
+            config.option.markexpr = "not slow"
+        hpc_guard.keep_a_test_run_small()
     config.addinivalue_line(
         "markers",
         "slow: heavy or order-dependent test, excluded from the fast CI gate",

@@ -1,21 +1,31 @@
-"""Keep DELFIN's heavy parts off shared HPC login nodes.
+"""Keep DELFIN's load on a shared HPC login node within a budget.
 
 A cluster login node is shared by every user of the machine. On 2026-11-10
 the cluster operators suspended an account because DELFIN agent sessions,
 the agent service, dashboards and test runs filled a login node with tasks
 (GitHub issue #640). The rule since then is enforced here, not left to
-whoever starts something:
+whoever starts something. It is proportional (the person, 16.12.): what
+stays small runs, what draws a lot is stopped, and only what is large by
+design is sent to a compute node up front.
 
-* agent sessions, the agent service, the dashboard server, the MCP servers
-  and test runs do not start on a login node; inside a SLURM job they run
-  as before, and on a workstation (no scheduler) nothing changes;
-* an interactive session asked for on a login node is started on a compute
-  node instead, through ``srun --pty`` (:func:`run_on_compute_node`);
-* :func:`watch` is the net under all of it: it samples this user's own
-  processes on the login node and stops (SIGSTOP, by PID) a DELFIN process
-  that keeps the user above the core budget. It is not started by hand:
-  every ``delfin-agent`` call on a login node makes sure one watcher runs
-  on that host (:func:`ensure_watcher`, one per user and host).
+* :func:`watch` is the rule itself: it samples this user's processes on the
+  login node and, when DELFIN's processes -- with everything they started,
+  an xtb, a make, a pip -- keep more than :data:`LOGIN_CORE_BUDGET` cores
+  or :data:`LOGIN_MEMORY_BUDGET_GB` busy for a minute, stops the busiest one
+  (SIGSTOP; a command an agent started is stopped with its process group).
+  It is not started by hand: every ``delfin-agent`` call, dashboard and test
+  run on a login node makes sure one watcher runs on that host
+  (:func:`ensure_watcher`, one per user and host).
+* a test run is small when it names its test files, at most
+  :data:`LOGIN_TEST_FILES` of them, without parallel workers
+  (:func:`login_test_refusal`); it then runs at the lowest priority, on one
+  thread, for at most :data:`LOGIN_TEST_MINUTES` minutes
+  (:func:`keep_a_test_run_small`). The whole suite goes to a compute node.
+* swarms, waves, the schedule daemon, the pre-PR check and benchmarks are
+  many sessions or whole suites by design and start inside a SLURM job; an
+  interactive session asked for on a login node by such a command is
+  started on a compute node through ``srun --pty``
+  (:func:`run_on_compute_node`).
 
 Where a host is a login node is decided in one place,
 ``delfin.agent.calc_policy.host_kind`` (no job id, scheduler commands on
@@ -26,6 +36,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shlex
 import shutil
 import signal
 import sys
@@ -44,6 +56,16 @@ LOGIN_CORE_BUDGET = 2.0
 #: A process busy with less than this is never the one stopped: stopping an
 #: idle process frees nothing (an idle ssh connection was stopped this way).
 MIN_STOP_CORES = 0.5
+
+#: Memory DELFIN's processes of this user may hold on a login node, together
+#: (resident, in GB). The person's slice there is capped at 24 GiB, and the
+#: node is everybody's.
+LOGIN_MEMORY_BUDGET_GB = 8.0
+
+#: A test run on a login node: at most this many named test files ...
+LOGIN_TEST_FILES = 20
+#: ... and at most this long.
+LOGIN_TEST_MINUTES = 20
 
 #: Where the compute-node session goes when the settings name nothing. The
 #: dev partitions cap the time at 30 minutes, too short for a session.
@@ -239,6 +261,9 @@ class Proc:
     pid: int
     cpu_s: float      # utime + stime so far
     cmdline: str
+    ppid: int = 0
+    pgid: int = 0
+    rss: int = 0      # resident bytes
 
 
 def own_processes(uid: Optional[int] = None,
@@ -246,6 +271,7 @@ def own_processes(uid: Optional[int] = None,
     """This user's processes with their CPU seconds so far (from /proc)."""
     uid = os.getuid() if uid is None else uid
     tick = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
+    page = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
     out = []
     for entry in proc.iterdir():
         if not entry.name.isdigit():
@@ -255,10 +281,12 @@ def own_processes(uid: Optional[int] = None,
                 continue
             fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
             cpu = (int(fields[11]) + int(fields[12])) / tick
+            ppid, pgid, rss = int(fields[1]), int(fields[2]), int(fields[21]) * page
             cmd = (entry / "cmdline").read_bytes().replace(b"\0", b" ")
         except (OSError, IndexError, ValueError):
             continue
-        out.append(Proc(int(entry.name), cpu, cmd.decode(errors="replace").strip()))
+        out.append(Proc(int(entry.name), cpu, cmd.decode(errors="replace").strip(),
+                        ppid, pgid, rss))
     return out
 
 
@@ -281,29 +309,90 @@ def is_delfin(cmdline: str) -> bool:
     return program.startswith(("python", "delfin"))
 
 
+def delfin_pids(procs: Iterable[Proc]) -> set:
+    """The pids that are DELFIN's: a DELFIN process, or anything a DELFIN
+    process started (an xtb, a make, a pip, the shell of an agent's command).
+
+    The person's own shell, editor and ssh are no descendants of DELFIN and
+    stay out; so does the watcher itself."""
+    procs = list(procs)
+    by_pid = {p.pid: p for p in procs}
+    out: set = set()
+    for p in procs:
+        here: Optional[Proc] = p
+        for _ in range(64):                      # a parent chain is short
+            if here is None or "hpc_guard" in here.cmdline:
+                break
+            if here.pid in out or is_delfin(here.cmdline):
+                out.add(p.pid)
+                break
+            here = by_pid.get(here.ppid)
+    return out
+
+
+def _group_to_stop(pid: int, procs: Iterable[Proc]) -> int:
+    """The process group to stop with *pid*, or 0 for the process alone.
+
+    A command an agent or a build started runs in a group of its own under
+    the DELFIN process (``make -j8`` and its compilers, a pytest and its
+    children): that group is stopped as a whole, or stopping one compiler
+    would leave the seven others running. A group led by a DELFIN process
+    itself (the agent service, a dashboard kernel) is never stopped whole."""
+    by_pid = {p.pid: p for p in procs}
+    me = by_pid.get(pid)
+    if me is None or me.pgid <= 1:
+        return 0
+    leader = by_pid.get(me.pgid)
+    if leader is None or is_delfin(leader.cmdline):
+        return 0
+    return me.pgid if leader.pid in delfin_pids(procs) else 0
+
+
 def watch(*, budget: float = LOGIN_CORE_BUDGET, interval: float = 30.0,
           strikes: int = 2, rounds: Optional[int] = None,
           sample: Callable[[], list] = own_processes,
           stop: Callable[[int], None] = lambda pid: os.kill(pid, signal.SIGSTOP),
           note: Callable[[str], None] = lambda text: print(text, flush=True),
           sleep: Callable[[float], None] = time.sleep,
-          env: Optional[dict] = None) -> int:
+          env: Optional[dict] = None,
+          memory_gb: float = LOGIN_MEMORY_BUDGET_GB,
+          stop_group: Callable[[int], None] = lambda pgid: os.killpg(pgid, signal.SIGSTOP),
+          ) -> int:
     """Sample this user's load on the login node; stop what keeps it high.
 
     Every *interval* seconds the cores this user's DELFIN processes keep busy
-    are added up (the person's editor and shell do not count; they are not
-    DELFIN's to stop). Over *budget* for *strikes* samples in a row, the busiest
-    DELFIN process (at least :data:`MIN_STOP_CORES`) is stopped with SIGSTOP (by its PID; ``kill -CONT <pid>``
-    resumes it inside a job) and the stop is reported through *note*.
-    Returns the number of processes stopped. Off a login node it does
-    nothing."""
+    are added up, with everything they started (:func:`delfin_pids`; the
+    person's editor and shell do not count, they are not DELFIN's to stop).
+    Over *budget* for *strikes* samples in a row, the busiest DELFIN process
+    (at least :data:`MIN_STOP_CORES`) is stopped with SIGSTOP -- with its
+    process group when an agent or a build started it in one
+    (:func:`_group_to_stop`); ``kill -CONT`` resumes it inside a job -- and
+    the stop is reported through *note*. DELFIN's resident memory over
+    *memory_gb* for *strikes* samples stops the largest one the same way.
+    Returns the number of stops. Off a login node it does nothing."""
     if not on_login_node(env):
         note("hpc_guard watch: not a login node, nothing to watch")
         return 0
     stopped = 0
     over = 0
+    mem_over = 0
     others_over = 0
     prev = sample()
+
+    def _stop(pid: int, procs: list, why: str) -> bool:
+        group = _group_to_stop(pid, procs)
+        try:
+            if group:
+                stop_group(group)
+            else:
+                stop(pid)
+        except OSError as exc:
+            note(f"hpc_guard: could not stop {pid}: {exc}")
+            return False
+        what = f"process group {group}" if group else f"pid {pid}"
+        note(f"hpc_guard: {why}; stopped {what}: {names.get(pid, '')[:160]}")
+        return True
+
     done = 0
     while rounds is None or done < rounds:
         sleep(interval)
@@ -313,9 +402,22 @@ def watch(*, budget: float = LOGIN_CORE_BUDGET, interval: float = 30.0,
         done += 1
         names = {p.pid: p.cmdline for p in cur}
         everything = sum(load.values())
-        mine = {pid: cores for pid, cores in load.items()
-                if is_delfin(names.get(pid, ""))}
+        ours = delfin_pids(cur)
+        mine = {pid: cores for pid, cores in load.items() if pid in ours}
         total = sum(mine.values())
+        held = {p.pid: p.rss for p in cur if p.pid in ours}
+        if sum(held.values()) > memory_gb * 1024 ** 3:
+            mem_over += 1
+            if mem_over >= strikes and held:
+                pid = max(held, key=held.get)
+                gb = sum(held.values()) / 1024 ** 3
+                if _stop(pid, cur, f"{gb:.1f} GB held by DELFIN on the login node "
+                                   f"(budget {memory_gb:g} GB)"):
+                    stopped += 1
+                mem_over = 0
+                continue
+        else:
+            mem_over = 0
         if total <= budget:
             over = 0
             # Not DELFIN's to stop, but worth a line when it alone is high.
@@ -338,16 +440,11 @@ def watch(*, budget: float = LOGIN_CORE_BUDGET, interval: float = 30.0,
             over = 0
             continue
         pid = candidates[0]
-        try:
-            stop(pid)
-        except OSError as exc:
-            note(f"hpc_guard: could not stop {pid}: {exc}")
+        if not _stop(pid, cur, f"{total:.1f} cores busy with DELFIN on the login node "
+                               f"(budget {budget:g}); {mine[pid]:.1f} of them in {pid}"):
             continue
         stopped += 1
         over = 0
-        note(f"hpc_guard: {total:.1f} cores busy with DELFIN on the login node (budget "
-             f"{budget:g}); stopped pid {pid} ({mine[pid]:.1f} cores): "
-             f"{names.get(pid, '')[:160]}")
     return stopped
 
 
@@ -379,6 +476,166 @@ def login_build_env(env: Optional[dict] = None) -> dict:
         return dict(LOGIN_BUILD_ENV) if on_login_node(env) else {}
     except Exception:  # noqa: BLE001 - no answer is no reason to stop a build
         return {}
+
+
+# --------------------------------------------------------------------------
+# A test run on a login node: small, named, one thread, a time cap
+# --------------------------------------------------------------------------
+
+#: pytest options whose next word is their value, not a test target.
+_PYTEST_VALUE_OPTIONS = frozenset({
+    "-m", "-k", "-p", "-c", "-o", "-W", "-r", "--rootdir", "--deselect",
+    "--ignore", "--ignore-glob", "--timeout", "--basetemp", "--confcutdir",
+    "--durations", "--maxfail", "--tb", "--log-level", "--junitxml",
+    "--import-mode", "--cov", "--cov-report", "--override-ini", "--dist",
+    "--capture", "--color", "--log-file", "--html",
+})
+
+
+def login_test_refusal(args: Sequence[str]) -> str:
+    """Why this pytest command line is too large for a login node, or "".
+
+    Small is: named test files (``tests/test_x.py``, ``tests/test_x.py::case``),
+    at most :data:`LOGIN_TEST_FILES` of them, and no parallel workers. A
+    directory, a package or no target at all is the whole suite (17,000
+    tests, half an hour on many cores) and goes to a compute node."""
+    files: set = set()
+    whole = False
+    workers = ""
+    words = iter(list(args))
+    for word in words:
+        if word in ("-n", "--numprocesses"):
+            workers = next(words, "")
+        elif word.startswith("--numprocesses="):
+            workers = word.split("=", 1)[1]
+        elif word.startswith("-n") and len(word) > 2 and not word.startswith("--"):
+            workers = word[2:]
+        elif word in _PYTEST_VALUE_OPTIONS:
+            next(words, None)
+        elif word.startswith("-"):
+            continue
+        else:
+            target = word.split("::", 1)[0]
+            if target.endswith(".py"):
+                files.add(target)
+            else:
+                whole = True
+    how = "run it on a compute node: delfin-agent test-on-slurm"
+    if workers and workers.strip() not in ("0",):
+        return (f"DELFIN runs no parallel test workers (-n {workers}) on a login "
+                f"node (issue #640). Drop -n, or {how}.")
+    if whole or not files:
+        return ("DELFIN does not run the whole test suite or a test directory on "
+                "a login node (issue #640). Name the test files (at most "
+                f"{LOGIN_TEST_FILES}), or {how}.")
+    if len(files) > LOGIN_TEST_FILES:
+        return (f"DELFIN runs at most {LOGIN_TEST_FILES} test files on a login node "
+                f"(issue #640); this run names {len(files)}. Split it, or {how}.")
+    return ""
+
+
+def keep_a_test_run_small(minutes: float = LOGIN_TEST_MINUTES, *,
+                          start_timer: bool = True) -> None:
+    """Hold a test run on a login node to its share: the lowest priority, one
+    thread (inherited by its children), the watcher running, and an end
+    after *minutes* with a line that says why."""
+    os.environ.update(LOGIN_BUILD_ENV)
+    try:
+        os.nice(max(0, 19 - os.nice(0)))
+    except OSError:
+        pass
+    try:
+        ensure_watcher()
+    except Exception:  # noqa: BLE001 - the watcher is a net; it never breaks the run
+        pass
+    if not start_timer:
+        return
+    import threading
+
+    def _end() -> None:
+        sys.stderr.write(
+            f"\nDELFIN ended this test run after {minutes:g} minutes: on a login "
+            "node a test run is kept short. Run the rest on a compute node: "
+            "delfin-agent test-on-slurm.\n")
+        sys.stderr.flush()
+        os._exit(124)
+
+    timer = threading.Timer(minutes * 60, _end)
+    timer.daemon = True
+    timer.start()
+
+
+#: Commands that start a test run, or a dashboard server, on a cluster login
+#: node. Since 16.12. the rule there is proportional (the person): a build,
+#: an install or a small test run goes ahead, and DELFIN's load watcher
+#: (delfin.hpc_guard.watch) stops it with its process group when it keeps
+#: DELFIN over the login node's budget. Only what is large by design is
+#: sent to a compute node up front: the whole suite (issue #640: the account
+#: was suspended for test suites that agent sessions ran there) and a
+#: dashboard server started from an agent session. Matched at the command
+#: position of a segment only, so `grep pytest` stays free.
+_LOGIN_NODE_TESTS = re.compile(
+    r"(?:\S*/)?(?:"
+    r"py\.?test"
+    r"|python[\d.]*\s+(?:-\S+\s+)*-m\s+(?:pytest|unittest)"
+    r")(?=\s|$)")
+_LOGIN_NODE_SUITES = re.compile(r"(?:\S*/)?(?:tox|nox|python[\d.]*\s+(?:-\S+\s+)*-m\s+(?:tox|nox))(?=\s|$)")
+_LOGIN_NODE_SERVER = re.compile(r"(?:\S*/)?delfin-voila(?=\s|$)")
+
+#: What may stand before the program: assignments and plain wrappers.
+_WRAPPER = re.compile(
+    r"^(?:\w+=\S*\s+|(?:env|nice|nohup|time|command|exec)\s+"
+    r"|timeout\s+(?:-\S+\s+)*\S+\s+|uv\s+run\s+|poetry\s+run\s+)")
+
+
+def _test_arguments(segment: str, match) -> list:
+    """The words after the test runner in *segment*."""
+    rest = segment[match.end():]
+    try:
+        return shlex.split(rest)
+    except ValueError:
+        return rest.split()
+
+
+def command_refusal(command: str, kind: str) -> str:
+    """The refusal for a shell *command* on a host of this *kind*, or "".
+
+    For the agent's bash gate (``calc_policy.login_node_heavy``).
+    Not a dialog: the cluster's rule is not the user's to wave through one
+    command at a time. The way that works is named, so the session goes on.
+    A small test run (named files, no workers; delfin.hpc_guard.
+    login_test_refusal), a build and an install are not refused: the load
+    watcher holds them to the budget while they run.
+    """
+    if kind != "login_node":
+        return ""
+    for seg in re.split(r"[;&|()\n]+|\$\(|`", command or ""):
+        seg = seg.strip()
+        while True:
+            m = _WRAPPER.match(seg)
+            if not m:
+                break
+            seg = seg[m.end():]
+        m = _LOGIN_NODE_TESTS.match(seg)
+        if m:
+            why = login_test_refusal(_test_arguments(seg, m))
+            if why:
+                return (f"Refused on this cluster login node: {why} "
+                        "Commit, then run the tests with `delfin-agent test-on-slurm "
+                        "--run-dir <repo>/.delfin/hpc_tests/<name> <repo> <ref> "
+                        "dev_cpu 20 <test files>` and read the log it names. (Not a "
+                        "shared login node: the user sets DELFIN_HOST_KIND="
+                        "workstation or hpc.host_kind.)")
+            continue
+        if _LOGIN_NODE_SUITES.match(seg):
+            return ("Refused on this cluster login node: tox and nox run the whole "
+                    "suite (issue #640). Run the tests with `delfin-agent "
+                    "test-on-slurm`, or name a few test files for pytest.")
+        if _LOGIN_NODE_SERVER.match(seg):
+            return ("Refused on this cluster login node: a dashboard server is not "
+                    "started from an agent session (issue #640). The person starts "
+                    "it, or it runs as a job: delfin-voila --job.")
+    return ""
 
 
 def is_stopped(pid: int, proc: Path = Path("/proc")) -> bool:

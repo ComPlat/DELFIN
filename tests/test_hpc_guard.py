@@ -1,4 +1,4 @@
-"""DELFIN's heavy parts do not start on a shared cluster login node.
+"""DELFIN on a shared cluster login node: what starts there, and the watcher.
 
 Account suspension 2026-11-10 (GitHub issue #640): agent sessions, the
 agent service, dashboards and test runs filled a login node. delfin.hpc_guard
