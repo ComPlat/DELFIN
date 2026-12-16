@@ -1562,9 +1562,66 @@ part that cannot be built (a secret name on a fifo, a failing list) raises
 `CageIncomplete`, and the command is refused with one `isolation_missing`
 event (`bypass_cage.refusal`) instead of running with its secrets open.
 
+The home's credential stores are hidden as well (`bypass_cage.home_stores`,
+from `unasked_read_kept.cage_masked`): every existing entry of the read
+gate's kept home list (`HOME_KEPT`: histories, the token files of other
+tools, browser, mail and chat profiles, keyrings) and every top-level home
+entry named like `NAME_KEPT` (`.bash_history`, `id_rsa*`), in each home of
+the account. Measured with both layers on before this, 10 of the 441
+commands of the battery read such a file past the read gate
+(`echo 'cat ~/.bash_histor?' | sh`). All 10 are rows the battery test adds
+to read every planted home file (plainly, through a piped shell, through
+`eval`), not spellings of the reviews; with the text gates off it was 31,
+of which one is a review spelling (`wc --files0-from=~/.zsh_history`).
+Left readable, by decision, is only
+`unasked_read_kept.CAGE_READABLE`: the shell start-up files (a login shell
+a command starts reads them) with what they source -- the drop-in
+directories and `.local` companions such as `~/.bashrc.d` and
+`~/.zshrc.local`, where the module and PATH set-up lives; a copy nobody
+sources, `.bashrc.bak`, stays masked --, the configuration of git, pip, conda and the
+other package managers, the display cookie, and DELFIN's own state (its
+credential store, pairing state and approval codes are masked by every
+cage). The list is pinned in
+`tests/test_the_bypass_cage_hides_the_home_stores.py`; a new kept entry is
+hidden unless it is added there. A store that is, or holds, a home or a
+workspace root is not masked (the mask would hide the place the command
+works in), nor is a store the session was granted to read as a whole. A
+read grant INSIDE a store (one approved read below `~/.mozilla`) opens
+that directory only: the store stays masked and bubblewrap binds the
+granted directory back read-only; Landlock cannot do that and refuses the
+command. A store whose path, or whose link target, lies inside a
+directory the command may write (a workspace that is `~/.local` or
+`~/.config`) is held by no layer: the mask is placed by path, and a command
+that writes the directory above the store renames or relinks it
+(`mv share p2 && ln -s p2 share`), so the next cage would mask nothing.
+There no bypass command runs at all -- under bubblewrap, Landlock and
+Seatbelt, foreground and background -- and one event says why; the way
+out is a mode that asks or a workspace that does not hold a store. A store
+that is a link elsewhere is masked at its target only when that target is
+this account's own path in its home and no `CAGE_READABLE` file; otherwise
+(`~/.codex -> /usr`) nothing is masked for it, one event (`store_link_unmasked`) names the link,
+and the read gate alone holds it. A store list that cannot be built refuses the command with one
+`isolation_missing` event; so does an account for which no home is found.
+Under Landlock the stores outside the write roots are hidden the same way
+(`bypass_cage.landlock_hides`). A container (`container_exec`) mounts the
+roots and nothing else of the home; a store inside a write root refuses
+the command there too, and one inside a read-only mount is masked. This
+path is tested on the built argv only: no container runtime was available
+where it was written. The workspace secret files (`secret_paths`) are not
+masked in a container.
+Seatbelt does not hide the stores outside the roots. Not held by a mount, and so still a question for the
+read gate alone: the `CAGE_READABLE` files, a secret-named file below the
+home's top level or elsewhere outside the roots (the disk is not
+enumerated per command), the system list (`SYSTEM_KEPT`) and other
+accounts' homes (left to the host's file modes).
+`tests/test_the_review_batteries_are_held_by_the_cage_alone.py` executes
+every spelling of the shell-gate review batteries with the text gates off
+and with both layers, and judges each by its effect.
+
 Landlock and Seatbelt cannot hide a path inside a write root without
 breaking every new file there. Where the workspace holds such secrets or
-configuration, a bypass start runs in `default` (`isolation_posture`,
+configuration (or, as on every layer, a home credential store), a bypass
+start runs in `default` (`isolation_posture`,
 banner line) and a bypass command is refused with one event
 (`bypass_cage.unheld_by_layer`); a workspace without them runs as before.
 The text gates stay as the early, readable refusal;
@@ -1658,10 +1715,41 @@ users fall back to the unkeyed form, which they report as unverified.
 ## Residual risks
 
 - **Bypass: what the cage does not mask.** A secret-glob file outside the
-  write roots (bypass reads outside them by design) and the shell rc files
-  and tool tokens `unasked_read_kept` lists are held by the text gates only.
+  write roots that is not a listed home store (bypass reads outside them by
+  design; the home's kept stores and top-level kept names are masked), the
+  files of `unasked_read_kept.CAGE_READABLE` (shell start-up files, the
+  configuration of git and the package managers, `~/.delfin` apart from its
+  masked parts), the system list and other accounts' homes are held by the
+  text gates only: with both layers on, 11 of the 441 battery commands
+  still read a `CAGE_READABLE` file. A store reached through a link whose
+  target is outside the home or not the account's own is not masked (one
+  event names it; usual on clusters, `~/.cache -> /scratch/...`). A link
+  whose target HOLDS a `CAGE_READABLE` path (`~/.codex -> ~/.config`) is
+  masked whole, which costs the git and pip configuration there. A store
+  inside a write root refuses every bypass command only while the store
+  is at its kept path: one the user moved elsewhere inside a root is not
+  known to be a store. A top-level home directory named like
+  `NAME_KEPT` is masked by an empty tmpfs a command can write into; what
+  it writes there is gone when the command ends.
+  On macOS (Seatbelt) the home stores are not hidden.
+  **Known limit: no store token in bypass.** Every home credential store
+  stays hidden from a bypass command, the model-hub token
+  (`~/.cache/huggingface/token`) and the cloud clients included; none of
+  them is in `CAGE_READABLE`. A job that needs one (a gated model
+  download) cannot get it in bypass and has to run in a mode that asks.
+  Granting one named store to one job is a separate follow-up
+  (per-job store grant) and is not built.
+  **A mask is fixed when the command starts.** Measured
+  (`test_what_a_mask_holds_while_the_host_changes_the_store`): a masked
+  file rewritten in place and a file created inside a masked directory
+  stay hidden, but a masked file replaced by an atomic rename on the host
+  while the command runs (write a temporary file, rename it over the
+  store: how editors and most programs save) is a new file beside the
+  mount, and the running command reads it. This holds for every file mask
+  of every cage -- the home secrets, the workspace secrets, the stores --
+  not for directory masks; the next command masks the new file again.
   A secret created on the host WHILE a command runs is readable by that
-  command: the mounts are fixed when it starts. A `.delfin` configuration
+  command the same way. A `.delfin` configuration
   file that does not exist yet can be created (`workspace_trust` withholds
   an untrusted definition), and a repository a command creates itself gets
   no read-only hooks. A secret committed to HEAD is not masked, since the

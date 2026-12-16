@@ -1,4 +1,4 @@
-"""The MANTA2 rebuild (delfin.manta.manta2, the "MANTA2 rebuild" option, default off).
+"""The MANTA2 rebuild (delfin.manta.manta2, the "MANTA2 rebuild" option, on by default).
 
 What is pinned here:
 
@@ -14,9 +14,10 @@ What is pinned here:
   (no state leaks from one system into the next), and in a fresh process under hostile DELFIN_* knobs.
 * The package knobs (R-1): every DELFIN_* name in delfin.manta.ml_tables and
   delfin.manta._oxidation_state is in ``_PACKAGE_ENV``, absent while the rebuild runs, restored after.
-* The setting: ``delfin-manta --manta2-rebuild`` and the dashboard's "MANTA2 rebuild" both put
-  ``DELFIN_MANTA2=1`` into the build environment (cli_manta.construction_env, the one definition),
-  and off adds nothing; off is byte-identical to MANTA without the option (slow tier).
+* The setting: delfin-manta, the dashboard's MANTA button and CONTROL put ``DELFIN_MANTA2=1`` into the
+  build environment by default (cli_manta.construction_env, the one definition); --no-manta2-rebuild,
+  the dashboard setting Off or DELFIN_MANTA2=0 give MANTA's own frames, byte-identical to MANTA
+  without the option (slow tier).
 
 Fast tier: everything that needs no real MANTA build (small systems, seconds).  Slow tier
 (``@pytest.mark.slow``): every system, the OFF byte identity against MANTA, and the end-to-end
@@ -415,15 +416,23 @@ def test_parity_in_a_fresh_process_under_hostile_knobs(tmp_path):
 
 
 # ------------------------------------------------------------------------------------------- setting
-def test_construction_env_carries_the_option_only_when_on():
+def test_construction_env_puts_the_rebuild_on_by_default():
+    """MANTA2 is the default of every MANTA construction; 'default' (no construction switches) stays
+    without it; True / False force it; an explicit DELFIN_MANTA2 in the environment is respected."""
     from delfin.cli_manta import construction_env
 
     for config in ("champion", "builder", "default"):
         assert construction_env(config, environ={}, manta2=True)["DELFIN_MANTA2"] == "1"
-        assert "DELFIN_MANTA2" not in construction_env(config, environ={})
+        assert construction_env(config, environ={}, manta2=False)["DELFIN_MANTA2"] == "0"
+    assert construction_env("champion", environ={})["DELFIN_MANTA2"] == "1"
+    assert construction_env("builder", environ={})["DELFIN_MANTA2"] == "1"
+    assert construction_env("default", environ={})["DELFIN_MANTA2"] == "0"
+    assert construction_env("champion", environ={"DELFIN_MANTA2": "0"})["DELFIN_MANTA2"] == "0"
+    assert construction_env("default", environ={"DELFIN_MANTA2": "1"})["DELFIN_MANTA2"] == "1"
+    assert construction_env("champion", environ={"DELFIN_MANTA2": "0"}, manta2=True)["DELFIN_MANTA2"] == "1"
 
 
-def test_the_cli_flag_reaches_the_build_env(monkeypatch, tmp_path):
+def test_the_cli_default_and_flags_reach_the_build_env(monkeypatch, tmp_path):
     from delfin import cli_manta
     from delfin.common import manta_build
 
@@ -433,16 +442,21 @@ def test_the_cli_flag_reaches_the_build_env(monkeypatch, tmp_path):
         seen.append(dict(env or {}))
         return [("Cu       0.000000     0.000000     0.000000", "linear")], None
 
+    monkeypatch.delenv("DELFIN_MANTA2", raising=False)
     monkeypatch.setattr(manta_build, "build_isomers_isolated", fake)
+    assert cli_manta.main(["[Cu]", "-o", str(tmp_path / "default"), "-q"]) == 0
     assert cli_manta.main(["[Cu]", "-o", str(tmp_path / "on"), "-q", "--manta2-rebuild"]) == 0
-    assert cli_manta.main(["[Cu]", "-o", str(tmp_path / "off"), "-q"]) == 0
+    assert cli_manta.main(["[Cu]", "-o", str(tmp_path / "off"), "-q", "--no-manta2-rebuild"]) == 0
     assert seen[0].get("DELFIN_MANTA2") == "1"
-    assert "DELFIN_MANTA2" not in seen[1]
-    assert {k: v for k, v in seen[0].items() if k != "DELFIN_MANTA2"} == seen[1]
+    assert seen[1].get("DELFIN_MANTA2") == "1"
+    assert seen[2].get("DELFIN_MANTA2") == "0"
+    assert {k: v for k, v in seen[0].items() if k != "DELFIN_MANTA2"} == \
+        {k: v for k, v in seen[2].items() if k != "DELFIN_MANTA2"}
 
 
-def test_the_dashboard_setting_reaches_the_build_env(monkeypatch):
+def test_the_dashboard_default_and_setting_reach_the_build_env(monkeypatch):
     from delfin.dashboard import input_processing as ip
+    from delfin.dashboard import manta_toggles
     from delfin.dashboard import structure_editor as se
 
     seen = []
@@ -453,12 +467,14 @@ def test_the_dashboard_setting_reaches_the_build_env(monkeypatch):
 
     monkeypatch.setattr(ip, "_isolation_wanted", lambda: True)
     monkeypatch.setattr(ip, "_build_isomers_isolated", fake)
-    se._run_smiles_build("[Cu]", **se._manta_button_kwargs(manta2="On"))
     se._run_smiles_build("[Cu]", **se._manta_button_kwargs())
+    se._run_smiles_build("[Cu]", **se._manta_button_kwargs(manta2="Off"))
     assert seen[0].get("DELFIN_MANTA2") == "1"
-    assert "DELFIN_MANTA2" not in seen[1]
-    assert {k: v for k, v in seen[0].items() if k != "DELFIN_MANTA2"} == seen[1]
-    assert se._manta_button_kwargs()["manta2_rebuild"] is False
+    assert seen[1].get("DELFIN_MANTA2") == "0"
+    assert {k: v for k, v in seen[0].items() if k != "DELFIN_MANTA2"} == \
+        {k: v for k, v in seen[1].items() if k != "DELFIN_MANTA2"}
+    assert se._manta_button_kwargs()["manta2_rebuild"] is True
+    assert manta_toggles.manta2_rebuild_dropdown().value == "On"
 
 
 @pytest.mark.slow
@@ -472,9 +488,9 @@ def test_off_is_byte_identical_to_manta(smi, tmp_path):
 
 
 @pytest.mark.slow
-def test_cli_and_dashboard_on_give_the_rebuild_of_the_manta_frames(tmp_path):
-    """End to end: with the option on, delfin-manta and the dashboard's MANTA button both emit
-    exactly the rebuild of the frames MANTA emits with the option off."""
+def test_cli_and_dashboard_by_default_give_the_rebuild_of_the_manta_frames(tmp_path):
+    """End to end: with no setting at all, delfin-manta and the dashboard's MANTA button both emit
+    exactly the rebuild of the frames MANTA emits with --no-manta2-rebuild."""
     from delfin.manta.manta2 import proto_dg
 
     smi = "Cl[Co+3](Cl)([NH3])([NH3])([NH3])[NH3]"
@@ -515,7 +531,7 @@ def _side_cli(smi: str, out: str, on: bool):
     from delfin import cli_manta
 
     d = Path(out).with_suffix(".d")
-    code = cli_manta.main([smi, "-o", str(d), "-q"] + (["--manta2-rebuild"] if on else []))
+    code = cli_manta.main([smi, "-o", str(d), "-q"] + ([] if on else ["--no-manta2-rebuild"]))
     assert code == 0
     manifest = json.loads((d / "manifest.json").read_text())
     frames = [[it["label"], "\n".join(cli_manta._atom_lines((d / it["file"]).read_text()))]
@@ -527,7 +543,7 @@ def _side_dash(smi: str, out: str):
     from delfin import cli_manta
     from delfin.dashboard import structure_editor as se
 
-    result = se._run_smiles_build(smi, **se._manta_button_kwargs(manta2="On"))
+    result = se._run_smiles_build(smi, **se._manta_button_kwargs())
     assert not result.get("error"), result.get("error")
     frames = [[label, "\n".join(cli_manta._atom_lines(xyz))] for xyz, _n, label in result["isomers"]]
     Path(out).write_text(json.dumps(frames))
