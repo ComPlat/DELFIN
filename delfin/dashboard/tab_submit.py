@@ -1766,8 +1766,8 @@ def create_tab(ctx):
         widgets.HBox([submit_draw_open_btn, submit_draw_get_btn],
                      layout=widgets.Layout(gap='10px', flex_flow='row wrap')),
         submit_draw_sync, submit_draw_tools,
-        widgets.HBox([convert_smiles_button, convert_smiles_uff_button,
-                      convert_smiles_quick_button],
+        widgets.HBox([convert_smiles_quick_button, convert_smiles_button,
+                      convert_smiles_uff_button],
                      layout=widgets.Layout(gap='10px', flex_flow='row wrap')),
         manta_settings_row,
         # MANTA button sits directly UNDER its settings; the external

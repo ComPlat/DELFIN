@@ -21312,12 +21312,22 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 'approximate -> set it explicitly for accuracy.')
     manta_det = determinism_dropdown()
     manta_m2 = manta2_rebuild_dropdown()
+    # Two settings in sight -- how thorough, and how many isomers -- and the
+    # rest folded with its defaults shown: eight fields in a row read as
+    # eight decisions to make before a build, and the defaults are the
+    # settings a build should normally run with.
+    manta_more = widgets.Accordion(children=[widgets.HBox(
+        [manta_seeds, manta_rank, manta_opt, manta_spin, manta_det, manta_m2],
+        layout=widgets.Layout(grid_gap='12px', flex_flow='row wrap', align_items='center',
+                              width='100%'))])
+    manta_more.set_title(0, 'More MANTA settings')
+    manta_more.selected_index = None
     manta_settings_row = widgets.VBox([
         widgets.HTML("<b style='color:#1FA9C0'>MANTA settings</b> "
                      "<span style='color:#888;font-size:90%'>— isomer–conformer ensemble</span>"),
-        widgets.HBox([manta_quality, manta_seeds, manta_max_iso, manta_rank, manta_opt, manta_spin, manta_det,
-                      manta_m2],
+        widgets.HBox([manta_quality, manta_max_iso],
                      layout=widgets.Layout(grid_gap='12px', flex_flow='row wrap', align_items='center', width='100%')),
+        manta_more,
     ], layout=widgets.Layout(border='1px solid #d0e7ec', padding='8px', margin='4px 0'))
 
     # --- WEDDELL check: the judge on the structure on screen (and its ensemble) ---
@@ -21369,12 +21379,19 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         description='\u25b6', button_style='info',
         layout=widgets.Layout(width='35px'),
     )
+    # The label takes the room between the arrows and is cut there (the full
+    # name is its tooltip): a long frame name such as
+    # "0_Cd4_PBP_O3_O5_O6_O9_N10_N17_N23-conf0 (1/3680)" was drawn over the
+    # next arrow in a fixed 180 px.
     isomer_label = widgets.HTML(
-        value='', layout=widgets.Layout(width='180px'),
+        value='', layout=widgets.Layout(flex='1 1 auto', min_width='0', overflow='hidden'),
     )
+    isomer_prev_btn.layout.flex = '0 0 auto'
+    isomer_next_btn.layout.flex = '0 0 auto'
     isomer_nav_row = widgets.HBox(
         [isomer_prev_btn, isomer_label, isomer_next_btn],
-        layout=widgets.Layout(gap='4px', align_items='center', display='none'),
+        layout=widgets.Layout(gap='6px', align_items='center', display='none',
+                              width='100%', flex_flow='row nowrap'),
     )
 
 
@@ -22022,9 +22039,10 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         # Update navigation label and visibility
         if len(isomers) > 1:
             display_label = label or f'Isomer {index + 1}'
+            _shown = html.escape(f'{display_label} ({index + 1}/{len(isomers)})')
             isomer_label.value = (
-                f'<span style="font-size:13px;">'
-                f'{display_label} ({index + 1}/{len(isomers)})</span>'
+                f'<div title="{_shown}" style="font-size:13px;white-space:nowrap;'
+                f'overflow:hidden;text-overflow:ellipsis;">{_shown}</div>'
             )
             isomer_nav_row.layout.display = ''
         else:
