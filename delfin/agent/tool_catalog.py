@@ -1404,17 +1404,17 @@ _DOC_TOOLS_OPENAI: list[dict[str, Any]] = [
             "name": "web_search",
             "description": (
                 "Web search; returns {title, url, snippet}. Only for facts "
-                "not in the codebase or the indexed docs — search those first."
+                "not in the codebase or the indexed docs — search those first. "
+                "Read the best hits with web_fetch; end with a Sources list."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {
-                        "type": "string",
-                    },
-                    "max_results": {
-                        "type": "integer",
-                    },
+                    "query": {"type": "string"},
+                    "max_results": {"type": "integer"},
+                    "allowed_domains": {"type": "array", "items": {"type": "string"}},
+                    "blocked_domains": {"type": "array", "items": {"type": "string"}},
+                    "mode": {"type": "string", "enum": ["standard", "extended"]},
                 },
                 "required": ["query"],
             },
@@ -1425,19 +1425,17 @@ _DOC_TOOLS_OPENAI: list[dict[str, Any]] = [
         "function": {
             "name": "web_fetch",
             "description": (
-                "Fetch one URL as plain text (HTML stripped). Binaries and "
-                "PDFs are refused; localhost, RFC1918 and *.internal hosts "
-                "are blocked. 1 MB / 50k char cap."
+                "Fetch one URL as plain text (HTML stripped, PDFs read). "
+                "Binaries are refused; localhost, RFC1918 and *.internal "
+                "hosts are blocked. 50k char cap."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "url": {
-                        "type": "string",
-                    },
-                    "timeout_s": {
-                        "type": "integer",
-                    },
+                    "url": {"type": "string"},
+                    "question": {"type": "string",
+                                 "description": "return only passages answering it"},
+                    "timeout_s": {"type": "integer"},
                 },
                 "required": ["url"],
             },
