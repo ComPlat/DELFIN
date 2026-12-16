@@ -173,3 +173,44 @@ def test_the_page_carries_the_logo_as_its_icon():
     assert "{%- block body_header -%}" in page
     assert '<link rel="icon" href="data:;base64,=">' in page            # the blank one, replaced
     assert 'data-delfin-favicon="1" href="data:image/png;base64,iVBOR' in page
+
+
+def test_a_build_in_draw_mode_reads_the_drawing_first(submit_tab, monkeypatch):
+    """Convert / MANTA / rxembed in Draw mode: no switch back to SMILES needed."""
+    refs, scripts = submit_tab
+    state = refs["editor_state"]
+    monkeypatch.setattr(ketcher, "load_js", lambda host, text, ask=True: "")
+    refs["coords_widget"].value = "CCO"
+    refs["submit_input_mode"].value = "draw"
+    before = state["smiles_task_id"]
+    scripts.clear()
+    refs["convert_smiles_quick_button"].click()
+    assert state["smiles_task_id"] == before                 # waits for the drawing
+    assert any("getMolfile" in s for s in scripts)           # ... which is asked for
+    monkeypatch.setattr(ketcher, "smiles_from_drawing",
+                        lambda _molfile: {"ok": True, "smiles": "CCCO", "ket": ""})
+    refs["submit_draw_sync"].value = "7\nmolfile"
+    assert refs["coords_widget"].value == "CCCO"
+    assert state["smiles_task_id"] == before + 1             # then the build runs
+    assert refs["submit_input_mode"].value == "draw"         # still drawing
+
+
+def test_back_to_draw_shows_the_drawing_as_drawn(submit_tab, monkeypatch):
+    refs, _scripts = submit_tab
+    loads = []
+    monkeypatch.setattr(ketcher, "load_js",
+                        lambda host, text, ask=True: loads.append(text) or "")
+    monkeypatch.setattr(ketcher, "frame_html", lambda url, height=None: "<iframe></iframe>")
+    refs["coords_widget"].value = "CCO"
+    refs["submit_input_mode"].value = "draw"
+    monkeypatch.setattr(ketcher, "smiles_from_drawing",
+                        lambda _molfile: {"ok": True, "smiles": "CCCO", "ket": "{ket}"})
+    refs["submit_input_mode"].value = "text"
+    refs["submit_draw_sync"].value = "8\nmolfile"
+    assert refs["coords_widget"].value == "CCCO"
+    refs["submit_input_mode"].value = "draw"
+    assert loads == ["CCO"]          # the canvas is shown as drawn, not laid out anew
+    refs["submit_input_mode"].value = "text"
+    refs["coords_widget"].value = "c1ccccc1"
+    refs["submit_input_mode"].value = "draw"
+    assert loads == ["CCO", "c1ccccc1"]                      # something new typed: loaded

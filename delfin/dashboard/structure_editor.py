@@ -22091,6 +22091,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                                  max_isomers=None, opt_topn=None, construction=None,
                                  method="gfn2", num_confs=None, collapse=None, spin="auto",
                                  deterministic: bool = True, manta2_rebuild: bool = True):
+        _args = dict(locals())
+        if _drawing_first(lambda: _start_smiles_conversion(**_args)):
+            return
         # What is in the box wins whenever it is a SMILES.
         #
         # The quick conversion remembers the SMILES it last built, so that
@@ -22225,6 +22228,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         Choosing the tool is also when the one-line preview under the SMILES
         is recomputed -- lazily, on selection, never at tab build time.
         """
+        if _drawing_first(lambda: _start_external_build(tool)):
+            return
         _constructor_preview.update_preview(
             constructor_preview_label, tool, (read_input() or ''))
 
@@ -22646,13 +22651,46 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             "})();"
         )
 
+    def _drawing_first(then):
+        """In Draw mode a build reads the drawing into the box first.
+
+        Convert, MANTA, rxembed and the other builders read the input box;
+        with Ketcher in the box's place the person drew in Ketcher, so the
+        drawing is fetched first and *then* runs once it is in the box --
+        rather than asking the person to switch back to SMILES before every
+        build. Returns True when the build was deferred this way.
+        """
+        if state.pop('drawing_just_read', False):
+            return False
+        if not (state.get('draw_by_toggle') and submit_input_mode.value == 'draw'
+                and submit_draw_open_btn.value and _ketcher.is_installed()):
+            return False
+
+        def _after():
+            state['drawing_just_read'] = True
+            try:
+                then()
+            finally:
+                state.pop('drawing_just_read', None)
+
+        state['after_drawing'] = _after
+        on_submit_draw_get()
+        return True
+
     def on_submit_draw_sync(change):
-        """What the editor handed back."""
+        """What the editor handed back; then the build that waited for it."""
         if change.get('name') != 'value':
             return
         raw = submit_draw_sync.value or ''
         if '\n' not in raw:
             return
+        then = state.pop('after_drawing', None)
+        if _read_drawing_back(raw) and then is not None:
+            then()
+
+    def _read_drawing_back(raw):
+        """Put what the editor handed back into the box. True when the box
+        then holds the drawing (written, or kept because it is unchanged)."""
         _end_round_trip('draw_get')
         molfile = raw.split('\n', 1)[1]
         if molfile.startswith('!'):
@@ -22661,19 +22699,19 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 'The editor is not open yet, so there is nothing to read.'
                 if trouble == 'no-editor' else
                 f'The drawing could not be read: {trouble}')
-            return
+            return False
         outcome = _ketcher.smiles_from_drawing(molfile)
-        loaded = state.pop('draw_loaded_from', None)
+        loaded = state.get('draw_loaded_from')
         if not outcome['ok']:
             _set_mol_status(outcome['status'])
-            return
+            return False
         if loaded is not None and _same_molecule(loaded, outcome['smiles']):
             # Back to Text without a change: the box keeps what was typed --
             # a SMILES with dative arrows does not survive a round trip
             # through the editor letter for letter, and nothing was drawn.
-            _set_mol_status('Back to the text: the drawing is the same '
-                            'molecule, so the input keeps what was typed.')
-            return
+            _set_mol_status('The drawing is the same molecule as the input, '
+                            'so the input keeps what was typed.')
+            return True
         # Kept with the SMILES it produced, so that submitting can put the
         # drawing beside the job -- and can tell whether the drawing is still
         # what is being submitted, rather than one from an hour ago.
@@ -22689,17 +22727,21 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             # coordinates out of it. Said here rather than found out by
             # pressing Convert and reading whatever it makes of "A.B>>C".
             write_input(outcome['smiles'])
+            state['draw_loaded_from'] = outcome['smiles']
             _set_mol_status(f'Drawn: {outcome["smiles"]}',
                             'A reaction, in the input box. Convert builds one '
                             'structure, not a reaction, so it has nothing to '
                             'do with this one.')
-            return
+            return False
         # Into the box the rest of the tab reads, so Convert, Build and every
         # other button downstream sees it exactly as a typed SMILES.
         write_input(outcome['smiles'])
+        # What the canvas now shows is what the box holds.
+        state['draw_loaded_from'] = outcome['smiles']
         _set_mol_status(f'Drawn: {outcome["smiles"]}',
                         'It is in the input box -- Convert turns it into '
                         'coordinates.')
+        return True
 
     # -- keeping it, and opening it again -------------------------------
     def _draw_calc_dir():
@@ -22829,8 +22871,19 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                              if typed else ('', ''))
             coords_widget.layout.display = 'none'
             if kind == 'smiles' and _ketcher.is_installed():
+                drawn = state.get('drawn') or {}
+                if (cleaned == state.get('draw_loaded_from')
+                        and submit_draw_frame.value):
+                    # The box holds what the canvas holds: show the drawing
+                    # as it was drawn, not a fresh layout of its SMILES.
+                    submit_draw_open_btn.value = True
+                elif drawn.get('ket') and _same_molecule(drawn.get('smiles', ''), cleaned):
+                    # The canvas was replaced meanwhile, but this molecule was
+                    # drawn here: its drawing comes back, layout and all.
+                    open_drawing(drawn['ket'], 'The drawing', ask=False)
+                else:
+                    open_drawing(cleaned, 'The SMILES from the input box', ask=False)
                 state['draw_loaded_from'] = cleaned
-                open_drawing(cleaned, 'The SMILES from the input box', ask=False)
             else:
                 state.pop('draw_loaded_from', None)
                 submit_draw_open_btn.value = True
