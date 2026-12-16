@@ -837,8 +837,6 @@ delfin doctor --scratch /path/to/scratch
 |---------|-------------|
 | `delfin-voila` | Launch dashboard as a standalone web app via Voila |
 | `delfin-build INPUT` | Build metal complex stepwise using ORCA XTB DOCKER |
-| `delfin-guppy INPUT` | Multi-start sampling with ranked xTB structures (the MANTA builder under its old name) |
-| `delfin-guppy-batch FILE` | The same over every SMILES in a batch file (`--row` for SLURM arrays) |
 | `delfin-manta` | MANTA on its own: the isomer–conformer ensemble of a metal SMILES |
 | `delfin-fukui` | Atomic Fukui indices from three ORCA single points |
 | `delfin-step` | Run a single registered step |
@@ -927,24 +925,6 @@ delfin-build [INPUT] [OPTIONS]
 | `--step-goat-preoptimized` | — | Use preoptimized trajectory for GOAT steps |
 | `--step-goat-swarm` | — | Use swarm trajectory for GOAT steps |
 | `-v`, `--verbose` | — | Verbose output |
-
-### delfin-guppy
-
-Multi-start SMILES sampling with parallel xTB optimisation and energy ranking.
-
-```bash
-delfin-guppy [INPUT] [OPTIONS]
-```
-
-Key options:
-
-| Option | Description |
-|--------|-------------|
-| `--runs N` | Number of sampling runs |
-| `--parallel-jobs M` | How many run at once; they share the core budget |
-| `--pal P` | **Total** core budget for all runs together, not per job |
-| `--screen` / `--optimise` / `--refine` | The funnel stages, as in the `MANTA_*` keys |
-| `--max-isomers` / `--rmsd-cutoff` / `--energy-window-kcal` | How much of the ensemble survives |
 
 ### delfin-step
 
@@ -1178,15 +1158,13 @@ Stepwise metal-complex assembly using ORCA's XTB DOCKER workflow. Ligands are do
 delfin-build input.txt --goat --pal 16
 ```
 
-### delfin-guppy
+### delfin-manta
 
-MANTA's sampling funnel on the command line, under its old name: it builds the
-ensemble, optimises the survivors in parallel with xTB and ranks them by energy.
+MANTA on the command line: the isomer–conformer ensemble of a metal SMILES.
+In a run, `smiles_converter=MANTA` in CONTROL.txt does the same.
 
 ```bash
-delfin-guppy input.txt --runs 20 --parallel-jobs 4
-delfin-guppy-batch batch.txt            # every SMILES in a file
-delfin-manta "[Co](N)(N)(N)(N)(Cl)Cl"   # the builder alone, without the funnel
+delfin-manta "[Co](N)(N)(N)(N)(Cl)Cl"
 ```
 
 ### CREST / XTB-GOAT
@@ -2849,13 +2827,6 @@ In the dashboard: Submit → paste the SMILES → `QUICK CONVERT SMILES`.
 ```bash
 echo "[Fe+2]([N]1=CC=CC=C1)([N]2=CC=CC=C2)([N]3=CC=CC=C3)([N]4=CC=CC=C4)([N]5=CC=CC=C5)[N]6=CC=CC=C6" > input.txt
 delfin-build input.txt --goat --pal 16 --maxcore 1000
-```
-
-### Multi-start sampling with GUPPY
-
-```bash
-echo "[Ru+2](N1=CC=CC=C1)(N2=CC=CC=C2)(N3=CC=CC=C3)(N4=CC=CC=C4)(Cl)(Cl)" > input.txt
-delfin-guppy input.txt --runs 20 --parallel-jobs 4
 ```
 
 ### Generate reports from completed run

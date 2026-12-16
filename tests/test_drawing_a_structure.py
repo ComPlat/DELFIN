@@ -236,7 +236,9 @@ def test_the_drawing_lands_in_the_box_the_rest_of_the_tab_reads(editor, tmp_path
 
     editor["submit_draw_open_btn"].value = True
     assert editor["submit_draw_frame"].layout.display == ""
-    assert editor["submit_draw_get_btn"].layout.display == ""
+    # In the Submit tab the SMILES | Draw switch reads the drawing back, so
+    # TO SMILES stays out of sight there (the ORCA Builder keeps it).
+    assert editor["submit_draw_get_btn"].layout.display == "none"
     assert "/voila/files/.delfin/ketcher/index.html" in editor["submit_draw_frame"].value
 
     editor["submit_draw_sync"].value = "1\n" + molblock("CCO")

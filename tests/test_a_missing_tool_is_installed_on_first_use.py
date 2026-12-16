@@ -31,9 +31,21 @@ def fake_installer(monkeypatch):
 
     monkeypatch.setattr(installer, "present", lambda tool: tool.name in there)
     monkeypatch.setattr(installer, "install", install)
+    # The suite switches automatic installs off; these tests are about them.
+    monkeypatch.setenv("DELFIN_AUTO_INSTALL_QM_TOOLS", "1")
     tool_install._PRESENT.clear()
     yield there, calls
     tool_install._PRESENT.clear()
+
+
+def test_with_automatic_installs_off_nothing_is_installed_or_refused(fake_installer, monkeypatch):
+    """The suite runs with DELFIN_AUTO_INSTALL_QM_TOOLS=0: a stubbed build
+    must not fetch a real environment, and a person who switched installs off
+    gets the build as before, whose own message names what is missing."""
+    there, calls = fake_installer
+    monkeypatch.setenv("DELFIN_AUTO_INSTALL_QM_TOOLS", "0")
+    assert tool_install.ensure(["rxembed"]) == (True, "")
+    assert calls == [] and not there
 
 
 def test_a_control_names_its_converter_and_its_goat_mlip():
@@ -114,6 +126,7 @@ def test_validate_control_names_a_missing_tool(tmp_path, monkeypatch, capsys):
     from delfin.dashboard.context import DashboardContext
 
     monkeypatch.setattr(tool_install, "is_present", lambda name: False)
+    monkeypatch.setenv("DELFIN_AUTO_INSTALL_QM_TOOLS", "1")
     for name in ("calc", "archive", "office"):
         (tmp_path / name).mkdir()
     ctx = DashboardContext(calc_dir=tmp_path / "calc", archive_dir=tmp_path / "archive",

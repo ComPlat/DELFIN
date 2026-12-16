@@ -142,7 +142,16 @@ def ensure(names: Iterable[str], *, on_line: Optional[Callable[[str], None]] = N
 
     ``ok`` is true when everything is there afterwards. A licensed tool is not
     installed: the message names the command. Installs run one at a time.
+
+    With automatic installs switched off (``DELFIN_AUTO_INSTALL_QM_TOOLS=0``,
+    which the test suite sets) nothing is installed and nothing is refused:
+    the build or the job runs as it did before, and a tool that is missing
+    says so itself.
     """
+    from delfin.dashboard.gfn_optimize import auto_install_allowed
+
+    if not auto_install_allowed():
+        return True, ""
     todo = missing(names, builder=builder)
     if not todo:
         return True, ""
@@ -183,5 +192,10 @@ def missing_note(control_text: str, *, input_is_smiles: bool = True) -> str:
             parts.append(f"{tool.label}: not installed (licensed; "
                          f"python -m delfin.installer --install {tool.name})")
         else:
-            parts.append(f"{tool.label}: not installed, SUBMIT installs it first")
+            from delfin.dashboard.gfn_optimize import auto_install_allowed
+
+            parts.append(f"{tool.label}: not installed, SUBMIT installs it first"
+                         if auto_install_allowed() else
+                         f"{tool.label}: not installed "
+                         f"(python -m delfin.installer --install {tool.name})")
     return "; ".join(parts)

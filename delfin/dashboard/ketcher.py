@@ -1570,11 +1570,7 @@ def load_js(host_selector: str, text: str, *, ask: bool = True) -> str:
     which, for a drawing opened into a tab that is not on screen yet, or into
     an editor that is still folded away, is not the size it will be looked at.
     That is how a structure ends up at 10% zoom somewhere off the side.  Fitted
-    again a moment later, when the frame has the size it is going to keep.
-
-    ``ask=False`` replaces the canvas without the unsaved-changes question:
-    for the Submit tab's SMILES / Draw switch, whose canvas was just read
-    back into the input box, so nothing on it is lost.
+    again a moment later, when the frame has the size it is going to keep. ``ask=False``: no unsaved-changes question.
     """
     return (
         "(function(){\n"
@@ -1586,9 +1582,8 @@ def load_js(host_selector: str, text: str, *, ask: bool = True) -> str:
         "       Unknown means unknown, not dirty: an editor nobody has opened\n"
         "       anything into has nothing to warn about. */\n"
         "    var w=api.__delfinWindow||window;\n"
-        "    var clean=w.__delfinKetcherClean;\n"
-        + ("    go(true); return;\n" if not ask else "") +
-        "    if(clean===undefined||clean===null){ go(true); return; }\n"
+        "    var clean=w.__delfinKetcherClean;\n" + ("    go(true); return;\n" if not ask else "")
+        + "    if(clean===undefined||clean===null){ go(true); return; }\n"
         "    try{\n"
         "      Promise.resolve(api.getKet()).then(function(now){\n"
         "        if(now===clean){ go(true); return; }\n"
