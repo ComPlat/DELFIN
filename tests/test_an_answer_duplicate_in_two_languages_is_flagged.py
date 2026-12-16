@@ -19,7 +19,7 @@ they would fail if the shape test flagged every two-language text.
 
 from __future__ import annotations
 
-from delfin.agent import verify_guard as vg
+from delfin.agent import verify_guard_language as vg
 
 # An English question whose own verdict is 'en' (question rules out the
 # empty-want exit; the guard's silence then rests only on the answer).
