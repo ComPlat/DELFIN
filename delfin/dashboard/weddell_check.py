@@ -240,6 +240,24 @@ _PLAIN = {
     "graph-linear-bent": "Linear group is bent",
     "torsion-band": "Unusual twist around a bond",
     "torsion-wrong-fold": "Unusual twist around a bond",
+    # the core detector's kinds, read past their core_ prefix
+    "bond": "Bond length outside the usual range",
+    "torn": "Bond torn apart",
+    "angle": "Bond angle outside the usual range",
+    "clash": "Atoms too close together",
+    "hclash": "Hydrogen too close to another atom",
+    "hhclash": "Hydrogens too close together",
+    "md": "Metal-donor distance off",
+    "coord": "Coordination geometry off",
+    "planar": "Group that should be flat is bent",
+    "decoord": "Donor atom not bound to the metal",
+    "explode": "Structure blown apart",
+    "geom": "Geometry distorted",
+    "geomfault_collision": "Atoms collide",
+    "xh_stretch": "Bond to hydrogen stretched",
+    "xh_collision": "Hydrogen too close to another atom",
+    "xh_orphan": "Hydrogen bound to nothing",
+    "pyramidal_sp2": "Flat (sp2) atom is pyramidal",
 }
 
 
@@ -250,13 +268,13 @@ def _humane(kind: Any) -> str:
 def plain_words(kind: Any) -> str:
     """The finding *kind* in plain words; the judge's name when none are known.
 
-    A detector prefix (``smiles_``, ``topodiag_``) is read past, so
+    A detector prefix (``smiles_``, ``topodiag_``, ``core_``) is read past, so
     ``smiles_hyb-angle`` reads as ``hyb-angle`` does.
     """
     name = str(kind or "")
     if name in _PLAIN:
         return _PLAIN[name]
-    for prefix in ("smiles_", "topodiag_"):
+    for prefix in ("smiles_", "topodiag_", "core_"):
         if name.startswith(prefix) and name[len(prefix):] in _PLAIN:
             return _PLAIN[name[len(prefix):]]
     words = _humane(name)

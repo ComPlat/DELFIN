@@ -468,6 +468,7 @@ def test_a_finding_reads_in_plain_words_and_says_what_to_do():
     assert "score 4.17" in page and "lower is better" in page
     assert "click it to keep them marked" in page
     assert wc.plain_words("some_new_kind") == "Some new kind"   # unknown: its own name
+    assert wc.plain_words("core_bond") == "Bond length outside the usual range"
 
 
 def test_a_click_keeps_the_atoms_marked_and_a_second_click_lets_go():
