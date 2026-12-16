@@ -24,6 +24,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 #: PYTHONHASHSEED of every MANTA build subprocess.  Fixed, and not taken from the
 #: caller's environment: the dashboard pinned 0 while a shell running delfin-manta
@@ -89,6 +90,33 @@ def hapto_retry_wanted(error, hapto_approx, environ=None) -> bool:
     return str(environ.get("DELFIN_HAPTO_APPROX", "")).strip().lower() not in _FALSE
 
 
+def _communicate_watching(proc, payload, timeout):
+    """``proc.communicate`` that also notices a stop.
+
+    A build the login-node guard stopped (SIGSTOP, delfin.hpc_guard) waits
+    forever without this: the dashboard then shows a build that never ends.
+    Returns ``(stdout, stderr, why)``; *why* is set and the process group
+    killed when it timed out or was stopped.
+    """
+    from delfin import hpc_guard
+
+    deadline = None if timeout is None else time.monotonic() + float(timeout)
+    first = True
+    while True:
+        step = 5.0 if deadline is None else max(0.0, min(5.0, deadline - time.monotonic()))
+        try:
+            out, err = proc.communicate(input=payload if first else None, timeout=step)
+            return out, err, ""
+        except subprocess.TimeoutExpired:
+            first = False
+        if hpc_guard.is_stopped(proc.pid):
+            kill_process_group(proc)
+            return "", "", hpc_guard.stopped_message("The build")
+        if deadline is not None and time.monotonic() >= deadline:
+            kill_process_group(proc)
+            return "", "", f"Subprocess timed out after {timeout}s"
+
+
 def run_isomers_isolated(smiles, kwargs, *, timeout=None, env=None):
     """Run ``smiles_to_xyz_isomers`` in a fresh subprocess.
 
@@ -121,6 +149,9 @@ def run_isomers_isolated(smiles, kwargs, *, timeout=None, env=None):
         child_env = dict(os.environ)
         child_env.update(env or {})
         child_env["PYTHONHASHSEED"] = HASH_SEED
+        # On a login node the build keeps to one core (delfin.hpc_guard).
+        from delfin import hpc_guard
+        child_env.update(hpc_guard.login_build_env())
         # ``start_new_session`` puts the child in its own process group so the
         # timeout can kill the group.  ``subprocess.run(timeout=)`` kills only
         # the direct child, and this child is not a leaf: the builder opens a
@@ -137,11 +168,14 @@ def run_isomers_isolated(smiles, kwargs, *, timeout=None, env=None):
             env=child_env,
             start_new_session=True,
         )
+        from delfin.common import build_registry
+        build_registry.started(proc)
         try:
-            out, err = proc.communicate(input=payload, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            kill_process_group(proc)
-            return [], f"Subprocess timed out after {timeout}s"
+            out, err, why = _communicate_watching(proc, payload, timeout)
+        finally:
+            build_registry.finished(proc)
+        if why:
+            return [], why
         proc = subprocess.CompletedProcess(
             proc.args, proc.returncode, stdout=out, stderr=err)
     except subprocess.TimeoutExpired:
