@@ -8,9 +8,10 @@ value sits on the same turn of a path.
 
 from __future__ import annotations
 
+from delfin.common.units import HARTREE_TO_KCAL_MOL as _HARTREE_TO_KCAL
+
 from . import gfn_optimize as _gfn
 
-_HARTREE_TO_KCAL = 627.5094740631
 
 def _on_the_same_turn(value, path, leg):
     """A periodic coordinate brought onto the branch the walk is on.

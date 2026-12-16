@@ -459,6 +459,8 @@ def test_the_status_line_is_empty_unless_something_needs_doing(submit_tab, monke
     control, status = refs["control_widget"], refs["goat_method_status"]
     installed = {"orca_mlips"}
     monkeypatch.setattr(tool_install, "is_present", lambda name: name in installed)
+    # The suite switches automatic installs off; this line is about them.
+    monkeypatch.setenv("DELFIN_AUTO_INSTALL_QM_TOOLS", "1")
     control.value = gm.write_method(control.value, "")
     assert status.value == ""
     control.value = gm.write_method(control.value, "mlip:orb")

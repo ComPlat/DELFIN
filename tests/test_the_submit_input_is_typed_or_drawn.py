@@ -191,7 +191,9 @@ def test_a_build_in_draw_mode_reads_the_drawing_first(submit_tab, monkeypatch):
                         lambda _molfile: {"ok": True, "smiles": "CCCO", "ket": ""})
     refs["submit_draw_sync"].value = "7\nmolfile"
     assert refs["coords_widget"].value == "CCCO"
-    assert state["smiles_task_id"] == before + 1             # then the build runs
+    # The drawing written into the box retires whatever ran on the old input
+    # (+1), then the build that waited for it starts (+1).
+    assert state["smiles_task_id"] == before + 2
     assert refs["submit_input_mode"].value == "draw"         # still drawing
 
 
