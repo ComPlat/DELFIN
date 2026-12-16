@@ -87,8 +87,10 @@ def test_a_changed_drawing_replaces_the_box(submit_tab, monkeypatch):
     assert refs["coords_widget"].value == "CCCO"
 
 
-def test_the_converter_line_is_short_and_keeps_the_details_as_its_tooltip():
+def test_the_converter_line_is_short_and_keeps_the_details_as_its_tooltip(monkeypatch):
     pytest.importorskip("rdkit")
+    # Off a login node (there the line says "default polyhedron (login node)").
+    monkeypatch.setattr(constructor_preview, "_on_login_node", lambda: False)
     short = constructor_preview.short_line("rxembed", PT_AMMINE)
     assert short.startswith("rxembed · dative form ✓")
     assert "4 sites" in short and "all polyhedra" in short
