@@ -1124,8 +1124,8 @@ def _run_external_build(cleaned_data, tool):
     """
     from delfin.common.external_builders import build_frames
     try:
-        frames, error = build_frames(tool, cleaned_data,
-                                     options=login_node_shapes(tool))
+        shapes = login_node_shapes(tool)   # off a login node: the call CONTROL makes
+        frames, error = build_frames(tool, cleaned_data, **({'options': shapes} if shapes else {}))
     except Exception as exc:                          # noqa: BLE001
         frames, error = [], f'{type(exc).__name__}: {exc}'
     return {'error': error, 'isomers': [] if error else frames}

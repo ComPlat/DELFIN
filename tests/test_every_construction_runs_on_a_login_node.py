@@ -19,6 +19,8 @@ import time
 
 import pytest
 
+from conftest import child_env
+
 from delfin import hpc_guard
 from delfin.agent import calc_policy
 
@@ -29,7 +31,7 @@ WORKSTATION = {"PATH": "/usr/bin"}
 @pytest.fixture()
 def cluster(monkeypatch):
     monkeypatch.setattr(calc_policy, "host_kind",
-                        lambda env=None: "job" if (env or {}).get("SLURM_JOB_ID") else "login")
+                        lambda env=None: "slurm_job" if (env or {}).get("SLURM_JOB_ID") else "login_node")
 
 
 def _samples(*rounds):
@@ -101,10 +103,10 @@ def test_both_kinds_of_build_take_the_login_limits():
 
 
 @pytest.mark.skipif(not os.path.isdir("/proc"), reason="reads /proc")
-def test_a_stopped_build_says_so_instead_of_waiting_forever():
+def test_a_stopped_build_says_so_instead_of_waiting_forever(tmp_path):
     from delfin.common import manta_build
 
-    proc = subprocess.Popen([sys.executable, "-c", "import sys,time; sys.stdin.read(); time.sleep(120)"],
+    proc = subprocess.Popen([sys.executable, "-c", "import sys,time; sys.stdin.read(); time.sleep(120)"], env=child_env(tmp_path),
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, start_new_session=True)
     try:
@@ -122,10 +124,10 @@ def test_a_stopped_build_says_so_instead_of_waiting_forever():
 
 
 @pytest.mark.skipif(not os.path.isdir("/proc"), reason="reads /proc")
-def test_a_stopped_builder_says_so_too():
+def test_a_stopped_builder_says_so_too(tmp_path):
     from delfin.common import external_builders
 
-    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"],
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], env=child_env(tmp_path),
                             start_new_session=True)
     try:
         time.sleep(0.5)
@@ -139,10 +141,10 @@ def test_a_stopped_builder_says_so_too():
             pass
 
 
-def test_a_new_build_ends_the_one_before_it():
+def test_a_new_build_ends_the_one_before_it(tmp_path):
     from delfin.common import build_registry
 
-    first = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"],
+    first = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], env=child_env(tmp_path),
                              start_new_session=True)
     try:
         with build_registry.owned_by("editor-a"):
@@ -159,10 +161,11 @@ def test_a_new_build_ends_the_one_before_it():
             first.kill()
 
 
-def test_a_finished_build_is_not_ended_twice():
+def test_a_finished_build_is_not_ended_twice(tmp_path):
     from delfin.common import build_registry
 
-    done = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
+    done = subprocess.Popen([sys.executable, "-c", "pass"], env=child_env(tmp_path),
+                            start_new_session=True)
     done.wait(timeout=10)
     with build_registry.owned_by("editor-c"):
         build_registry.started(done)
