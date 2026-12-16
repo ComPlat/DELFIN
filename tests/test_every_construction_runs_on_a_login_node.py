@@ -56,8 +56,8 @@ def _watch(sample, **kw):
 def test_a_one_core_build_beside_a_busy_editor_is_left_alone(cluster):
     sample = _samples(
         [(1, 0, EDITOR), (2, 0, BUILD), (3, 0, RXEMBED)],
-        [(1, 90, EDITOR), (2, 30, BUILD), (3, 0, RXEMBED)],     # editor 3 cores, build 1
-        [(1, 180, EDITOR), (2, 60, BUILD), (3, 0, RXEMBED)],
+        [(1, 150, EDITOR), (2, 30, BUILD), (3, 0, RXEMBED)],    # editor 5 cores, build 1
+        [(1, 300, EDITOR), (2, 60, BUILD), (3, 0, RXEMBED)],
     )
     stopped, notes = _watch(sample)
     assert stopped == []
@@ -67,8 +67,8 @@ def test_a_one_core_build_beside_a_busy_editor_is_left_alone(cluster):
 def test_delfin_over_its_own_budget_is_still_stopped(cluster):
     sample = _samples(
         [(2, 0, BUILD), (3, 0, RXEMBED)],
-        [(2, 60, BUILD), (3, 45, RXEMBED)],                     # 2 + 1.5 cores
-        [(2, 120, BUILD), (3, 90, RXEMBED)],
+        [(2, 90, BUILD), (3, 45, RXEMBED)],                     # 3 + 1.5 cores
+        [(2, 180, BUILD), (3, 90, RXEMBED)],
     )
     stopped, notes = _watch(sample)
     assert stopped == [2] and "busy with DELFIN" in notes[-1]
@@ -80,8 +80,8 @@ def test_an_ssh_connection_and_an_idle_process_are_never_stopped(cluster):
     idle = "/venv/bin/python -m delfin.ops_server"
     sample = _samples(
         [(2, 0, BUILD), (4, 0, idle)],
-        [(2, 75, BUILD), (4, 3, idle)],                         # 2.5 + 0.1
-        [(2, 150, BUILD), (4, 6, idle)],
+        [(2, 150, BUILD), (4, 3, idle)],                        # 5 + 0.1
+        [(2, 300, BUILD), (4, 6, idle)],
     )
     stopped, _notes = _watch(sample)
     assert stopped == [2]

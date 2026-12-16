@@ -134,15 +134,15 @@ def test_the_watcher_stops_the_busiest_delfin_process_after_two_strikes(cluster)
     shell = "-bash"
     sample = _samples(
         [(1, 0, agent), (2, 0, shell)],
-        [(1, 90, agent), (2, 0, shell)],     # 3 cores over 30 s: strike 1
-        [(1, 180, agent), (2, 0, shell)],    # strike 2 -> stop pid 1
+        [(1, 150, agent), (2, 0, shell)],    # 5 cores over 30 s: strike 1
+        [(1, 300, agent), (2, 0, shell)],    # strike 2 -> stop pid 1
     )
     stopped, notes = [], []
     n = hpc_guard.watch(interval=30, strikes=2, rounds=2, sample=sample,
                         stop=stopped.append, note=notes.append,
                         sleep=lambda s: None, env=LOGIN)
     assert n == 1 and stopped == [1]
-    assert "stopped pid 1" in notes[-1] and "budget 2" in notes[-1]
+    assert "stopped pid 1" in notes[-1] and "budget 4" in notes[-1]
 
 
 def test_the_watcher_never_stops_what_is_not_delfin(cluster):

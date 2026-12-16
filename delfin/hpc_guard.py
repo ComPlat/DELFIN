@@ -50,17 +50,20 @@ from typing import Callable, Iterable, Optional, Sequence
 #: together. The person's editor, shell and other programs are not DELFIN's
 #: to stop and do not count against it: an editor server that keeps two cores
 #: busy by itself used to leave no room at all, and every one-core MANTA build
-#: in the dashboard was stopped the moment it started.
-LOGIN_CORE_BUDGET = 2.0
+#: in the dashboard was stopped the moment it started. Four (the person,
+#: 16.12.): a make -j4, about 4 % of a 96-core login node; what needs more
+#: for longer belongs in a job.
+LOGIN_CORE_BUDGET = 4.0
 
 #: A process busy with less than this is never the one stopped: stopping an
 #: idle process frees nothing (an idle ssh connection was stopped this way).
 MIN_STOP_CORES = 0.5
 
 #: Memory DELFIN's processes of this user may hold on a login node, together
-#: (resident, in GB). The person's slice there is capped at 24 GiB, and the
-#: node is everybody's.
-LOGIN_MEMORY_BUDGET_GB = 8.0
+#: (resident, in GB). The person's slice there is capped at 24 GiB (soft) and
+#: shared with the editor, the dashboard and the shells; twelve leaves them
+#: room (the person, 16.12.).
+LOGIN_MEMORY_BUDGET_GB = 12.0
 
 #: A test run on a login node: at most this many named test files ...
 LOGIN_TEST_FILES = 20

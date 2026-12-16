@@ -2564,7 +2564,7 @@ since those results could not come back.
 | "login required", or a login item in NEEDS YOU | Nobody is logged in to that cluster: enter on it in `/clusters`. |
 | The cluster is "refused": no pinned host key | Enter on its row shows the key; compare and press `y`. |
 | "no ORCA where DELFIN looks" | Put your ORCA into the cluster's home (see above). |
-| An install reported as "stopped" | The login node's guard (hpc_guard) paused it because DELFIN's processes there, with what they started, used more than their share (2 cores or 8 GB for a minute). Nothing resumes it by itself; the batch waiting for it is not submitted, and NEEDS YOU says so. |
+| An install reported as "stopped" | The login node's guard (hpc_guard) paused it because DELFIN's processes there, with what they started, used more than their share (4 cores or 12 GB for a minute). Nothing resumes it by itself; the batch waiting for it is not submitted, and NEEDS YOU says so. |
 | A job's results did not come back yet | DELFIN looks once a minute while its agent service runs, and tries a failed fetch again over about a day. |
 
 ### What runs on a login node
@@ -2579,7 +2579,7 @@ load there within a budget instead of forbidding things outright:
   unless `-m` says otherwise, and ends after 20 minutes.
 - **Stopped when it draws a lot:** DELFIN's load watcher (`hpc_guard`)
   counts DELFIN's processes together with everything they started (xtb,
-  make, pip, …). When they keep more than 2 cores or 8 GB busy for about a
+  make, pip, …). When they keep more than 4 cores or 12 GB busy for about a
   minute, the busiest one is paused (SIGSTOP), with its process group when
   an agent's command started one; the log says which. Your editor and shell
   never count.

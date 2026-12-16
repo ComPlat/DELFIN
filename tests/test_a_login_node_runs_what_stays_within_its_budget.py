@@ -7,7 +7,7 @@ the load DELFIN put on a login node) stays the reason for the budget:
 * a test run is small when it names at most LOGIN_TEST_FILES test files and
   starts no parallel workers; it then runs niced, on one thread, with a time
   cap and the watcher;
-* the watcher counts DELFIN's processes together with everything they
+* the watcher (4 cores, 12 GB) counts DELFIN's processes together with everything they
   started (an xtb, a make, a pip) and stops, over the core or the memory
   budget, the busiest one -- with its process group when an agent or a build
   started it in one, never the person's editor or shell.
@@ -90,8 +90,8 @@ def test_what_delfin_started_counts_and_the_editor_does_not():
 def test_a_parallel_build_an_agent_started_is_stopped_as_a_group(login):
     def at(t):
         return [P(10, 0, AGENT, 1, 10), P(20, 0, "bash -c make -j4", 10, 20),
-                P(21, 30 * t, "cc a.c", 20, 20), P(22, 30 * t, "cc b.c", 20, 20),
-                P(23, 30 * t, "cc c.c", 20, 20), P(30, 120 * t, EDITOR, 1, 30)]
+                P(21, 45 * t, "cc a.c", 20, 20), P(22, 45 * t, "cc b.c", 20, 20),
+                P(23, 45 * t, "cc c.c", 20, 20), P(30, 120 * t, EDITOR, 1, 30)]
     stopped, groups, notes = _watch([at(0), at(1), at(2)])
     assert stopped == [] and groups == [20]
     assert "stopped process group 20" in notes[-1]
@@ -100,21 +100,21 @@ def test_a_parallel_build_an_agent_started_is_stopped_as_a_group(login):
 def test_a_child_of_a_delfin_process_is_stopped_alone(login):
     kernel = "/venv/bin/python -m ipykernel_launcher delfin"
     def at(t):
-        return [P(10, 0, kernel, 1, 10), P(11, 75 * t, "xtb in.xyz --opt", 10, 10)]
+        return [P(10, 0, kernel, 1, 10), P(11, 150 * t, "xtb in.xyz --opt", 10, 10)]
     stopped, groups, _ = _watch([at(0), at(1), at(2)])
     assert stopped == [11] and groups == []
 
 
-def test_one_core_beside_a_busy_editor_goes_ahead(login):
+def test_a_make_j4_beside_a_busy_editor_goes_ahead(login):
     def at(t):
-        return [P(10, 30 * t, "/venv/bin/python -m delfin.cli", 1, 10),
+        return [P(10, 120 * t, "/venv/bin/python -m delfin.cli", 1, 10),
                 P(30, 120 * t, EDITOR, 1, 30)]
     stopped, groups, _ = _watch([at(0), at(1), at(2)])
     assert stopped == [] and groups == []
 
 
 def test_delfin_over_its_memory_budget_is_stopped(login):
-    big = 10 * 1024 ** 3
+    big = 14 * 1024 ** 3
     def at(t):
         return [P(10, t, "/venv/bin/python -m delfin.cli", 1, 10, big),
                 P(30, t, EDITOR, 1, 30, big)]
