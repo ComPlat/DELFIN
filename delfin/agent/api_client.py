@@ -61,6 +61,7 @@ from .shell_sandbox import (  # noqa: F401
     _session_doors,
     _guard_without_cage,
     _landlock_argv,
+    _refusal_argv,
     _announce_isolation_via_landlock,
     _PROCESS_CAGE_ENV,
     _PROCESS_CAGE_UNSET,
@@ -31814,12 +31815,6 @@ def _seatbelt_argv(plain: list[str], perms, extra_write=()) -> list[str]:
     return env_prefix + _sb.argv(plain, prof)
 
 
-def _refusal_argv(reason: str) -> list[str]:
-    """A command that only says why the real one was not run."""
-    return ["/bin/sh", "-c", 'printf "%s\\n" "$1" >&2; exit 126', "refused",
-            f"refused: {reason}. The command was not run."]
-
-
 _ISOLATION_GAP_ANNOUNCED = False
 
 
@@ -32736,7 +32731,7 @@ def _bypass_layer_refusal(perms, kind: str) -> list[str]:
             str(Path(r).resolve()) for r in perms.all_workspace_roots()])
     except _bypass_cage.CageIncomplete as exc:
         why = _bypass_cage.refusal(exc)
-    return _refusal_argv(why) if why else []
+    return _shell_sandbox._refusal_argv(why) if why else []
 
 
 def _unasked_readonly(perms, roots, caged_unasked: bool) -> "list[str] | str":
@@ -32825,7 +32820,7 @@ def _bash_isolation_argv(
         return _unheld
     if caged_unasked and (kind != "bwrap" or not _shell_sandbox._landlock_functional()
                           or _BWRAP_RUNTIME_FAILURE is not None):
-        return _refusal_argv(
+        return _shell_sandbox._refusal_argv(
             "this command was admitted without a question because the "
             "filesystem cage holds it, and the cage is no longer available")
     if kind == "refuse":
@@ -32835,7 +32830,7 @@ def _bash_isolation_argv(
         except Exception:
             _managed = None
         if _managed is not None and _managed.require_isolation:
-            return _refusal_argv(
+            return _shell_sandbox._refusal_argv(
                 "the managed policy requires bubblewrap for every command, "
                 "and bubblewrap does not work on this host"
                 if _managed.container_backend == "bwrap" else
@@ -32878,7 +32873,7 @@ def _bash_isolation_argv(
             # bash gate), which is a decision about this command only.
             if _take_unconfined_approval(perms, cmd):
                 return _shell_sandbox._in_process_cage(plain, run_cwd, perms)
-            return _refusal_argv(_REFUSAL_LOCKED)
+            return _shell_sandbox._refusal_argv(_REFUSAL_LOCKED)
     elif mode == "auto":
         # Wherever this host can actually hold a command, not only in the
         # unattended profile. "auto" used to isolate under bypass and for
@@ -32903,7 +32898,7 @@ def _bash_isolation_argv(
             return _seatbelt_argv(plain, perms, extra_write)
         elif perm_mode == "bypassPermissions":
             _announce_bypass_without_isolation()
-            return _refusal_argv(_REFUSAL_BYPASS)
+            return _shell_sandbox._refusal_argv(_REFUSAL_BYPASS)
         else:
             # Nothing here can hold it. The command still runs: refusing
             # every command in an attended session would be secure and
@@ -32924,12 +32919,12 @@ def _bash_isolation_argv(
         # ISOLATION] in the bash gate), a decision about this command only.
         if _take_unconfined_approval(perms, cmd):
             return _shell_sandbox._in_process_cage(plain, run_cwd, perms)
-        return _refusal_argv(_REFUSAL_FORCED)
+        return _shell_sandbox._refusal_argv(_REFUSAL_FORCED)
     if kind != "bwrap":
         # "off" (or a mode naming no layer): a plain shell -- never in
         # bypass, where nobody reads the command before it runs.
         if str(getattr(perms, "mode", "") or "").strip() == "bypassPermissions":
-            return _refusal_argv(_REFUSAL_BYPASS)
+            return _shell_sandbox._refusal_argv(_REFUSAL_BYPASS)
         return _shell_sandbox._in_process_cage(plain, run_cwd, perms)
 
     try:
@@ -32985,7 +32980,7 @@ def _bash_isolation_argv(
     # the writable binds go shallow first.
     _caged_ro = _unasked_readonly(perms, roots, caged_unasked)
     if isinstance(_caged_ro, str):
-        return _refusal_argv(_caged_ro)
+        return _shell_sandbox._refusal_argv(_caged_ro)
     _rooms: list[str] = []
     try:
         from . import approval_guard as _approval_guard
@@ -33048,7 +33043,7 @@ def _bash_isolation_argv(
     try:
         args += _bypass_cage.bwrap_masks(perms, roots, home)
     except _bypass_cage.CageIncomplete as exc:
-        return _refusal_argv(_bypass_cage.refusal(exc))
+        return _shell_sandbox._refusal_argv(_bypass_cage.refusal(exc))
     args += ["--chdir", str(Path(run_cwd).resolve())]
     args += (_shell_sandbox._process_cage_options() if _shell_sandbox._process_cage_enabled()
              else ["--die-with-parent"])
@@ -33119,7 +33114,7 @@ def _bash_isolation_argv(
             return args + inner + ["--"] + plain
     except Exception:
         if caged_unasked:
-            return _refusal_argv(
+            return _shell_sandbox._refusal_argv(
                 "the read confinement for a command run without a question "
                 "could not be built")
         args += ["--unshare-net"]
