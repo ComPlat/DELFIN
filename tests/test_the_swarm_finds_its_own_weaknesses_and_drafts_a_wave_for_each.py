@@ -323,7 +323,13 @@ def test_a_refused_weakness_is_never_re_proposed_without_a_person(
     out = _scan(waves_root, capsys)
     assert out["recorded"]["seen"] == 1
     assert weakness.get(rid)["status"] == "refused"
-    assert any(g["source"] == "propose" for g in out["gaps"])
+    # The sweep must report the RECURRING REFUSAL as itself -- "refused but
+    # seen again, a person may revisit" -- not as a proposal it attempted and
+    # the ledger refused: those read differently to the operator, and a
+    # should_propose that let refused rows through would take the second
+    # shape (killed here, not by the propose() guard).
+    assert any(g["source"] == "propose" and "has been seen" in g["why"]
+               and rid in g["why"] for g in out["gaps"]), out["gaps"]
     rc = cli.main(["swarm", "weakness", "propose", rid])
     assert rc == 1
     assert "person" in json.loads(capsys.readouterr().out)["error"]
@@ -457,15 +463,8 @@ def test_list_and_show_and_report_run_through_the_verb(waves_root, capsys,
     assert rc == 0 and rep["totals"]["found"] == 1
 
 
-# -- control: passes on the base and on the branch ----------------------------------------
-
-def test_control_unknown_verbs_are_still_refused(capsys):
-    """Unchanged behaviour on both sides of the change: an unknown swarm verb
-    dies in argparse with code 2, and --help prints and exits 0 -- the same
-    on origin/main, where ``weakness`` is not a verb at all."""
-    with pytest.raises(SystemExit) as gone:
-        cli.main(["swarm", "not-a-verb"])
-    assert gone.value.code == 2
-    with pytest.raises(SystemExit) as shown:
-        cli.main(["swarm", "--help"])
-    assert shown.value.code == 0
+# The CONTROL (an unknown swarm verb is still refused; --help still works)
+# lives in tests/test_an_unknown_swarm_verb_is_still_refused.py: it must
+# pass on the base too, and on the base THIS file dies at collection --
+# delfin/agent/swarm/weakness.py does not exist there -- so a control kept
+# here could not run on either side of its own change.

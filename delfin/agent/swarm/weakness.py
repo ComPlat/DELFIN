@@ -165,7 +165,14 @@ def read_ledger(path: Path | None = None) -> list[dict]:
 
 
 def write_ledger(rows: list[dict], path: Path | None = None) -> Path:
-    """Rewrite the whole ledger atomically (temp in the directory, rename)."""
+    """Rewrite the whole ledger atomically (temp in the directory, rename).
+
+    The JSONL body is written here rather than through
+    ``state_file.write_json_atomic``: that helper serialises ONE object,
+    while the ledger is one JSON document per line. The temp-then-rename it
+    exists for is done the same way, so a crash leaves the previous ledger
+    intact.
+    """
     p = Path(path) if path else ledger_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(".tmp")
