@@ -1,0 +1,234 @@
+"""A session branches at a checkpoint: a new session, the cut conversation,
+and a copy of the workspace restored to that point.
+
+WHAT IS DRIVEN. The product's door, ``delfin.agent.cli.main``: three real
+turns of ONE session with the real tools and the real journals (the harness
+from ``test_a_session_rewinds_to_a_step_with_its_files``), then
+``delfin-agent sessions branch SID --at T2.end``.
+
+WHAT IS ASSERTED, and why each assertion could fail:
+
+* a NEW session id exists, forked from the source, with the conversation
+  ending at the checkpoint's own rows (``engine_messages`` and
+  ``chat_messages`` compared with the source's saved state at T2);
+* the workspace copy contains exactly the bytes the T2 state had -- the
+  turn-3 edit of a.txt is undone in the copy, while the original still holds
+  the turn-3 bytes;
+* the original session's workspace, session record, step journal and change
+  journal are byte-identical before and after the branch (hashes, not
+  mtimes);
+* a workspace over the 200 MiB cap (a sparse 201 MiB file) is refused with
+  its measured size, and nothing is copied and no session is created;
+* a control (``sessions checkpoints --json``) passes on the base and the
+  branch, so the red on the base comes from the missing verb.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import stat
+from pathlib import Path
+
+import pytest
+
+from tests import _core_parity_support as H
+from tests.test_a_session_rewinds_to_a_step_with_its_files import Session
+
+
+def _call(name: str, args: dict) -> "H.Call":
+    return H.Call(0, "c1", name, args)
+
+
+def _snapshot_files(root: Path) -> dict[str, bytes]:
+    """Every regular file and symlink under ``root``, by relative path."""
+    out: dict[str, bytes] = {}
+    for p in sorted(root.rglob("*")):
+        rel = p.relative_to(root).as_posix()
+        if p.is_symlink():
+            out[rel] = os.readlink(p).encode("utf-8")
+        elif p.is_file():
+            out[rel] = p.read_bytes()
+    return out
+
+
+def _snapshot_tree_bytes(paths) -> dict[str, str]:
+    """sha256 of every file in the listed files and directories."""
+    out: dict[str, str] = {}
+    for p in paths:
+        p = Path(p)
+        if p.is_file():
+            out[str(p)] = hashlib.sha256(p.read_bytes()).hexdigest()
+        elif p.is_dir():
+            for q in sorted(p.rglob("*")):
+                if q.is_file():
+                    out[str(q)] = hashlib.sha256(q.read_bytes()).hexdigest()
+    return out
+
+
+def _session_file(session_id: str) -> Path:
+    from delfin.agent import session_store as ss
+    return Path(ss._SESSIONS_DIR) / f"{session_id}.json"
+
+
+def _session_journal_paths(session_id: str) -> list[Path]:
+    from delfin.agent import change_journal as cj
+    from delfin.agent import step_journal as sj
+    paths = list(sj.journal_files(session_id))
+    paths.append(cj._session_dir(session_id))
+    return paths
+
+
+def _apparent_bytes(root: Path) -> int:
+    total = 0
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        for name in dirnames + filenames:
+            p = os.path.join(dirpath, name)
+            try:
+                st = os.lstat(p)
+            except OSError:
+                continue
+            if stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode):
+                total += st.st_size
+    return total
+
+
+def _three_turns_recording_t2(s):
+    """Turn 1 writes a.txt; turn 2 writes then edits b.txt; turn 3 edits
+    a.txt.  Returns the files, engine rows and chat rows at the end of turn 2,
+    before turn 3 changes a.txt again.
+    """
+    rc = s.turn([
+        H.tool_round([_call("write_file", {"path": "a.txt", "content": "a1\n"})]),
+        H.answer("wrote a"),
+    ], "write a")
+    assert rc == 0, f"turn 1: rc={rc} err={s.stderr!r}"
+
+    rc = s.turn([
+        H.tool_round([_call("write_file", {"path": "b.txt", "content": "b1\n"})]),
+        H.tool_round([_call("read_file", {"path": "b.txt"})]),
+        H.tool_round([_call("edit_file", {"path": "b.txt",
+                                          "old_string": "b1", "new_string": "b2"})]),
+        H.answer("wrote and edited b"),
+    ], "write and edit b")
+    assert rc == 0, f"turn 2: rc={rc} err={s.stderr!r}"
+
+    t2_files = _snapshot_files(s.workspace)
+    saved = s.saved()
+    t2_engine = [dict(m) for m in (saved.get("engine_messages") or [])]
+    t2_chat = [dict(m) for m in (saved.get("chat_messages") or [])]
+
+    rc = s.turn([
+        H.tool_round([_call("read_file", {"path": "a.txt"})]),
+        H.tool_round([_call("edit_file", {"path": "a.txt",
+                                          "old_string": "a1", "new_string": "a2"})]),
+        H.answer("edited a"),
+    ], "edit a")
+    assert rc == 0, f"turn 3: rc={rc} err={s.stderr!r}"
+    return t2_files, t2_engine, t2_chat
+
+
+@pytest.fixture
+def session(monkeypatch, tmp_path):
+    return Session(monkeypatch, tmp_path)
+
+
+def test_branch_starts_a_new_session_at_the_checkpoint_and_copies_the_workspace(session):
+    """``sessions branch SID --at T2.end``: new id, cut conversation, copy
+    restored to T2, original untouched."""
+    t2_files, t2_engine, t2_chat = _three_turns_recording_t2(session)
+    assert t2_files == {"a.txt": b"a1\n", "b.txt": b"b2\n"}, t2_files
+    sid = session.saved()["session_id"]
+    original_files_before = _snapshot_files(session.workspace)
+    assert original_files_before["a.txt"] == b"a2\n", (
+        "the fixture did not leave the turn-3 state in the original")
+    original_journals_before = _snapshot_tree_bytes(
+        [_session_file(sid), *_session_journal_paths(sid)])
+    original_engine_before = [dict(m) for m in session.engine()]
+
+    rc, out, err = session.cli(["sessions", "branch", sid, "--at", "T2.end"])
+    assert rc == 0, f"stdout={out!r} stderr={err!r}"
+
+    branch_dirs = list(session.workspace.parent.glob("ws.branch-*"))
+    assert len(branch_dirs) == 1, f"branch workspaces: {branch_dirs}"
+    new_ws = branch_dirs[0]
+    assert str(new_ws) in out, f"the output does not name the workspace: {out!r}"
+
+    from delfin.agent import session_store as ss
+    rows = ss.list_sessions(limit=50)
+    forked = []
+    for row in rows:
+        rid = row.get("session_id")
+        if rid and rid != sid:
+            data = ss.load_session(rid) or {}
+            if data.get("forked_from") == sid:
+                forked.append((rid, data))
+    assert len(forked) == 1, f"forked sessions: {[(r, d.get('forked_from')) for r, d in forked]}"
+    new_id, new_data = forked[0]
+    assert new_id in out, f"the output does not name the new session: {out!r}"
+    assert Path(new_data.get("workspace") or "") == new_ws
+
+    assert new_data.get("engine_messages") == t2_engine, (
+        "the branched conversation does not end at the checkpoint's rows")
+    assert new_data.get("chat_messages") == t2_chat, (
+        "the branched chat does not end at the checkpoint's rows")
+    assert not (new_data.get("rewind_dropped_engine") or []), (
+        "the branch kept the rows after the checkpoint as dropped history")
+    assert _snapshot_files(new_ws) == t2_files, (
+        "the copied workspace is not the T2 state")
+
+    # The original is untouched: workspace bytes and every journal file.
+    assert _snapshot_files(session.workspace) == original_files_before
+    assert _snapshot_tree_bytes(
+        [_session_file(sid), *_session_journal_paths(sid)]
+    ) == original_journals_before
+    original_after = ss.load_session(sid) or {}
+    assert list(original_after.get("engine_messages") or []) == original_engine_before
+
+
+def test_branch_refuses_over_the_cap_with_the_measured_size_and_copies_nothing(session):
+    """A 201 MiB sparse file in the workspace refuses the branch with the
+    measured size; no copy and no new session is left behind."""
+    from tests.test_a_session_rewinds_to_a_step_with_its_files import _two_turns
+    _two_turns(session, None)
+    sid = session.saved()["session_id"]
+    big_bytes = 201 * 1024 * 1024
+    sparse = session.workspace / "sparse.bin"
+    with open(sparse, "wb") as fh:
+        fh.truncate(big_bytes)
+    total = _apparent_bytes(session.workspace)
+    assert total > 200 * 1024 * 1024
+
+    from delfin.agent import session_store as ss
+    sessions_dir = Path(ss._SESSIONS_DIR)
+    session_files_before = sorted(p.name for p in sessions_dir.glob("*.json"))
+    a_before = (session.workspace / "a.txt").read_bytes()
+    b_before = (session.workspace / "b.txt").read_bytes()
+    engine_before = session.engine()
+
+    rc, out, err = session.cli(["sessions", "branch", sid, "--at", "T1.end"])
+    text = out + err
+    assert rc != 0, f"an over-cap branch must not exit 0: {text!r}"
+    assert "refused" in text.lower(), text
+    assert str(total) in text, f"the refusal does not name the measured size {total}: {text!r}"
+    assert "200" in text, f"the refusal does not name the cap: {text!r}"
+
+    assert list(session.workspace.parent.glob("ws.branch-*")) == []
+    assert sorted(p.name for p in sessions_dir.glob("*.json")) == session_files_before
+    assert (session.workspace / "a.txt").read_bytes() == a_before
+    assert (session.workspace / "b.txt").read_bytes() == b_before
+    assert sparse.stat().st_size == big_bytes
+    original_after = ss.load_session(sid) or {}
+    assert list(original_after.get("engine_messages") or []) == engine_before
+
+
+def test_control_the_checkpoint_index_lists_this_session(session):
+    """The pre-existing index still works on base and branch."""
+    from tests.test_a_session_rewinds_to_a_step_with_its_files import _two_turns
+    _two_turns(session, None)
+    sid = session.saved()["session_id"]
+    rc, out, err = session.cli(["sessions", "checkpoints", sid, "--json"])
+    assert rc == 0, f"stdout={out!r} stderr={err!r}"
+    ids = [row["id"] for row in json.loads(out)]
+    assert "T1.S1" in ids and "T2.end" in ids, ids
