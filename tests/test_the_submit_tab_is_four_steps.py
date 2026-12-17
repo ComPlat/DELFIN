@@ -162,8 +162,8 @@ def test_one_method_one_button_and_only_its_settings(tab):
 
 def test_building_in_the_job_sets_the_converter(tab, monkeypatch):
     refs, _ctx = tab
-    from delfin.dashboard import constructor_preview
-    monkeypatch.setattr(constructor_preview, "_on_login_node", lambda: True)
+    from delfin import hpc_guard
+    monkeypatch.setattr(hpc_guard, "on_login_node", lambda env=None: True)
     refs["build_method"].value = "RXEMBED"
     assert refs["cluster_row"].layout.display == ""
     refs["build_in_job_button"].click()
