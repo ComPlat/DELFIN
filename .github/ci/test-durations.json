@@ -1787,7 +1787,6 @@
   "tests/test_gt1_adversarial_patched_classifier.py": 0.04,
   "tests/test_gt1_existing_branch_switch.py": 0.13,
   "tests/test_guard_disarms_are_local.py": 0.11,
-  "tests/test_guppy_batch.py": 0.02,
   "tests/test_guppy_charge.py": 0.03,
   "tests/test_guppy_dedup.py": 0.02,
   "tests/test_guppy_sampling.py": 0.01,
