@@ -61,6 +61,10 @@ def _add_recall_parser(wsub) -> None:
                         "(default: one measurement, as before); routes to "
                         "delfin/agent/swarm/review_repeats.py and needs "
                         "--check, the same opt-in as the one-shot scorer")
+    w.add_argument("--results", metavar="DIR", default=None,
+                   help="Write one result file per model FAMILY into DIR "
+                        "(recall_<family>.json: recall and its exact 95 %% "
+                        "interval per role); needs --check")
 
 
 def configure_parser(
@@ -462,6 +466,7 @@ def _cmd_wave(args: argparse.Namespace) -> int:
         from .swarm import review_recall
         argv = [*([ "--check"] if args.check else []),
                 *(["--corpus-module", args.corpus_module] if args.corpus_module else []),
+                *(["--results", args.results] if args.results else []),
                 *args.models]
         return review_recall.main(argv)
     if verb == "land-test":
