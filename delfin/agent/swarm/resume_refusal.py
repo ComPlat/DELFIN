@@ -12,8 +12,9 @@ Why a module and not two lines in ``wave.py``: ``swarm/wave.py`` is a
 containment path (``land._GATE_SELF_PATHS``), so a member branch that edits it
 is refused by the gate that would land it. The constant, the classifier and
 the record live here, outside that path, and the same constant is what
-``wave.py``'s refused entry needs -- the exact hunk is in ``scratch/PR.md``
-for the operator, who applies it where a person, not a member, may write.
+``wave.py``'s refused entry needs -- the exact hunk is the tracked fixture
+``tests/fixtures/rrd-wave-drain.patch``, for the operator, who applies it
+where a person, not a member, may write.
 
 What a refusal IS, stated once so every path agrees: an answer that is not a
 launch (``resumed`` falsey), not a wait for room (``queued``) and not an error.
@@ -48,12 +49,14 @@ RESUME_REFUSED = "refused: not resumed"
 EVENT = "resume_refused"
 
 #: Every reason a resume-queue entry may leave the queue with, as ONE closed
-#: set: the drop sites in ``wave._queue_drop`` write from it and the readers
+#: set. The drop sites in ``wave._queue_drop`` write from it and the readers
 #: (``wave status``, ``events.jsonl``) test membership of it, so a site cannot
-#: invent a seventh verdict a reader does not know. ``RESUME_REFUSED`` is the
-#: one this package exists for; the other five name what a refusal is NOT --
-#: a launch, a member that got what the queue wanted, a wait that ended, a
-#: launch that raised.
+#: invent a seventh verdict a reader does not know. Those sites arrive with
+#: ``tests/fixtures/rrd-wave-drain.patch`` (``wave.py`` is a land-gate
+#: self-path and is not edited by this branch); until a person applies it,
+#: ``RESUME_REFUSED`` is the one constant the landed verb path writes, and the
+#: other five are the patch's vocabulary -- a launch, a member that got what
+#: the queue wanted, a wait that ended, a launch that raised.
 RESUME_LAUNCHED = "launched"
 RESUME_MEMBER_GONE = "the member is gone"
 RESUME_SUPERSEDED = "started meanwhile"

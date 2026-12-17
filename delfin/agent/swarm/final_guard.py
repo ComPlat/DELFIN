@@ -59,7 +59,8 @@ def undelivered(run: str, tid: str, why: str) -> dict:
     not cleared by a launch (a queued resume clears it at the request too, by
     design). The verb records a refusal as ``resume_refusal.RESUME_REFUSED``
     (``mcp_server.h_resume``); a stage's own ``wave.resume`` records it only
-    for the roster, and only with the operator's ``wave.py`` patch. The same
+    for the roster, and only with the operator's ``wave.py`` patch
+    (``tests/fixtures/rrd-wave-drain.patch``). The same
     hold shape as ``_endpoint_failed`` and ``_no_deliverable``; it differs in
     owning the endings THOSE deliberately leave alone: an error after tool
     calls, and any final path reached after the stage's own flow (asked /
