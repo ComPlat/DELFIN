@@ -334,14 +334,7 @@ _BASELINE_TOKENS = 11_422
 #        ..." sentence.
 # Measured: `tool_schema_token_report()["total_tokens"]` == 12_080 at this
 # commit, with `PYTHONPATH` naming this tree.
-# 12_080 -> 12_162 (2026-12-16, +84 measured): web search as other agents
-# take it. web_search gains allowed_domains, blocked_domains and mode
-# (standard / extended) and one sentence -- read the best hits with
-# web_fetch, end with a Sources list; web_fetch gains `question` (only the
-# passages answering it) and says it reads PDFs. Each is a parameter an
-# agent needs to search the way other agents do; the
-# sentence is the citation duty, which a model left uninstructed skips.
-_TOKEN_BUDGET = 12_162
+_TOKEN_BUDGET = 12_080
 
 #: What actually rides on every request once the cold schemas are
 #: deferred: the hot set plus the always-sent name listing. Measured
@@ -356,12 +349,7 @@ _TOKEN_BUDGET = 12_162
 #: calc_summary, read_section, list_docs and list_sections. The default
 #: context measures the CHEMISTRY workspace, the larger surface, so the
 #: ceiling holds for both; a coding workspace still ships 4,388.
-#:
-#: 5,038 -> 5,069 (2026-12-16, +31 measured on top of the 4,985 shipped
-#: before): web_search and web_fetch are hot, so the search parameters
-#: above ride on every request. Not deferred: a model that has to describe
-#: web_search before it can name a domain will not name one.
-_SHIPPED_BUDGET = 5_069
+_SHIPPED_BUDGET = 5_038
 # Capability added after the compaction was measured. The diet ratchet
 # below applies to the surface the diet was measured on — new tools have
 # to justify their own cost (the per-tool cap and the budget above), but
@@ -483,12 +471,7 @@ def test_tool_schema_is_at_least_35_percent_below_baseline():
     # it by 1 token. This is the third raise in the same 9-token class; the
     # ratchet's job is unchanged (the catalogue stays 34.8 % below the
     # baseline), and the next addition must measure itself too.
-    # 0.6525 -> 0.6596 (2026-12-16): web_search and web_fetch are in the
-    # compacted surface, and their search parameters (allowed/blocked
-    # domains, mode, question, the Sources sentence -- see _TOKEN_BUDGET)
-    # measure 7,533 / 11,422 = 0.65952. Still 34.0 % below the baseline;
-    # the next addition measures itself too.
-    assert total <= _BASELINE_TOKENS * 0.6596, (
+    assert total <= _BASELINE_TOKENS * 0.6525, (
         f"{total} tokens (excluding tools added after the compaction) is "
         f"only {100 * (1 - total / _BASELINE_TOKENS):.1f}% below the "
         f"{_BASELINE_TOKENS}-token baseline")

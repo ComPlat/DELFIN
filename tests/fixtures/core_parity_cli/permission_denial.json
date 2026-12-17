@@ -109,7 +109,7 @@
         "include_usage": true
       },
       "tool_count": 27,
-      "tools_sha256": "92f082d295c9cfa2a38d3afd0963fb3f2e3a491d6891b76bea33badd320852a1"
+      "tools_sha256": "b72eb06fa4f47961ef4477532be308f07bb724973189401c15d3ac5f9a6e2301"
     },
     {
       "max_tokens": 32768,
@@ -148,7 +148,7 @@
         "include_usage": true
       },
       "tool_count": 27,
-      "tools_sha256": "92f082d295c9cfa2a38d3afd0963fb3f2e3a491d6891b76bea33badd320852a1"
+      "tools_sha256": "b72eb06fa4f47961ef4477532be308f07bb724973189401c15d3ac5f9a6e2301"
     }
   ],
   "returncode": 5,
@@ -176,6 +176,6 @@
     }
   ],
   "tool_surfaces": {
-    "92f082d295c9cfa2a38d3afd0963fb3f2e3a491d6891b76bea33badd320852a1": "<tool-surface: tool_surfaces/<digest>.json>"
+    "b72eb06fa4f47961ef4477532be308f07bb724973189401c15d3ac5f9a6e2301": "<tool-surface: tool_surfaces/<digest>.json>"
   }
 }

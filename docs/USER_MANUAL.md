@@ -1356,17 +1356,20 @@ User settings are stored in `~/.delfin_settings.json` (outside the git repo, not
 - **Tavily key:** free, 1,000 searches a month, no card (app.tavily.com).
   **Brave key:** a monthly credit (api-dashboard.search.brave.com). Keys go to
   the credential store and are never shown again.
-- **SearXNG:** the address of a SearXNG instance with its JSON output on.
+- **SearXNG:** the address of a SearXNG instance with its JSON output on. A
+  localhost or private-network address is refused at Save: every search is
+  checked against the network deny-list, so such an instance is never asked.
 - **Keyless metasearch (DDGS):** Bing, Brave, DuckDuckGo, Mojeek and Wikipedia
   without a key; needs `pip install "delfin-complat[web]"` and stays off until
   switched on here.
+- **Deeper search:** the engine's deeper mode (Tavily's advanced search,
+  Brave's extra snippets), and Europe PMC and arXiv asked beside it, for every
+  search. Slower; off by default.
 - **Test search** asks one public question and says which engine answered.
 
 Whatever is set up, private parts of a question (paths, sample codes, host
 names) are removed before any engine is asked. The agent can limit a search to
-some domains or leave some out, ask for a deeper search (`mode="extended"`,
-which adds Europe PMC and arXiv), read PDFs with `web_fetch`, and give
-`web_fetch` a question to get only the passages that answer it.
+some domains or leave some out, and read PDFs with `web_fetch`.
 
 ### Setup buttons
 

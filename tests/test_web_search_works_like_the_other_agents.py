@@ -2,17 +2,17 @@
 
 Agents commonly take a chain of search backends -- Tavily, Brave, SearXNG,
 the keyless DDGS -- and the first one that is set up answers; their search
-takes allowed / blocked domains, and their fetch takes a question and
-returns what answers it. These tests hold DELFIN to that:
+takes allowed / blocked domains, and their fetch reads PDFs. These tests
+hold DELFIN to that:
 
 * the engine order of ``auto``, a named engine, and the built-in reader;
 * Tavily is asked with its key in the header and the person's domains;
-* allowed / blocked domains and ``mode="extended"`` reach the result, and a
-  filtered search does not answer an unfiltered one from the cache;
+* allowed / blocked domains and the "Deeper search" setting reach the
+  result, and a filtered search does not answer an unfiltered one from the
+  cache;
 * DDGS runs only when the person switched the metasearch on (an installed
   package is not consent -- ``search_sources.metasearch_enabled``);
-* ``web_fetch`` reads a PDF and, with a question, returns the passage that
-  answers it instead of the page's head;
+* ``web_fetch`` reads a PDF, within a CPU-time cap;
 * the Settings tab has the section, and a stored key leaves no trace in it.
 """
 from __future__ import annotations
@@ -39,9 +39,9 @@ def _creds(monkeypatch, **values):
     monkeypatch.setattr(W, "_credential", lambda name: values.get(name, ""))
 
 
-def _choose(monkeypatch, backend="auto", searxng_url="", ddgs=False):
+def _choose(monkeypatch, backend="auto", searxng_url="", ddgs=False, deep=False):
     monkeypatch.setattr(B, "settings", lambda: {
-        "backend": backend, "searxng_url": searxng_url, "ddgs": ddgs})
+        "backend": backend, "searxng_url": searxng_url, "ddgs": ddgs, "deep": deep})
 
 
 # -- which engine is asked ----------------------------------------------------
@@ -110,16 +110,16 @@ def test_tavily_answers_with_its_key_and_long_passages(monkeypatch):
     assert len(hit["snippet"]) > 300 and hit["date"] == "2025-03-01"
 
 
-def test_domains_and_extended_mode_reach_the_engine_and_the_result(monkeypatch):
+def test_domains_and_the_deeper_search_reach_the_engine_and_the_result(monkeypatch):
     _creds(monkeypatch, TAVILY_API_KEY="tvly-x")
-    _choose(monkeypatch)
+    _choose(monkeypatch, deep=True)
     sent = _tavily(monkeypatch, [
         {"title": "a", "url": "https://www.faccts.de/docs/a", "content": "x"},
         {"title": "b", "url": "https://forum.example.org/b", "content": "y"}])
     monkeypatch.setattr(B, "scholarly_hits", lambda q, m, t: [
         {"title": "A paper", "url": "https://doi.org/10.1/x", "snippet": "2024", "index": "arxiv"}])
     out = W.web_search("ORCA TDDFT", allowed_domains=["https://www.faccts.de/x"],
-                       blocked_domains="forum.example.org", mode="extended")
+                       blocked_domains="forum.example.org")
     payload = sent[0]["payload"]
     assert payload["include_domains"] == ["faccts.de"]
     assert payload["exclude_domains"] == ["forum.example.org"]
@@ -127,7 +127,7 @@ def test_domains_and_extended_mode_reach_the_engine_and_the_result(monkeypatch):
     urls = [r["url"] for r in out["results"]]
     assert "https://forum.example.org/b" not in urls
     assert "https://doi.org/10.1/x" in urls
-    assert out["mode"] == "extended"
+    assert out["deep"] is True
     assert out["domains"] == {"allowed": ["faccts.de"], "blocked": ["forum.example.org"]}
 
 
@@ -262,7 +262,7 @@ def _call(tool: str, arguments: dict) -> dict:
     return json.loads(text[text.index("{"):text.rindex("}") + 1])
 
 
-def test_the_tool_call_hands_domains_and_mode_to_the_search(monkeypatch):
+def test_the_tool_call_hands_the_domains_to_the_search(monkeypatch):
     _creds(monkeypatch, TAVILY_API_KEY="tvly-x")
     _choose(monkeypatch)
     sent = _tavily(monkeypatch, [
@@ -273,37 +273,28 @@ def test_the_tool_call_hands_domains_and_mode_to_the_search(monkeypatch):
         {"title": "A paper", "url": "https://a.example.org/paper", "snippet": "2024",
          "index": "arxiv"}])
     plain = _call("web_search", {"query": "same words"})
-    assert len(plain["results"]) == 3 and "mode" not in plain
-    asked = _call("web_search", {"query": "same words", "mode": "extended",
+    assert len(plain["results"]) == 3 and "deep" not in plain
+    asked = _call("web_search", {"query": "same words",
                                  "allowed_domains": ["a.example.org"],
                                  "blocked_domains": ["bad.a.example.org"]})
-    assert sent[1]["payload"]["search_depth"] == "advanced"
+    assert sent[1]["payload"]["search_depth"] == "basic"
     assert sent[1]["payload"]["include_domains"] == ["a.example.org"]
-    assert [r["url"] for r in asked["results"]] == [
-        "https://docs.a.example.org/1", "https://a.example.org/paper"]
-    assert asked["mode"] == "extended"
+    assert [r["url"] for r in asked["results"]] == ["https://docs.a.example.org/1"]
+    _choose(monkeypatch, deep=True)
+    deep = _call("web_search", {"query": "other words",
+                                "allowed_domains": ["a.example.org"]})
+    assert sent[2]["payload"]["search_depth"] == "advanced"
+    assert [r["url"] for r in deep["results"]] == [
+        "https://docs.a.example.org/1", "https://bad.a.example.org/3",
+        "https://a.example.org/paper"]
+    _choose(monkeypatch)
     blocked = _call("web_search", {"query": "same words",
                                    "blocked_domains": ["b.example.org"]})
     assert [r["url"] for r in blocked["results"]] == [
         "https://docs.a.example.org/1", "https://bad.a.example.org/3"]
 
 
-def test_the_tool_call_hands_the_question_to_the_fetch(monkeypatch):
-    filler = "".join(f"<p>Chapter {i}: convergence thresholds of section {i}.</p>"
-                     for i in range(1500))
-    page = ("<html><body>" + filler + "<p>The NRoots keyword sets how many excited "
-            "states are computed.</p>" + filler + "</body></html>").encode()
-    monkeypatch.setattr(W, "_check_url", lambda url: None)
-    monkeypatch.setattr(W, "_fetch_bytes", lambda url, t, **k: (page, "text/html"))
-    whole = _call("web_fetch", {"url": "https://example.org/manual"})
-    asked = _call("web_fetch", {"url": "https://example.org/manual",
-                                "question": "how many excited states does NRoots compute"})
-    assert "NRoots keyword" not in whole["text"] and "focus" not in whole
-    assert "NRoots keyword sets how many" in asked["text"]
-    assert asked["focus"]["matched"] is True
-
-
-# -- web_fetch: PDFs and a question ------------------------------------------
+# -- web_fetch: PDFs -------------------------------------------------------------
 
 def _pdf(text: str) -> bytes:
     """A one-page PDF whose text layer says *text*."""
@@ -352,30 +343,142 @@ def test_a_pdf_without_the_reader_says_how_to_get_it(monkeypatch):
     assert not text and "pypdf" in error and "pip install" in error
 
 
-def test_a_question_keeps_the_passage_that_answers_it(monkeypatch):
-    filler = "".join(f"<p>Chapter {i}: geometry optimisation details and convergence "
-                     f"thresholds of section {i}.</p>" for i in range(600))
-    page = ("<html><body>" + filler
-            + "<p>The NRoots keyword in the TDDFT block sets how many excited "
-              "states are computed.</p>" + filler + "</body></html>").encode()
+def test_a_pdf_is_read_only_as_long_as_its_cpu_time_allows(monkeypatch):
+    pytest.importorskip("pypdf")
+    import pypdf
+    calls = []
+
+    class Page:
+        def extract_text(self):
+            calls.append(1)
+            return f"text of page {len(calls)}"
+
+    class Reader:
+        def __init__(self, stream):
+            self.pages = [Page() for _ in range(10)]
+    monkeypatch.setattr(pypdf, "PdfReader", Reader)
+    clock = iter(range(0, 1000, 8))  # every page costs 8 CPU seconds
+    monkeypatch.setattr(page_text.time, "thread_time", lambda: next(clock))
+    text, error = page_text.pdf_text(b"%PDF-1.4")
+    assert not error and len(calls) == 2
+    assert "[... read the first 2 of 10 pages]" in text
+
+
+# -- what leaves for the scholarly indexes and the engines ----------------------
+
+class _Index:
+    def __init__(self, asked):
+        self.asked = asked
+
+    def search(self, query, max_results=10, timeout_s=10):
+        self.asked.append(query)
+        return [{"title": "A paper", "url": "https://arxiv.org/abs/1", "year": 2024}]
+
+
+def _spy_indexes(monkeypatch) -> list:
+    from delfin.agent import scholarly_sources
+    asked: list = []
+    monkeypatch.setattr(scholarly_sources, "SOURCES",
+                        {"europe_pmc": _Index(asked), "arxiv": _Index(asked)})
+    return asked
+
+
+def test_a_deep_search_asks_the_indexes_only_the_public_words(monkeypatch):
+    _creds(monkeypatch, TAVILY_API_KEY="tvly-x")
+    _choose(monkeypatch, deep=True)
+    _tavily(monkeypatch, [{"title": "t", "url": "https://x.org/", "content": "c"}])
+    asked = _spy_indexes(monkeypatch)
+    out = W.web_search("B3LYP energy for sample DX-4471 in /home/alice/secret/run.out")
+    assert asked and out["deep"] is True
+    for query in asked:
+        assert "DX-4471" not in query and "/home/alice" not in query
+        assert "B3LYP" in query
+
+
+def test_a_deep_search_with_nothing_public_asks_no_index(monkeypatch):
+    _creds(monkeypatch, TAVILY_API_KEY="tvly-x")
+    _choose(monkeypatch, deep=True)
+    sent = _tavily(monkeypatch, [])
+    asked = _spy_indexes(monkeypatch)
+    out = W.web_search("/home/alice/projects/secret_batch_DX-4471/run.out")
+    assert sent == [] and asked == []
+    assert out["results"] == [] and "nothing public" in out["error"]
+
+
+def test_a_deep_search_asks_no_index_when_the_redaction_failed(monkeypatch):
+    from delfin.agent import search_sources
+
+    def broken(query):
+        raise search_sources.RedactionFailed("identity pass failed")
+    monkeypatch.setattr(search_sources, "public_query", broken)
+    _choose(monkeypatch, deep=True)
+    asked = _spy_indexes(monkeypatch)
+    search = B.with_options(lambda query, **kwargs: {"query": query, "results": []})
+    out = search("B3LYP energy")
+    assert asked == [] and out["results"] == []
+
+
+def test_google_is_asked_with_its_key_in_a_header_not_in_the_url(monkeypatch):
+    key = "google-key-held-by-delfin-0123456"
+    monkeypatch.setattr(W, "_known_secret_values", lambda: [key])
+    _creds(monkeypatch, GOOGLE_CSE_API_KEY=key, GOOGLE_CSE_CX="cx-1")
+    seen = {}
+
+    def fake_fetch(url, timeout_s, want_status=False, headers=None):
+        seen["url"], seen["headers"] = url, headers
+        return (json.dumps({"items": [{"title": "t", "link": "https://x.org/",
+                                       "snippet": "s"}]}).encode(), "application/json")
+    monkeypatch.setattr(W, "_fetch_bytes", fake_fetch)
+    monkeypatch.setattr(W.socket, "getaddrinfo",
+                        lambda *a, **k: [(2, 1, 6, "", ("142.250.0.1", 0))])
+    hits = B.google_cse_search("ORCA TDDFT", 5, 5)
+    assert [h["url"] for h in hits] == ["https://x.org/"]
+    assert key not in seen["url"] and seen["headers"]["X-Goog-Api-Key"] == key
+
+
+@pytest.mark.parametrize("address", ["http://localhost:8888", "http://192.168.1.20",
+                                     "http://127.0.0.1:8080/"])
+def test_a_searxng_address_no_search_can_reach_is_refused_when_saved(tmp_path, address):
+    with pytest.raises(ValueError, match="cannot reach"):
+        B.save(searxng_url=address)
+    assert B.settings()["searxng_url"] == ""
+
+
+@pytest.mark.parametrize("url", [
+    "https://example.org/redirect?to=//evil.example/x",
+    "https://example.org/redirect?to=%2F%2Fevil.example%2Fx",
+    "https://example.org/r#//evil.example",
+])
+def test_a_scheme_relative_target_is_a_host_the_lists_see(url):
+    assert not B.passes(url, include=("example.org",))
+    assert not B.passes(url, exclude=("evil.example",))
+
+
+def test_a_redirect_to_another_host_carries_no_key(monkeypatch):
+    import urllib.request
     monkeypatch.setattr(W, "_check_url", lambda url: None)
-    monkeypatch.setattr(W, "_fetch_bytes", lambda url, t, **k: (page, "text/html"))
-    whole = W.web_fetch("https://example.org/manual")
-    asked = W.web_fetch("https://example.org/manual",
-                        question="how many excited states does NRoots TDDFT compute")
-    assert "NRoots keyword" not in whole["text"][:5000]
-    assert "NRoots keyword in the TDDFT block" in asked["text"]
-    assert len(asked["text"]) <= page_text.FOCUS_CHARS
-    assert asked["focus"]["matched"] is True
+    handler = W._GuardedRedirectHandler()
+    req = urllib.request.Request("https://api.search.example/q", headers={
+        "User-Agent": "DELFIN", "Accept": "application/json",
+        "X-Subscription-Token": "k1", "Authorization": "Bearer k2",
+        "X-Goog-Api-Key": "k3"})
+    same = handler.redirect_request(req, None, 302, "Found", {}, "https://api.search.example/r")
+    assert same.headers.get("Authorization") == "Bearer k2"
+    other = handler.redirect_request(req, None, 302, "Found", {}, "https://example.org/r")
+    assert {k.lower() for k in other.headers} == {"user-agent", "accept"}
 
 
 # -- the Settings tab ---------------------------------------------------------
 
 def test_the_settings_choice_is_stored_and_read_back(monkeypatch, tmp_path):
-    assert B.settings() == {"backend": "auto", "searxng_url": "", "ddgs": False}
-    B.save(backend="searxng", searxng_url="https://searx.example.org/", ddgs=True)
+    monkeypatch.setattr(W, "_check_url", lambda url: None)
+    assert B.settings() == {"backend": "auto", "searxng_url": "", "ddgs": False,
+                            "deep": False}
+    B.save(backend="searxng", searxng_url="https://searx.example.org/", ddgs=True,
+           deep=True)
     assert B.settings() == {"backend": "searxng",
-                            "searxng_url": "https://searx.example.org", "ddgs": True}
+                            "searxng_url": "https://searx.example.org", "ddgs": True,
+                            "deep": True}
     stored = json.loads((tmp_path / ".delfin_settings.json").read_text())
     assert stored["agent"]["web_search_backend"] == "searxng"
     with pytest.raises(ValueError):

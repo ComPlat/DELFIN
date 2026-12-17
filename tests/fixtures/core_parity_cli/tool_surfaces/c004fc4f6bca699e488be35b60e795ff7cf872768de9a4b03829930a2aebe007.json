@@ -368,7 +368,7 @@
   },
   {
     "function": {
-      "description": "Web search; returns {title, url, snippet}. Only for facts not in the codebase or the indexed docs — search those first. Read the best hits with web_fetch; end with a Sources list.",
+      "description": "Web search for facts not in the codebase or indexed docs.",
       "name": "web_search",
       "parameters": {
         "properties": {
@@ -387,13 +387,6 @@
           "max_results": {
             "type": "integer"
           },
-          "mode": {
-            "enum": [
-              "standard",
-              "extended"
-            ],
-            "type": "string"
-          },
           "query": {
             "type": "string"
           }
@@ -408,14 +401,10 @@
   },
   {
     "function": {
-      "description": "Fetch one URL as plain text (HTML stripped, PDFs read). Binaries are refused; localhost, RFC1918 and *.internal hosts are blocked. 50k char cap.",
+      "description": "One URL as text (HTML stripped, PDFs read); localhost, RFC1918, *.internal blocked.",
       "name": "web_fetch",
       "parameters": {
         "properties": {
-          "question": {
-            "description": "return only passages answering it",
-            "type": "string"
-          },
           "timeout_s": {
             "type": "integer"
           },

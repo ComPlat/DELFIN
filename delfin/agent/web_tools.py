@@ -405,7 +405,26 @@ class _GuardedRedirectHandler(urllib.request.HTTPRedirectHandler):
         if err is not None:
             raise urllib.error.HTTPError(
                 newurl, code, f"blocked redirect target: {err}", headers, fp)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and _host_of(newurl) != _host_of(req.full_url):
+            # urllib copies every request header onto the redirect; a search
+            # engine's key (Authorization, X-Subscription-Token, ...) must
+            # not reach another host. Only the plain request headers go on.
+            for name in list(new.headers):
+                if name.lower() not in _HEADERS_KEPT_ACROSS_HOSTS:
+                    del new.headers[name]
+        return new
+
+
+#: The request headers a redirect to another host keeps: none carries a key.
+_HEADERS_KEPT_ACROSS_HOSTS = frozenset({"user-agent", "accept", "accept-language"})
+
+
+def _host_of(url: str) -> str:
+    try:
+        return (urllib.parse.urlparse(url).hostname or "").rstrip(".").lower()
+    except ValueError:
+        return ""
 
 
 def _ip_refusal(ip_str: str, host: str) -> str | None:
@@ -660,8 +679,7 @@ def _from_section(body: bytes, fragment: str) -> tuple[bytes, bool | None]:
 _STRUCTURED_TEXT = re.compile(
     r"^application/(?:json|xml|x-ndjson|[\w.-]+\+(?:json|xml))(?:\s*;|\s*$)")
 
-def web_fetch(url: str, *, timeout_s: int = _DEFAULT_TIMEOUT_S,
-              question: str = "") -> dict:
+def web_fetch(url: str, *, timeout_s: int = _DEFAULT_TIMEOUT_S) -> dict:
     """Download a URL, return text + metadata.
 
     Returns ``{"url", "status", "content_type", "text", "truncated"}``
@@ -676,8 +694,7 @@ def web_fetch(url: str, *, timeout_s: int = _DEFAULT_TIMEOUT_S,
     found: ``True``, ``False`` (the page has no such anchor, so the whole
     page is read as before), or ``None`` when the URL had no anchor.
 
-    A PDF is read to text (``page_text``). A ``question`` keeps the passages
-    that answer it instead of the page's first 50,000 characters.
+    A PDF is read to text (``page_text``).
     """
     err = _check_url(url)
     if err:
@@ -692,7 +709,7 @@ def web_fetch(url: str, *, timeout_s: int = _DEFAULT_TIMEOUT_S,
         return {"error": f"fetch failed: {exc}", "url": url}
 
     if _page_text.is_pdf(ctype, body):
-        return _page_text.pdf_result(url, body, ctype, question)
+        return _page_text.pdf_result(url, body, ctype)
     truncated = len(body) > _MAX_BYTES
     if truncated:
         body = body[:_MAX_BYTES]
@@ -727,7 +744,7 @@ def web_fetch(url: str, *, timeout_s: int = _DEFAULT_TIMEOUT_S,
            "truncated": truncated, "bytes": fetched_bytes}
     if section is not None:
         out["section"] = section
-    return _page_text.answer(out, question)
+    return _page_text.capped(out)
 
 
 # ---------------------------------------------------------------------------
