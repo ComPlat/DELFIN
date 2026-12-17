@@ -305,6 +305,14 @@ def _functional_vocabulary() -> tuple:
 
     return ORCA_FUNCTIONALS
 
+
+def _is_composite(functional: str) -> bool:
+    """Whether DELFIN treats *functional* as a composite that defines its own
+    basis and dispersion (``delfin/tools/_science.py:_COMPOSITE_METHODS``)."""
+    from delfin.tools._science import _COMPOSITE_METHODS
+
+    return str(functional or "").strip().lower() in _COMPOSITE_METHODS
+
 _TADF_MARKERS = ("tadf", "delta e_st", "delta e st", "δe_st", "δest", "s1-t1")
 _IMAG_MARKERS = ("imaginary", "saddle")
 _SPIN_QUESTION = ("which spin", "spin state", "spin states", "ground state",
@@ -372,6 +380,16 @@ def _control_values(request: str, spec: Dict[str, Any]) -> Dict[str, Any]:
         values["functional"] = functional
     if basis:
         values["main_basisset"] = basis
+
+    # A composite (-3c) defines its own basis AND its own dispersion, fitted to
+    # that one method (delfin/tools/_science.py:_COMPOSITE_METHODS,
+    # docs/physical_realism.md:19-20). DELFIN's validator already says so
+    # (control_validator.py:1707) but only as a log warning, so a draft that
+    # adds D4 on top of one validates cleanly and silently double-corrects.
+    # Only the value the DRAFT would have contributed is dropped: a dispersion
+    # the chemist wrote is theirs, and stays.
+    if functional and _is_composite(functional) and "D4" not in request.upper().split():
+        values["disp_corr"] = ""
 
     # Workflow engine: the spin question is OCCUPIER's; a redox series is
     # OCCUPIER's when a transition metal carries the spin, classic otherwise.
