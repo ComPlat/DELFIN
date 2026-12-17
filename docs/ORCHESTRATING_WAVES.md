@@ -37,6 +37,8 @@ Settings (`agent.swarm` in the DELFIN settings):
 | `member_cpu`, `member_memory`, `member_tasks` | each member's scope ceilings | 200 %, 6G, 1024 |
 | `git_identity` | `{"name", "email"}` every landed commit must carry | the swarm job identity |
 | `test_python` | interpreter a landed branch's tests run on | this one |
+| `test_python_by_repo` | `{repository path: interpreter}`: the interpreter for the worktrees of one repository | `test_python` |
+| `test_env_by_repo` | `{repository path: {VAR: value}}`: variables the caged land tests of that repository's worktrees get, and no other repository's. Names match `^[A-Z_][A-Z0-9_]*$`; PATH, PYTHON\*, LD_\*, HOME, XDG_\*, GIT_\*, BASH_ENV, ENV, the temp directories and any name holding KEY, TOKEN, SECRET or PASSWORD are refused (the tests are then not run). A value that is an absolute path must exist and is bound into the cage read-only (a program with its environment's prefix) | none |
 | `github_repo`, `land_base` | where PRs are opened | the repository's own, `main` |
 | `rework_roster` | the models a rework wave runs on: `arms` (a list, default two from the roles), `integrator`, `lander`, `reviewer`, `fixer`, each `{provider, model}` | none; a rework wave is refused until this is set. The reviewer's model family must be known and differ from every author's (arms, integrator, lander, fixer) |
 | `rework_repo` | the repository the tick starts a rework wave in (the tick's own working directory is never used) | none; the tick starts no rework wave until this is set |

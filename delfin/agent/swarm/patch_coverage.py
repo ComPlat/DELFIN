@@ -37,6 +37,7 @@ Mechanics, inside the land stage's existing cage discipline:
 from __future__ import annotations
 
 import errno
+import functools
 import json
 import os
 import re
@@ -407,7 +408,8 @@ def measure(wt: Path, base: str, *, timeout: int = 3600) -> tuple[str, str]:
     try:
         cov, why = coverage_report(wt, tests, report_dir=report_dir,
                                    timeout=timeout,
-                                   run_branch_code=_land.run_branch_code,
+                                   run_branch_code=functools.partial(
+                                       _land.run_branch_code, **_land.test_cage(wt)),
                                    python=_land.test_python(wt))
         parsed = (None if cov is None
                   else report_block(uncovered_changed_lines(changed, cov),
