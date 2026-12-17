@@ -29,14 +29,26 @@ def _default_config_path() -> Path:
     return Path.home() / ".delfin" / "bench_arms.json"
 
 
-def configure_parser(parser: argparse.ArgumentParser
+def configure_parser(arms_parser: argparse.ArgumentParser
                      ) -> argparse.ArgumentParser:
-    """Give *parser* the ``arms`` verbs and route them to :func:`run_args`.
+    """Give *arms_parser* (the ``bench arms`` subparser) its verbs and
+    route them to :func:`run_args`.
 
-    cli.py calls this on a subparser of its ``bench`` subcommand, so the
-    flags are parsed by argparse itself and the handler receives a
-    Namespace -- the same wiring as the ``swarm`` verb (cli_swarm).
+    cli.py calls this on the ``arms`` subparser of its ``bench``
+    subcommand, so the flags are parsed by argparse itself and the
+    handler receives a Namespace -- the same wiring as the ``swarm``
+    verb (cli_swarm). The inner ``run``/``summary`` subparsers write the
+    verb into ``bench_action``, overwriting the outer subcommand name;
+    ``set_defaults(func=run_args)`` likewise overrides ``cmd_bench``, so
+    ``delfin-agent bench arms run`` reaches THIS handler, not the LLM
+    benchmark one.
     """
+    parser = arms_parser
+    parser.description = (
+        "Run one task set through several agent arms -- an external "
+        "agent command from a local untracked config, and the plain "
+        "tool-calling baseline on DELFIN's provider path -- graded by "
+        "the same fixed graders.")
     sub = parser.add_subparsers(dest="bench_action", required=True)
 
     run = sub.add_parser(
