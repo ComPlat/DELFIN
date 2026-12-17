@@ -1,8 +1,8 @@
 # C4: interactive friction per permission mode, as a rate per 100 tool calls — first record
 
-Measured 2026-12-17 at commits `adda734be` (per-mode rates) and `c912100ba`
+Measured 2026-12-17 at commits `3e19f8106` (per-mode rates) and `ea44c3441`
 (the `log_files` count and the absent-store line), on the swarm host (a
-container under the agent cage), and re-measured on `c912100ba` with the
+container under the agent cage), and re-measured on `ea44c3441` with the
 same numbers. The report is `delfin.agent.friction_report` (`per_mode` and
 `log_files` fields and their text lines), reached through the product entry
 point `delfin.agent.cli.main(["friction", "--since", "7d", "--json"])`.
