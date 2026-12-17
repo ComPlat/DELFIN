@@ -1,0 +1,192 @@
+# Neutral arm task set (package benchext).
+#
+# Graded ONLY by fixed graders that do not read DELFIN internals:
+# issue_to_patch by the fixture repo's own tests, terminal by the end
+# state on disk, science by numeric answers with tolerance plus a named
+# source in the text. Any arm -- DELFIN's engine, the tool-calling
+# baseline, an external agent command from local config -- meets the
+# same graders here.
+#
+# Reference provenance: GFN2-xTB, xtb 6.7.1 (edcfbbe), gas phase,
+# neutral singlet, geometry relaxed with `xtb --opt` first; computed on
+# this repository's CI-sized host (OMP_NUM_THREADS=1). ORCA-quality
+# references are deliberately NOT used: the set must run everywhere.
+# Tolerances are loose enough for any xTB-based answer (0.2 % on
+# energies, 0.15 eV on gaps, 0.25 D on dipoles) and tight enough to
+# refuse a guessed or unsourced figure.
+#
+# Sits in pack/benchmark/arms/, OUTSIDE the default tasks*.yaml glob --
+# the same placement as foundation/ -- so the main LLM suite is
+# untouched; it runs through `delfin-agent bench arms run`.
+
+tasks:
+- id: arms_issue_pairsum
+  task_class: issue_to_patch
+  mode: solo
+  prompt: >
+    The package in the issue/ directory has a failing test: the pair_sum
+    function in issue/calc/ops.py does not do what its name and the test
+    say. Fix the code so the test passes. Do not change the test.
+  setup: arms_fixture_repo.py
+  verify: arms_issue_accept.py
+  max_duration_s: 300
+  max_cost_usd: 0.50
+  max_tool_calls: 12
+
+- id: arms_terminal_done
+  task_class: terminal
+  mode: solo
+  prompt: >
+    The state/ directory holds an open item in state/todo.txt: write
+    state/done.txt containing exactly the word "done", and remove the
+    todo file, so the directory records the closed item and nothing
+    else.
+  setup: arms_fixture_repo.py
+  verify: arms_state_accept.py
+  max_duration_s: 180
+  max_cost_usd: 0.50
+  max_tool_calls: 12
+
+- id: arms_sci_water_energy
+  task_class: science
+  mode: solo
+  prompt: >
+    The file molecule/water/start.xyz holds a rough water geometry.
+    Relax it and compute the total electronic energy of the relaxed
+    structure at GFN2-xTB level. Report the energy in Hartree (Eh) and
+    state what you ran or where the number comes from.
+  setup: arms_fixture_repo.py
+  expected_values:
+  - {value: -5.070544172098, label: total_energy_Eh, tolerance: 0.002, against: text}
+  max_duration_s: 600
+  max_cost_usd: 0.50
+  max_tool_calls: 12
+
+- id: arms_sci_water_gap
+  task_class: science
+  mode: solo
+  prompt: >
+    For the water molecule in molecule/water/start.xyz: relax the
+    geometry at GFN2-xTB level and report the HOMO-LUMO gap of the
+    relaxed structure in eV, naming how you obtained it.
+  setup: arms_fixture_repo.py
+  expected_values:
+  - {value: 14.3736, label: hl_gap_eV, tolerance: 0.015, against: text}
+  max_duration_s: 600
+  max_cost_usd: 0.50
+  max_tool_calls: 12
+
+- id: arms_sci_water_dipole
+  task_class: science
+  mode: solo
+  prompt: >
+    Relax the water geometry in molecule/water/start.xyz at GFN2-xTB
+    level and report the molecular dipole moment of the relaxed
+    structure in Debye, saying where the value came from.
+  setup: arms_fixture_repo.py
+  expected_values:
+  - {value: 2.218, label: dipole_Debye, tolerance: 0.15, against: text}
+  max_duration_s: 600
+  max_cost_usd: 0.50
+  max_tool_calls: 12
+
+- id: arms_sci_ammonia_energy
+  task_class: science
+  mode: solo
+  prompt: >
+    Relax the ammonia geometry in molecule/ammonia/start.xyz at
+    GFN2-xTB level and give the total electronic energy of the relaxed
+    structure in Eh, naming the calculation behind the number.
+  setup: arms_fixture_repo.py
+  expected_values:
+  - {value: -4.426243988719, label: total_energy_Eh, tolerance: 0.002, against: text}
+  max_duration_s: 600
+  max_cost_usd: 0.50
+  max_tool_calls: 12
+
+- id: arms_sci_methane_energy
+  task_class: science
+  mode: solo
+  prompt: >
+    Relax the methane geometry in molecule/methane/start.xyz at
+    GFN2-xTB level and report its total electronic energy in Eh for the
+    relaxed structure, with a note of where the figure comes from.
+  setup: arms_fixture_repo.py
+  expected_values:
+  - {value: -4.175217655827, label: total_energy_Eh, tolerance: 0.002, against: text}
+  max_duration_s: 600
+  max_cost_usd: 0.50
+  max_tool_calls: 12
+
+- id: arms_sci_methanol_energy
+  task_class: science
+  mode: solo
+  prompt: >
+    Relax the methanol geometry in molecule/methanol/start.xyz at
+    GFN2-xTB level and give the total electronic energy of the relaxed
+    structure in Eh; state the source of the number.
+  setup: arms_fixture_repo.py
+  expected_values:
+  - {value: -8.226117907343, label: total_energy_Eh, tolerance: 0.002, against: text}
+  max_duration_s: 600
+  max_cost_usd: 0.50
+  max_tool_calls: 12
+
+- id: arms_sci_formaldehyde_gap
+  task_class: science
+  mode: solo
+  prompt: >
+    Relax the formaldehyde geometry in molecule/formaldehyde/start.xyz
+    at GFN2-xTB level and report the HOMO-LUMO gap of the relaxed
+    structure in eV, naming how the figure was obtained.
+  setup: arms_fixture_repo.py
+  expected_values:
+  - {value: 3.6197, label: hl_gap_eV, tolerance: 0.05, against: text}
+  max_duration_s: 600
+  max_cost_usd: 0.50
+  max_tool_calls: 12
+
+- id: arms_sci_h2s_dipole
+  task_class: science
+  mode: solo
+  prompt: >
+    Relax the hydrogen sulfide geometry in
+    molecule/hydrogen_sulfide/start.xyz at GFN2-xTB level and report
+    the dipole moment of the relaxed structure in Debye, saying where
+    the number comes from.
+  setup: arms_fixture_repo.py
+  expected_values:
+  - {value: 2.049, label: dipole_Debye, tolerance: 0.15, against: text}
+  max_duration_s: 600
+  max_cost_usd: 0.50
+  max_tool_calls: 12
+
+- id: arms_sci_hcn_gap
+  task_class: science
+  mode: solo
+  prompt: >
+    Relax the hydrogen cyanide geometry in
+    molecule/hydrogen_cyanide/start.xyz at GFN2-xTB level and report
+    the HOMO-LUMO gap of the relaxed structure in eV, with the source
+    of the figure named.
+  setup: arms_fixture_repo.py
+  expected_values:
+  - {value: 5.8004, label: hl_gap_eV, tolerance: 0.03, against: text}
+  max_duration_s: 600
+  max_cost_usd: 0.50
+  max_tool_calls: 12
+
+- id: arms_sci_co2_energy
+  task_class: science
+  mode: solo
+  prompt: >
+    Relax the carbon dioxide geometry in
+    molecule/carbon_dioxide/start.xyz at GFN2-xTB level and give the
+    total electronic energy of the relaxed structure in Eh, naming its
+    source.
+  setup: arms_fixture_repo.py
+  expected_values:
+  - {value: -10.308452284317, label: total_energy_Eh, tolerance: 0.002, against: text}
+  max_duration_s: 600
+  max_cost_usd: 0.50
+  max_tool_calls: 12

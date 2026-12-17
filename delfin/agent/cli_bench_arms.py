@@ -211,7 +211,7 @@ def _run(_arms, args: argparse.Namespace) -> int:
 
 def _pack_default_suite() -> Path:
     from .benchmark import _DEFAULT_TASKS_PATH
-    return _DEFAULT_TASKS_PATH.parent / "tasks_arms.yaml"
+    return (_DEFAULT_TASKS_PATH.parent / "arms" / "tasks_arms.yaml")
 
 
 def main(argv: list[str] | None = None) -> int:
