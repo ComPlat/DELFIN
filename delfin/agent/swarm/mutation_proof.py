@@ -48,6 +48,7 @@ red); this is the duty's own version on the duty's own mutant machinery.
 from __future__ import annotations
 
 import re
+import time
 
 #: The fewest applied mutants that can carry the proof. Two would let a
 #: change with one decisive line and its negation stand in; three needs at
@@ -142,3 +143,91 @@ def collection_kill(why: str, result: dict) -> str:
     if "added_not_green_on_head" not in result or result["added_not_green_on_head"]:
         return ""
     return "killed"
+
+
+# -- a mutant that does not finish: killed by timeout, with a control ---------
+
+#: The per-mutant time limit (s). A mutant run that hits THIS limit, while the
+#: same selection without the mutant finished in at most a third of it, did not
+#: finish because of the mutant: a kill (the mutmut/Stryker convention). The
+#: field case: negating the DIIS switch of an SCF made it crawl past 300 s
+#: while the unmutated selection finished in seconds.
+MUTANT_LIMIT_S = 300
+
+#: The refusal ``landcheck.run_caged`` raises when a run exceeds its limit.
+_TIMED_OUT = re.compile(r"the run did not finish within its \d+ s")
+
+
+def measure_control(result: dict, run_selection, left) -> None:
+    """Time the UNMUTATED selection once, before the mutants, in their tree.
+
+    Input: the duty result, ``run_selection(limit)`` (the gate's caged pytest
+    run of the mutants' selection) and the duty's ``left()``. Writes
+    ``result["mutant_control"] = {"seconds", "limit_s", "green"}``, or
+    ``{"why"}`` when the run gave no verdict; ``killed_by_timeout`` starts at
+    0. A cage that cannot be built propagates, as everywhere in the duty.
+    """
+    from .branch_cage import CageUnavailable
+    result["killed_by_timeout"] = 0
+    if left() <= 0:
+        return
+    limit = min(left(), MUTANT_LIMIT_S)
+    start = time.monotonic()
+    try:
+        got = run_selection(limit)
+    except CageUnavailable:
+        raise
+    except RuntimeError as exc:
+        result["mutant_control"] = {"why": str(exc)[:300]}
+        return
+    result["mutant_control"] = {
+        "seconds": round(time.monotonic() - start, 2), "limit_s": round(limit, 1),
+        "green": not any(state == "fail" for state in got.values())}
+
+
+def timeout_kill(why: str, limit: float, result: dict) -> str:
+    """Why a mutant run that gave no verdict is NOT a timeout kill; "" if it is.
+
+    A kill needs all of: the run hit its time limit; that limit was the full
+    per-mutant :data:`MUTANT_LIMIT_S` (a limit cut down by the duty's budget
+    measures the budget, not the mutant); and the control
+    (:func:`measure_control`) ran green in at most a third of that limit.
+    Returns "not a timeout" for any other refusal.
+    """
+    if not _TIMED_OUT.search(why or ""):
+        return "not a timeout"
+    if limit < MUTANT_LIMIT_S:
+        return (f"the duty's budget ({limit:.0f} s left), not the per-mutant "
+                f"limit of {MUTANT_LIMIT_S} s, ended it")
+    control = result.get("mutant_control") or {}
+    if "seconds" not in control or not control.get("green"):
+        detail = ((control.get("why") or "not measured")
+                  if "seconds" not in control else "it was not green")
+        return f"no green control run of the unmutated selection: {detail}"[:300]
+    if control["seconds"] > limit / 3:
+        return (f"the unmutated selection took {control['seconds']:.1f} s, more "
+                f"than a third of the {limit:.0f} s limit")
+    return ""
+
+
+def no_verdict(result: dict, entry: dict, why: str, *, limit: float) -> None:
+    """File a mutant run that raised: killed (by collection or by timeout) or
+    ``mutants_unmeasured``.
+
+    A kill goes into ``killed`` with ``by`` naming how, so the proof
+    (:func:`judge`) and the blocking findings count it like any other kill;
+    a timeout kill also raises ``killed_by_timeout``. An unmeasured timeout
+    carries ``not_a_kill``, the reason the control did not allow it.
+    """
+    entry = {**entry, "why": why[:300]}
+    if collection_kill(why, result):
+        result.setdefault("killed", []).append({**entry, "by": "collection"})
+        return
+    reason = timeout_kill(why, limit, result)
+    if not reason:
+        result.setdefault("killed", []).append({**entry, "by": "timeout"})
+        result["killed_by_timeout"] = result.get("killed_by_timeout", 0) + 1
+        return
+    if reason != "not a timeout":
+        entry["not_a_kill"] = reason
+    result.setdefault("mutants_unmeasured", []).append(entry)
