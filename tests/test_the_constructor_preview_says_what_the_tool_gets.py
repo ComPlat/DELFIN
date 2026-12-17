@@ -116,7 +116,7 @@ def test_the_tab_preview_serves_rxembed_from_input_for(tmp_path, monkeypatch):
     monkeypatch.setattr(constructor_inputs, "input_for", fake_input_for)
     _widget, refs = tab_submit.create_tab(ctx)
     refs["coords_widget"].value = PT_AMMINE
-    refs["only_goat_smiles_converter"].value = "RXEMBED"
+    refs["build_method"].value = "RXEMBED"
     shown = refs["constructor_preview_label"].value
     # the line is HTML-escaped (the dashboard's own rule): the dative arrows
     # arrive as ``-&gt;`` / ``&lt;-``, and the text is still readable.
@@ -154,7 +154,7 @@ def test_the_real_rule_shows_the_polyhedra_per_tool():
 def test_the_tab_line_follows_the_smiles_and_stays_empty_for_xyz(tmp_path, monkeypatch):
     refs = _a_submit_tab(tmp_path, monkeypatch)
     label = refs["constructor_preview_label"]
-    refs["only_goat_smiles_converter"].value = "RXEMBED"
+    refs["build_method"].value = "RXEMBED"
     assert label.value == ""                       # nothing in the box yet
     refs["coords_widget"].value = PT_AMMINE
     assert "(dative)" in label.value and "4 sites" in label.value
@@ -163,7 +163,7 @@ def test_the_tab_line_follows_the_smiles_and_stays_empty_for_xyz(tmp_path, monke
     refs["coords_widget"].value = "2\n\nH 0 0 0\nH 0 0 0.74"
     assert label.value == ""                       # an XYZ block is not converted
     refs["coords_widget"].value = PT_AMMINE
-    refs["only_goat_smiles_converter"].value = "MANTA"
+    refs["build_method"].value = "MANTA"
     # MANTA builds from what was typed: the line has nothing to say, so it is empty.
     assert label.value == ""
 
