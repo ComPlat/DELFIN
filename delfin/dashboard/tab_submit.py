@@ -1593,9 +1593,9 @@ def create_tab(ctx):
         check_id = state['control_check_id']
 
         def _check():
-            text = control_widget.value
-            try:
-                errors = validate_control_text(text, converts_smiles=_input_is_smiles_now)
+            try:  # the text VALIDATE and SUBMIT check, so the line never says otherwise
+                errors = validate_control_text(_control_as_submitted(),
+                                               converts_smiles=_input_is_smiles_now())
             except Exception:  # noqa: BLE001 - the line is a hint, never a crash
                 return
             _schedule_ui_update(_show_control_check, check_id, errors)
@@ -1652,6 +1652,7 @@ def create_tab(ctx):
     build_method.observe(on_build_method, names='value')
     build_in_job_button.on_click(handle_build_in_job)
     calculation_widget.observe(on_calculation, names='value')
+    calculation_widget.observe(_check_control_soon, names='value')
     coords_widget.observe(_preview_from_method, names='value')
     coords_widget.observe(_suggest_name, names='value')
     coords_widget.observe(_refresh_submit_ready, names='value')
@@ -1674,7 +1675,6 @@ def create_tab(ctx):
 
     # -- layout ---------------------------------------------------------
     spacer = widgets.Label(value='', layout=widgets.Layout(height='10px'))
-    spacer_large = widgets.Label(value='', layout=widgets.Layout(height='20px'))
 
     _step = _submit_steps.step
     _control_fold = _submit_steps.ControlFold(calculation_widget, control_widget)
