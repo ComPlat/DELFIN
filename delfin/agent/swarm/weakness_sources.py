@@ -47,8 +47,14 @@ def _test_file(token: str) -> str:
 
 
 def _clean_token(line: str) -> str:
-    """``FAILED tests/x.py::t - AssertionError`` -> ``tests/x.py::t``."""
-    return line.split(" - ", 1)[0].strip()
+    """``FAILED tests/x.py::t - AssertionError`` -> ``tests/x.py::t``.
+
+    ``ci_watch.failing_tests`` returns the whole line; the node id is what
+    between the leading marker and the ``" - "`` reason separator.
+    """
+    body = line[7:] if line.startswith("FAILED ") else \
+        (line[6:] if line.startswith("ERROR ") else line)
+    return body.split(" - ", 1)[0].strip()
 
 
 def flaky_observations(reports: Iterable[dict]) -> tuple[list[dict], list[dict]]:
@@ -214,15 +220,16 @@ def review_records(root: Path | None = None) -> tuple[list[dict], list[str]]:
 #: budget, a base nobody could refresh, a run that gave no verdict. Matched
 #: against the exact sentence families ``landcheck.blocking_findings``
 #: writes -- a NEW sentence there is a miss here, so the two are pinned
-#: together by tests/test_a_landcheck_infra_sentence_that_is_not_matched_is
-#: _reported.py.
+#: together by
+#: tests/test_the_swarm_finds_its_own_weaknesses_and_drafts_a_wave_for_each.py
+#: (every infra class in a duty result must be classified).
 _INFRA_MARKS = (
     ("base not usable", ("the base is not usable",)),
     ("base could not be refreshed", ("could not be refreshed", "stale base")),
     ("duty ran out of budget", ("ran out of budget", "skipped a step")),
     ("no verdict from the test run", ("gave no verdict",)),
     ("prior-art scan failed", ("prior-art search could not run",)),
-    ("duty measurements unreadable", ("could not be read", "could not be measured")),
+    ("review-class checks did not run", ("did not run",)),
 )
 
 
@@ -421,7 +428,29 @@ def scan_all(*, root: Path | None = None, tree_root: Path | None = None,
     if row is not None:
         obs.extend(reachability_observations(row))
     counts = weakness.record(obs, now=now)
-    return {"recorded": counts, "observations": len(obs), "gaps": gaps}
+    # Draft a wave for every row the fold pushed over the threshold -- the
+    # loop's own half. propose() writes a PROPOSALS file and moves the row
+    # to "proposed"; it never starts anything (wave.start stays the only
+    # start path, and a refused row is refused by propose itself).
+    proposed = []
+    for r in weakness.read_ledger():
+        if weakness.should_propose(r):
+            try:
+                proposed.append(weakness.propose(r["id"], now=now)["file"])
+            except weakness.WeaknessError as exc:
+                gaps.append({"source": "propose", "why": str(exc)})
+        elif (r.get("status") == "refused"
+              and int(r.get("count") or 0) >= weakness.PROPOSE_AFTER):
+            # A refused weakness that KEEPS coming back: the loop does not
+            # re-propose it (that is a person's decision), but silence about
+            # a recurring refusal is how a refusal turns into an incident.
+            gaps.append({"source": "propose",
+                         "why": f"weakness {r['id']} ({r['class']} "
+                                f"{r['location']}) was refused but has been "
+                                f"seen {r['count']} times -- a person may "
+                                "revisit the refusal"})
+    return {"recorded": counts, "observations": len(obs),
+            "proposed": proposed, "gaps": gaps}
 
 
 def gaps_sink(pair: tuple[list[dict], list[dict]], gaps: list, source: str) -> list[dict]:

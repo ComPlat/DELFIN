@@ -56,6 +56,7 @@ import hashlib
 import json
 import os
 import statistics
+import time
 from datetime import date
 from pathlib import Path
 from typing import Any, Iterable
@@ -95,7 +96,7 @@ class WeaknessError(wave.WaveError):
 
 def _now_day(now: float | None = None) -> str:
     """Today as an ISO date string (``now`` seconds since epoch, for tests)."""
-    return date.fromtimestamp(now if now is not None else os.time()).isoformat()
+    return date.fromtimestamp(now if now is not None else time.time()).isoformat()
 
 
 def _valid_day(text: Any, what: str) -> str:
@@ -466,7 +467,7 @@ def daily_report(rows: list[dict] | None = None, *, days: int = 30,
     """
     rows = read_ledger(path) if rows is None else rows
     days = int(days)
-    today = date.fromtimestamp(now if now is not None else os.time())
+    today = date.fromtimestamp(now if now is not None else time.time())
     window: list[date] = []
     out: list[dict] = []
     per_day: dict[str, dict] = {}
@@ -538,11 +539,16 @@ def landed_pr_findings(root: Path | None = None) -> list[dict]:
             out.append({"pr": p.stem, "unreadable": str(p)})
             continue
         findings = rec.get("findings") or []
+        from . import rework
         out.append({"pr": rec.get("pr", p.stem),
                     "verdicts": list(rec.get("verdicts") or []),
                     "n_findings": len(findings) if isinstance(findings, list)
                     else None,
-                    "security": any(f.get("security") is True
+                    # The same classifier the rest of the loop uses, so a
+                    # security finding is counted the same here and in the
+                    # ledger: the flag when the record wrote one, the file's
+                    # name when it did not.
+                    "security": any(rework.security_finding(f)
                                     for f in findings if isinstance(f, dict))})
     return out
 
