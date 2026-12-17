@@ -9,7 +9,9 @@ Dashboard Tabs; the panel is :func:`delfin.dashboard.construction_batch.
 create_construction_batch_panel`, unchanged, with this tab's own list field.
 
 It is also where every polyhedron of rxembed / Molassembler is built for many
-molecules: a dashboard build on a login node builds the default one only.
+molecules: a dashboard build on a login node builds less (rxembed its default
+polyhedron, Molassembler one conformer per isomer; structure_editor.
+LOGIN_NODE_SHAPES).
 """
 
 from __future__ import annotations
