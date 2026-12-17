@@ -409,3 +409,112 @@ def test_the_record_store_still_round_trips_through_the_gate_reader(repo):
     assert got == rec
     assert landcheck.record_path(RUN, TID) == wave.run_dir(RUN) / f"{TID}.landtest_result.json"
     assert landcheck.read_record(RUN, "nobody-here") is None
+
+
+# -- the survivors, each killed by one test -----------------------------------
+
+
+def test_a_record_without_a_run_writes_nothing_and_says_false():
+    """``write_record`` answers False when there is no run to key it to.
+
+    Kills the ``flip_return`` at ``land_delta.write_record``'s
+    ``if path is None: return False``: a record whose ``run`` is empty has no
+    path (``record_path`` answers None), and the call must say so rather than
+    claim a write that never happened.
+    """
+    from delfin.agent.swarm import land_delta
+    assert land_delta.write_record("", TID, {"head": "c" * 40}) is False
+
+
+def test_a_record_the_store_could_not_write_answers_false(repo, monkeypatch):
+    """A write that raises is reported as not written, never as success.
+
+    Kills the ``flip_return`` at ``write_record``'s ``except OSError: return
+    False``. A harness record that silently claims to be persisted is the
+    "final mark reads a clean record that was never written" path.
+    """
+    from delfin.agent.swarm import land_delta
+    from delfin.agent import state_file
+
+    def boom(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(state_file, "write_json_atomic", boom)
+    assert land_delta.write_record(RUN, TID, {"head": "c" * 40}) is False
+
+
+def test_touched_refuses_when_git_cannot_read_the_range(repo):
+    """``touched`` raises on a range git refuses; it never returns empty.
+
+    Kills the ``drop_raise`` at ``touched``'s ``if got.returncode != 0: raise
+    RuntimeError``: an empty set from a failed git call would read as "the base
+    moved nothing", which is the answer the whole incremental decision rests on.
+    """
+    from delfin.agent.swarm import land_delta
+    with pytest.raises(RuntimeError):
+        land_delta.touched(repo.wt, "0" * 40, "HEAD")
+
+
+def test_the_base_moved_limit_is_inclusive_of_the_limit_commit(repo):
+    """At the limit the delta still runs; one past it is full.
+
+    Kills the two ``swap_operator`` mutants at ``decide``'s ``if n_moved < 0 or
+    n_moved > BASE_MOVED_LIMIT``: ``>=`` would refuse exactly
+    ``BASE_MOVED_LIMIT`` commits and ``<=`` would allow one more, so both
+    boundaries must be measured.
+    """
+    from delfin.agent.swarm import land_delta
+    _with_main_modules(repo)
+    h1 = _bundle_head(repo)
+    prior = _clean_record(repo, h1)
+    for i in range(land_delta.BASE_MOVED_LIMIT):
+        repo.advance_main("notes/unrelated.md", f"note {i}\n")
+    _reworked_head(repo)
+    at_limit = _decide(repo, prior)
+    assert at_limit["mode"] == "incremental", at_limit
+    repo.advance_main("notes/unrelated.md", "one more\n")
+    over = _decide(repo, prior)
+    assert over["mode"] == "full", over
+    assert str(land_delta.BASE_MOVED_LIMIT + 1) in over["reason"], over["reason"]
+
+
+def test_select_refuses_a_selection_that_cannot_be_listed(repo, monkeypatch):
+    """A selection that could not be listed refuses; it never returns empty.
+
+    Kills the ``drop_raise`` at ``select``'s ``if why: raise RuntimeError``:
+    an empty ``tests`` handed to pytest collects the whole tree, which is
+    neither the question asked nor affordable.
+    """
+    from delfin.agent.swarm import land, land_delta
+    _with_main_modules(repo)
+    h1 = _bundle_head(repo)
+    base_sha = _git("rev-parse", "origin/main", cwd=repo.wt).stdout.strip()
+    _reworked_head(repo)
+    monkeypatch.setattr(land, "consuming_tests",
+                        lambda *a, **k: ([], "the tree could not be listed"))
+    with pytest.raises(RuntimeError, match="could not be listed"):
+        land_delta.select(repo.wt, base_sha, h1)
+
+
+def test_a_base_rewound_to_an_ancestor_is_not_a_moved_base(repo):
+    """``n_moved == 0`` is below the limit; only a NEGATIVE count is refused.
+
+    Kills the ``swap_operator`` at ``decide``'s ``if n_moved < 0 or n_moved >
+    BASE_MOVED_LIMIT`` (``<`` -> ``<=``). ``n_moved`` is 0 when the recorded
+    base is a DESCENDANT of the current one: ``rev-list --count was..base_sha``
+    is empty. ``0`` is not "beyond the limit", so the delta still runs; a
+    negative count (git refused, ``_count`` returns -1) is the fail-closed
+    one. The first version of this test asserted only the wrong-base refusal
+    and let the boundary mutant live.
+    """
+    from delfin.agent.swarm import land_delta
+    _with_main_modules(repo)
+    h1 = _bundle_head(repo)
+    prior = _clean_record(repo, h1)
+    main_before = _git("rev-parse", "origin/main", cwd=repo.wt).stdout.strip()
+    repo.advance_main("notes/extra.md", "one more\n")
+    prior["base_sha"] = _git("rev-parse", "origin/main", cwd=repo.wt).stdout.strip()
+    _git("update-ref", "refs/remotes/origin/main", main_before, cwd=repo.wt)
+    _reworked_head(repo)
+    got = _decide(repo, prior)
+    assert got["mode"] == "incremental", got
