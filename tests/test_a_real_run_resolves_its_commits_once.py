@@ -241,6 +241,49 @@ def test_a_probe_of_a_project_with_its_own_environment_gets_it(world):
             f"{c['cmd'][0]!r} instead of this interpreter {sys.executable!r}")
 
 
+def test_the_projects_interpreter_dir_is_moved_to_the_front_when_already_on_path(
+        world, monkeypatch):
+    """A project interpreter directory already on PATH is still FIRST.
+
+    ``_probe_env`` puts the repository's own interpreter's directory at the
+    front.  If that directory is already somewhere on the harness PATH (just
+    not first), skipping it because it is "already there" leaves whatever
+    precedes it first --  a different ``python`` than the project's.  It is
+    taken out of where it sits and prepended, so ``shutil.which`` resolves the
+    project's interpreter and the probe's PATH starts with its directory.
+
+    Red on the base, where an interpreter directory already on PATH is left
+    where it was.
+    """
+    env_bin = world["project"] / "env" / "bin"
+    env_bin.mkdir(parents=True)
+    python = env_bin / "python"
+    python.write_text("#!/bin/sh\nexec \"$DELFIN_TEST_REAL_PYTHON\" \"$@\"\n")
+    python.chmod(python.stat().st_mode | stat.S_IXUSR)
+    world["mapping"][str(world["project"])] = str(python)
+    world["mapping"][str(world["base"])] = str(python)
+
+    # The interpreter's directory is already on PATH, but NOT first: a
+    # directory ahead of it holds a python that must not win.
+    ahead = world["project"] / "ahead" / "bin"
+    ahead.mkdir(parents=True)
+    harness = os.pathsep.join([str(ahead), str(env_bin),
+                               os.environ.get("PATH", "/usr/bin:/bin")])
+    monkeypatch.setenv("PATH", harness)
+
+    calls = world["go"](probes=1)
+    chats = world["chats"](calls)
+    assert len(chats) == 2, "one probe on the base, one on the branch"
+    for c in chats:
+        path = c["kw"]["base_env"]["PATH"]
+        assert path.split(os.pathsep)[0] == str(env_bin), (
+            "the project's interpreter directory was already on PATH but not "
+            f"first, and was left where it was: {path!r}")
+        assert shutil.which("python", path=path) == str(python), (
+            f"`python` on the probe's PATH resolved {shutil.which('python', path=path)!r}, "
+            f"not the project's interpreter {str(python)!r}; PATH was {path!r}")
+
+
 def test_a_repository_the_mapping_does_not_name_keeps_delfins_own(world):
     """CONTROL. Passes on the base and on the branch.
 

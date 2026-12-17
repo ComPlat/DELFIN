@@ -468,8 +468,10 @@ def probe_python(repo) -> str:
 
 def _probe_env(code: Path, python: str = "") -> dict:
     """The environment a probe's cage filters (``branch_cage.scrub_env``):
-    the harness's PATH, with the repository's own interpreter FIRST when it
-    has one, plus the side's code copy on ``PYTHONPATH``.
+    the harness's PATH, with the repository's own interpreter's directory at
+    the FRONT when it has one (taken out of wherever it already sits, if a
+    second copy were already on PATH), plus the side's code copy on
+    ``PYTHONPATH``.
 
     Only PATH moves. The probe's own commands (``python -m pytest``, ``python
     script.py``) then resolve the repository's interpreter, while DELFIN's CLI
@@ -480,8 +482,9 @@ def _probe_env(code: Path, python: str = "") -> dict:
     path = os.environ.get("PATH", "/usr/bin:/bin")
     if python:
         first = os.path.dirname(os.path.abspath(python))
-        if first and first not in path.split(os.pathsep):
-            path = first + os.pathsep + path
+        if first:
+            parts = [p for p in path.split(os.pathsep) if p != first]
+            path = os.pathsep.join([first, *parts])
     return {"PATH": path, "LANG": "C.UTF-8", "PYTHONPATH": str(code)}
 
 
