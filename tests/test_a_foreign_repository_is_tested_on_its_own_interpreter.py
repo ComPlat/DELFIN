@@ -7,8 +7,8 @@ could not import the project, the branch's run was red or no verdict at all,
 and the land-test reported "pytest exited 4, which is not a finished run".
 
 ``agent.swarm.test_python_by_repo`` maps a repository path to its
-interpreter, and ``land.test_python(wt)`` resolves a member worktree to its
-repository and answers that interpreter, or ``PYCI`` for any repository the
+interpreter, and ``land.test_python(wt, run)`` resolves a member worktree to the
+run's repository and answers that interpreter, or ``PYCI`` for any repository the
 mapping does not name, DELFIN's own included.
 
 The second interpreter here is a wrapper script around this interpreter that
@@ -78,29 +78,34 @@ def foreign(tmp_path, monkeypatch):
                               timeout=timeout, env={**os.environ, **(env or {})})
 
     monkeypatch.setattr(land, "run_branch_code", uncaged)
+    # The repository is the run's (``landcheck.operator_repo``), never the one
+    # the member's worktree names: run "proj" is the project's, "own" DELFIN's.
+    from delfin.agent.swarm import wave
+    delfin_repo = Path(land.__file__).resolve().parents[3]
+    monkeypatch.setattr(wave, "load_state", lambda run: {
+        "proj": {"repo": str(repo)}, "own": {"repo": str(delfin_repo)}}.get(run, {}))
     return {"repo": repo, "wt": wt, "base": base, "py2": py2}
 
 
 def test_the_project_interpreter_is_answered_for_its_worktree(foreign, monkeypatch):
     monkeypatch.setitem(land._S, "test_python_by_repo",
                         {str(foreign["repo"]): str(foreign["py2"])})
-    assert land.test_python(foreign["wt"]) == str(foreign["py2"])
-    assert land.test_python(foreign["repo"]) == str(foreign["py2"])
+    assert land.test_python(foreign["wt"], "proj") == str(foreign["py2"])
+    assert land.test_python(foreign["repo"], "proj") == str(foreign["py2"])
 
 
 def test_a_repository_the_mapping_does_not_name_keeps_pyci(foreign, monkeypatch):
     monkeypatch.setitem(land._S, "test_python_by_repo",
                         {str(foreign["repo"]): str(foreign["py2"])})
-    delfin_repo = Path(land.__file__).resolve().parents[3]
-    assert land.test_python(delfin_repo) == land.PYCI
+    assert land.test_python(foreign["wt"], "own") == land.PYCI
     monkeypatch.setitem(land._S, "test_python_by_repo", {})
-    assert land.test_python(foreign["wt"]) == land.PYCI
+    assert land.test_python(foreign["wt"], "proj") == land.PYCI
 
 
 def test_the_land_test_measures_the_project_on_its_interpreter(foreign, monkeypatch):
     monkeypatch.setitem(land._S, "test_python_by_repo",
                         {str(foreign["repo"]): str(foreign["py2"])})
-    got = land.test_duty(foreign["wt"], "main",
+    got = land.test_duty(foreign["wt"], "main", run="proj",
                          resolved={"sha": foreign["base"]})
     assert got["tests"] == ["tests/test_project.py"], got
     assert got["ok"] is True and got["own"] == [], got
