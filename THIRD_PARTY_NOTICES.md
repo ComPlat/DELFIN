@@ -217,6 +217,7 @@ their Corresponding Source or a written offer for it.
 | rxembed | <https://github.com/aligfellow/rxembed> (commit 9c0ba5a6) | MIT | `python -m delfin.installer --install rxembed` (own environment, run as an external program) |
 | Molassembler (scine-molassembler 3.0.1) | <https://github.com/qcscine/molassembler> | BSD-3-Clause | `python -m delfin.installer --install molassembler` (own environment, run as an external program) |
 | MetalloGen | <https://github.com/kyunghoonlee777/MetalloGen> (commit fa26e2ad) | BSD-3-Clause | `python -m delfin.installer --install metallogen` (own environment, run as an external program with ORCA) |
+| MeCoBi, with the versions of its own lock: stk, stko, MCHammer, a CPU build of PyTorch, xtb | <https://github.com/TheFreiLab/MeCoBi> (commit 1e6b047e, v0.1.1) | MIT (MeCoBi, stk, stko, MCHammer), BSD-3-Clause (PyTorch), LGPL-3.0-or-later (xtb, conda-forge) | `python -m delfin.installer --install mecobi` (own environment, run as an external program) |
 | ORCA | <https://www.faccts.de/> | proprietary (ORCA EULA) | never downloaded; each user installs a licensed copy |
 
 A compiled terminal window (`tui/scripts/build-binary.ts`, `bun build --compile`)

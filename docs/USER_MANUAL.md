@@ -837,8 +837,6 @@ delfin doctor --scratch /path/to/scratch
 |---------|-------------|
 | `delfin-voila` | Launch dashboard as a standalone web app via Voila |
 | `delfin-build INPUT` | Build metal complex stepwise using ORCA XTB DOCKER |
-| `delfin-guppy INPUT` | Multi-start sampling with ranked xTB structures (the MANTA builder under its old name) |
-| `delfin-guppy-batch FILE` | The same over every SMILES in a batch file (`--row` for SLURM arrays) |
 | `delfin-manta` | MANTA on its own: the isomer–conformer ensemble of a metal SMILES |
 | `delfin-fukui` | Atomic Fukui indices from three ORCA single points |
 | `delfin-step` | Run a single registered step |
@@ -927,24 +925,6 @@ delfin-build [INPUT] [OPTIONS]
 | `--step-goat-preoptimized` | — | Use preoptimized trajectory for GOAT steps |
 | `--step-goat-swarm` | — | Use swarm trajectory for GOAT steps |
 | `-v`, `--verbose` | — | Verbose output |
-
-### delfin-guppy
-
-Multi-start SMILES sampling with parallel xTB optimisation and energy ranking.
-
-```bash
-delfin-guppy [INPUT] [OPTIONS]
-```
-
-Key options:
-
-| Option | Description |
-|--------|-------------|
-| `--runs N` | Number of sampling runs |
-| `--parallel-jobs M` | How many run at once; they share the core budget |
-| `--pal P` | **Total** core budget for all runs together, not per job |
-| `--screen` / `--optimise` / `--refine` | The funnel stages, as in the `MANTA_*` keys |
-| `--max-isomers` / `--rmsd-cutoff` / `--energy-window-kcal` | How much of the ensemble survives |
 
 ### delfin-step
 
@@ -1151,24 +1131,38 @@ If MANTA's refinement already produced a GOAT-optimised winner, the separate
 
 ### In the dashboard
 
-| Button | What it does | Best for |
+The Submit tab builds the 3D structure in its step ② with one **Method** dropdown and one
+**BUILD** button; only the settings of the chosen method are shown (MANTA's Quality and Max
+isomers, the rest folded under *More MANTA settings*).
+
+| Method | What it does | Best for |
 |--------|--------------|----------|
-| `CONVERT SMILES` | Isomer and conformer search (RDKit; deterministic by default) | Thorough exploration |
-| `QUICK CONVERT SMILES` | One conformer | Quick previews |
-| `CONVERT SMILES + UFF` | The same search with force-field refinement | Refined geometries |
-| `MANTA` | The isomer–conformer ensemble, ranked by GFN2 energy, with isomer navigation in the viewer | Metal complexes |
-| `BUILD COMPLEX` | Stepwise assembly with ORCA's `%DOCKER` | Metal complexes (submitted as a job) |
-| `ARCHITECTOR` | Every isomer Architector builds, lowest energy first, with isomer navigation | Metal complexes |
-| `MOLSIMPLIFY` | One molSimplify structure per geometry of the coordination number | Metal complexes |
-| `MACE` | Every epic-MACE stereomer of every geometry that fits the donor sites, ten conformers each, geometry by geometry, lowest energy first | Metal complexes, hapto ligands |
-| `SUBMIT GUPPY` | MANTA's sampling funnel as a submitted job | Robust start structures |
-| `WEDDELL CHECK` | The WEDDELL judge on the structure on screen (realism score, findings with the atoms named) and, for a built ensemble with a SMILES, the isomers built vs. the Pólya count; read-only ([delfin/weddell/README.md](../delfin/weddell/README.md#in-the-dashboard-and-for-the-agent)) | Checking any built or loaded structure |
+| Quick | One conformer | Quick previews |
+| Convert | Isomer and conformer search (RDKit; deterministic by default) | Thorough exploration |
+| Convert + UFF | The same search with force-field refinement | Refined geometries |
+| MANTA | The isomer–conformer ensemble, with isomer navigation in the viewer | Metal complexes |
+| Architector | Every isomer Architector builds, lowest energy first, with isomer navigation | Metal complexes |
+| molSimplify | One molSimplify structure per geometry of the coordination number | Metal complexes |
+| MACE | Every epic-MACE stereomer of every geometry that fits the donor sites, ten conformers each, geometry by geometry, lowest energy first | Metal complexes, hapto ligands |
+| rxembed, Molassembler, MetalloGen, MeCoBi | Every frame the tool returns, with isomer navigation | Metal complexes |
 
-`CONVERT SMILES` through `MANTA`, `ARCHITECTOR`, `MOLSIMPLIFY` and `MACE` live in the structure
-editor, which the Submit and ORCA Builder tabs both embed (in the ORCA Builder every
-frame becomes a named block); `BUILD COMPLEX` and `SUBMIT GUPPY` belong to the Submit tab.
+On a login node the metal-complex constructors offer **Build it in the job**: it sets
+`smiles_converter` in the CONTROL to the chosen method, and the submitted job builds the
+SMILES itself on the cluster.
 
-Batch construction of many SMILES with any of these builders (`delfin cluster`, Slurm array or workstation, resumable, one archive): [CONSTRUCTION_BATCH.md](CONSTRUCTION_BATCH.md). In the Submit tab the **Construction batch** panel under the Batch SMILES field does the same: choose Builder and Mode, optionally a Run name (empty = automatic) and a list file (empty = the Batch SMILES field), then Prepare (a one-line summary with molecules, shards, cost and wall time), Submit, Status/Refresh (one progress line per set) and Collect (where the archive is, how many molecules have frames); the rarely needed options are under Advanced, each with its default shown.
+**WEDDELL** appears under the build as soon as a structure is on screen. `WEDDELL CHECK`
+judges it (read-only; [delfin/weddell/README.md](../delfin/weddell/README.md#in-the-dashboard-and-for-the-agent)):
+the verdict in words (no problems, advisories, hard problems), the score (lower is better)
+and the findings -- pointing at a finding marks its atoms in the viewer. With a built
+ensemble, *Frames: All frames* judges every frame and **SORT FRAMES** puts them in order,
+most realistic first (fewest hard findings, then the lowest score), so the isomer stepper
+starts on the best one. The judge configuration and a SMILES of your own are under *Judge
+options*.
+
+The methods live in the structure editor, which the Submit and ORCA Builder tabs both embed
+(in the ORCA Builder every frame becomes a named block).
+
+Batch construction of many SMILES with any of these builders (`delfin cluster`, Slurm array or workstation, resumable, one archive): [CONSTRUCTION_BATCH.md](CONSTRUCTION_BATCH.md). The **Batch builds** tab does the same (off by default; switch it on in Settings > Dashboard Tabs): choose Builder and Mode, optionally a Run name (empty = automatic) and a list file (empty = the tab's list field), then Prepare (a one-line summary with molecules, shards, cost and wall time), Submit, Status/Refresh (one progress line per set) and Collect (where the archive is, how many molecules have frames); the rarely needed options are under Advanced, each with its default shown.
 
 ### delfin-build (ORCA/XTB DOCKER)
 
@@ -1178,15 +1172,13 @@ Stepwise metal-complex assembly using ORCA's XTB DOCKER workflow. Ligands are do
 delfin-build input.txt --goat --pal 16
 ```
 
-### delfin-guppy
+### delfin-manta
 
-MANTA's sampling funnel on the command line, under its old name: it builds the
-ensemble, optimises the survivors in parallel with xTB and ranks them by energy.
+MANTA on the command line: the isomer–conformer ensemble of a metal SMILES.
+In a run, `smiles_converter=MANTA` in CONTROL.txt does the same.
 
 ```bash
-delfin-guppy input.txt --runs 20 --parallel-jobs 4
-delfin-guppy-batch batch.txt            # every SMILES in a file
-delfin-manta "[Co](N)(N)(N)(N)(Cl)Cl"   # the builder alone, without the funnel
+delfin-manta "[Co](N)(N)(N)(N)(Cl)Cl"
 ```
 
 ### CREST / XTB-GOAT
@@ -1228,7 +1220,7 @@ delfin-voila --port 9000 --dark
 
 | Tab | Purpose |
 |-----|---------|
-| **Submit Job** | SMILES/XYZ input, 3D preview, SMILES conversion buttons, job submission |
+| **Submit Job** | Four steps: ① the molecule (job name suggested from its formula; SMILES, Draw or Batch), ② its 3D structure (one method, one BUILD; WEDDELL), ③ CONTROL.txt (checked while you type), ④ the run (DELFIN workflow, global optimisation only or Fukui indices; PAL, MaxCore, time limit; VALIDATE and SUBMIT, which checks first) |
 | **Recalc** | Edit and resubmit existing CONTROL.txt (smart recalc: what the edit changes is computed) |
 | **ORCA Builder** | Interactive ORCA input generation with geometry preview |
 | **TURBOMOLE Builder** | Turbomole define workflow (SLURM backends) |
@@ -2611,8 +2603,28 @@ since those results could not come back.
 | "login required", or a login item in NEEDS YOU | Nobody is logged in to that cluster: enter on it in `/clusters`. |
 | The cluster is "refused": no pinned host key | Enter on its row shows the key; compare and press `y`. |
 | "no ORCA where DELFIN looks" | Put your ORCA into the cluster's home (see above). |
-| An install reported as "stopped" | The login node's guard (hpc_guard) paused it because your processes there used more than their share of cores. Nothing resumes it by itself; the batch waiting for it is not submitted, and NEEDS YOU says so. |
+| An install reported as "stopped" | The login node's guard (hpc_guard) paused it because DELFIN's processes there, with what they started, used more than their share (4 cores or 12 GB for a minute). Nothing resumes it by itself; the batch waiting for it is not submitted, and NEEDS YOU says so. |
 | A job's results did not come back yet | DELFIN looks once a minute while its agent service runs, and tries a failed fetch again over about a day. |
+
+### What runs on a login node
+
+A login node is shared by everybody on the cluster, so DELFIN keeps its own
+load there within a budget instead of forbidding things outright:
+
+- **Allowed, watched:** the dashboard, an agent session, structure builds,
+  installs, and a small test run — at most 20 named test files
+  (`pytest tests/test_a.py tests/test_b.py`), no parallel workers (`-n`). A
+  test run there is niced, kept to one thread, leaves out the slow tests
+  unless `-m` says otherwise, and ends after 20 minutes.
+- **Stopped when it draws a lot:** DELFIN's load watcher (`hpc_guard`)
+  counts DELFIN's processes together with everything they started (xtb,
+  make, pip, …). When they keep more than 4 cores or 12 GB busy for about a
+  minute, the busiest one is paused (SIGSTOP), with its process group when
+  an agent's command started one; the log says which. Your editor and shell
+  never count.
+- **On a compute node from the start:** the whole test suite or a test
+  directory (`delfin-agent test-on-slurm`), swarms and waves, the schedule
+  daemon, the pre-PR check and benchmarks.
 
 ### SLURM backend
 
@@ -2867,20 +2879,13 @@ delfin --define          # writes a CONTROL.txt template; an existing input.txt 
 `charge`, `solvent`, `method` and `smiles_converter` before running `delfin`, or the
 run stops with `Missing required CONTROL values for: …`.
 
-In the dashboard: Submit → paste the SMILES → `QUICK CONVERT SMILES`.
+In the dashboard: Submit → paste the SMILES → Method *Quick* → `BUILD`.
 
 ### Build metal complex from SMILES
 
 ```bash
 echo "[Fe+2]([N]1=CC=CC=C1)([N]2=CC=CC=C2)([N]3=CC=CC=C3)([N]4=CC=CC=C4)([N]5=CC=CC=C5)[N]6=CC=CC=C6" > input.txt
 delfin-build input.txt --goat --pal 16 --maxcore 1000
-```
-
-### Multi-start sampling with GUPPY
-
-```bash
-echo "[Ru+2](N1=CC=CC=C1)(N2=CC=CC=C2)(N3=CC=CC=C3)(N4=CC=CC=C4)(Cl)(Cl)" > input.txt
-delfin-guppy input.txt --runs 20 --parallel-jobs 4
 ```
 
 ### Generate reports from completed run
