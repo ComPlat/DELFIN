@@ -78,7 +78,7 @@ ROOT = _root()
 #: failure). Both default to this interpreter.
 PYCI = str(_S.get("test_python") or sys.executable)
 PYOPI = str(_S.get("opi_python") or PYCI)
-from .land_routes import review_route, test_python  # noqa: E402,F401  (see land_routes)
+from .land_routes import review_route, test_cage, test_python  # noqa: E402,F401  (see land_routes)
 FORBIDDEN_PREFIXES = tuple(_S.get("land_forbidden_paths") or ("delfin/orca_knowledge/cards/",))
 #: A home path that still names someone. ``/home/...`` is a redaction
 #: and carries no name, but the old pattern matched it because the dot
@@ -100,7 +100,7 @@ HOME_PATH = re.compile(r"/home/(?=[A-Za-z0-9_.-]*[A-Za-z0-9])[A-Za-z0-9_.-]+")
 _GATE_SELF_PATHS = (
     "delfin/agent/swarm/land.py",
     "delfin/agent/swarm/land_routes.py",
-    "delfin/agent/swarm/branch_cage.py",
+    "delfin/agent/swarm/branch_cage.py", "delfin/agent/swarm/branch_cage_spread.py",
     "delfin/agent/swarm/member_files.py",
     "delfin/agent/swarm/realrun.py",
     "delfin/agent/swarm/stages.py",
@@ -455,14 +455,14 @@ def sh(args, cwd=None, timeout=1800):
     return subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout)
 
 
-def run_branch_code(cmd, tree, *, env=None, timeout=1800, write=()):
+def run_branch_code(cmd, tree, *, env=None, timeout=1800, write=(), read=(), setenv=None):
     """Run ``cmd`` -- code from a member's branch -- in ``tree``, caged.
 
     Input: an argv list (a test interpreter and its arguments, a grader
     script), the directory it runs in (the member's worktree or an archive
     of its base), variables to add (filtered; see ``branch_cage.scrub_env``),
-    a timeout and ``write``, further directories the command may write
-    (a report directory of the gate's). Output: the ``CompletedProcess``
+    a timeout, ``write``, further directories the command may write (a
+    report directory of the gate's), ``read`` paths it may read, ``setenv``. Output: the ``CompletedProcess``
     with text output.
 
     The one way this gate executes what a member wrote: through
@@ -473,7 +473,7 @@ def run_branch_code(cmd, tree, *, env=None, timeout=1800, write=()):
     a refusal, never into an uncaged run."""
     from . import branch_cage
     return branch_cage.run(list(cmd), worktree=Path(tree), env=env, timeout=timeout,
-                           write=list(write),
+                           write=list(write), read=list(read), setenv=setenv,
                            wrap=lambda argv: ["nice", "-n", "15", "ionice", "-c3", *argv])
 
 
@@ -533,7 +533,7 @@ def _junit_counts(report: Path) -> tuple[Optional[dict], str]:
 
 
 def _pytest_run(python: str, tree: Path, tests, *, env=None,
-                timeout: int = 1800) -> tuple[bool, str]:
+                timeout: int = 1800, **cage) -> tuple[bool, str]:
     """Run ``tests`` in ``tree`` on ``python`` the way this gate runs tests:
     ``(green, one line)``.
 
@@ -579,7 +579,7 @@ def _pytest_run(python: str, tree: Path, tests, *, env=None,
                              *harness_pytest_args(report_dir, tree),
                              f"--junitxml={report}", *[str(t) for t in tests]],
                             tree, env=env, timeout=timeout,
-                            write=[report_dir])
+                            write=[report_dir], **cage)
         tail = ((r.stdout or "").strip().splitlines() or [""])[-1][:160]
         counts, why = _junit_counts(report)
     finally:
@@ -712,9 +712,9 @@ def consuming_tests(wt: Path, base: str = "origin/main",
     # file makes pytest abort the whole selection ("file not found"), which is
     # why the removal is a finding of its own (landcheck.removed_invariants)
     # rather than a path handed to a run that cannot collect it.
-    derived = _whole_tree_guards.whole_tree_guard_tests(
-        str(wt), listing=listing, read=lambda rel: member_files.read_text(
-            wt, rel, limit=1 << 22))
+    derived = _whole_tree_guards.whole_tree_guard_tests(  # the listed files wt HAS
+        str(wt), listing=[t for t in listing if (Path(wt) / t).is_file()],
+        read=lambda rel: member_files.read_text(wt, rel, limit=1 << 22))
     wanted = set(INVARIANT_SUITES) | {t for t in invariants
                                       if fnmatch.fnmatchcase(t, ENUMERATOR_GLOB)
                                       and t.endswith(".py")}
@@ -941,7 +941,7 @@ def proof_rows(pr_text: str) -> list[dict]:
     return rows
 
 
-def _pytest_verdict(python: str, tree: Path, test: str) -> tuple[bool, str]:
+def _pytest_verdict(python: str, tree: Path, test: str, **cage) -> tuple[bool, str]:
     """Whether ``test`` passes in ``tree``, run the way this gate runs tests.
 
     Returns ``(passed, one line of output)``. A test file absent from the tree
@@ -953,7 +953,7 @@ def _pytest_verdict(python: str, tree: Path, test: str) -> tuple[bool, str]:
     # Caged, with the JUnit report as the verdict (``_pytest_run``);
     # ``branch_cage.CageUnavailable`` goes to the caller, because "could
     # not be run" must never read as "red on the base".
-    return _pytest_run(python, Path(tree), [test], timeout=1800)
+    return _pytest_run(python, Path(tree), [test], timeout=1800, **cage)
 
 
 def _archive_tree(repo: Path, ref: str, dest: Path) -> None:
@@ -1125,7 +1125,7 @@ def proof_refusal(wt: Path, base: str, *, run: str = "", tid: str = "") -> str:
                 return f"{pkg}: the table names no test, so nothing shows the change"
             if not r["realrun"]:
                 return f"{pkg}: the table names no real run"
-            passed, said = _pytest_verdict(test_python(wt), Path(wt), test)
+            passed, said = _pytest_verdict(test_python(wt, run), Path(wt), test, **test_cage(wt, run))
             if not passed:
                 return f"{pkg}: {test} does not pass on the branch ({said})"
             if not base_tree:
@@ -1135,7 +1135,7 @@ def proof_refusal(wt: Path, base: str, *, run: str = "", tid: str = "") -> str:
                     _archive_tree(Path(wt), base, Path(base_tree))
                 except Exception as exc:
                     return f"{pkg}: {base} could not be read to run its test ({exc})"
-            on_base, said = _pytest_verdict(test_python(wt), Path(base_tree), test)
+            on_base, said = _pytest_verdict(test_python(wt, run), Path(base_tree), test, **test_cage(wt, run))
             if on_base:
                 return (f"{pkg}: {test} passes on {base} too ({said}), so it proves "
                         "nothing about this branch")
@@ -1300,10 +1300,10 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
     # ``--rootdir`` is its own tree, so a case is named by its file on both.
     from .landcheck import harness_pytest_args
     try:
-        run_branch_code([test_python(wt), "-m", "pytest", "-q", "-p", "no:cacheprovider",
+        run_branch_code([test_python(wt, run), "-m", "pytest", "-q", "-p", "no:cacheprovider",
                          *harness_pytest_args(report_dir, wt),
                          f"--junitxml={branch_report}", *runnable],
-                        wt, timeout=timeout, write=[report_dir])
+                        wt, timeout=timeout, write=[report_dir], **test_cage(wt, run))
         if not _junit_counts(branch_report)[0]:
             return {"ok": False,
                     "why": f"the branch run left no verdict: {_junit_counts(branch_report)[1]}",
@@ -1324,10 +1324,10 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
             # base result already counts as the branch's own.
             on_base: dict[str, str] = {}
             if on_base_side:
-                run_branch_code([test_python(wt), "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                run_branch_code([test_python(wt, run), "-m", "pytest", "-q", "-p", "no:cacheprovider",
                                  *harness_pytest_args(report_dir, base_tree),
                                  f"--junitxml={base_report}", *on_base_side],
-                                base_tree, timeout=timeout, write=[report_dir])
+                                base_tree, timeout=timeout, write=[report_dir], **test_cage(wt, run))
                 if not _junit_counts(base_report)[0]:
                     return {"ok": False,
                             "why": f"the control run left no verdict: {_junit_counts(base_report)[1]}",
@@ -2521,13 +2521,14 @@ def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") 
     main_tests = [t for t in tests if t not in opi]
     results = []
     from .branch_cage import CageUnavailable
-    for py, group, env in ((test_python(wt), main_tests, None), (PYOPI, opi, {"DELFIN_OPI_REQUIRED": "1"})):
+    for py, group, cage in ((test_python(wt, run), main_tests, lambda: test_cage(wt, run)),
+                            (PYOPI, opi, lambda: {"env": {"DELFIN_OPI_REQUIRED": "1"}})):
         if not group:
             continue
         # The branch's tests are the member's code: caged, or not run at all;
         # the verdict is the JUnit report, not a printed line (_pytest_run).
         try:
-            green, said = _pytest_run(py, wt, group, env=env, timeout=3600)
+            green, said = _pytest_run(py, wt, group, timeout=3600, **cage())
         except CageUnavailable as exc:
             return False, f"the branch's tests were not run: {exc}"
         if not green:
@@ -3972,7 +3973,7 @@ def review_gate(wt: Path, run: str, tid: str, agent: dict) -> tuple[bool, str, d
     coverage_block, coverage_why = "", ""
     try:
         coverage_block, coverage_why = patch_coverage.measure(
-            wt, base, timeout=PATCH_COVERAGE_TIMEOUT)
+            wt, base, timeout=PATCH_COVERAGE_TIMEOUT, run=run)
     except Exception as exc:
         # A hint that cannot be produced is an abstention, never a refusal
         # and never a traceback that would stop the review.
