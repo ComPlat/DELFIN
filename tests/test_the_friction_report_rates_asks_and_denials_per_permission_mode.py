@@ -189,3 +189,24 @@ def test_control_the_existing_report_fields_are_unchanged(
     assert data["dialogs"]["count"] == 4
     assert data["refusals_by_mode"] == {
         "default": 1, "bypassPermissions": 1}
+
+
+def test_an_absent_store_says_absent_not_quiet(tmp_path, monkeypatch, capsys):
+    """A window over a missing audit store is not a quiet week: the report
+    counts 0 log files and says the store is absent, so a fresh or hidden
+    home is never read as zero friction."""
+    monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
+    data = _cli_json(capsys, "--json")
+    assert data["log_files"] == 0
+    assert data["per_mode"] == {}
+    text = _cli_json(capsys, parse=False)
+    assert "store is absent" in text
+
+
+def test_the_window_reports_the_log_files_it_read(synthetic_home, capsys):
+    """When the store is there the count is 1, and the absent line is not
+    printed -- the two verdicts stay tellable apart."""
+    data = _cli_json(capsys, "--json")
+    assert data["log_files"] == 1
+    text = _cli_json(capsys, parse=False)
+    assert "store is absent" not in text

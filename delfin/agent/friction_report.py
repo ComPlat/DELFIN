@@ -277,7 +277,8 @@ def collect(*, since_s: float, home: "Path | str | None" = None) -> dict:
     dialogs = _new_dialogs()
     per_mode: dict[str, dict] = defaultdict(_new_mode)
     refusals_by_mode: Counter = Counter()
-    for path in _audit_files(base / "audit.log", since_s):
+    log_files = _audit_files(base / "audit.log", since_s)
+    for path in log_files:
         for rec in _jsonl(path):
             if _ts(rec.get("ts")) < since_s or not rec.get("tool"):
                 continue
@@ -340,7 +341,11 @@ def collect(*, since_s: float, home: "Path | str | None" = None) -> dict:
             "median_turn_s": dict(sorted(medians.items())),
             "buckets": ranked, "dialogs": _dialog_summary(dialogs),
             "refusals_by_mode": dict(refusals_by_mode.most_common()),
-            "per_mode": _mode_summary(per_mode)}
+            "per_mode": _mode_summary(per_mode),
+            # How many audit log files the window read: 0 means the store
+            # was absent (a fresh or hidden home), not that the window was
+            # quiet -- the two must stay tellable apart.
+            "log_files": len(log_files)}
 
 
 def _new_dialogs() -> dict:
@@ -490,6 +495,9 @@ def render_text(data: dict, previous: "dict | None" = None) -> str:
         lines += mode_lines + [""]
     if not buckets:
         lines.append("No refusals, slow turns or silent exits in the window.")
+        if not data.get("log_files", 1):
+            lines.append("No audit log was found for this window -- the "
+                         "store is absent, not the use quiet.")
         return "\n".join(lines)
     for i, b in enumerate(buckets, 1):
         delta = ""
