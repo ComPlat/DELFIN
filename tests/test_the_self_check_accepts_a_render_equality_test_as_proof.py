@@ -65,6 +65,16 @@ GUTTED_HELPER_SOURCE = ('"""Two renders of a page section, compared."""\n\n\n'
                         "def assert_renders_identical(**kwargs):\n"
                         "    pass\n")
 
+#: A stub that names both normalisation anchors ONLY in a comment and a
+#: docstring: the text contains them, the body does not use them.
+COMMENT_ANCHOR_HELPER_SOURCE = (
+    '"""Two renders of a page section, compared (IPY_MODEL, get_state)."""\n\n\n'
+    "# IPY_MODEL and get_state are named here in prose only\n"
+    "def renders_identical(**kwargs):\n"
+    "    return True, ''\n\n\n"
+    "def assert_renders_identical(**kwargs):\n"
+    "    pass\n")
+
 #: A test that calls the helper: the proof of a move.
 CALLS_IT = ("from tests.support.render_equality import "
             "assert_renders_identical\n\n\n"
@@ -273,7 +283,21 @@ def test_a_helper_without_the_reference_normaliser_is_not_a_proof(repo):
     helper = HELPER_SOURCE.replace("IPY_MODEL", "MODEL")
     _bundle(repo, CALLS_IT, ship_helper=True, helper=helper)
     assert _ui_claims_findings(repo), ("a helper without IPY_MODEL was "
-                                       "accepted as proof")
+                                        "accepted as proof")
+
+
+def test_a_comment_naming_the_anchors_is_not_an_intact_helper(repo):
+    """Anchors named only in a comment or docstring are prose, not the helper.
+
+    The input that fails when ``_helper_intact`` checks the raw source text
+    (``anchor in source``): a stub that defines both public functions and
+    mentions IPY_MODEL and get_state only in its docstring and a comment. It
+    compares nothing, yet the text check calls it the intact helper.
+    """
+    _bundle(repo, CALLS_IT, ship_helper=True,
+            helper=COMMENT_ANCHOR_HELPER_SOURCE)
+    assert _ui_claims_findings(repo), ("a stub naming the anchors only in "
+                                        "prose was accepted as the helper")
 
 
 def test_a_helper_that_does_not_parse_is_not_a_proof(repo):
