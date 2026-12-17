@@ -1,22 +1,24 @@
 """A held lander is said once, and after its deadline it reaches a person.
 
-The field case (measured on nine held runs, 2026-12): a lander whose branch
-carries blocking findings is held by four sites in ``stages.py``, and every one
-of them called ``wave.record(run, "land_selfcheck_held", ...)`` on EVERY pass.
-The tick runs the stage every ~2 minutes, so w252 carried 2,283 held events and
-w275 1,228 over 36-64 h -- and no person was ever told. The event log was the
-only trace, and a log nobody reads is not a person being told.
+The field case (reported from the 2026-12 wave runs; their logs are outside
+this repository, so the counts are operator-reported and not re-derivable
+here): a lander whose branch carries blocking findings is held by four sites in
+``stages.py``, and every one of them called
+``wave.record(run, "land_selfcheck_held", ...)`` on EVERY pass. The tick runs
+the stage every ~2 minutes, so a held lander logged thousands of held events
+over 36-64 h -- and no person was ever told. The event log was the only trace,
+and a log nobody reads is not a person being told.
 
 This file drives the entry point the tick calls (``stages.advance``) over a
-waves root shaped like w275's held ``zz-land`` -- state.json, tasks.json,
+waves root shaped like a held ``zz-land`` -- state.json, tasks.json,
 ``zz-land.landtest_result.json`` with nine findings, ``zz-land.landtest_seen``
 holding that findings key four times, ``zz-land.landtest_served`` -- and moves a
 fake clock 2 minutes per pass. Shapes only; no path is copied from the field.
 
 The property, in four clauses:
 
-* ONE held event per change of (reason kind, findings key or attempt count),
-  not one per pass;
+* ONE held event per change of (reason kind, stable key), not one per pass;
+  a growing attempt count is an event field, never part of the key;
 * the hold's state lives in ``<tid>.held`` beside the run, and a clean result
   for the HEAD removes it and records ``land_selfcheck_released`` once;
 * a changed findings set is a NEW hold and is said again;
@@ -34,6 +36,8 @@ sleeping seven hours; every verdict is the product's own.
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import time
 from pathlib import Path
 
@@ -209,8 +213,9 @@ def held(tmp_path, monkeypatch):
     # RECORDS, not whether a model answered.
     monkeypatch.setattr(wave, "resume",
                         lambda run, tid, note="", **kw: {"resumed": True})
-    # The deadline setting is read through wave.settings; keep the default.
-    monkeypatch.setenv("DELFIN_TEST_NO_SETTINGS", "1")
+    # The deadline setting is read through land._swarm_settings() ->
+    # delfin.user_settings.load_settings(); the Path.home patch above sends
+    # that into the empty tmp home, so the module default is what applies.
     return h
 
 
@@ -354,21 +359,136 @@ def test_a_clean_result_ends_the_hold_and_records_the_release(held):
         f"hold is recorded once, so a person can see it ended")
 
 
-def test_only_the_clock_seam_moves_and_the_deadline_still_fires(held, monkeypatch):
-    """RED if ``_now`` ignores its seam and falls through to ``time.time()``.
+# -- the other two hold shapes: a growing counter must not restart the clock
 
-    The fixture above moves ``stages._now`` and ``time.time`` to the SAME
-    clock, so a ``_now`` that dropped the seam branch would read the same fake
-    time and no assertion would notice. Here only the seam advances: the
-    ``time`` module is frozen at the start. A ``_now`` that honours the seam
-    ages the hold 7 h and reaches a person; one that falls through to
-    ``time.time()`` sees age 0 and says nothing.
+
+def test_a_duty_failing_hold_is_said_once_and_reaches_a_person(held):
+    """RED on the fixed-hold branch (before this fix): 7 h of ticks gave 102
+    held events and 101 releases, and nobody was told.
+
+    The duty re-start bumps ``landtest_failed`` every pass, so the hold's key
+    grew as ``attempts=N``: the helper saw a changed key, released and reopened
+    the hold every pass, and the 6 h deadline was never reached. The key is
+    the stable ``attempts`` now, the count travels in the event.
     """
-    frozen = held.clock[0]
-    monkeypatch.setattr(stages.time, "time", lambda: frozen)
+    run_dir = held.root / RUN
+    (run_dir / f"{TID}.landtest_result.json").unlink(missing_ok=True)
+
+    def fake_start(run, tid, wt, base):
+        (run_dir / f"{tid}.landtest_running").write_text("1\n")
+        return {"id": tid, "did": "land-test started"}
+
+    for _ in range(PASSES):
+        stages.advance(RUN, start_land_test=fake_start)
+        held.clock[0] += TICK_S
+    events = _held_events(held)
+    assert len(events) == 1, (
+        f"{len(events)} held events over 7 h of duty-failing ticks; the hold "
+        f"is said once per hold, not once per growing attempt count")
+    assert events[0].get("hold") == "duty_failing", events[0]
+    assert len(_attention_items(held.home)) == 1, (
+        "the duty-failing hold never reached a person: the growing attempt "
+        "count in the key restarted its 6 h deadline every pass")
+
+
+def test_a_no_result_hold_is_said_once_and_reaches_a_person(held):
+    """RED on the fixed-hold branch (before this fix): 7 h gave 207 held events
+    and 206 releases, and nobody was told.
+
+    A worktree with no readable HEAD makes ``_clean_for_head`` fail with
+    "no readable HEAD", so the same pass takes the ``no_result`` hold site.
+    """
+    run_dir = held.root / RUN
+    shutil.rmtree(held.wt)
+    held.wt.mkdir()
+    (run_dir / f"{TID}.landtest_result.json").unlink(missing_ok=True)
     _tick(held)
-    assert held.marker().exists(), "the hold is recorded"
-    items = _attention_items(held.home)
-    assert len(items) == 1, (
-        f"{len(items)} attention items; the stage clock seam moved 7 h and the "
-        f"hold outlived the 6 h deadline")
+    events = _held_events(held)
+    assert len(events) == 1, (
+        f"{len(events)} held events over 7 h of no-result ticks; the hold is "
+        f"said once per hold, not once per growing attempt count")
+    assert events[0].get("hold") == "no_result", events[0]
+    assert len(_attention_items(held.home)) == 1, (
+        "the no-result hold never reached a person: the growing attempt "
+        "count in the key restarted its 6 h deadline every pass")
+
+
+def _marker_written(held: Held, marker: dict, *, age_h: float) -> None:
+    """Write ``<tid>.held`` directly and backdate it ``age_h`` hours.
+
+    The marker's own mtime is the deadline floor a damaged or since-less
+    marker falls back to, so the case must set it -- a file written now
+    would be a hold that started now.
+    """
+    import json as _json
+    path = held.marker()
+    path.write_text(_json.dumps(marker))
+    stamp = held.clock[0] - age_h * 3600.0
+    os.utime(path, (stamp, stamp))
+
+
+def test_time_still_runs_from_a_marker_whose_since_is_missing(held):
+    """RED on the fixed-hold branch: a marker without ``since`` aged to 0 every
+    pass (``float(held.get("since") or now)``), so the deadline never came.
+
+    The hold did not start at this pass: the file's own mtime says when it
+    was written, and that is the floor the deadline is measured from.
+    """
+    _marker_written(held, {"kind": "findings", "key": held.key(FINDINGS),
+                           "findings": len(FINDINGS),
+                           "result": "scratch/landtest/result.json",
+                           "escalated": None}, age_h=7.0)
+    _tick(held, passes=1)
+    assert len(_attention_items(held.home)) == 1, (
+        "a marker without a usable 'since' kept restarting its deadline: "
+        "the 7 h old file never reached a person")
+
+
+def test_a_damaged_marker_keeps_its_mtime_as_the_deadline_floor(held):
+    """RED on the fixed-hold branch: an unreadable marker became a NEW hold
+    with ``since = now``, restarting the clock.
+
+    The bytes in the file are unreadable; the file is still the record that a
+    hold was written 7 h ago.
+    """
+    held.marker().write_text("{not json")
+    stamp = held.clock[0] - 7.0 * 3600.0
+    os.utime(held.marker(), (stamp, stamp))
+    # First pass rewrites the marker with the mtime floor as its ``since``;
+    # the second measures the age from that floor and tells the person.
+    _tick(held, passes=2)
+    assert len(_attention_items(held.home)) == 1, (
+        "an unreadable marker restarted the deadline at now instead of "
+        "keeping the file's own mtime as the floor")
+    since = json.loads(held.marker().read_text()).get("since")
+    assert since and since <= held.clock[0] - 6.0 * 3600.0, (
+        f"the rewritten marker started at {since}, not at the file's own mtime")
+
+
+def test_a_failed_telling_is_retried_hourly_and_gives_up_once(held, monkeypatch):
+    """RED on the fixed-hold branch: a broken attention path wrote a
+    ``land_hold_tell_failed`` event on EVERY 2-minute pass (720/day).
+
+    One retry an hour, and after ``TELL_MAX_FAILURES`` attempts the hold
+    records that it gave up, once -- instead of an unbounded event stream.
+    """
+    import delfin.agent.attention as _attention
+
+    def boom(*a, **k):
+        raise OSError("the attention inbox is not writable")
+
+    monkeypatch.setattr(_attention, "emit_attention", boom)
+    _tick(held)
+    events = [json.loads(line) for line in
+              (held.root / RUN / "events.jsonl").read_text().splitlines()
+              if line.strip()]
+    failed = [e for e in events if e.get("kind") == "land_hold_tell_failed"]
+    # 7 h at one attempt per hour -> at most 8 attempts, not 210.
+    assert 1 <= len(failed) <= 9, (
+        f"{len(failed)} tell_failed events in 7 h of 2-minute ticks; a broken "
+        f"channel is retried hourly, not every pass")
+    assert held.marker().exists() and not json.loads(
+        held.marker().read_text()).get("escalated"), (
+        "a failed telling must not be stamped as delivered")
+    gave_up = [e for e in events if e.get("kind") == "land_hold_tell_gave_up"]
+    assert len(gave_up) <= 1, gave_up

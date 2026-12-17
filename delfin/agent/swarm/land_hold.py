@@ -18,6 +18,29 @@ from . import wave
 #: ``agent.swarm.land_hold_deadline_h``; 0 turns the telling off.
 LAND_HOLD_DEADLINE_H = 6.0
 
+#: How long a failed telling waits before it is retried (seconds). One attempt
+#: an hour instead of one per 2-minute tick: a broken person-facing channel
+#: used to write a ``land_hold_tell_failed`` event 720 times a day.
+TELL_RETRY_S = 3600.0
+
+#: After this many failed tellings the hold stops trying and records that it
+#: stopped, once. The marker and the failure count stay for a person to read.
+TELL_MAX_FAILURES = 24
+
+
+def _marker_floor(marker) -> float:
+    """The earliest time the hold may have started: the marker's own mtime.
+
+    0.0 when there is no marker yet or its mtime cannot be read; a caller
+    then falls back to ``now``. The clock a hold's deadline is measured on is
+    wall time (``_now``), the same clock the filesystem stamps.
+    """
+    try:
+        stamp = float(marker.stat().st_mtime)
+    except OSError:
+        return 0.0
+    return stamp if stamp > 0 else 0.0
+
 
 def _now() -> float:
     """The wall clock the hold's deadline is measured on.
@@ -97,9 +120,9 @@ def _land_hold_release(run: str, tid: str, why: str) -> None:
 
     Called when the result is clean, or when the hold's key no longer describes
     what the lander is being held for -- a different findings set, a different
-    HEAD, a different attempt count. Recording the release ONCE (rather than on
-    every pass) is the other half of the same defect: a released hold that is
-    reported every 2 minutes is the noise the hold itself used to make.
+    HEAD. Recording the release ONCE (rather than on every pass) is the other
+    half of the same defect: a released hold that is reported every 2 minutes
+    is the noise the hold itself used to make.
     """
     marker = wave.run_dir(run) / f"{tid}.held"
     if not marker.exists():
@@ -109,23 +132,32 @@ def _land_hold_release(run: str, tid: str, why: str) -> None:
 
 
 def _land_hold(run: str, tid: str, kind: str, key: str, *,
-               findings: int = 0, result: str = "") -> dict:
+                findings: int = 0, attempts: int = 0, result: str = "") -> dict:
     """The one holder for a lander: record its hold ONCE, and tell a person later.
 
-    THE DEFECT this replaces (measured 2026-12 on nine runs): four sites in this
-    module each called ``wave.record(run, "land_selfcheck_held", ...)`` on every
-    pass, and the tick runs every ~2 minutes. w252 carried 2,283 held events and
-    w275 1,228 over 36-64 h. Nothing read them, and no person was ever told: a
-    log nobody reads is not a person being told.
+    THE DEFECT this replaces: four sites in ``stages.py`` each called
+    ``wave.record(run, "land_selfcheck_held", ...)`` on every pass, and the tick
+    runs every ~2 minutes. Field wave runs (w252, w275, 2026-12; their logs are
+    outside this repository, so the counts are operator-reported and not
+    re-derivable here) carried thousands of held events over 36-64 h. Nothing
+    read them, and no person was ever told: a log nobody reads is not a person
+    being told.
 
     So the hold lives in a marker, ``<tid>.held``, and an event is recorded only
     when the marker's ``(kind, key)`` CHANGES. ``key`` is what the site is
-    holding on -- the findings hash, the attempt count, the reason text -- so a
-    lander that gets a different result is a new hold and says so.
+    holding on and must be STABLE while the hold lasts -- the findings hash --
+    so a lander that gets a different result is a new hold and says so. A
+    counter that grows every pass (the attempt count) travels in the event's
+    ``attempts`` field instead: with it in the key, the marker was released and
+    reopened every pass, and the 6 h deadline was never reached.
 
     The deadline is the second half: once the marker's ``since`` is older than
     ``land_hold_deadline_h`` and ``escalated`` is not set, a person is told, and
-    ``escalated`` is stamped so the telling happens exactly once per hold.
+    ``escalated`` is stamped so the telling happens exactly once per hold. A
+    failed telling does not restart that clock: the marker's own mtime is the
+    deadline floor when ``since`` is missing or unreadable, and a broken
+    person-facing channel is retried hourly (``TELL_RETRY_S``), at most
+    ``TELL_MAX_FAILURES`` times.
 
     Returns the row the tick shows, unchanged in shape from what the four sites
     returned before -- the caller adds its own ``why`` sentence.
@@ -133,9 +165,12 @@ def _land_hold(run: str, tid: str, kind: str, key: str, *,
     from ..state_file import read_json, write_json_atomic
     marker = wave.run_dir(run) / f"{tid}.held"
     now = _now()
+    floor = _marker_floor(marker)     # 0.0 when there is no marker yet
     try:
         held = read_json(marker, default=None) or None
     except Exception:                 # a damaged marker is a NEW hold, not a crash
+        held = None
+    if not isinstance(held, dict):
         held = None
     if held is not None and str(held.get("kind")) != kind:
         _land_hold_release(run, tid, f"the hold changed from {held.get('kind')} to {kind}")
@@ -146,19 +181,53 @@ def _land_hold(run: str, tid: str, kind: str, key: str, *,
         _land_hold_release(run, tid, "the result this hold was on changed")
         held = None
     if held is None:
-        held = {"since": now, "kind": kind, "key": key,
-                "findings": int(findings), "result": result, "escalated": None}
+        # A marker that exists but could not be read is still the record of a
+        # hold that started before now: its mtime, not ``now``, is the floor.
+        since = floor if floor and floor < now else now
+        held = {"since": since, "kind": kind, "key": key,
+                "findings": int(findings), "attempts": int(attempts),
+                "result": result, "escalated": None}
         write_json_atomic(marker, held, mode=0o644, indent=1)
         wave.record(run, "land_selfcheck_held", tid, hold=kind, key=key,
-                    findings=int(findings), since=round(now, 1))
+                    findings=int(findings), attempts=int(attempts),
+                    since=round(since, 1))
         return held
+    # A marker whose ``since`` is missing or unparseable keeps the file's own
+    # time as the deadline floor: the hold did not start at this pass.
+    try:
+        since = float(held.get("since") or 0.0)
+    except (TypeError, ValueError):
+        since = 0.0
+    if not (since > 0.0):
+        since = floor if floor and floor < now else now
+        held["since"] = since
     hours = _land_hold_deadline_h()
-    age_h = max(0.0, now - float(held.get("since") or now)) / 3600.0
-    if hours and not held.get("escalated") and age_h >= hours:
-        how = _land_hold_tell(run, tid, held, str(held.get("result") or result))
-        if how:
-            held["escalated"] = {"at": round(now, 1), "by": how, "after_h": round(age_h, 2)}
-            write_json_atomic(marker, held, mode=0o644, indent=1)
-            wave.record(run, "land_hold_escalated", tid, by=how,
-                        after_h=round(age_h, 2), findings=int(held.get("findings") or 0))
+    age_h = max(0.0, now - since) / 3600.0
+    if (hours and not held.get("escalated") and not held.get("tell_stopped")
+            and age_h >= hours):
+        tf = held.get("tell_failures")
+        tf = tf if isinstance(tf, dict) else {}
+        try:
+            last = float(tf.get("at") or 0.0)
+            failed = int(tf.get("n") or 0)
+        except (TypeError, ValueError):
+            last, failed = 0.0, 0
+        if failed == 0 or (now - last) >= TELL_RETRY_S:
+            how = _land_hold_tell(run, tid, held, str(held.get("result") or result))
+            if how:
+                held["escalated"] = {"at": round(now, 1), "by": how,
+                                     "after_h": round(age_h, 2)}
+                held.pop("tell_failures", None)
+                write_json_atomic(marker, held, mode=0o644, indent=1)
+                wave.record(run, "land_hold_escalated", tid, by=how,
+                            after_h=round(age_h, 2),
+                            findings=int(held.get("findings") or 0))
+            else:
+                failed += 1
+                held["tell_failures"] = {"n": failed, "at": round(now, 1)}
+                if failed >= TELL_MAX_FAILURES:
+                    held["tell_stopped"] = {"at": round(now, 1), "attempts": failed}
+                    wave.record(run, "land_hold_tell_gave_up", tid, attempts=failed,
+                                error="no attention item could be written")
+                write_json_atomic(marker, held, mode=0o644, indent=1)
     return held
