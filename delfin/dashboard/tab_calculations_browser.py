@@ -26,7 +26,7 @@ from IPython.display import HTML, clear_output, display
 
 from delfin.ensemble_nmr import CENSO_NMR_SOLVENT_CHOICES
 from delfin.dashboard.prescreen_status import prescreen_job_info
-from delfin.orca_plot_menu import finish_script
+from delfin.orca_plot_menu import mo_plot_script, spin_density_script
 from delfin.ssh_transfer_jobs import (
     create_transfer_job,
     ensure_jobs_dir,
@@ -5484,8 +5484,7 @@ def create_tab(ctx):
                         '</span>'
                     )
 
-                    orca_input = (f"1\n1\n2\n{mo_idx}\n3\n{spin_op}\n4\n70\n"
-                                  + finish_script(orca_plot_exe, gbw_path, env))
+                    orca_input = mo_plot_script(mo_idx, spin_op, orca_plot_exe, gbw_path, env)
                     cubes_before = _collect_cube_files()
                     before_state = {}
                     for prev_cube in cubes_before:
@@ -5706,28 +5705,15 @@ def create_tab(ctx):
                         except Exception:
                             pass
 
-                # The spin density plot type lives in orca_plot's plot-type
-                # submenu ("1 - Enter type of plot"): menu item 3 is
-                # "(scf) spin density" (scfp = total electron density is 2).
-                # Empirically verified against ORCA 6.1.1 (orca_plot asks
-                # "Is this the one you want (y/n)?" and confirms the default
-                # density name <base>.scfr). Sequence:
-                #   1 = enter plot type, 3 = spin density, y = accept the
-                #   default density file, then the grid interval, then
-                #   "Generate the plot" and "exit this program" (11/12 in
-                #   ORCA 6, 12/13 in ORCA 7; read from the binary by
-                #   delfin.orca_plot_menu). Menu item 4 sets the
-                #   number of grid intervals (same interaction the MO Plot
-                #   branch uses with its hardcoded 70, see the
-                #   f"1\n1\n2\n{mo_idx}...4\n70\n..." sequence above).
+                # Plot type 3 is "(scf) spin density"; the menu sequence is
+                # documented at delfin.orca_plot_menu.spin_density_script.
                 grid_value = calc_spin_density_grid.value
                 spin_type_candidates = [3]
                 cubes_before = {p: _cube_stamp(p) for p in gbw_dir.glob('*.cube')}
                 generated = []
                 failures = []
                 for spin_type in spin_type_candidates:
-                    orca_input = (f"1\n{spin_type}\ny\n4\n{grid_value}\n"
-                                  + finish_script(orca_plot_exe, gbw_path, env))
+                    orca_input = spin_density_script(spin_type, grid_value, orca_plot_exe, gbw_path, env)
                     try:
                         result = subprocess.run(
                             [orca_plot_exe, gbw_path.name, '-i'],
