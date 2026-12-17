@@ -43,6 +43,7 @@ from delfin.runtime_setup import (
 )
 from delfin.qm_runtime import canonical_tool_name, discover_tool_installations, settings_selectable_tools
 from delfin.dashboard.widget_lifecycle import replace_children
+from delfin.dashboard.settings_sections import optional_section as _optional_section
 from delfin.user_settings import (
     carry_runtime_sections,
     get_settings_defaults_path,
@@ -5476,20 +5477,9 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
     # Main accordion
     # ══════════════════════════════════════════════════════════════════════
     # Claude Code on the person's PC using this DELFIN agent (remote_gate).
-    try:
-        from delfin.dashboard import claude_access as _claude_access
-        claude_section = _claude_access.build()
-    except Exception as exc:
-        claude_section = widgets.HTML(
-            '<span style="color:#c62828;">Claude Code access unavailable: '
-            + str(exc).replace('&', '&amp;').replace('<', '&lt;') + '</span>')
-    try:
-        from delfin.dashboard import eln_access as _eln_access
-        eln_section = _eln_access.build()
-    except Exception as exc:
-        eln_section = widgets.HTML(
-            '<span style="color:#c62828;">ELN settings unavailable: '
-            + str(exc).replace('&', '&amp;').replace('<', '&lt;') + '</span>')
+    claude_section = _optional_section('claude_access', 'Claude Code access')
+    eln_section = _optional_section('eln_access', 'ELN settings')
+    web_search_section = _optional_section('web_search_access', 'Web search settings')
     main_accordion = widgets.Accordion(
         children=[
             workspace_section,
@@ -5504,6 +5494,7 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
             diagnosis_section,
             claude_section,
             eln_section,
+            web_search_section,
         ],
     )
     main_accordion.set_title(0, 'Workspace Paths')
@@ -5518,6 +5509,7 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
     main_accordion.set_title(9, 'Diagnosis & API key')
     main_accordion.set_title(10, 'Claude Code access')
     main_accordion.set_title(11, 'Electronic Lab Notebook (Chemotion)')
+    main_accordion.set_title(12, 'Web search')
     main_accordion.selected_index = None  # all settings sections collapsed by default
 
     # The sections' rows line up: the first label of a row is a column of
