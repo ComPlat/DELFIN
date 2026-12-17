@@ -8,9 +8,12 @@ the load DELFIN put on a login node) stays the reason for the budget:
   starts no parallel workers; it then runs niced, on one thread, with a time
   cap and the watcher;
 * the watcher (4 cores, 12 GB) counts DELFIN's processes together with everything they
-  started (an xtb, a make, a pip) and stops, over the core or the memory
-  budget, the busiest one -- with its process group when an agent or a build
-  started it in one, never the person's editor or shell.
+  started (an xtb, a make, a pip) and stops, over the core budget, the
+  busiest one -- with its process group when an agent or a build started it
+  in one, never the person's editor or shell;
+* over the memory budget it ends what grows (a build's process group), since
+  a stop frees no memory; it never touches the dashboard kernel or the agent
+  service, skips what is already stopped and acts on one thing once.
 
 A login node is simulated; nothing here signals a real process.
 """
@@ -36,6 +39,7 @@ def login(monkeypatch):
 def _watch(rounds, **kw):
     it = iter(rounds)
     stopped, groups, notes = [], [], []
+    kw.setdefault("end_group", lambda pgid: pytest.fail(f"group {pgid} ended"))
     hpc_guard.watch(interval=30, strikes=2, rounds=len(rounds) - 1,
                     sample=lambda: next(it), stop=stopped.append,
                     stop_group=groups.append, note=notes.append,
@@ -73,7 +77,10 @@ def test_a_small_run_is_niced_held_to_one_thread_and_watched(monkeypatch):
     monkeypatch.setattr(hpc_guard.os, "nice", lambda n: niced.append(n) or 0)
     monkeypatch.setattr(hpc_guard, "ensure_watcher", lambda **kw: watched.append(1))
     for name in hpc_guard.LOGIN_BUILD_ENV:
-        monkeypatch.delenv(name, raising=False)
+        # setenv first: delenv on a variable that is not set records nothing,
+        # and the run below would leave all of them set for every later test.
+        monkeypatch.setenv(name, "unset")
+        monkeypatch.delenv(name)
     hpc_guard.keep_a_test_run_small(start_timer=False)
     assert 19 in niced and watched
     assert all(hpc_guard.os.environ[k] == "1" for k in hpc_guard.LOGIN_BUILD_ENV)
@@ -127,3 +134,114 @@ def test_memory_under_the_budget_is_left_alone(login):
         return [P(10, t, "/venv/bin/python -m delfin.cli", 1, 10, 2 * 1024 ** 3)]
     stopped, groups, _ = _watch([at(0), at(1), at(2)])
     assert stopped == [] and groups == []
+
+
+GB = 1024 ** 3
+KERNEL = "/home/u/delfin/bin/python -m ipykernel_launcher -f kernel-1.json"
+MANTA = ("/home/u/delfin/bin/python -c import json, sys\n"
+         "from delfin.smiles_converter import smiles_to_xyz_isomers")
+
+
+def test_over_memory_the_growing_build_is_ended_and_the_idle_kernel_left_alone(login):
+    """A stop frees no memory: the kernel idle at 9 GB is never touched, the
+    build growing 2 -> 8 GB is ended with its group, and only once."""
+    def at(t, build_gb):
+        return [P(10, 0, KERNEL, 1, 10, 9 * GB),
+                P(200, 30 * t, MANTA, 10, 200, build_gb * GB),
+                P(201, 0, "xtb in.xyz", 200, 200, GB // 2)]
+    ended = []
+    rounds = [at(0, 2), at(1, 5), at(2, 8), at(3, 8), at(4, 8), at(5, 8), at(6, 8)]
+    stopped, groups, notes = _watch(rounds, end_group=ended.append)
+    assert ended == [200], "the build's group, once"
+    assert stopped == [] and groups == [], "nothing stopped: the kernel is left alone"
+    assert "ended process group 200" in notes[0]
+    assert len(notes) == 2 and "nothing DELFIN may end" in notes[1]
+
+
+def test_over_memory_a_process_already_stopped_is_not_picked_again(login):
+    """The build the core rule stopped (state T) holds 10 GB; the one growing
+    is the other build, and it is the one ended."""
+    def at(t):
+        return [P(10, 0, KERNEL, 1, 10, GB),
+                P(200, 0, MANTA, 10, 200, 10 * GB, "T"),
+                P(300, 30 * t, MANTA, 10, 300, (1 + t) * GB)]
+    ended = []
+    stopped, groups, _ = _watch([at(0), at(1), at(2), at(3), at(4)],
+                                end_group=ended.append)
+    assert ended == [300] and stopped == [] and groups == []
+
+
+def _fake_proc_tree(root, rows):
+    for pid, state, ppid, pgid in rows:
+        (root / str(pid)).mkdir(parents=True)
+        (root / str(pid) / "stat").write_text(
+            f"{pid} (x y) {state} {ppid} {pgid} {pgid} 0 -1 0\n")
+    return root
+
+
+def test_a_build_with_a_busy_grandchild_is_stopped_whole_and_the_waiter_sees_it(
+        login, monkeypatch, tmp_path):
+    """The busiest pid is the build's xtb; the build is DELFIN code a kernel
+    started in a session of its own, so its whole group is stopped, and the
+    dashboard's wait for it ends with the stop message."""
+    def at(t):
+        return [P(10, 0, KERNEL, 1, 10), P(50, 0, AGENT, 1, 50),
+                P(200, 0, MANTA, 10, 200), P(201, 60 * t, "xtb in.xyz --opt", 200, 200),
+                *[P(60 + i, 30 * t, "python -m pytest tests/test_x.py", 50, 60 + i)
+                  for i in range(3)]]
+    stopped, groups, notes = _watch([at(0), at(1), at(2)])
+    assert groups == [200] and stopped == []
+    assert "stopped process group 200" in notes[-1]
+
+    # The waiter, when only the xtb is stopped (an older watcher did that).
+    import functools
+    import subprocess
+
+    from delfin.common import manta_build
+
+    fake = _fake_proc_tree(tmp_path / "proc", [(10, "S", 1, 10), (200, "S", 10, 200),
+                                               (201, "T", 200, 200)])
+    assert hpc_guard.is_stopped(200, proc=fake)
+    assert not hpc_guard.is_stopped(10, proc=fake)
+    monkeypatch.setattr(hpc_guard, "is_stopped",
+                        functools.partial(hpc_guard.is_stopped, proc=fake))
+
+    class _Waiting:
+        pid = 200
+
+        def communicate(self, input=None, timeout=None):
+            raise subprocess.TimeoutExpired("build", timeout)
+
+    killed = []
+    monkeypatch.setattr(manta_build, "kill_process_group", killed.append)
+    _out, _err, why = manta_build._communicate_watching(_Waiting(), "", None)
+    assert "login-node guard" in why and len(killed) == 1
+
+
+def test_a_test_after_the_one_thread_run_sees_the_environment_it_had(monkeypatch):
+    """The small-run test sets the one-thread variables through the product;
+    once it is over, the environment is what it was before."""
+    import os
+
+    for name in hpc_guard.LOGIN_BUILD_ENV:
+        monkeypatch.setenv(name, "unset")
+        monkeypatch.delenv(name)
+    before = dict(os.environ)
+    inner = pytest.MonkeyPatch()
+    try:
+        test_a_small_run_is_niced_held_to_one_thread_and_watched(inner)
+    finally:
+        inner.undo()
+    assert dict(os.environ) == before
+
+
+def test_workers_from_pytest_addopts_are_refused_too():
+    """PYTEST_ADDOPTS="-n 8" is not in the invocation args; pytest's resolved
+    numprocesses is, and the conftest hands it on."""
+    from pathlib import Path
+
+    assert "parallel test workers" in hpc_guard.login_test_refusal(["tests/test_a.py"], 8)
+    assert hpc_guard.login_test_refusal(["tests/test_a.py"], 0) == ""
+    assert hpc_guard.login_test_refusal(["tests/test_a.py"], None) == ""
+    conftest = Path(__file__).with_name("conftest.py").read_text(encoding="utf-8")
+    assert 'getattr(config.option, "numprocesses", None)' in conftest

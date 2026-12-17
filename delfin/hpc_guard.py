@@ -267,6 +267,7 @@ class Proc:
     ppid: int = 0
     pgid: int = 0
     rss: int = 0      # resident bytes
+    state: str = ""   # /proc state letter; "T" is stopped
 
 
 def own_processes(uid: Optional[int] = None,
@@ -289,7 +290,7 @@ def own_processes(uid: Optional[int] = None,
         except (OSError, IndexError, ValueError):
             continue
         out.append(Proc(int(entry.name), cpu, cmd.decode(errors="replace").strip(),
-                        ppid, pgid, rss))
+                        ppid, pgid, rss, fields[0]))
     return out
 
 
@@ -333,22 +334,84 @@ def delfin_pids(procs: Iterable[Proc]) -> set:
     return out
 
 
+#: What the person works in and DELFIN serves them with: the dashboard (its
+#: server and its kernels), the agent service, an agent session and the
+#: small servers it starts. The watcher never ends or stops one of these, nor
+#: the process group one of them leads: the dashboard would freeze with
+#: nothing on the screen saying why.
+_SERVICE_MARKS = (
+    "ipykernel", "voila", "delfin.cli_voila",
+    "delfin.agent.service", "delfin.agent.cli",
+    "delfin.ops_server", "delfin.doc_server", "delfin.tools.mcp_server",
+)
+
+
+def is_service(cmdline: str) -> bool:
+    """A dashboard, its kernel, the agent service or an agent session."""
+    return any(mark in cmdline for mark in _SERVICE_MARKS)
+
+
 def _group_to_stop(pid: int, procs: Iterable[Proc]) -> int:
     """The process group to stop with *pid*, or 0 for the process alone.
 
     A command an agent or a build started runs in a group of its own under
     the DELFIN process (``make -j8`` and its compilers, a pytest and its
     children): that group is stopped as a whole, or stopping one compiler
-    would leave the seven others running. A group led by a DELFIN process
-    itself (the agent service, a dashboard kernel) is never stopped whole."""
+    would leave the seven others running. So is a build a DELFIN process
+    started in a session of its own (a MANTA child ``python -c ... delfin``,
+    ``python -m delfin.common.external_builders``): it is DELFIN code itself,
+    and its xtb stopped alone would leave the build waiting in state S, which
+    the waiters in the dashboard never see as stopped. A group led by a
+    service (the agent service, a dashboard kernel; :func:`is_service`) or by
+    a DELFIN program the person started from a shell is never stopped whole."""
+    procs = list(procs)
     by_pid = {p.pid: p for p in procs}
     me = by_pid.get(pid)
     if me is None or me.pgid <= 1:
         return 0
     leader = by_pid.get(me.pgid)
-    if leader is None or is_delfin(leader.cmdline):
+    if leader is None or is_service(leader.cmdline):
         return 0
-    return me.pgid if leader.pid in delfin_pids(procs) else 0
+    ours = delfin_pids(procs)
+    if leader.pid not in ours:
+        return 0
+    if is_delfin(leader.cmdline):
+        # A build child: DELFIN code that a DELFIN process or a kernel started.
+        parent = by_pid.get(leader.ppid)
+        started_by_delfin = parent is not None and (
+            parent.pid in ours or is_service(parent.cmdline))
+        return me.pgid if started_by_delfin else 0
+    return me.pgid
+
+
+def _memory_target(before_rss: dict, procs: list, ours: set,
+                   handled: set) -> Optional[tuple]:
+    """What the memory rule acts on: ``("group", pgid, pid)`` or
+    ``("pid", pid, pid)``, or None when nothing may be touched.
+
+    The unit is a process group where :func:`_group_to_stop` gives one, else
+    the process. Left out: a service and the group it leads, a process
+    already stopped (state T), and a unit in *handled*. Of the rest, the unit
+    that grew most since the sample before; when none grew, the largest."""
+    growth: dict = {}
+    size: dict = {}
+    first: dict = {}
+    for p in procs:
+        if p.pid not in ours or p.state == "T" or is_service(p.cmdline):
+            continue
+        group = _group_to_stop(p.pid, procs)
+        key = ("group", group) if group else ("pid", p.pid)
+        if key in handled:
+            continue
+        growth[key] = growth.get(key, 0) + p.rss - before_rss.get(p.pid, 0)
+        size[key] = size.get(key, 0) + p.rss
+        first.setdefault(key, p.pid)
+    if not size:
+        return None
+    key = max(size, key=lambda k: (growth[k] > 0,
+                                   growth[k] if growth[k] > 0 else size[k]))
+    pid = key[1] if key[0] == "group" else first[key]
+    return key[0], key[1], pid
 
 
 def watch(*, budget: float = LOGIN_CORE_BUDGET, interval: float = 30.0,
@@ -360,6 +423,7 @@ def watch(*, budget: float = LOGIN_CORE_BUDGET, interval: float = 30.0,
           env: Optional[dict] = None,
           memory_gb: float = LOGIN_MEMORY_BUDGET_GB,
           stop_group: Callable[[int], None] = lambda pgid: os.killpg(pgid, signal.SIGSTOP),
+          end_group: Optional[Callable[[int], None]] = None,
           ) -> int:
     """Sample this user's load on the login node; stop what keeps it high.
 
@@ -370,9 +434,18 @@ def watch(*, budget: float = LOGIN_CORE_BUDGET, interval: float = 30.0,
     (at least :data:`MIN_STOP_CORES`) is stopped with SIGSTOP -- with its
     process group when an agent or a build started it in one
     (:func:`_group_to_stop`); ``kill -CONT`` resumes it inside a job -- and
-    the stop is reported through *note*. DELFIN's resident memory over
-    *memory_gb* for *strikes* samples stops the largest one the same way.
-    Returns the number of stops. Off a login node it does nothing."""
+    the stop is reported through *note*.
+
+    DELFIN's resident memory over *memory_gb* for *strikes* samples is
+    answered differently, because a stop frees no memory: the target is what
+    grew since the sample before (else the largest), never a service
+    (:func:`is_service`: the dashboard kernel, the agent service), never a
+    process already stopped and never one this rule already acted on. A
+    process group (a build, a command an agent started) is ended
+    (*end_group*: SIGTERM, then SIGKILL); a lone process is stopped.
+    Returns the number of stops and ends. Off a login node it does nothing."""
+    if end_group is None:
+        from delfin.agent.contained_run import end_group
     if not on_login_node(env):
         note("hpc_guard watch: not a login node, nothing to watch")
         return 0
@@ -396,11 +469,14 @@ def watch(*, budget: float = LOGIN_CORE_BUDGET, interval: float = 30.0,
         note(f"hpc_guard: {why}; stopped {what}: {names.get(pid, '')[:160]}")
         return True
 
+    handled: set = set()    # ("group", pgid) / ("pid", pid) the memory rule acted on
+    mem_noted = False
     done = 0
     while rounds is None or done < rounds:
         sleep(interval)
         cur = sample()
         load = busy_cores(prev, cur, interval)
+        before_rss = {p.pid: p.rss for p in prev}
         prev = cur
         done += 1
         names = {p.pid: p.cmdline for p in cur}
@@ -409,18 +485,43 @@ def watch(*, budget: float = LOGIN_CORE_BUDGET, interval: float = 30.0,
         mine = {pid: cores for pid, cores in load.items() if pid in ours}
         total = sum(mine.values())
         held = {p.pid: p.rss for p in cur if p.pid in ours}
+        alive_groups = {p.pgid for p in cur}
+        handled = {key for key in handled
+                   if (key[1] in alive_groups if key[0] == "group" else key[1] in names)}
         if sum(held.values()) > memory_gb * 1024 ** 3:
             mem_over += 1
             if mem_over >= strikes and held:
-                pid = max(held, key=held.get)
-                gb = sum(held.values()) / 1024 ** 3
-                if _stop(pid, cur, f"{gb:.1f} GB held by DELFIN on the login node "
-                                   f"(budget {memory_gb:g} GB)"):
-                    stopped += 1
                 mem_over = 0
+                gb = sum(held.values()) / 1024 ** 3
+                why = (f"{gb:.1f} GB held by DELFIN on the login node "
+                       f"(budget {memory_gb:g} GB)")
+                target = _memory_target(before_rss, cur, ours, handled)
+                if target is None:
+                    if not mem_noted:
+                        note(f"hpc_guard: {why}; nothing DELFIN may end or stop "
+                             "(the dashboard and the agent service are left alone)"
+                             " -- look with htop")
+                    mem_noted = True
+                    continue
+                kind, ident, pid = target
+                try:
+                    if kind == "group":
+                        end_group(ident)
+                    else:
+                        stop(ident)
+                except OSError as exc:
+                    note(f"hpc_guard: could not {'end' if kind == 'group' else 'stop'} "
+                         f"{ident}: {exc}")
+                    continue
+                handled.add((kind, ident))
+                stopped += 1
+                done_what = (f"ended process group {ident}" if kind == "group"
+                             else f"stopped pid {ident}")
+                note(f"hpc_guard: {why}; {done_what}: {names.get(pid, '')[:160]}")
                 continue
         else:
             mem_over = 0
+            mem_noted = False
         if total <= budget:
             over = 0
             # Not DELFIN's to stop, but worth a line when it alone is high.
@@ -495,16 +596,19 @@ _PYTEST_VALUE_OPTIONS = frozenset({
 })
 
 
-def login_test_refusal(args: Sequence[str]) -> str:
+def login_test_refusal(args: Sequence[str], workers_option=None) -> str:
     """Why this pytest command line is too large for a login node, or "".
 
     Small is: named test files (``tests/test_x.py``, ``tests/test_x.py::case``),
     at most :data:`LOGIN_TEST_FILES` of them, and no parallel workers. A
     directory, a package or no target at all is the whole suite (17,000
-    tests, half an hour on many cores) and goes to a compute node."""
+    tests, half an hour on many cores) and goes to a compute node.
+    *workers_option* is what pytest resolved for ``-n`` (its
+    ``config.option.numprocesses``): it also holds a ``-n`` that came in
+    through PYTEST_ADDOPTS or an ini file, which *args* do not."""
     files: set = set()
     whole = False
-    workers = ""
+    workers = "" if workers_option in (None, 0, "0", "") else str(workers_option)
     words = iter(list(args))
     for word in words:
         if word in ("-n", "--numprocesses"):
@@ -642,12 +746,33 @@ def command_refusal(command: str, kind: str) -> str:
 
 
 def is_stopped(pid: int, proc: Path = Path("/proc")) -> bool:
-    """Whether *pid* is stopped (state T), as the watcher leaves it."""
+    """Whether *pid*, or a process of the group *pid* leads, is stopped
+    (state T), as the watcher leaves it.
+
+    A build leads a group of its own (``start_new_session``); a watcher that
+    stopped only a process in it (an xtb the build started; an older watcher
+    did) left the build itself waiting in state S, and the dashboard waited
+    for it forever."""
     try:
         fields = (proc / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()
     except (OSError, IndexError):
         return False
-    return bool(fields) and fields[0] == "T"
+    if fields and fields[0] == "T":
+        return True
+    if len(fields) < 3 or fields[2] != str(pid):
+        return False                      # not a group leader: itself only
+    try:
+        entries = [e for e in proc.iterdir() if e.name.isdigit() and e.name != str(pid)]
+    except OSError:
+        return False
+    for entry in entries:
+        try:
+            other = (entry / "stat").read_text().rsplit(")", 1)[1].split()
+        except (OSError, IndexError):
+            continue
+        if len(other) >= 3 and other[2] == str(pid) and other[0] == "T":
+            return True
+    return False
 
 
 def stopped_message(what: str) -> str:

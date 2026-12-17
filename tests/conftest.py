@@ -2010,7 +2010,10 @@ def pytest_configure(config):
     # node: `delfin-agent test-on-slurm`.
     from delfin import hpc_guard
     if hpc_guard.on_login_node():
-        why = hpc_guard.login_test_refusal(config.invocation_params.args)
+        # numprocesses: a -n from PYTEST_ADDOPTS is not in the invocation args.
+        why = hpc_guard.login_test_refusal(
+            config.invocation_params.args,
+            getattr(config.option, "numprocesses", None))
         if why:
             pytest.exit(why, returncode=2)
         if not config.option.markexpr:
