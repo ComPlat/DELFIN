@@ -13,7 +13,7 @@ step before it, and where its result goes. It is generated from the code
 so it cannot drift: a renamed entry point or an unlisted template key
 fails the test named above.
 
-`delfin/define.TEMPLATE` writes **187 keys**. All of them are
+`delfin/define.TEMPLATE` writes **189 keys**. All of them are
 central: the last table lists every one with the modules that read it.
 
 ## 1. Modules a CONTROL file switches on
@@ -51,7 +51,7 @@ central: the last table lists every one with the modules that read it.
 ## 3. Notes on individual modules
 
 - **SMILES / structure construction** — MANTA is the current name for the GUPPY sampler; a legacy smiles_converter=GUPPY or a bare GUPPY=yes is read as MANTA (_apply_guppy_legacy, _resolve_smiles_converter).
-- **global geometry optimisation (xTB/CREST)** — an empty global_optimizer means no global optimisation, which is what the two keys it replaced (XTB_GOAT=no, CREST=no) said.
+- **global geometry optimisation (xTB/CREST)** — an empty global_optimizer means no global optimisation, which is what the two keys it replaced (XTB_GOAT=no, CREST=no) said. global_opt_method=mlip:<plugin> runs GOAT on an orca-mlips MLIP; the untouched list of choices is the xTB GOAT.
 - **IMAG (imaginary-mode elimination)** — a key read but with no step to act on is reported, not silently ignored (delfin/imag.py:_refuse_rates_on_a_saddle family).
 - **ESD (excited-state dynamics)** — reached in parallel inside the classic scheduler when method is classic (add_esd_jobs_to_scheduler), and as its own phase otherwise (run_esd_phase).  It reads the workspace, not the process directory -- see tests/test_a_control_run_writes_into_its_workspace.py.
 - **thermodynamics / stability constants** — the template spells the switch thermodynamics=, which the alias table maps onto stability_constant; thermodynamics_mode and thermodynamics_reaction are aliases too.
@@ -71,7 +71,7 @@ up as a missing route rather than an inflated figure.
 | ESD (excited-state dynamics) | `esd`, `esd_opi`, `orca_tddft` | `pipeline_run` | yes |
 | IMAG (imaginary-mode elimination) | `imag_fix`, `imag_opi` | — | yes |
 | OCCUPIER (preferred spin state) | `occupier`, `occupier_opi` | — | yes |
-| SMILES / structure construction | `smiles_to_xyz`, `obabel_from_smiles`, `guppy_sampling` | `geometry_build_smiles` | yes |
+| SMILES / structure construction | `smiles_to_xyz`, `obabel_from_smiles` | `geometry_build_smiles` | yes |
 | global geometry optimisation (xTB/CREST) | `crest_conformers`, `xtb_goat`, `orca_goat_opi` | — | yes |
 | hyperpolarisability (sTD-DFT-xTB) | — | `hyperpol` | yes |
 | TADF xTB screening | — | `tadf_xtb` | yes |
@@ -89,19 +89,21 @@ would miss it, which is how two of these were once reported as unused.
 
 | Key | Read as | Modules that read it |
 |---|---|---|
-| `input_file` | own name | `delfin/agent/api_client.py`, `delfin/agent/calc_policy.py`, `delfin/analysis_tools/conformer_fragment_recognition.py`, `delfin/analysis_tools/conformer_shape_classification.py` (+35 more) |
+| `input_file` | own name | `delfin/agent/api_client.py`, `delfin/agent/calc_policy.py`, `delfin/analysis_tools/conformer_fragment_recognition.py`, `delfin/analysis_tools/conformer_shape_classification.py` (+33 more) |
 | `NAME` | own name | `delfin/agent/hooks.py`, `delfin/cli.py`, `delfin/cli_report.py`, `delfin/common/control_allowed_values.py` (+5 more) |
-| `SMILES` | own name | `delfin/agent/api_client.py`, `delfin/agent/calc_policy.py`, `delfin/agent/source_apis.py`, `delfin/cli_manta.py` (+14 more) |
-| `charge` | own name | `delfin/agent/briefing.py`, `delfin/agent/calc_policy.py`, `delfin/agent/chat_plots.py`, `delfin/agent/cli_new_workflow.py` (+111 more) |
+| `SMILES` | own name | `delfin/agent/api_client.py`, `delfin/agent/calc_policy.py`, `delfin/agent/source_apis.py`, `delfin/cli_manta.py` (+15 more) |
+| `charge` | own name | `delfin/agent/briefing.py`, `delfin/agent/calc_policy.py`, `delfin/agent/chat_plots.py`, `delfin/agent/cli_new_workflow.py` (+110 more) |
 | `implicit_solvation_model` | own name | `delfin/cli.py`, `delfin/cli_fukui.py`, `delfin/co2/CO2_Coordinator6.py`, `delfin/co2/chain_setup.py` (+15 more) |
 | `solvent` | own name | `delfin/agent/api_client.py`, `delfin/agent/briefing.py`, `delfin/agent/engine.py`, `delfin/agent/pack/benchmark/setup/a_small_calc_archive.py` (+63 more) |
 | `XTB_SOLVATOR` | own name | `delfin/cli.py`, `delfin/cli_recalc.py`, `delfin/recalc_control.py`, `delfin/workflows/engine/occupier.py` (+2 more) |
 | `number_explicit_solv_molecules` | own name | `delfin/cli.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/recalc_control.py` (+1 more) |
-| `smiles_converter` | own name | `delfin/cli_fukui.py`, `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/tab_submit.py` (+7 more) |
-| `MECOBI_RELAX` | own name | `delfin/common/control_validator.py`, `delfin/smiles_converter.py`, `delfin/tools/adapters/smiles.py` |
-| `xTB_method` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/dashboard/goat_method.py`, `delfin/dashboard/tab_help.py` (+8 more) |
+| `smiles_converter` | own name | `delfin/cli_fukui.py`, `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/tab_submit.py` (+8 more) |
+| `xTB_method` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/dashboard/tab_help.py`, `delfin/doc_server/calc_indexer.py` (+7 more) |
 | `XTB_preOPT` | read as `XTB_OPT` (alias) | `delfin/cli.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/config.py` (+5 more) |
-| `global_optimizer` | own name | `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/constants.py`, `delfin/dashboard/goat_method.py` (+6 more) |
+| `global_optimizer` | own name | `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/constants.py`, `delfin/doc_server/calc_indexer.py` (+5 more) |
+| `global_opt_method` | own name | `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/goat_method.py`, `delfin/mlp_tools/goat_gpu_submit.py` (+5 more) |
+| `global_opt_mlip_model` | own name | `delfin/common/control_validator.py`, `delfin/recalc_control.py`, `delfin/workflow_connectivity.py`, `delfin/workflows/gpu_stage.py` (+1 more) |
+| `global_opt_time_limit` | own name | `delfin/common/control_validator.py`, `delfin/workflow_connectivity.py`, `delfin/workflows/gpu_stage.py` |
 | `multiplicity_global_opt` | own name | `delfin/cli.py`, `delfin/cli_fukui.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py` (+7 more) |
 | `IMAG` | own name | `delfin/cli_imag.py`, `delfin/dashboard/tab_help.py`, `delfin/doc_server/calc_indexer.py`, `delfin/doc_server/calc_search.py` (+9 more) |
 | `IMAG_scope` | own name | `delfin/cli_imag.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/imag.py` (+3 more) |
@@ -211,7 +213,7 @@ would miss it, which is how two of these were once reported as unused.
 | `geom_opt` | own name | `delfin/cli_fukui.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/esd_input_generator.py` (+8 more) |
 | `freq_type` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/esd_input_generator.py`, `delfin/recalc_control.py` (+3 more) |
 | `initial_guess` | own name | `delfin/cli_fukui.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/esd_input_generator.py` (+5 more) |
-| `temperature` | own name | `delfin/agent/api_client.py`, `delfin/agent/bench_ab.py`, `delfin/agent/cli.py`, `delfin/agent/run_manifest.py` (+18 more) |
+| `temperature` | own name | `delfin/agent/api_client.py`, `delfin/agent/bench_ab.py`, `delfin/agent/cli.py`, `delfin/agent/run_manifest.py` (+19 more) |
 | `maxiter` | own name | `delfin/agent/generate_fact_tasks.py`, `delfin/agent/job_fix.py`, `delfin/casscf_active_space.py`, `delfin/cli.py` (+17 more) |
 | `qmmm_option` | own name | `delfin/occupier.py`, `delfin/tools/occupier_opi.py`, `delfin/xyz_io.py` |
 | `print_MOs` | own name | `delfin/common/orca_blocks.py`, `delfin/recalc_control.py` |
