@@ -100,7 +100,7 @@ would miss it, which is how two of these were once reported as unused.
 | `smiles_converter` | own name | `delfin/cli_fukui.py`, `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/submit_form.py` (+9 more) |
 | `xTB_method` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/dashboard/submit_form.py`, `delfin/dashboard/tab_help.py` (+8 more) |
 | `XTB_preOPT` | read as `XTB_OPT` (alias) | `delfin/cli.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/config.py` (+5 more) |
-| `global_optimizer` | own name | `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/constants.py`, `delfin/dashboard/submit_form.py` (+6 more) |
+| `global_optimizer` | own name | `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/submit_form.py`, `delfin/doc_server/calc_indexer.py` (+5 more) |
 | `global_opt_method` | own name | `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/goat_method.py`, `delfin/dashboard/submit_form.py` (+6 more) |
 | `global_opt_mlip_model` | own name | `delfin/common/control_validator.py`, `delfin/dashboard/submit_form.py`, `delfin/recalc_control.py`, `delfin/workflow_connectivity.py` (+2 more) |
 | `global_opt_time_limit` | own name | `delfin/common/control_validator.py`, `delfin/dashboard/submit_form.py`, `delfin/workflow_connectivity.py`, `delfin/workflows/gpu_stage.py` |
@@ -112,8 +112,8 @@ would miss it, which is how two of these were once reported as unused.
 | `IMAG_sp_energy_window` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/imag.py`, `delfin/tools/workflows.py` (+1 more) |
 | `IMAG_optimize_candidates` | own name | `delfin/imag.py`, `delfin/workflow_connectivity.py` |
 | `IMAG_max_rounds` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/imag.py`, `delfin/tools/workflows.py` (+2 more) |
-| `method` | own name | `delfin/agent/api_client.py`, `delfin/agent/bench_ab.py`, `delfin/agent/briefing.py`, `delfin/agent/calc_budget.py` (+105 more) |
-| `calc_initial` | own name | `delfin/cli.py`, `delfin/cli_imag.py`, `delfin/cli_report.py`, `delfin/common/control_validator.py` (+8 more) |
+| `method` | own name | `delfin/agent/api_client.py`, `delfin/agent/bench_ab.py`, `delfin/agent/briefing.py`, `delfin/agent/calc_budget.py` (+104 more) |
+| `calc_initial` | own name | `delfin/cli.py`, `delfin/cli_imag.py`, `delfin/cli_report.py`, `delfin/common/control_validator.py` (+7 more) |
 | `oxidation_steps` | own name | `delfin/cli.py`, `delfin/cli_imag.py`, `delfin/cli_report.py`, `delfin/common/control_validator.py` (+8 more) |
 | `reduction_steps` | own name | `delfin/cli.py`, `delfin/cli_imag.py`, `delfin/cli_report.py`, `delfin/common/control_validator.py` (+8 more) |
 | `calc_potential_method` | own name | `delfin/cli_calculations.py`, `delfin/common/control_validator.py`, `delfin/recalc_control.py`, `delfin/tools/workflows.py` |
