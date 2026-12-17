@@ -43,8 +43,6 @@ import json
 import zipfile
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).resolve().parents[1]
 
 #: Every object that left tab_agent.py (11 into molecule_cards, 31 into
@@ -94,16 +92,6 @@ def _frozen():
             ROOT / "tests/fixtures/tab_agent_artifact_block_base_frozen.py",
             "frozen_artifact_block"))
     return _FROZEN[0]
-
-
-def _live_module(name: str):
-    """The new module that DEFINES *name* (importing it only re-exports)."""
-    import importlib
-    for mod_name in _NEW_MODULES:
-        mod = importlib.import_module(mod_name)
-        if name in _top_defs(mod):
-            return mod
-    return None
 
 
 def _live_mods():
