@@ -25,7 +25,10 @@ from IPython.display import HTML, clear_output, display
 
 
 from delfin.ensemble_nmr import CENSO_NMR_SOLVENT_CHOICES
-from delfin.dashboard.prescreen_status import prescreen_job_info
+from delfin.dashboard.prescreen_status import (
+    prescreen_job_info, prescreen_solvent_info,
+)
+from delfin.orca_plot_menu import mo_plot_settings, run_plot, spin_density_settings
 from delfin.ssh_transfer_jobs import (
     create_transfer_job,
     ensure_jobs_dir,
@@ -1929,31 +1932,25 @@ def create_tab(ctx):
     calc_fukui_panel_container.add_class('delfin-structure-fs-panel')
     # DELFIN_PRE_GXTB_SP_GUI_V1: controls
     calc_prescreen_btn = widgets.Button(
-        description='Pre-g-xTB + DFT-SP', button_style='info',
-        tooltip='Start g-xTB optimizations and ORCA single-points for ALL GOAT frames',
-        layout=widgets.Layout(width='185px'),
-    )
+        description='Re-rank conformers (DFT)', button_style='info',
+        layout=widgets.Layout(width='225px'),
+        tooltip='g-xTB optimisation + wB97X-D4/def2-TZVP single point for every GOAT '
+                'conformer, in the solvent of the GOAT run')
     calc_prescreen_submit_cb = widgets.Checkbox(
         value=True, description='Submit SLURM jobs', indent=False,
-        tooltip='When checked, clicking Pre-g-xTB + DFT-SP submits the full arrays',
-        layout=widgets.Layout(width='170px'),
-    )
+        tooltip='When checked, clicking Re-rank conformers (DFT) submits the full arrays',
+        layout=widgets.Layout(width='170px'))
     calc_prescreen_charge = widgets.IntText(
-        value=0, description='Charge',
-        layout=widgets.Layout(width='135px'),
-    )
+        value=0, description='Charge', layout=widgets.Layout(width='135px'))
     calc_prescreen_mult = widgets.BoundedIntText(
         value=1, min=1, max=20, description='Multiplicity',
-        layout=widgets.Layout(width='165px'),
-    )
+        layout=widgets.Layout(width='165px'))
     calc_prescreen_refresh_btn = widgets.Button(
-        description='Load SP ranking', disabled=False,
-        tooltip='Check the finished run and load the SP-sorted g-xTB geometries into the viewer',
+        description='Load DFT ranking', disabled=False,
         layout=widgets.Layout(width='150px'),
-    )
+        tooltip='Check the finished run and load the DFT-sorted g-xTB geometries into the viewer')
     calc_prescreen_status = widgets.HTML(
-        value='', layout=widgets.Layout(width='100%', overflow_x='auto'),
-    )
+        value='', layout=widgets.Layout(width='100%', overflow_x='auto'))
     calc_prescreen_controls = widgets.HBox(
         [calc_prescreen_submit_cb, calc_prescreen_charge,
          calc_prescreen_mult, calc_prescreen_refresh_btn],
@@ -5483,7 +5480,7 @@ def create_tab(ctx):
                         '</span>'
                     )
 
-                    orca_input = f"1\n1\n2\n{mo_idx}\n3\n{spin_op}\n4\n70\n11\n12\n"
+                    mo_settings = mo_plot_settings(mo_idx, spin_op)
                     cubes_before = _collect_cube_files()
                     before_state = {}
                     for prev_cube in cubes_before:
@@ -5497,16 +5494,7 @@ def create_tab(ctx):
                             st_prev.st_size,
                         )
                     try:
-                        result = subprocess.run(
-                            [orca_plot_exe, gbw_path.name, '-i'],
-                            input=orca_input.encode(),
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE,
-                            cwd=str(gbw_dir),
-                            env=env,
-                            timeout=120,
-                            check=False,
-                        )
+                        result = run_plot(orca_plot_exe, gbw_path, mo_settings, env=env, timeout=120)
                     except subprocess.TimeoutExpired:
                         failures.append(f'MO {mo_idx} ({display_spin}): timeout after 120s')
                         continue
@@ -5528,16 +5516,8 @@ def create_tab(ctx):
                                 if not retry_path.exists():
                                     shutil.copy2(dens_src, retry_path)
                                     created_temp_files.append(retry_path)
-                                result = subprocess.run(
-                                    [orca_plot_exe, gbw_path.name, '-i'],
-                                    input=orca_input.encode(),
-                                    stdout=subprocess.PIPE,
-                                    stderr=subprocess.PIPE,
-                                    cwd=str(gbw_dir),
-                                    env=env,
-                                    timeout=120,
-                                    check=False,
-                                )
+                                result = run_plot(orca_plot_exe, gbw_path, mo_settings,
+                                                  env=env, timeout=120)
                                 stderr_raw = (result.stderr or result.stdout or b'').decode(errors='ignore').strip()
                             except Exception:
                                 pass
@@ -5704,36 +5684,18 @@ def create_tab(ctx):
                         except Exception:
                             pass
 
-                # The spin density plot type lives in orca_plot's plot-type
-                # submenu ("1 - Enter type of plot"): menu item 3 is
-                # "(scf) spin density" (scfp = total electron density is 2).
-                # Empirically verified against ORCA 6.1.1 (orca_plot asks
-                # "Is this the one you want (y/n)?" and confirms the default
-                # density name <base>.scfr). Sequence:
-                #   1 = enter plot type, 3 = spin density, y = accept the
-                #   default density file, then the grid interval, then
-                #   11 = generate the plot, 12 = exit. Menu item 4 sets the
-                #   number of grid intervals (same interaction the MO Plot
-                #   branch uses with its hardcoded 70, see the
-                #   f"1\n1\n2\n{mo_idx}...4\n70\n..." sequence above).
+                # Plot type 3 is "(scf) spin density"; the menu sequence is
+                # documented at delfin.orca_plot_menu.spin_density_settings.
                 grid_value = calc_spin_density_grid.value
                 spin_type_candidates = [3]
                 cubes_before = {p: _cube_stamp(p) for p in gbw_dir.glob('*.cube')}
                 generated = []
                 failures = []
                 for spin_type in spin_type_candidates:
-                    orca_input = f"1\n{spin_type}\ny\n4\n{grid_value}\n11\n12\n"
                     try:
-                        result = subprocess.run(
-                            [orca_plot_exe, gbw_path.name, '-i'],
-                            input=orca_input.encode(),
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE,
-                            cwd=str(gbw_dir),
-                            env=env,
-                            timeout=120,
-                            check=False,
-                        )
+                        result = run_plot(orca_plot_exe, gbw_path,
+                                          spin_density_settings(spin_type, grid_value),
+                                          env=env, timeout=120)
                     except subprocess.TimeoutExpired:
                         failures.append(f'spin type {spin_type}: timeout after 120s')
                         continue
@@ -10386,13 +10348,13 @@ def create_tab(ctx):
                     except (ValueError, OSError):
                         pass
                 verb = 'Submitted' if submit_jobs else 'Prepared only'
+                solvent = prescreen_solvent_info(run)
                 calc_prescreen_status.value = (
                     '<span style="color:#2e7d32;">'
                     f'{verb}: {count} conformers{_html.escape(job_info)}. '
                     f'Run: <code>{_html.escape(str(run))}</code>. '
-                    'After completion press <b>Load SP ranking</b>.'
-                    '</span>'
-                )
+                    + (f'{_html.escape(solvent)}. ' if solvent else '')
+                    + 'After completion press <b>Load DFT ranking</b>.</span>')
                 calc_list_directory()
             except Exception as exc:
                 calc_prescreen_status.value = (
@@ -10484,12 +10446,12 @@ def create_tab(ctx):
                 f"({float(r['delta_kcal_mol']):.3f} kcal/mol)"
                 for r in rows[:min(8, n)]
             )
+            solvent = prescreen_solvent_info(run)
             calc_prescreen_status.value = (
                 '<span style="color:#2e7d32;">'
                 f'COMPLETE: {n}/{n}. Leading SP candidates: {_html.escape(top)}. '
-                f'Results: <code>{_html.escape(str(run / "results"))}</code>'
-                '</span>'
-            )
+                + (f'{_html.escape(solvent)}. ' if solvent else '')
+                + f'Results: <code>{_html.escape(str(run / "results"))}</code></span>')
             calc_list_directory()
         except Exception as exc:
             calc_prescreen_status.value = (
