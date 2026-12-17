@@ -327,10 +327,17 @@ def managed_python(tool: str, environ=None):
     rel = own_env(tool).get("managed_env")
     if not rel:
         return None
+    return str(ai_tools_root(environ) / rel / "bin" / "python")
+
+
+def ai_tools_root(environ=None) -> Path:
+    """Where DELFIN's AI-tools installer runs and builds the environments of
+    their own: ``DELFIN_AI_TOOLS_ROOT``, else ``~/.delfin/ai_tools``. The one
+    root the install (:func:`delfin.installer.install`), the lookup
+    (:func:`managed_python`) and the lock (:func:`env_lock`) all use."""
     env = os.environ if environ is None else environ
     root = (env.get("DELFIN_AI_TOOLS_ROOT") or "").strip()
-    base = Path(root).expanduser() if root else Path.home() / ".delfin" / "ai_tools"
-    return str(base / rel / "bin" / "python")
+    return Path(root).expanduser() if root else Path.home() / ".delfin" / "ai_tools"
 
 
 def tool_python(tool: str, environ=None) -> str:
@@ -353,6 +360,11 @@ class EnvBusy(RuntimeError):
     """The environment of a tool is being installed or updated, or a build runs from it."""
 
 
+class EnvLockUnavailable(RuntimeError):
+    """No lock can be taken on the environment of a tool: its lock file cannot be
+    opened at all, or is a symbolic link. An install or update is refused then."""
+
+
 def env_lock_path(tool: str, environ=None):
     """The lock file of the environment DELFIN's installer builds for *tool*:
     ``<AI tools root>/.mamba_env/.<env>.lock``, beside it; None without one."""
@@ -370,9 +382,14 @@ def env_lock(tool: str, *, exclusive: bool, environ=None):
     a build shared (:func:`build_frames`): two kernels, or an update while a
     build runs, never work in the same environment at once. ``flock`` on a
     file beside the environment, so it holds across processes and is let go
-    when its holder ends, however it ends. Without ``fcntl`` (Windows) or a
-    directory it can write the lock file in, nothing is held: there DELFIN
-    cannot build that environment either.
+    when its holder ends, however it ends. Without ``fcntl`` (Windows) nothing
+    is held: there DELFIN cannot build that environment either.
+
+    The lock file is opened without following a link, and for reading when it
+    cannot be written (a shared root: ``flock`` works on either). When it
+    cannot be opened at all, or is a link, an exclusive lock raises
+    :class:`EnvLockUnavailable` -- the install or update is refused rather
+    than run unlocked; a build, which changes nothing there, runs unlocked.
     """
     import contextlib
 
@@ -385,11 +402,9 @@ def env_lock(tool: str, *, exclusive: bool, environ=None):
             fcntl = None
         fd = None
         if path is not None and fcntl is not None:
-            try:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                fd = os.open(str(path), os.O_RDWR | os.O_CREAT, 0o600)
-            except OSError:
-                fd = None
+            fd, why = _open_lock_file(path)
+            if fd is None and exclusive:
+                raise EnvLockUnavailable(f"{path}: {why}")
         try:
             if fd is not None:
                 try:
@@ -402,6 +417,33 @@ def env_lock(tool: str, *, exclusive: bool, environ=None):
                 os.close(fd)
 
     return held()
+
+
+def _open_lock_file(path: Path):
+    """``(fd, '')`` for the lock file at *path*, or ``(None, why)``.
+
+    Made readable by its owner only when it is not there; opened for writing,
+    else for reading, never through a symbolic link (``O_NOFOLLOW``).
+    """
+    import errno
+
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    try:
+        return os.open(str(path), os.O_RDWR | os.O_CREAT | nofollow, 0o600), ""
+    except OSError as exc:
+        if exc.errno == errno.ELOOP or path.is_symlink():
+            return None, "the lock file is a symbolic link, not the lock DELFIN made"
+        first = exc
+    try:
+        return os.open(str(path), os.O_RDONLY | nofollow), ""
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            return None, "the lock file is a symbolic link, not the lock DELFIN made"
+        return None, f"the lock file cannot be opened ({(first.strerror or str(first)).lower()})"
 
 
 def not_installed_message(tool: str, python: str) -> str:
