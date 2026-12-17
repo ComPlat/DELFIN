@@ -46,6 +46,24 @@ def _on_login_node():
         return False
 
 
+#: The most characters the polyhedra take in the visible line.
+_SHORT_POLYHEDRA = 40
+
+
+def _at_a_word(text, width=_SHORT_POLYHEDRA):
+    """*text*, or its whole words up to *width* characters and an ellipsis.
+
+    A word is never cut: the line once read "every geometry MeCoBi offers for
+    CN 6, i". The full text is the tooltip's (:func:`preview_line`).
+    """
+    text = " ".join(str(text).split())
+    if len(text) <= width:
+        return text
+    head = text[:width + 1].rsplit(" ", 1)[0] if " " in text[:width + 1] else ""
+    head = head.rstrip(" ,;:-")
+    return head + "…" if head else text
+
+
 def short_line(tool, smiles):
     """The visible line: a few words, not the SMILES again.
 
@@ -70,13 +88,13 @@ def short_line(tool, smiles):
     if sites:
         parts.append("%s sites" % sites.group(1))
     if geometries and not isinstance(geometries, str):
-        parts.append(", ".join(str(g) for g in geometries))
+        parts.append(_at_a_word(", ".join(str(g) for g in geometries)))
     elif polyhedra.startswith("every polyhedron"):
         parts.append("default polyhedron (login node)" if _on_login_node() else "all polyhedra")
     elif polyhedra.startswith("every shape"):
         parts.append("default shape (login node)" if _on_login_node() else "all shapes")
     elif polyhedra:
-        parts.append(re.sub(r"\s*\(\d+ sites\)", "", polyhedra)[:40])
+        parts.append(_at_a_word(re.sub(r"\s*\(\d+ sites\)", "", polyhedra)))
     if len(parts) == 2 and parts[1] == "as typed":
         return ""   # the tool builds from what was typed: nothing to say
     return " · ".join(parts)
