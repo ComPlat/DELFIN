@@ -177,10 +177,36 @@ def test_the_corpus_gained_the_final_tiers_escape_classes():
     assert len(adv) >= 12, f"only {len(adv)} adversary cases"
     assert all(d["id"].startswith("r2617-") for d in adv), sorted(
         d["id"] for d in adv)
+    # EVERY r2617- case belongs to the adversary role -- not merely the 12
+    # the count above needs. One row left with another role would be recall
+    # read against the wrong reviewer, and a "\u2265 12" count would not see it.
+    r2617 = [d for d in rd.defects() if d["id"].startswith("r2617-")]
+    others = [d["id"] for d in r2617 if d.get("role") != "adversary"]
+    assert not others, f"r2617 cases not owned by adversary: {others}"
+    assert len(r2617) == len(adv) >= 18, (len(r2617), len(adv))
     for d in adv:
         assert d["mechanisms"], d["id"]
         assert d["files"], d["id"]
         assert rd.DIFF_SHA256.get(d["commit"]), (d["id"], d["commit"])
+    # Each of the six escape classes has at least one case of its own -- the
+    # map is by id, not by prose, so renaming a truth string cannot break it
+    # and dropping a class's cases makes it fail.
+    classes = {
+        "proof without its intent": ("r2617-proof-call-result-ignored",
+                                     "r2617-proof-helper-judged-by-own-copy"),
+        "a marker's second time": ("r2617-hold-key-grows-every-pass",
+                                   "r2617-tell-failed-recorded-every-tick"),
+        "side-effect order": ("r2617-new-hold-inherits-old-mtime-floor",),
+        "control characters": ("r2617-steering-note-control-chars",),
+        "a rule with no product caller":
+            ("r2617-rule-registry-no-product-caller",
+             "r2617-goat-method-helpers-only-tests-keep-alive"),
+        "hostile or heavy input": ("r2617-pdf-text-unbounded-per-page",
+                                   "r2617-fenced-at-source-waived-by-list"),
+    }
+    ids = {d["id"] for d in adv}
+    for cls, want in classes.items():
+        assert set(want) <= ids, f"class {cls!r} lost its case(s): {set(want) - ids}"
     # ``unresolved()`` still names nothing: every new diff ships with its
     # digest, so the recall tool reads them on a clone without the commits.
     assert rd.unresolved() == []
