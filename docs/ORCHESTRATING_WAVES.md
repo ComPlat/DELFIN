@@ -201,6 +201,13 @@ matches its digest, so the approval is stale and the run is held again.
 `wave.start` itself refuses a staged run that is held, so no other caller --
 the MCP `wave_start`, a script, a resume -- can start it either.
 
+**A later stage on an approved wave is a re-composition.** `wave add` /
+`wave_add_tasks` append to a run's task list, which is what the approval
+digests. Appending to an already-approved wave would make that approval stale
+and hold every launch of it, which is why `wave.add_tasks` refuses an approved
+run and names the act: re-stage the wave and have its approval given again.
+A staged-but-unapproved run is still a draft and takes the append as before.
+
 The record is `<waves_root>/reviews/<pr>.json`, written 0600 through a
 temporary and renamed, validated by the reader. Its shape:
 

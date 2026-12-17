@@ -40,6 +40,11 @@ import pytest
 from delfin.agent import cli
 from delfin.agent.swarm import guard, rework, wave
 
+#: The real launcher, kept before any fixture replaces it: the ``world``
+#: fixture below stubs ``wave._launch`` so the proof cases can count launches,
+#: and one case has to execute the real body (its per-member gate) instead.
+_REAL_LAUNCH = wave._launch
+
 
 def _approval():
     """Imported per test, not at module level: on the untouched base the
@@ -77,7 +82,10 @@ def world(tmp_path, monkeypatch):
     """A waves root with the operator's roster and repository, a tick whose
     launches are RECORDED, and a stdin that answers ``isatty`` False -- the
     harness's own state is tmp-bound through ``wave.settings`` (root, tick
-    lock, ``.guard.json`` all live under it), so no case touches the host."""
+    lock, ``.guard.json`` all live under it), and the tick's two host-reaching
+    duties (the real-run sweep over the TEMP dir, the honeytoken scan over the
+    credential store and the session logs) are stubbed, so no case touches the
+    host."""
     root = tmp_path / "waves"
     (root / "reviews").mkdir(parents=True)
     repo = tmp_path / "repo"
@@ -108,6 +116,15 @@ def world(tmp_path, monkeypatch):
                         dict(rework.land.MODEL_FAMILY, **_FAMILIES))
     monkeypatch.setattr(rework.land, "_forge_repo", lambda r: "owner/repo")
     monkeypatch.setattr(guard, "_attention", lambda *a, **k: None)
+    # The two duties beside the member table, stubbed the way the sibling guard
+    # fixtures stub them: ``_sweep_real_runs`` really deletes stale
+    # ``delfin-realrun-*`` trees under the process's TEMP dir, and
+    # ``_honeytoken`` reads the credential store and, with a token in it, walks
+    # the host's session logs. Both were host-safe only by circumstance here
+    # (a re-rooted TMPDIR, a redirected store with no token), not because this
+    # fixture said so.
+    monkeypatch.setattr(wave, "_sweep_real_runs", lambda: [])
+    monkeypatch.setattr(guard, "_honeytoken", lambda: {"ran": False})
     monkeypatch.setattr(sys, "stdin", _NoTTY())
     launches: list[dict] = []
 
@@ -278,6 +295,132 @@ def test_wave_start_itself_refuses_a_held_run(world):
     with pytest.raises(wave.WaveError, match="held"):
         wave.start(run, tasks, str(world["repo"]), wait=False)
     assert _tick_launches(world) == []
+
+
+def test_a_marker_nested_too_deeply_holds_the_run(world):
+    """``_read_json`` refuses a JSON document nested past the parser's
+    recursion limit, for the same reason it refuses a non-object: the guard
+    owes a REASON, not a crash. ``json.loads`` raises ``RecursionError`` (not
+    ``ValueError``) on such a file, so a reader that catches only
+    ``(OSError, ValueError)`` lets it escape ``hold_reason`` and every caller
+    of the gate -- the tick's drain, ``start_approved``, the resume door --
+    answers with an unattributed traceback instead of the hold. The reused
+    ``state_file.read_json(strict=True)`` handles exactly this case; the gate
+    must too."""
+    approval = _approval()
+    run = _staged_run(world)
+    approval.marker_path(run).write_text("[" * 200000)
+    held = approval.hold_reason(run)
+    assert "fails closed" in held and "too deeply" in held, held
+    with pytest.raises(approval.ApprovalError, match="too deeply"):
+        approval.approve(run, tty=True)
+    assert not approval.record_path(run).exists()
+
+
+def test_a_task_appended_after_the_approval_is_refused_at_the_writer(world, monkeypatch):
+    """Appending to a run a person APPROVED is refused by ``wave.add_tasks``
+    itself, where the damage would be done -- RED before that refusal.
+
+    The append rewrites ``tasks.json``; the approval digests those bytes, so
+    from the next tick every launch of the approved wave is held as stale and
+    the orchestrator's later stage never starts. The refusal reached only the
+    tick's ``rd["start_error"]`` -- no event, no alert -- so an approved,
+    running wave stalled in silence. The person is told at the moment of the
+    act instead, the task list is left as approved, and the wave keeps
+    starting. A run nobody approved is not affected: it is appended to as
+    before (the control at the end).
+    """
+    rec = _record(world, verdicts=["REWORK"])
+    guard.tick(start_tasks=True)
+    approval = _approval()
+    run = rework._rework_run(rec["pr"])
+    monkeypatch.setattr(sys, "stdin", _TTY())
+    approval.approve(run)
+    before = (wave.run_dir(run) / "tasks.json").read_text()
+    with pytest.raises(wave.WaveError, match="approved as composed"):
+        wave.add_tasks(run, [{"id": "later-fixer", "brief": "fix it", "base": "main"}])
+    assert (wave.run_dir(run) / "tasks.json").read_text() == before, (
+        "the refused append still rewrote the approved task list")
+    assert approval.hold_reason(run) == "", "the approved wave was left held"
+    added = json.loads((wave.run_dir(run) / "tasks.json").read_text())
+    assert [t["id"] for t in added] == [t["id"] for t in json.loads(before)]
+
+
+def test_a_task_appended_before_any_approval_is_kept(world):
+    """The control for the case above: a STAGED but unapproved wave is a draft,
+    and the orchestrator composes later stages into it as before. The refusal
+    is about an approval that already binds the bytes, never about appending."""
+    run = _staged_run(world)
+    out = wave.add_tasks(run, [{"id": "later-fixer", "brief": "fix it", "base": "main"}])
+    assert out["added"] == ["later-fixer"]
+
+
+def test_a_resume_of_a_held_member_launches_nothing(world, monkeypatch, tmp_path):
+    """The per-member gate at the top of the REAL ``wave._launch``
+    (``wave.py:1310``), which every proof case above reaches only through the
+    fixture's stub. ``_launch_resume`` calls ``_launch`` directly -- it never
+    passes ``wave.start`` -- so a resume of a member of a run whose approval
+    went stale after it started would relaunch it unheld without this line.
+    RED without it: the run is held here (the task file was edited after the
+    approval), yet the resume spawns the member. On the branch the resume
+    raises the hold's reason and starts no process.
+
+    The launcher runs for real; only the member's PROGRAM is trivial
+    (``python <empty file>``) and the process is counted where the product
+    registers its children. So the red is a process ``_launch`` actually
+    started, not a stand-in's verdict.
+    """
+    rec = _record(world, verdicts=["REWORK"])
+    guard.tick(start_tasks=True)
+    approval = _approval()
+    run = rework._rework_run(rec["pr"])
+    monkeypatch.setattr(sys, "stdin", _TTY())
+    approval.approve(run)
+    tasks = json.loads((wave.run_dir(run) / "tasks.json").read_text())
+    wave.start(run, tasks, str(world["repo"]), wait=False)
+    assert _tick_launches(world), "the approved wave started no member"
+    # The approval goes stale while the member runs: the task file changes.
+    tasks[0]["brief"] = "an edit nobody approved"
+    (wave.run_dir(run) / "tasks.json").write_text(json.dumps(tasks))
+    assert "stale" in approval.hold_reason(run)
+    # The member has ended, so the resume door would relaunch it. A pid that
+    # really is gone -- a child of ours, reaped -- so ``member_alive`` answers
+    # for the product's own rule instead of a stub. (0 is not such a pid:
+    # ``os.kill(0, 0)`` signals this process group and reads as alive.)
+    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone.wait()
+    st = wave.load_state(run)
+    tid = tasks[0]["id"]
+    st["agents"][tid]["pid"] = gone.pid
+    st["agents"][tid]["started"] = 0.0
+    st["agents"][tid].pop("proc_start", None)
+    wave._save_state(run, st)
+    assert not wave.member_alive(wave.load_state(run)["agents"][tid])
+    # The member's worktree is already there (the fixture repo has no such
+    # remote base to attach one from), so the launcher reaches its spawn. Its
+    # two git-config writes are side steps on a plain directory, not the gate.
+    (wave.run_dir(run) / tid).mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(wave, "_git_config_set", lambda *a, **k: None)
+    spawned: list[list[str]] = []
+    # The real launcher runs everything except the member's own program: a
+    # trivial ``python -c pass`` is the process, captured where the product
+    # registers it (``_keep_child``) -- the one hook after the spawn. So the
+    # red is a process actually started by ``_launch``, not a fake's verdict.
+    member = tmp_path / "member.py"
+    member.write_text("")
+    monkeypatch.setattr(wave, "member_argv",
+                        lambda run, task, session="", cfg=None, python=None:
+                        [sys.executable, str(member)])
+    monkeypatch.setattr(wave, "_keep_child",
+                        lambda proc: (spawned.append(list(proc.args)), proc)[1])
+    monkeypatch.setattr(wave, "policy_cap", lambda *a, **k: (True, ""))
+    monkeypatch.setattr(wave, "_room", lambda cfg: (True, ""))
+    # ``world`` replaced ``wave._launch`` with its recorder; put the REAL one
+    # back, so the case drives the body that holds the per-member gate.
+    monkeypatch.setattr(wave, "_launch", _REAL_LAUNCH)
+    with pytest.raises(wave.WaveError, match="stale"):
+        wave.resume(run, tid)
+    assert spawned == [], "a held run's member was relaunched by the resume door"
 
 
 # -- 4b. every refusal a dropped raise would turn into a crash or a void ----
