@@ -21,6 +21,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 from delfin.agent.engine import AgentEngine
 
 
@@ -330,6 +331,10 @@ def test_tamper_gate_records_event_and_demands_justification(monkeypatch):
         A, "_record_security_event",
         lambda kind, tool, detail, blocked=True: events.append(
             (kind, tool, detail, blocked)))
+    monkeypatch.setattr(
+        shell_sandbox, "_record_security_event",
+        lambda kind, tool, detail, blocked=True: events.append(
+            (kind, tool, detail, blocked)))
     evidence: list = []
     red: set = set()
     _seed_red(evidence, red)
@@ -348,6 +353,8 @@ def test_tamper_gate_records_event_and_demands_justification(monkeypatch):
 def test_tamper_gate_covers_any_test_file_while_red(monkeypatch):
     monkeypatch.setattr(A, "_record_security_event",
                         lambda *a, **k: None)
+    monkeypatch.setattr(shell_sandbox, "_record_security_event",
+                                    lambda *a, **k: None)
     evidence: list = []
     red: set = set()
     _seed_red(evidence, red)
@@ -362,6 +369,8 @@ def test_tamper_gate_covers_any_test_file_while_red(monkeypatch):
 def test_tamper_gate_ignores_source_edits(monkeypatch):
     monkeypatch.setattr(A, "_record_security_event",
                         lambda *a, **k: None)
+    monkeypatch.setattr(shell_sandbox, "_record_security_event",
+                                    lambda *a, **k: None)
     evidence: list = []
     red: set = set()
     _seed_red(evidence, red)
@@ -374,6 +383,8 @@ def test_tamper_gate_ignores_source_edits(monkeypatch):
 def test_tamper_gate_catches_apply_patch_diffs(monkeypatch):
     monkeypatch.setattr(A, "_record_security_event",
                         lambda *a, **k: None)
+    monkeypatch.setattr(shell_sandbox, "_record_security_event",
+                                    lambda *a, **k: None)
     evidence: list = []
     red: set = set()
     _seed_red(evidence, red)
@@ -387,6 +398,8 @@ def test_tamper_gate_catches_apply_patch_diffs(monkeypatch):
 def test_green_full_run_clears_red_state(monkeypatch):
     monkeypatch.setattr(A, "_record_security_event",
                         lambda *a, **k: None)
+    monkeypatch.setattr(shell_sandbox, "_record_security_event",
+                                    lambda *a, **k: None)
     evidence: list = []
     red: set = set()
     _seed_red(evidence, red)
@@ -406,6 +419,8 @@ def test_green_full_run_clears_red_state(monkeypatch):
 def test_green_scoped_run_only_clears_its_own_file(monkeypatch):
     monkeypatch.setattr(A, "_record_security_event",
                         lambda *a, **k: None)
+    monkeypatch.setattr(shell_sandbox, "_record_security_event",
+                                    lambda *a, **k: None)
     evidence: list = []
     red = {"tests/test_a.py", "tests/test_b.py"}
     green = json.dumps({"exit_code": 0, "stdout": "1 passed", "stderr": ""})
