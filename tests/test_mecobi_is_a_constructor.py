@@ -99,7 +99,8 @@ def test_control_offers_the_no_relaxation_switch(monkeypatch):
     from delfin import smiles_converter
     from delfin.define import TEMPLATE
 
-    assert "MECOBI_RELAX=yes" in TEMPLATE
+    # Not a template line: MeCoBi runs as shipped (relax) unless CONTROL says otherwise.
+    assert "MECOBI_RELAX" not in TEMPLATE
     base = {"charge": "0", "method": "classic"}
     assert cv.validate_control_config(dict(base, MECOBI_RELAX="no"))["MECOBI_RELAX"] == "no"
     assert cv.validate_control_config(dict(base))["MECOBI_RELAX"] == "yes"
