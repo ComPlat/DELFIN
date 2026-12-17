@@ -44,13 +44,13 @@ from .constants import COMMON_LAYOUT, COMMON_STYLE
 from .helpers import resolve_time_limit, create_time_limit_widgets, disable_spellcheck, parse_time_to_seconds
 from . import gfn_optimize as _gfn
 from . import goat_method as _goat_method
+from . import tool_install as _tool_install
 from . import mopac_optimize as _mopac
 from . import solvents as _solvents
 from . import structure_editor as _structure_editor
 from . import constructor_preview as _constructor_preview
 from . import ketcher as _ketcher
 from . import separate_systems as _separate
-from .construction_batch import create_construction_batch_panel
 from .molecule_viewer import (
     apply_molecule_view_style, structure_viewer_fullscreen_bootstrap_js,
     structure_viewer_fullscreen_css, structure_viewer_fullscreen_kind_js,
@@ -125,11 +125,6 @@ def create_tab(ctx):
     # Draw the structure instead of typing it.  Ketcher is a browser
     # application of thirty-odd megabytes, so it is fetched when it is first
 
-    build_complex_button = widgets.Button(
-        description='BUILD COMPLEX', button_style='warning',
-        layout=widgets.Layout(width='150px'),
-    )
-
     smiles_batch_widget = widgets.Textarea(
         value='',
         placeholder=(
@@ -151,8 +146,6 @@ def create_tab(ctx):
     )
 
     smiles_batch_output = output_guard.guarded_output()
-    # Many SMILES with one builder: delfin cluster behind four buttons (construction_batch.py).
-    construction_batch_panel = create_construction_batch_panel(ctx, smiles_batch_widget)
 
     smiles_prev_button = widgets.Button(
         description='\u25c0', button_style='info',
@@ -176,35 +169,11 @@ def create_tab(ctx):
     control_widget.add_class('delfin-nospell')
     disable_spellcheck(ctx)
 
-    # GOAT method: xTB (the xTB_method) or an orca-mlips MLIP, written into the
-    # CONTROL text as global_opt_method= and read back from it. The text is
-    # what is submitted; the selector only edits the lines it owns.
-    # Availability is read from environment metadata (no torch import) and
-    # kept for a minute, so building the tab costs a few directory listings.
-    _goat_status = _goat_method.availability()
-    _goat_initial, _goat_raw = _goat_method.read_method(ctx.default_control)
-    # The labels stand beside the controls rather than in their description:
-    # a Dropdown or Text with a description puts its tooltip nowhere
-    # (@jupyter-widgets/controls 5 sets the title only when the description
-    # is empty), and the tooltip is where each choice is explained.
-    _goat_tip = _goat_method.tooltip()
-    _model_tip = ('global_opt_mlip_model: the model the MLIP loads (--model); '
-                  'empty = its default.')
-    goat_method_label = widgets.Label('GOAT method:', tooltip=_goat_tip)
-    goat_method_widget = widgets.Dropdown(
-        options=_goat_method.options(
-            _goat_status, _goat_raw if _goat_initial == _goat_method.UNKNOWN else None),
-        value=_goat_initial, tooltip=_goat_tip,
-        style=COMMON_STYLE, layout=widgets.Layout(width='300px'),
-    )
-    goat_model_label = widgets.Label('Model:', tooltip=_model_tip)
-    goat_model_widget = widgets.Text(
-        value=_goat_method.read_model(ctx.default_control), placeholder='default model',
-        continuous_update=False, tooltip=_model_tip,
-        style=COMMON_STYLE, layout=widgets.Layout(width='220px'),
-    )
+    # The GOAT method is a CONTROL key (global_opt_method=, global_opt_mlip_model=);
+    # the tab no longer mirrors it in a selector of its own. One line under the
+    # CONTROL says only what needs doing: a tool the CONTROL names that is not
+    # installed, or a method value the tab cannot read.
     goat_method_status = widgets.HTML(value='', layout=widgets.Layout(width='100%'))
-    goat_sync = {'busy': False}
 
     submit_button = widgets.Button(
         description='SUBMIT JOB', button_style='primary',
@@ -266,35 +235,6 @@ def create_tab(ctx):
         layout=widgets.Layout(width='150px'),
     )
     only_goat_output = output_guard.guarded_output()
-
-    co2_species_delta = widgets.IntText(
-        value=-2, description='Species delta:',
-        style=COMMON_STYLE, layout=widgets.Layout(width='180px'),
-    )
-    co2_submit_button = widgets.Button(
-        description='SUBMIT DELFIN + CO2', button_style='success',
-        layout=widgets.Layout(width='180px'),
-    )
-    co2_output = output_guard.guarded_output()
-
-    guppy_pal = widgets.IntText(
-        value=12, description='PAL:',
-        style=COMMON_STYLE, layout=widgets.Layout(width='140px'),
-    )
-    guppy_goat_topk = widgets.Dropdown(
-        options=[(str(i), i) for i in range(4)],
-        value=0, description='GOAT:',
-        style=COMMON_STYLE, layout=widgets.Layout(width='150px'),
-    )
-    guppy_timeout = widgets.Text(
-        value='02:00:00', description='Time Limit:',
-        style=COMMON_STYLE, layout=widgets.Layout(width='220px'),
-    )
-    guppy_submit_button = widgets.Button(
-        description='SUBMIT GUPPY', button_style='warning',
-        layout=widgets.Layout(width='170px'),
-    )
-    guppy_output = output_guard.guarded_output()
 
     # ── Fukui submit block ────────────────────────────────────────────
     # Input (SMILES or XYZ) reuses the shared coords_widget from above.
@@ -371,6 +311,8 @@ def create_tab(ctx):
     # on the structure. It is one part rather than this tab's own so that a
     # second tab can have the same editor over its own coordinates -- the ORCA
     # Builder over the block it is showing, and later the TURBOMOLE one.
+    # Draw / Text beside the input label drives the drawing editor here.
+    state['draw_by_toggle'] = True
     _editor = _structure_editor.build(
         ctx,
         state=state,
@@ -429,6 +371,10 @@ def create_tab(ctx):
     submit_draw_frame = _editor.submit_draw_frame
     submit_draw_sync = _editor.submit_draw_sync
     submit_draw_tools = _editor.submit_draw_tools
+    # Draw / Text beside the input label opens and reads the editor; the
+    # DRAW toggle stays in the page (the scroll hold finds the pane by it)
+    # but out of sight.
+    submit_draw_open_btn.layout.display = 'none'
 
 
     def _apply_batch_preview_result(task_id, entry, preview_payload):
@@ -538,62 +484,6 @@ def create_tab(ctx):
         xyz_copy_btn.disabled = False
         xyz_copy_status.value = '<span style="color:#388e3c;">XYZ ready to copy</span>'
         _replace_mol_output_view(xyz_data)
-
-    def handle_build_complex(button):
-        with output_area:
-            clear_output()
-            job_name = job_name_widget.value.strip()
-            if not job_name:
-                print('Error: Job name is required!')
-                return
-
-            raw_input = coords_widget.value.strip()
-            if not raw_input:
-                print('Error: Please enter a SMILES string in the input box.')
-                return
-
-            cleaned_data, input_type = _input_processing().clean_input_data(raw_input)
-            if input_type != 'smiles':
-                print('Error: Input must be a SMILES string for BUILD COMPLEX.')
-                return
-
-            if not _input_processing().contains_metal(cleaned_data):
-                print('Error: SMILES does not contain a metal atom.')
-                return
-
-            safe_name = ''.join(c for c in job_name if c.isalnum() or c in ('_', '-'))
-            job_dir = ctx.calc_dir / safe_name
-            if job_dir.exists():
-                print(f'Error: Directory already exists: {job_dir}')
-                return
-
-            try:
-                job_dir.mkdir(parents=True)
-            except Exception as e:
-                print(f'Error creating directory: {e}')
-                return
-
-            input_file = job_dir / 'input.txt'
-            input_file.write_text(cleaned_data + '\n')
-
-            time_limit = resolve_time_limit(job_type_widget, custom_time_widget, '48:00:00')
-
-            try:
-                result = ctx.backend.submit_delfin(
-                    job_dir=job_dir, job_name=safe_name, mode='build',
-                    time_limit=time_limit, build_mult=1, pal=32, maxcore=4000,
-                )
-                if result.returncode == 0:
-                    print('Job submitted successfully!')
-                    print(result.stdout)
-                    print('')
-                    print('Check status in Job Status tab')
-                    reset_form()
-                else:
-                    print('Submission failed:')
-                    print(result.stderr)
-            except Exception as e:
-                print(f'Error submitting job: {e}')
 
     def handle_fukui_submit(button):
         """Submit a Fukui-indices job (3 ORCA SPs) via local or SLURM backend.
@@ -753,244 +643,6 @@ def create_tab(ctx):
                 coords_widget.value = ''
             else:
                 print(f'Submit failed: {result.stderr or result.stdout}')
-
-    def handle_guppy_submit(button):
-        """Submit GUPPY either for batch entries or a single SMILES input."""
-        with guppy_output:
-            clear_output()
-            job_name = job_name_widget.value.strip()
-            pal_value = int(guppy_pal.value or 0)
-            goat_topk_value = int(guppy_goat_topk.value or 0)
-            timeout_value = str(guppy_timeout.value or '').strip() or '02:00:00'
-
-            if pal_value <= 0:
-                print('Error: GUPPY PAL must be > 0.')
-                return
-            if goat_topk_value not in (0, 1, 2, 3):
-                print('Error: GUPPY GOAT must be 0, 1, 2, or 3.')
-                return
-            try:
-                parse_time_to_seconds(timeout_value)
-            except Exception:
-                print('Error: GUPPY timeout must use HH:MM:SS, e.g. 02:00:00.')
-                return
-
-            goat_template = ctx.only_goat_template
-            if ctx.only_goat_template_path and ctx.only_goat_template_path.exists():
-                goat_template = ctx.only_goat_template_path.read_text()
-            guppy_maxcore = 500
-            guppy_runs = 20
-            guppy_parallel_jobs = 4
-            guppy_goat_parallel_jobs = guppy_parallel_jobs
-            guppy_cli_command = shlex.join([
-                'python',
-                '-m',
-                'delfin.guppy_sampling',
-                'input.txt',
-                '--runs',
-                str(guppy_runs),
-                '--pal',
-                str(pal_value),
-                '--maxcore',
-                str(guppy_maxcore),
-                '--parallel-jobs',
-                str(guppy_parallel_jobs),
-                '--goat-topk',
-                str(goat_topk_value),
-                '--goat-parallel-jobs',
-                str(guppy_goat_parallel_jobs),
-                '--output',
-                'GUPPY_try.xyz',
-            ])
-            guppy_env = {
-                'GUPPY_RUNS': str(guppy_runs),
-                'GUPPY_PAL': str(pal_value),
-                'GUPPY_MAXCORE': str(guppy_maxcore),
-                'GUPPY_PARALLEL_JOBS': str(guppy_parallel_jobs),
-                'GUPPY_GOAT_TOPK': str(goat_topk_value),
-                'GUPPY_GOAT_PARALLEL_JOBS': str(guppy_goat_parallel_jobs),
-            }
-
-            raw_input = coords_widget.value.strip()
-            batch_text = smiles_batch_widget.value.strip()
-            if not raw_input and batch_text:
-                if not job_name:
-                    print('Error: Job name is required for GUPPY batch submission.')
-                    return
-                entries, parse_errors = parse_batch_entries()
-                for err in parse_errors:
-                    print(err)
-                if parse_errors:
-                    return
-                if not entries:
-                    print('Error: No valid batch entries.')
-                    return
-
-                submitted = 0
-                for entry in entries:
-                    line_no = entry.get('line_no', '?')
-                    if entry.get('input_kind') != 'smiles':
-                        print(f"Line {line_no}: GUPPY batch supports only SMILES entries.")
-                        continue
-
-                    name_raw = entry.get('name', '').strip()
-                    smiles_value = str(entry.get('input_raw') or '').strip()
-                    safe_name = ''.join(c for c in name_raw if c.isalnum() or c in ('_', '-'))
-                    if not safe_name:
-                        print(f'Line {line_no}: Invalid name -> {name_raw}')
-                        continue
-                    if not smiles_value:
-                        print(f'Line {line_no}: Missing SMILES payload for {safe_name}')
-                        continue
-
-                    full_job_name = f'{job_name}_{safe_name}'
-                    safe_job_name = ''.join(c for c in full_job_name if c.isalnum() or c in ('_', '-'))
-                    if not safe_job_name:
-                        print(f'Line {line_no}: Invalid job name -> {full_job_name}')
-                        continue
-
-                    job_dir = ctx.calc_dir / safe_job_name
-                    try:
-                        job_dir.mkdir(parents=True, exist_ok=True)
-                        (job_dir / 'input.txt').write_text(smiles_value + '\n')
-                        (job_dir / 'guppy_settings.json').write_text(
-                            json.dumps(
-                                {
-                                    'mode': 'guppy',
-                                    'submit_mode': 'batch',
-                                    'runs': guppy_runs,
-                                    'pal': pal_value,
-                                    'maxcore': guppy_maxcore,
-                                    'parallel_jobs': guppy_parallel_jobs,
-                                    'goat_topk': goat_topk_value,
-                                    'goat_parallel_jobs': guppy_goat_parallel_jobs,
-                                    'time_limit': timeout_value,
-                                    'line_no': line_no,
-                                    'batch_name': safe_name,
-                                    'job_name': safe_job_name,
-                                    'input_file': 'input.txt',
-                                    'output_file': 'GUPPY_try.xyz',
-                                    'cli_command': guppy_cli_command,
-                                },
-                                indent=2,
-                            ),
-                            encoding='utf-8',
-                        )
-
-                        result = ctx.backend.submit_delfin(
-                            job_dir=job_dir,
-                            job_name=safe_job_name,
-                            mode='guppy',
-                            time_limit=timeout_value,
-                            pal=pal_value,
-                            maxcore=guppy_maxcore,
-                            extra_env=guppy_env,
-                        )
-                    except Exception as exc:
-                        print(f'Failed {safe_job_name}: {exc}')
-                        continue
-
-                    if result.returncode == 0:
-                        job_id = result.stdout.strip().split()[-1] if result.stdout.strip() else '(unknown)'
-                        try:  # auto-watch (no-op unless job monitoring enabled)
-                            from delfin.agent.job_monitor import auto_watch_if_enabled
-                            auto_watch_if_enabled(job_id)
-                        except Exception:
-                            pass
-                        print(
-                            f'Submitted {safe_job_name} [SMILES] '
-                            f'(ID: {job_id}, PAL: {pal_value}, GOAT: {goat_topk_value}, Timeout: {timeout_value})'
-                        )
-                        submitted += 1
-                    else:
-                        print(f'Failed {safe_job_name}: {result.stderr or result.stdout}')
-
-                if submitted:
-                    print('')
-                    print('Check status in Job Status tab')
-                return
-
-            if not job_name:
-                print('Error: Job name is required!')
-                return
-
-            if not raw_input:
-                print('Error: Please enter a SMILES string in the input box.')
-                return
-            cleaned_data, input_type = _input_processing().clean_input_data(raw_input)
-            if input_type != 'smiles':
-                print('Error: Input must be a SMILES string for GUPPY submission.')
-                return
-
-            safe_job_name = ''.join(c for c in job_name if c.isalnum() or c in ('_', '-'))
-            if not safe_job_name:
-                print('Error: Job name contains only invalid characters!')
-                return
-
-            job_dir = ctx.calc_dir / safe_job_name
-
-            try:
-                # Match ONLY GOAT behavior: allow existing dir and reuse same naming flow.
-                job_dir.mkdir(parents=True, exist_ok=True)
-
-                # Required input for guppy mode: raw SMILES in input.txt
-                (job_dir / 'input.txt').write_text(cleaned_data + '\n')
-                (job_dir / 'guppy_settings.json').write_text(
-                    json.dumps(
-                        {
-                            'mode': 'guppy',
-                            'submit_mode': 'single',
-                            'runs': guppy_runs,
-                            'pal': pal_value,
-                            'maxcore': guppy_maxcore,
-                            'parallel_jobs': guppy_parallel_jobs,
-                            'goat_topk': goat_topk_value,
-                            'goat_parallel_jobs': guppy_goat_parallel_jobs,
-                            'time_limit': timeout_value,
-                            'job_name': safe_job_name,
-                            'input_file': 'input.txt',
-                            'output_file': 'GUPPY_try.xyz',
-                            'cli_command': guppy_cli_command,
-                        },
-                        indent=2,
-                    ),
-                    encoding='utf-8',
-                )
-
-                result = ctx.backend.submit_delfin(
-                    job_dir=job_dir,
-                    job_name=safe_job_name,
-                    mode='guppy',
-                    time_limit=timeout_value,
-                    pal=pal_value,
-                    maxcore=guppy_maxcore,
-                    extra_env=guppy_env,
-                )
-
-                if result.returncode == 0:
-                    job_id = result.stdout.strip().split()[-1] if result.stdout.strip() else '(unknown)'
-                    try:  # auto-watch (no-op unless job monitoring enabled)
-                        from delfin.agent.job_monitor import auto_watch_if_enabled
-                        auto_watch_if_enabled(job_id)
-                    except Exception:
-                        pass
-                    print('GUPPY sampling job submitted!')
-                    print(f'Job ID: {job_id}')
-                    print(f'Time Limit: {timeout_value}')
-                    print(f'PAL: {pal_value}')
-                    print(f'GOAT top-k: {goat_topk_value}')
-                    print('Workflow: 20x (SMILES -> XTB2 OPT) with energy ranking')
-                    print(f'Input Type: {input_type.upper()}')
-                    print(f'Directory: {job_dir}')
-                    print('')
-                    print('Expected output: GUPPY_try.xyz')
-                    print('Check status in Job Status tab')
-                    reset_form()
-                else:
-                    print('Error submitting job:')
-                    print(result.stderr)
-            except Exception as e:
-                print(f'Error submitting GUPPY job: {e}')
 
     def _get_smiles_charge(smi):
         """Sum formal charges of all atoms in a SMILES string via RDKit."""
@@ -1604,53 +1256,61 @@ def create_tab(ctx):
                 reset_form()
 
     def _goat_refresh_from_text(change=None, *, refresh=False):
-        """Selector, model field and status line from the CONTROL text."""
+        """The line under the CONTROL: a tool it names that is not installed,
+        or a global_opt_method value the tab cannot read. Empty otherwise."""
         text = control_widget.value or ''
         value, raw = _goat_method.read_method(text)
-        model = _goat_method.read_model(text)
-        status = _goat_method.availability(refresh=refresh)
-        goat_sync['busy'] = True
-        try:
-            wanted = _goat_method.options(
-                status, raw if value == _goat_method.UNKNOWN else None)
-            if list(goat_method_widget.options) != wanted:
-                goat_method_widget.options = wanted
-            if goat_method_widget.value != value:
-                goat_method_widget.value = value
-            if goat_model_widget.value != model:
-                goat_model_widget.value = model
-            plugin = value.split(':', 1)[1] if value.startswith('mlip:') else ''
-            goat_model_widget.disabled = not plugin
-            default_model = (status.get(plugin) or {}).get('default_model', '') if plugin else ''
-            goat_model_widget.placeholder = (
-                f'default: {default_model}' if default_model else 'default model')
-            goat_method_status.value = _goat_method.status_html(
-                value, status, raw,
-                _goat_method.model_error(model) if plugin else '')
-        finally:
-            goat_sync['busy'] = False
-
-    def _goat_on_method(change):
-        if goat_sync['busy'] or change.get('name') != 'value':
-            return
-        value = change['new']
         if value == _goat_method.UNKNOWN:
-            return  # the text keeps what it holds
-        _goat_method.availability(refresh=True)  # a choice reads it afresh
-        new_text = _goat_method.write_method(control_widget.value or '', value)
-        if new_text != control_widget.value:
-            control_widget.value = new_text  # observed: refreshes the rest
-        else:
-            _goat_refresh_from_text()
-
-    def _goat_on_model(change):
-        if goat_sync['busy'] or change.get('name') != 'value':
+            goat_method_status.value = _goat_method.status_html(raw)
             return
-        new_text = _goat_method.write_model(control_widget.value or '', change['new'])
-        if new_text != control_widget.value:
-            control_widget.value = new_text
-        else:
-            _goat_refresh_from_text()
+        try:
+            note = _tool_install.missing_note(text)
+        except Exception:  # noqa: BLE001 - a status line never breaks the tab
+            note = ''
+        goat_method_status.value = (
+            f'<span style="color:#8d6e00;">{html.escape(note)}</span>' if note else '')
+
+    def _install_then(handler, output, needed):
+        """*handler* once the tools ``needed()`` names are installed.
+
+        A missing converter or MLIP is installed first, its progress shown in
+        *output*; a licensed one is not (its licence is the person's to
+        accept) and the line says how.
+        """
+        def run(button):
+            try:
+                todo = _tool_install.missing(needed())
+            except Exception:  # noqa: BLE001 - no check is no reason not to submit
+                todo = []
+            if not todo:
+                handler(button)
+                return
+            with output:
+                clear_output()
+
+            def say(line):
+                text = str(line or '').strip()
+                if text.startswith('Installing') or '[delfin-install]' in text \
+                        or 'error' in text.lower():
+                    _schedule_ui_update(_print_into, output, text)
+
+            def work():
+                ok, message = _tool_install.ensure(todo, on_line=say)
+                _schedule_ui_update(_after_install, ok, message)
+
+            def _after_install(ok, message):
+                _goat_refresh_from_text()
+                if ok:
+                    handler(button)
+                else:
+                    _print_into(output, message)
+
+            threading.Thread(target=work, daemon=True).start()
+        return run
+
+    def _print_into(output, text):
+        with output:
+            print(text)
 
     def reset_form():
         _cancel_batch_preview_timer()
@@ -1668,10 +1328,6 @@ def create_tab(ctx):
         only_goat_pal.value = 12
         only_goat_maxcore.value = 600
         only_goat_time.value = '24:00:00'
-        co2_species_delta.value = -2
-        guppy_pal.value = 12
-        guppy_goat_topk.value = 0
-        guppy_timeout.value = '02:00:00'
         state['converted_xyz_cache'] = {'smiles': None, 'xyz': None}
         state['isomers'] = []
         state['isomer_index'] = 0
@@ -1823,6 +1479,19 @@ def create_tab(ctx):
                 print('OCCUPIER sequence hints (non-blocking):')
                 for h in occupier_hints:
                     print(f'  ℹ {h}')
+            # The converter and the GOAT MLIP this CONTROL names: the same
+            # rule SUBMIT JOB installs by, so VALIDATE says it first.
+            try:
+                tool_note = _tool_install.missing_note(
+                    control_widget.value,
+                    input_is_smiles=(_input_is_a_smiles(coords_widget.value)
+                                     or batch_has_smiles_entries()))
+            except Exception:  # noqa: BLE001 - a hint never breaks validation
+                tool_note = ''
+            if tool_note:
+                print('Tools (non-blocking):')
+                for part in tool_note.split('; '):
+                    print(f'  ℹ {part}')
 
     def handle_only_goat_submit(button):
         with only_goat_output:
@@ -2045,91 +1714,8 @@ def create_tab(ctx):
             except Exception as e:
                 print(f'Error creating job: {e}')
 
-    def handle_co2_chain_submit(button):
-        with co2_output:
-            clear_output()
-            job_name = job_name_widget.value.strip()
-            raw_input = coords_widget.value.strip()
-            control_content = control_widget.value
-            delta = co2_species_delta.value
-
-            if not job_name:
-                print('Error: Job name cannot be empty!')
-                return
-            if not raw_input:
-                print('Error: Input (coordinates or SMILES) cannot be empty!')
-                return
-
-            control_errors = validate_control_text(
-                control_content, converts_smiles=_input_is_a_smiles(raw_input),
-            )
-            if control_errors:
-                print('CONTROL.txt validation failed:')
-                for err in control_errors:
-                    print(f'- {err}')
-                return
-
-            input_content, input_type, submit_smiles = _prepare_delfin_submit_input(
-                raw_input,
-                state['converted_xyz_cache'],
-            )
-
-            if not input_content:
-                print('Error: No valid input found!')
-                return
-
-            safe_job_name = ''.join(c for c in job_name if c.isalnum() or c in ('_', '-'))
-            if not safe_job_name:
-                print('Error: Job name contains only invalid characters!')
-                return
-
-            job_dir = ctx.calc_dir / safe_job_name
-            time_limit = resolve_time_limit(job_type_widget, custom_time_widget, '48:00:00')
-
-            try:
-                job_dir.mkdir(parents=True, exist_ok=True)
-
-                if submit_smiles:
-                    control_content = _set_control_smiles(control_content, submit_smiles)
-
-                (job_dir / 'CONTROL.txt').write_text(control_content)
-                (job_dir / 'input.txt').write_text(input_content)
-
-                pal, maxcore = _input_processing().parse_resource_settings(control_content)
-                result = ctx.backend.submit_delfin(
-                    job_dir=job_dir, job_name=safe_job_name,
-                    mode='delfin-co2-chain',
-                    time_limit=time_limit, pal=pal or 48, maxcore=maxcore or 4500,
-                    co2_species_delta=delta,
-                )
-
-                if result.returncode == 0:
-                    job_id = result.stdout.strip().split()[-1] if result.stdout.strip() else '(unknown)'
-                    try:  # auto-watch (no-op unless job monitoring enabled)
-                        from delfin.agent.job_monitor import auto_watch_if_enabled
-                        auto_watch_if_enabled(job_id)
-                    except Exception:
-                        pass
-                    print('DELFIN + CO2 chain job submitted!')
-                    print(f'Job ID: {job_id}')
-                    print(f'Time Limit: {time_limit}')
-                    print(f'CO2 Species Delta: {delta}')
-                    print(f'Directory: {job_dir}')
-                    print('')
-                    print('Check status in Job Status tab')
-                    reset_form()
-                else:
-                    print('Error submitting job:')
-                    print(result.stderr)
-            except Exception as e:
-                print(f'Error creating job: {e}')
-
-
-
     # -- wiring ---------------------------------------------------------
     coords_widget.observe(update_molecule_view, names='value')
-    build_complex_button.on_click(handle_build_complex)
-    guppy_submit_button.on_click(handle_guppy_submit)
     fukui_submit_button.on_click(handle_fukui_submit)
     smiles_prev_button.on_click(handle_smiles_prev)
     smiles_next_button.on_click(handle_smiles_next)
@@ -2141,13 +1727,18 @@ def create_tab(ctx):
 
     smiles_batch_widget.observe(on_batch_change, names='value')
     control_widget.observe(_goat_refresh_from_text, names='value')
-    goat_method_widget.observe(_goat_on_method, names='value')
-    goat_model_widget.observe(_goat_on_model, names='value')
     _goat_refresh_from_text()
-    only_goat_submit_button.on_click(handle_only_goat_submit)
-    co2_submit_button.on_click(handle_co2_chain_submit)
+    only_goat_submit_button.on_click(_install_then(
+        handle_only_goat_submit, only_goat_output,
+        lambda: ([t] if (t := _tool_install.converter_tool(only_goat_smiles_converter.value))
+                 and _input_is_a_smiles(coords_widget.value.strip()) else [])))
     validate_button.on_click(handle_validate_control)
-    submit_button.on_click(handle_submit)
+    submit_button.on_click(_install_then(
+        handle_submit, output_area,
+        lambda: _tool_install.needed_for_control(
+            control_widget.value,
+            input_is_smiles=(_input_is_a_smiles(coords_widget.value.strip())
+                             or batch_has_smiles_entries()))))
 
     # -- layout ---------------------------------------------------------
     spacer = widgets.Label(value='', layout=widgets.Layout(height='10px'))
@@ -2156,7 +1747,13 @@ def create_tab(ctx):
     submit_left = widgets.VBox([
         job_name_widget, spacer,
         job_type_widget, custom_time_widget, spacer_large,
-        widgets.HTML('<b>Input (XYZ or SMILES):</b>'), coords_widget,
+        # Ketcher's Update (or Fetch it) stands behind the switch it belongs to.
+        widgets.HBox([widgets.HTML('<b>Input (XYZ or SMILES):</b>'),
+                      _editor.submit_input_mode, submit_draw_update_btn],
+                     layout=widgets.Layout(align_items='center', gap='8px')),
+        coords_widget,
+        # Draw puts the editor here, where the box was.
+        submit_draw_frame,
         # One read-only line under the SMILES: what the chosen constructor
         # will actually receive, from ``input_for`` -- computed on selection
         # change, never a second copy of the rule here.
@@ -2166,14 +1763,11 @@ def create_tab(ctx):
         # as a SMILES, then turn that into coordinates.  With the editor open,
         # the buttons that act on what it produced are below it, where the eye
         # arrives after the drawing rather than before it.
-        widgets.HBox([submit_draw_open_btn, submit_draw_get_btn,
-                      submit_draw_update_btn],
+        widgets.HBox([submit_draw_open_btn, submit_draw_get_btn],
                      layout=widgets.Layout(gap='10px', flex_flow='row wrap')),
-        submit_draw_frame, submit_draw_sync, submit_draw_tools,
-        widgets.HBox([convert_smiles_button, convert_smiles_uff_button,
-                      convert_smiles_quick_button],
-                     layout=widgets.Layout(gap='10px', flex_flow='row wrap')),
-        widgets.HBox([build_complex_button],
+        submit_draw_sync, submit_draw_tools,
+        widgets.HBox([convert_smiles_quick_button, convert_smiles_button,
+                      convert_smiles_uff_button],
                      layout=widgets.Layout(gap='10px', flex_flow='row wrap')),
         manta_settings_row,
         # MANTA button sits directly UNDER its settings; the external
@@ -2191,12 +1785,8 @@ def create_tab(ctx):
             layout=widgets.Layout(gap='2px', align_items='center', flex_flow='row wrap'),
         ),
         smiles_batch_output,
-        construction_batch_panel,
         spacer_large,
         widgets.HTML('<b>CONTROL.txt:</b>'),
-        widgets.HBox([goat_method_label, goat_method_widget,
-                      goat_model_label, goat_model_widget],
-                     layout=widgets.Layout(gap='8px', flex_flow='row wrap', align_items='center')),
         goat_method_status,
         control_widget, spacer,
         widgets.HBox([validate_button, submit_button]),
@@ -2270,14 +1860,6 @@ def create_tab(ctx):
                        only_goat_submit_button]),
         ], layout=widgets.Layout(gap='8px')),
         only_goat_output,
-        spacer_large,
-        widgets.HTML('<b>CO2 Coordinator:</b>'),
-        _form_row([co2_species_delta, co2_submit_button]),
-        co2_output,
-        spacer_large,
-        widgets.HTML('<b>GUPPY:</b>'),
-        _form_row([guppy_pal, guppy_goat_topk, guppy_timeout, guppy_submit_button]),
-        guppy_output,
         spacer_large,
         widgets.HTML('<b>Fukui Indices (atomic):</b>'),
         widgets.VBox([
@@ -2419,15 +2001,11 @@ def create_tab(ctx):
         'reset_form': reset_form,
         'mol_output': mol_output,
         'control_widget': control_widget,
-        'goat_method_label': goat_method_label,
-        'goat_method_widget': goat_method_widget,
-        'goat_model_widget': goat_model_widget,
         'goat_method_status': goat_method_status,
         'coords_widget': coords_widget,
         'submit_button': submit_button,
         'job_name_widget': job_name_widget,
         'smiles_batch_widget': smiles_batch_widget,
-        'construction_batch_panel': construction_batch_panel,
         'job_type_widget': job_type_widget,
         'custom_time_widget': custom_time_widget,
         'handle_submit': handle_submit,
