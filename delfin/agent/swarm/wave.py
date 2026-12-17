@@ -2164,10 +2164,17 @@ def status(run: str) -> dict:
     return {"run": run, "root": str(run_dir(run)), "priority": priority(run),
             "packages": packages(run), "members": rows,
             "rework_close_recommended": _rework_close_rows(),
+            "weakness_open": _weakness_open_for_status(),
             "model_holds": _model_holds_for_status(),
             "daily_quota_holds": _daily_quota_holds_for_status(),
             "resume_queue": [e for e in resume_queue() if e.get("run") == run],
             "autoscale": _size_view()}
+
+
+def _weakness_open_for_status() -> int | None:
+    """Open rows of the weakness ledger; None when it cannot be read."""
+    from . import weakness
+    return weakness.open_count_for_status()
 
 
 def _rework_close_rows() -> list[dict]:
