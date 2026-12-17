@@ -10,8 +10,8 @@ RED on the base: ``delfin/agent/swarm/resume_refusal.py`` does not exist there,
 so the patched drain's import of the vocabulary raises at once; and the drain's
 own drop writes no ``reason`` key at all. With the patch unapplied the drain
 still drops a refused entry as ``"launched"`` -- that is the defect the patch
-fixes, and ``wave.py:828`` still says ``_queue_drop(entry, "launched")`` until
-a person applies it.
+fixes, and ``wave.py``'s drain still calls ``_queue_drop(entry, "launched")``
+unconditionally until a person applies it.
 """
 from __future__ import annotations
 
