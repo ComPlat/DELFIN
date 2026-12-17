@@ -71,6 +71,7 @@ __all__ = [
     "ExternalConfig",
     "answer_names_source",
     "arm_summary",
+    "extract_arm_actions",
     "format_arm_table",
     "grade_transcript",
     "load_arm_config",
@@ -96,6 +97,48 @@ TRANSCRIPT_ENV = "DELFIN_BENCH_ARM_TRANSCRIPT"
 #: an integrator's own arm both use); an unknown name is recorded as a
 #: failed, explained row -- it never silently scores nothing.
 BASELINE_ARM = "baseline"
+
+#: The arm's action protocol, deliberately NOT the dashboard slash
+#: vocabulary benchmark_runner.extract_actions parses: an arm must
+#: express "run this command in the workspace", which no dashboard
+#: slash is. One line per step, verb before the first colon; the same
+#: reader is applied to every arm's transcript, external included, so
+#: all arms' tool calls are counted by one rule.
+ARM_ACTION_RE = re.compile(r"^\s*ACTION\s*:\s*(\w+)\s*:\s*(.*)$", re.M)
+
+
+def extract_arm_actions(text: str) -> list[dict]:
+    """``[{"verb", "arg", "line"}]`` for every ACTION line in ``text``.
+
+    A write's argument is its path; its content is the indented (or
+    unindented) block below the line, kept whole in ``line``. Duplicate
+    lines are collapsed in order, like extract_actions does."""
+    out: list[dict] = []
+    seen: set[str] = set()
+    lines = str(text or "").splitlines()
+    i = 0
+    while i < len(lines):
+        m = ARM_ACTION_RE.match(lines[i])
+        if not m:
+            i += 1
+            continue
+        verb = m.group(1).strip().lower()
+        arg = m.group(2).strip()
+        full = lines[i].strip()
+        if verb == "write":
+            body = []
+            j = i + 1
+            while j < len(lines) and not ARM_ACTION_RE.match(lines[j]):
+                body.append(lines[j])
+                j += 1
+            full = lines[i].strip() + "\n" + "\n".join(body)
+            i = j
+        else:
+            i += 1
+        if full not in seen:
+            seen.add(full)
+            out.append({"verb": verb, "arg": arg, "line": full})
+    return out
 
 #: Ceiling for one external command's collected output (characters).
 _MAX_COMMAND_OUTPUT = 200_000
@@ -367,8 +410,9 @@ def run_external_arm(task: _bm.Task, cfg: ExternalConfig, *,
         except OSError:
             pass
     duration = time.monotonic() - started
-    actions = _br.extract_actions(text)
-    tool_calls = [{"name": "external", "input": c} for c in actions]
+    found = extract_arm_actions(text)
+    actions = [f"{a['verb']}: {a['arg']}" for a in found]
+    tool_calls = [{"name": a["verb"], "input": a["line"]} for a in found]
     error = ""
     if timed_out:
         error = "wall budget exceeded (timeout)"
@@ -390,7 +434,8 @@ BASELINE_SYSTEM = (
     "exactly these commands:\n"
     '  ACTION: bash: <a shell command run in your directory>\n'
     "  ACTION: read: <path relative to your directory>\n"
-    "  ACTION: write: <path relative to your directory>\\n<file content>\n"
+    "  ACTION: write: <path relative to your directory>\n"
+    "     <file content, indented, on the following lines>\n"
     "The result of each ACTION is sent back to you as the next message.\n"
     "When done, answer the task in plain text without ACTION: lines.\n"
 )
@@ -416,8 +461,8 @@ def _default_client_factory(model: str, provider: str, backend: str,
                          model=model, cwd=cwd)
 
 
-def _execute_baseline_action(action: str, workspace: Path) -> str:
-    """Run one ACTION line jailed to ``workspace``; return its output.
+def _execute_baseline_action(action: dict, workspace: Path) -> str:
+    """Run one parsed ACTION in ``workspace``; return its output.
 
     Paths a read/write names are resolved inside the workspace and
     refused when they escape it -- the arm runs an untrusted model, so
@@ -425,10 +470,8 @@ def _execute_baseline_action(action: str, workspace: Path) -> str:
     the workspace and a scrubbed environment (same env the external arm
     gets: no provider keys).
     """
-    line = action.strip()
-    verb, _, rest = line.partition(":")
-    verb = verb.strip().lower()
-    rest = rest.strip()
+    verb = str(action.get("verb") or "")
+    rest = str(action.get("line") or "")
     ws = Path(workspace).resolve()
 
     def _inside(p: str) -> Path:
@@ -437,10 +480,14 @@ def _execute_baseline_action(action: str, workspace: Path) -> str:
             raise ValueError(f"path escapes the workspace: {p}")
         return cand
 
+    # The payload is everything after the verb's colon (for a write,
+    # the path line plus its body block).
+    _, _, payload = rest.partition(":")
+    payload = payload.lstrip()
     if verb == "bash":
         env = _child_env()
         try:
-            proc = subprocess.run(rest, shell=True, cwd=str(ws), env=env,
+            proc = subprocess.run(payload, shell=True, cwd=str(ws), env=env,
                                   capture_output=True, text=True, timeout=60)
             return ((proc.stdout or "") + (proc.stderr or ""))[:20_000]
         except subprocess.TimeoutExpired:
@@ -449,16 +496,23 @@ def _execute_baseline_action(action: str, workspace: Path) -> str:
             return f"[baseline runner] command failed: {exc}"
     if verb == "read":
         try:
-            return _inside(rest).read_text(encoding="utf-8",
-                                           errors="replace")[:20_000]
+            return _inside(payload.strip()).read_text(
+                encoding="utf-8", errors="replace")[:20_000]
         except Exception as exc:
             return f"[baseline runner] read failed: {exc}"
     if verb == "write":
-        path_txt, _, body = rest.partition("\n")
+        path_txt, _, body = payload.partition("\n")
         try:
             target = _inside(path_txt.strip())
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(body, encoding="utf-8")
+            # The prompt shows the body indented; strip one common
+            # indent level so the file holds what the model meant.
+            lines = body.splitlines() or [""]
+            indents = [len(l) - len(l.lstrip()) for l in lines if l.strip()]
+            cut = min(indents) if indents else 0
+            body_txt = "\n".join(l[cut:] if len(l) >= cut else l
+                                 for l in lines)
+            target.write_text(body_txt, encoding="utf-8")
             return f"[baseline runner] wrote {target.name}"
         except Exception as exc:
             return f"[baseline runner] write failed: {exc}"
@@ -516,8 +570,8 @@ def run_baseline_arm(task: _bm.Task, cfg: BaselineConfig, *,
         said = "".join(round_text)
         text_all.append(said)
         messages.append({"role": "assistant", "content": said})
-        found = [a for a in _br.extract_actions(said)
-                 if a not in actions_all]
+        found = [a for a in extract_arm_actions(said)
+                 if a["line"] not in {x["line"] for x in actions_all}]
         if not found or error:
             break
         if len(tool_calls) + len(found) > task.max_tool_calls > 0:
@@ -526,10 +580,8 @@ def run_baseline_arm(task: _bm.Task, cfg: BaselineConfig, *,
         results = []
         for a in found:
             actions_all.append(a)
-            tool_calls.append({"name": "bash",
-                               "input": a.split(":", 1)[0] + ": "
-                               + a.split(":", 1)[-1].strip()})
-            results.append(f"ACTION: {a}\nRESULT:\n"
+            tool_calls.append({"name": a["verb"], "input": a["line"]})
+            results.append(f"ACTION: {a['line'].splitlines()[0]}\nRESULT:\n"
                            + _execute_baseline_action(a, workspace))
         pending_results = results
         if time.monotonic() - started > task.max_duration_s > 0:
@@ -537,7 +589,8 @@ def run_baseline_arm(task: _bm.Task, cfg: BaselineConfig, *,
             break
     duration = time.monotonic() - started
     return grade_transcript(
-        task, text="\n".join(text_all), actions=actions_all,
+        task, text="\n".join(text_all),
+        actions=[f"{a['verb']}: {a['arg']}" for a in actions_all],
         tool_calls=tool_calls, workspace=workspace, duration_s=duration,
         input_tokens=tok_in, output_tokens=tok_out,
         model=cfg.model or "baseline", arm="baseline", error=error,
