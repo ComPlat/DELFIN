@@ -1032,6 +1032,10 @@ def _cmd_land_test(args: argparse.Namespace, land) -> int:
               f"{len(got.get('tests') or [])} consuming file(s) run on it")
     else:
         print(f"  merged with current {args.base}: {merged.get('why')}")
+    # Which mode ran, and why (:mod:`land_delta`): a record measured on the
+    # delta alone is read like a full one, so the lander is told both the mode
+    # and the reason it got it.
+    print(f"  mode: {got.get('mode') or 'full'} ({got.get('mode_why') or 'no reason recorded'})")
     print(f"  self-check: {got.get('mutants_chosen', 0)} mutant(s), "
           f"{len(got.get('survived') or [])} survived; "
           f"{len(got.get('not_red') or [])} added test(s) not red on the base "

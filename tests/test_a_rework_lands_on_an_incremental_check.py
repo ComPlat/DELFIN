@@ -207,6 +207,38 @@ def test_a_first_duty_answers_full_and_says_why(repo):
     assert "carried" not in got, "a full duty has nothing to carry"
 
 
+def test_the_landers_own_entry_prints_the_mode_and_its_reason(repo, monkeypatch,
+                                                              capsys):
+    """REAL CALLER: `delfin-agent swarm wave land-test` reports the mode.
+
+    Red on main: no record carries ``mode`` and the verb prints none. Here
+    the lander reads, on the line the product prints, that this head was
+    measured on the delta and WHY. Only the cage boundary and the separate
+    consuming duty are replaced; the mode is ``landcheck.run``'s own answer,
+    reached through ``land.land_check`` exactly as the verb's own path does.
+    """
+    from delfin.agent import cli_swarm
+    from delfin.agent.cli import build_parser
+    from delfin.agent.swarm import branch_cage
+    from delfin.agent.swarm import land as land_mod
+
+    _with_main_modules(repo)
+    h1 = _bundle_head(repo)
+    _clean_record(repo, h1)
+    _reworked_head(repo)
+    calls: list = []
+    monkeypatch.setattr(branch_cage, "available", lambda *a, **k: (True, ""))
+    monkeypatch.setattr(landcheck, "run_caged", _spied_real_pytest(calls))
+    monkeypatch.setattr(land_mod, "test_duty", lambda *a, **k: {
+        "ok": True, "tests": [], "seconds": 0.0, "pre_existing": [], "own": [],
+        "recorded": True, "why": ""})
+    ns = build_parser().parse_args(["swarm", "wave", "land-test", RUN, TID])
+    cli_swarm.run_args(ns)
+    out = capsys.readouterr().out
+    assert "  mode: incremental (" in out, out
+    assert "incremental:" in out, out
+
+
 # -- the mode decision, on a planted history ----------------------------------
 
 
