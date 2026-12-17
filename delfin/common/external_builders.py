@@ -1143,23 +1143,34 @@ def _xyz_body(symbols, coords) -> str:
 
 
 class _Stopped(Exception):
-    """The builder was stopped by the login-node guard (delfin.hpc_guard)."""
+    """The builder was stopped or ended by the login-node guard
+    (delfin.hpc_guard); ``noted`` is what the guard noted, ``("", "")`` if
+    nothing."""
+
+    def __init__(self, noted=("", "")):
+        super().__init__(noted[1])
+        self.noted = noted
 
 
 def _wait_watching(proc, timeout):
-    """``proc.wait(timeout)`` that raises :class:`_Stopped` for a stopped one."""
+    """``proc.wait(timeout)`` that raises :class:`_Stopped` for a stopped one,
+    and for one the guard ended (its memory rule; otherwise only "exit -15")."""
     import time as _time
 
     from delfin import hpc_guard
 
+    started = _time.time()
     deadline = _time.monotonic() + float(timeout)
     while True:
         try:
             proc.wait(timeout=max(0.0, min(5.0, deadline - _time.monotonic())))
+            noted = hpc_guard.guard_note(proc.pid, since=started) if proc.returncode else ("", "")
+            if noted[1]:
+                raise _Stopped(noted)
             return
         except subprocess.TimeoutExpired:
             if hpc_guard.is_stopped(proc.pid):
-                raise _Stopped() from None
+                raise _Stopped(hpc_guard.guard_note(proc.pid, since=started)) from None
             if _time.monotonic() >= deadline:
                 raise
 
@@ -1275,10 +1286,10 @@ def build_frames(tool: str, smiles: str, *, options=None, python=None,
             build_registry.started(proc)
             try:
                 _wait_watching(proc, timeout)
-            except _Stopped:
+            except _Stopped as stop:
                 from delfin.common.manta_build import kill_process_group
                 kill_process_group(proc)
-                return [], hpc_guard.stopped_message(info['display'])
+                return [], hpc_guard.stopped_message(info['display'], stop.noted)
             except subprocess.TimeoutExpired:
                 from delfin.common.manta_build import kill_process_group
                 kill_process_group(proc)
