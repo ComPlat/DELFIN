@@ -1,5 +1,9 @@
 {
  "about": "Seconds per test file of the fast suite (pytest -m 'not slow') on a GitHub-hosted ubuntu-latest runner. Input to .github/ci/ci_shards.py; regenerate with its 'durations' command.",
+ "date": "2026-12-15",
+ "run_ids": [
+  49527979293
+ ],
  "files": {
   "delfin/weddell/detectors/test_iso_guard.py": 0.02,
   "tests/agent_dryrun/test_capabilities.py": 0.0,
