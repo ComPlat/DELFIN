@@ -515,3 +515,82 @@ def test_a_new_key_does_not_inherit_the_old_markers_start(held):
     assert _attention_items(held.home) == [], (
         "a hold that had just started was reported as silent for 6 h: it "
         "inherited the old marker's mtime as its own start")
+
+
+def _hold_marker(held, **extra):
+    m = {"kind": "findings", "key": held.key(FINDINGS),
+         "findings": len(FINDINGS), "result": "scratch/landtest/result.json",
+         "escalated": None}
+    m.update(extra)
+    return m
+
+
+def test_a_since_less_marker_written_now_does_not_tell_at_once(held):
+    """A marker with no usable ``since`` takes the file's mtime as its floor;
+    one just written is a fresh hold and must not be told on its first pass."""
+    _marker_written(held, _hold_marker(held), age_h=0.0)
+    _tick(held, passes=1)
+    assert _attention_items(held.home) == [], (
+        "a hold marker written just now was told as if it had been silent for "
+        "all time")
+    assert not json.loads(held.marker().read_text()).get("escalated"), (
+        "a fresh hold was stamped escalated")
+
+
+def test_garbage_tell_failures_are_read_as_a_first_attempt(held, monkeypatch):
+    """A ``tell_failures`` dict whose numbers are unreadable is read as no
+    failed attempt yet, so the hold is told rather than crashing the tick."""
+    _marker_written(held, _hold_marker(
+        held, since=held.clock[0] - 7.0 * 3600.0,
+        tell_failures={"n": "not a number", "at": "yesterday"}), age_h=7.0)
+    _tick(held, passes=1)
+    assert len(_attention_items(held.home)) == 1, (
+        "a hold with unreadable tell_failures was not told: the tick crashed "
+        "or skipped the attempt")
+
+
+def test_the_telling_gives_up_at_the_twenty_fourth_failed_attempt(held, monkeypatch):
+    """``failed >= TELL_MAX_FAILURES``: 23 failed attempts still retry (no
+    give-up), the 24th gives up once and stops trying."""
+    import delfin.agent.attention as _attention
+    import delfin.agent.swarm.land_hold as _lh
+
+    def boom(*a, **k):
+        raise OSError("the attention inbox is not writable")
+
+    monkeypatch.setattr(_attention, "emit_attention", boom)
+
+    def last_events():
+        return [json.loads(l) for l in
+                (held.root / RUN / "events.jsonl").read_text().splitlines()
+                if l.strip()]
+
+    _marker_written(held, _hold_marker(
+        held, since=held.clock[0] - 7.0 * 3600.0,
+        tell_failures={"n": _lh.TELL_MAX_FAILURES - 2,
+                       "at": held.clock[0] - 2 * _lh.TELL_RETRY_S}), age_h=7.0)
+    _tick(held, passes=1)
+    assert not [e for e in last_events() if e.get("kind") == "land_hold_tell_gave_up"], (
+        f"gave up at attempt {_lh.TELL_MAX_FAILURES - 1}, one short of "
+        f"TELL_MAX_FAILURES")
+    _marker_written(held, json.loads(held.marker().read_text()), age_h=7.0)
+    held.clock[0] += _lh.TELL_RETRY_S
+    _tick(held, passes=1)
+    assert len([e for e in last_events()
+                if e.get("kind") == "land_hold_tell_gave_up"]) == 1, (
+        "the 24th failed attempt did not record that the telling gave up")
+
+
+def test_a_member_marked_held_is_reported_as_held_on_its_self_check(tmp_path):
+    """The ``<tid>.held`` mark a land_hold writes is read as a hold the stage
+    stopped at, not as an ordinary ending with a step still owed."""
+    from delfin.agent.swarm import stall_reader
+
+    d = tmp_path / "run"
+    d.mkdir()
+    (d / "zz-land.log").write_text(json.dumps({"type": "result"}) + "\n")
+    (d / "zz-land.held").write_text("{}\n")
+    why = stall_reader._has_next_step("zz-land", d, {"held"}, {})
+    assert why == "held on its self-check", (
+        f"the held mark read as {why!r}: a held lander with the land_hold "
+        f"marker would be read as an ordinary ending")
