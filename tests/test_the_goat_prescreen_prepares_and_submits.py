@@ -109,6 +109,9 @@ def _ensemble(tmp_path: Path, text: str = ENSEMBLE) -> Path:
     src = tmp_path / "goat" / "molecule.finalensemble.xyz"
     src.parent.mkdir()
     src.write_text(text)
+    # The GOAT input the ensemble came from: prepare reads the single-point
+    # solvent from it, so every case needs one beside the ensemble.
+    (src.parent / "molecule.inp").write_text("! XTB2 GOAT\n")
     return src
 
 
