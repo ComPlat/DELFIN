@@ -155,3 +155,39 @@ def test_importing_the_retry_leaf_does_not_pull_api_client(tmp_path):
     p = subprocess.run([sys.executable, "-c", prelude + code],
                        capture_output=True, text=True, cwd=str(root), env=env)
     assert p.returncode == 0, p.stderr
+
+
+def test_the_moved_arithmetic_still_answers_when_now_is_not_given():
+    """The default `now=None` path works in the leaf, not only in api_client.
+
+    A verbatim move of a function can leave a name behind in the module it
+    came from. Measured when the retry arithmetic moved out of api_client:
+    the leaf imported `time as _time` while the body called `time.time()`,
+    and the surrounding `except Exception: return None` swallowed the
+    NameError -- so a Retry-After HTTP-date and a quota 429 with no explicit
+    `now` both answered None while the same calls on main answered a wait.
+    The suite's other retry tests all pass `now=` explicitly, which is why
+    they stayed green over it.
+
+    Red on a tree where the leaf is missing the name (or missing at all):
+    the first call has to return a number, not None.
+    """
+    import delfin.agent.transport_retry as R
+
+    class _RetryAfter(Exception):
+        def __init__(self, headers):
+            self.response = type("_Response", (), {"headers": headers})()
+
+    # An HTTP-date in the past -> the floor, never None (None means "the
+    # ladder decides" and the server's own Retry-After is ignored).
+    seconds = R._retry_after_stated_seconds(
+        _RetryAfter({"retry-after": "Wed, 21 Oct 2015 07:28:00 GMT"}))
+    assert seconds == R._RETRY_AFTER_MIN_S, (
+        f"the default now=None path answered {seconds!r} in the leaf module")
+
+    # The quota reset's absolute time, likewise with no `now` passed.
+    got = R._quota_429_reset(
+        "hourly token quota exceeded: 1/2; quota resets at 2026-11-09 22:00 UTC")
+    assert got is not None, (
+        "the quota reset answered None with the default now=None in the leaf")
+    assert got[1:] == (1, 2), got

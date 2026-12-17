@@ -14,10 +14,10 @@ makes them separable from the client that uses them.
 """
 from __future__ import annotations
 
+import datetime
 import os
 import re
-import time as _time
-from datetime import datetime
+import time
 from email.utils import parsedate_to_datetime
 from typing import Any, Optional
 
@@ -171,7 +171,6 @@ def _quota_429_reset(body: str, *, now: float | None = None
     than :data:`_QUOTA_RESET_MAX_S` away is clamped to the window's edge:
     an hourly quota cannot reset further out than that. Never raises.
     """
-    import datetime
     try:
         text = str(body or "")
         low = text.lower()
