@@ -398,6 +398,84 @@ def test_a_broken_arm_config_is_refused_not_ignored(tmp_path):
         load_arm_config(silent)
 
 
+def test_a_failed_scrub_refuses_the_external_arm_instead_of_running_empty(
+        tmp_path, monkeypatch):
+    """Fail closed: when the scrubbed environment cannot be built the
+    external arm records an explained failure -- it must not run the
+    command with an empty env or fall back to the parent environment
+    (which would hand out the provider keys the scrub exists to withhold)."""
+    from delfin.agent import scrub
+    from delfin.agent.bench_arms import run_external_arm, ExternalConfig
+
+    def broken(_scratch_dir):
+        raise RuntimeError("scrub policy unavailable")
+
+    monkeypatch.setattr(scrub, "scrubbed_child_env", broken)
+    task = _suite_tasks()[1]
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    cfg = ExternalConfig(name="probe",
+                         command=f'"{sys.executable}" -c "print(1)"')
+    res = run_external_arm(task, cfg, workspace=ws, root=ROOT)
+    assert not res.success
+    assert "scrubbed" in res.error, res.error
+
+
+def test_the_baseline_model_provider_and_backend_reach_the_arm(tmp_path,
+                                                               monkeypatch):
+    """The CLI flags are read: --model/--provider/--backend land on the
+    BaselineConfig the arms runner builds for the baseline arm (the
+    same endpoint as the external arm's config). Red on main: the
+    ``bench arms`` verb and module do not exist there."""
+    from delfin.agent import cli, bench_arms
+    from delfin.agent.benchmark import BenchmarkResult
+
+    seen = {}
+
+    def fake_run_baseline(task, cfg, *, workspace, root):
+        seen.update(model=cfg.model, provider=cfg.provider,
+                    backend=cfg.backend)
+        return BenchmarkResult(
+            task_id=task.id, task_class=task.task_class,
+            model=cfg.model, success=True, quality_0_100=40)
+
+    monkeypatch.setattr(bench_arms, "run_baseline_arm", fake_run_baseline)
+    rows = tmp_path / "rows.jsonl"
+    code = cli.main([
+        "bench", "arms", "run",
+        "--suite", str(SUITE), "--task", "arms_terminal_done",
+        "--arm", "baseline", "--model", "fake-llm",
+        "--provider", "kit", "--backend", "api",
+        "--workspaces", str(tmp_path / "ws"), "--out", str(rows)])
+    assert code == 0, f"exit {code}"
+    assert seen == {"model": "fake-llm", "provider": "kit",
+                    "backend": "api"}, seen
+
+
+def test_the_h2s_fixture_is_three_atoms_and_carries_its_own_reference(
+        tmp_path):
+    """The hydrogen_sulfide geometry is H2S (3 atoms), not three H's:
+    the reference value in the suite is the GFN2-xTB dipole of the
+    relaxed 3-atom structure (1.966 D, measured with xtb 6.7.1 in the
+    provenance block). A 4-atom fixture would ask a different molecule
+    than the one the tolerance was measured on."""
+    from delfin.agent.benchmark_runner import run_setup
+    from delfin.agent.bench_arms import load_task_set
+    t = next(x for x in load_task_set(SUITE)
+             if x.id == "arms_sci_h2s_dipole")
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    ok, out = run_setup(t.setup, ws, root=ROOT)
+    assert ok, out
+    lines = (ws / "molecule" / "hydrogen_sulfide" / "start.xyz"
+             ).read_text(encoding="utf-8").splitlines()
+    n = int(lines[0].strip())
+    atoms = [ln.split()[0] for ln in lines[2:2 + n]]
+    assert n == 3 and atoms.count("S") == 1 and atoms.count("H") == 2, atoms
+    ev = t.expected_values[0]
+    assert ev.value == 1.966 and ev.tolerance == 0.15, (ev.value, ev.tolerance)
+
+
 # ------------------------------------------------------------------
 # CONTROL (passes on origin/main AND the branch): the pieces this
 # harness stands on already behaved this way on main -- a number with
