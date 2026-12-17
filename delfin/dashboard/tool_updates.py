@@ -10,13 +10,20 @@ upstream release is only reported (:func:`check_upstream`), not installed.
 
 What is installed is read from disk -- the ``*.dist-info`` directory of the
 tool's distribution in the environment it runs from and the ``direct_url.json``
-pip leaves there (the archive's SHA-256 or the commit it came from). No
-interpreter is started to find out.
+pip leaves there (the archive's SHA-256 or the commit it came from), whether
+everything a build imports is there beside it (``installer.present``: else
+"Repair"), and the conda specs and pip dependencies the installer recorded
+when it built the environment (``.delfin-pins``: changed pins are an update).
+No interpreter is started to find out.
 
 A licensed tool is refused with :func:`tool_install.licence_note`, a tool that
 runs from a ``DELFIN_<TOOL>_PYTHON`` of the person's own is not DELFIN's to
 rebuild, and every update takes :data:`tool_install._LOCK`, the lock of the
-first-use install, so the two never run at once.
+first-use install, so the two never run at once in this kernel; across
+kernels and processes the installer holds each environment's file lock
+(``external_builders.env_lock``), which builds of that tool respect. The
+installer builds a replacement beside the old environment and swaps it in only
+when it works: an update that fails, offline say, leaves the tool as it was.
 """
 
 from __future__ import annotations
@@ -34,30 +41,43 @@ from delfin.dashboard import tool_install
 #: Installer tool -> how DELFIN pins it: the distribution that proves the
 #: version, and the variables of install_ai_tools.sh that hold the pin (a
 #: commit ``ref``, the archive's ``sha`` or the text a ``version`` is in).
-#: ``pypi`` is the name :func:`check_upstream` asks PyPI about. Architector
-#: and molSimplify go into DELFIN's own environment unpinned.
+#: ``conda`` and ``deps`` name the conda specs and the pinned pip dependencies
+#: the environment is built with; the installer records what it built with in
+#: the environment (``stamp``, default ``.delfin-pins``), and a difference is
+#: an update. ``pypi`` is the name :func:`check_upstream` asks PyPI about.
+#: Architector and molSimplify go into DELFIN's own environment unpinned.
 PINS: Dict[str, Dict[str, str]] = {
-    "rxembed": {"dist": "rxembed", "ref": "RXEMBED_REF", "sha": "RXEMBED_SHA256"},
+    "rxembed": {"dist": "rxembed", "ref": "RXEMBED_REF", "sha": "RXEMBED_SHA256",
+                "conda": "RXEMBED_CONDA_SPECS", "deps": "RXEMBED_PIP_DEPS"},
     "molassembler": {"dist": "scine-molassembler", "sha": "MOLASSEMBLER_SHA256",
-                     "version": "MOLASSEMBLER_URL", "pypi": "scine-molassembler"},
-    "metallogen": {"dist": "metallogen", "ref": "METALLOGEN_REF", "sha": "METALLOGEN_SHA256"},
-    "mecobi": {"dist": "mecobi", "ref": "MECOBI_REF", "sha": "MECOBI_SHA256"},
-    "epic_mace": {"dist": "epic-mace", "ref": "EPIC_MACE_REF"},
+                     "version": "MOLASSEMBLER_URL", "pypi": "scine-molassembler",
+                     "conda": "MOLASSEMBLER_CONDA_SPECS", "deps": "MOLASSEMBLER_PIP_DEPS"},
+    "metallogen": {"dist": "metallogen", "ref": "METALLOGEN_REF", "sha": "METALLOGEN_SHA256",
+                   "conda": "METALLOGEN_CONDA_SPECS", "deps": "METALLOGEN_PIP_DEPS"},
+    "mecobi": {"dist": "mecobi", "ref": "MECOBI_REF", "sha": "MECOBI_SHA256",
+               "conda": "MECOBI_CONDA_SPECS", "deps": "MECOBI_PIP_DEPS"},
+    "epic_mace": {"dist": "epic-mace", "ref": "EPIC_MACE_REF", "conda": "EPIC_MACE_CONDA_SPECS"},
     "architector": {"dist": "architector", "pypi": "architector"},
     "molsimplify": {"dist": "molSimplify", "pypi": "molSimplify"},
-    "orca_mlips": {"dist": "orca-mlips", "version": "ORCA_MLIPS_SPEC", "pypi": "orca-mlips"},
+    "orca_mlips": {"dist": "orca-mlips", "version": "ORCA_MLIPS_SPEC", "pypi": "orca-mlips",
+                   "conda": "ORCA_MLIPS_CONDA_SPECS", "deps": "ORCA_MLIPS_PIP_DEPS"},
     "orca_mlips_mace": {"dist": "mace-torch", "version": "ORCA_MLIPS_MACE_PIP_DEPS",
-                        "pypi": "mace-torch"},
+                        "pypi": "mace-torch", "deps": "ORCA_MLIPS_MACE_PIP_DEPS",
+                        "stamp": ".delfin-pins-orca_mlips_mace"},
     "orca_mlips_uma": {"dist": "fairchem-core", "version": "ORCA_MLIPS_UMA_PIP_DEPS",
-                       "pypi": "fairchem-core"},
+                       "pypi": "fairchem-core", "conda": "ORCA_MLIPS_UMA_CONDA_SPECS",
+                       "deps": "ORCA_MLIPS_UMA_PIP_DEPS"},
 }
 
-#: Button states that start an update. "Update all" takes only "update": a
-#: tool whose source DELFIN cannot match to its pin ("unknown") is reinstalled
-#: only when its own button is pressed.
-UPDATABLE = ("update", "unknown")
+#: Button states that start an update. "Update all" takes "update" and
+#: "repair" (the pinned archive without everything a build imports): a tool
+#: whose source DELFIN cannot match to its pin ("unknown") is reinstalled only
+#: when its own button is pressed.
+UPDATABLE = ("update", "unknown", "repair")
+UPDATE_ALL = ("update", "repair")
 
 _ASSIGN = re.compile(r'^([A-Z][A-Z0-9_]*)="\$\{\1:-(.*)\}"\s*$', re.M)
+_REFERENCE = re.compile(r"\$\{([A-Z][A-Z0-9_]*)\}")
 
 
 def _dist_key(name: str) -> str:
@@ -70,6 +90,10 @@ class Pin:
     version: str = ""
     ref: str = ""
     sha: str = ""
+    #: The conda specs and pip dependencies, whitespace-normalised, as the
+    #: installer records them in the environment it built.
+    conda: str = ""
+    deps: str = ""
 
     def text(self) -> str:
         return self.version or self.ref[:8]
@@ -88,7 +112,7 @@ class Row:
     label: str
     installed: str
     pinned: str
-    #: builtin, missing, up_to_date, update, unknown, unpinned, licensed, external
+    #: builtin, missing, up_to_date, update, repair, unknown, unpinned, licensed, external
     state: str
     note: str = ""
 
@@ -114,10 +138,52 @@ def pins(text: Optional[str] = None) -> Dict[str, Pin]:
             hit = re.search(rf"(?:^|[\s/]){dist}(?:==|-)([0-9][^\s\-]*)",
                             values.get(spec["version"], ""), re.I)
             version = hit.group(1) if hit else ""
-        pin = Pin(version, values.get(spec.get("ref", ""), ""), values.get(spec.get("sha", ""), ""))
+        pin = Pin(version, values.get(spec.get("ref", ""), ""), values.get(spec.get("sha", ""), ""),
+                  _pin_text_expanded(values, spec.get("conda", "")),
+                  _pin_text_expanded(values, spec.get("deps", "")))
         if pin.text() or pin.sha:
             out[name] = pin
     return out
+
+
+def _pin_text_expanded(values: Dict[str, str], var: str) -> str:
+    """*var* of install_ai_tools.sh with each ``${OTHER}`` expanded as the script
+    expands it (a URL naming ``${MECOBI_REF}``), whitespace-normalised."""
+    return " ".join(_REFERENCE.sub(lambda hit: values.get(hit.group(1), ""),
+                                   values.get(var, "")).split())
+
+
+def built_with(prefix: Path, name: str) -> Optional[Dict[str, str]]:
+    """The pins the installer recorded when it built *name*'s environment at *prefix*
+    (``conda`` and ``pip``, whitespace-normalised), or None: built before the
+    installer recorded them."""
+    try:
+        text = (Path(prefix) / PINS[name].get("stamp", ".delfin-pins")).read_text(encoding="utf-8")
+    except OSError:
+        return None
+    out = {}
+    for line in text.splitlines():
+        key, sep, rest = line.partition("=")
+        if sep:
+            out[key.strip()] = " ".join(rest.split())
+    return out
+
+
+def _pins_changed(name: str, prefix: Optional[Path], pin: Pin) -> List[str]:
+    """Which of the conda specs and pip dependencies differ from what *name*
+    was built with: ['conda'], ['pip'], both, or none (also when unrecorded)."""
+    if prefix is None:
+        return []
+    stamp = built_with(prefix, name)
+    if stamp is None:
+        return []
+    spec = PINS[name]
+    changed = []
+    if spec.get("conda") and stamp.get("conda", "") != pin.conda:
+        changed.append("conda")
+    if spec.get("deps") and stamp.get("pip", "") != pin.deps:
+        changed.append("pip")
+    return changed
 
 
 def read_installed(prefix: Path, dist: str) -> Optional[Installed]:
@@ -231,6 +297,18 @@ def row(name: str, pin_table: Optional[Dict[str, Pin]] = None) -> Row:
         current = _dist_key(found.version) == _dist_key(pin.version)
     if not current and found.sha and not pin.version:
         have = f"{have} ({found.sha[:8]})"
+    if current and tool.licensed:
+        current = installer.present(tool) and not _pins_changed(name, prefix, pin)
+    if current and not installer.present(tool):
+        # The pinned archive, and not everything a build imports beside it
+        # (MeCoBi without stk, mchammer or torch): its builds fail.
+        return Row(name, tool.label, have, pinned, "repair",
+                   "installed, but a module it needs is missing; Repair rebuilds it at the pin")
+    changed = _pins_changed(name, prefix, pin) if current else []
+    if changed:
+        return Row(name, tool.label, have, pinned, "update",
+                   f"DELFIN's {' and '.join(changed)} pins changed since it was built; "
+                   + size_note(name))
     if current:
         return Row(name, tool.label, have, pinned, "up_to_date")
     if tool.licensed:
@@ -275,6 +353,7 @@ def button(state: str, pinned: str = "", *, running: bool = False,
     return {
         "update": (f"Update to {pinned}", False),
         "unknown": (f"Reinstall {pinned}", False),
+        "repair": (f"Repair {pinned}", False),
         "up_to_date": ("Up to date", True),
         "missing": ("Not installed", True),
         "licensed": ("Licensed", True),
@@ -335,13 +414,20 @@ def update(names: Iterable[str], *, on_line: Optional[Callable[[str], None]] = N
             return False, f"Updating {labels} failed: {type(exc).__name__}: {exc}"
     finally:
         tool_install._LOCK.release()
+    busy = [line for result in outcome.get("results") or () if result.get("busy")
+            for line in result.get("lines") or ()]
+    if busy:
+        return False, " ".join(busy) + tail
     table = pins()
     behind = [name for name in todo if row(name, table).state != "up_to_date"]
     if behind or not outcome.get("ok"):
         left = behind or todo
+        # The installer's own words when it kept the old environment (offline, say).
+        kept = [line.split("WARNING: ", 1)[-1] for result in outcome.get("results") or ()
+                for line in result.get("lines") or () if "kept as it was" in line]
         return False, (f"Updating {', '.join(installer.find(n).label for n in left)} did not "
                        f"finish; python -m delfin.installer --update {' '.join(left)} "
-                       f"shows why.{tail}")
+                       f"shows why." + "".join(f" {line}" for line in kept[:3]) + tail)
     return True, f"Updated {labels}.{tail}"
 
 
@@ -423,13 +509,20 @@ def panel(schedule: Optional[Callable] = None):
             ], layout=widgets.Layout(align_items="center", gap="6px")))
         body.children = lines
         update_all.disabled = bool(seen["running"]) or not any(
-            item.state == "update" for item in seen["rows"])
+            item.state in UPDATE_ALL for item in seen["rows"])
 
     def refresh() -> None:
         seen["rows"] = rows()
         draw()
 
     def start(names: List[str]) -> None:
+        # One update at a time: a second press while one runs (another button,
+        # or the same one twice before the redraw) starts nothing.
+        if seen["running"]:
+            show(["An update is running; the others wait until it has finished."])
+            return
+        if not names:
+            return
         seen["running"] = set(names)
         seen["failed"] -= set(names)
         draw()
@@ -457,7 +550,7 @@ def panel(schedule: Optional[Callable] = None):
                          daemon=True).start()
 
     box.observe(on_open, names="selected_index")
-    update_all.on_click(lambda _b: start([i.name for i in seen["rows"] if i.state == "update"]))
+    update_all.on_click(lambda _b: start([i.name for i in seen["rows"] if i.state in UPDATE_ALL]))
     check.on_click(on_check)
     # What the tests press and read; the tab only shows the box.
     box.delfin_tools = {"refresh": refresh, "start": start, "seen": seen, "status": status,

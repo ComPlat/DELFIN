@@ -24,10 +24,26 @@ from delfin.dashboard import tool_install, tool_updates
 PINS = tool_updates.pins()
 
 
+def _modules_of(env: str):
+    """Every module DELFIN's installer looks for in the environment *env*."""
+    from delfin import installer
+    from delfin.common import external_builders
+
+    return [module for tool in installer.TOOLS if tool.own_env
+            and external_builders.own_env(tool.own_env).get("managed_env") == f".mamba_env/{env}"
+            for module in tool.modules]
+
+
 def _env(root: Path, env: str, dist: str, version: str, *, sha: str = "", url: str = "",
-         python: str = "3.12") -> Path:
-    """A fake mamba environment holding *dist* at *version*, as pip leaves it."""
+         python: str = "3.12", complete: bool = True) -> Path:
+    """A fake mamba environment holding *dist* at *version*, as pip leaves it, and
+    (*complete*) every module DELFIN looks for there."""
     prefix = root / ".mamba_env" / env
+    if complete:
+        for module in _modules_of(env):
+            package = prefix / "lib" / f"python{python}" / "site-packages" / Path(*module.split("."))
+            package.mkdir(parents=True, exist_ok=True)
+            (package / "__init__.py").write_text("")
     (prefix / "bin").mkdir(parents=True, exist_ok=True)
     exe = prefix / "bin" / "python"
     exe.write_text("#!/bin/sh\nexit 1\n")
@@ -147,6 +163,40 @@ def test_a_missing_tool_is_left_to_the_first_use_install(root):
     row = tool_updates.row("metallogen")
     assert row.state == "missing" and row.note == "installed on first use"
     assert tool_updates.button(row.state) == ("Not installed", True)
+
+
+def test_the_pinned_archive_without_what_it_needs_is_not_up_to_date(root):
+    """The right archive in an environment that misses a module DELFIN looks for there
+    (MeCoBi's own package without stk): a repair, not "Up to date"."""
+    _env(root, "rxembed", "rxembed", "0.2.0", sha=PINS["rxembed"].sha, complete=False)
+    row = tool_updates.row("rxembed")
+    assert row.state == "repair" and "missing" in row.note
+    assert tool_updates.button(row.state, row.pinned) == (f"Repair {row.pinned}", False)
+    assert "repair" in tool_updates.UPDATABLE
+    _env(root, "rxembed", "rxembed", "0.2.0", sha=PINS["rxembed"].sha)
+    assert tool_updates.row("rxembed").state == "up_to_date"
+
+
+def test_changed_conda_or_pip_pins_are_an_update(root):
+    """install_ai_tools.sh records the pins an environment was built with (.delfin-pins)."""
+    pin = PINS["rxembed"]
+    assert pin.conda.startswith("python=") and "==" in pin.deps
+    prefix = _env(root, "rxembed", "rxembed", "0.2.0", sha=pin.sha)
+    (prefix / ".delfin-pins").write_text(f"conda={pin.conda}\npip={pin.deps}\n")
+    assert tool_updates.row("rxembed").state == "up_to_date"
+    (prefix / ".delfin-pins").write_text(f"conda=python=3.11.0 pip\npip={pin.deps}\n")
+    row = tool_updates.row("rxembed")
+    assert row.state == "update" and "conda" in row.note
+    (prefix / ".delfin-pins").write_text(f"conda={pin.conda}\npip=numpy==1.0\n")
+    assert tool_updates.row("rxembed").state == "update"
+
+
+def test_a_pin_naming_another_variable_is_read_expanded():
+    text = ('MECOBI_REF="${MECOBI_REF:-abc123}"\n'
+            'MECOBI_CONDA_SPECS="${MECOBI_CONDA_SPECS:-python=3.12.16   xtb pip}"\n'
+            'MECOBI_PIP_DEPS="${MECOBI_PIP_DEPS:-https://x/${MECOBI_REF}.tar.gz}"\n')
+    pin = tool_updates.pins(text)["mecobi"]
+    assert pin.conda == "python=3.12.16 xtb pip" and pin.deps == "https://x/abc123.tar.gz"
 
 
 def test_an_unpinned_tool_is_shown_and_not_updated(root, monkeypatch, fake_installer):
@@ -333,3 +383,52 @@ def test_update_all_leaves_a_tool_of_unknown_source_to_its_own_button(monkeypatc
     assert tools["seen"]["buttons"]["mecobi"].description == "Reinstall 1e6b047e"
     tools["update_all"].click()
     assert started == [["rxembed"]]
+
+
+def test_update_all_repairs_an_incomplete_tool_too(monkeypatch):
+    pytest.importorskip("ipywidgets")
+    table = [tool_updates.Row("rxembed", "rxembed", "0.1.0", "9c0ba5a6", "update"),
+             tool_updates.Row("mecobi", "MeCoBi", "0.1.1", "1e6b047e", "repair")]
+    monkeypatch.setattr(tool_updates, "rows", lambda: table)
+    started = []
+    monkeypatch.setattr(tool_updates, "update",
+                        lambda names, on_line=None: started.append(list(names)) or (True, "ok"))
+    monkeypatch.setattr(tool_updates.threading, "Thread",
+                        lambda target, daemon=None: types.SimpleNamespace(start=target))
+    box = tool_updates.panel()
+    box.selected_index = 0
+    tools = box.delfin_tools
+    assert tools["seen"]["buttons"]["mecobi"].description == "Repair 1e6b047e"
+    tools["update_all"].click()
+    assert started == [["rxembed", "mecobi"]]
+
+
+def test_a_second_press_while_an_update_runs_starts_nothing(monkeypatch):
+    """The worker of the first press is still running: a second press (another
+    button, or the same one twice) neither starts an update nor redraws the
+    buttons as if the first had finished."""
+    pytest.importorskip("ipywidgets")
+    table = [tool_updates.Row("rxembed", "rxembed", "0.1.0", "9c0ba5a6", "update"),
+             tool_updates.Row("molassembler", "Molassembler", "3.0.0", "3.0.1", "update")]
+    monkeypatch.setattr(tool_updates, "rows", lambda: table)
+    started, workers = [], []
+    monkeypatch.setattr(tool_updates, "update",
+                        lambda names, on_line=None: started.append(list(names)) or (True, "ok"))
+    # Threads are held, not run: the first update is still going.
+    monkeypatch.setattr(tool_updates.threading, "Thread",
+                        lambda target, daemon=None: types.SimpleNamespace(
+                            start=lambda: workers.append(target)))
+    box = tool_updates.panel()
+    box.selected_index = 0
+    tools = box.delfin_tools
+    tools["start"](["rxembed"])
+    tools["start"](["molassembler"])
+    tools["start"](["rxembed"])
+
+    assert len(workers) == 1 and tools["seen"]["running"] == {"rxembed"}
+    buttons = tools["seen"]["buttons"]
+    assert buttons["rxembed"].description == "Updating ..."
+    assert buttons["molassembler"].description == "Update to 3.0.1" and buttons["molassembler"].disabled
+    assert "running" in tools["status"].value
+    workers[0]()
+    assert started == [["rxembed"]] and tools["seen"]["running"] == set()
