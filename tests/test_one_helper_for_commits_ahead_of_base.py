@@ -27,8 +27,8 @@ This file proves three things.
    re-running each CALLER must change every result. A caller whose result does
    not move is a caller that still computes the count itself. The two protected
    callers are measured in a copy of this tree with
-   ``scratch/rvc-protected-files.patch`` applied, because ``wave.py`` and
-   ``stages.py`` may not be edited on this branch.
+   ``tests/fixtures/rvc-protected-files.patch`` applied, because ``wave.py``
+   and ``stages.py`` may not be edited on this branch.
 
 3. **The routes are real.** With the patch applied, no ``rev-list ... --count``
    remains anywhere under ``delfin/agent/swarm/`` except the helper's own body,
@@ -55,10 +55,9 @@ ROOT = Path(__file__).resolve().parents[1]
 #: The patch is committed under ``tests/fixtures/`` on purpose: ``scratch/`` is
 #: gitignored (``.gitignore:178``), so a test reading it from there passes in the
 #: author's tree and errors in every clean checkout -- it would prove nothing
-#: about the branch. The operator still finds it at
-#: ``scratch/rvc-protected-files.patch`` as the brief asks; the copy here is the
-#: one this test reads, and ``test_the_shipped_patch_and_the_fixture_agree``
-#: holds the two identical.
+#: about the branch. This fixture is the tracked copy a person applies and the
+#: one this test reads; ``test_the_shipped_patch_and_the_fixture_agree`` holds
+#: any copy left at the old scratch path identical to it.
 PATCH = Path(__file__).resolve().parent / "fixtures" / "rvc-protected-files.patch"
 
 #: The helper itself and the two files this branch may not edit. Everything
@@ -128,8 +127,55 @@ def test_the_error_tuple_names_every_case_the_callers_caught():
     assert OSError in gitrefs.GIT_ERRORS
     assert ValueError in gitrefs.GIT_ERRORS
     # FileNotFoundError is what safe_git raises for "git is not installed";
-    # it is an OSError, which is why OSError must stay in the tuple.
-    assert issubclass(FileNotFoundError, OSError)
+    # it is an OSError, which is why OSError must stay in the tuple. Ask the
+    # shipped helper rather than the exception hierarchy: a runner raising it
+    # must come out as an error the callers' except tuple catches.
+    def missing_git(*a):
+        raise FileNotFoundError("git is not installed")
+
+    with pytest.raises(FileNotFoundError) as exc:
+        gitrefs.count_ahead(missing_git, "/r", "b", "t")
+    assert isinstance(exc.value, gitrefs.GIT_ERRORS)
+
+
+def test_the_default_runner_asks_the_repository_it_was_given(tmp_path):
+    """``git=None`` is the module's own safe_git adapter, against real git.
+
+    RED before the fix: the default runner passed four positionals to
+    ``safe_git.check_output(args, cwd)``, so every ``count_ahead(None, ...)``
+    call -- exactly how the shipped rvc patch routes ``stages._arm_commits``
+    and ``stages._integrator_empty`` -- raised a TypeError that is not in
+    GIT_ERRORS. No contract test drove the default runner, so the suite was
+    green while it shipped.
+
+    The repository passed as ``repo`` is the repository the count is asked of:
+    the inline ``wave._git(repo, ...)`` spellings set ``cwd=repo``. A ref that
+    does not resolve raises CalledProcessError (in GIT_ERRORS), never a number.
+    """
+    from delfin.agent.swarm import gitrefs
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=repo, check=True,
+                       capture_output=True, text=True)
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "t@example.org")
+    git("config", "user.name", "t")
+    (repo / "f").write_text("a\n")
+    git("add", "f")
+    git("commit", "-qm", "one")
+    git("checkout", "-qb", "wave/r/a1")
+    (repo / "f").write_text("b\n")
+    git("commit", "-qam", "two")
+    git("checkout", "-q", "main")
+
+    assert gitrefs.count_ahead(None, repo, "main", "wave/r/a1") == 1
+    with pytest.raises(subprocess.CalledProcessError) as exc:
+        gitrefs.count_ahead(None, repo, "main", "no/such/ref")
+    assert isinstance(exc.value, gitrefs.GIT_ERRORS)
 
 
 # ---------------------------------------------------------------------------
@@ -322,4 +368,4 @@ def test_no_swarm_module_spells_the_count_itself():
     assert not stray, (
         f"the commit count is spelled outside the ONE helper ({_HELPER}) by "
         f"{stray} -- only the protected {list(_PROTECTED)} may still do so, "
-        "and their routing is scratch/rvc-protected-files.patch")
+        "and their routing is tests/fixtures/rvc-protected-files.patch")
