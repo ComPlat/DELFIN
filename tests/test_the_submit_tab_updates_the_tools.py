@@ -207,6 +207,20 @@ def test_changed_conda_or_pip_pins_are_an_update(root):
     assert tool_updates.row("rxembed").state == "update"
 
 
+def test_a_pin_stamp_that_is_not_utf8_counts_as_unrecorded(root):
+    """A stamp that cannot be decoded is no record of the pins: the row is read
+    from the archive and what is there, as for an environment built before
+    stamps, not 'missing / cannot read'."""
+    pin = PINS["rxembed"]
+    prefix = _env(root, "rxembed", "rxembed", "0.2.0", sha=pin.sha)
+    (prefix / ".delfin-pins").write_bytes(b"conda=\xff\xfe python\npip=\x80\n")
+    assert tool_updates.built_with(prefix, "rxembed") is None
+    assert tool_updates.row("rxembed").state == "up_to_date"
+    assert [r.state for r in tool_updates.rows() if r.name == "rxembed"] == ["up_to_date"]
+    _env(root, "rxembed", "rxembed", "0.1.0", sha="cd" * 32)
+    assert tool_updates.row("rxembed").state == "update"
+
+
 def test_a_pin_naming_another_variable_is_read_expanded():
     text = ('MECOBI_REF="${MECOBI_REF:-abc123}"\n'
             'MECOBI_CONDA_SPECS="${MECOBI_CONDA_SPECS:-python=3.12.16   xtb pip}"\n'
