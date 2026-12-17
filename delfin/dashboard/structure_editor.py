@@ -802,6 +802,7 @@ def atom_charge_texts(charges, decimals=CHARGE_DECIMALS):
 
 
 from delfin.cli_manta import construction_env as _manta_construction_env
+from delfin.common import build_registry as _build_registry
 from delfin.common.manta_build import OPT_TOPN as _MANTA_OPT_TOPN, OPT_WORKERS as _MANTA_OPT_WORKERS
 _MANTA_GIF_DATA_URI_CACHE = None
 
@@ -1086,6 +1087,30 @@ def _run_smiles_build(cleaned_data, *, quick, apply_uff, rank=False, quality_mod
     return result
 
 
+#: On a login node (one core, delfin.hpc_guard) rxembed and Molassembler build
+#: less than a compute node (CONTROL, the cluster batch). rxembed: its default
+#: polyhedron, chosen from metal and site count (Pt(II): square planar).
+#: Molassembler infers its shape from the graph alone (charge-separated
+#: cis-[PtCl2(NH3)2]: a tetrahedron), so it keeps every shape of the site count
+#: (at most four) with one conformer per isomer instead of ten -- about the
+#: cost of the inferred shape with ten, and square planar is among the frames.
+LOGIN_NODE_SHAPES = {
+    'rxembed': {'geometries': 'default'},
+    'molassembler': {'shapes': 'all', 'num_confs': 1},
+}
+
+
+def login_node_shapes(tool):
+    """The option a dashboard build of *tool* takes on a login node, or None."""
+    try:
+        from delfin import hpc_guard
+        if hpc_guard.on_login_node():
+            return dict(LOGIN_NODE_SHAPES[tool]) if tool in LOGIN_NODE_SHAPES else None
+    except Exception:                                   # noqa: BLE001
+        pass
+    return None
+
+
 def _run_external_build(cleaned_data, tool):
     """The build behind the ARCHITECTOR / MOLSIMPLIFY / MACE / RXEMBED /
     MOLASSEMBLER / METALLOGEN buttons, without any widget.
@@ -1102,7 +1127,8 @@ def _run_external_build(cleaned_data, tool):
     """
     from delfin.common.external_builders import build_frames
     try:
-        frames, error = build_frames(tool, cleaned_data)
+        shapes = login_node_shapes(tool)   # off a login node: the call CONTROL makes
+        frames, error = build_frames(tool, cleaned_data, **({'options': shapes} if shapes else {}))
     except Exception as exc:                          # noqa: BLE001
         frames, error = [], f'{type(exc).__name__}: {exc}'
     return {'error': error, 'isomers': [] if error else frames}
@@ -21955,6 +21981,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             _replace_mol_output_text('Please enter SMILES in the input box.')
             return
 
+        # A new build ends this editor's previous one: its answer would be
+        # thrown away, and its cores are wanted on a shared login node.
+        _build_registry.cancel(submit_scope_id)
         state['smiles_task_id'] += 1
         task_id = state['smiles_task_id']
         _set_smiles_conversion_busy(True)
@@ -21988,12 +22017,14 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 _set_mol_status('Converting SMILES (no UFF)...', spinner=True)
 
         def _worker():
-            result = _run_smiles_build(
-                cleaned_data, quick=quick, apply_uff=apply_uff, rank=rank,
-                quality_mode=quality_mode, seeds_override=seeds_override,
-                max_isomers=max_isomers, opt_topn=opt_topn, construction=construction,
-                method=method, num_confs=num_confs, collapse=collapse, spin=spin,
-                deterministic=deterministic, manta2_rebuild=manta2_rebuild)
+            with _build_registry.owned_by(submit_scope_id):
+                result = _run_smiles_build(
+                    cleaned_data, quick=quick, apply_uff=apply_uff, rank=rank,
+                    quality_mode=quality_mode, seeds_override=seeds_override,
+                    max_isomers=max_isomers, opt_topn=opt_topn,
+                    construction=construction, method=method, num_confs=num_confs,
+                    collapse=collapse, spin=spin, deterministic=deterministic,
+                    manta2_rebuild=manta2_rebuild)
 
             schedule_ui_update(
                 _apply_smiles_conversion_result,
@@ -22079,6 +22110,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             _replace_mol_output_text(
                 f'Please enter a metal-complex SMILES in the input box for {display_name}.')
             return
+        # A new build ends this editor's previous one: its answer would be
+        # thrown away, and its cores are wanted on a shared login node.
+        _build_registry.cancel(submit_scope_id)
         state['smiles_task_id'] += 1
         task_id = state['smiles_task_id']
         _set_smiles_conversion_busy(True)
@@ -22097,7 +22131,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             if not ok:
                 result = {'error': message, 'isomers': []}
             else:
-                result = _run_external_build(cleaned_data, tool)
+                with _build_registry.owned_by(submit_scope_id):
+                    result = _run_external_build(cleaned_data, tool)
             schedule_ui_update(
                 _apply_smiles_conversion_result,
                 task_id,
