@@ -42,7 +42,7 @@ from .constants import COMMON_LAYOUT, COMMON_STYLE
 from .helpers import resolve_time_limit, create_time_limit_widgets, disable_spellcheck, parse_time_to_seconds
 from . import gfn_optimize as _gfn
 from . import goat_method as _goat_method
-from . import tool_install as _tool_install
+from . import tool_install as _tool_install, tool_updates as _tool_updates
 from . import mopac_optimize as _mopac
 from . import solvents as _solvents
 from . import submit_form as _submit_form
@@ -1704,7 +1704,7 @@ def create_tab(ctx):
                                            flex_flow='row wrap')),
         manta_settings_row,
         cluster_row,
-        builder_buttons,
+        builder_buttons, _tool_updates.panel(_schedule_ui_update),
         # The WEDDELL judge on the structure on screen; it appears with one.
         _editor.weddell_check_row,
     ], layout=widgets.Layout(width='100%'))
