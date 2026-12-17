@@ -61,7 +61,7 @@ def _pins(sleep: float = 0.0) -> str:
 
 #: The per-mutant limit for these runs: short enough for a test, long enough
 #: that the fast control (a tiny tree) stays far below a third of it.
-LIMIT = 9
+LIMIT = 4
 
 
 @pytest.fixture
@@ -147,7 +147,7 @@ def test_a_timeout_the_duty_budget_cut_short_is_never_a_kill(repo, monkeypatch):
     not name the budget as the reason."""
     monkeypatch.setattr(mutation_proof, "MUTANT_LIMIT_S", 10 ** 6, raising=False)
     _bundle(repo)
-    result = _run(repo, budget_s=20)
+    result = _run(repo, budget_s=8)
     assert not _hang(result["killed"]), result["killed"]
     hung = _hang(result.get("mutants_unmeasured"))
     assert len(hung) == 1, result
