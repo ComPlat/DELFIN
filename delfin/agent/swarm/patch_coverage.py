@@ -362,7 +362,7 @@ def report_block(uncovered: dict[str, list[tuple[int, int]]],
     return "\n".join(lines) + "\n"
 
 
-def measure(wt: Path, base: str, *, timeout: int = 3600) -> tuple[str, str]:
+def measure(wt: Path, base: str, *, timeout: int = 3600, run: str = "") -> tuple[str, str]:
     """The land stage's patch-coverage step: measure and RETURN the block.
 
     Input: the member's worktree and its base, the run and member ids, a
@@ -409,8 +409,8 @@ def measure(wt: Path, base: str, *, timeout: int = 3600) -> tuple[str, str]:
         cov, why = coverage_report(wt, tests, report_dir=report_dir,
                                    timeout=timeout,
                                    run_branch_code=functools.partial(
-                                       _land.run_branch_code, **_land.test_cage(wt)),
-                                   python=_land.test_python(wt))
+                                       _land.run_branch_code, **_land.test_cage(wt, run)),
+                                   python=_land.test_python(wt, run))
         parsed = (None if cov is None
                   else report_block(uncovered_changed_lines(changed, cov),
                                     base, measured=True))

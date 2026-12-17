@@ -100,7 +100,7 @@ HOME_PATH = re.compile(r"/home/(?=[A-Za-z0-9_.-]*[A-Za-z0-9])[A-Za-z0-9_.-]+")
 _GATE_SELF_PATHS = (
     "delfin/agent/swarm/land.py",
     "delfin/agent/swarm/land_routes.py",
-    "delfin/agent/swarm/branch_cage.py",
+    "delfin/agent/swarm/branch_cage.py", "delfin/agent/swarm/branch_cage_spread.py",
     "delfin/agent/swarm/member_files.py",
     "delfin/agent/swarm/realrun.py",
     "delfin/agent/swarm/stages.py",
@@ -455,14 +455,14 @@ def sh(args, cwd=None, timeout=1800):
     return subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout)
 
 
-def run_branch_code(cmd, tree, *, env=None, timeout=1800, write=(), read=()):
+def run_branch_code(cmd, tree, *, env=None, timeout=1800, write=(), read=(), setenv=None):
     """Run ``cmd`` -- code from a member's branch -- in ``tree``, caged.
 
     Input: an argv list (a test interpreter and its arguments, a grader
     script), the directory it runs in (the member's worktree or an archive
     of its base), variables to add (filtered; see ``branch_cage.scrub_env``),
     a timeout, ``write``, further directories the command may write (a
-    report directory of the gate's) and ``read``, paths it may read. Output: the ``CompletedProcess``
+    report directory of the gate's), ``read`` paths it may read, ``setenv``. Output: the ``CompletedProcess``
     with text output.
 
     The one way this gate executes what a member wrote: through
@@ -473,7 +473,7 @@ def run_branch_code(cmd, tree, *, env=None, timeout=1800, write=(), read=()):
     a refusal, never into an uncaged run."""
     from . import branch_cage
     return branch_cage.run(list(cmd), worktree=Path(tree), env=env, timeout=timeout,
-                           write=list(write), read=list(read),
+                           write=list(write), read=list(read), setenv=setenv,
                            wrap=lambda argv: ["nice", "-n", "15", "ionice", "-c3", *argv])
 
 
@@ -1125,7 +1125,7 @@ def proof_refusal(wt: Path, base: str, *, run: str = "", tid: str = "") -> str:
                 return f"{pkg}: the table names no test, so nothing shows the change"
             if not r["realrun"]:
                 return f"{pkg}: the table names no real run"
-            passed, said = _pytest_verdict(test_python(wt), Path(wt), test, **test_cage(wt))
+            passed, said = _pytest_verdict(test_python(wt, run), Path(wt), test, **test_cage(wt, run))
             if not passed:
                 return f"{pkg}: {test} does not pass on the branch ({said})"
             if not base_tree:
@@ -1135,7 +1135,7 @@ def proof_refusal(wt: Path, base: str, *, run: str = "", tid: str = "") -> str:
                     _archive_tree(Path(wt), base, Path(base_tree))
                 except Exception as exc:
                     return f"{pkg}: {base} could not be read to run its test ({exc})"
-            on_base, said = _pytest_verdict(test_python(wt), Path(base_tree), test, **test_cage(wt))
+            on_base, said = _pytest_verdict(test_python(wt, run), Path(base_tree), test, **test_cage(wt, run))
             if on_base:
                 return (f"{pkg}: {test} passes on {base} too ({said}), so it proves "
                         "nothing about this branch")
@@ -1300,10 +1300,10 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
     # ``--rootdir`` is its own tree, so a case is named by its file on both.
     from .landcheck import harness_pytest_args
     try:
-        run_branch_code([test_python(wt), "-m", "pytest", "-q", "-p", "no:cacheprovider",
+        run_branch_code([test_python(wt, run), "-m", "pytest", "-q", "-p", "no:cacheprovider",
                          *harness_pytest_args(report_dir, wt),
                          f"--junitxml={branch_report}", *runnable],
-                        wt, timeout=timeout, write=[report_dir], **test_cage(wt))
+                        wt, timeout=timeout, write=[report_dir], **test_cage(wt, run))
         if not _junit_counts(branch_report)[0]:
             return {"ok": False,
                     "why": f"the branch run left no verdict: {_junit_counts(branch_report)[1]}",
@@ -1324,10 +1324,10 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
             # base result already counts as the branch's own.
             on_base: dict[str, str] = {}
             if on_base_side:
-                run_branch_code([test_python(wt), "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                run_branch_code([test_python(wt, run), "-m", "pytest", "-q", "-p", "no:cacheprovider",
                                  *harness_pytest_args(report_dir, base_tree),
                                  f"--junitxml={base_report}", *on_base_side],
-                                base_tree, timeout=timeout, write=[report_dir], **test_cage(wt))
+                                base_tree, timeout=timeout, write=[report_dir], **test_cage(wt, run))
                 if not _junit_counts(base_report)[0]:
                     return {"ok": False,
                             "why": f"the control run left no verdict: {_junit_counts(base_report)[1]}",
@@ -2521,7 +2521,7 @@ def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") 
     main_tests = [t for t in tests if t not in opi]
     results = []
     from .branch_cage import CageUnavailable
-    for py, group, cage in ((test_python(wt), main_tests, lambda: test_cage(wt)),
+    for py, group, cage in ((test_python(wt, run), main_tests, lambda: test_cage(wt, run)),
                             (PYOPI, opi, lambda: {"env": {"DELFIN_OPI_REQUIRED": "1"}})):
         if not group:
             continue
@@ -3973,7 +3973,7 @@ def review_gate(wt: Path, run: str, tid: str, agent: dict) -> tuple[bool, str, d
     coverage_block, coverage_why = "", ""
     try:
         coverage_block, coverage_why = patch_coverage.measure(
-            wt, base, timeout=PATCH_COVERAGE_TIMEOUT)
+            wt, base, timeout=PATCH_COVERAGE_TIMEOUT, run=run)
     except Exception as exc:
         # A hint that cannot be produced is an abstention, never a refusal
         # and never a traceback that would stop the review.
