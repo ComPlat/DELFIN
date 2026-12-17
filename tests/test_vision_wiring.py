@@ -39,6 +39,13 @@ def _engine(tmp_path, monkeypatch, *, supports_vision, provider="ollama"):
     return eng
 
 
+#: The strict-xfail tail shared by tests whose fix rides the tracked
+#: engine patch (repo precedent: name the patch, forbid a silent XPASS).
+_PATCH_TAIL = (
+    " STRICT: a pass after the patch is applied must be reported and the "
+    "marker removed, never a silent XPASS.")
+
+
 def test_vision_model_gets_image_url_content(tmp_path, monkeypatch):
     eng = _engine(tmp_path, monkeypatch, supports_vision=True)
     msg = eng._build_user_message("what is this?", [_img(tmp_path)])
@@ -50,10 +57,19 @@ def test_vision_model_gets_image_url_content(tmp_path, monkeypatch):
     assert url.startswith("data:image/png;base64,")
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="needs patches/engine.images-text-only.patch applied: the note "
+           "row is built in delfin/agent/engine.py, which this session may "
+           "not write. RED on base for this reason: the row is the bare "
+           "prompt -- the image was dropped silently." + _PATCH_TAIL)
 def test_non_vision_model_text_fallback(tmp_path, monkeypatch):
     eng = _engine(tmp_path, monkeypatch, supports_vision=False)
     msg = eng._build_user_message("hi", [_img(tmp_path)])
-    assert msg["content"] == "hi"
+    # The image is never dropped silently: the row names what was
+    # attached so the model can open the file itself (package b1images).
+    assert msg["content"].startswith("hi")
+    assert "[image omitted:" in msg["content"] and "x.png" in msg["content"]
 
 
 def test_no_images_plain_text(tmp_path, monkeypatch):
@@ -76,14 +92,21 @@ def test_every_openai_compatible_provider_gets_the_pixels(tmp_path,
     assert "image_url" in [p.get("type") for p in msg["content"]]
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="needs patches/engine.images-text-only.patch applied: the "
+           "capability gate sits in delfin/agent/engine.py, which this "
+           "session may not write. RED on base: plain text, no note." + _PATCH_TAIL)
 def test_a_client_without_image_parts_gets_text(tmp_path, monkeypatch):
     # The CLI backends take another image format: whatever the provider
-    # name says, a client that does not declare image parts gets text.
+    # name says, a client that does not declare image parts gets text --
+    # and the text names the omitted image, never a silent drop.
     eng = _engine(tmp_path, monkeypatch, supports_vision=True)
     eng.client = _api.CLIClient.__new__(_api.CLIClient)
     eng.client.model = "qwen3-vl:4b"
     msg = eng._build_user_message("hi", [_img(tmp_path)])
-    assert msg["content"] == "hi"
+    assert msg["content"].startswith("hi")
+    assert "[image omitted:" in msg["content"]
 
 
 def test_only_the_openai_compatible_client_declares_image_parts():
