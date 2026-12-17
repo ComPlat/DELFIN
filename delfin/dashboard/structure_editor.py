@@ -10569,16 +10569,15 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 )
                 state['optimize_rounds'] = rounds if carry_on else 0
                 state['optimize_still'] = still if carry_on else 0
-                # Converged, failed or stopped -- the switch goes back up by
-                # itself, so it never claims to be working when it is not.
                 if state.get('optimize_run') is token:
                     state['optimize_run'] = None
+                # Converged, failed or stopped -- the switch goes back up by
+                # itself, so it never claims to be working when it is not.
+                # It goes up in _land_then_lift, after this has written the
+                # result: see there.
+                lift[0] = not carry_on
                 if not carry_on:
-                    for switch in (submit_optimize_btn, submit_optimize_all_btn):
-                        if switch.value:
-                            switch.value = False
-                        switch.disabled = False
-                    # And the budget's zero, if this press moved the question
+                    # The budget's zero, if this press moved the question
                     # it answers.  A multiplicity scan settles on one and every
                     # later run uses it, so a press with auto M ticked changes
                     # the question without anybody asking -- and the guard in
@@ -10735,7 +10734,30 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                     return
                 _set_mol_status(said, *(failures + unfinished)[:2])
 
-            schedule_ui_update(_apply)
+            lift = [False]
+
+            def _land_then_lift():
+                """Land the result, then lift the switch -- in that order.
+
+                The switch going up is what says the run is over.  Lifted
+                before the coordinates and the result line were written, it
+                showed a finished run under "Optimising 1 frame(s) with
+                GFN-FF..." for as long as those took to land; a reader that
+                polls the switch read the stale line (measured under CPU
+                load: 2 runs in 10).  In a ``finally`` so that a result that
+                fails to land cannot leave the switch lit over nothing.
+                """
+                try:
+                    _apply()
+                finally:
+                    if lift[0]:
+                        for switch in (submit_optimize_btn,
+                                       submit_optimize_all_btn):
+                            if switch.value:
+                                switch.value = False
+                            switch.disabled = False
+
+            schedule_ui_update(_land_then_lift)
 
         _start_background(_work, 'The optimisation',
                           guards={'optimize_run': None},
