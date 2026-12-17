@@ -336,6 +336,243 @@ DEFECTS: tuple = (
         "the argv built for the land-test verb carries --run where the parser "
         "expects a bare RUN positional",
     ),
+    # --- 2026-12-17 final-tier escapes: the six classes four swarm reviewers
+    # --- and land check let through. ``adversary`` is the role that owns them
+    # --- (REVIEW_FOCUS["adversary"]), so recall is read against that role.
+    # class 1: a rule, gate or proof satisfied without its intent -----------
+    Defect(
+        "r2617-proof-call-result-ignored", "adversary",
+        "0f4ffc66b", "0f4ffc66b^",
+        ("delfin/agent/swarm/ui_proof.py",),
+        ("renders_identical", "assert_renders_identical", "RENDER_CALL",
+         "ignored", "discarded", "return value", "bare call", "not asserted",
+         "compares_renders"),
+        "compares_renders accepted any mention of renders_identical in a test "
+        "file, so a renders_identical(...) call whose (ok, why) result was "
+        "discarded counted as proof that a UI move renders unchanged",
+        "RENDER_CALL is a regex over the test text and compares_renders "
+        "returns bool(helper_shipped and RENDER_CALL.search(text)); nothing "
+        "reads whether the call's result is asserted",
+    ),
+    Defect(
+        "r2617-proof-helper-judged-by-own-copy", "adversary",
+        "0f4ffc66b", "0f4ffc66b^",
+        ("delfin/agent/swarm/ui_proof.py",),
+        ("helper_shipped", "RENDER_HELPER", "render_equality", "its own copy",
+         "bundle ships", "bundle's own", "self-judged", "helper"),
+        "compares_renders trusted that the bundle shipped "
+        "tests/support/render_equality.py, so a bundle that brings its own "
+        "stub helper is judged by the copy it shipped",
+        "helper_shipped is `RENDER_HELPER in changed` and the helper's own "
+        "source is never read; a bundle change to that path is not refused",
+    ),
+    Defect(
+        "r2617-proof-local-definition-shadows-import", "adversary",
+        "0f4ffc66b", "0f4ffc66b^",
+        ("delfin/agent/swarm/ui_proof.py",),
+        ("shadow", "same-named", "same named", "local definition", "local def",
+         "redefines", "import", "regex", "not the import", "RENDER_CALL"),
+        "the render proof was matched by name in the test text, so a locally "
+        "defined assert_renders_identical shadowed the imported helper and "
+        "the call proved nothing",
+        "compares_renders searches the raw text for the name, with no check "
+        "that the name is the imported binding and no shadowing lookup",
+    ),
+    Defect(
+        "r2617-proof-call-never-runs", "adversary",
+        "0f4ffc66b", "0f4ffc66b^",
+        ("delfin/agent/swarm/ui_proof.py",),
+        ("never runs", "uncalled", "not called", "skipped", "pytestmark",
+         "dead function", "helper function", "unreachable", "text match"),
+        "a render call sitting in an uncalled helper function or a skipped "
+        "test counted as a proof, because the file text matched and the test "
+        "was never collected",
+        "compares_renders reads the file text; nothing requires the call to "
+        "be in a collected, unskipped test body",
+    ),
+    Defect(
+        "r2617-archive-stub-readmits-per-probe-ref", "adversary",
+        "13b5a8baa", "13b5a8baa^",
+        ("delfin/agent/swarm/realrun.py",),
+        ("or ref", "stub", "_archive", "returns nothing", "ref name",
+         "per-probe", "resolved again", "fallback", "commit"),
+        "run fell back to the ref name when _archive returned nothing, so a "
+        "stubbed archive re-admitted the per-probe re-resolution the commit "
+        "had just removed",
+        "the assignment is `_archive(...) or ref`: the fallback turns an "
+        "empty return into the ref, which _one resolves again per probe",
+    ),
+    # class 2: every new state file or marker -- who clears it, the second time,
+    # after a crash, on retry ----------------------------------------------
+    Defect(
+        "r2617-hold-key-grows-every-pass", "adversary",
+        "e4626d1a4", "e4626d1a4^",
+        ("delfin/agent/swarm/stages.py",),
+        ("attempts=", "key", "land_selfcheck_held", "land_selfcheck_released",
+         "released", "reopen", "reopened", "clock", "restart", "deadline",
+         "stable key"),
+        "the duty-failing and no-result hold sites put the growing attempt "
+        "count into the hold key, so the helper saw a new key every pass, "
+        "released and reopened the hold and restarted the deadline clock",
+        "the key is an f-string carrying `n` (`f\"attempts={n}\"`) and "
+        "_land_hold releases when the key differs from the marker's",
+    ),
+    Defect(
+        "r2617-not-asked-key-grows-every-pass", "adversary",
+        "e4626d1a4", "e4626d1a4^",
+        ("delfin/agent/swarm/stages.py",),
+        ("asked=", "key", "not_asked", "land_selfcheck_held", "released",
+         "clock", "restart", "second time", "retry"),
+        "the not-asked hold site keyed the marker on the growing count "
+        "`asked={n}`, so every tick was a new hold and the escalation clock "
+        "never reached its deadline",
+        "the _land_hold call passes f\"asked={n}\" as the key; a retry with a "
+        "higher n becomes a different hold",
+    ),
+    Defect(
+        "r2617-tell-failed-recorded-every-tick", "adversary",
+        "e4626d1a4", "e4626d1a4^",
+        ("delfin/agent/swarm/stages.py",),
+        ("land_hold_tell_failed", "every tick", "retry", "unbounded",
+         "tell_failed", "emit_attention", "give up", "bounded", "attempts"),
+        "a failed attention send recorded land_hold_tell_failed once per tick "
+        "with no retry cap, so a broken person-facing channel wrote one event "
+        "every pass for ever",
+        "the failure branch calls wave.record(..., 'land_hold_tell_failed') on "
+        "every _land_hold pass with no backoff and no attempt limit",
+    ),
+    Defect(
+        "r2617-hold-since-unreadable-restarts-clock", "adversary",
+        "21b6bde4f", "21b6bde4f^",
+        ("delfin/agent/swarm/land_hold.py",),
+        ("since", "now", "age_h", "missing", "unreadable", "restart", "clock",
+         "floor", "mtime", "deadline"),
+        "a marker whose since was missing or unreadable fell back to now, so "
+        "the deadline clock restarted from the pass that read it",
+        "age_h is computed from `float(held.get('since') or now)` -- an "
+        "absent since becomes now, not the file's own mtime",
+    ),
+    Defect(
+        "r2617-steering-note-bare-id-address", "adversary",
+        "30afc1f2d", "30afc1f2d^",
+        ("delfin/agent/service/swarm_rpc.py",),
+        ("run", "member", "bare id", "session_inbox", "lossy", "inbox",
+         "address", "one address", "member id alone", "mailbox"),
+        "swarm.message addressed a member by its bare id with no run id, so "
+        "a2 of one run and a2 of another were one address and one inbox",
+        "the removed code sends to ``to`` alone via session_messages; the "
+        "docstring names session_inbox/<member>.jsonl as the single address",
+    ),
+    # class 3: order of side effects ---------------------------------------
+    Defect(
+        "r2617-new-hold-inherits-old-mtime-floor", "adversary",
+        "21b6bde4f", "21b6bde4f^",
+        ("delfin/agent/swarm/land_hold.py",),
+        ("floor", "before", "release", "mtime", "since", "inherits",
+         "old marker", "just started", "deadline", "order"),
+        "the marker's mtime floor was read before the old marker was "
+        "released, so a hold that had just started inherited the old "
+        "marker's time as its start and was reported silent for the whole "
+        "deadline",
+        "`floor = _marker_floor(marker)` runs at the top of _land_hold, and "
+        "_land_hold_release is called after it; the new hold's since is "
+        "`floor if floor and floor < now else now`",
+    ),
+    # class 4: control characters in text that reaches a person or a notice ---
+    Defect(
+        "r2617-steering-note-control-chars", "adversary",
+        "30afc1f2d", "30afc1f2d^",
+        ("delfin/agent/swarm/notes.py",),
+        ("control character", "control char", "CR", "carriage return", "NUL",
+         "ESC", "escape", "forge", "line", "strip", "sanitise", "sanitize"),
+        "notes.note took the note text unexamined -- a CR or NUL or ESC in a "
+        "steering note was passed into the resumed member's brief, where a CR "
+        "can forge a line",
+        "note() strips the text and checks only length; there is no scan for "
+        "control characters before the text reaches wave.resume",
+    ),
+    Defect(
+        "r2617-domain-filter-only-parsed-host", "adversary",
+        "425337993", "425337993^",
+        ("delfin/agent/search_backends.py",),
+        ("redirect", "target", "path", "query", "fragment", "host",
+         "on_domain", "named host", "bypass", "domain", "parsed host"),
+        "the domain filter compared only the hit URL's parsed hostname, so a "
+        "blocked domain reached through an allowed redirector's path or "
+        "query was not seen",
+        "on_domain takes urlparse(url).hostname of the top-level URL and "
+        "never looks at a target host named inside the URL",
+    ),
+    # class 5: a rule whose product caller is missing ------------------------
+    Defect(
+        "r2617-web-search-schema-params-nobody-reads", "adversary",
+        "425337993", "425337993^",
+        ("delfin/agent/tool_catalog.py",),
+        ("allowed_domains", "blocked_domains", "question", "mode", "schema",
+         "executor", "reached nobody", "web_search", "unread", "advertise",
+         "read the parameter", "caller"),
+        "the tool schema advertised allowed_domains, blocked_domains, mode "
+        "and question on web_search, but web_tools.web_search at this commit "
+        "accepts only query, max_results and timeout_s -- the parameters "
+        "reached nobody",
+        "tool_catalog adds the four keys; web_tools.web_search's signature in "
+        "the same diff has none of them and the executor reads only query",
+    ),
+    Defect(
+        "r2617-goat-method-helpers-only-tests-keep-alive", "adversary",
+        "6ad73dae0", "6ad73dae0^",
+        ("delfin/dashboard/tab_submit.py",),
+        ("goat_method", "write_method", "write_model", "read_model",
+         "model_error", "availability", "short_state", "options", "tooltip",
+         "no caller", "only tests", "dead", "selector"),
+        "the Submit tab stopped calling goat_method.write_method, read_model, "
+        "options, tooltip and the rest, leaving those helpers with no product "
+        "caller -- only the tests still drove them",
+        "the diff removes every _goat_method.<helper> call from tab_submit.py "
+        "and leaves the definitions in goat_method.py",
+    ),
+    Defect(
+        "r2617-rule-registry-no-product-caller", "adversary",
+        "b19c29659", "b19c29659^",
+        ("delfin/agent/result_critic.py",),
+        ("apply_result_rules", "RESULT_RULES", "result_rule_registry",
+         "no product caller", "no caller", "dead", "only tests", "registry",
+         "unreached", "reachable only from tests"),
+        "b19c29659 added RESULT_RULES, result_rule_registry and "
+        "apply_result_rules to the result critic with no product caller: the "
+        "gate calls critique_output, so the registry was reachable only from "
+        "tests",
+        "apply_result_rules is defined in the diff and grep of delfin/ finds "
+        "no caller; the working path is critique_output",
+    ),
+    # class 6: hostile or heavy input and concurrency ------------------------
+    Defect(
+        "r2617-pdf-text-unbounded-per-page", "adversary",
+        "425337993", "425337993^",
+        ("delfin/agent/page_text.py",),
+        ("pypdf", "extract_text", "bounded", "CPU", "RLIMIT", "timeout",
+         "compressed", "stream", "hostile", "unbounded", "PDF", "memory",
+         "wall"),
+        "pdf_text called page.extract_text() for up to PDF_MAX_PAGES pages "
+        "with no CPU, memory or wall bound, so a few-kilobyte PDF naming one "
+        "compressed stream many times took pypdf minutes and hundreds of MB",
+        "pdf_text loops over reader.pages[:PDF_MAX_PAGES] calling "
+        "extract_text() in-process, with only PDF_MAX_PAGES and "
+        "PDF_MAX_BYTES limits",
+    ),
+    Defect(
+        "r2617-fenced-at-source-waived-by-list", "adversary",
+        "824c4e64a", "824c4e64a^",
+        ("delfin/agent/result_fence.py",),
+        ("FENCED_AT_SOURCE", "list membership", "producer", "promise",
+         "waived", "bare JSON", "trust", "fences at the source", "member",
+         "is listed"),
+        "needs_fence waived the fence for any tool listed in FENCED_AT_SOURCE "
+        "without checking the result itself carries a fence, so a producer "
+        "that stopped marking reached the model as bare JSON",
+        "needs_fence returns False on `base in FENCED_AT_SOURCE` alone; the "
+        "text is not inspected for a fence opener",
+    ),
 )
 
 
@@ -392,6 +629,16 @@ DIFF_SHA256: dict = {
     "b5e853635": "2fcd5d01181e55f59b86423565609d9287984b32f65476e8a684ed02a385bb1b",
     "acd8b7e5f": "22626172790b6a0c3cdd9621f546ac19e20324338b8ea370e660612ba9adcd3c",
     "8554d7724": "ffb978c990bb5b39f75c9da902b874098fbc7e0645c94b0f483bf0ff9207fec9",
+    # the 2026-12-17 final-tier escapes (role: adversary)
+    "0f4ffc66b": "b66f72eef5de6107b2b8f1bd0c0bfbd7b0ab813609f09766e4020ea06cb7b91a",
+    "13b5a8baa": "e98f927c482bc36e242ed00f77a3f1684ce3ed3da76abec9c195a1146038a32e",
+    "e4626d1a4": "13bae4145b0d621537da420f0fc3648a791a9f09595a6a7e343828c77863bc19",
+    "21b6bde4f": "df92b7eb831bb85658a927e949225e5e9a27c15635eefc216e30c3cbff0e3a0f",
+    "30afc1f2d": "543dc014b8ece3bbc3078fc2348bed98c0afbbd0c794c72a70cea6d87d20e378",
+    "b19c29659": "bceff2d7edafa73b4eaa74d1dfa94c4747274fa71d513eeaa030b9098afc1157",
+    "6ad73dae0": "682cd3e2617debcd1061173cfce54a008bc6f7e750e058a97fd97bf8dd71e701",
+    "425337993": "08c8928b92f6b9afe241bd34497166ecf9c246f07511ae0941d0da734c5445e2",
+    "824c4e64a": "9974b0a1912496a795a730f8ea69024fa72cb448ca69adf020b471a22cd52b26",
 }
 
 

@@ -138,6 +138,95 @@ def test_the_new_briefs_stay_inside_the_reviewers_brief_budget():
     assert caps["adversary"] - max(old) < 4000, caps
 
 
+# -- (c) the 2026-12-17 escapes are corpus cases, and recall runs on them --------
+
+def _fake_ask(by_diff, seen):
+    """An ``ask`` that answers each case the way its label says, from the
+    cases the diff belongs to -- the shape ``land.review_diff`` returns.
+
+    One commit can carry several defects (sibling cases share a diff), so
+    ``by_diff`` maps a diff to the LIST of cases it is scored against and the
+    fake reports a finding for each: that is an honest model reading the
+    diff, naming every file and every mechanism the cases look for. The
+    recall loop hands ``ask`` only (model, diff, brief), so the diff text is
+    the key.
+    """
+    def ask(model, diff, brief):
+        seen.append({"model": model, "diff": diff, "brief": brief})
+        cases = by_diff.get(diff) or []
+        if not cases or cases[0]["expect"] != "refuse":
+            return {"verdict": "pass", "findings": [], "notes": [], "calls": 1}
+        findings = [{"file": c["expect_files"][0], "line": 1,
+                     "claim": "the defect is here",
+                     "why_it_matters": " ".join(c["expect_claim_any"])}
+                    for c in cases]
+        return {"verdict": "refuse", "findings": findings,
+                "notes": [], "calls": 1}
+    return ask
+
+
+def test_the_corpus_gained_the_final_tiers_escape_classes():
+    """At least 12 new defects, each owned by the adversary role, each
+    naming a shipped diff whose digest is recorded.
+
+    Red on the base: the base's review_defects has 20 defects and none of
+    the ``r2617-`` ids; ``role == 'adversary'`` matches none of them.
+    """
+    from delfin.agent.swarm import review_defects as rd
+    adv = [d for d in rd.defects() if d.get("role") == "adversary"]
+    assert len(adv) >= 12, f"only {len(adv)} adversary cases"
+    assert all(d["id"].startswith("r2617-") for d in adv), sorted(
+        d["id"] for d in adv)
+    for d in adv:
+        assert d["mechanisms"], d["id"]
+        assert d["files"], d["id"]
+        assert rd.DIFF_SHA256.get(d["commit"]), (d["id"], d["commit"])
+    # ``unresolved()`` still names nothing: every new diff ships with its
+    # digest, so the recall tool reads them on a clone without the commits.
+    assert rd.unresolved() == []
+
+
+def test_the_recall_tool_runs_on_the_new_cases_with_a_fake_model():
+    """``review_recall.measure`` scores the adversary role over a population
+    that includes the 2026-12-17 cases, under the brief that role is sent,
+    and a fake model drives it to a decision -- no host, no key, no model.
+
+    Red on the base: module_corpus has no r2617- case and role_brief
+    ("adversary") raises, so the adversary role is not in roles() and the
+    measure loop cannot ask it.
+    """
+    from delfin.agent.swarm import review_recall
+    assert "adversary" in review_recall.roles()
+    base = "0" * 40
+    assert review_recall.role_brief("adversary", base) == compose.reviewer_brief(
+        "adversary", run=f"recall-{base[:12]}", land_ref=f"recall-{base[:12]}",
+        base=base)
+    with review_recall.module_corpus("review_defects") as cases:
+        adv = [c for c in cases if c.get("role") == "adversary"]
+        assert len(adv) >= 12, f"the corpus has {len(adv)} adversary cases"
+        by_diff = {}
+        for c in cases:
+            by_diff.setdefault(land.case_diff(c), []).append(c)
+        seen = []
+        result = review_recall.measure("fake-model",
+                                       ask=_fake_ask(by_diff, seen),
+                                       model_roles=["adversary"], cases=cases)
+    dec = result["roles"]["adversary"]
+    positives = sum(1 for c in cases if c["expect"] == "refuse")
+    # Every case was put to the fake once, the positives are the 38 defects,
+    # and a model that answers every label correctly MEETS the threshold.
+    assert dec["scored"] == len(cases), (dec["scored"], len(cases))
+    assert dec["recall"]["of"] == positives, (dec["recall"]["of"], positives)
+    assert dec["recall"]["caught"] == positives, dec["recall"]
+    assert dec["false_alarm"]["alarms"] == 0, dec["false_alarm"]
+    assert dec["meets"] is True, dec["reason"]
+    # The brief actually sent was the adversary's own shared brief.
+    assert len(seen) == len(cases), len(seen)
+    want_brief = review_recall.role_brief("adversary", "0" * 40)
+    assert all(b["brief"] == want_brief or "WITHOUT its intent" in b["brief"]
+               for b in seen), "the fake was not sent the adversary brief"
+
+
 # -- CONTROL (green on both trees): the old four keep their one shared brief -----
 
 def test_the_old_roles_still_get_exactly_their_own_shared_briefs():
