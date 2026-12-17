@@ -243,11 +243,11 @@ SECURITY_RELEVANT_MODULES: tuple[str, ...] = (
     "delfin/agent/sandbox.py",              # the path allow/deny decisions
     "delfin/agent/permission_rules.py",     # the permission decisions
     "delfin/agent/approval_guard.py",       # the approval gates
-    "delfin/agent/api_client.py",           # the self-modification guard, keys
+    "delfin/agent/api_client.py", "delfin/agent/shell_sandbox.py",  # the self-modification guard, keys; the cage's argv
     "delfin/agent/scrub.py",                # child env and tool-result redaction
     "delfin/agent/watcher_floor.py",        # the watcher with no verdict
     "delfin/agent/web_tools.py",            # egress, the untrusted text path
-    "delfin/agent/swarm/branch_cage.py",    # the cage's arguments and env
+    "delfin/agent/swarm/branch_cage.py", "delfin/agent/swarm/branch_cage_spread.py",  # the cage's arguments and env; its forwarder's spread search
     "delfin/agent/swarm/member_files.py",   # the walk that refuses links
     "delfin/agent/swarm/realrun.py",        # secret redaction of the logs
     "delfin/agent/swarm/guard.py",          # the guard's load and memory caps
@@ -673,21 +673,21 @@ def _new_paths(wt, base: str, rev: str = "HEAD") -> frozenset[str]:
     return frozenset(changed_paths(wt, base, rev, diff_filter="A"))
 
 
-def operator_repo(run: str, wt) -> Path:
-    """The repository the HARNESS owns for ``run``: ``state["repo"]``.
-
-    Never derived from the member's worktree: its ``.git`` file and its
+def operator_repo(run: str, wt, *, strict: bool = False) -> Path:
+    """The repository the HARNESS owns for ``run``: ``state["repo"]``. Never
+    derived from the member's worktree: its ``.git`` file and its
     ``config.worktree`` are the member's to write (``wave._launch`` turns on
     ``extensions.worktreeConfig``, and the member's gitdir is writable in its
-    cage). A caller that names no run (a person's own checkout, a test) gets
-    ``wt`` itself, which is then that person's repository.
-    """
+    cage). No run (a person's checkout, a test): ``wt``; ``strict``: a run
+    whose state names no repository raises ``ValueError``, never ``wt``."""
     if run:
         try:
             from . import wave
             repo = (wave.load_state(run) or {}).get("repo")
         except Exception:
             repo = None
+        if strict and not repo:
+            raise ValueError(f"the run {run!r} names no repository in its state")
         if repo:
             return Path(str(repo)).expanduser()
     return Path(wt)
@@ -2229,7 +2229,7 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
         result["prior_art_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
     try:
         _measure(wt, base_sha, result, timeout=timeout, cap=cap, started=started,
-                 caged_pytest=caged_pytest)
+                 caged_pytest=caged_pytest, run=run)
     except Exception as exc:
         # Any exception from the measurement is a measurement NOT MADE -- the
         # reasoning below holds for every cause, not only the ``RuntimeError``
@@ -2396,7 +2396,7 @@ def is_ui_path(path: str) -> bool:
 
 
 def run_caged(python: str, tree, tests, *, tag: str, limit: float,
-              **_) -> dict[str, str]:
+              **cage) -> dict[str, str]:
     """Run ``tests`` in ``tree`` through the cage; ``{case: ok|fail|skip}``.
 
     The only execution path in the product: ``land.run_branch_code`` is the
@@ -2425,7 +2425,7 @@ def run_caged(python: str, tree, tests, *, tag: str, limit: float,
                  "-p", "no:cacheprovider", "-p", "no:randomly",
                  f"--junitxml={report}",
                  *[str(t) for t in tests]],
-                tree, timeout=max(30, int(min(limit, 7200))), write=[report_dir])
+                tree, timeout=max(30, int(min(limit, 7200))), write=[report_dir], **cage)
         except subprocess.TimeoutExpired:
             raise RuntimeError(f"{tag}: the run did not finish within its "
                                f"{max(30, int(min(limit, 7200)))} s")
@@ -2497,7 +2497,7 @@ def _record(run: str, tid: str, result: dict) -> None:
 
 
 def _measure(wt, base: str, result: dict, *, timeout: int, cap: float,
-             started: float, caged_pytest=None) -> None:
+             started: float, run: str, caged_pytest=None) -> None:
     """Fill ``result`` in place; the temporary trees are removed by the caller.
 
     ``base`` is the base COMMIT :func:`run` resolved once, never a ref name.
@@ -2542,8 +2542,8 @@ def _measure(wt, base: str, result: dict, *, timeout: int, cap: float,
         """
         if not tests:
             return {}
-        got = caged_pytest(land.test_python(wt), Path(tree), list(tests), tag=tag,
-                           limit=limit)
+        got = caged_pytest(land.test_python(wt, run), Path(tree), list(tests), tag=tag,
+                           limit=limit, **land.test_cage(wt, run))
         missing = [n for n in expect if not subtree_case(got, n)]
         if missing:
             raise RuntimeError(

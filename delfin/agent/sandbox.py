@@ -965,7 +965,7 @@ def detect_config(env: Optional[dict] = None) -> SandboxConfig:
 
 def _bwrap_works() -> bool:
     try:
-        from .api_client import _bwrap_functional
+        from .shell_sandbox import _bwrap_functional
         return bool(_bwrap_functional())
     except Exception:
         return False
@@ -1005,7 +1005,7 @@ def confinement(cfg: SandboxConfig) -> Confinement:
     argv from it (``_unsandboxed_argv``) and the dashboard prints it, so a
     state is shown only where the runner applies it. Probes, in the order
     of ``landlock_exec._run_guarded``: Landlock usable
-    (``api_client._landlock_functional``), seccomp user notification
+    (``shell_sandbox._landlock_functional``), seccomp user notification
     (``socket_guard.available``: every connect judged, UDP included),
     Landlock ABI >= 4 with the seccomp filter (TCP connects only).
 
@@ -1024,7 +1024,7 @@ def confinement(cfg: SandboxConfig) -> Confinement:
             "sandbox off: no allow-list, no filesystem or network "
             "confinement"))
     try:
-        from .api_client import _landlock_functional
+        from .shell_sandbox import _landlock_functional
         landlock = bool(_landlock_functional())
     except Exception:
         landlock = False
@@ -1080,8 +1080,8 @@ def _unsandboxed_argv(cmd: str, repo_dir: Path, mode: str, *,
     conf = confinement(SandboxConfig(mode, allow_network, 0))
     if conf.filesystem != "landlock":
         return base
-    from .api_client import (_landlock_hide_paths, _private_tmp_dir,
-                             _session_scratch_dir)
+    from .shell_sandbox import (_landlock_hide_paths, _private_tmp_dir,
+                                _session_scratch_dir)
     from . import landlock_exec as _ll
     repo = str(Path(repo_dir).resolve())
     argv = [sys.executable, "-I", str(Path(_ll.__file__).resolve()),
@@ -1350,7 +1350,7 @@ def _bwrap_argv(cmd: str, repo_dir: Path, allow_network: bool) -> list[str]:
     # it (in-cage path == host path, "/" is bound at itself), so a file
     # one command writes survives to the next and the file tools reach it.
     try:
-        from .api_client import _session_scratch_dir
+        from .shell_sandbox import _session_scratch_dir
         scratch = _session_scratch_dir()
         args += ["--bind-try", scratch, scratch]
         args += ["--setenv", "TMPDIR", scratch,
