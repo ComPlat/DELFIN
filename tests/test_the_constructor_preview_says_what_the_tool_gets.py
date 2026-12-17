@@ -164,5 +164,6 @@ def test_the_tab_line_follows_the_smiles_and_stays_empty_for_xyz(tmp_path, monke
     assert label.value == ""                       # an XYZ block is not converted
     refs["coords_widget"].value = PT_AMMINE
     refs["only_goat_smiles_converter"].value = "MANTA"
-    assert "(as drawn)" in label.value and "&lt;-" not in label.value
+    # MANTA builds from what was typed: the line has nothing to say, so it is empty.
+    assert label.value == ""
 

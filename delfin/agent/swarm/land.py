@@ -712,9 +712,9 @@ def consuming_tests(wt: Path, base: str = "origin/main",
     # file makes pytest abort the whole selection ("file not found"), which is
     # why the removal is a finding of its own (landcheck.removed_invariants)
     # rather than a path handed to a run that cannot collect it.
-    derived = _whole_tree_guards.whole_tree_guard_tests(
-        str(wt), listing=listing, read=lambda rel: member_files.read_text(
-            wt, rel, limit=1 << 22))
+    derived = _whole_tree_guards.whole_tree_guard_tests(  # the listed files wt HAS
+        str(wt), listing=[t for t in listing if (Path(wt) / t).is_file()],
+        read=lambda rel: member_files.read_text(wt, rel, limit=1 << 22))
     wanted = set(INVARIANT_SUITES) | {t for t in invariants
                                       if fnmatch.fnmatchcase(t, ENUMERATOR_GLOB)
                                       and t.endswith(".py")}
