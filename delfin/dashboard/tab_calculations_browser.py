@@ -25,7 +25,9 @@ from IPython.display import HTML, clear_output, display
 
 
 from delfin.ensemble_nmr import CENSO_NMR_SOLVENT_CHOICES
-from delfin.dashboard.prescreen_status import prescreen_job_info
+from delfin.dashboard.prescreen_status import (
+    prescreen_job_info, prescreen_solvent_info,
+)
 from delfin.ssh_transfer_jobs import (
     create_transfer_job,
     ensure_jobs_dir,
@@ -1929,31 +1931,25 @@ def create_tab(ctx):
     calc_fukui_panel_container.add_class('delfin-structure-fs-panel')
     # DELFIN_PRE_GXTB_SP_GUI_V1: controls
     calc_prescreen_btn = widgets.Button(
-        description='Pre-g-xTB + DFT-SP', button_style='info',
-        tooltip='Start g-xTB optimizations and ORCA single-points for ALL GOAT frames',
-        layout=widgets.Layout(width='185px'),
-    )
+        description='Re-rank conformers (DFT)', button_style='info',
+        layout=widgets.Layout(width='225px'),
+        tooltip='g-xTB optimisation + wB97X-D4/def2-TZVP single point for every GOAT '
+                'conformer, in the solvent of the GOAT run')
     calc_prescreen_submit_cb = widgets.Checkbox(
         value=True, description='Submit SLURM jobs', indent=False,
-        tooltip='When checked, clicking Pre-g-xTB + DFT-SP submits the full arrays',
-        layout=widgets.Layout(width='170px'),
-    )
+        tooltip='When checked, clicking Re-rank conformers (DFT) submits the full arrays',
+        layout=widgets.Layout(width='170px'))
     calc_prescreen_charge = widgets.IntText(
-        value=0, description='Charge',
-        layout=widgets.Layout(width='135px'),
-    )
+        value=0, description='Charge', layout=widgets.Layout(width='135px'))
     calc_prescreen_mult = widgets.BoundedIntText(
         value=1, min=1, max=20, description='Multiplicity',
-        layout=widgets.Layout(width='165px'),
-    )
+        layout=widgets.Layout(width='165px'))
     calc_prescreen_refresh_btn = widgets.Button(
-        description='Load SP ranking', disabled=False,
-        tooltip='Check the finished run and load the SP-sorted g-xTB geometries into the viewer',
+        description='Load DFT ranking', disabled=False,
         layout=widgets.Layout(width='150px'),
-    )
+        tooltip='Check the finished run and load the DFT-sorted g-xTB geometries into the viewer')
     calc_prescreen_status = widgets.HTML(
-        value='', layout=widgets.Layout(width='100%', overflow_x='auto'),
-    )
+        value='', layout=widgets.Layout(width='100%', overflow_x='auto'))
     calc_prescreen_controls = widgets.HBox(
         [calc_prescreen_submit_cb, calc_prescreen_charge,
          calc_prescreen_mult, calc_prescreen_refresh_btn],
@@ -10386,13 +10382,13 @@ def create_tab(ctx):
                     except (ValueError, OSError):
                         pass
                 verb = 'Submitted' if submit_jobs else 'Prepared only'
+                solvent = prescreen_solvent_info(run)
                 calc_prescreen_status.value = (
                     '<span style="color:#2e7d32;">'
                     f'{verb}: {count} conformers{_html.escape(job_info)}. '
                     f'Run: <code>{_html.escape(str(run))}</code>. '
-                    'After completion press <b>Load SP ranking</b>.'
-                    '</span>'
-                )
+                    + (f'{_html.escape(solvent)}. ' if solvent else '')
+                    + 'After completion press <b>Load DFT ranking</b>.</span>')
                 calc_list_directory()
             except Exception as exc:
                 calc_prescreen_status.value = (
@@ -10484,12 +10480,12 @@ def create_tab(ctx):
                 f"({float(r['delta_kcal_mol']):.3f} kcal/mol)"
                 for r in rows[:min(8, n)]
             )
+            solvent = prescreen_solvent_info(run)
             calc_prescreen_status.value = (
                 '<span style="color:#2e7d32;">'
                 f'COMPLETE: {n}/{n}. Leading SP candidates: {_html.escape(top)}. '
-                f'Results: <code>{_html.escape(str(run / "results"))}</code>'
-                '</span>'
-            )
+                + (f'{_html.escape(solvent)}. ' if solvent else '')
+                + f'Results: <code>{_html.escape(str(run / "results"))}</code></span>')
             calc_list_directory()
         except Exception as exc:
             calc_prescreen_status.value = (
