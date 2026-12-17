@@ -340,7 +340,24 @@ def session_argv(cmd: str, run_cwd, perms, extra_write=()) -> list[str] | None:
         secrets_ = home_secret_paths()
     except Exception:
         secrets_ = []
-    for raw in secrets_:
+    # Bypass: the home credential stores as well (bypass_cage.home_stores).
+    # One inside a write root refuses the command, as under every other
+    # layer; one inside a read-only mount is masked like a home secret;
+    # the rest of the home is not mounted at all.
+    stores: list[str] = []
+    from . import bypass_cage
+    if bypass_cage.applies(perms):
+        try:
+            stores = bypass_cage.home_stores(perms, [str(p) for p in writable])
+            odd = [s for s in stores if _inside(Path(s), bound)
+                   and not Path(s).is_dir() and not Path(s).is_file()]
+            if odd:
+                raise bypass_cage.CageIncomplete(
+                    f"{odd[0]} is neither a file nor a directory and "
+                    "cannot be masked")
+        except bypass_cage.CageIncomplete as exc:
+            return shell_sandbox._refusal_argv(bypass_cage.refusal(exc))
+    for raw in [*secrets_, *stores]:
         p = Path(raw)
         if not _inside(p, bound):
             continue
@@ -383,4 +400,4 @@ def session_argv(cmd: str, run_cwd, perms, extra_write=()) -> list[str] | None:
                                       blocked=True)
         except Exception:
             pass
-        return ac._refusal_argv(reason)
+        return shell_sandbox._refusal_argv(reason)
