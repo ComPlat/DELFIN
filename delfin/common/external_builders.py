@@ -387,7 +387,7 @@ def env_lock(tool: str, *, exclusive: bool, environ=None):
         if path is not None and fcntl is not None:
             try:
                 path.parent.mkdir(parents=True, exist_ok=True)
-                fd = os.open(str(path), os.O_RDWR | os.O_CREAT, 0o644)
+                fd = os.open(str(path), os.O_RDWR | os.O_CREAT, 0o600)
             except OSError:
                 fd = None
         try:
