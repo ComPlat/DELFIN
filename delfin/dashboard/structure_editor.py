@@ -1087,19 +1087,13 @@ def _run_smiles_build(cleaned_data, *, quick, apply_uff, rank=False, quality_mod
     return result
 
 
-#: On a login node rxembed and Molassembler build less than everything: a
-#: seven-site complex on every polyhedron with every conformer is hours on the
-#: one core a login-node build gets (delfin.hpc_guard). Everything is what a
-#: build on a compute node does (CONTROL, the cluster batch).
-#:
-#: rxembed builds its default polyhedron, which it chooses from the metal and
-#: the site count (Pt(II) with four donors: square planar). Molassembler's
-#: inferred shape comes from the graph alone and can be the wrong polyhedron
-#: (charge-separated cis-[PtCl2(NH3)2]: a tetrahedron), so it keeps every shape
-#: of the site count -- at most four in its register -- and builds one
-#: conformer per isomer instead of ten. That costs about what the inferred
-#: shape with its ten conformers cost, and the square-planar cis and trans
-#: isomers are among the frames.
+#: On a login node (one core, delfin.hpc_guard) rxembed and Molassembler build
+#: less than a compute node (CONTROL, the cluster batch). rxembed: its default
+#: polyhedron, chosen from metal and site count (Pt(II): square planar).
+#: Molassembler infers its shape from the graph alone (charge-separated
+#: cis-[PtCl2(NH3)2]: a tetrahedron), so it keeps every shape of the site count
+#: (at most four) with one conformer per isomer instead of ten -- about the
+#: cost of the inferred shape with ten, and square planar is among the frames.
 LOGIN_NODE_SHAPES = {
     'rxembed': {'geometries': 'default'},
     'molassembler': {'shapes': 'all', 'num_confs': 1},
