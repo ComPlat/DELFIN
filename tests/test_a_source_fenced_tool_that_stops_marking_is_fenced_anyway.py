@@ -196,6 +196,10 @@ def test_needs_fence_fails_closed_for_an_unmarked_source_listed_result():
     assert rf.needs_fence("subagent_result", bare) is True
     assert rf.needs_fence("orchestrate",
                           json.dumps({"stages": {}, "messages": {}})) is True
+    # The harness's own results stay exempt: the change to the source
+    # waiver must not stiffen the harness list with it.
+    assert rf.needs_fence("write_file", "hello\n") is False
+    assert rf.needs_fence("ask_user_question", "yes") is False
 
 
 def test_a_result_truly_fenced_at_source_is_not_fenced_twice(env):
