@@ -1190,7 +1190,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     always had.
     """
     from delfin.dashboard.editor_readings import (  # noqa: F401 - pure helpers, moved out
-        _carried_out, _lowest_bond_orders_said, _on_the_same_turn, _said_thermochemistry)
+        _carried_out, _clean_xyz_block, _climbed, _geometry_key, _lowest_bond_orders_said,
+        _on_the_same_turn, _pull_most, _said_thermochemistry, _same_smiles,
+        _scan_ceiling_for, _scan_collapsed, _the_vertex)
     # Sessions before this one that were killed rather than closed left
     # their bonding folder behind. Clearing them is a listing of the
     # scratch base and a stat per match, once per editor, and it only ever
@@ -5928,33 +5930,6 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         if not (_hand_pulls() or _hand_is_live()):
             return 0.0
         return float(submit_pull_slider.value or 0.0)
-
-    def _pull_most():
-        """The hardest the hand may ever pull.  Nothing, now, ever.
-
-        A temperature grants an *energy*, and that is the whole of what it
-        says.  Steepness follows from it on its own: a steep part of the
-        surface spends the budget in a short distance, so at a low temperature
-        a steep path simply does not go far -- there is nothing left for a
-        force ceiling to add.
-
-        It was capping the force as well, derived from the ceiling over a
-        chosen length.  That needs a length no temperature supplies, and it
-        can forbid what the temperature allows: sized as a distance it left
-        the hand too weak to turn a torsion, so a molecule could not be put
-        into its own conformers at room temperature -- which is the one thing
-        room temperature certainly does allow.
-
-        What enforces the temperature is the wall, which prices the structure
-        that was actually reached and hands back the last one that was inside
-        the budget.  That is exact, it is coordinate-independent, and it needs
-        no length at all.  The slider is the hand, the wall is the limit, and
-        the two do not have to agree about anything.
-
-        Kept as a function rather than deleted because the question "should
-        anything cap this" is worth having an answer to in one place.
-        """
-        return None
 
     def _hand_gone():
         """Whether the drag these answers belong to is still happening.
@@ -12638,24 +12613,6 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     _SCAN_CLIMBING = 2            # steps of rising again that end it
     _SCAN_UPHILL = 0.2            # kcal/mol a step counts as rising
 
-    def _climbed(spent):
-        """The top of the path, and how far it stands above what came before.
-
-        A barrier is a rise out of a minimum, and the first point of a path is
-        not necessarily one.  Measured against the first point instead, a walk
-        that starts strained reports a barrier smaller than it is -- and a
-        push, whose first point relaxes what the hand posed, reports none at
-        all: every later point sits below the start and the highest point on
-        the path is the start itself, which came back as "it wants about 3 K",
-        the temperature of no barrier.
-
-        So the rise is measured from the lowest point *before* the top, which
-        is the minimum the path actually left.
-        """
-        top = max(spent)
-        where = spent.index(top)
-        return top, top - min(spent[:where + 1])
-
     def _descent(summit, bottom, spent, geometry, value):
         """The highest point so far, and the lowest one since it.
 
@@ -12960,28 +12917,6 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     _SCAN_NARROW_ROUNDS = 2
 
 
-    def _the_vertex(share, low, middle, high):
-        """Where a parabola through three points has its top, as a share.
-
-        The three are at 0, *share* and 1.  Returns None when the fit says
-        nothing worth paying for: a curve that opens upward has no top between
-        them, and one that is nearly straight puts its vertex a long way
-        outside the bracket -- which after a discontinuity is exactly what the
-        numbers look like.
-        """
-        x1, x2, x3 = 0.0, float(share), 1.0
-        y1, y2, y3 = float(low), float(middle), float(high)
-        under = (x1 - x2) * (x1 - x3) * (x2 - x3)
-        if abs(under) < 1e-12:
-            return None
-        a = (x3 * (y2 - y1) + x2 * (y1 - y3) + x1 * (y3 - y2)) / under
-        b = (x3 * x3 * (y1 - y2) + x2 * x2 * (y3 - y1)
-             + x1 * x1 * (y2 - y3)) / under
-        if a >= 0:
-            return None               # opens upward: no top in here
-        top = -b / (2 * a)
-        return top if 0.02 < top < 0.98 else None
-
 
     _SCAN_NO_CLOSER = 0.85
 
@@ -13056,24 +12991,6 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             return None
         reach = sum(cov_radius(str(rows[i][0])) for i in leg['atoms'])
         return _SCAN_NO_CLOSER * reach
-
-    def _scan_ceiling_for(leg):
-        """The furthest this leg may be driven to, or None if it has no ceiling.
-
-        Only an angle has one.  Three atoms in a line are 180 degrees apart and
-        there is nothing past that -- asked to go "wider" with no end typed, a
-        109-degree bend was armed to 289.
-
-        What that cost is not only an impossible target.  A walked point is
-        recorded at the value it was ASKED to hold, so the profile's own axis
-        and the verdict's "top at ..." then report angles the structures do not
-        have: measured on an H-C-H, the axis read -10.95, -40.95, -70.95
-        degrees where the geometries stood at +2.26, +2.74, +2.27, and the
-        verdict quoted a rise of 20646.7 kcal/mol.
-        """
-        if leg['kind'] == 'angle' and len(leg['atoms']) == 3:
-            return 180.0
-        return None
 
     #: How far a scan may walk when nobody has said where to stop.
     #:
@@ -14918,28 +14835,6 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         if walk['structure'] != _structure_fingerprint(_current_xyz() or ''):
             return None
         return walk
-
-    def _geometry_key(xyz):
-        """What makes two geometries the same one.
-
-        The element column and the places, to four decimals -- further than
-        anything here writes and far closer than any two points of a walk
-        ever are.  Rounded rather than compared as text because one geometry
-        travels through the box, the frame channel and the walk's own record,
-        and each of those writes it out in its own way.
-        """
-        out = []
-        for line in str(xyz or '').splitlines():
-            row = line.split()
-            if len(row) < 4:
-                continue
-            try:
-                place = (round(float(row[1]), 4), round(float(row[2]), 4),
-                         round(float(row[3]), 4))
-            except ValueError:
-                continue
-            out.append((row[0],) + place)
-        return tuple(out)
 
     def _walk_point_on_screen():
         """Which point of the walk is in the box, or ``None`` for none of them.
@@ -18375,19 +18270,6 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                          f'arm that as well and walk both together.')
         return said
 
-    def _scan_collapsed(tightest):
-        """What a walk says when its very first point came back collapsed.
-
-        The floor is met before the point is priced, so there is no path to
-        report and the verdict below is never reached -- and nothing else was
-        said either, which left a spinner standing over a run that had
-        finished.  Written here beside the sentence the verdict uses for the
-        same thing, so the two cannot drift apart.
-        """
-        return ('The scan walked nothing: on the first point two atoms came '
-                f'inside {tightest:.2f} of a bond length, which is no path at '
-                'any temperature. The target is past the far side of a bond.')
-
     def _phrases(said):
         """A blob of sentences, as the clauses the verdict is built from.
 
@@ -21197,12 +21079,32 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         value='', placeholder='SMILES (empty: the one it was built from)',
         layout=widgets.Layout(width='320px'))
     weddell_output = widgets.HTML(value='')
+    weddell_sort_button = widgets.Button(
+        description='SORT FRAMES', button_style='',
+        layout=widgets.Layout(width='130px'),
+        tooltip='Judge every frame and put the most realistic first: fewest hard '
+                'problems, then the lowest WEDDELL score. The stepper starts on the best.')
+    weddell_sort_button.style.button_color = '#B9DCE6'
+    # Shown only where they can act: the frame choice and SORT FRAMES need an
+    # ensemble, the whole row a structure; the judge switches and the SMILES
+    # (empty: the one it was built from) are folded, their defaults the usual.
+    weddell_ensemble_part = widgets.HBox(
+        [weddell_scope, weddell_sort_button],
+        layout=widgets.Layout(grid_gap='12px', align_items='center', display='none'))
+    weddell_options = widgets.Accordion(children=[widgets.HBox(
+        [weddell_config, weddell_smiles],
+        layout=widgets.Layout(grid_gap='12px', flex_flow='row wrap', align_items='center',
+                              width='100%'))])
+    weddell_options.set_title(0, 'Judge options')
+    weddell_options.selected_index = None
     weddell_check_row = widgets.VBox([
-        widgets.HBox([weddell_check_button, weddell_scope, weddell_config, weddell_smiles],
+        widgets.HBox([weddell_check_button, weddell_ensemble_part],
                      layout=widgets.Layout(grid_gap='12px', flex_flow='row wrap',
                                            align_items='center', width='100%')),
+        weddell_options,
         weddell_output,
-    ], layout=widgets.Layout(border='1px solid #d0e7ec', padding='8px', margin='4px 0'))
+    ], layout=widgets.Layout(border='1px solid #d0e7ec', padding='8px', margin='4px 0',
+                             display='none'))
 
 
     xyz_copy_btn = widgets.Button(
@@ -21914,6 +21816,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         # Another isomer is another structure: a running field belongs to the
         # one its parameters were worked out for.
         structure_changed()
+        # And the WEDDELL panel follows the frame on screen.
+        weddell_follow_the_stepper()
 
     def _isomer_stepped_to(index):
         """Show another of the structures a conversion produced.
@@ -22055,6 +21959,68 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             opt_sel=manta_opt.value, spin=manta_spin.value, det=manta_det.value,
             manta2=manta_m2.value))
 
+    def _weddell_ensemble():
+        """The stepper's frames, when there is more than one."""
+        isomers = list(state.get('isomers') or [])
+        return isomers if len(isomers) > 1 else []
+
+    def _weddell_ensemble_key():
+        return tuple(str(item[0])[:160] for item in _weddell_ensemble())
+
+    def _weddell_answer_is_stale():
+        """Whether the panel's answer is about something no longer on screen:
+        another ensemble, or -- without one -- another structure."""
+        if not state.get('weddell_last'):
+            return False
+        if _weddell_ensemble():
+            return state.get('weddell_last_for') != _weddell_ensemble_key()
+        return state.get('weddell_last_xyz') != (coords_widget.value or '')
+
+    def _forget_weddell_answer():
+        state.pop('weddell_last', None)
+        weddell_output.value = ''
+
+    def refresh_weddell_row(change=None):
+        """The row where it can act: a structure on screen for the check, an
+        ensemble for the frame choice and SORT FRAMES -- and no answer left
+        standing under a structure it was not about."""
+        has_structure = bool(_gfn.atom_lines(coords_widget.value or ''))
+        weddell_check_row.layout.display = '' if has_structure else 'none'
+        weddell_ensemble_part.layout.display = '' if _weddell_ensemble() else 'none'
+        if not _weddell_ensemble() and weddell_scope.value != 'shown':
+            weddell_scope.value = 'shown'
+        if _weddell_answer_is_stale():
+            _forget_weddell_answer()
+
+    def _show_weddell(result):
+        """The panel for *result*, its findings marking atoms on hover."""
+        state['weddell_last'] = result
+        state['weddell_last_for'] = _weddell_ensemble_key()
+        state['weddell_last_xyz'] = coords_widget.value or ''
+        _run_manip_js(_weddell_check.mark_js())
+        shown = state.get('isomer_index', 0) if _weddell_ensemble() else 0
+        weddell_output.value = _weddell_check.check_html(
+            result, scope_id=submit_scope_id, shown_index=shown)
+
+    def weddell_follow_the_stepper():
+        """Another frame on screen: the table highlights it and its findings
+        are the ones listed. A single-frame answer is about the frame it was
+        asked about, so it goes."""
+        last = state.get('weddell_last')
+        if not last or state.get('weddell_last_for') != _weddell_ensemble_key():
+            return
+        frames = (last.get('full') or {}).get('frames') or []
+        if len(frames) > 1 and len(frames) == len(_weddell_ensemble()):
+            _show_weddell(last)
+        else:
+            _forget_weddell_answer()
+
+    def _weddell_request(scope):
+        return dict(isomers=list(state.get('isomers') or []),
+                    typed_smiles=weddell_smiles.value,
+                    built_from=(state.get('converted_xyz_cache') or {}).get('smiles'),
+                    scope=scope, config=weddell_config.value)
+
     def handle_weddell_check(button):
         # Read-only: the structure on screen (and the stepper's ensemble when it
         # belongs to it) is judged on a thread; the panel shows the answer.
@@ -22065,24 +22031,64 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             return
         state['weddell_task_id'] = state.get('weddell_task_id', 0) + 1
         task_id = state['weddell_task_id']
-        request = dict(isomers=list(state.get('isomers') or []),
-                       typed_smiles=weddell_smiles.value,
-                       built_from=(state.get('converted_xyz_cache') or {}).get('smiles'),
-                       scope=weddell_scope.value, config=weddell_config.value)
+        request = _weddell_request(weddell_scope.value)
         weddell_output.value = "<i style='color:#888'>WEDDELL is judging...</i>"
 
-        def _show_weddell_answer(html_text):
+        def _show_weddell_answer(result):
             if state.get('weddell_task_id') == task_id:
-                weddell_output.value = html_text
+                _show_weddell(result)
 
         def _judge_in_background():
             try:
                 result = _weddell_check.run_check(shown, **request)
             except Exception as exc:              # noqa: BLE001 - shown, not raised
                 result = {'error': f'{type(exc).__name__}: {exc}'}
-            schedule_ui_update(_show_weddell_answer, _weddell_check.check_html(result))
+            schedule_ui_update(_show_weddell_answer, result)
 
         _start_background(_judge_in_background, 'The WEDDELL check')
+
+    def handle_weddell_sort(button):
+        """Judge every frame, then step through them most realistic first.
+
+        The frames are reordered in the stepper itself, and the table lists
+        them in the new order; nothing about a frame is changed. A structure
+        changed while the judge ran is left as it is.
+        """
+        isomers = _weddell_ensemble()
+        shown = coords_widget.value or ''
+        if not isomers or not shown.strip():
+            weddell_output.value = _weddell_check.check_html(
+                {'error': 'SORT FRAMES needs a built ensemble of more than one frame'})
+            return
+        state['weddell_task_id'] = state.get('weddell_task_id', 0) + 1
+        task_id = state['weddell_task_id']
+        request = _weddell_request('all')
+        weddell_output.value = (f"<i style='color:#888'>WEDDELL is judging all "
+                                f"{len(isomers)} frames...</i>")
+
+        def _apply_order(result):
+            if state.get('weddell_task_id') != task_id:
+                return
+            frames = (result.get('full') or {}).get('frames') or []
+            if (result.get('error') or len(frames) != len(isomers)
+                    or list(state.get('isomers') or []) != isomers):
+                _show_weddell(result)
+                return
+            order = _weddell_check.order_by_realism(frames)
+            state['isomers'] = [isomers[k] for k in order]
+            weddell_scope.value = 'all'
+            _isomer_stepped_to(0)
+            _show_weddell(_weddell_check.reorder(result, order))
+            _set_mol_status('Frames sorted by WEDDELL: the most realistic first.')
+
+        def _judge_in_background():
+            try:
+                result = _weddell_check.run_check(shown, **request)
+            except Exception as exc:              # noqa: BLE001 - shown, not raised
+                result = {'error': f'{type(exc).__name__}: {exc}'}
+            schedule_ui_update(_apply_order, result)
+
+        _start_background(_judge_in_background, 'Sorting the frames')
 
     def handle_convert_smiles_uff(button):
         _convert_smiles(apply_uff=True)
@@ -22165,19 +22171,6 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         _start_external_build('mecobi')
 
 
-    def _clean_xyz_block(raw_xyz):
-        text = (raw_xyz or '').strip()
-        if not text:
-            return ''
-        lines = text.splitlines()
-        if len(lines) >= 3:
-            try:
-                int(lines[0].strip())
-                return '\n'.join(lines[2:]).strip()
-            except ValueError:
-                pass
-        return '\n'.join(lines).strip()
-
     xyz_copy_btn.on_click(on_xyz_copy)
 
     convert_smiles_button.on_click(handle_convert_smiles)
@@ -22186,6 +22179,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
 
     manta_button.on_click(handle_manta)
     weddell_check_button.on_click(handle_weddell_check)
+    weddell_sort_button.on_click(handle_weddell_sort)
+    coords_widget.observe(refresh_weddell_row, names='value')
     architector_button.on_click(handle_architector)
     molsimplify_button.on_click(handle_molsimplify)
     mace_button.on_click(handle_mace)
@@ -22723,18 +22718,11 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         _set_mol_status(f'{name or "The drawing"} is in the editor.')
         return True
 
-    def _same_smiles(first, second):
-        """Whether two SMILES are one molecule (any notation of the metal bonds)."""
-        try:
-            from delfin.common.constructor_inputs import _rdkit_mol_any, strict_key
-            a, b = _rdkit_mol_any(first), _rdkit_mol_any(second)
-            return a is not None and b is not None and strict_key(a) == strict_key(b)
-        except Exception:                               # noqa: BLE001
-            return False
-
     def on_submit_input_mode(change):
         """Draw: Ketcher takes the input's place, with the SMILES in it.
-        Text: the drawing comes back into the box, and the box comes back."""
+        Text: the drawing comes back into the box, and the box comes back.
+        Batch, where a tab offers it: the drawing comes back into the box
+        as for Text, and the box gives way to the tab's list."""
         if change.get('name') != 'value':
             return
         if change['new'] == 'draw':
@@ -22767,7 +22755,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         if submit_draw_open_btn.value and _ketcher.is_installed():
             on_submit_draw_get()
         submit_draw_open_btn.value = False
-        coords_widget.layout.display = ''
+        # Batch (a tab that offers it puts its list where the box was) keeps
+        # the box out of sight; SMILES brings it back.
+        coords_widget.layout.display = 'none' if change['new'] == 'batch' else ''
 
     submit_input_mode.observe(on_submit_input_mode, names='value')
     submit_draw_file_sync.observe(on_submit_draw_file_sync, names='value')
