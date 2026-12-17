@@ -17,9 +17,12 @@ instead of once per process:
   (``{repository path: interpreter}``); every repository it does not name,
   DELFIN's own included, keeps ``agent.swarm.test_python`` (``land.PYCI``).
 * :func:`test_cage` -- the variables a worktree's caged tests get, from
-  ``agent.swarm.test_env_by_repo`` (``{repository path: {VAR: value}}``),
-  resolved by the same :func:`_by_repo`; checked, and nothing for any
-  repository it does not name.
+  ``agent.swarm.test_env_by_repo`` (``{repository path: {"prefix": "SQC_",
+  "env": {VAR: value}}}``), resolved by the same :func:`_by_repo`; checked,
+  and nothing for any repository it does not name.
+
+Both resolve the repository the harness owns for the run, never one the
+member's worktree names (:func:`_by_repo`).
 
 All fail closed: a model whose provider cannot be resolved, or whose
 provider bills per token or has no known endpoint, is not sent anywhere; a
@@ -104,21 +107,27 @@ def review_route(model: str) -> tuple[str, str]:
     return base, key_name
 
 
-def _by_repo(wt, key: str):
+def _by_repo(wt, key: str, run: str = ""):
     """The value the setting ``agent.swarm.<key>`` maps the repository of
-    worktree ``wt`` to, or None.
+    worktree ``wt`` to, or None. The one resolver of every ``*_by_repo``
+    setting.
 
-    The repository is the one the worktree belongs to (its git common
-    directory's parent), resolved through the gate's ``safe_git``; a mapping
-    key is a repository path. An unset mapping asks git nothing. The one
-    resolver of every ``*_by_repo`` setting.
+    The repository is the one the HARNESS owns for ``run``
+    (``landcheck.operator_repo``: the run's ``state["repo"]``), never one the
+    worktree names: its ``.git`` file and its gitdir's ``commondir`` are the
+    member's to write, and a member that pointed them at another repository
+    would otherwise get that repository's interpreter, variables and binds.
+    Without a run (a person's own checkout) it is ``wt``'s own. Its git
+    common directory's parent is compared with each mapping key; an unset
+    mapping asks git nothing.
     """
     from . import land
+    from .landcheck import operator_repo
     by_repo = land._S.get(key) or {}
     if not isinstance(by_repo, dict) or not by_repo:
         return None
     common = land.git(["rev-parse", "--path-format=absolute", "--git-common-dir"],
-                      wt).stdout.strip()
+                      operator_repo(run, wt)).stdout.strip()
     if not common:
         return None
     repo = Path(common).resolve()
@@ -129,69 +138,104 @@ def _by_repo(wt, key: str):
     return None
 
 
-def test_python(wt) -> str:
-    """The interpreter the tests of worktree ``wt`` run on: the one
-    ``agent.swarm.test_python_by_repo`` maps its repository to
+def test_python(wt, run: str = "") -> str:
+    """The interpreter the tests of worktree ``wt`` (of ``run``) run on: the
+    one ``agent.swarm.test_python_by_repo`` maps its repository to
     (:func:`_by_repo`), else ``land.PYCI``."""
     from . import land
-    return str(_by_repo(wt, "test_python_by_repo") or land.PYCI)
+    return str(_by_repo(wt, "test_python_by_repo", run) or land.PYCI)
 
 
-#: A variable name ``test_env_by_repo`` may set.
+#: A variable name, and the per-repository prefix every name must carry.
 _ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]*$")
-#: Names it may not set: the cage's own (HOME, the XDG and temp directories),
-#: the interpreter's (PATH, PYTHON*, the dynamic loader's LD_*), git's, and the
-#: shell start-up files a ``sh -c`` reads.
-_ENV_REFUSED = frozenset({"PATH", "HOME", "BASH_ENV", "ENV", "TMPDIR", "TMP", "TEMP"})
-_ENV_REFUSED_PREFIXES = ("PYTHON", "LD_", "XDG_", "GIT_")
-_ENV_REFUSED_PARTS = ("KEY", "TOKEN", "SECRET", "PASSWORD")
+_ENV_PREFIX = re.compile(r"^[A-Z][A-Z0-9]+_$")
+#: Prefix stems no repository may claim: the interpreter's, the loader's and
+#: libc's, git's, the shells', the cage's own and the TLS and proxy settings.
+_RESERVED_STEMS = ("PYTHON", "PYTEST", "COVERAGE", "DELFIN", "GIT", "XDG", "LD",
+                   "SSL", "GLIBC", "MALLOC", "GCONV", "OPENSSL", "CURL", "REQUESTS",
+                   "HTTP", "HTTPS", "FTP", "NO", "ALL", "SSH", "GH", "LC", "BASH",
+                   "NODE", "PERL", "RUBY", "JAVA", "CONDA", "KIT", "TMP", "HOME", "PATH")
+_ENV_SECRET_PARTS = ("KEY", "TOKEN", "SECRET", "PASSWORD")
 
 
-def test_cage(wt) -> dict:
-    """What the caged test run of worktree ``wt`` adds for its repository:
-    ``{"env": {VAR: value}, "read": [paths]}``, or ``{}``.
+def test_cage(wt, run: str = "") -> dict:
+    """What the caged test run of worktree ``wt`` (of ``run``) adds for its
+    repository: ``{"setenv": {VAR: value}, "read": [paths]}``, or ``{}``.
 
-    From ``agent.swarm.test_env_by_repo`` (``{repository path: {VAR: value}}``,
-    resolved like ``test_python_by_repo`` by :func:`_by_repo`): every
-    repository it does not name, DELFIN's own included, gets nothing, so its
-    land tests see what CI sees. A value that is an absolute path is bound
-    into the cage read-only (``branch_cage.argv``'s ``read``; a program with its
-    environment's prefix): a file under a home directory or /tmp is otherwise
-    hidden there and the variable would name nothing.
+    From ``agent.swarm.test_env_by_repo``, ``{repository path: {"prefix":
+    "SQC_", "env": {VAR: value}}}``, resolved like ``test_python_by_repo`` by
+    :func:`_by_repo`: every repository it does not name, DELFIN's own
+    included, gets nothing, so its land tests see what CI sees. The variables
+    are set by bwrap for the command alone (``branch_cage.argv``'s
+    ``setenv``), not in the environment of bwrap or its wrappers. A value that
+    is an absolute path is resolved HERE, once: the variable names the
+    resolved path and the cage binds that path read-only (a program with its
+    environment's prefix), so a link swapped later redirects nothing.
 
     Fails closed: raises ``branch_cage.CageUnavailable`` -- every caller's
-    "the tests were not run" -- for a mapping that is not ``{name: string}``,
-    a name outside ``^[A-Z_][A-Z0-9_]*$`` or one that would weaken the cage or
-    the interpreter (PATH, PYTHON*, LD_*, HOME, XDG_*, GIT_*, BASH_ENV, ENV,
-    the temp directories, a name holding KEY, TOKEN, SECRET or PASSWORD, any
-    name the cage would drop as a secret), a value with a NUL, and an absolute
-    path that does not exist.
+    "the tests were not run" -- for a setting that is not a mapping; an entry
+    that is not ``{"prefix", "env"}``; a prefix outside ``^[A-Z][A-Z0-9]+_$``
+    or on a reserved stem (``_RESERVED_STEMS``); a name that is not a
+    variable name, does not carry the prefix, or holds KEY, TOKEN, SECRET or
+    PASSWORD; a value that is not a non-empty string or holds a NUL; a value
+    that looks like a path (``/``, ``~`` or ``.``) and is not absolute; and an
+    absolute path that is missing, neither a regular file nor a directory,
+    a home directory or one containing it, or equal to, under or containing
+    a path the cage masks (``branch_cage.masked_paths``), ``~/.delfin`` or
+    ``~/.ssh``.
     """
-    from . import branch_cage
-    got = _by_repo(wt, "test_env_by_repo")
-    if got is None:
-        return {}
+    import stat
+
+    from . import branch_cage, land
 
     def refuse(why: str):
         raise branch_cage.CageUnavailable(
             f"agent.swarm.test_env_by_repo {why}; the tests were not run")
-    if not isinstance(got, dict):
-        refuse("maps this repository to something that is not {name: value}")
-    env: dict[str, str] = {}
+    top = land._S.get("test_env_by_repo")
+    if top and not isinstance(top, dict):
+        refuse("is not a mapping of repository paths")
+    got = _by_repo(wt, "test_env_by_repo", run)
+    if got is None:
+        return {}
+    if not isinstance(got, dict) or set(got) != {"prefix", "env"}:
+        refuse('maps this repository to something that is not {"prefix", "env"}')
+    prefix, values = got["prefix"], got["env"]
+    if not (isinstance(prefix, str) and _ENV_PREFIX.match(prefix)):
+        refuse(f"names the prefix {str(prefix)[:20]!r}, which is not NAME_")
+    stem = prefix[:-1]
+    if stem in _RESERVED_STEMS or stem.startswith(("PYTHON", "PYTEST", "DELFIN", "GIT", "LD")):
+        refuse(f"may not claim the prefix {prefix}: it is reserved")
+    if not isinstance(values, dict) or not values:
+        refuse("gives no {name: value} mapping")
+    homes = branch_cage.hidden_homes()
+    guarded = [*branch_cage.masked_paths(homes),
+               *(os.path.join(h, d) for h in homes for d in (".delfin", ".ssh"))]
+    setenv: dict[str, str] = {}
     read: list[str] = []
-    for name, value in got.items():
+    for name, value in values.items():
         name = str(name)
-        if not _ENV_NAME.match(name):
-            refuse(f"names {name[:40]!r}, which is not a variable name")
-        if (name in _ENV_REFUSED or name.startswith(_ENV_REFUSED_PREFIXES)
-                or any(p in name for p in _ENV_REFUSED_PARTS)
-                or name not in branch_cage.scrub_env({name: "x"}, base={})):
-            refuse(f"may not set {name}: it would weaken the cage or the interpreter")
-        if not isinstance(value, str) or "\0" in value:
-            refuse(f"sets {name} to something that is not a string")
-        if os.path.isabs(value):
-            if not os.path.exists(value):
-                refuse(f"sets {name} to a path that does not exist")
-            read.append(value)
-        env[name] = value
-    return {"env": env, "read": read} if env else {}
+        if not (_ENV_NAME.match(name) and name.startswith(prefix) and name != prefix):
+            refuse(f"names {name[:40]!r}, which is not a variable name with {prefix}")
+        if any(p in name for p in _ENV_SECRET_PARTS):
+            refuse(f"may not set {name}: a credential is never handed to branch code")
+        if not isinstance(value, str) or not value or "\0" in value:
+            refuse(f"sets {name} to something that is not a non-empty string")
+        if not os.path.isabs(value):
+            if value.startswith(("~", ".")) or "/" in value:
+                refuse(f"sets {name} to a path that is not absolute")
+            setenv[name] = value
+            continue
+        real = os.path.realpath(value)
+        try:
+            mode = os.lstat(real).st_mode
+        except OSError:
+            refuse(f"sets {name} to a path that does not exist")
+        if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+            refuse(f"sets {name} to a path that is neither a file nor a directory")
+        under = branch_cage._under
+        if (any(under(h, real) for h in homes)
+                or any(under(real, g) or under(g, real) for g in guarded)):
+            refuse(f"sets {name} to a path the cage hides (a home or a secret)")
+        setenv[name] = real
+        read.append(real)
+    return {"setenv": setenv, "read": read}

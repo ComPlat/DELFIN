@@ -84,7 +84,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Mapping, Optional, Sequence
 from urllib.parse import urlsplit
 
-from delfin.agent.output_guard import SEPARATOR_CHARS
+from delfin.agent.swarm.branch_cage_spread import Spread as _Spread
 
 #: Connections the endpoint forwarder serves at once; one above it is
 #: answered 503 and closed. A branch can open the proxy's socket directly
@@ -284,77 +284,6 @@ class _RawInflate:
                 data = self._d.unused_data + data
                 self._d = zlib.decompressobj(-15)
         return b"".join(out)
-
-
-class _Spread:
-    """The spellings of a value, sought in the whole stream relayed so far
-    with every separator ``realrun.secret_in`` tolerates taken out
-    (whitespace, ``-_.,/:``, NUL, ``\\n \\r \\t`` and the invisible
-    U+200B-U+200D, U+FEFF, U+00AD), case ignored. A value
-    spread with separator runs wider than the held-back window is in no
-    window; here it is found before its last character goes out. Keeps
-    only a tail of the stripped stream: the longest spelling and a margin."""
-
-    # The scrub's own set (``output_guard.SEPARATOR_CHARS``), not a copy of
-    # it: the stream strip and the scrub's fold must drop the same
-    # characters, or a spelling one of them finds is invisible to the other.
-    _DROPPED = SEPARATOR_CHARS
-
-    def __init__(self, spellings: Sequence[str]) -> None:
-        import codecs
-        self._decoder = codecs.getincrementaldecoder("utf-8")
-        self.targets = [t for t in {self._strip(s.lower(), False)[0] for s in spellings} if t]
-        self._width = max((len(t) for t in self.targets), default=0) + 64
-        self._tail = ""
-        self._rest = b""
-        self._escape = False
-
-    @classmethod
-    def _strip(cls, text: str, escape: bool) -> tuple[str, bool]:
-        """``(text without separators, whether it ends in a lone \\)``;
-        ``escape``: the text before it ended in one."""
-        out = []
-        i = 0
-        if escape and text:
-            if text[0] in "nrt":
-                i = 1
-            else:
-                out.append("\\")
-        escape = False
-        while i < len(text):
-            c = text[i]
-            if c == "\\":
-                if i + 1 == len(text):
-                    escape = True
-                elif text[i + 1] in "nrt":
-                    i += 1
-                else:
-                    out.append(c)
-            elif not (c.isspace() or c in cls._DROPPED):
-                out.append(c)
-            i += 1
-        return "".join(out), escape
-
-    def _text(self, data: bytes, final: bool) -> tuple[str, bytes]:
-        dec = self._decoder("replace")
-        text = dec.decode(self._rest + data, final)
-        return text, (b"" if final else dec.getstate()[0])
-
-    def seen(self, pending: bytes) -> bool:
-        """Whether a spelling is whole in what was relayed plus ``pending``."""
-        if not self.targets:
-            return False
-        stripped = self._strip(self._text(pending, True)[0], self._escape)[0]
-        hay = (self._tail + stripped).lower()
-        return any(t in hay for t in self.targets)
-
-    def relayed(self, sent: bytes) -> None:
-        """``sent`` went out: it joins the stripped tail."""
-        if not self.targets:
-            return
-        text, self._rest = self._text(sent, False)
-        stripped, self._escape = self._strip(text, self._escape)
-        self._tail = (self._tail + stripped.lower())[-self._width:]
 
 
 class Injection:
@@ -1288,15 +1217,33 @@ def scrub_env(extra: Optional[Mapping[str, str]] = None,
     return env
 
 
+def masked_paths(homes: Iterable) -> list[str]:
+    """What every cage masks after its binds: the sandbox's home secrets of
+    each of ``homes``, the run's DELFIN_CAGE_HIDE and ``branch_cage_hide``."""
+    masks: list[str] = []
+    try:
+        from delfin.agent import sandbox as _sb
+        for h in homes:
+            masks += _sb.home_secret_paths(Path(h))
+        masks += _sb.run_hidden_paths()
+    except Exception:
+        pass
+    return masks + [_real(p) for p in (_settings().get("branch_cage_hide") or [])
+                    if str(p).strip()]
+
+
 def argv(cmd: Sequence[str], *, worktree, home: str, write: Iterable = (),
          read: Iterable = (), network: bool = False, cwd=None,
-         env: Optional[Mapping[str, str]] = None, status_fd: int = -1) -> list[str]:
+         env: Optional[Mapping[str, str]] = None, status_fd: int = -1,
+         setenv: Optional[Mapping[str, str]] = None) -> list[str]:
     """The bubblewrap argv that runs ``cmd`` in the cage (see the module).
 
     Input: the command; the member's ``worktree`` (read-write); the cage's
     ``home`` (read-write, made by the caller); further ``write`` directories
     and ``read`` directories or files; ``network`` (False: a namespace of its own);
     ``cwd`` inside a writable or readable bind (default: the worktree);
+    ``setenv``, variables bwrap sets for the command alone (``--setenv``:
+    not in bwrap's or a wrapper's environment, but in bwrap's argv);
     ``env``, the environment the command will see (its PATH and PYTHONPATH
     entries are bound back read-only where a fresh mount hides them);
     ``status_fd``, a pipe the launcher (``_ANNOUNCE``, the harness
@@ -1336,10 +1283,16 @@ def argv(cmd: Sequence[str], *, worktree, home: str, write: Iterable = (),
                 if os.path.isdir(os.path.join(parent, "conda-meta")):
                     ro.append(parent)
 
-    # Only what the fresh mounts hide needs binding back, and never a
-    # directory that would bring a whole home back with it.
+    # Only what the fresh mounts hide needs binding back: a directory or a
+    # regular file (no socket, fifo or device), never one that would bring a
+    # whole home back, and never one under a mask (a mask covers only what
+    # lies under a bind, so a bind under it would not be masked).
+    masks = masked_paths(homes)
+
     def needed(p: str) -> bool:
-        return (os.path.exists(p) and not any(_under(h, p) for h in homes)
+        return ((os.path.isdir(p) or os.path.isfile(p))
+                and not any(_under(h, p) for h in homes)
+                and not any(_under(p, m) for m in masks)
                 and (any(_under(p, h) for h in homes) or _under(p, "/tmp")))
 
     binds: list[tuple[str, str]] = [(p, "--bind") for p in dict.fromkeys(rw)]
@@ -1384,18 +1337,7 @@ def argv(cmd: Sequence[str], *, worktree, home: str, write: Iterable = (),
                 stand_in = os.path.join(_real(home), f".git-{name}-{n}")
                 Path(stand_in).write_text(_format_keys(f))
                 args += ["--ro-bind", stand_in, f]
-    # Secrets a bind brought back, masked after every bind: the sandbox's
-    # list for each home, the run's DELFIN_CAGE_HIDE and this setting's.
-    masks: list[str] = []
-    try:
-        from delfin.agent import sandbox as _sb
-        for h in homes:
-            masks += _sb.home_secret_paths(Path(h))
-        masks += _sb.run_hidden_paths()
-    except Exception:
-        pass
-    masks += [_real(p) for p in (_settings().get("branch_cage_hide") or [])
-              if str(p).strip()]
+    # Secrets a bind brought back, masked after every bind (masked_paths).
     bound = [p for p, _ in binds]
     for m in dict.fromkeys(masks):
         if not any(_under(m, b) for b in bound):
@@ -1409,6 +1351,8 @@ def argv(cmd: Sequence[str], *, worktree, home: str, write: Iterable = (),
             args += ["--remount-ro", h]
     for var in _OUTER_ONLY_ENV:
         args += ["--unsetenv", var]
+    for k, v in (setenv or {}).items():
+        args += ["--setenv", str(k), str(v)]
     # The command runs under a shell that waits for it (two statements, so
     # the shell does not exec the last one): in the PID namespace bwrap's
     # init is PID 1, and a command whose parent is PID 1 looks orphaned to
@@ -1440,7 +1384,8 @@ def run(cmd: Sequence[str], *, worktree, write: Iterable = (), read: Iterable = 
         inject: Iterable = (),
         timeout: Optional[float] = None,
         wrap: Optional[Callable[[list], list]] = None,
-        outer_env: Optional[Mapping[str, str]] = None) -> subprocess.CompletedProcess:
+        outer_env: Optional[Mapping[str, str]] = None,
+        setenv: Optional[Mapping[str, str]] = None) -> subprocess.CompletedProcess:
     """Run branch code ``cmd`` in the cage; the harness's only way to do so.
 
     Input: ``cmd`` an argv list; ``worktree`` the member's tree; ``write``
@@ -1528,7 +1473,8 @@ def run(cmd: Sequence[str], *, worktree, write: Iterable = (), read: Iterable = 
                 raise CageUnavailable("the command would hold a credential the forwarder "
                                       "adds for it; the code was not run")
         cage = argv(cmd, worktree=worktree, home=home, write=write, read=read,
-                    network=network, cwd=cwd, env=full_env, status_fd=announce)
+                    network=network, cwd=cwd, env=full_env, status_fd=announce,
+                    setenv=setenv)
         full = list(wrap(cage)) if wrap is not None else cage
         popen_env = dict(full_env)
         for k in _OUTER_ONLY_ENV:
