@@ -108,9 +108,13 @@ CONTROL_MODULES: Tuple[ControlModule, ...] = (
         produces="the optimised geometry written back to start.txt; XTB_OPT "
                  "and XTB_preOPT select the pre-optimisation instead",
         module_path="delfin/guppy_sampling.py",
-        keys=("xTB_method", "multiplicity_global_opt", "MANTA_*", "hyperpol_xTB_preopt"),
+        keys=("xTB_method", "multiplicity_global_opt", "global_opt_method",
+              "global_opt_mlip_model", "global_opt_time_limit", "MANTA_*",
+              "hyperpol_xTB_preopt"),
         notes="an empty global_optimizer means no global optimisation, which "
-              "is what the two keys it replaced (XTB_GOAT=no, CREST=no) said.",
+              "is what the two keys it replaced (XTB_GOAT=no, CREST=no) said. "
+              "global_opt_method=mlip:<plugin> runs GOAT on an orca-mlips MLIP; "
+              "the untouched list of choices is the xTB GOAT.",
     ),
     ControlModule(
         name="IMAG (imaginary-mode elimination)",
