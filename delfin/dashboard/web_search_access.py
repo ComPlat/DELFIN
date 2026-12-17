@@ -1,6 +1,6 @@
 """Settings > Web search: which search engine the agent's ``web_search`` asks.
 
-Set up the way other agents set it up (Hermes Agent, OpenClaw): pick an
+Set up the way other agents set it up: pick an
 engine or leave it on Automatic, which takes the first one that is set up.
 DELFIN's own reader (the program manuals, OpenAlex, Wikipedia, DuckDuckGo's
 page) stays behind every engine, so a search answers without any of them.

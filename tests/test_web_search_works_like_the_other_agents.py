@@ -1,10 +1,9 @@
-"""DELFIN searches the web the way other agents do (asked 2026-12-16:
-"delfin muss perfekt googlen können").
+"""DELFIN searches the web the way other agents do.
 
-Hermes Agent and OpenClaw take a chain of search backends -- Tavily, Brave,
-SearXNG, the keyless DDGS -- and the first one that is set up answers;
-Claude Code's search takes allowed / blocked domains, and its fetch takes a
-question and returns what answers it. These tests hold DELFIN to that:
+Agents commonly take a chain of search backends -- Tavily, Brave, SearXNG,
+the keyless DDGS -- and the first one that is set up answers; their search
+takes allowed / blocked domains, and their fetch takes a question and
+returns what answers it. These tests hold DELFIN to that:
 
 * the engine order of ``auto``, a named engine, and the built-in reader;
 * Tavily is asked with its key in the header and the person's domains;
@@ -166,6 +165,142 @@ def test_domain_cleaning():
     assert B.clean_domains("a.org, b.org") == ("a.org", "b.org")
     assert B.with_sites("q", ("a.org", "b.org"), ("c.org",)) \
         == "q (site:a.org OR site:b.org) -site:c.org"
+
+
+# -- the domain lists cannot be walked around ---------------------------------
+
+@pytest.mark.parametrize("url", [
+    "https://blocked.example/a",
+    "https://BLOCKED.Example/a",
+    "https://blocked.example./a",
+    "https://deep.sub.blocked.example/a",
+    "https://user@blocked.example:8443/a",
+    "https://b\u00fccher.example/a",
+    "https://xn--bcher-kva.example/a",
+    "https://r.search.example/l?u=https://blocked.example/a",
+    "https://r.search.example/l?u=https%3A%2F%2Fsub.blocked.example%2Fa&x=1",
+    "https://r.search.example/l?u=https%253A%252F%252Fblocked.example%252Fa",
+    "https://archive.example/web/2020/http://blocked.example/a",
+    "https://r.search.example/l#https://blocked.example./a",
+    "https://fine.example\\@blocked.example/a",
+    "https://blocked.example\\@fine.example/a",
+    "https://[not-an-address/a",
+    "",
+])
+def test_a_blocked_domain_is_not_reached_by_another_spelling(url):
+    blocked = B.clean_domains(["Blocked.Example.", "b\u00fccher.example"])
+    assert blocked == ("blocked.example", "xn--bcher-kva.example")
+    assert not B.passes(url, exclude=blocked)
+    assert B.within([{"url": url}], exclude=blocked) == []
+
+
+def test_a_wildcard_names_the_domain_and_a_pattern_is_refused():
+    assert B.clean_domains(["*.Blocked.example"]) == ("blocked.example",)
+    assert not B.passes("https://sub.blocked.example/a",
+                        exclude=B.clean_domains(["*.blocked.example"]))
+    for pattern in ("*blocked.example", "blocked.*", "bl*cked.example"):
+        assert B.unreadable_domains([pattern]) == [pattern], pattern
+
+
+@pytest.mark.parametrize("url", [
+    "https://notblocked.example/a",
+    "https://blocked.example.fine.example/a",
+    "https://fine.example/blocked.example?q=blocked.example",
+    "https://fine.example/l?u=https://other.example/a",
+])
+def test_a_blocked_domain_takes_no_other_domain_with_it(url):
+    assert B.passes(url, exclude=("blocked.example",))
+
+
+@pytest.mark.parametrize("url, kept", [
+    ("https://allowed.example/a", True),
+    ("https://docs.Allowed.example./a", True),
+    ("https://allowed.example/l?next=https://allowed.example/b", True),
+    ("https://allowed.example.evil.example/a", False),
+    ("https://notallowed.example/a", False),
+    ("https://evil.example/?allowed.example", False),
+    ("https://allowed.example@evil.example/a", False),
+    ("https://allowed.example/l?u=https://evil.example/a", False),
+    ("https://evil.example\\@allowed.example/a", False),
+])
+def test_only_an_allowed_domain_passes_an_allowed_list(url, kept):
+    assert B.passes(url, include=("allowed.example",)) is kept
+
+
+def test_a_domain_both_allowed_and_blocked_stays_blocked():
+    search = B.with_options(lambda query, **kwargs: {"query": query, "results": [
+        {"title": "a", "url": "https://a.example.org/1", "snippet": "x"}]})
+    assert len(search("words", allowed_domains=["a.example.org"])["results"]) == 1
+    out = search("words", allowed_domains=["a.example.org"],
+                 blocked_domains=["a.example.org"])
+    assert out["results"] == [] and out["result_count"] == 0
+    assert out["domains"]["blocked"] == ["a.example.org"]
+
+
+@pytest.mark.parametrize("lists", [
+    {"allowed_domains": ["nodot"]},
+    {"allowed_domains": ["a.example.org", "exa mple"]},
+    {"blocked_domains": ["https://[bad"]},
+    {"blocked_domains": {"a.example.org": True}},
+    {"blocked_domains": [f"d{i}.example.org" for i in range(21)]},
+])
+def test_a_domain_list_that_is_not_understood_searches_nothing(monkeypatch, lists):
+    _creds(monkeypatch, TAVILY_API_KEY="tvly-x")
+    _choose(monkeypatch)
+    sent = _tavily(monkeypatch, [{"title": "a", "url": "https://a.example.org/1", "content": "x"}])
+    out = W.web_search("words", **lists)
+    assert sent == [] and out["results"] == []
+    assert "nothing was searched" in out["error"]
+
+
+# -- what the model passes reaches the search and the fetch --------------------
+
+def _call(tool: str, arguments: dict) -> dict:
+    """The tool's executor, as the agent loop calls it; neither reads ``self``."""
+    from delfin.agent import api_client as A
+    text = getattr(A._DocToolExecutor, f"_execute_{tool}")(None, arguments)
+    return json.loads(text[text.index("{"):text.rindex("}") + 1])
+
+
+def test_the_tool_call_hands_domains_and_mode_to_the_search(monkeypatch):
+    _creds(monkeypatch, TAVILY_API_KEY="tvly-x")
+    _choose(monkeypatch)
+    sent = _tavily(monkeypatch, [
+        {"title": "a", "url": "https://docs.a.example.org/1", "content": "x"},
+        {"title": "b", "url": "https://b.example.org/2", "content": "y"},
+        {"title": "c", "url": "https://bad.a.example.org/3", "content": "z"}])
+    monkeypatch.setattr(B, "scholarly_hits", lambda q, m, t: [
+        {"title": "A paper", "url": "https://a.example.org/paper", "snippet": "2024",
+         "index": "arxiv"}])
+    plain = _call("web_search", {"query": "same words"})
+    assert len(plain["results"]) == 3 and "mode" not in plain
+    asked = _call("web_search", {"query": "same words", "mode": "extended",
+                                 "allowed_domains": ["a.example.org"],
+                                 "blocked_domains": ["bad.a.example.org"]})
+    assert sent[1]["payload"]["search_depth"] == "advanced"
+    assert sent[1]["payload"]["include_domains"] == ["a.example.org"]
+    assert [r["url"] for r in asked["results"]] == [
+        "https://docs.a.example.org/1", "https://a.example.org/paper"]
+    assert asked["mode"] == "extended"
+    blocked = _call("web_search", {"query": "same words",
+                                   "blocked_domains": ["b.example.org"]})
+    assert [r["url"] for r in blocked["results"]] == [
+        "https://docs.a.example.org/1", "https://bad.a.example.org/3"]
+
+
+def test_the_tool_call_hands_the_question_to_the_fetch(monkeypatch):
+    filler = "".join(f"<p>Chapter {i}: convergence thresholds of section {i}.</p>"
+                     for i in range(1500))
+    page = ("<html><body>" + filler + "<p>The NRoots keyword sets how many excited "
+            "states are computed.</p>" + filler + "</body></html>").encode()
+    monkeypatch.setattr(W, "_check_url", lambda url: None)
+    monkeypatch.setattr(W, "_fetch_bytes", lambda url, t, **k: (page, "text/html"))
+    whole = _call("web_fetch", {"url": "https://example.org/manual"})
+    asked = _call("web_fetch", {"url": "https://example.org/manual",
+                                "question": "how many excited states does NRoots compute"})
+    assert "NRoots keyword" not in whole["text"] and "focus" not in whole
+    assert "NRoots keyword sets how many" in asked["text"]
+    assert asked["focus"]["matched"] is True
 
 
 # -- web_fetch: PDFs and a question ------------------------------------------

@@ -1,6 +1,6 @@
 """Where a web search goes: the engines a person can set up, in one place.
 
-Done the way other agents do it (Hermes Agent, OpenClaw): a chain of
+Done the way other agents do it: a chain of
 search backends, and the first one that is set up and answers gives the
 results. ``auto`` tries, in this order,
 
@@ -32,6 +32,7 @@ import contextvars
 import functools
 import datetime as _dt
 import json
+import re
 import urllib.parse
 import urllib.request
 
@@ -161,20 +162,58 @@ def configured(choice: str | None = None) -> list[str]:
 # options of one search
 # ---------------------------------------------------------------------------
 
-def clean_domains(values) -> tuple[str, ...]:
-    """``example.org`` from ``https://www.example.org/x``; at most 20."""
+#: Domains one search may name, allowed and blocked together.
+MAX_DOMAINS = 20
+
+_URL_HOST = re.compile(r"(?i)https?://([^/?#&\s]+)")
+
+#: A domain as a list may name it: two or more labels of letters, digits,
+#: ``-`` and ``_`` (after IDNA), nothing a filter would compare literally.
+_DOMAIN = re.compile(r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)+")
+
+
+def _host(text) -> str:
+    """The host a URL or a bare domain names, in the one form two hosts are
+    compared in: lower case, IDNA, no trailing dot. Empty when it cannot be
+    read, or when the text holds a backslash or a control character (a
+    browser and ``urllib`` read different hosts from such a URL)."""
+    text = str(text or "").strip()
+    if "\\" in text or any(ord(c) < 33 or ord(c) == 127 for c in text):
+        return ""
+    try:
+        host = urllib.parse.urlparse(text if "//" in text else "//" + text).hostname or ""
+        return host.rstrip(".").lower().encode("idna").decode("ascii")
+    except ValueError:  # an unreadable address, or a label IDNA refuses
+        return ""
+
+
+def _domain(raw) -> str:
+    """The domain one entry of a domain list names, or ``""``. ``*.x.org``
+    is ``x.org``: a domain's subdomains are on it anyway."""
+    host = _host(raw)
+    host = host[2:] if host.startswith("*.") else host
+    host = host[4:] if host.startswith("www.") else host
+    return host if _DOMAIN.fullmatch(host) else ""
+
+
+def _entries(values) -> list[str]:
+    if values is None:
+        return []
     if isinstance(values, str):
         values = values.replace(",", " ").split()
-    out: list[str] = []
-    for raw in values or ():
-        text = str(raw or "").strip().lower()
-        if not text:
-            continue
-        host = urllib.parse.urlparse(text if "//" in text else "//" + text).hostname or ""
-        host = host[4:] if host.startswith("www.") else host
-        if host and "." in host and host not in out:
-            out.append(host)
-    return tuple(out[:20])
+    elif not isinstance(values, (list, tuple)):
+        values = [values]
+    return [str(v).strip() for v in values if str(v or "").strip()]
+
+
+def clean_domains(values) -> tuple[str, ...]:
+    """``example.org`` from ``https://www.Example.org./x``, without repeats."""
+    return tuple(dict.fromkeys(d for d in map(_domain, _entries(values)) if d))
+
+
+def unreadable_domains(values) -> list[str]:
+    """The entries of a domain list that name no domain."""
+    return [raw for raw in _entries(values) if not _domain(raw)]
 
 
 def options() -> dict:
@@ -184,16 +223,35 @@ def options() -> dict:
             "deep": bool(found.get("deep"))}
 
 
-def on_domain(url: str, domains) -> bool:
-    host = (urllib.parse.urlparse(str(url)).hostname or "").lower()
+def named_hosts(url) -> list[str]:
+    """Every host a hit's URL names: its own, and that of each address it
+    carries in its path, query or fragment -- a redirector's or an archive's
+    target, percent-encoded or not. ``""`` stands for one that cannot be read."""
+    text = str(url or "")
+    for _ in range(3):
+        text = urllib.parse.unquote(text)
+    return [_host(url)] + [_host("//" + netloc) for netloc in _URL_HOST.findall(text)]
+
+
+def _on(host: str, domains) -> bool:
     return any(host == d or host.endswith("." + d) for d in domains)
 
 
+def passes(url, include=(), exclude=()) -> bool:
+    """Whether *url* may stay in a filtered result: every host it names can
+    be read, is on an allowed domain (when any is named) and on no blocked
+    one. A subdomain is on its domain."""
+    hosts = named_hosts(url)
+    return (all(hosts)
+            and (not include or all(_on(h, include) for h in hosts))
+            and not any(_on(h, exclude) for h in hosts))
+
+
 def within(hits: list[dict], include=(), exclude=()) -> list[dict]:
-    """The hits on an allowed domain (when any is named) and on no blocked one."""
-    return [h for h in hits
-            if (not include or on_domain(h.get("url", ""), include))
-            and not on_domain(h.get("url", ""), exclude)]
+    """The hits that pass the domain lists; all of them when none is named."""
+    if not (include or exclude):
+        return hits
+    return [h for h in hits if passes(h.get("url", ""), include, exclude)]
 
 
 def with_sites(query: str, include=(), exclude=()) -> str:
@@ -389,12 +447,22 @@ def _merge_papers(hits: list[dict], papers: list[dict], max_results: int) -> lis
 def with_options(search):
     """``web_search`` with the options an agent passes the way other agents'
     search tools take them: ``allowed_domains`` / ``blocked_domains`` (only /
-    never these sites) and ``mode="extended"`` (go deep: the engine's deeper
-    search and longer passages, and the open scholarly indexes beside it)."""
+    never these sites; a blocked domain stays blocked when it is also allowed,
+    and a list with an unreadable entry is refused) and ``mode="extended"``
+    (go deep: the engine's deeper search and longer passages, and the open
+    scholarly indexes beside it)."""
     @functools.wraps(search)
     def run(query, *, allowed_domains=None, blocked_domains=None, mode="", **kwargs):
-        include = clean_domains(allowed_domains)
-        exclude = tuple(d for d in clean_domains(blocked_domains) if d not in include)
+        include, exclude = clean_domains(allowed_domains), clean_domains(blocked_domains)
+        unreadable = unreadable_domains(allowed_domains) + unreadable_domains(blocked_domains)
+        if unreadable or len(include) + len(exclude) > MAX_DOMAINS:
+            # A list that is only partly understood would search more of the
+            # web than was asked for; nothing is sent instead.
+            return {"query": query, "results": [], "result_count": 0,
+                    "error": ("the domain lists were not understood, so nothing was "
+                              "searched: " + (f"not a domain: {unreadable[:5]}" if unreadable
+                              else f"more than {MAX_DOMAINS} domains")
+                              + ". Name bare domains such as example.org.")}
         deep = str(mode or "").strip().lower() in ("extended", "deep")
         if not (include or exclude or deep):
             return search(query, **kwargs)
