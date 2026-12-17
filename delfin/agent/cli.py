@@ -7178,6 +7178,16 @@ def build_parser() -> argparse.ArgumentParser:
              "whole suite on a real model")
     bench_gate.set_defaults(bench_action="gate")
 
+    # bench arms -- neutral multi-agent comparison (package benchext).
+    # The verbs live in cli_bench_arms.py; the external commands are
+    # LOCAL config only, and no shipped test runs a foreign product.
+    from .cli_bench_arms import configure_parser as _arms_configure
+    bench_arms = bench_sub.add_parser(
+        "arms",
+        help="Run one task set through several agent arms (external "
+             "command + tool-calling baseline) with one row schema")
+    _arms_configure(bench_arms)
+
     bench_rebase = bench_sub.add_parser(
         "set-baseline",
         help=("Write a run as the new reference standard. Deliberate and "
@@ -7446,7 +7456,6 @@ def build_parser() -> argparse.ArgumentParser:
     bench_ab.set_defaults(bench_action="ab")
 
     bench.set_defaults(func=cmd_bench, bench_action="run")
-
 
     # credentials — secure key management
     cred = sub.add_parser(
@@ -8844,35 +8853,6 @@ def build_parser() -> argparse.ArgumentParser:
                           "checkpoint signal (0..60)")
     dur.set_defaults(func=_cmd_durable)
 
-    def _cmd_chemdarwin(args):
-        from delfin.agent.chemdarwin import benchmark as _bench
-        action = getattr(args, "chemdarwin_action", "") or ""
-        if action != "bench":
-            print("usage: delfin-agent chemdarwin bench [options]",
-                  file=sys.stderr)
-            return 2
-        # `--seed` is repeatable and defaults to None, so an absent flag means
-        # the declared default list rather than an empty sweep that would
-        # print a header and no rows.
-        seeds = tuple(args.seed) if args.seed else (1, 2, 3, 4, 5, 6,
-                                                    7, 8, 9, 10, 11, 12)
-        report = _bench.run_benchmark(
-            budget=args.budget,
-            seeds=seeds,
-            problem=_bench.Onemax(length=args.length),
-        )
-        if args.json:
-            import json as _json
-            print(_json.dumps({
-                "problem": report.problem,
-                "budget": report.budget,
-                "seeds": list(report.seeds),
-                "records": [r.as_dict() for r in report.records],
-            }, indent=2))
-        else:
-            print(_bench.format_report(report))
-        return 0
-
     # chemdarwin — the seams another team's swarm extends (package cf2).
     # One subcommand, two actions: `oracle` measures one candidate with xTB
     # (the minimal working path end to end -- cli.main reaches XtbOracle,
@@ -8925,7 +8905,8 @@ def build_parser() -> argparse.ArgumentParser:
     chem_bench.add_argument(
         "--json", action="store_true",
         help="Print the records as JSON")
-    chem_bench.set_defaults(func=_cmd_chemdarwin)
+    from .cli_chemdarwin import run_bench as _chem_bench
+    chem_bench.set_defaults(func=_chem_bench)
 
     return p
 
