@@ -55,16 +55,16 @@ DEFAULT_BASE = "origin/main"
 
 
 def _safe_git() -> GitRunner:
-    """The swarm's usual git: ``safe_git``, at the default timeout.
+    """The module's own runner: ``safe_git.check_output`` in the runner shape.
 
-    The callers that answer ``0`` on a failure (``stages._arm_commits``,
-    ``stages._integrator_empty``) have always asked git without a ``cwd``;
-    going through ``wave._git`` would give them ``_git(repo, *args)``'s
-    ``cwd=repo`` instead, which is a different question for a caller reading a
-    member's worktree. The two that need a ``cwd`` pass their own runner.
+    ``safe_git.check_output(args, cwd)`` takes the argv as a list and the
+    repository as ``cwd``; a git runner here is ``(repo, *args) -> str``, the
+    ``wave._git`` shape. This adapter is what turns one into the other, with
+    the same ``cwd=repo`` the inline ``wave._git(repo, ...)`` spellings the
+    callers had -- so a count always asks the repository it was given.
     """
     from delfin.agent import safe_git
-    return safe_git.check_output
+    return lambda repo, *args: safe_git.check_output(list(args), str(repo)).strip()
 
 
 def count_ahead(git: GitRunner | None, repo: Union[Path, str], base: str,
@@ -76,10 +76,11 @@ def count_ahead(git: GitRunner | None, repo: Union[Path, str], base: str,
     commits and never the base's.
 
     *git* is the runner to use (``wave._git`` where the caller needs its
-    ``cwd``/``env`` handling); ``None`` means the module's own safe_git. It is
-    a parameter rather than a module-level import so a test can replace the
-    reading once and watch every caller's result move -- which is what proves a
-    caller goes through here.
+    ``cwd``/``env`` handling); ``None`` means the module's own safe_git
+    adapter, which asks the repository passed as *repo* (``cwd=repo``, the
+    same as the inline spellings). It is a parameter rather than a module-level
+    import so a test can replace the reading once and watch every caller's
+    result move -- which is what proves a caller goes through here.
 
     A failure stays a failure: this returns no default. Empty output (a runner
     that answered ``""``) is read as ``0`` via the ``int(out or 0)`` pattern the
