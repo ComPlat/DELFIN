@@ -370,3 +370,37 @@ def test_an_archive_that_names_no_commit_is_refused_not_defaulted_to_the_ref(
     assert not [e for e in world["events"] if e["kind"] == "realrun"], (
         "the run recorded a realrun event for a side whose archive named no "
         "commit")
+
+
+def test_a_ref_name_instead_of_a_resolved_commit_is_refused(world, monkeypatch):
+    """``_one`` refuses a ref name where the resolved sha belongs.
+
+    The base resolves the ref name again inside every probe; with the
+    resolution moved to the archive, a ref name reaching ``_one`` is the
+    per-probe path coming back.  It must refuse by name rather than resolve
+    ``HEAD`` again, so no workspace can be built from a ref the run never
+    resolved.
+
+    Red on the base, where ``run`` ignores ``_archive``'s return and ``_one``
+    resolves the ref for every probe instead of refusing.
+    """
+    def archive_returns_a_ref_name(repo, ref, dest):
+        (dest / "delfin").mkdir(parents=True)
+        (dest / "delfin" / "__init__.py").write_text("")
+        return "HEAD"
+
+    monkeypatch.setattr(realrun, "_archive", archive_returns_a_ref_name)
+
+    raised = ""
+    try:
+        world["go"](probes=1)
+    except wave.WaveError as exc:
+        raised = str(exc)
+    assert raised, (
+        "a ref name where the resolved commit belongs did not refuse: the "
+        "probe resolved HEAD again, per probe")
+    assert "resolved commit" in raised, (
+        f"the refusal does not say the resolved commit is what is missing: "
+        f"{raised!r}")
+    assert not [e for e in world["events"] if e["kind"] == "realrun"], (
+        "the run recorded a realrun event for a probe built at a ref name")

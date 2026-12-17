@@ -683,10 +683,11 @@ def injections(provider: str, endpoint: str, key: str, grants: dict | None = Non
 def _is_sha(ref: str) -> bool:
     """Whether *ref* is already a resolved commit, not a ref name to resolve.
 
-    ``_one`` accepts either, because it has callers besides :func:`run` (the
-    refusal for a ``repo`` probe with no repository is reachable only by a
-    direct caller). A sha is passed straight to :func:`_workspace`; a ref name
-    is still resolved here, so such a caller keeps the meaning it had."""
+    ``_one`` requires a resolved commit: ``run`` passes the sha ``_archive``
+    returned, and a ref name handed in instead is refused by name rather than
+    resolved here -- resolving it here is the per-probe resolution ``run``
+    removed.  This predicate is what decides, and it is reached from every
+    ``run`` through ``_one``."""
     ref = str(ref or "")
     return len(ref) in (40, 64) and all(c in "0123456789abcdef" for c in ref.lower())
 
@@ -709,8 +710,8 @@ def _one(probe: dict, side: str, code: Path, provider: str, model: str, key: str
     :func:`run` passes *ref* as the sha it resolved ONCE for the side, before
     the first probe. Resolving ``HEAD`` here instead -- in every probe -- is
     what let a commit landing mid-run make the workspace differ from the code
-    copy the same probe ran; a ref name is still accepted and resolved, for
-    the direct callers this function has besides ``run``."""
+    copy the same probe ran, so a ref name handed in is refused here and said
+    to be what is missing."""
     from .branch_cage import remove_tree
     grants = grants or {}
     creds = {str(k): str(v) for k, v in (grants.get("credentials") or {}).items() if v}
@@ -750,7 +751,12 @@ def _one(probe: dict, side: str, code: Path, provider: str, model: str, key: str
                 raise wave.WaveError(
                     "a repo workspace needs the side's resolved commit: _one "
                     "was called without one")
-            _workspace(ws, Path(repo), ref if _is_sha(ref) else _commit_of(Path(repo), ref))
+            if not _is_sha(ref):
+                raise wave.WaveError(
+                    f"a repo workspace needs the side's resolved commit, not the "
+                    f"ref name {ref!r}: _one was called with a ref ``run`` would "
+                    "have to resolve again per probe")
+            _workspace(ws, Path(repo), ref)
             # A probe asked to "commit your fix" needs an identity, and this
             # home is one _one made: branch_cage writes its neutral
             # ~/.gitconfig only into a home IT made, and it is given this one
