@@ -19,12 +19,18 @@ import time
 
 from delfin.agent import search_backends as _backends
 
-#: The keyed engines this section stores a key for: (label, engine, where to get one).
+#: What this section stores in the credential store: (label, engine or
+#: credential name, where to get it). Google needs its key and the ID (cx)
+#: of a Programmable Search Engine set to search the whole web.
 KEYS = (
-    ("Tavily", "tavily",
+    ("Tavily key", "tavily",
      "free key, 1,000 searches a month, no card: app.tavily.com"),
-    ("Brave", "brave",
+    ("Brave key", "brave",
      "key with a monthly credit: api-dashboard.search.brave.com"),
+    ("Google key", "google",
+     "Custom Search JSON API key, until 2027-01-01: console.cloud.google.com"),
+    ("Google engine ID", "GOOGLE_CSE_CX",
+     "the cx of a Programmable Search Engine: programmablesearchengine.google.com"),
 )
 
 #: What "Test search" asks: public, and answered by every engine.
@@ -49,7 +55,7 @@ def _status_html(note: str = "", *, error: bool = False) -> str:
     current = _backends.settings()
     rows = [f"Searches now: <b>{html.escape(chain_text())}</b>"]
     for label, engine, _where in KEYS:
-        rows.append(f"{html.escape(label)} key: " + (
+        rows.append(f"{html.escape(label)}: " + (
             "<b style='color:#2e7d32'>stored</b>" if _key_stored(engine)
             else "<span style='color:#78909c'>not stored</span>"))
     rows.append("SearXNG: " + (f"<code>{html.escape(current['searxng_url'])}</code>"
@@ -130,12 +136,12 @@ def build():
 
     key_rows = []
     for label, keyed, where in KEYS:
-        field = widgets.Password(placeholder=f"paste the {label} key (not shown)",
+        field = widgets.Password(placeholder=f"paste the {label} (not shown)",
                                  layout=widgets.Layout(width="280px"))
-        store = widgets.Button(description=f"Store {label} key", icon="key",
+        store = widgets.Button(description=f"Store {label}", icon="key",
                                layout=widgets.Layout(width="170px"))
 
-        def _store(_b=None, field=field, name=_backends.KEY_NAMES[keyed],
+        def _store(_b=None, field=field, name=_backends.KEY_NAMES.get(keyed, keyed),
                    label=label) -> None:
             value = field.value
             field.value = ""                    # first, before anything can fail
@@ -148,12 +154,12 @@ def build():
             except Exception as exc:                    # noqa: BLE001
                 # Only the type: a credential error's message may carry the value.
                 status.value = _status_html(
-                    f"{label} key not stored ({type(exc).__name__}); nothing "
+                    f"{label} not stored ({type(exc).__name__}); nothing "
                     "was written", error=True)
                 return
             finally:
                 value = ""
-            status.value = _status_html(f"{label} key stored")
+            status.value = _status_html(f"{label} stored")
         store.on_click(_store)
         key_rows.append(widgets.HBox([field, store, widgets.HTML(
             f"<span style='font-size:12px;color:#6b7280;margin-left:8px'>"

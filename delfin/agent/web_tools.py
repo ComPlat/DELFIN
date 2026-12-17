@@ -406,25 +406,29 @@ class _GuardedRedirectHandler(urllib.request.HTTPRedirectHandler):
             raise urllib.error.HTTPError(
                 newurl, code, f"blocked redirect target: {err}", headers, fp)
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new is not None and _host_of(newurl) != _host_of(req.full_url):
+        if new is not None and _origin_of(newurl) != _origin_of(req.full_url):
             # urllib copies every request header onto the redirect; a search
             # engine's key (Authorization, X-Subscription-Token, ...) must
-            # not reach another host. Only the plain request headers go on.
+            # not reach another host, nor its own host over plain http. Only
+            # the plain request headers go on.
             for name in list(new.headers):
                 if name.lower() not in _HEADERS_KEPT_ACROSS_HOSTS:
                     del new.headers[name]
         return new
 
 
-#: The request headers a redirect to another host keeps: none carries a key.
+#: The request headers a redirect to another host or scheme keeps: none
+#: carries a key.
 _HEADERS_KEPT_ACROSS_HOSTS = frozenset({"user-agent", "accept", "accept-language"})
 
 
-def _host_of(url: str) -> str:
+def _origin_of(url: str) -> tuple[str, str]:
+    """``(scheme, host)`` of *url*, in the form two of them are compared in."""
     try:
-        return (urllib.parse.urlparse(url).hostname or "").rstrip(".").lower()
+        parsed = urllib.parse.urlparse(url)
+        return parsed.scheme.lower(), (parsed.hostname or "").rstrip(".").lower()
     except ValueError:
-        return ""
+        return "", ""
 
 
 def _ip_refusal(ip_str: str, host: str) -> str | None:

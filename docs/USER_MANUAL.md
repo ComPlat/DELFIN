@@ -1354,8 +1354,10 @@ User settings are stored in `~/.delfin_settings.json` (outside the git repo, not
   SearXNG, DDGS; or name one; or *DELFIN's own reader only*. The program
   manuals, OpenAlex and Wikipedia are always behind every engine.
 - **Tavily key:** free, 1,000 searches a month, no card (app.tavily.com).
-  **Brave key:** a monthly credit (api-dashboard.search.brave.com). Keys go to
-  the credential store and are never shown again.
+  **Brave key:** a monthly credit (api-dashboard.search.brave.com).
+  **Google key and engine ID:** a Custom Search JSON API key and the ID (cx)
+  of a Programmable Search Engine set to the whole web. Keys go to the
+  credential store and are never shown again.
 - **SearXNG:** the address of a SearXNG instance with its JSON output on. A
   localhost or private-network address is refused at Save: every search is
   checked against the network deny-list, so such an instance is never asked.
