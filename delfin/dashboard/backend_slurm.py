@@ -914,65 +914,6 @@ class SlurmJobBackend(JobBackend):
                 f'{mem_mb} MB and {asked_time} with one GPU (sbatch --test-only)')
         return gres, accepted, ''
 
-    def submit_guppy_batch(
-        self,
-        job_dir,
-        job_name,
-        smiles_csv,
-        *,
-        array_size: int,
-        array_concurrency: int | None = None,
-        time_limit: str = '24:00:00',
-        pal: int = 16,
-        maxcore: int = 6000,
-        start_strategy: str = 'isomers',
-        max_isomers: int = 100,
-        goat_topk: int = 0,
-        rmsd_cutoff: float = 0.3,
-        energy_window_kcal: float = 25.0,
-        extra_env: dict | None = None,
-    ) -> SubmitResult:
-        """Submit a SLURM job array: one task per SMILES row.
-
-        Each array task reads the CSV, picks its row via ``SLURM_ARRAY_TASK_ID``
-        (1-based), and runs GUPPY in a per-entry subdirectory. Charge is
-        always derived from that row's SMILES.
-        """
-        if array_size < 1:
-            raise ValueError('array_size must be >= 1')
-
-        pal_used = max(1, int(pal))
-        maxcore_used = max(1, int(maxcore))
-        mem_used = job_memory_mb(pal_used, maxcore_used)
-
-        env_vars = (
-            f'DELFIN_MODE=guppy_batch,DELFIN_JOB_NAME={job_name},'
-            f'GUPPY_BATCH_CSV={smiles_csv},'
-            f'GUPPY_START_STRATEGY={start_strategy},'
-            f'GUPPY_MAX_ISOMERS={int(max_isomers)},'
-            f'GUPPY_GOAT_TOPK={int(goat_topk)},'
-            f'GUPPY_RMSD_CUTOFF={float(rmsd_cutoff)},'
-            f'GUPPY_ENERGY_WINDOW_KCAL={float(energy_window_kcal)},'
-            f'DELFIN_PAL={pal_used},DELFIN_MAXCORE={maxcore_used}'
-        )
-        if self.orca_base:
-            env_vars += f',DELFIN_ORCA_BASE={self.orca_base}'
-        env_vars = self._append_extra_env(env_vars, extra_env)
-        env_vars = self._append_tool_exports(env_vars)
-
-        # Array runs as 1-based tasks so SLURM_ARRAY_TASK_ID == CSV row.
-        hi = int(array_size)
-        if array_concurrency and array_concurrency > 0:
-            array_spec = f'1-{hi}%{int(array_concurrency)}'
-        else:
-            array_spec = f'1-{hi}'
-
-        result = self._sbatch(
-            job_dir, env_vars, time_limit, pal_used, mem_used,
-            job_name, self.submit_templates_dir / 'submit_delfin.sh',
-            array=array_spec,
-        )
-        return SubmitResult(result.returncode, result.stdout, result.stderr)
 
     def submit_orca(self, job_dir, job_name, inp_file,
                     time_limit='48:00:00', pal=40, maxcore=6000,

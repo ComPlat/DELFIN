@@ -1108,7 +1108,9 @@ def _as_global_optimizer(value: Any) -> str:
     what a template with both switches on "no" used to say.
     """
     text = str(value or "").strip()
-    if not text or text.lower() == "[goat|crest]":
+    if not text or (text.startswith("[") and text.endswith("]") and "|" in text):
+        # The template's list of choices ("[none|GOAT|CREST]", formerly
+        # "[GOAT|CREST]"), nothing chosen: no global search.
         return ""
     upper = text.upper()
     if upper in {"NONE", "NO", "OFF", "FALSE", "0"}:
@@ -1137,6 +1139,9 @@ def _as_global_opt_method(value: Any) -> str:
     """
     text = str(value or "").strip()
     if not text or text.lower() in {"none", "no", "off", "false", "0", "xtb"}:
+        return ""
+    if text.startswith("[") and text.endswith("]") and "|" in text:
+        # The template's list of choices, nothing chosen yet: the xTB GOAT.
         return ""
     low = text.lower().replace(" ", "")
     head, sep, plugin = low.partition(":")
