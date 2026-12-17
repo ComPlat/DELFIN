@@ -221,7 +221,10 @@ epic_mace_python() {{
     (env_dir / "bin").mkdir(parents=True)
     (env_dir / "bin" / "python").write_text("#!/bin/sh\n")
     (env_dir / "bin" / "python").chmod(0o755)
-    script = (stubs + _function("install_own_env")
+    # install_own_env with the functions it builds and swaps environments with
+    helpers = ("env_recover", "env_sweep", "env_build_dir", "replace_path", "env_swap",
+               "env_failed", "env_done", "mamba_create")
+    script = (stubs + "".join(_function(name) for name in helpers) + _function("install_own_env")
               + f"install_own_env INSTALL_TOOL Tool tool tool 'python=3.12.16 pip' "
                 f"'dep==1' https://example.invalid/tool.tar.gz {'0' * 64} {layout}\n")
     (tmp_path / "logs").mkdir()

@@ -26,6 +26,7 @@ installer can read the list with any Python before DELFIN's venv exists::
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shlex
@@ -555,6 +556,34 @@ _UPDATE_ENV: Dict[str, Dict[str, str]] = {
 }
 
 
+def _lock_environments(locks: "contextlib.ExitStack", tools: List[Tool], update: bool) -> List[Tool]:
+    """Take the lock of every environment of its own this run will build or
+    replace (:func:`delfin.common.external_builders.env_lock`), into *locks*.
+
+    An update replaces every one named; an install only builds what is not
+    there. The tools whose environment is in use -- a build running from it, or
+    an install or update in another kernel or process -- are returned, and then
+    nothing is held: the family's installer is not run.
+    """
+    from delfin.common import external_builders
+
+    wanted = [tool for tool in tools if tool.own_env and (update or not present(tool))]
+    taken: Dict[str, Tool] = {}
+    busy: List[Tool] = []
+    for tool in sorted(wanted, key=lambda t: str(external_builders.env_lock_path(t.own_env))):
+        path = str(external_builders.env_lock_path(tool.own_env))
+        if path in taken:
+            continue
+        try:
+            locks.enter_context(external_builders.env_lock(tool.own_env, exclusive=True))
+            taken[path] = tool
+        except external_builders.EnvBusy:
+            busy.append(tool)
+    if busy:
+        locks.close()
+    return busy
+
+
 def install(requested: Iterable[str], *, on_line: Optional[Callable[[str], None]] = None,
             env: Optional[Dict[str, str]] = None, timeout: Optional[float] = None,
             force: bool = False, update: bool = False) -> Dict[str, object]:
@@ -583,9 +612,21 @@ def install(requested: Iterable[str], *, on_line: Optional[Callable[[str], None]
         elif group == "py":
             ok, lines = _install_python_tools(tools, on_line=on_line, timeout=timeout)
         else:
-            group_env = dict(_UPDATE_ENV.get(group, {})) if update else {}
-            group_env.update(env or {})
-            ok, lines = _install_family(group, tools, on_line=on_line, env=group_env, timeout=timeout)
+            with contextlib.ExitStack() as locks:
+                busy = _lock_environments(locks, tools, update)
+                if busy:
+                    line = (f"{', '.join(tool.label for tool in busy)}: its environment is in use "
+                            "(a build from it, or another install or update, is running); "
+                            "try again when that has finished")
+                    _say(on_line, line)
+                    results.append({"group": group, "tools": [tool.name for tool in tools],
+                                    "ok": False, "missing": [], "lines": [line],
+                                    "busy": [tool.name for tool in busy]})
+                    continue
+                group_env = dict(_UPDATE_ENV.get(group, {})) if update else {}
+                group_env.update(env or {})
+                ok, lines = _install_family(group, tools, on_line=on_line, env=group_env,
+                                            timeout=timeout)
         # Asked afterwards, not taken from the exit code: these installers say
         # "Packmol installation requires conda" and still return 0.
         missing = [tool.name for tool in tools if not present(tool)]
