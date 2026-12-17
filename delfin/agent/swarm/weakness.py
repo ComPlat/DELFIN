@@ -54,7 +54,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import statistics
 import time
 from datetime import date
@@ -165,19 +164,17 @@ def read_ledger(path: Path | None = None) -> list[dict]:
 
 
 def write_ledger(rows: list[dict], path: Path | None = None) -> Path:
-    """Rewrite the whole ledger atomically (temp in the directory, rename).
+    """Rewrite the whole ledger atomically through the one atomic writer.
 
-    The JSONL body is written here rather than through
-    ``state_file.write_json_atomic``: that helper serialises ONE object,
-    while the ledger is one JSON document per line. The temp-then-rename it
-    exists for is done the same way, so a crash leaves the previous ledger
-    intact.
+    The JSONL body is one JSON document per line, so it goes through
+    ``state_file.write_bytes_atomic`` (the code base's ONE temp-then-rename;
+    ``write_json_atomic`` serialises a single object). A crash leaves the
+    previous ledger intact, the same promise every other store makes.
     """
+    from ..state_file import write_bytes_atomic
     p = Path(path) if path else ledger_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text("".join(json.dumps(r, sort_keys=True) + "\n" for r in rows))
-    os.replace(tmp, p)
+    body = "".join(json.dumps(r, sort_keys=True) + "\n" for r in rows)
+    write_bytes_atomic(p, body.encode("utf-8"))
     return p
 
 
@@ -397,9 +394,9 @@ def propose(row_id_: str, *, base: str = "origin/main", roster: dict | None = No
         # known, and the weakness is still proposed and counted.
         out["needs_operator"] = str(exc)
     target = d / f"{row['id']}.json"
-    tmp = target.with_suffix(".tmp")
-    tmp.write_text(json.dumps(out, indent=1, sort_keys=True) + "\n")
-    os.replace(tmp, target)
+    from ..state_file import write_json_atomic
+    write_json_atomic(target, out, ensure_ascii=True, indent=1, sort_keys=True,
+                      newline=True)
     moved = _set_status(row["id"], "proposed", path=path, now=now,
                         proposal=str(target))
     return {"proposed": row["id"], "file": str(target),
