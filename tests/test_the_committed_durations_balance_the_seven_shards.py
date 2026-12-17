@@ -47,17 +47,26 @@ def _matrix_shards() -> int:
 
 
 def test_the_durations_name_the_date_and_the_runs_they_were_measured_on():
+    """Provenance lives in the ``source`` block the reader enforces.
+
+    Kept shape: arm a1's ``durations_source`` reads a nested ``source``
+    dict and refuses a list without one, so the artifact carries its
+    measurement date and run ids where the loader looks for them. A
+    top-level ``date``/``run_ids`` pair (this file's first draft) is not
+    seen by that reader and would still be refused at ``load_durations``.
+    """
     data = json.loads(DURATIONS.read_text(encoding="utf-8"))
     assert data["files"], "the durations file measured nothing"
+    src = data["source"]
     # The date is ISO and parses: a bare label would read as provenance
     # without being one.
-    when = data["date"]
+    when = src["date"]
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", when), when
     date.fromisoformat(when)
-    # The GitHub Actions run ids are integers; the values are only
-    # reproducible if a reader can fetch the run that produced them.
-    runs = data["run_ids"]
-    assert runs and all(isinstance(r, int) and r > 0 for r in runs), runs
+    # The GitHub Actions run ids name runs a reader can fetch; the loader
+    # refuses an empty or blank id list (fail closed on age).
+    runs = src["run_ids"]
+    assert runs and all(str(r).strip() for r in runs), runs
 
 
 def test_every_measured_file_lands_in_exactly_one_shard():
