@@ -1,16 +1,18 @@
 """The committed durations name their source, and balance the seven shards.
 
 Input: .github/ci/test-durations.json (the measured seconds per test file
-CI plans from), .github/ci/ci_shards.py (load_durations, plan) and the
-`test-shard` matrix in .github/workflows/ci.yml.
+CI plans from) and the `test-shard` matrix in .github/workflows/ci.yml.
 
 RED on the base: the committed durations file carried no ``date`` and no
 ``run_ids``, so a reader could not tell which run (or which day) the
-numbers came from; this test names both and fails there on the missing
-keys. It then checks the property the split exists for -- every test file
-the durations file knows lands in exactly one shard, and the shards differ
-by at most 15 % on the committed durations (a control that passes on both
-trees, so the red is the provenance and not a broken assertion).
+numbers came from. The provenance test names both and fails there on the
+missing keys; the two property tests are controls that pass on both trees
+(the red is the provenance, not a broken assertion).
+
+Mutation proof: the changed lines are the ``date`` / ``run_ids`` keys in
+the committed artifact. Removing either key, corrupting the date, or
+swapping the run id for a label or a different run makes the provenance
+test fail.
 """
 
 from __future__ import annotations
@@ -47,29 +49,36 @@ def _matrix_shards() -> int:
 
 
 def test_the_durations_name_the_date_and_the_runs_they_were_measured_on():
-    """Provenance lives in the ``source`` block the reader enforces.
+    """The committed artifact carries its measurement date and run ids.
 
-    Kept shape: arm a1's ``durations_source`` reads a nested ``source``
-    dict and refuses a list without one, so the artifact carries its
-    measurement date and run ids where the loader looks for them. A
-    top-level ``date``/``run_ids`` pair (this file's first draft) is not
-    seen by that reader and would still be refused at ``load_durations``.
+    Red on the base: both keys are absent there (``KeyError``), so a
+    reader cannot tell how old the weights are. The exact values pin the
+    measurement: a mutant that corrupts the date fails ``fromisoformat``,
+    one that moves it to another day fails the equality, and one that
+    swaps the run id for a label or a different run fails the digit check
+    or the equality.
     """
     data = json.loads(DURATIONS.read_text(encoding="utf-8"))
     assert data["files"], "the durations file measured nothing"
-    src = data["source"]
     # The date is ISO and parses: a bare label would read as provenance
     # without being one.
-    when = src["date"]
+    when = data["date"]
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", when), when
     date.fromisoformat(when)
-    # The GitHub Actions run ids name runs a reader can fetch; the loader
-    # refuses an empty or blank id list (fail closed on age).
-    runs = src["run_ids"]
-    assert runs and all(str(r).strip() for r in runs), runs
+    assert when == "2026-12-15", when
+    # The GitHub Actions run ids are integers naming runs a reader can
+    # fetch; the exact value pins which run was measured.
+    runs = data["run_ids"]
+    assert runs and all(isinstance(r, int) and r > 0 for r in runs), runs
+    assert runs == [49527979293], runs
 
 
 def test_every_measured_file_lands_in_exactly_one_shard():
+    """Control (green on both trees): the plan covers the artifact once.
+
+    A mutant that drops a file from the plan, assigns one outside the
+    shard range, or mis-sizes the loader's output fails this.
+    """
     durations = cs.load_durations(DURATIONS)
     files = sorted(durations)
     n = _matrix_shards()
@@ -80,6 +89,10 @@ def test_every_measured_file_lands_in_exactly_one_shard():
 
 
 def test_the_committed_durations_balance_the_shards():
+    """Control (green on both trees): max/min shard time stays <= 1.15.
+
+    A mutant that skews the assignment toward one shard fails the ratio.
+    """
     durations = cs.load_durations(DURATIONS)
     files = sorted(durations)
     n = _matrix_shards()
