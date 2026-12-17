@@ -46,10 +46,13 @@ from delfin.agent.swarm import mcp_server as M
 #: A stand-in member: writes its brief (so a note that reached it is on
 #: disk), then one result line, then ends.
 _MEMBER = r'''
-import json, os, sys
+import json, os, sys, time
 args = sys.argv[1:]
 brief = args[args.index("-p") + 1]
 os.chdir(args[args.index("--cwd") + 1])
+for word in brief.split():
+    if word.startswith("sleep:"):
+        time.sleep(float(word[6:]))
 print(json.dumps({"type": "session", "session_id": "s" + str(os.getpid())}))
 print("BRIEF:" + brief.replace("\n", " | "))
 print(json.dumps({"type": "result", "stop_reason": "done",
@@ -217,6 +220,10 @@ def test_the_service_refuses_a_wave_member_named_without_its_run(waves):
     with pytest.raises(swarm_rpc.SwarmRpcError) as exc:
         swarm_rpc.swarm_message({"to": "a2", "text": "x"})
     assert "run" in str(exc.value).lower(), str(exc.value)
+    # The service's own refusal says the run is REQUIRED, not the notes
+    # module's later refusal: dropping this raise (the mutant) would fall
+    # through to notes.resolve and still be an error, with another reason.
+    assert "run is required" in str(exc.value), str(exc.value)
 
 
 # -- a target that does not resolve is refused, never redirected -----------
@@ -247,7 +254,36 @@ def test_a_note_to_a_run_that_does_not_exist_is_refused(waves):
     _planted(waves, "runF", ["a2"])
     with pytest.raises(swarm_rpc.SwarmRpcError) as exc:
         swarm_rpc.swarm_message({"to": "a2", "text": "x", "run": "no-such-run"})
-    assert "no-such-run" in str(exc.value), str(exc.value)
+    said = str(exc.value)
+    assert "no-such-run" in said, said
+    # "no run ... under the waves root" -- not the later "never started a
+    # member" refusal (the mutant dropping this raise would answer that).
+    assert "no run" in said.lower() or "under the waves root" in said.lower(), said
+    assert "under the waves root" in said.lower(), said
+
+
+def test_a_note_naming_no_run_or_no_member_is_refused_for_that_reason(waves):
+    """The two empty-half refusals of notes.resolve are reached by the verb:
+    an empty run is told the run is needed, an empty member that the member
+    is needed -- each distinct from the later "run name is letters" and
+    "never started a member" messages a dropped raise would fall through to.
+    """
+    _planted(waves, "runN", ["a2"])
+    no_run = json.loads(M.h_note("", "a2", "x"))
+    assert "error" in no_run, no_run
+    assert "needs the run it belongs to" in str(no_run["error"]), no_run
+    no_tid = json.loads(M.h_note("runN", "", "x"))
+    assert "error" in no_tid, no_tid
+    assert "needs a member id" in str(no_tid["error"]), no_tid
+
+
+def test_a_note_to_a_malformed_run_name_is_refused_with_the_name_rule(waves):
+    """A run name wave.run_dir rejects (WaveError) is refused with that rule,
+    not with the later "no run under the waves root" message."""
+    _planted(waves, "runO", ["a2"])
+    out = json.loads(M.h_note("bad/run", "a2", "x"))
+    assert "error" in out, out
+    assert "a run name is letters" in str(out["error"]), out
 
 
 def test_the_wave_note_verb_refuses_an_unresolvable_target(waves):
@@ -448,19 +484,35 @@ def test_a_note_with_no_text_or_over_the_cap_is_refused_before_resume(waves):
         assert "error" in out, out
         assert hold.exists(), "a refused note cleared the hold marker"
         assert wave.resume_queued("runR", "a2") is False, out
+    over = json.loads(M.h_note("runR", "a2", "x" * (4000 + 1)))
+    assert "at most 4000" in str(over["error"]), over
+
+
+def test_a_note_of_exactly_the_cap_is_accepted(waves):
+    """The cap is a maximum, not an exclusive limit: a note of exactly
+    notes.MAX_NOTE characters is not refused (the mutant turning ``>`` into
+    ``>=`` would refuse the boundary)."""
+    from delfin.agent.swarm import notes as _notes
+    _planted(waves, "runW", ["a2"])
+    body = "x" * _notes.MAX_NOTE
+    out = json.loads(M.h_note("runW", "a2", body))
+    assert "error" not in out, "a note of exactly MAX_NOTE was refused: " + str(out)
+    assert out.get("sent") is True, out
+    _wait_ended("runW", "a2")
 
 
 def test_a_note_to_a_running_member_is_refused_and_queued_nowhere(waves, monkeypatch):
     """A member that is still running has no steer channel: the note is
     refused, nothing is queued and no hold is cleared. Red on the base (the
-    verb is absent); the mutant dropping this raise would skip the refusal."""
+    verb is absent); the mutant dropping this raise would fall through to the
+    resume path and answer its "could not be started" error instead."""
     _planted(waves, "runS", ["a2"])
     monkeypatch.setattr(wave, "member_alive", lambda record: True)
     hold = wave.run_dir("runS") / "a2.endpoint_failed"
     hold.write_text("held\n")
     out = json.loads(M.h_note("runS", "a2", "STEER-A-LIVE-MEMBER"))
     assert "error" in out, out
-    assert "running" in str(out["error"]).lower(), out
+    assert "is running: there is no steer channel" in str(out["error"]), out
     assert wave.resume_queued("runS", "a2") is False, out
     assert hold.exists()
 
