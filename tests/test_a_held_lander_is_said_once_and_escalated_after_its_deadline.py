@@ -25,12 +25,10 @@ The property, in four clauses:
 * a hold older than ``agent.swarm.land_hold_deadline_h`` (default 6, 0 = off)
   that was never escalated reaches a person ONCE, through
   ``delfin.agent.attention.emit_attention`` -- the path ``guard._attention``
-  uses. PR #1178's ``delfin/agent/swarm/proposal.py`` would carry the decision
-  inbox; it is not on this base, so the attention route is the one that runs
-  and the proposal call is written up in the package report, not built here.
+  uses.
 
-The clock seam (``stages._now``) exists so a test can move time without
-sleeping seven hours; every verdict is the product's own.
+The fixture moves the ``time`` module's clock so a test can move time
+without sleeping seven hours; every verdict is the product's own.
 """
 
 from __future__ import annotations
@@ -189,16 +187,14 @@ class Held:
 def held(tmp_path, monkeypatch):
     h = Held(tmp_path)
     # The waves root, the state path, liveness and the clock: each is a seam
-    # the product already has (wave.root, wave._state_path, wave.alive,
-    # stages._now). Nothing here fakes a verdict.
+    # the product already has (wave.root, wave._state_path, wave.alive).
+    # Nothing here fakes a verdict.
     monkeypatch.setattr(wave, "root", lambda: h.root)
     monkeypatch.setattr(wave, "_state_path", lambda r: h.root / r / "state.json")
     monkeypatch.setattr(wave, "alive", lambda pid: False)
-    # The clock: the product's own seam on the branch (``stages._now``), and on
-    # the base -- which has no seam -- the module's ``time`` is what the four
-    # sites read. Patching both keeps the base a BEHAVIOURAL control: it must
-    # fail on 210 events and 0 items, not on an AttributeError.
-    monkeypatch.setattr(stages, "_now", lambda: h.clock[0], raising=False)
+    # The clock: the module's ``time`` is what the hold reads, and patching it
+    # keeps the base a BEHAVIOURAL control: it must fail on 210 events and 0
+    # items, not on an AttributeError.
     monkeypatch.setattr(stages.time, "time", lambda: h.clock[0])
     # The attention inbox lives under ~ ; isolate it (test_attention's own
     # pattern) and mute the desktop transport so the suite never notifies.
@@ -265,15 +261,12 @@ def test_a_held_lander_reaches_a_person_after_its_deadline(held):
     # or closing the run.
     assert item.get("options"), item
     assert len(item["options"]) >= 3, item
-    # The telling came from the attention path, not a failed attempt at one
-    # that does not exist: `proposal` is not a module on this base, so a
-    # spurious `land_hold_proposal_failed` is the record of a call the product
-    # can never make, and it would hide the real transport from a reader.
+    # The telling came from the attention path: the only route there is.
     events = [json.loads(line) for line in
               (held.root / RUN / "events.jsonl").read_text().splitlines()
               if line.strip()]
-    failed = [e for e in events if e.get("kind") == "land_hold_proposal_failed"]
-    assert not failed, failed
+    assert not [e for e in events if e.get("kind") == "land_hold_tell_failed"], (
+        "the attention path failed and no one was told")
 
 
 def test_the_person_is_told_only_after_the_deadline(held):
@@ -492,3 +485,33 @@ def test_a_failed_telling_is_retried_hourly_and_gives_up_once(held, monkeypatch)
         "a failed telling must not be stamped as delivered")
     gave_up = [e for e in events if e.get("kind") == "land_hold_tell_gave_up"]
     assert len(gave_up) <= 1, gave_up
+
+
+def test_a_new_key_does_not_inherit_the_old_markers_start(held):
+    """RED: a hold with a NEW key inherited the OLD marker's mtime as its
+    ``since``, so a hold that had just started was reported as silent for 6 h.
+
+    The marker's mtime is the deadline floor only for a marker that is still
+    there and could not be read (or carried no usable ``since``). When the key
+    changes the old marker is released (deleted) and the new hold starts NOW:
+    the floor must be read after that release, not before it.
+    """
+    _tick(held, passes=1)
+    assert held.marker().exists(), "the first hold has a marker"
+    # The first hold has been going for 7 h: its marker is that old.
+    stamp = held.clock[0] - 7.0 * 3600.0
+    os.utime(held.marker(), (stamp, stamp))
+    # A different findings set is a NEW hold. It takes MAX_RESUMES+1 passes
+    # of the new key before the stage holds on it -- and the hold it opens
+    # must start NOW, not at the old marker's mtime.
+    held.write_record(FINDINGS[:8] + ["a tenth line the second measurement found"])
+    _tick(held, passes=5)
+    held_now = json.loads(held.marker().read_text())
+    assert held_now.get("kind") == "findings"
+    since = held_now.get("since")
+    assert since and since >= held.clock[0] - 3600, (
+        f"the new hold's since is {since}, not the time it started "
+        f"(clock {held.clock[0]}); it inherited the old marker's mtime")
+    assert _attention_items(held.home) == [], (
+        "a hold that had just started was reported as silent for 6 h: it "
+        "inherited the old marker's mtime as its own start")

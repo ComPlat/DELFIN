@@ -52,7 +52,7 @@ from pathlib import Path
 from pathlib import PurePosixPath
 
 from . import landcheck, realrun, wave
-from .land_hold import _land_hold, _land_hold_release, _now  # noqa: F401
+from .land_hold import _land_hold, _land_hold_release  # noqa: F401
 
 MAX_PARALLEL_RUNS = 6
 #: A member whose session ended on an endpoint error (a 503, a quota, a

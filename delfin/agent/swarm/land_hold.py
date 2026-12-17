@@ -33,28 +33,13 @@ def _marker_floor(marker) -> float:
 
     0.0 when there is no marker yet or its mtime cannot be read; a caller
     then falls back to ``now``. The clock a hold's deadline is measured on is
-    wall time (``_now``), the same clock the filesystem stamps.
+    wall time, the same clock the filesystem stamps.
     """
     try:
         stamp = float(marker.stat().st_mtime)
     except OSError:
         return 0.0
     return stamp if stamp > 0 else 0.0
-
-
-def _now() -> float:
-    """The wall clock the hold's deadline is measured on.
-
-    One function, so a test can move time without patching the ``time`` module
-    for everything else in this module (the scheduler's sleeps and the
-    backend's timeouts are not a lander's hold). The stage re-exports this
-    name; a caller that replaced ``stages._now`` (the test seam) is honoured.
-    """
-    from . import stages
-    fn = getattr(stages, "_now", None)
-    if callable(fn) and fn is not _now:
-        return fn()
-    return time.time()
 
 
 def _land_hold_deadline_h() -> float:
@@ -77,9 +62,7 @@ def _land_hold_deadline_h() -> float:
 def _land_hold_tell(run: str, tid: str, held: dict, result: str) -> str:
     """Tell a person about ONE held lander, once per hold. Returns how.
 
-    Two routes, and which one runs is decided here rather than by a caller:
-    PR #1178's decision inbox (``proposal.py``) when it is on this tree, and
-    else ``attention.emit_attention`` -- the very path ``guard._attention``
+    The route is ``attention.emit_attention`` -- the very path ``guard._attention``
     uses, so a held run and a stopped run reach a person the same way.
 
     The count of findings comes from ``held["findings"]``, which the hold
@@ -92,18 +75,6 @@ def _land_hold_tell(run: str, tid: str, held: dict, result: str) -> str:
               f"{n} blocking finding(s); the harness's record is {result}. "
               "A person decides: release after a waiver, rework, or close.")
     options = ["release after a person's waiver", "rework", "close"]
-    try:
-        from . import proposal as _proposal
-    except ImportError:
-        _proposal = None
-    if _proposal is not None and hasattr(_proposal, "proposal"):
-        try:
-            _proposal.proposal(run, tid, kind="land_hold",
-                               question=detail, options=options)
-            return "proposal"
-        except Exception as exc:      # the inbox is worth a retry, not the telling
-            wave.record(run, "land_hold_proposal_failed", tid,
-                        error=f"{type(exc).__name__}: {exc}"[:200])
     try:
         from delfin.agent.attention import emit_attention
         emit_attention("session_state", title=title, detail=detail[:400],
@@ -164,8 +135,7 @@ def _land_hold(run: str, tid: str, kind: str, key: str, *,
     """
     from ..state_file import read_json, write_json_atomic
     marker = wave.run_dir(run) / f"{tid}.held"
-    now = _now()
-    floor = _marker_floor(marker)     # 0.0 when there is no marker yet
+    now = time.time()
     try:
         held = read_json(marker, default=None) or None
     except Exception:                 # a damaged marker is a NEW hold, not a crash
@@ -181,8 +151,11 @@ def _land_hold(run: str, tid: str, kind: str, key: str, *,
         _land_hold_release(run, tid, "the result this hold was on changed")
         held = None
     if held is None:
-        # A marker that exists but could not be read is still the record of a
-        # hold that started before now: its mtime, not ``now``, is the floor.
+        # A marker that still exists (could not be read) predates this pass:
+        # its mtime is the floor. A marker that was just RELEASED above is gone
+        # now, and the new hold starts at ``now`` -- reading the old mtime here
+        # would report a fresh hold as silent for the whole deadline.
+        floor = _marker_floor(marker)
         since = floor if floor and floor < now else now
         held = {"since": since, "kind": kind, "key": key,
                 "findings": int(findings), "attempts": int(attempts),
@@ -199,6 +172,7 @@ def _land_hold(run: str, tid: str, kind: str, key: str, *,
     except (TypeError, ValueError):
         since = 0.0
     if not (since > 0.0):
+        floor = _marker_floor(marker)
         since = floor if floor and floor < now else now
         held["since"] = since
     hours = _land_hold_deadline_h()
