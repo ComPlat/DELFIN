@@ -1,17 +1,15 @@
-"""The Submit tab chooses GOAT's method: xTB or an orca-mlips MLIP.
+"""GOAT's method is a line of the CONTROL text: xTB or an orca-mlips MLIP.
 
 CONTROL.txt's ``global_opt_method`` is "" (GOAT with the xTB_method) or
-``mlip:<plugin>``; ``global_opt_mlip_model`` optionally names the model.  The
-Submit tab shows a selector beside the CONTROL editor that writes those lines
-and follows the text back; availability of each plugin is read from the
+``mlip:<plugin>``.  The Submit tab has no selector of its own: it reads the
+line, names a value it cannot read under the CONTROL, and says when a tool the
+line needs is not installed.  Availability of each plugin is read from the
 environments' metadata (no torch), and the installer offers MACE and UMA as
-opt-in, licensed extras.  Only GOAT's method changes: the rest of the CONTROL
-is left byte for byte.
+opt-in, licensed extras.
 """
 
 from __future__ import annotations
 
-import difflib
 import os
 import subprocess
 import sys
@@ -22,7 +20,16 @@ import pytest
 from delfin import installer
 from delfin.common import external_builders as eb
 from delfin.dashboard import goat_method as gm
-from delfin.define import TEMPLATE
+from delfin.define import TEMPLATE as _SHIPPED
+
+#: The classic CONTROL these tests start from: the shipped template without the
+#: global_opt_* lines it now lists, and with the older optimiser placeholder.
+#: The shipped form is tested at the end of this file.
+TEMPLATE = "".join(
+    line for line in _SHIPPED.splitlines(keepends=True)
+    if not line.startswith(("global_opt_method=", "global_opt_mlip_model=",
+                            "global_opt_time_limit="))
+).replace("global_optimizer=[none|GOAT|CREST]", "global_optimizer=[GOAT|CREST]")
 from delfin.mlp_tools import orca_mlips as om
 
 SCRIPT = Path(installer.__file__).parent / "ai_tools" / "install_ai_tools.sh"
@@ -37,50 +44,18 @@ def _only_goat(text: str = TEMPLATE) -> str:
     return text
 
 
-def _changed(before: str, after: str) -> list:
-    """The lines that differ, as unified-diff +/- lines."""
-    return [line for line in difflib.unified_diff(
-        before.splitlines(), after.splitlines(), lineterm="", n=0)
-        if line[:1] in "+-" and not line.startswith(("+++", "---"))]
+def _with_method(text: str, value: str) -> str:
+    """*text* with its global_opt_method line set to *value*."""
+    from delfin.config import set_control_value
+
+    return set_control_value(text, "global_opt_method", value)
 
 
-# ---- CONTROL text <-> choice -------------------------------------------------
+# ---- CONTROL text -> method ----------------------------------------------------
 
-def test_choosing_an_mlip_writes_the_method_and_selects_goat_and_nothing_else():
-    after = gm.write_method(TEMPLATE, "mlip:orb")
-    assert sorted(_changed(TEMPLATE, after)) == sorted([
-        "-global_optimizer=[GOAT|CREST]",
-        "+global_optimizer=GOAT",
-        "+global_opt_method=mlip:orb",
-    ])
-    lines = after.splitlines()
-    # In the global-optimisation section, right under the optimiser.
-    assert lines.index("global_opt_method=mlip:orb") == lines.index("global_optimizer=GOAT") + 1
-    assert gm.read_method(after) == ("mlip:orb", "mlip:orb")
-
-
-def test_an_only_goat_control_keeps_its_optimiser_and_gains_one_line():
-    before = _only_goat()
-    after = gm.write_method(before, "mlip:aimnet2")
-    assert _changed(before, after) == ["+global_opt_method=mlip:aimnet2"]
-
-
-def test_choosing_xtb_empties_the_line_and_leaves_the_rest():
-    with_mlip = gm.write_method(_only_goat(), "mlip:mace")
-    back = gm.write_method(with_mlip, gm.XTB)
-    assert _changed(with_mlip, back) == ["-global_opt_method=mlip:mace", "+global_opt_method="]
-    assert gm.read_method(back) == (gm.XTB, "")
-
-
-def test_xtb_on_a_text_without_the_line_changes_nothing():
-    assert gm.write_method(TEMPLATE, gm.XTB) == TEMPLATE
+def test_a_text_without_the_line_is_xtb():
     assert gm.read_method(TEMPLATE) == (gm.XTB, "")
-
-
-def test_switching_between_mlips_rewrites_only_the_method_line():
-    orb = gm.write_method(_only_goat(), "mlip:orb")
-    uma = gm.write_method(orb, "mlip:uma")
-    assert _changed(orb, uma) == ["-global_opt_method=mlip:orb", "+global_opt_method=mlip:uma"]
+    assert gm.read_method(_with_method(_only_goat(), "")) == (gm.XTB, "")
 
 
 @pytest.mark.parametrize("raw, expected", [
@@ -92,53 +67,25 @@ def test_every_spelling_the_validator_accepts_is_read(raw, expected):
     assert gm.read_method(text)[0] == expected
 
 
-def test_an_unknown_value_is_shown_as_such_and_never_replaced():
+def test_an_unknown_value_is_named_as_such():
     text = _only_goat() + "global_opt_method=mlip:schnet\n"
     assert gm.read_method(text) == (gm.UNKNOWN, "mlip:schnet")
-    labels = [label for label, _value in gm.options({}, "mlip:schnet")]
-    assert labels[-1] == "Unknown: mlip:schnet"
-    assert "mlip:schnet" in gm.status_html(gm.UNKNOWN, {}, "mlip:schnet")
+    line = gm.status_html("mlip:schnet")
+    assert "global_opt_method=mlip:schnet" in line and "mlip:uma" in line
+    assert "selector" not in line
+    assert "&lt;b&gt;" in gm.status_html("<b>")
 
 
-def test_crest_is_switched_to_goat_for_an_mlip():
-    from delfin.config import set_control_value
-
-    crest = set_control_value(TEMPLATE, "global_optimizer", "CREST")
-    after = gm.write_method(crest, "mlip:orb")
-    assert sorted(_changed(crest, after)) == sorted([
-        "-global_optimizer=CREST", "+global_optimizer=GOAT", "+global_opt_method=mlip:orb"])
-
-
-def test_an_older_xtb_goat_switch_is_left_as_the_goat_choice():
-    text = "xTB_method=XTB2\nXTB_GOAT=yes\nPAL=4\n"
-    after = gm.write_method(text, "mlip:orb")
-    assert _changed(text, after) == ["+global_opt_method=mlip:orb"]
-
-
-def test_the_model_line_follows_the_model_field():
-    with_mlip = gm.write_method(_only_goat(), "mlip:orb")
-    with_model = gm.write_model(with_mlip, "orb_v3_direct_omol")
-    assert _changed(with_mlip, with_model) == ["+global_opt_mlip_model=orb_v3_direct_omol"]
-    lines = with_model.splitlines()
-    assert lines.index("global_opt_mlip_model=orb_v3_direct_omol") == \
-        lines.index("global_opt_method=mlip:orb") + 1
-    assert gm.read_model(with_model) == "orb_v3_direct_omol"
-    cleared = gm.write_model(with_model, "")
-    assert _changed(with_model, cleared) == [
-        "-global_opt_mlip_model=orb_v3_direct_omol", "+global_opt_mlip_model="]
-    assert gm.write_model(with_mlip, "") == with_mlip
-    assert gm.model_error("two words") and not gm.model_error("uma-s-1p1")
-
-
-def test_what_the_selector_writes_passes_validation_and_is_sent_to_a_gpu():
+def test_an_mlip_goat_control_passes_validation_and_is_sent_to_a_gpu():
     from delfin.config import validate_control_text
     from delfin.mlp_tools.goat_gpu_submit import mlip_goat_method
 
-    text = gm.write_method(_only_goat(), "mlip:orb")
+    text = _with_method(_only_goat(), "mlip:orb")
+    assert gm.read_method(text) == ("mlip:orb", "mlip:orb")
     errors = validate_control_text(text, converts_smiles=False)
     assert not [e for e in errors if "global_opt" in e or "global_optimizer" in e], errors
     assert mlip_goat_method(text) == "mlip:orb"
-    assert mlip_goat_method(gm.write_method(text, gm.XTB)) == ""
+    assert mlip_goat_method(_with_method(text, "")) == ""
 
 
 # ---- availability, from metadata ----------------------------------------------
@@ -195,10 +142,6 @@ def test_the_default_environment_has_aimnet2_and_orb_only(ai_root):
     uma = status["uma"]
     assert not uma["installed"] and uma["install"] == "python -m delfin.installer --install orca-mlips-uma"
     assert uma["licence"]["gated"]
-    assert gm.short_state("mlip:mace", status) == "not installed"
-    html = gm.status_html("mlip:mace", status)
-    assert "Not installed" in html and "--install orca-mlips-mace" in html
-    assert "academic use only" in html and "GPU partition" in html
 
 
 def test_nothing_installed_says_so_with_the_command(ai_root):
@@ -230,9 +173,6 @@ def test_uma_needs_its_environment_and_a_huggingface_login(ai_root, monkeypatch)
     assert uma["installed"] and uma["progext"].endswith("/orca_mlips_uma/bin/orca-mlips-uma")
     assert uma["hf_login"] is False
     assert "hf auth login" in uma["missing"] and "huggingface-cli login" in uma["missing"]
-    assert gm.short_state("mlip:uma", om.mlips_backend_status()) == \
-        "installed, HuggingFace login needed"
-    assert "huggingface-cli login" in gm.status_html("mlip:uma", om.mlips_backend_status())
     # ExtOpt names the UMA environment's command, not the default one's.
     assert om.resolve_progext("uma").endswith("/orca_mlips_uma/bin/orca-mlips-uma")
     assert om.resolve_progext("orb").endswith("/orca_mlips/bin/orca-mlips-orb")
@@ -265,7 +205,7 @@ def _oet_env(root: Path, dists: dict, scripts=("aimnet2", "mace", "uma")) -> Pat
 
 
 def test_either_provider_installed_counts_and_the_choice_stays_the_model(ai_root, monkeypatch):
-    """The selector names the model; orca-mlips or FACCT's orca-external-tools
+    """The CONTROL names the model; orca-mlips or FACCT's orca-external-tools
     may run it, and either one installed makes it available (metadata only)."""
     _env(ai_root, "orca_mlips", {"orca_mlips": "1.3.0", "aimnet": "0.2.6", "orb_models": "0.5.5"})
     python = _oet_env(ai_root, {"oet": "1.2.0", "mace_torch": "0.3.17"})
@@ -274,7 +214,7 @@ def test_either_provider_installed_counts_and_the_choice_stays_the_model(ai_root
     mace = status["mace"]
     assert mace["installed"] and mace["provider"] == "orca-external-tools"
     assert mace["progext"].endswith("/oet_env/bin/oet_mace")
-    assert "via orca-external-tools 1.2.0" in gm.status_html("mlip:mace", status)
+    assert mace["by_provider"]["orca-external-tools"]["version"] == "1.2.0"
     # ExtOpt through orca-mlips never names another provider's command.
     assert not om.resolve_progext("mace").endswith("oet_mace")
     # Both there: orca-mlips first, both listed.
@@ -285,45 +225,16 @@ def test_either_provider_installed_counts_and_the_choice_stays_the_model(ai_root
     assert om.mlips_backend_status()["orb"]["providers"] == ["orca-mlips"]
 
 
-def test_the_help_says_who_picks_the_provider_and_what_an_mlip_costs():
-    tip = gm.tooltip()
-    assert "orca-external-tools" in tip and "DELFIN picks" in tip
-    assert "10x slower" in tip and "xTB stays the default" in tip and "~80 atoms" in tip
-    status = {"orb": {"installed": True, "stack": "orb-models", "stack_version": "0.5.5",
-                      "provider": "orca-mlips", "providers": ["orca-mlips"],
-                      "by_provider": {"orca-mlips": {"version": "1.3.0"}},
-                      "licence": {"name": "Apache-2.0"}}}
-    html = gm.status_html("mlip:orb", status)
-    assert "10x slower" in html and "via orca-mlips 1.3.0" in html
-    assert "10x slower" not in gm.status_html(gm.XTB, status)
-
-
 def test_availability_imports_no_torch(tmp_path):
     from conftest import child_env
     code = ("import sys\n"
-            "from delfin.dashboard import goat_method as gm\n"
-            "gm.availability(refresh=True)\n"
+            "from delfin.mlp_tools.orca_mlips import mlips_backend_status\n"
+            "mlips_backend_status()\n"
             "print('torch' in sys.modules or 'oet' in sys.modules)\n")
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                           timeout=300, env=child_env(tmp_path))
     assert done.returncode == 0, done.stderr[-800:]
     assert done.stdout.strip().splitlines()[-1] == "False"
-
-
-def test_availability_is_kept_between_calls(monkeypatch):
-    calls = []
-
-    def fake(environ=None):
-        calls.append(1)
-        return {"orb": {"installed": True}}
-
-    monkeypatch.setattr(om, "mlips_backend_status", fake)
-    monkeypatch.setattr(gm, "_CACHE", {"at": None, "status": None})
-    gm.availability()
-    gm.availability()
-    assert len(calls) == 1
-    gm.availability(refresh=True)
-    assert len(calls) == 2
 
 
 # ---- the installer -------------------------------------------------------------
@@ -407,21 +318,11 @@ def _walk(widget):
 
 
 @pytest.fixture()
-def submit_tab(tmp_path, monkeypatch):
+def submit_tab(tmp_path):
     pytest.importorskip("ipywidgets")
     from delfin.dashboard import tab_submit
     from delfin.dashboard.context import DashboardContext
 
-    monkeypatch.setattr(gm, "availability", lambda **_kw: {
-        "orb": {"installed": True, "stack": "orb-models", "stack_version": "0.5.5",
-                "orca_mlips_version": "1.3.0", "default_model": "orb_v3_conservative_omol",
-                "licence": {"name": "Apache-2.0"}},
-        "mace": {"installed": False, "missing": "mace-torch is not installed",
-                 "install": "python -m delfin.installer --install orca-mlips-mace",
-                 "default_model": "MACE-OMOL-0",
-                 "licence": {"name": "Academic Software License (non-commercial)",
-                             "non_commercial": True}},
-    })
     for name in ("calc", "archive", "office"):
         (tmp_path / name).mkdir()
     ctx = DashboardContext(calc_dir=tmp_path / "calc", archive_dir=tmp_path / "archive",
@@ -432,72 +333,44 @@ def submit_tab(tmp_path, monkeypatch):
     return widget, refs
 
 
-def test_the_selector_stands_beside_the_control_editor(submit_tab):
+def test_the_goat_method_is_only_the_control_text(submit_tab):
+    """No selector of its own: global_opt_method is a CONTROL line, and the tab
+    shows no second copy of it."""
     widget, refs = submit_tab
+    for gone in ("goat_method_widget", "goat_model_widget", "goat_method_label"):
+        assert gone not in refs
     shown = list(_walk(widget))
-    select, model = refs["goat_method_widget"], refs["goat_model_widget"]
-    assert any(w is select for w in shown) and any(w is model for w in shown)
-    # Labelled beside it, the tooltip on the select itself: with a description
-    # the widget front end shows the tooltip nowhere.
-    assert refs["goat_method_label"].value == "GOAT method:"
-    assert any(w is refs["goat_method_label"] for w in shown)
-    assert select.description == "" and model.description == ""
-    values = [value for _label, value in select.options]
-    assert values == ["", "mlip:aimnet2", "mlip:orb", "mlip:mace", "mlip:uma"]
-    labels = dict((value, label) for label, value in select.options)
-    assert labels[""] == "xTB (as xTB_method)"
-    assert labels["mlip:orb"] == "ORB - installed" and labels["mlip:mace"] == "MACE - not installed"
-    for name in ("AIMNet2", "ORB", "MACE", "UMA", "GPU partition"):
-        assert name in select.tooltip
-    assert select.value == "" and model.disabled
+    assert not any(getattr(w, "value", None) == "GOAT method:" for w in shown)
+    assert any(w is refs["goat_method_status"] for w in shown)
 
 
-def test_choosing_orb_writes_it_and_editing_the_text_back_selects_xtb(submit_tab):
+def test_the_status_line_is_empty_unless_something_needs_doing(submit_tab, monkeypatch):
+    from delfin.dashboard import tool_install
+
     _widget, refs = submit_tab
-    select, control = refs["goat_method_widget"], refs["control_widget"]
-    before = control.value
-    select.value = "mlip:orb"
-    assert "global_opt_method=mlip:orb" in control.value.splitlines()
-    assert sorted(_changed(before, control.value)) == sorted([
-        "-global_optimizer=[GOAT|CREST]", "+global_optimizer=GOAT", "+global_opt_method=mlip:orb"])
-    assert not refs["goat_model_widget"].disabled
-    assert "Installed" in refs["goat_method_status"].value
-    control.value = control.value.replace("global_opt_method=mlip:orb", "global_opt_method=")
-    assert select.value == ""
-    control.value = control.value.replace("global_opt_method=", "global_opt_method=mlip:mace")
-    assert select.value == "mlip:mace"
-    assert "--install orca-mlips-mace" in refs["goat_method_status"].value
+    control, status = refs["control_widget"], refs["goat_method_status"]
+    installed = {"orca_mlips"}
+    monkeypatch.setattr(tool_install, "is_present", lambda name: name in installed)
+    # The suite switches automatic installs off; this line is about them.
+    monkeypatch.setenv("DELFIN_AUTO_INSTALL_QM_TOOLS", "1")
+    control.value = _with_method(control.value, "")
+    assert status.value == ""
+    control.value = _with_method(control.value, "mlip:orb")
+    assert status.value == ""
+    installed.clear()
+    control.value = control.value + "\n"
+    assert "not installed, SUBMIT installs it first" in status.value
+    control.value = _with_method(control.value, "mlip:mace")
+    assert "licensed" in status.value and "--install orca_mlips_mace" in status.value
 
 
-def test_an_unknown_value_in_the_text_is_shown_and_kept(submit_tab):
+def test_an_unknown_value_in_the_text_is_named_and_kept(submit_tab):
     _widget, refs = submit_tab
-    select, control = refs["goat_method_widget"], refs["control_widget"]
-    text = gm.write_method(control.value, "mlip:orb").replace(
-        "global_opt_method=mlip:orb", "global_opt_method=mlip:schnet")
+    control = refs["control_widget"]
+    text = _with_method(control.value, "mlip:schnet")
     control.value = text
-    assert select.value == gm.UNKNOWN
-    assert ("Unknown: mlip:schnet", gm.UNKNOWN) in list(select.options)
+    assert "mlip:schnet" in refs["goat_method_status"].value
     assert control.value == text
-
-
-def test_the_model_field_and_the_model_line_follow_each_other(submit_tab):
-    _widget, refs = submit_tab
-    select, model, control = (refs["goat_method_widget"], refs["goat_model_widget"],
-                              refs["control_widget"])
-    select.value = "mlip:orb"
-    assert model.placeholder == "default: orb_v3_conservative_omol"
-    model.value = "orb_v3_direct_omol"
-    assert "global_opt_mlip_model=orb_v3_direct_omol" in control.value.splitlines()
-    control.value = control.value.replace("orb_v3_direct_omol", "orb_v3_conservative_omol")
-    assert model.value == "orb_v3_conservative_omol"
-
-
-def test_reset_puts_the_selector_back_to_xtb(submit_tab):
-    _widget, refs = submit_tab
-    refs["goat_method_widget"].value = "mlip:orb"
-    refs["reset_form"]()
-    assert refs["goat_method_widget"].value == ""
-    assert "global_opt_method" not in refs["control_widget"].value
 
 
 # ---- where an MLIP GOAT is sent ----------------------------------------------------
@@ -548,3 +421,10 @@ def test_a_real_failure_line_still_fails_the_check(tmp_path):
         "The lambda equations have not converged!\nSCF NOT CONVERGED AFTER 50 CYCLES\n"))
     report = check_goat_e2e(run)
     assert report["ok"] is False and report["terminated_normally"] is False
+
+
+def test_the_shipped_template_lists_the_choices_and_reads_as_xtb():
+    assert "global_optimizer=[none|GOAT|CREST]" in _SHIPPED
+    assert "global_opt_method=[xtb|mlip:aimnet2|mlip:orb|mlip:mace|mlip:uma]" in _SHIPPED
+    assert gm.read_method(_SHIPPED)[0] == gm.XTB
+    assert gm.read_method(_with_method(_SHIPPED, "mlip:orb"))[0] == "mlip:orb"

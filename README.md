@@ -480,7 +480,7 @@ The ranked unit is a (frame, multiplicity) pair, not a frame. The `MANTA_*` bloc
 
 **What MANTA is for:** starting geometries, not production geometries. The output is a constructive geometry of roughly force-field quality — correct in topology and coordination, not xTB- or DFT-accurate.
 
-**GUPPY and MANTA.** GUPPY was the earlier name for MANTA plus the energy-rank-and-pick driver around it. `smiles_converter=MANTA` is the current spelling; `GUPPY` and the older bare `GUPPY=yes` are still read and mean the same thing, and every `MANTA_*` key falls back to its `GUPPY_*` predecessor, so CONTROL files written before the rename keep working. The driver module, its working directory and the `delfin-guppy` / `delfin-guppy-batch` commands still carry the GUPPY name.
+**GUPPY and MANTA.** GUPPY was the earlier name for MANTA plus the energy-rank-and-pick driver around it. `smiles_converter=MANTA` is the current spelling; `GUPPY` and the older bare `GUPPY=yes` are still read and mean the same thing, and every `MANTA_*` key falls back to its `GUPPY_*` predecessor, so CONTROL files written before the rename keep working. The sampling module behind `smiles_converter=MANTA` still carries the GUPPY name; the separate `delfin-guppy` / `delfin-guppy-batch` commands are gone.
 
 ### WEDDELL
 
@@ -490,7 +490,6 @@ WEDDELL is DELFIN's structure judge, the instrument MANTA is measured with. Give
 
 - **CREST** — conformer-rotamer ensemble generation and sorting
 - **xTB-GOAT** — gradient-based global optimisation
-- **GUPPY sampling (MANTA ensemble + xTB ranking)** — the MANTA ensemble optimised in parallel with xTB and ranked by energy (`delfin-guppy`, `delfin-guppy-batch` for a batch of SMILES)
 
 ---
 
@@ -710,8 +709,6 @@ Excited-state dynamics has no subcommand of its own: set `ESD_modul=yes` in `CON
 | `delfin-voila` | Launch the dashboard as a standalone web app |
 | `delfin-agent` | The AI agent in the terminal (`chat`, `run`, `init`, `doctor`, `session`, `approvals`, `scheduler`, …) |
 | `delfin-manta` | MANTA: the isomer–conformer ensemble of a metal SMILES |
-| `delfin-guppy [input.txt]` | Multi-start sampling with repeated xTB optimisation and ranked trajectories (`--runs`, `--parallel-jobs`, `--pal`, `--refine`, `--screen`, `--max-isomers`, …) |
-| `delfin-guppy-batch` | The same over every SMILES in a batch file (`--row` for SLURM arrays) |
 | `delfin-build [input.txt]` | Build metal complexes stepwise from SMILES using ORCA's `%DOCKER` (`--goat`, `--no-ligand-goat`, `--dry-run`, …) |
 | `delfin-fukui` | Atomic Fukui indices from three ORCA single points |
 | `delfin-step` | Run one registered tool step (`--list`, `--describe`, `--slurm`) |

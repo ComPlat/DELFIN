@@ -1,6 +1,6 @@
 """The Submit Job tab's small job forms line up in columns.
 
-Input: the GOAT, CO2 Coordinator, GUPPY and Fukui rows of tab_submit
+Input: the GOAT and Fukui rows of tab_submit
 (Charge / Solvent / Converter, PAL / MaxCore / Time Limit, ...). Measured
 in the real page at 1366 px: each field sized to its own label, so the
 inputs of two rows started at different places (Charge's at x=751, PAL's
@@ -27,8 +27,8 @@ def _css() -> str:
 
 def test_every_job_form_row_is_a_grid_row():
     rows = SOURCE.count("_form_row(")
-    # GOAT (two rows), CO2, GUPPY, Fukui (two rows); plus the definition.
-    assert rows == 7, rows
+    # GOAT (two rows) and Fukui (two rows); plus the definition.
+    assert rows == 5, rows
 
 
 def test_the_grid_has_equal_columns_and_filling_fields():

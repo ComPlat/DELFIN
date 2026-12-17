@@ -230,14 +230,18 @@ def _rule_answer(smiles, form, geometries, note, options=None, polyhedra=""):
 def _rxembed(smiles, geometries):
     """Best input for rxembed: the dative form of DELFIN's split, every polyhedron."""
     options = {"geometries": geometries or "all"}
-    polyhedra = ("every polyhedron of rxembed's register for the site count it reads"
-                 if not geometries else ", ".join(str(g) for g in geometries))
+    if not geometries or geometries == "all":
+        polyhedra = "every polyhedron of rxembed's register for the site count it reads"
+    elif geometries == "default":
+        polyhedra = "rxembed's default polyhedron for the site count it reads"
+    else:
+        polyhedra = ", ".join(str(g) for g in geometries)
     spec, why = _split_or_why(smiles)
     if spec is None:
         return _rule_answer(smiles, AS_DRAWN, geometries,
                        "rxembed gets the SMILES as written: DELFIN's split refuses it (%s)" % why,
                        options, polyhedra)
-    if not geometries:
+    if not geometries or isinstance(geometries, str):
         polyhedra += _sites_text(spec)
     try:
         dative = dative_from_spec(spec)
@@ -263,7 +267,8 @@ def _molassembler(smiles, geometries):
     """Best input for Molassembler: the charge-separated form, every shape combination."""
     options = {"shapes": geometries or "all"}
     spec, _why = _split_or_why(smiles)
-    polyhedra = "every shape combination of Molassembler's register per metal centre"
+    polyhedra = ("the shape Molassembler infers per metal centre" if geometries == "default"
+                 else "every shape combination of Molassembler's register per metal centre")
     polyhedra += _sites_text(spec)
     if "->" not in smiles and "<-" not in smiles:
         return _rule_answer(smiles, AS_DRAWN, geometries,
