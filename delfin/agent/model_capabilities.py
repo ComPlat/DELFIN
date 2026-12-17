@@ -1274,56 +1274,29 @@ def _served_chat_kit_local(served: set) -> list:
     return out
 
 
-def classifier_judge_families(*, primary: str, actor_model: str) -> tuple:
-    """Families a judge and its confirmers may NOT come from.
-
-    ``primary`` (the judge, or "") and ``actor_model`` (the session's own
-    model, the thing being judged) -- one place, so the two resolvers below
-    cannot drift apart on what "independent" means.
-    """
-    fams = {model_family(primary)} if primary else set()
-    fams.add(model_family(actor_model))
-    fams.discard("")
-    return tuple(sorted(fams))
-
-
 def classifier_choice(*, served: set, session_model: str,
-                      cfg_model: str, cfg_explicit: bool, actor_model: str = ""
-                      ) -> str:
+                      cfg_model: str, cfg_explicit: bool,
+                      actor_model: str = "") -> str:
     """The classifier's primary model id -- never the actor's family.
 
-    When ``agent.classifier.model`` was set explicitly, that. Otherwise the
-    first served model in the bench lineup (_CLASSIFIER_MODELS), which is
-    kit.mistral-small-4-119b-a8b when the endpoint serves it (fastest).
-
-    ``actor_model`` is the session's own model; ``session_model`` is kept as
-    the name older callers pass. The judge is never the actor's model or
-    family (decision 2026-12-05, one rule for every provider): a candidate
-    whose family matches the actor's is skipped. When no candidate survives,
-    "" is returned -- the typed "no independent judge" answer -- and the
-    caller must ask, never allow on one vote. A stale/empty roster falls back
-    to ``cfg_model`` as before (the caller's outage path decides).
+    ``actor_model`` (else ``session_model``) is the session's own model: a
+    candidate of its family is skipped (decision 2026-12-05, one rule for
+    every provider), and when none survives "" is returned so the caller
+    asks instead of allowing on one vote. A stale/empty roster keeps
+    ``cfg_model`` unless that is the actor's family.
     """
     if cfg_explicit:
         return cfg_model
-    actor = actor_model or session_model
-    avoid = classifier_judge_families(primary="", actor_model=actor)
+    avoid = {model_family(actor_model or session_model)} - {""}
     locals_ = _served_chat_kit_local(served)
     served_ids = {m.lower() for m in locals_}
     for mid in _CLASSIFIER_MODELS:
         if mid in served_ids and model_family(mid) not in avoid:
             return mid
-    # Nothing from the lineup served: whatever the endpoint offers, as long
-    # as it is not the actor's family. Stable order keeps the pick stable.
     for mid in sorted(locals_):
         if model_family(mid) not in avoid:
             return mid
-    # No independent judge on this roster: ask, do not decide on one vote.
     if not locals_ and model_family(cfg_model) not in avoid:
-        # The roster could not be read at all, so nothing says the configured
-        # default is the actor's family; keep it (the caller treats a failed
-        # judge call as an outage). When it IS the actor's family, there is
-        # no independent judge and the answer stays "".
         return cfg_model
     return ""
 
