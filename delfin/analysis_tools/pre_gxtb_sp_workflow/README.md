@@ -6,10 +6,24 @@
 
 1. Read **every** conformer from an ORCA/GOAT multi-XYZ `finalensemble.xyz` (no geometry clustering/deduplication).
 2. Optimize all structures independently using **g-xTB** (`xtb --gxtb --opt`, gas phase).
-3. Calculate **ωB97X-D4/def2-TZVP RIJCOSX def2/J CPCM(dichloromethane) TightSCF** single-point energies using ORCA 6.1.1 on each successfully g-xTB-optimized geometry. There is deliberately **no** ORCA `Opt` or `Freq` keyword.
+3. Calculate **ωB97X-D4/def2-TZVP RIJCOSX def2/J CPCM(<solvent>) TightSCF** single-point energies using ORCA 6.1.1 on each successfully g-xTB-optimized geometry. `<solvent>` is the solvent of the GOAT run (see [Solvent of the single points](#solvent-of-the-single-points)); a gas-phase GOAT run gives `! wB97X-D4 def2-TZVP RIJCOSX def2/J TightSCF` with no `CPCM(...)`. There is deliberately **no** ORCA `Opt` or `Freq` keyword.
 4. Validate termination and geometry, and generate `results/single_point_energies.csv`, `per_conformer_status.csv`, and g-xTB end geometries sorted by the DFT-SP energy (`gxtb_geometries_sorted_by_dft_sp.xyz`). All original zero-based GOAT indices are retained.
 
 **Scientific caveat:** This ranks single-point energies evaluated at **g-xTB minima**, not fully relaxed DFT energies or DFT Gibbs energies; selecting a few candidates for DFT Opt/Freq is a subsequent, separate workflow.
+
+## Solvent of the single points
+
+`prepare` reads the implicit solvent of the GOAT run that produced the ensemble with `delfin/analysis_tools/goat_solvent.py` (`read_goat_solvent`, before the run folder is created) and puts it into the ORCA `!` line as `CPCM(<name>)`. The ORCA CPCM name is translated by `goat_solvent.py` from the existing solvent lists (e.g. `ch2cl2` -> `dichloromethane`); a gas-phase GOAT run puts no `CPCM(...)` into the `!` line and records `sp_solvent` = `gas phase`. For an MLIP GOAT run a matching `mlip_method_provenance.json` wins over the input.
+
+The GOAT input is copied into the run folder as `goat_input.inp`. `settings.json` records `sp_method` (the full `!` line), `sp_solvent` (`CPCM(name)` or `gas phase`) and `solvent_source` (`goat_input`, `goat_input_sha256`, `goat_solvation` as the input spells it e.g. `ALPB(ch2cl2)`, `source`, `source_file`, `note`). `prepare` prints one line, repeated in the run's `README.txt`:
+
+```
+Solvent: CPCM(dichloromethane) for the single points, from <file name> (GOAT: ALPB(ch2cl2)); g-xTB in the gas phase.
+```
+
+Stops: `prepare` stops with an ERROR **before** creating the run folder — no folder is left and nothing is submitted — when the GOAT input is missing, when the solvent has no ORCA CPCM name (e.g. furan, wet octanol) or when two different solvents are named (`GoatSolventError`). In the dashboard, the buttons are **Re-rank conformers (DFT)** (prepare/submit) and **Load DFT ranking** (report); `results/summary.json` repeats `sp_method`, `sp_solvent`, `gxtb_model` and `solvent_source` from `settings.json` (older run folders without those keys still report).
+
+**Why g-xTB stays in the gas phase** (`--gxtb --opt`, unchanged): measured with the installed g-xTB v2.0.1 (jobs 9443640, 9443649, 9443670, 9443675): `--alpb`/`--gbsa` stop with "No ALPB/GBSA parameters found for the method/solvent"; `--cpcmx` is ignored silently (same energy as gas phase); `--cosmo` runs with correct gradients, but for CH2Cl2 it shifts water by +1.3, methane +1.0, ethanol +1.0 and acetonitrile −2.6 kcal/mol. Raising neutral molecules is unphysical for a continuum, and the sign pattern would distort the conformer ranking, so only the DFT single points carry the solvent.
 
 ## On a Slurm cluster
 
