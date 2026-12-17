@@ -2794,6 +2794,9 @@ def _mutate(wt, base: str, result: dict, chosen: list[dict],
     tree = tree_home / "wt"
     dirs.append(str(tree_home))
     worktree_of_tree(Path(wt), result["merged"]["tree"], tree, _merged_parents(result))
+    from . import mutation_proof  # the control a timeout kill needs
+    mutation_proof.measure_control(result, lambda lim: pytest_dir(
+        tree, tests, "mutant-control", limit=lim, expect=tests), left)
     for mutation in chosen:
         if left() <= 0:
             result["truncated"] = True
@@ -2811,19 +2814,14 @@ def _mutate(wt, base: str, result: dict, chosen: list[dict],
         try:
             target.write_bytes(mutated)
             result["mutants_applied"] = result.get("mutants_applied", 0) + 1
-            got = pytest_dir(tree, tests, "mutant", limit=min(left(), 300),
-                             expect=tests)
+            limit = min(left(), mutation_proof.MUTANT_LIMIT_S)
+            got = pytest_dir(tree, tests, "mutant", limit=limit, expect=tests)
         except RuntimeError as exc:
             from .branch_cage import CageUnavailable
-            from .mutation_proof import collection_kill
             if isinstance(exc, CageUnavailable):
                 raise
-            # No verdict under this mutant: a kill only when the tests no longer
-            # COLLECT and ran green without it; otherwise NOT measured.
-            entry["why"] = str(exc)[:300]
-            key = "killed" if collection_kill(str(exc), result) else "mutants_unmeasured"
-            result.setdefault(key, []).append({**entry, "by": "collection"}
-                                              if key == "killed" else entry)
+            # No verdict: killed by collection or by timeout, else NOT measured.
+            mutation_proof.no_verdict(result, entry, str(exc), limit=limit)
             continue
         finally:
             target.write_bytes(data)
