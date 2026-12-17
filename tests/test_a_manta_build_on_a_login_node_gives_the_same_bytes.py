@@ -79,6 +79,10 @@ def test_off_a_login_node_the_build_env_gains_nothing(monkeypatch):
 
 def test_a_manta_build_is_byte_identical_on_a_login_node(monkeypatch, tmp_path):
     _only_child_env(monkeypatch, tmp_path)
+    # Fewer UFF worker processes than inputs, as on a 4-core CI runner: a
+    # worker then minimises several inputs in turn, and Open Babel's per-process
+    # set-up shortcut made the bytes depend on which input came first.
+    monkeypatch.setenv("DELFIN_MAX_PROCESS_WORKERS", "2")
     expected = dict(os.environ, PYTHONHASHSEED=manta_build.HASH_SEED)
 
     _pretend_host_kind(monkeypatch, "workstation")
