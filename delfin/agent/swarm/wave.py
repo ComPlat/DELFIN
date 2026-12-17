@@ -1730,12 +1730,8 @@ def add_tasks(run: str, tasks: list[dict]) -> dict:
     starts the new tasks when they are ready.
 
     A run a person APPROVED is refused outright: the approval digests the task
-    file's bytes, so appending to it makes the approval stale and every later
-    launch of that wave is held. The stall showed only as the tick's
-    ``start_error`` -- no event, no alert -- while the orchestrator believed
-    its later stage had been added (review 2026-12-14). The refusal names the
-    act: an approved wave is started as composed, and a later stage means
-    re-staging and re-approving (``swarm wave approve``).
+    file's bytes, so an append would hold every later launch (``approval.py``).
+    A later stage is a new composition -- re-stage and re-approve the wave.
     """
     d = run_dir(run)
     # Read, check and write under the one lock ``start`` holds too: read
