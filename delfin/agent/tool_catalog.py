@@ -1403,18 +1403,15 @@ _DOC_TOOLS_OPENAI: list[dict[str, Any]] = [
         "function": {
             "name": "web_search",
             "description": (
-                "Web search; returns {title, url, snippet}. Only for facts "
-                "not in the codebase or the indexed docs — search those first."
+                "Web search for facts not in the codebase or indexed docs."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {
-                        "type": "string",
-                    },
-                    "max_results": {
-                        "type": "integer",
-                    },
+                    "query": {"type": "string"},
+                    "max_results": {"type": "integer"},
+                    "allowed_domains": {"type": "array", "items": {"type": "string"}},
+                    "blocked_domains": {"type": "array", "items": {"type": "string"}},
                 },
                 "required": ["query"],
             },
@@ -1425,19 +1422,14 @@ _DOC_TOOLS_OPENAI: list[dict[str, Any]] = [
         "function": {
             "name": "web_fetch",
             "description": (
-                "Fetch one URL as plain text (HTML stripped). Binaries and "
-                "PDFs are refused; localhost, RFC1918 and *.internal hosts "
-                "are blocked. 1 MB / 50k char cap."
+                "One URL as text (HTML stripped, PDFs read); localhost, "
+                "RFC1918, *.internal blocked."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "url": {
-                        "type": "string",
-                    },
-                    "timeout_s": {
-                        "type": "integer",
-                    },
+                    "url": {"type": "string"},
+                    "timeout_s": {"type": "integer"},
                 },
                 "required": ["url"],
             },
