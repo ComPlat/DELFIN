@@ -90,8 +90,8 @@ def test_a_changed_drawing_replaces_the_box(submit_tab, monkeypatch):
 def test_the_converter_line_is_short_and_keeps_the_details_as_its_tooltip(monkeypatch):
     pytest.importorskip("rdkit")
     # Off a login node (there the line says "default polyhedron (login node)").
-    monkeypatch.setattr(constructor_preview, "_on_login_node", lambda: False)
-    short = constructor_preview.short_line("rxembed", PT_AMMINE)
+    _pretend_host(monkeypatch, login=False)
+    short =constructor_preview.short_line("rxembed", PT_AMMINE)
     assert short.startswith("rxembed · dative form ✓")
     assert "4 sites" in short and "all polyhedra" in short
     assert PT_AMMINE not in short and "->" not in short
@@ -193,12 +193,48 @@ def test_ketchers_update_stands_behind_the_switch(tmp_path, monkeypatch):
     assert row.index(refs["submit_draw_update_btn"]) == row.index(refs["submit_input_mode"]) + 1
 
 
+def _pretend_host(monkeypatch, *, login):
+    """A faked login node or workstation, the way the build itself asks (hpc_guard)."""
+    from delfin import hpc_guard
+
+    monkeypatch.setattr(hpc_guard, "on_login_node", lambda env=None: login)
+
+
 def test_on_a_login_node_the_line_says_default_polyhedron(monkeypatch):
     pytest.importorskip("rdkit")
-    monkeypatch.setattr(constructor_preview, "_on_login_node", lambda: True)
+    _pretend_host(monkeypatch, login=True)
     assert "default polyhedron (login node)" in constructor_preview.short_line("rxembed", PT_AMMINE)
-    monkeypatch.setattr(constructor_preview, "_on_login_node", lambda: False)
+    _pretend_host(monkeypatch, login=False)
     assert "all polyhedra" in constructor_preview.short_line("rxembed", PT_AMMINE)
+
+
+def test_the_line_and_its_tooltip_say_what_this_host_builds(monkeypatch):
+    """Line and tooltip come from what the build passes here
+    (structure_editor.login_node_shapes), so they never contradict each other."""
+    pytest.importorskip("rdkit")
+    _pretend_host(monkeypatch, login=True)
+    rx_short = constructor_preview.short_line("rxembed", PT_AMMINE)
+    rx_full = constructor_preview.preview_line("rxembed", PT_AMMINE)
+    assert rx_short.endswith("4 sites · default polyhedron (login node)")
+    assert "polyhedra: rxembed's default polyhedron for the site count it reads (4 sites)" in rx_full
+    assert "on this login node: the default polyhedron only" in rx_full
+    assert "every polyhedron" not in rx_full
+    masm_short = constructor_preview.short_line("molassembler", PT_AMMINE)
+    masm_full = constructor_preview.preview_line("molassembler", PT_AMMINE)
+    assert masm_short.endswith("4 sites · all shapes · 1 conformer per isomer (login node)")
+    assert "polyhedra: every shape combination" in masm_full
+    assert "on this login node: 1 conformer per isomer" in masm_full
+
+    _pretend_host(monkeypatch, login=False)
+    rx_short = constructor_preview.short_line("rxembed", PT_AMMINE)
+    rx_full = constructor_preview.preview_line("rxembed", PT_AMMINE)
+    assert rx_short.endswith("4 sites · all polyhedra") and "login node" not in rx_short
+    assert "polyhedra: every polyhedron of rxembed's register" in rx_full
+    assert "login node" not in rx_full
+    masm_short = constructor_preview.short_line("molassembler", PT_AMMINE)
+    masm_full = constructor_preview.preview_line("molassembler", PT_AMMINE)
+    assert masm_short.endswith("4 sites · all shapes") and "login node" not in masm_short
+    assert "polyhedra: every shape combination" in masm_full and "login node" not in masm_full
 
 
 def test_the_page_carries_the_logo_as_its_icon():
