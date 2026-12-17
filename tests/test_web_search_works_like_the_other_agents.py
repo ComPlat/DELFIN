@@ -18,6 +18,7 @@ hold DELFIN to that:
 from __future__ import annotations
 
 import json
+import sys
 
 import pytest
 
@@ -29,7 +30,7 @@ from delfin.agent import web_tools as W
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.delenv("DELFIN_WEB_METASEARCH", raising=False)
+    monkeypatch.delenv("DELFIN_WEB_METASEARCH")
     W._QUERY_CACHE.clear()
     yield
     W._QUERY_CACHE.clear()
@@ -343,25 +344,71 @@ def test_a_pdf_without_the_reader_says_how_to_get_it(monkeypatch):
     assert not text and "pypdf" in error and "pip install" in error
 
 
-def test_a_pdf_is_read_only_as_long_as_its_cpu_time_allows(monkeypatch):
+def _pdf_of_pages(pages) -> bytes:
+    """A PDF with one page per entry of *pages*; an entry lists
+    ``(content stream, times the page names it)``, each stream FlateDecoded."""
+    import zlib
+    objects = [b"<< /Type /Catalog /Pages 2 0 R >>", b"",
+               b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    kids = []
+    for contents in pages:
+        refs = []
+        for data, times in contents:
+            body = zlib.compress(data, 9)
+            objects.append(b"<< /Length %d /Filter /FlateDecode >>\nstream\n" % len(body)
+                           + body + b"\nendstream")
+            refs += [f"{len(objects)} 0 R"] * times
+        objects.append(("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+                        f"/Contents [{' '.join(refs)}] "
+                        "/Resources << /Font << /F1 3 0 R >> >> >>").encode())
+        kids.append(f"{len(objects)} 0 R")
+    objects[1] = f"<< /Type /Pages /Kids [{' '.join(kids)}] /Count {len(kids)} >>".encode()
+    out = b"%PDF-1.4\n"
+    offsets = []
+    for number, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += f"{number} 0 obj\n".encode() + body + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
+    out += b"".join(f"{o:010d} 00000 n \n".encode() for o in offsets)
+    out += (f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\n"
+            f"startxref\n{xref}\n%%EOF\n").encode()
+    return out
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="CPU and memory limits use prlimit")
+def test_a_hostile_pdf_is_stopped_by_its_limits_and_keeps_the_pages_read(monkeypatch):
+    """Page 2 names one compressed stream ten times: 3 KB that cost pypdf
+    about 12 s of CPU and 300 MB when read in-process. The limits here are
+    lowered so the test is quick; they are the same mechanism."""
     pytest.importorskip("pypdf")
-    import pypdf
-    calls = []
+    import resource
+    import time
+    heavy = b"BT /F1 12 Tf 72 720 Td (x) Tj ET\n" * 20_000
+    body = _pdf_of_pages([[(b"BT /F1 12 Tf 72 720 Td (the first page) Tj ET", 1)],
+                          [(heavy, 10)]])
+    assert len(body) < 10_000
+    monkeypatch.setattr(page_text, "PDF_MAX_CPU_S", 1)
+    monkeypatch.setattr(page_text, "PDF_MAX_MEMORY_MB", 200)
+    monkeypatch.setattr(page_text, "PDF_MAX_WALL_S", 10.0)
+    before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    started = time.monotonic()
+    text, error = page_text.pdf_text(body)
+    took = time.monotonic() - started
+    after = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    assert took < 8, took
+    assert after <= max(before, 200 * 1024), (before, after)  # kB
+    assert not error
+    assert "[page 1]\nthe first page" in text
+    assert "read 1 of 2 pages; the rest is too expensive to read" in text
 
-    class Page:
-        def extract_text(self):
-            calls.append(1)
-            return f"text of page {len(calls)}"
 
-    class Reader:
-        def __init__(self, stream):
-            self.pages = [Page() for _ in range(10)]
-    monkeypatch.setattr(pypdf, "PdfReader", Reader)
-    clock = iter(range(0, 1000, 8))  # every page costs 8 CPU seconds
-    monkeypatch.setattr(page_text.time, "thread_time", lambda: next(clock))
-    text, error = page_text.pdf_text(b"%PDF-1.4")
-    assert not error and len(calls) == 2
-    assert "[... read the first 2 of 10 pages]" in text
+def test_a_pdf_too_expensive_from_its_first_page_says_so(monkeypatch):
+    pytest.importorskip("pypdf")
+    body = _pdf_of_pages([[(b"BT /F1 12 Tf 72 720 Td (x) Tj ET\n" * 20_000, 10)]])
+    monkeypatch.setattr(page_text, "PDF_MAX_WALL_S", 0.5)  # the wall time alone
+    text, error = page_text.pdf_text(body)
+    assert not text and "too expensive to read" in error
 
 
 # -- what leaves for the scholarly indexes and the engines ----------------------
@@ -448,6 +495,11 @@ def test_a_searxng_address_no_search_can_reach_is_refused_when_saved(tmp_path, a
     "https://example.org/redirect?to=//evil.example/x",
     "https://example.org/redirect?to=%2F%2Fevil.example%2Fx",
     "https://example.org/r#//evil.example",
+    "https://example.org/redirect?to=https:/evil.example/x",
+    "https://example.org/redirect?to=https:evil.example",
+    "https://example.org/redirect?to=%09//evil.example",
+    "https://example.org/redirect?to=%20%0a//evil.example",
+    "https://example.org/redirect?to=HTTPS:%2Fevil.example",
 ])
 def test_a_scheme_relative_target_is_a_host_the_lists_see(url):
     assert not B.passes(url, include=("example.org",))
@@ -466,6 +518,8 @@ def test_a_redirect_to_another_host_carries_no_key(monkeypatch):
     assert same.headers.get("Authorization") == "Bearer k2"
     other = handler.redirect_request(req, None, 302, "Found", {}, "https://example.org/r")
     assert {k.lower() for k in other.headers} == {"user-agent", "accept"}
+    plain = handler.redirect_request(req, None, 302, "Found", {}, "http://api.search.example/r")
+    assert {k.lower() for k in plain.headers} == {"user-agent", "accept"}
 
 
 # -- the Settings tab ---------------------------------------------------------
@@ -494,7 +548,8 @@ def test_the_settings_tab_has_the_section_and_a_stored_key_leaves_no_trace(monke
     from delfin.agent import credentials
     monkeypatch.setattr(credentials, "set_credential",
                         lambda name, value: stored.__setitem__(name, value))
-    monkeypatch.setattr(S, "_key_stored", lambda engine: B.KEY_NAMES[engine] in stored)
+    monkeypatch.setattr(S, "_key_stored",
+                        lambda engine: B.KEY_NAMES.get(engine, engine) in stored)
     box = S.build()
     fields = [w for row in box.children if hasattr(row, "children")
               for w in row.children if type(w).__name__ == "Password"]
@@ -507,6 +562,28 @@ def test_the_settings_tab_has_the_section_and_a_stored_key_leaves_no_trace(monke
     assert fields[0].value == ""
     status = box.children[-1].value
     assert "tvly-secret-123" not in status and "Tavily key stored" in status
+
+
+def test_every_engine_in_the_dropdown_can_be_set_up_in_the_section(monkeypatch):
+    """Google is offered, so its key and engine ID can be stored here too."""
+    pytest.importorskip("ipywidgets")
+    from delfin.dashboard import web_search_access as S
+    stored = {}
+    from delfin.agent import credentials
+    monkeypatch.setattr(credentials, "set_credential",
+                        lambda name, value: stored.__setitem__(name, value))
+    monkeypatch.setattr(S, "_key_stored", lambda engine: False)
+    box = S.build()
+    rows = {row.children[1].description: row.children[0] for row in box.children
+            if hasattr(row, "children") and len(row.children) == 3
+            and type(row.children[0]).__name__ == "Password"}
+    for button, value in (("Store Google key", "g-key-0123456789"),
+                          ("Store Google engine ID", "0123:abcd")):
+        rows[button].value = value
+        [w for row in box.children if hasattr(row, "children") for w in row.children
+         if getattr(w, "description", "") == button][0].click()
+    assert stored == {"GOOGLE_CSE_API_KEY": "g-key-0123456789",
+                      "GOOGLE_CSE_CX": "0123:abcd"}
 
 
 def test_the_section_is_in_the_settings_tab():

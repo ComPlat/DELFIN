@@ -179,10 +179,16 @@ def configured(choice: str | None = None) -> list[str]:
 #: Domains one search may name, allowed and blocked together.
 MAX_DOMAINS = 20
 
-#: An address inside a hit's URL: ``http(s)://host`` or scheme-relative
-#: ``//host`` after ``=``, ``/``, ``?``, ``#`` or ``&`` (a redirector's
-#: ``?to=//evil.org``); the URL's own ``https://`` is matched as well.
-_URL_HOST = re.compile(r"(?i)(?:https?:|(?<=[=/?#&]))//([^/?#&\s]+)")
+#: An address inside a hit's URL, read the way a browser reads a redirect
+#: target: ``http(s):`` followed by any number of ``/`` or ``\\`` (also
+#: ``https:/host`` and ``https:host``), or scheme-relative ``//host`` after
+#: ``=``, ``/``, ``?``, ``#`` or ``&`` (a redirector's ``?to=//evil.org``).
+#: The URL's own ``https://`` is matched as well.
+_URL_HOST = re.compile(r"(?i)(?:https?:[/\\]*|(?<=[=/?#&])[/\\]{2})([^/\\?#&\s]+)")
+
+#: What a browser drops from a URL before reading it: ASCII whitespace and
+#: control characters (``?to=%09//evil.org`` is ``?to=//evil.org``).
+_DROPPED_IN_URLS = re.compile(r"[\x00-\x20\x7f]")
 
 #: A domain as a list may name it: two or more labels of letters, digits,
 #: ``-`` and ``_`` (after IDNA), nothing a filter would compare literally.
@@ -247,6 +253,7 @@ def named_hosts(url) -> list[str]:
     text = str(url or "")
     for _ in range(3):
         text = urllib.parse.unquote(text)
+    text = _DROPPED_IN_URLS.sub("", text)
     return [_host(url)] + [_host("//" + netloc) for netloc in _URL_HOST.findall(text)]
 
 
@@ -481,7 +488,7 @@ def with_options(search):
     never these sites; a blocked domain stays blocked when it is also allowed,
     and a list with an unreadable entry is refused) -- and the person's
     "Deeper search" setting (``settings()["deep"]``: the engine's deeper
-    search and longer passages, and the open scholarly indexes beside it)."""
+    search, and the open scholarly indexes beside it)."""
     @functools.wraps(search)
     def run(query, *, allowed_domains=None, blocked_domains=None, **kwargs):
         include, exclude = clean_domains(allowed_domains), clean_domains(blocked_domains)

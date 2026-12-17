@@ -3,12 +3,21 @@
 A PDF -- a paper, its supporting information, a manual -- is read to text
 with ``pypdf`` where it is installed (the ``office`` extra brings it).
 Without it the PDF is refused as before, and the reason says how to get it.
+
+The PDF comes from the web, and a few kilobytes of it can name streams that
+take minutes and gigabytes to decode; pypdf bounds neither one page's work
+nor repeated references to one stream. So it is read in a child process with
+hard limits -- CPU seconds and address space set on the child, and a wall
+time after which it is killed. The pages read before a limit was reached are
+kept, and the result says the rest was too expensive to read.
 """
 
 from __future__ import annotations
 
-import io
-import time
+import json
+import os
+import subprocess
+import sys
 
 #: A PDF may be this large; a paper with its SI often passes 1 MB, and a
 #: PDF cut short cannot be read at all (its index stands at the end).
@@ -17,39 +26,103 @@ PDF_MAX_BYTES = 25_000_000
 #: Pages read from one PDF.
 PDF_MAX_PAGES = 80
 
-#: CPU seconds one PDF may take to read; the pages read by then are kept.
-PDF_MAX_CPU_S = 20.0
+#: What reading one PDF may take: CPU seconds and address space of the
+#: child (Linux), and the wall time after which it is killed (everywhere).
+PDF_MAX_CPU_S = 20
+PDF_MAX_MEMORY_MB = 512
+PDF_MAX_WALL_S = 30.0
+
+#: The child: reads the PDF from stdin and writes one JSON line per page as
+#: soon as it is read, so the pages before a limit survive the kill.
+_READER = """
+import io, json, sys
+from pypdf import PdfReader
+out = sys.stdout
+def say(**row):
+    out.write(json.dumps(row) + "\\n")
+    out.flush()
+try:
+    reader = PdfReader(io.BytesIO(sys.stdin.buffer.read()))
+    say(pages=len(reader.pages))
+    for number, page in enumerate(reader.pages[:int(sys.argv[1])], start=1):
+        say(page=number, text=(page.extract_text() or "").strip())
+except MemoryError:
+    say(error="MemoryError")
+except Exception as exc:
+    say(error=type(exc).__name__)
+"""
 
 
 def is_pdf(content_type: str, body: bytes = b"") -> bool:
     return "application/pdf" in (content_type or "").lower() or body[:5] == b"%PDF-"
 
 
+def _limit(pid: int) -> None:
+    """CPU and address-space limits on the child, before it reads the PDF."""
+    try:
+        import resource
+        resource.prlimit(pid, resource.RLIMIT_CPU, (PDF_MAX_CPU_S, PDF_MAX_CPU_S))
+        memory = PDF_MAX_MEMORY_MB * 1024 * 1024
+        resource.prlimit(pid, resource.RLIMIT_AS, (memory, memory))
+    except (ImportError, AttributeError, OSError, ValueError):
+        pass  # no prlimit here: the wall time still ends the child
+
+
+def _read_in_child(body: bytes) -> tuple[list[dict], bool]:
+    """The rows the child wrote, and whether it was stopped by a limit."""
+    proc = subprocess.Popen(
+        [sys.executable, "-I", "-c", _READER, str(PDF_MAX_PAGES)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        start_new_session=os.name == "posix")
+    # The child blocks on stdin until it gets the PDF, so the limits are in
+    # place before the first byte is parsed.
+    _limit(proc.pid)
+    try:
+        output, _ = proc.communicate(body, timeout=PDF_MAX_WALL_S)
+        stopped = proc.returncode != 0
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        output, _ = proc.communicate()
+        stopped = True
+    rows = []
+    for line in output.decode("utf-8", errors="replace").splitlines():
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            break  # the line the child was writing when it was stopped
+    if any(row.get("error") == "MemoryError" for row in rows):
+        stopped = True
+    return rows, stopped
+
+
 def pdf_text(body: bytes) -> tuple[str, str]:
     """``(text, error)`` -- one of the two is empty."""
     try:
-        from pypdf import PdfReader
+        import pypdf  # noqa: F401  (read in the child; here only: is it there)
     except Exception:
         return "", ("this is a PDF and the PDF reader (pypdf) is not installed here: "
                     'pip install "delfin-complat[office]" adds it')
-    started = time.thread_time()
-    read = 0
-    try:
-        reader = PdfReader(io.BytesIO(body))
-        pages = []
-        for number, page in enumerate(reader.pages[:PDF_MAX_PAGES], start=1):
-            if time.thread_time() - started > PDF_MAX_CPU_S:
-                break
-            words = (page.extract_text() or "").strip()
-            read = number
-            if words:
-                pages.append(f"[page {number}]\n{words}")
-    except Exception as exc:
-        return "", f"the PDF could not be read: {type(exc).__name__}"
+    rows, stopped = _read_in_child(body)
+    total = next((row["pages"] for row in rows if "pages" in row), 0)
+    read = [row for row in rows if "page" in row]
+    pages = [f"[page {row['page']}]\n{row['text']}" for row in read if row.get("text")]
+    too_much = (f"more than {PDF_MAX_CPU_S} s CPU, {PDF_MAX_MEMORY_MB} MB of memory "
+                f"or {PDF_MAX_WALL_S:.0f} s")
     if not pages:
+        if stopped:
+            return "", (f"the PDF is too expensive to read ({too_much}); "
+                        "look for an HTML version of it")
+        failed = next((row["error"] for row in rows if "error" in row), "")
+        if failed or not total:
+            return "", f"the PDF could not be read: {failed or 'no pages'}"
         return "", "the PDF holds no text layer (a scan): nothing could be read"
-    note = (f"\n[... read the first {read} of {len(reader.pages)} pages]"
-            if len(reader.pages) > read else "")
+    if stopped:
+        note = (f"\n[... read {len(read)} of {total} pages; the rest is too "
+                f"expensive to read ({too_much})]")
+    elif total > len(read):
+        note = f"\n[... read the first {len(read)} of {total} pages]"
+    else:
+        note = ""
     return "\n\n".join(pages) + note, ""
 
 
