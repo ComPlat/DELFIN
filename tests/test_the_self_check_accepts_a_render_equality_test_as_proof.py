@@ -75,17 +75,82 @@ COMMENT_ANCHOR_HELPER_SOURCE = (
     "def assert_renders_identical(**kwargs):\n"
     "    pass\n")
 
-#: A test that calls the helper: the proof of a move.
+#: A test that calls the helper: the proof of a move. `module=` names the
+#: changed dashboard module and `ref=` is the base the move is measured from.
 CALLS_IT = ("from tests.support.render_equality import "
             "assert_renders_identical\n\n\n"
             "def test_the_strip_is_the_same_after_the_move():\n"
-            "    assert_renders_identical(ref='origin/main', tree='.')\n")
+            "    assert_renders_identical(ref='origin/main', tree='.',\n"
+            "                              module='delfin.dashboard.panel')\n")
 
-#: The other public entry point, called through the module.
+#: The other public entry point, called through the module, with its result
+#: checked -- an ignored result would prove nothing.
 CALLS_RENDERS_IDENTICAL = (
     "from tests.support import render_equality\n\n\n"
     "def test_the_strip_is_the_same_after_the_move():\n"
-    "    render_equality.renders_identical(ref='origin/main', tree='.')\n")
+    "    assert render_equality.renders_identical(\n"
+    "        ref='origin/main', tree='.',\n"
+    "        module='delfin.dashboard.panel')[0]\n")
+
+#: B1: the call's result is thrown away, so a false "not identical" passes.
+IGNORES_RESULT = (
+    "from tests.support.render_equality import renders_identical\n\n\n"
+    "def test_the_strip_is_the_same_after_the_move():\n"
+    "    renders_identical(ref='origin/main', tree='.',\n"
+    "                      module='delfin.dashboard.panel')\n")
+
+#: B2: once the base carries the helper, the bundle's own rewrite is judged
+#: by the bundle's copy. This copy still passes the structural anchor check.
+REWRITTEN_HELPER_SOURCE = HELPER_SOURCE.replace(
+    "    return True, ''\n", "    return False, 'rewritten stub'\n")
+
+#: B3: a locally defined same-named function is not the imported helper.
+LOCAL_CALL = (
+    "from tests.support.render_equality import render\n\n\n"
+    "def assert_renders_identical(**kwargs):\n"
+    "    return None\n\n\n"
+    "def test_the_strip_is_the_same_after_the_move():\n"
+    "    assert_renders_identical(ref='origin/main', tree='.',\n"
+    "                              module='delfin.dashboard.panel')\n")
+
+#: B4: the call sits in a helper function the test never calls.
+UNCALLED_HELPER = (
+    "from tests.support.render_equality import assert_renders_identical\n\n\n"
+    "def compare_the_move():\n"
+    "    assert_renders_identical(ref='origin/main', tree='.',\n"
+    "                              module='delfin.dashboard.panel')\n\n\n"
+    "def test_the_strip_is_the_same_after_the_move():\n"
+    "    assert True\n")
+
+#: B4: the call sits in a skipped test, which pytest never runs.
+SKIPPED_TEST = (
+    "import pytest\n\n"
+    "from tests.support.render_equality import assert_renders_identical\n\n\n"
+    "@pytest.mark.skip(reason='not today')\n"
+    "def test_the_strip_is_the_same_after_the_move():\n"
+    "    assert_renders_identical(ref='origin/main', tree='.',\n"
+    "                              module='delfin.dashboard.panel')\n")
+
+#: B5: ref='HEAD' compares the tree with itself in a landing worktree.
+REF_IS_HEAD = (
+    "from tests.support.render_equality import assert_renders_identical\n\n\n"
+    "def test_the_strip_is_the_same_after_the_move():\n"
+    "    assert_renders_identical(ref='HEAD', tree='.',\n"
+    "                              module='delfin.dashboard.panel')\n")
+
+#: B5: module= is omitted, so the helper's default tab_settings is compared
+#: while the changed dashboard module is another one.
+DEFAULT_MODULE = (
+    "from tests.support.render_equality import assert_renders_identical\n\n\n"
+    "def test_the_strip_is_the_same_after_the_move():\n"
+    "    assert_renders_identical(ref='origin/main', tree='.')\n")
+
+#: B5: the changed UI path is under tui/, which the helper cannot render.
+TUI_CHANGE_TEST = (
+    "from tests.support.render_equality import assert_renders_identical\n\n\n"
+    "def test_the_tui_is_the_same():\n"
+    "    assert_renders_identical(ref='origin/main', tree='.',\n"
+    "                              module='delfin.dashboard.panel')\n")
 
 #: A test that only NAMES it -- in prose, never in code. Not a proof.
 MENTIONS_IT = ("def test_the_strip_is_built():\n"
@@ -157,6 +222,84 @@ def test_a_call_without_the_shipped_helper_is_not_a_proof(repo):
     describes a module that is not there -- not a proof."""
     _bundle(repo, CALLS_IT, ship_helper=False)
     assert _findings(repo), "a call to an unshipped helper was accepted"
+
+
+def test_b1_a_renders_identical_call_whose_result_is_ignored_is_not_a_proof(repo):
+    """B1: a render call whose result nobody checks proves nothing.
+
+    The attack: `renders_identical(...)` called as a bare statement -- it
+    returns `(False, why)` on a mismatch and the test still passes. Only
+    `assert_renders_identical(...)` or a checked `renders_identical(...)[0]`
+    proves the move.
+    """
+    _bundle(repo, IGNORES_RESULT, ship_helper=True)
+    assert _ui_claims_findings(repo), (
+        "an ignored renders_identical() result was accepted as proof")
+
+
+def test_b2_a_bundle_that_rewrites_a_base_helper_is_not_a_proof(repo):
+    """B2: once the base carries the helper, the bundle's rewrite is refused.
+
+    The attack: main already has an intact helper, the bundle replaces it with
+    its own copy, and the gate judges the bundle's copy. The base copy is the
+    one the move must be measured with; any bundle change to the helper path
+    is refused.
+    """
+    repo.advance_main(HELPER, HELPER_SOURCE)
+    _bundle(repo, CALLS_IT, ship_helper=True, helper=REWRITTEN_HELPER_SOURCE)
+    assert _ui_claims_findings(repo), (
+        "a bundle rewriting the base helper was accepted as proof")
+
+
+def test_b3_a_locally_defined_same_named_call_is_not_a_proof(repo):
+    """B3: a locally defined `assert_renders_identical` is not the helper's.
+
+    The attack: the file imports something from the helper module (so the
+    module import check passes) but defines and calls its own same-named
+    function; the call must be tied to the imported helper binding.
+    """
+    _bundle(repo, LOCAL_CALL, ship_helper=True)
+    assert _ui_claims_findings(repo), (
+        "a locally defined assert_renders_identical was accepted as proof")
+
+
+def test_b4_a_call_outside_a_collected_unskipped_test_is_not_a_proof(
+        tmp_path, monkeypatch):
+    """B4: the call must sit in a collected, non-skipped test function.
+
+    The attacks: the helper call is in a module-level function no test calls,
+    or in a test pytest skips -- none of those runs during the test.
+    """
+    for name, source in (("b4-uncalled", UNCALLED_HELPER),
+                         ("b4-skipped", SKIPPED_TEST)):
+        box = tmp_path / name
+        box.mkdir()
+        repo = Repo(box, monkeypatch)
+        _bundle(repo, source, ship_helper=True)
+        assert _ui_claims_findings(repo), (
+            f"a helper call in {name} was accepted as proof")
+
+
+def test_b5_the_render_call_must_name_the_base_and_a_changed_dashboard_module(
+        tmp_path, monkeypatch):
+    """B5: ref= must be the base, module= a CHANGED dashboard module.
+
+    The attacks: ref='HEAD' compares a landing worktree with itself; the
+    default module=tab_settings compares a module the bundle did not change;
+    a tui/ change is something the helper cannot render at all.
+    """
+    for name, source, changed_path in (
+            ("b5-head", REF_IS_HEAD, PANEL),
+            ("b5-default", DEFAULT_MODULE, PANEL),
+            ("b5-tui", TUI_CHANGE_TEST, "tui/app.py")):
+        box = tmp_path / name
+        box.mkdir()
+        repo = Repo(box, monkeypatch)
+        if changed_path != PANEL:
+            repo.change(changed_path, "def render_ui():\n    return 1\n")
+        _bundle(repo, source, ship_helper=True)
+        assert _ui_claims_findings(repo), (
+            f"the render call in {name} was accepted as proof")
 
 
 def test_a_helper_already_on_the_base_is_enough(repo):
@@ -343,9 +486,11 @@ def test_a_config_file_naming_the_call_is_not_a_proof(repo):
 
 
 def test_a_test_that_calls_renders_identical_proves_a_move(repo):
-    """Both helper entry points count: ``renders_identical`` too.
+    """Both helper entry points count: ``renders_identical`` too, with its
+    result checked (``assert ... [0]``).
 
-    The input that fails when the accepted-call set drops the second name.
+    The input that fails when the accepted-call set drops the second name, or
+    when a checked call is not recognised.
     """
     _bundle(repo, CALLS_RENDERS_IDENTICAL, ship_helper=True)
     assert _findings(repo) == [], _findings(repo)
