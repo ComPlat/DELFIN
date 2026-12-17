@@ -156,10 +156,11 @@ def _pin_text_expanded(values: Dict[str, str], var: str) -> str:
 def built_with(prefix: Path, name: str) -> Optional[Dict[str, str]]:
     """The pins the installer recorded when it built *name*'s environment at *prefix*
     (``conda`` and ``pip``, whitespace-normalised), or None: built before the
-    installer recorded them."""
+    installer recorded them, or the stamp is not readable text (counted as
+    unrecorded: the row is read from the archive and what is there)."""
     try:
         text = (Path(prefix) / PINS[name].get("stamp", ".delfin-pins")).read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
     out = {}
     for line in text.splitlines():

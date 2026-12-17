@@ -198,12 +198,19 @@ install_epic_mace() {
   fi
   local env_dir="${ROOT}/.mamba_env/epic_mace"
   local log_file="${LOG_DIR}/epic_mace_install.log"
+  if ! env_lock_held epic_mace; then
+    with_env_lock epic_mace epic-MACE install_epic_mace
+    return 0
+  fi
   env_recover "${env_dir}"
 
   if [ -x "${env_dir}/bin/python" ] \
       && epic_mace_python "${env_dir}/bin/python" -c "import mace" >/dev/null 2>&1 \
       && [ "${FORCE_REINSTALL}" != "1" ]; then
     log "epic-MACE: already installed (${env_dir}/bin/python)"
+    return 0
+  fi
+  if env_link_refused epic-MACE "${env_dir}"; then
     return 0
   fi
 
@@ -345,12 +352,44 @@ env_recover() {
   done
 }
 
+env_link_target() {
+  # env_link_target ENV_DIR: when ENV_DIR is a link, the directory an earlier update
+  # built beside it. Accepted only as a plain name in the same directory, named as
+  # env_build_dir names it (.<name>.env-<YYYYmmddHHMMSS>-<pid>): no '/', not '.' or
+  # '..'. Non-zero for a link to anything else -- a path, a directory of the
+  # person's own --, which nothing here replaces, sweeps beside or removes.
+  # Prints nothing and succeeds when ENV_DIR is not a link.
+  local env_dir="$1" name target stamp
+  [ -L "${env_dir}" ] || return 0
+  name="$(basename "${env_dir}")"
+  target="$(readlink "${env_dir}")" || return 1
+  case "${target}" in
+    ".${name}.env-"*) stamp="${target#".${name}.env-"}" ;;
+    *) return 1 ;;
+  esac
+  [[ "${stamp}" =~ ^[0-9]{14}-[0-9]+$ ]] || return 1
+  printf "%s\n" "${target}"
+}
+
+env_link_refused() {
+  # env_link_refused LABEL ENV_DIR: true -- said and recorded -- when ENV_DIR is a
+  # link env_link_target does not accept; the environment is then left as it is.
+  local label="$1" env_dir="$2"
+  if env_link_target "${env_dir}" >/dev/null; then
+    return 1
+  fi
+  ENV_FAILURES="${ENV_FAILURES} ${label}"
+  warn "${label}: ${env_dir} is a link to '$(readlink "${env_dir}")', not to an environment an earlier update built beside it; it is left as it is (not installed or updated). Remove the link to let DELFIN build the environment there."
+  return 0
+}
+
 env_sweep() {
-  # env_sweep ENV_DIR: what interrupted updates left beside ENV_DIR, except what it links to.
+  # env_sweep ENV_DIR: what interrupted updates left beside ENV_DIR, except what it
+  # links to. Nothing when it is a link env_link_target does not accept.
   local env_dir="$1" parent name live="" left
   parent="$(dirname "${env_dir}")"; name="$(basename "${env_dir}")"
   if [ -L "${env_dir}" ]; then
-    live="$(basename "$(readlink "${env_dir}")")"
+    live="$(env_link_target "${env_dir}")" || return 0
   fi
   for left in "${parent}/.${name}.env-"* "${parent}/.${name}.old-"* "${parent}/.${name}.link-"*; do
     if [ -e "${left}" ] || [ -L "${left}" ]; then
@@ -382,17 +421,16 @@ replace_path() {
 
 env_swap() {
   # env_swap ENV_DIR NEW_DIR: NEW_DIR becomes ENV_DIR; the environment it replaces is removed after.
-  local env_dir="$1" new="$2" parent name link old=""
+  local env_dir="$1" new="$2" parent name link old="" target
   parent="$(dirname "${env_dir}")"; name="$(basename "${env_dir}")"
+  # Only a directory an earlier update built here (a plain name beside it) is
+  # replaced and removed; a link to anything else is refused and left as it is.
+  target="$(env_link_target "${env_dir}")" || return 1
   link="${parent}/.${name}.link-$$"
   rm -f "${link}"
   ln -s "$(basename "${new}")" "${link}" || return 1
   if [ -L "${env_dir}" ]; then
-    # Only a directory an earlier update built here is removed, never the target
-    # of a link of the person's own.
-    case "$(readlink "${env_dir}")" in
-      ".${name}.env-"*) old="${parent}/$(readlink "${env_dir}")" ;;
-    esac
+    old="${parent}/${target}"
     if ! replace_path "${link}" "${env_dir}"; then
       rm -f "${link}"
       return 1
@@ -461,6 +499,68 @@ mamba_create() {
   return 0
 }
 
+# ---------------------------------------------------------------------------
+# One lock per environment: .mamba_env/.<name>.lock, the file DELFIN's installer
+# (delfin.installer.install) holds exclusively while it installs or updates an
+# environment and a build holds shared (delfin.common.external_builders.env_lock).
+# This script, run by hand, takes it too; run by DELFIN's installer it is told
+# which locks its caller holds already (DELFIN_HELD_ENV_LOCKS) and does not wait
+# on its own caller. Without flock(1) nothing is held, as before.
+
+#: The environments whose lock this run holds, besides DELFIN_HELD_ENV_LOCKS.
+ENV_LOCKS_TAKEN=""
+
+env_lock_held() {
+  # env_lock_held NAME: this run, or the process that started it, holds NAME's lock.
+  case " ${DELFIN_HELD_ENV_LOCKS:-} ${ENV_LOCKS_TAKEN} " in
+    *" $1 "*) return 0 ;;
+  esac
+  return 1
+}
+
+with_env_lock() {
+  # with_env_lock NAME LABEL COMMAND...: COMMAND holding the lock of .mamba_env/NAME
+  # exclusively. Taken at once or not at all: an environment in use (a build from
+  # it, an install or update elsewhere), or a lock file that is a link or cannot be
+  # opened, is left as it is, said and recorded.
+  local name="$1" label="$2" lock taken
+  shift 2
+  taken="${ENV_LOCKS_TAKEN}"
+  if ! have flock; then
+    ENV_LOCKS_TAKEN="${ENV_LOCKS_TAKEN} ${name}"
+    "$@"
+    ENV_LOCKS_TAKEN="${taken}"
+    return 0
+  fi
+  lock="${ROOT}/.mamba_env/.${name}.lock"
+  mkdir -p "${ROOT}/.mamba_env" 2>/dev/null || true
+  if [ -L "${lock}" ]; then
+    ENV_FAILURES="${ENV_FAILURES} ${label}"
+    warn "${label}: its lock file ${lock} is a symbolic link, not the lock DELFIN made; not installed or updated"
+    return 0
+  fi
+  if [ ! -e "${lock}" ]; then
+    (umask 077 && : >> "${lock}") 2>/dev/null || true
+  fi
+  # For reading: flock works on it, and a shared root's lock file may not be writable.
+  if ! { exec 9<"${lock}"; } 2>/dev/null; then
+    ENV_FAILURES="${ENV_FAILURES} ${label}"
+    warn "${label}: its lock file ${lock} cannot be opened; not installed or updated"
+    return 0
+  fi
+  if ! flock -n 9; then
+    exec 9<&-
+    ENV_FAILURES="${ENV_FAILURES} ${label}"
+    warn "${label}: its environment is in use (a build from it, or another install or update, is running); not installed or updated -- try again when that has finished"
+    return 0
+  fi
+  ENV_LOCKS_TAKEN="${ENV_LOCKS_TAKEN} ${name}"
+  "$@"
+  ENV_LOCKS_TAKEN="${taken}"
+  exec 9<&-
+  return 0
+}
+
 install_own_env() {
   # install_own_env SWITCH LABEL ENV_NAME MODULE "CONDA_SPECS" "PIP_DEPS" SPEC_OR_URL SHA256 [project]
   # The tool goes in with --no-deps after its exactly pinned dependencies; with a SHA256 the
@@ -477,12 +577,19 @@ install_own_env() {
   fi
   local env_dir="${ROOT}/.mamba_env/${name}"
   local log_file="${LOG_DIR}/${name}_install.log"
+  if ! env_lock_held "${name}"; then
+    with_env_lock "${name}" "${label}" install_own_env "$@"
+    return 0
+  fi
   env_recover "${env_dir}"
 
   if [ -x "${env_dir}/bin/python" ] \
       && epic_mace_python "${env_dir}/bin/python" -c "import ${module}" >/dev/null 2>&1 \
       && [ "${FORCE_REINSTALL}" != "1" ]; then
     log "${label}: already installed (${env_dir}/bin/python)"
+    return 0
+  fi
+  if env_link_refused "${label}" "${env_dir}"; then
     return 0
   fi
   local mamba
@@ -603,6 +710,11 @@ install_orca_mlips() {
 install_orca_mlips_mace() {
   if [ "${INSTALL_ORCA_MLIPS_MACE}" != "1" ]; then
     log "INSTALL_ORCA_MLIPS_MACE: skipped (INSTALL_ORCA_MLIPS_MACE=0)"
+    return 0
+  fi
+  if ! env_lock_held orca_mlips; then
+    # pip adds to the orca-mlips environment: under its lock, as an update of it
+    with_env_lock orca_mlips orca-mlips-MACE install_orca_mlips_mace
     return 0
   fi
   log "LICENCE: MACE foundation-model weights (MACE-OMOL-0, MACE-OFF, MACE-MP) are under the"
