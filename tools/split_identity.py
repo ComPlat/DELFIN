@@ -318,6 +318,9 @@ def main(argv=None) -> int:
         tmp = tempfile.mkdtemp(prefix="split_identity_")
         out = Path(tmp)
     out.mkdir(parents=True, exist_ok=True)
+    # Absolute: each build runs with its own tree as working directory, so a relative
+    # --out sent the reference arm's trace files (DELFIN_FFFREE_ISO_TRACE) nowhere.
+    out = out.resolve()
     try:
         head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(args.tree),
                               capture_output=True, text=True).stdout.strip()
