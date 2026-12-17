@@ -93,6 +93,10 @@ def build():
         value=current["ddgs"], indent=False,
         description="Keyless metasearch (DDGS: Bing, Brave, DuckDuckGo, Mojeek, "
                     "Wikipedia)", layout=widgets.Layout(width="auto"))
+    deep = widgets.Checkbox(
+        value=current["deep"], indent=False,
+        description="Deeper search: the engine's deeper mode, and Europe PMC and "
+                    "arXiv beside it (slower)", layout=widgets.Layout(width="auto"))
     save = widgets.Button(description="Save", button_style="primary", icon="save")
     test = widgets.Button(description="Test search", icon="search")
     status = widgets.HTML(_status_html())
@@ -100,7 +104,7 @@ def build():
     def _save(_b=None) -> None:
         try:
             _backends.save(backend=engine.value, searxng_url=searxng.value,
-                           ddgs=ddgs.value)
+                           ddgs=ddgs.value, deep=deep.value)
         except ValueError as exc:
             status.value = _status_html(f"not saved: {exc}", error=True)
             return
@@ -165,5 +169,5 @@ def build():
         "any engine is asked. Without a key, the keyless metasearch gives "
         "general web results; a free Tavily key gives the most reliable ones."
         "</div>")
-    return widgets.VBox([intro, engine, *key_rows, searxng, ddgs,
+    return widgets.VBox([intro, engine, *key_rows, searxng, ddgs, deep,
                          widgets.HBox([save, test]), status])

@@ -79,17 +79,20 @@ def _agent_settings() -> dict:
 
 def settings() -> dict:
     """The person's choice, from ``agent`` in the user settings:
-    ``web_search_backend``, ``searxng_url`` and ``web_metasearch`` (DDGS)."""
+    ``web_search_backend``, ``searxng_url``, ``web_metasearch`` (DDGS) and
+    ``web_search_deep`` (deeper search, with Europe PMC and arXiv)."""
     agent = _agent_settings()
     backend = str(agent.get("web_search_backend") or "auto")
     return {"backend": backend if backend in LABELS else "auto",
             "searxng_url": str(agent.get("searxng_url") or "").strip(),
-            "ddgs": bool(agent.get("web_metasearch", False))}
+            "ddgs": bool(agent.get("web_metasearch", False)),
+            "deep": bool(agent.get("web_search_deep", False))}
 
 
 def save(*, backend: str | None = None, searxng_url: str | None = None,
-         ddgs: bool | None = None) -> dict:
-    """Store the choice; an unknown backend or a non-http(s) address is refused."""
+         ddgs: bool | None = None, deep: bool | None = None) -> dict:
+    """Store the choice; an unknown backend, or a SearXNG address that is not
+    http(s) or that the outbound check refuses, is refused."""
     from delfin import user_settings
     current = user_settings.load_settings() or {}
     agent = dict(current.get("agent") or {})
@@ -101,9 +104,20 @@ def save(*, backend: str | None = None, searxng_url: str | None = None,
         url = searxng_url.strip().rstrip("/")
         if url and urllib.parse.urlparse(url).scheme not in ("http", "https"):
             raise ValueError("the SearXNG address must start with http:// or https://")
+        if url:
+            # Every search goes through the outbound address check, which
+            # refuses this host's own and private network addresses; an
+            # address it refuses would be stored and then never asked. A name
+            # that does not resolve now (offline) is stored.
+            from . import web_tools as _wt
+            refused = _wt._check_url(url + "/search")
+            if refused and not refused.startswith("DNS lookup failed"):
+                raise ValueError(f"web_search cannot reach this address: {refused}")
         agent["searxng_url"] = url
     if ddgs is not None:
         agent["web_metasearch"] = bool(ddgs)
+    if deep is not None:
+        agent["web_search_deep"] = bool(deep)
     current["agent"] = agent
     user_settings.save_settings(current)
     return settings()
@@ -165,7 +179,10 @@ def configured(choice: str | None = None) -> list[str]:
 #: Domains one search may name, allowed and blocked together.
 MAX_DOMAINS = 20
 
-_URL_HOST = re.compile(r"(?i)https?://([^/?#&\s]+)")
+#: An address inside a hit's URL: ``http(s)://host`` or scheme-relative
+#: ``//host`` after ``=``, ``/``, ``?``, ``#`` or ``&`` (a redirector's
+#: ``?to=//evil.org``); the URL's own ``https://`` is matched as well.
+_URL_HOST = re.compile(r"(?i)(?:https?:|(?<=[=/?#&]))//([^/?#&\s]+)")
 
 #: A domain as a list may name it: two or more labels of letters, digits,
 #: ``-`` and ``_`` (after IDNA), nothing a filter would compare literally.
@@ -385,9 +402,12 @@ def google_cse_search(query: str, max_results: int, timeout_s: float) -> list[di
     if not token or not cx or _dt.date.today() >= GOOGLE_ENDS:
         return []
     opts = options()
+    # The key rides in a header: a URL that carries a held credential is
+    # refused by the outbound check, and a header is not logged as a URL is.
     data = _get_json("https://www.googleapis.com/customsearch/v1?" + urllib.parse.urlencode(
-        {"key": token, "cx": cx, "q": with_sites(query, opts["include"], opts["exclude"]),
-         "num": max(1, min(int(max_results), 10))}), timeout_s)
+        {"cx": cx, "q": with_sites(query, opts["include"], opts["exclude"]),
+         "num": max(1, min(int(max_results), 10))}), timeout_s,
+        {"Accept": "application/json", "X-Goog-Api-Key": token})
     return _finish([_hit(r.get("title"), r.get("link"), r.get("snippet"), "google")
                     for r in (data.get("items") or []) if isinstance(r, dict)],
                    max_results)
@@ -444,15 +464,26 @@ def _merge_papers(hits: list[dict], papers: list[dict], max_results: int) -> lis
     return hits[:max_results - room] + papers[:room]
 
 
+def _public_words(query: str) -> str:
+    """What the scholarly indexes may be asked: ``search_sources.public_query``
+    of the question, the same decision every other source gets; ``""`` when
+    nothing public is left or the redaction could not run."""
+    from . import search_sources as _sources
+    try:
+        return _sources.public_query(query).strip()
+    except _sources.RedactionFailed:
+        return ""
+
+
 def with_options(search):
     """``web_search`` with the options an agent passes the way other agents'
-    search tools take them: ``allowed_domains`` / ``blocked_domains`` (only /
+    search tools take them -- ``allowed_domains`` / ``blocked_domains`` (only /
     never these sites; a blocked domain stays blocked when it is also allowed,
-    and a list with an unreadable entry is refused) and ``mode="extended"``
-    (go deep: the engine's deeper search and longer passages, and the open
-    scholarly indexes beside it)."""
+    and a list with an unreadable entry is refused) -- and the person's
+    "Deeper search" setting (``settings()["deep"]``: the engine's deeper
+    search and longer passages, and the open scholarly indexes beside it)."""
     @functools.wraps(search)
-    def run(query, *, allowed_domains=None, blocked_domains=None, mode="", **kwargs):
+    def run(query, *, allowed_domains=None, blocked_domains=None, **kwargs):
         include, exclude = clean_domains(allowed_domains), clean_domains(blocked_domains)
         unreadable = unreadable_domains(allowed_domains) + unreadable_domains(blocked_domains)
         if unreadable or len(include) + len(exclude) > MAX_DOMAINS:
@@ -463,7 +494,7 @@ def with_options(search):
                               "searched: " + (f"not a domain: {unreadable[:5]}" if unreadable
                               else f"more than {MAX_DOMAINS} domains")
                               + ". Name bare domains such as example.org.")}
-        deep = str(mode or "").strip().lower() in ("extended", "deep")
+        deep = bool(settings().get("deep"))
         if not (include or exclude or deep):
             return search(query, **kwargs)
         token = OPTIONS.set({"include": include, "exclude": exclude, "deep": deep})
@@ -476,10 +507,10 @@ def with_options(search):
             if deep:
                 from . import web_tools as _wt
                 left = _wt._request_timeout(kwargs.get("timeout_s", _wt._DEFAULT_TIMEOUT_S))
-                public = out.get("sent_query") or query
-                papers = scholarly_hits(public, max_results, left) if left else []
+                public = "" if out.get("error") else _public_words(query)
+                papers = scholarly_hits(public, max_results, left) if public and left else []
                 hits = _merge_papers(hits, papers, max_results)
-                out["mode"] = "extended"
+                out["deep"] = True
             out["results"], out["result_count"] = hits, len(hits)
             if include or exclude:
                 out["domains"] = {"allowed": list(include), "blocked": list(exclude)}

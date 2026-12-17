@@ -949,7 +949,7 @@ under either of them alone can listen on the host's interfaces.
   | Stack Exchange (Stack Overflow and the other SE sites) | the REDACTED ERROR TEXT when the question carries one -- a quoted message, or at most six error words -- and the redacted question otherwise. It is never asked the whole paste, and never asked at all when nothing public survives |
   | GitHub issue search | only the redacted error text, and only for a question that names a program DELFIN drives; never the question |
   | GitHub repository search | the redacted question, and only for a question that names a language, a tool or an error (a vocabulary-only query asked it for `pandas` out of "pandas groupby sum returns wrong column") |
-  | DuckDuckGo (HTML and Instant Answer), OpenAlex, Wikipedia (en/de), the search engines set up in Settings > Web search (Tavily, Google CSE, Brave, SearXNG), the `ddgs` metasearch | the question with the shape of private text removed |
+  | DuckDuckGo (HTML and Instant Answer), OpenAlex, Wikipedia (en/de), the search engines set up in Settings > Web search (Tavily, Google CSE, Brave, SearXNG), the `ddgs` metasearch, Europe PMC and arXiv when Deeper search is on | the question with the shape of private text removed |
   | the DOI resolver (Crossref) | the DOI itself, which the person typed; reached instead of a search when the question is only a DOI |
   | DELFIN's own manuals and documentation | nothing: the manuals' indexes are fetched *by the question*, and DELFIN's own docs are read from disk, never sent |
 
