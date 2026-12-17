@@ -661,7 +661,12 @@ def run_task_repeats(task: _bm.Task, arms: dict[str, Any], *,
     ``client_factory`` is the test seam of the baseline loop.
     """
     root = Path(root) if root else Path.cwd()
-    base = Path(workspace_base)
+    # Absolute, because a workspace path is handed to subprocesses that
+    # run with cwd = the workspace: a relative one (a --workspaces value
+    # like "ws") would be resolved a second time inside the child, so the
+    # grader would look for ARMS_TRANSCRIPT in ws/ws/... and report the
+    # fixture as not built.
+    base = Path(workspace_base).resolve()
     base.mkdir(parents=True, exist_ok=True)
     external: dict[str, ExternalConfig] = {}
     if config_path:
