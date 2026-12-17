@@ -74,17 +74,51 @@ RENDER_ANCHORS = ("IPY_MODEL", "get_state")
 RENDER_FUNCS = ("renders_identical", "assert_renders_identical")
 
 
+def _anchors_in_body(tree: ast.AST) -> set[str]:
+    """The anchors naming a normalisation step in *tree*'s CODE, not in prose.
+
+    A comment is not in the syntax tree at all; a docstring is a bare string
+    statement and is prose. A string the helper actually uses -- its embedded
+    probe source -- is code. So an anchor named only in a comment or docstring
+    names nothing, and a same-named stub cannot claim the normalisation by
+    describing it.
+    """
+    docstrings = {id(n.value) for n in ast.walk(tree)
+                  if isinstance(n, ast.Expr)
+                  and isinstance(n.value, ast.Constant)
+                  and isinstance(n.value.value, str)}
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            text = node.id
+        elif isinstance(node, ast.Attribute):
+            text = node.attr
+        elif (isinstance(node, ast.Constant) and isinstance(node.value, str)
+              and id(node) not in docstrings):
+            text = node.value
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                               ast.ClassDef)):
+            text = node.name
+        else:
+            continue
+        for anchor in RENDER_ANCHORS:
+            if anchor in text:
+                found.add(anchor)
+    return found
+
+
 def _helper_intact(source: str) -> bool:
     """Whether *source* is the render helper and not a same-named stub.
 
-    Fail closed: a source that does not parse, lacks a normalisation anchor,
-    or lacks either public function is not the helper.
+    Fail closed: a source that does not parse, lacks a normalisation anchor
+    in its body (comments and docstrings do not count), or lacks either public
+    function is not the helper.
     """
     try:
         tree = ast.parse(source or "")
     except SyntaxError:
         return False
-    if not all(anchor in source for anchor in RENDER_ANCHORS):
+    if not set(RENDER_ANCHORS) <= _anchors_in_body(tree):
         return False
     funcs = {n.name for n in tree.body
              if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
