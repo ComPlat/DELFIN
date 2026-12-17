@@ -1499,7 +1499,7 @@ def create_tab(ctx):
 
     def _on_login_node():
         try:
-            return _constructor_preview._on_login_node()
+            return bool(importlib.import_module("delfin.hpc_guard").on_login_node())
         except Exception:  # noqa: BLE001
             return False
 
