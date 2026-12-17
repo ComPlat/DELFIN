@@ -376,13 +376,16 @@ def _pdf_of_pages(pages) -> bytes:
     return out
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="CPU and memory limits use prlimit")
 def test_a_hostile_pdf_is_stopped_by_its_limits_and_keeps_the_pages_read(monkeypatch):
     """Page 2 names one compressed stream ten times: 3 KB that cost pypdf
     about 12 s of CPU and 300 MB when read in-process. The limits here are
-    lowered so the test is quick; they are the same mechanism."""
+    lowered so the test is quick; they are the same mechanism.
+
+    Runs on every machine: where the child gets a CPU limit (Linux) that
+    limit stops it, elsewhere the wall time does, and either way the page
+    read before the stop is kept. That the CPU and memory limits are the
+    ones set is pinned without the host by the test after this one."""
     pytest.importorskip("pypdf")
-    import resource
     import time
     heavy = b"BT /F1 12 Tf 72 720 Td (x) Tj ET\n" * 20_000
     body = _pdf_of_pages([[(b"BT /F1 12 Tf 72 720 Td (the first page) Tj ET", 1)],
@@ -390,17 +393,33 @@ def test_a_hostile_pdf_is_stopped_by_its_limits_and_keeps_the_pages_read(monkeyp
     assert len(body) < 10_000
     monkeypatch.setattr(page_text, "PDF_MAX_CPU_S", 1)
     monkeypatch.setattr(page_text, "PDF_MAX_MEMORY_MB", 200)
-    monkeypatch.setattr(page_text, "PDF_MAX_WALL_S", 10.0)
-    before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    monkeypatch.setattr(page_text, "PDF_MAX_WALL_S", 3.0)
     started = time.monotonic()
     text, error = page_text.pdf_text(body)
     took = time.monotonic() - started
-    after = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
     assert took < 8, took
-    assert after <= max(before, 200 * 1024), (before, after)  # kB
     assert not error
     assert "[page 1]\nthe first page" in text
     assert "read 1 of 2 pages; the rest is too expensive to read" in text
+
+
+def test_the_pdf_child_gets_the_cpu_and_memory_limits(monkeypatch):
+    """The limits reach the child as stated, through a stand-in for
+    ``resource`` -- so the check runs on every machine, prlimit or not."""
+    import types
+    calls = []
+    fake = types.SimpleNamespace(
+        RLIMIT_CPU="cpu", RLIMIT_AS="as",
+        prlimit=lambda pid, which, limits: calls.append((pid, which, limits)))
+    monkeypatch.setitem(sys.modules, "resource", fake)
+    monkeypatch.setattr(page_text, "PDF_MAX_CPU_S", 7)
+    monkeypatch.setattr(page_text, "PDF_MAX_MEMORY_MB", 200)
+    page_text._limit(4242)
+    memory = 200 * 1024 * 1024
+    assert calls == [(4242, "cpu", (7, 7)), (4242, "as", (memory, memory))]
+    # Without prlimit the wall time is the only limit, and _limit says nothing.
+    monkeypatch.setitem(sys.modules, "resource", types.SimpleNamespace())
+    page_text._limit(4242)
 
 
 def test_a_pdf_too_expensive_from_its_first_page_says_so(monkeypatch):
