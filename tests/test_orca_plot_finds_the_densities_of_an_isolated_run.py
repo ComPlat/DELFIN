@@ -97,3 +97,70 @@ def test_the_esp_request_reaches_the_recorded_densities(tmp_path, monkeypatch):
     finally:
         orca_plot_menu._finish_by_binary.clear()
     assert not base.parent.exists()
+
+
+def test_two_plots_of_one_gbw_share_the_densities_until_the_last_leaves(tmp_path):
+    gbw, base = _job(tmp_path)
+    info = base.with_name("initial.densitiesinfo")
+    first, second = recorded_densities_available(gbw), recorded_densities_available(gbw)
+    first.__enter__()
+    second.__enter__()
+    first.__exit__(None, None, None)  # the plot that started first ends first
+    assert info.read_bytes() == b"info"
+    second.__exit__(None, None, None)
+    assert not base.parent.exists()
+
+
+def _crafted(tmp_path: Path, recorded: str) -> Path:
+    run = tmp_path / "run"
+    run.mkdir(exist_ok=True)
+    gbw = run / "initial.gbw"
+    gbw.write_bytes(b"\x00" + recorded.encode() + b"\x00")
+    (run / "initial.densitiesinfo").write_bytes(b"info")
+    (run / "initial.densities").write_bytes(b"dens")
+    return gbw
+
+
+@pytest.mark.parametrize("recorded", [
+    "{run}/../outside/.orca_iso_x/initial",
+    "{run}/sub/../../.orca_iso_x/initial",
+    "{tmp}/elsewhere/.orca_iso_x/initial",
+])
+def test_a_recorded_path_outside_the_run_folder_is_left_alone(tmp_path, recorded):
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "elsewhere").mkdir()
+    gbw = _crafted(tmp_path, recorded.format(run=tmp_path / "run", tmp=tmp_path))
+    assert recorded_density_base(gbw) is None
+    before = sorted(str(p) for p in tmp_path.rglob("*"))
+    with recorded_densities_available(gbw):
+        assert sorted(str(p) for p in tmp_path.rglob("*")) == before
+
+
+def test_the_dashboard_plots_reach_the_recorded_densities(tmp_path):
+    """The calculations browser's MO and spin-density buttons run through
+    ``orca_plot_menu.run_plot``, as the report does."""
+    from delfin import orca_plot_menu
+
+    gbw, base = _job(tmp_path)
+    exe = tmp_path / "bin" / "orca_plot"
+    exe.parent.mkdir()
+    info = base.with_name("initial.densitiesinfo")
+    exe.write_text(
+        f"#!{sys.executable}\n"
+        "import os, sys\n"
+        f"if not os.path.exists({str(info)!r}):\n"
+        "    sys.exit(64)\n"
+        "sys.stdout.write('      11 - Generate the plot\\n      12 - exit this program\\nEnter a number: ')\n"
+        "sys.stdout.flush()\n"
+        "sys.stdin.read()\n",
+        encoding="utf-8",
+    )
+    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+    orca_plot_menu._finish_by_binary.clear()
+    try:
+        for settings in (orca_plot_menu.mo_plot_settings(5, 0),
+                         orca_plot_menu.spin_density_settings(3, 80)):
+            assert orca_plot_menu.run_plot(str(exe), gbw, settings, timeout=60).returncode == 0
+    finally:
+        orca_plot_menu._finish_by_binary.clear()
+    assert not base.parent.exists()

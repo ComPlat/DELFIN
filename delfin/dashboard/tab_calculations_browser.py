@@ -26,7 +26,7 @@ from IPython.display import HTML, clear_output, display
 
 from delfin.ensemble_nmr import CENSO_NMR_SOLVENT_CHOICES
 from delfin.dashboard.prescreen_status import prescreen_job_info
-from delfin.orca_plot_menu import mo_plot_script, spin_density_script
+from delfin.orca_plot_menu import mo_plot_settings, run_plot, spin_density_settings
 from delfin.ssh_transfer_jobs import (
     create_transfer_job,
     ensure_jobs_dir,
@@ -5484,7 +5484,7 @@ def create_tab(ctx):
                         '</span>'
                     )
 
-                    orca_input = mo_plot_script(mo_idx, spin_op, orca_plot_exe, gbw_path, env)
+                    mo_settings = mo_plot_settings(mo_idx, spin_op)
                     cubes_before = _collect_cube_files()
                     before_state = {}
                     for prev_cube in cubes_before:
@@ -5498,16 +5498,7 @@ def create_tab(ctx):
                             st_prev.st_size,
                         )
                     try:
-                        result = subprocess.run(
-                            [orca_plot_exe, gbw_path.name, '-i'],
-                            input=orca_input.encode(),
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE,
-                            cwd=str(gbw_dir),
-                            env=env,
-                            timeout=120,
-                            check=False,
-                        )
+                        result = run_plot(orca_plot_exe, gbw_path, mo_settings, env=env, timeout=120)
                     except subprocess.TimeoutExpired:
                         failures.append(f'MO {mo_idx} ({display_spin}): timeout after 120s')
                         continue
@@ -5529,16 +5520,8 @@ def create_tab(ctx):
                                 if not retry_path.exists():
                                     shutil.copy2(dens_src, retry_path)
                                     created_temp_files.append(retry_path)
-                                result = subprocess.run(
-                                    [orca_plot_exe, gbw_path.name, '-i'],
-                                    input=orca_input.encode(),
-                                    stdout=subprocess.PIPE,
-                                    stderr=subprocess.PIPE,
-                                    cwd=str(gbw_dir),
-                                    env=env,
-                                    timeout=120,
-                                    check=False,
-                                )
+                                result = run_plot(orca_plot_exe, gbw_path, mo_settings,
+                                                  env=env, timeout=120)
                                 stderr_raw = (result.stderr or result.stdout or b'').decode(errors='ignore').strip()
                             except Exception:
                                 pass
@@ -5706,25 +5689,17 @@ def create_tab(ctx):
                             pass
 
                 # Plot type 3 is "(scf) spin density"; the menu sequence is
-                # documented at delfin.orca_plot_menu.spin_density_script.
+                # documented at delfin.orca_plot_menu.spin_density_settings.
                 grid_value = calc_spin_density_grid.value
                 spin_type_candidates = [3]
                 cubes_before = {p: _cube_stamp(p) for p in gbw_dir.glob('*.cube')}
                 generated = []
                 failures = []
                 for spin_type in spin_type_candidates:
-                    orca_input = spin_density_script(spin_type, grid_value, orca_plot_exe, gbw_path, env)
                     try:
-                        result = subprocess.run(
-                            [orca_plot_exe, gbw_path.name, '-i'],
-                            input=orca_input.encode(),
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE,
-                            cwd=str(gbw_dir),
-                            env=env,
-                            timeout=120,
-                            check=False,
-                        )
+                        result = run_plot(orca_plot_exe, gbw_path,
+                                          spin_density_settings(spin_type, grid_value),
+                                          env=env, timeout=120)
                     except subprocess.TimeoutExpired:
                         failures.append(f'spin type {spin_type}: timeout after 120s')
                         continue
