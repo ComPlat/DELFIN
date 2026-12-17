@@ -247,15 +247,63 @@ _SOLVENTS = (
     "dioxane", "nitromethane", "propionitrile", "pyridine",
 )
 
-# A functional the request can name: an ORCA spelling carrying a digit, so it
-# cannot be confused with an ordinary word ("with D4", "at 298 K").
-_FUNCTIONAL_RE = re.compile(
-    r"\b((?:w?B97\w*|B3LYP|PBE0|PBE|TPSS\w*|M06\w*|M0[56]\w*|CAM-B3LYP|"
-    r"LC-\w+|BP86|BLYP|PBEH-3c|B97\w*|r2SCAN\w*|DSD\w*|B2PLYP\w*|PW6B95\w*))"
-    r"(/\s*|$|,|\))", re.IGNORECASE)
-_BASIS_RE = re.compile(
-    r"\b((?:ma-|maug-)?(?:def2|cc-p|aug-cc-p)[-\w]*|x2c-[-\w]+|SARC-[-\w]+)\b",
-    re.IGNORECASE)
+# A level of theory the request can name. The vocabulary is DELFIN's own
+# validated list (``delfin.common.control_validator.ORCA_FUNCTIONALS`` /
+# ``ORCA_BASIS_SETS``) and the spelling is resolved by DELFIN's own
+# ``_resolve_functional_name``, never by a pattern written here: a
+# hand-written alternation missed every spelling it did not happen to list
+# ("at B3LYP in water", "with CAM-B3LYP", "at PBEH-3c" all fell through to
+# the default functional), and a name DELFIN accepts but this file does not
+# know is a level of theory the specialist cannot honour.
+#
+# Matching is token-wise on whole words, deliberately: a substring search over
+# the functional list would read "Optimise the molecule" as the functional
+# "PBE"-family names it merely contains, and a wrong functional in a CONTROL
+# that validates is exactly the defect this path exists to prevent.
+_WORD_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9()\-+*,/_]*")
+
+
+def _level_of_theory(request: str) -> tuple[Optional[str], Optional[str]]:
+    """(functional, main_basisset) exactly as the request states them.
+
+    A name is only returned when the request names it as a whole word AND
+    DELFIN's own validator accepts it, so the drafted CONTROL can carry it
+    without a later error. Nothing is guessed: a request that names no level
+    of theory returns ``(None, None)`` and the caller keeps DELFIN's default.
+    """
+    from delfin.common.control_validator import (
+        _resolve_functional_name,
+        ORCA_BASIS_SETS,
+    )
+
+    # CANONICAL spelling -> the name, so "PBEH-3c" and "PBEh-3c" are one entry.
+    funct_of: Dict[str, str] = {}
+    for name in _functional_vocabulary():
+        canonical = _resolve_functional_name(name)
+        if canonical:
+            funct_of.setdefault(canonical.lower(), canonical)
+    # Auxiliary-basis names ("def2/J", "def2-TZVP/C") are never a main basis;
+    # ORCA_BASIS_SETS carries both families, the slash tells them apart.
+    basis_of = {b.lower(): b for b in ORCA_BASIS_SETS if "/" not in b}
+
+    functional: Optional[str] = None
+    basis: Optional[str] = None
+    for token in _WORD_RE.findall(request):
+        # "B3LYP/def2-TZVP" is one token: the slash separates the two halves.
+        for piece in [token, *token.split("/")]:
+            low = piece.lower().rstrip(",;")
+            if functional is None and low in funct_of:
+                functional = funct_of[low]
+            if basis is None and low in basis_of:
+                basis = basis_of[low]
+    return functional, basis
+
+
+def _functional_vocabulary() -> tuple:
+    """DELFIN's curated ORCA functional list (imported, never copied)."""
+    from delfin.common.control_validator import ORCA_FUNCTIONALS
+
+    return ORCA_FUNCTIONALS
 
 _TADF_MARKERS = ("tadf", "delta e_st", "delta e st", "δe_st", "δest", "s1-t1")
 _IMAG_MARKERS = ("imaginary", "saddle")
@@ -319,12 +367,11 @@ def _control_values(request: str, spec: Dict[str, Any]) -> Dict[str, Any]:
         values["solvent"] = ""      # the documented way to say gas phase
 
     # Level of theory, only when the request names one.
-    m = _FUNCTIONAL_RE.search(request)
-    if m:
-        values["functional"] = m.group(1)
-    m = _BASIS_RE.search(request)
-    if m:
-        values["main_basisset"] = m.group(1)
+    functional, basis = _level_of_theory(request)
+    if functional:
+        values["functional"] = functional
+    if basis:
+        values["main_basisset"] = basis
 
     # Workflow engine: the spin question is OCCUPIER's; a redox series is
     # OCCUPIER's when a transition metal carries the spin, classic otherwise.
