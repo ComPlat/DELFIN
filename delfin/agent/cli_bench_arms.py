@@ -64,7 +64,7 @@ def configure_parser(arms_parser: argparse.ArgumentParser
             "tool loop on DELFIN's provider path."))
     run.add_argument("--suite", action="append", default=[],
                      help="Task-set YAML file (repeatable). Default: the "
-                          "shipped neutral set, pack/benchmark/"
+                          "shipped neutral set, pack/benchmark/arms/"
                           "tasks_arms.yaml")
     run.add_argument("--task", action="append", default=[],
                      help="Task ids or globs within the set (repeatable, "
@@ -86,6 +86,15 @@ def configure_parser(arms_parser: argparse.ArgumentParser
     run.add_argument("--workspaces", default="",
                      help="Scratch root for per-attempt workspaces "
                           "(default: a fresh temporary directory)")
+    run.add_argument("--model", default="",
+                     help="Model id the baseline arm runs on (the same "
+                          "endpoint as the external arm's config names)")
+    run.add_argument("--provider", default="",
+                     help="Provider for the baseline arm (DELFIN's own "
+                          "provider path, as `bench run --provider`)")
+    run.add_argument("--backend", default="api",
+                     choices=["api", "cli"],
+                     help="Backend for the baseline arm (default: api)")
     run.add_argument("--json", action="store_true",
                      help="Print the per-(arm,task) summary as JSON")
     run.set_defaults(bench_action="arms-run")
@@ -185,7 +194,8 @@ def _run(_arms, args: argparse.Namespace) -> int:
             print(f"arms not in the local config {config_path}: "
                   + ", ".join(unknown), file=sys.stderr)
             return 2
-    arms_map = {a: (external[a].model if a in external else a)
+    arms_map = {a: (external[a].model if a in external
+                    else (args.model or a))
                 for a in arm_names}
 
     out_path = Path(args.out) if args.out else \
@@ -196,7 +206,8 @@ def _run(_arms, args: argparse.Namespace) -> int:
     rows = _arms.run_arms_suite(
         tasks, arms_map, config_path="" if not external else config_path,
         root=Path.cwd(), workspace_base=ws_root,
-        repeats=max(1, int(args.repeats)))
+        repeats=max(1, int(args.repeats)),
+        provider=args.provider, backend=args.backend)
     written = _arms.write_rows(rows, out_path)
     summary = _arms.arm_summary(rows)
     if args.json:

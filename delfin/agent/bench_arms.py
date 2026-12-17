@@ -294,13 +294,17 @@ def _child_env() -> dict:
     delfin.agent.scrub's allow-list (no provider keys, no user secrets),
     with the scratch variables pointed at the process temp dir. An
     agent-under-test must never inherit the key of the endpoint the
-    baseline arm runs on.
+    baseline arm runs on. Refuses when the scrubber cannot run: an empty
+    environment would fail the arm for the harness's reason, and falling
+    back to the parent environment would hand out the keys it exists to
+    withhold.
     """
     from . import scrub as _scrub
     try:
         return _scrub.scrubbed_child_env(lambda: str(Path(os.getcwd())))
-    except Exception:
-        return {}
+    except Exception as exc:
+        raise RuntimeError(
+            f"could not build the scrubbed arm environment: {exc}") from exc
 
 
 # ---------------------------------------------------------------------------
@@ -366,15 +370,15 @@ def run_external_arm(task: _bm.Task, cfg: ExternalConfig, *,
     attempt gets.
     """
     started = time.monotonic()
-    env = _child_env()
-    env[PROMPT_ENV] = task.prompt
-    env[WORKSPACE_ENV] = str(workspace)
-    env[TASK_ID_ENV] = task.id
     tp = transcript_path or (workspace / ".arm_transcript.jsonl")
-    env[TRANSCRIPT_ENV] = str(tp)
     timed_out = False
     exit_code: Optional[int] = None
     try:
+        env = _child_env()
+        env[PROMPT_ENV] = task.prompt
+        env[WORKSPACE_ENV] = str(workspace)
+        env[TASK_ID_ENV] = task.id
+        env[TRANSCRIPT_ENV] = str(tp)
         proc = subprocess.run(
             cfg.command, shell=True, cwd=str(workspace), env=env,
             capture_output=True, text=True,
@@ -471,8 +475,8 @@ def _execute_baseline_action(action: dict, workspace: Path) -> str:
             raise ValueError(f"path escapes the workspace: {p}")
         return cand
     if verb == "bash":
-        env = _child_env()
         try:
+            env = _child_env()
             proc = subprocess.run(payload, shell=True, cwd=str(ws), env=env,
                                   capture_output=True, text=True, timeout=60)
             return ((proc.stdout or "") + (proc.stderr or ""))[:20_000]
@@ -640,7 +644,9 @@ def run_task_repeats(task: _bm.Task, arms: dict[str, Any], *,
                      workspace_base: Path | str,
                      repeats: int = 1,
                      client_factory: Optional[Callable[..., Any]] = None,
-                     on_row: Optional[Callable[[ArmRow], None]] = None
+                     on_row: Optional[Callable[[ArmRow], None]] = None,
+                     provider: str = "",
+                     backend: str = "api"
                      ) -> list[ArmRow]:
     """Run ``task`` under every named arm for ``repeats`` attempts.
 
@@ -686,6 +692,8 @@ def run_task_repeats(task: _bm.Task, arms: dict[str, Any], *,
                     res = run_baseline_arm(
                         task,
                         BaselineConfig(model=model_label,
+                                       provider=provider,
+                                       backend=backend,
                                        client_factory=client_factory),
                         workspace=ws, root=root)
             if not isinstance(res, _bm.BenchmarkResult):
@@ -711,7 +719,9 @@ def run_arms_suite(tasks: Iterable[_bm.Task], arms: dict[str, Any], *,
                    workspace_base: Path | str,
                    repeats: int = 1,
                    client_factory: Optional[Callable[..., Any]] = None,
-                   on_row: Optional[Callable[[ArmRow], None]] = None
+                   on_row: Optional[Callable[[ArmRow], None]] = None,
+                   provider: str = "",
+                   backend: str = "api"
                    ) -> list[ArmRow]:
     """Every task under every arm; the rows are the product."""
     out: list[ArmRow] = []
@@ -719,7 +729,8 @@ def run_arms_suite(tasks: Iterable[_bm.Task], arms: dict[str, Any], *,
         out.extend(run_task_repeats(
             t, arms, config_path=config_path, root=root,
             workspace_base=Path(workspace_base),
-            repeats=repeats, client_factory=client_factory, on_row=on_row))
+            repeats=repeats, client_factory=client_factory, on_row=on_row,
+            provider=provider, backend=backend))
     return out
 
 

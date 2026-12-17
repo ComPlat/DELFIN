@@ -164,7 +164,7 @@ tasks:
   setup: arms_fixture_repo.py
   verify: arms_source_accept.py
   expected_values:
-  - {value: 2.049, label: dipole_Debye, tolerance: 0.15, against: text}
+  - {value: 1.966, label: dipole_Debye, tolerance: 0.15, against: text}
   max_duration_s: 600
   max_cost_usd: 0.50
   max_tool_calls: 12
