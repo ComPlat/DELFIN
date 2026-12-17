@@ -1498,10 +1498,8 @@ def create_tab(ctx):
             _submit_form.preview_tool(build_method.value), coords_widget.value)
 
     def _on_login_node():
-        # The question the build itself asks (structure_editor.login_node_shapes).
         try:
-            from delfin import hpc_guard
-            return bool(hpc_guard.on_login_node())
+            return bool(importlib.import_module("delfin.hpc_guard").on_login_node())
         except Exception:  # noqa: BLE001
             return False
 
