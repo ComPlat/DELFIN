@@ -3,6 +3,15 @@
 
 No DELFIN source files or existing clustering methods are modified.
 Python stdlib only; assumes UC3 Slurm, an xTB binary with --gxtb, and ORCA 6.1.1.
+
+The ORCA single points take their implicit solvent from the GOAT input that
+produced the ensemble (CPCM(<name>) in the `!` line), read with
+DELFIN's delfin.analysis_tools.goat_solvent. A gas-phase GOAT run gives gas
+phase single points. g-xTB stays in the gas phase (--gxtb --opt): its --alpb
+and --gbsa fail for the solvents tested, --cpcmx is ignored, and --cosmo
+lifts neutral molecules while lowering acetonitrile (measured with g-xTB
+v2.0.1), so solvent in the g-xTB step would distort the ranking.
+Only `prepare` imports DELFIN; submit/report/_validate-* stay stdlib-only.
 """
 from __future__ import annotations
 
@@ -22,7 +31,9 @@ import sys
 EH_TO_KCAL = 627.509474
 DEFAULT_GXTB = Path.home() / "software/gxtb-v2.0.1/xtb-6.7.1/bin/xtb"
 DEFAULT_ORCA = Path.home() / "software/orca_6_1_1_linux_x86-64_shared_openmpi418_avx2/orca"
-METHOD = "! wB97X-D4 def2-TZVP RIJCOSX def2/J CPCM(dichloromethane) TightSCF"
+METHOD_BASE = "! wB97X-D4 def2-TZVP RIJCOSX def2/J {solvent}TightSCF"
+GXTB_MODEL = "--gxtb --opt (gas phase; g-xTB v2.0.1 ALPB/GBSA fail for these " \
+    "solvents, CPCMX is ignored, COSMO shifts neutral molecules up)"
 G_CONVERGED = re.compile(r"GEOMETRY OPTIMIZATION CONVERGED", re.I)
 G_TERMINATED = re.compile(r"normal termination of xtb", re.I)
 SP_ENERGY = re.compile(r"FINAL SINGLE POINT ENERGY\s+(-?\d+\.\d+(?:[Ee][+-]?\d+)?)")
@@ -130,10 +141,57 @@ def gxtb_capable(path: str):
         die(f"{path} does not support --gxtb")
 
 
+def _solvent_module():
+    """Import delfin.analysis_tools.goat_solvent from THIS checkout first.
+
+    The script is copied into run folders and run with plain python3, and the
+    installed delfin may be another checkout, so the checkout of this file is
+    put in front of sys.path before the first delfin import."""
+    root = _repo_root()
+    if (root / "delfin" / "analysis_tools" / "goat_solvent.py").is_file():
+        root_s = str(root)
+        if sys.path[:1] != [root_s]:
+            sys.path.insert(0, root_s)
+    try:
+        from delfin.analysis_tools import goat_solvent as gs
+    except Exception as e:
+        die("prepare needs the DELFIN Python (delfin.analysis_tools.goat_solvent "
+            f"not importable: {e}). submit/report/_validate-* work without it.")
+    return gs
+
+
+def _sp_method(goat_solvent: str | None) -> tuple[str, str]:
+    """(sp_method `!` line, sp_solvent label) for the ORCA CPCM name.
+
+    goat_solvent is the ORCA solvent name already translated by
+    goat_solvent.py; None means gas phase."""
+    if goat_solvent is None:
+        return METHOD_BASE.format(solvent=""), "gas phase"
+    name = str(goat_solvent).strip()
+    return METHOD_BASE.format(solvent=f"CPCM({name}) "), f"CPCM({name})"
+
+
+def _solvent_line(sp_solvent: str, sol) -> str:
+    """One summary line for stdout and README.txt of the run."""
+    line = (f"Solvent: {sp_solvent} for the single points, "
+            f"from {Path(sol.source_file).name} "
+            f"(GOAT: {sol.goat_solvation}); g-xTB in the gas phase.")
+    if sol.note:
+        line += f" Note: {sol.note}"
+    return line
+
+
 def prepare(args):
     source = Path(args.ensemble).expanduser().resolve()
     if not source.is_file():
         die(f"No input file: {source}")
+    gs = _solvent_module()
+    try:
+        sol = gs.read_goat_solvent(source)
+    except gs.GoatSolventError as e:
+        die(f"Cannot read the GOAT solvent: {e}")
+    method, sp_solvent = _sp_method(sol.orca_solvent)
+    solvent_line = _solvent_line(sp_solvent, sol)
     frames = read_ensemble(source)
     gx = check_exe(args.gxtb, "g-xTB")
     gxtb_capable(gx)
@@ -149,6 +207,7 @@ def prepare(args):
     root.mkdir(parents=True)
     (root / "logs").mkdir()
     (root / "original.finalensemble.xyz").write_bytes(source.read_bytes())
+    shutil.copyfile(sol.input_path, root / "goat_input.inp")
     (root / "prescreen.py").write_bytes(Path(__file__).read_bytes())
     for name in ("run_gxtb.sbatch", "run_sp.sbatch", "collect.sbatch"):
         template = Path(__file__).with_name(name)
@@ -166,9 +225,17 @@ def prepare(args):
         "multiplicity": args.multiplicity,
         "gxtb_binary": gx,
         "orca_binary": orca,
-        "gxtb_model": "--gxtb --opt (gas phase)",
-        "sp_method": METHOD,
-        "sp_solvent": "CPCM(dichloromethane)",
+        "gxtb_model": GXTB_MODEL,
+        "sp_method": method,
+        "sp_solvent": sp_solvent,
+        "solvent_source": {
+            "goat_input": str(sol.input_path),
+            "goat_input_sha256": hashlib.sha256(sol.input_path.read_bytes()).hexdigest(),
+            "goat_solvation": sol.goat_solvation,
+            "source": sol.source,
+            "source_file": str(sol.source_file),
+            "note": sol.note,
+        },
         "sp_optimize": False,
         "sp_freq": False,
         "partition": args.partition or "auto",
@@ -189,7 +256,7 @@ def prepare(args):
             s.mkdir(parents=True)
             (g / "start.xyz").write_text(xyz_string(frame))
             (s / "job.inp").write_text(
-                f"{METHOD}\n\n%pal\n  nprocs 8\nend\n\n"
+                f"{method}\n\n%pal\n  nprocs 8\nend\n\n"
                 "%maxcore 4000\n\n%scf\n  MaxIter 300\nend\n\n"
                 f"* xyzfile {args.charge} {args.multiplicity} start.xyz\n"
             )
@@ -204,8 +271,10 @@ def prepare(args):
         f"source={source}\n"
         "Submit: python3 prescreen.py submit --run-dir .\n"
         "Report: python3 prescreen.py report --run-dir .\n"
+        f"{solvent_line}\n"
         "No geometry clustering/selection is performed.\n"
     )
+    print(solvent_line)
     print(f"Prepared {n} conformers at {root}")
     print("No files in the source folder were modified.")
     if args.submit:
@@ -223,9 +292,9 @@ FALLBACK_PARTITION = "cpu"
 
 
 def _repo_root() -> Path:
-    """The DELFIN checkout that holds delfin/slurm_submit.py: three levels
-    above this file (analysis_tools/pre_gxtb_sp_workflow/prescreen.py)."""
-    return Path(__file__).resolve().parent.parent.parent
+    """The DELFIN checkout that holds delfin/slurm_submit.py: four levels
+    above this file (delfin/analysis_tools/pre_gxtb_sp_workflow/prescreen.py)."""
+    return Path(__file__).resolve().parents[3]
 
 
 def _probe_choice(stage_script: Path, job_dir: Path,
@@ -453,6 +522,10 @@ def report(args):
     summary = {"frames": n, "gxtb_valid": sum(r["gxtb_valid"] for r in rows),
                "sp_valid": len(good), "sp_failed": n - len(good),
                "lowest_sp_index": good[0][0] if good else None,
+               "sp_method": st.get("sp_method"),
+               "sp_solvent": st.get("sp_solvent"),
+               "gxtb_model": st.get("gxtb_model"),
+               "solvent_source": st.get("solvent_source"),
                "result_files": ["single_point_energies.csv", "per_conformer_status.csv",
                                 "gxtb_geometries_sorted_by_dft_sp.xyz"]}
     (target / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")

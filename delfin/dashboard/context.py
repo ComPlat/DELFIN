@@ -101,7 +101,6 @@ class DashboardContext:
 
     # Templates
     default_control: str = ''
-    only_goat_template: str = ''
 
     def add_init_js(self, script):
         """Register startup JavaScript for a tab.
