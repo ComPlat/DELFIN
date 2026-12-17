@@ -431,6 +431,60 @@ def test_a_lock_file_that_is_a_symbolic_link_is_refused(tmp_path, managed, monke
     assert not pointed_at.exists()
 
 
+# ---- B2: only a directory an earlier update built is ever removed -----------------
+
+@pytest.mark.parametrize("target", [".rxembed.env-1/../../../victim", "VICTIM"])
+def test_an_environment_linked_anywhere_else_is_left_untouched(tmp_path, stand_ins, target):
+    """.mamba_env/rxembed a link whose target is not a plain .rxembed.env-STAMP-PID
+    beside it: no update replaces it, sweeps beside it or removes what it names."""
+    root = tmp_path / "ai_tools"
+    victim = _old_env(tmp_path / "victim_root").rename(tmp_path / "victim")
+    mamba_env = root / ".mamba_env"
+    leftover = mamba_env / ".rxembed.env-1"
+    (leftover / "keep").mkdir(parents=True)
+    env_dir = mamba_env / "rxembed"
+    env_dir.symlink_to(str(victim) if target == "VICTIM" else target)
+    assert (env_dir / "old-env").is_file()                 # the link names a working environment
+    link = os.readlink(env_dir)
+
+    done = _script(tmp_path, stand_ins, root, "ok")
+
+    assert done.returncode != 0
+    assert "left as it is" in done.stderr, done.stderr[-2000:]
+    assert os.readlink(env_dir) == link
+    assert (victim / "old-env").is_file() and (leftover / "keep").is_dir()
+    calls = tmp_path / "calls.log"
+    assert not calls.exists() or "create" not in calls.read_text()
+
+
+# ---- the installer script run by hand takes the same lock -------------------------
+
+def test_the_script_run_by_hand_takes_the_environments_lock(tmp_path, stand_ins, managed):
+    """bash install_ai_tools.sh started by hand while a build runs from rxembed (or
+    DELFIN updates it) leaves that environment alone; DELFIN's installer, which
+    holds the lock already, says so (DELFIN_HELD_ENV_LOCKS) and is not refused."""
+    root = managed.parent.parent
+    proc, release = _hold(tmp_path, "shared")
+    try:
+        done = _script(tmp_path, stand_ins, root, "ok")
+        assert done.returncode != 0
+        assert "in use" in done.stderr, done.stderr[-2000:]
+        assert (managed / "old-env").is_file() and not managed.is_symlink()
+    finally:
+        _let_go(proc, release)
+
+    proc, release = _hold(tmp_path, "exclusive")
+    try:
+        done = _script(tmp_path, stand_ins, root, "ok", DELFIN_HELD_ENV_LOCKS="rxembed")
+        assert done.returncode == 0, done.stderr[-2000:]
+        assert managed.is_symlink() and (managed / "new-env").is_file()
+    finally:
+        _let_go(proc, release)
+
+    done = _script(tmp_path, stand_ins, root, "ok")           # nobody holds it: runs
+    assert done.returncode == 0, done.stderr[-2000:]
+
+
 # ---- the build worker asks for everything a build imports ------------------------
 
 def test_the_worker_calls_a_tool_missing_a_dependency_not_installed(tmp_path, monkeypatch):
