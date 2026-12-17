@@ -60,7 +60,10 @@ class Tool:
     ``own_env`` names the :mod:`delfin.common.external_builders` tool (or program) whose
     interpreter the package lives in, for a tool that cannot live in DELFIN's
     own environment (epic-MACE needs Python 3.7): its installer builds that
-    environment, and ``modules`` are looked for there, not here.
+    environment, and ``modules`` are looked for there, not here: every one of
+    them (a dotted one by its file), the first being what a build imports,
+    which a repair imports. MeCoBi's own package sat there without stk and
+    counted as installed while every build failed on importing it.
     ``dist`` is the distribution that proves the tool is in that environment
     when it is not the environment's own (an extra stack added to an
     environment that already exists, like orca-mlips' MACE). ``notice`` is
@@ -170,8 +173,11 @@ TOOLS: Tuple[Tool, ...] = (
          own_env="metallogen"),
     # MeCoBi (MIT, v0.1.1, pinned commit 1e6b047ec3db), in an environment of its own
     # (micromamba); its GFN2-xTB relaxation needs xtb beside its interpreter.
-    Tool("mecobi", "ai", "MeCoBi", switch="INSTALL_MECOBI", modules=("mecobi",),
-         own_env="mecobi"),
+    # Found by what a build imports (smiles_tools.run_mecobi: mecobi.pipeline,
+    # which imports stk, whose MCHammer optimiser imports mchammer) and the
+    # torch of its ligand perception; "mecobi" alone was there without them.
+    Tool("mecobi", "ai", "MeCoBi", switch="INSTALL_MECOBI",
+         modules=("mecobi.pipeline", "stk", "mchammer", "torch"), own_env="mecobi"),
     # orca-mlips, the ProgExt program of ORCA's ExtOpt (MLIP GOAT / Opt), in an
     # environment of its own (micromamba): a CUDA build of PyTorch and the
     # aimnet2 (MIT) and orb (Apache-2.0) plugins, whose pins DELFIN's own
@@ -632,7 +638,8 @@ def _own_env_has(tool: Tool, python: str) -> bool:
 
     By its distribution metadata when the environment's entry names the
     distribution (``dist``: orca-mlips, whose package is not named like it),
-    else by the module's files. Read from disk; that interpreter is not run.
+    else by the files of every one of its modules. Read from disk; that
+    interpreter is not run.
     """
     prefix = Path(python).resolve().parent.parent
     from delfin.common import external_builders
@@ -658,11 +665,12 @@ def _own_env_has(tool: Tool, python: str) -> bool:
                    for name in names):
                 return True
         return False
-    for module in tool.modules:
-        for site in prefix.glob("lib/python*/site-packages"):
-            if (site / module / "__init__.py").is_file() or (site / f"{module}.py").is_file():
-                return True
-    return False
+    def on_disk(site: Path, module: str) -> bool:
+        path = site.joinpath(*module.split("."))
+        return (path / "__init__.py").is_file() or path.with_name(path.name + ".py").is_file()
+
+    return any(tool.modules and all(on_disk(site, module) for module in tool.modules)
+               for site in prefix.glob("lib/python*/site-packages"))
 
 
 def _probe_name(tool: Tool) -> str:

@@ -1131,22 +1131,36 @@ If MANTA's refinement already produced a GOAT-optimised winner, the separate
 
 ### In the dashboard
 
-| Button | What it does | Best for |
-|--------|--------------|----------|
-| `CONVERT SMILES` | Isomer and conformer search (RDKit; deterministic by default) | Thorough exploration |
-| `QUICK CONVERT SMILES` | One conformer | Quick previews |
-| `CONVERT SMILES + UFF` | The same search with force-field refinement | Refined geometries |
-| `MANTA` | The isomer–conformer ensemble, ranked by GFN2 energy, with isomer navigation in the viewer | Metal complexes |
-| `BUILD COMPLEX` | Stepwise assembly with ORCA's `%DOCKER` | Metal complexes (submitted as a job) |
-| `ARCHITECTOR` | Every isomer Architector builds, lowest energy first, with isomer navigation | Metal complexes |
-| `MOLSIMPLIFY` | One molSimplify structure per geometry of the coordination number | Metal complexes |
-| `MACE` | Every epic-MACE stereomer of every geometry that fits the donor sites, ten conformers each, geometry by geometry, lowest energy first | Metal complexes, hapto ligands |
-| `SUBMIT GUPPY` | MANTA's sampling funnel as a submitted job | Robust start structures |
-| `WEDDELL CHECK` | The WEDDELL judge on the structure on screen (realism score, findings with the atoms named) and, for a built ensemble with a SMILES, the isomers built vs. the Pólya count; read-only ([delfin/weddell/README.md](../delfin/weddell/README.md#in-the-dashboard-and-for-the-agent)) | Checking any built or loaded structure |
+The Submit tab builds the 3D structure in its step ② with one **Method** dropdown and one
+**BUILD** button; only the settings of the chosen method are shown (MANTA's Quality and Max
+isomers, the rest folded under *More MANTA settings*).
 
-`CONVERT SMILES` through `MANTA`, `ARCHITECTOR`, `MOLSIMPLIFY` and `MACE` live in the structure
-editor, which the Submit and ORCA Builder tabs both embed (in the ORCA Builder every
-frame becomes a named block); `BUILD COMPLEX` and `SUBMIT GUPPY` belong to the Submit tab.
+| Method | What it does | Best for |
+|--------|--------------|----------|
+| Quick | One conformer | Quick previews |
+| Convert | Isomer and conformer search (RDKit; deterministic by default) | Thorough exploration |
+| Convert + UFF | The same search with force-field refinement | Refined geometries |
+| MANTA | The isomer–conformer ensemble, with isomer navigation in the viewer | Metal complexes |
+| Architector | Every isomer Architector builds, lowest energy first, with isomer navigation | Metal complexes |
+| molSimplify | One molSimplify structure per geometry of the coordination number | Metal complexes |
+| MACE | Every epic-MACE stereomer of every geometry that fits the donor sites, ten conformers each, geometry by geometry, lowest energy first | Metal complexes, hapto ligands |
+| rxembed, Molassembler, MetalloGen, MeCoBi | Every frame the tool returns, with isomer navigation | Metal complexes |
+
+On a login node the metal-complex constructors offer **Build it in the job**: it sets
+`smiles_converter` in the CONTROL to the chosen method, and the submitted job builds the
+SMILES itself on the cluster.
+
+**WEDDELL** appears under the build as soon as a structure is on screen. `WEDDELL CHECK`
+judges it (read-only; [delfin/weddell/README.md](../delfin/weddell/README.md#in-the-dashboard-and-for-the-agent)):
+the verdict in words (no problems, advisories, hard problems), the score (lower is better)
+and the findings -- pointing at a finding marks its atoms in the viewer. With a built
+ensemble, *Frames: All frames* judges every frame and **SORT FRAMES** puts them in order,
+most realistic first (fewest hard findings, then the lowest score), so the isomer stepper
+starts on the best one. The judge configuration and a SMILES of your own are under *Judge
+options*.
+
+The methods live in the structure editor, which the Submit and ORCA Builder tabs both embed
+(in the ORCA Builder every frame becomes a named block).
 
 Batch construction of many SMILES with any of these builders (`delfin cluster`, Slurm array or workstation, resumable, one archive): [CONSTRUCTION_BATCH.md](CONSTRUCTION_BATCH.md). The **Batch builds** tab does the same (off by default; switch it on in Settings > Dashboard Tabs): choose Builder and Mode, optionally a Run name (empty = automatic) and a list file (empty = the tab's list field), then Prepare (a one-line summary with molecules, shards, cost and wall time), Submit, Status/Refresh (one progress line per set) and Collect (where the archive is, how many molecules have frames); the rarely needed options are under Advanced, each with its default shown.
 
@@ -1206,7 +1220,7 @@ delfin-voila --port 9000 --dark
 
 | Tab | Purpose |
 |-----|---------|
-| **Submit Job** | SMILES/XYZ input, 3D preview, SMILES conversion buttons, job submission |
+| **Submit Job** | Four steps: ① the molecule (job name suggested from its formula; SMILES, Draw or Batch), ② its 3D structure (one method, one BUILD; WEDDELL), ③ CONTROL.txt (checked while you type), ④ the run (DELFIN workflow, global optimisation only or Fukui indices; PAL, MaxCore, time limit; VALIDATE and SUBMIT, which checks first) |
 | **Recalc** | Edit and resubmit existing CONTROL.txt (smart recalc: what the edit changes is computed) |
 | **ORCA Builder** | Interactive ORCA input generation with geometry preview |
 | **TURBOMOLE Builder** | Turbomole define workflow (SLURM backends) |
@@ -2845,7 +2859,7 @@ delfin --define          # writes a CONTROL.txt template; an existing input.txt 
 `charge`, `solvent`, `method` and `smiles_converter` before running `delfin`, or the
 run stops with `Missing required CONTROL values for: …`.
 
-In the dashboard: Submit → paste the SMILES → `QUICK CONVERT SMILES`.
+In the dashboard: Submit → paste the SMILES → Method *Quick* → `BUILD`.
 
 ### Build metal complex from SMILES
 
