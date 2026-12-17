@@ -119,9 +119,14 @@ def test_with_a_mapping_for_the_runs_repository_every_probe_gets_the_variables(w
             assert not any(k.startswith("SQC_") for k in (c["kw"].get(where) or {})), where
 
 
-def test_a_mapping_and_a_run_with_no_repository_refuses_the_probe(world):
+def test_a_mapping_and_a_run_with_no_repository_refuses_the_probe(world, monkeypatch):
     _map(world, {"SQC_MODE": "fast"})
     del world["state"]["repo"]
+    # ``realrun.run`` reads a state without a repository as the current
+    # directory; the test's own repository stands in for it, so the commits
+    # resolve on every checkout (a CI clone has no local ``main``) and the
+    # refusal measured is the probe's.
+    monkeypatch.chdir(world["repo"])
     rows = realrun.run(RUN, TID)["rows"]
     assert len(rows) == 2
     for r in rows:
