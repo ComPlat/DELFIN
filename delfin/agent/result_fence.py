@@ -86,7 +86,18 @@ def needs_fence(fn_name: str, text: str) -> bool:
     the named exemptions, not an error envelope, for the shell tools a
     JSON object."""
     base = _base(fn_name)
-    if base in HARNESS_RESULT_TOOLS or base in FENCED_AT_SOURCE:
+    if base in HARNESS_RESULT_TOOLS:
+        return False
+    # FENCED_AT_SOURCE is a promise, not an exemption: the tool is waived
+    # only when its result demonstrably CARRIES the fence it claims. The
+    # membership test alone trusted a producer that stopped marking --
+    # subagent_result's stored background report and orchestrate's return
+    # both reached the model as bare JSON (measured on origin/main), and
+    # the loop, reading only the list, skipped them. The check reads the
+    # text, so a producer cannot lose its marking silently.
+    from . import untrusted
+    if base in FENCED_AT_SOURCE and untrusted.contains_fence(
+            str(text or "")):
         return False
     head = str(text or "").lstrip()
     if not head or head.startswith('{"error"'):
