@@ -73,10 +73,10 @@ def test_the_named_proof_still_builds_a_second_domain():
 def test_the_ontology_is_mounted_only_by_the_result_gate():
     """The claim the entry makes, measured. Step 3 (docs/ONTOLOGY.md) mounted
     the ontology into the result gate on purpose: ``delfin/agent/
-    result_critic.py`` builds its findings as ``ontology.core.rules.Finding``
-    and registers its checks as ``Rule``s. Any product module OTHER than the
-    gate importing the ontology is still a finding -- the mount was scoped to
-    step 3's one consumer, so a second one has to be declared here first.
+    result_critic.py`` builds its findings as ``ontology.core.rules.Finding``.
+    Any product module OTHER than the gate importing the ontology is still a
+    finding -- the mount was scoped to step 3's one consumer, so a second one
+    has to be declared here first.
     """
     assert PACKAGE.is_dir(), f"the ontology package is not in this tree: {PACKAGE}"
     pattern = re.compile(r"(?:from|import)\s+delfin\.ontology\b")

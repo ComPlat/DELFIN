@@ -17,21 +17,19 @@ pins the four things that decision must mean, and nothing else:
 * the gate's verdicts are UNCHANGED — recomputed here and compared with
   the baseline frozen on the untouched base
   (``tests/fixtures/result_critic_base_verdicts.json``: 46 files, 114
-  findings, 3 folder reports, ``(code, level, message)`` per finding);
-* the registered ontology Rules agree with the direct checks: same worst
-  verdict, same finding codes, over the same corpus.
+  findings, 3 folder reports, ``(code, level, message)`` per finding).
 
 RED on the base, on its own terms (measured 2026-12-14 on a
-``git archive origin/main`` copy: 7 failed, 1 passed): there,
+``git archive origin/main`` copy: 6 failed, 1 passed): there,
 ``delfin/agent/result_critic.py`` builds ``Critique`` records with no
-``evidence`` attribute at all, ``apply_result_rules`` does not exist, and
-no module outside the ontology imports it -- each test fails naming its
-own missing thing. The parity test is green on the branch and green over
-the base CODE (the change is verdict-free, proven against the frozen
-file); on the untouched base checkout it reads as failed only because
-the baseline fixture itself is not there yet -- the fail-closed rule, an
-absent baseline is never a pass. The true control that passes on both
-trees is the corpus-size test below.
+``evidence`` attribute at all, and no module outside the ontology imports
+it -- each test fails naming its own missing thing. The parity test is
+green on the branch and green over the base CODE (the change is
+verdict-free, proven against the frozen file); on the untouched base
+checkout it reads as failed only because the baseline fixture itself is
+not there yet -- the fail-closed rule, an absent baseline is never a
+pass. The true control that passes on both trees is the corpus-size test
+below.
 """
 from __future__ import annotations
 
@@ -159,40 +157,3 @@ def test_verdicts_are_identical_to_the_frozen_base():
         reports[rel] = rc.format_report(by_file)
     assert folders == frozen["folders"]
     assert reports == frozen["reports"], "the human report text drifted"
-
-
-def test_the_registered_rules_agree_with_the_direct_checks():
-    """The Rule path (registry -> run_rule) answers what the gate answers.
-
-    Named input that makes it fail: a registered rule that drops a code,
-    or states a different worst severity than critique_output for the
-    same file.
-    """
-    reg = rc.result_rule_registry()
-    rules = reg.rules_for("OrcaOutput")
-    assert len(rules) == 6, [r.name for r in rules]
-    for out in CORPUS:
-        direct = rc.critique_output(out)
-        via = rc.apply_result_rules(out)
-        direct_worst = rc.worst_level(direct)
-        via_worst = rc._SEVERITY_TO_LEVEL[rc.ontology_worst(via)]
-        assert direct_worst == via_worst, (out, direct_worst, via_worst)
-        direct_codes = {f.rule for f in direct}
-        via_codes: set[str] = set()
-        for f in via:
-            for key, value in f.evidence:
-                if key == "code":
-                    via_codes.add(value)
-                elif key == "codes":
-                    via_codes.update(value.split(","))
-        assert direct_codes == via_codes, (out, direct_codes ^ via_codes)
-
-
-def test_apply_result_rules_fails_closed_on_an_unreadable_input(tmp_path):
-    """A path that cannot yield content still answers -- with a warning and
-    evidence, never with an empty list that would read as 'all checks ok'.
-    """
-    findings = rc.apply_result_rules(tmp_path / "not-there.out")
-    assert findings, "no findings for an unreadable input is a silent pass"
-    assert rc.worst_level(findings) == "warn"
-    assert all(f.evidence for f in findings)

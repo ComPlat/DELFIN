@@ -19,11 +19,7 @@ and every finding carries the values its verdict was made from
 (``evidence``). The gate's own report and :func:`worst_level` keep the
 public verdict words (``ok`` / ``warn`` / ``error``) byte-identical; the
 ontology severity vocabulary (``ok`` / ``warning`` / ``error``) is what
-the findings themselves carry. :data:`RESULT_RULES` describes each check
-as an ontology :class:`~delfin.ontology.core.rules.Rule`, and
-:func:`apply_result_rules` runs those rules through the core's
-``run_rule`` engine, so a caller asking the registry which checks apply
-gets the same answer the gate gives (docs/ONTOLOGY.md, step 3).
+the findings themselves carry (docs/ONTOLOGY.md, step 3).
 
 The critic NEVER edits anything and NEVER weakens convergence — it only
 reports. Acting on a flag (re-running tighter, reviewing the method) is
@@ -32,7 +28,6 @@ a separate, human-confirmed decision.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from pathlib import Path
 
 from delfin.ontology.core.rules import (
@@ -40,9 +35,6 @@ from delfin.ontology.core.rules import (
     OK,
     WARNING,
     Finding,
-    Rule,
-    ok,
-    run_rule,
     worst as ontology_worst,
 )
 
@@ -737,147 +729,4 @@ def format_report(by_file: dict) -> str:
         "convergence. Act on ❌/⚠️ by reviewing the method or re-running "
         "tighter (with your confirmation).")
     return "\n".join(lines)
-# ---------------------------------------------------------------------------
-# The same checks as ontology Rules (docs/ONTOLOGY.md step 3)
-# ---------------------------------------------------------------------------
 
-@dataclass(frozen=True)
-class OrcaOutput:
-    """The subject the result gate's rules judge: one ORCA output on disk.
-
-    ``content`` is the bounded text read by :func:`_read`, ``kinds`` the
-    job kinds the echo reveals. The rule checks read no further file than
-    ``path`` — the same files the gate's own checks read.
-    """
-
-    path: str
-    content: str
-    kinds: tuple = ()
-
-
-def _aggregate(name: str, produced: list[Finding]) -> Finding:
-    """Collapse one check's findings into the single Finding a Rule returns.
-
-    A Rule states one verdict (core/rules.py); a gate check can state
-    several (termination + SCF, for instance). The aggregate keeps the
-    worst severity and every underlying code in ``evidence``, so nothing
-    the gate said is lost — it is only bundled. A check with nothing to
-    say passes with that reason as its evidence, following the chemistry
-    pack's ``no_derivation`` shape: silence is recorded, never assumed.
-    """
-    if not produced:
-        return ok(name, (("nothing_to_check", "true"),))
-    if len(produced) == 1:
-        f = produced[0]
-        return Finding(name, f.severity, f.reason,
-                       (("code", f.rule),) + tuple(f.evidence))
-    return Finding(name, ontology_worst(produced),
-                   "; ".join(f.reason for f in produced if f.reason),
-                   (("codes", ",".join(f.rule for f in produced)),
-                    ("worst", ontology_worst(produced))))
-
-
-def _rule_termination(subject: OrcaOutput) -> Finding:
-    return _aggregate("gate-termination", _check_termination(subject.content))
-
-
-def _rule_geometry(subject: OrcaOutput) -> Finding:
-    return _aggregate("gate-geometry",
-                      _check_geometry(subject.content, set(subject.kinds)))
-
-
-def _rule_frequencies(subject: OrcaOutput) -> Finding:
-    return _aggregate("gate-frequencies",
-                      _check_frequencies(Path(subject.path),
-                                         set(subject.kinds)))
-
-
-def _rule_spin(subject: OrcaOutput) -> Finding:
-    return _aggregate("gate-spin-contamination",
-                      _check_spin(Path(subject.path)))
-
-
-def _rule_energy(subject: OrcaOutput) -> Finding:
-    return _aggregate("gate-energy", _check_energy(Path(subject.path)))
-
-
-def _rule_spectra(subject: OrcaOutput) -> Finding:
-    return _aggregate("gate-spectra",
-                      _check_spectra(Path(subject.path), subject.content))
-
-
-#: The gate's checks, described in the ontology's Rule type (name, the
-#: subject kind they apply to, the check, and where they came from). The
-#: gate itself keeps running its checks directly — this is the same
-#: mechanism stated once more where a caller can ask what applies, and
-#: :func:`apply_result_rules` proves the two agree.
-RESULT_RULES: tuple = (
-    Rule(name="gate-termination", applies_to="OrcaOutput",
-         check=_rule_termination,
-         description="The run terminated normally and its SCF converged.",
-         source="delfin result_critic"),
-    Rule(name="gate-geometry", applies_to="OrcaOutput",
-         check=_rule_geometry,
-         description="An optimization converged, and a converged "
-                     "optimization without frequencies is only a warning.",
-         source="delfin result_critic"),
-    Rule(name="gate-frequencies", applies_to="OrcaOutput",
-         check=_rule_frequencies,
-         description="A minimum has 0 imaginary modes, a TS exactly 1.",
-         source="delfin result_critic"),
-    Rule(name="gate-spin-contamination", applies_to="OrcaOutput",
-         check=_rule_spin,
-         description="The <S^2> deviation stays under the thresholds.",
-         source="delfin result_critic"),
-    Rule(name="gate-energy", applies_to="OrcaOutput",
-         check=_rule_energy,
-         description="The final electronic energy is negative.",
-         source="delfin result_critic"),
-    Rule(name="gate-spectra", applies_to="OrcaOutput",
-         check=_rule_spectra,
-         description="The vibrational and UV-Vis tables are physically "
-                     "plausible (mode count, IR signs, TDDFT states).",
-         source="delfin result_critic"),
-)
-
-
-def result_rule_registry():
-    """A freshly built, sealed Registry of the gate's rules.
-
-    Built through the core's public API (one class, six rules, sealed) the
-    same way the chemistry pack builds its own, so a caller can ask
-    ``rules_for("OrcaOutput")`` and get the gate's answer. Built by a call
-    and not at import time, following the pack's rule against import-time
-    registration.
-    """
-    from delfin.ontology.core.registry import Registry
-    reg = Registry("result-gate")
-    reg.register_class("OrcaOutput", OrcaOutput)
-    for rule in RESULT_RULES:
-        reg.register_rule(rule)
-    return reg.seal()
-
-
-def apply_result_rules(out_path) -> list[Finding]:
-    """Run the registered gate rules over one ``.out`` through ``run_rule``.
-
-    Fail-closed: a rule that crashes becomes an ERROR finding naming the
-    exception (the core's guarantee), and an unreadable output answers
-    with a warning, never with silence. The verdicts must — and a test
-    pins that they do — agree with :func:`critique_output` on the worst
-    verdict and every finding code.
-    """
-    p = Path(out_path)
-    try:
-        content = _read(p)
-    except Exception as exc:                      # noqa: BLE001 -- fail closed
-        return [Finding("gate-termination", ERROR,
-                        f"the output could not be read: {type(exc).__name__}: {exc}",
-                        (("path", str(p)), ("readable", False)))]
-    if not content:
-        return [Finding("gate-termination", WARNING,
-                        f"{p.name}: unreadable/empty.",
-                        (("path", str(p)), ("readable", False)))]
-    subject = OrcaOutput(str(p), content, tuple(sorted(_job_kind(content))))
-    return [run_rule(rule, subject)
-            for rule in result_rule_registry().rules_for("OrcaOutput")]
