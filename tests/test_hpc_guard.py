@@ -130,7 +130,9 @@ def _samples(*rounds):
 
 
 def test_the_watcher_stops_the_busiest_delfin_process_after_two_strikes(cluster):
-    agent = "/venv/bin/python -m delfin.agent.cli chat"
+    # A DELFIN run, not an agent session: a service (hpc_guard.is_service) is
+    # never what the watcher stops.
+    agent = "/venv/bin/python -m delfin.cli CONTROL.txt"
     shell = "-bash"
     sample = _samples(
         [(1, 0, agent), (2, 0, shell)],

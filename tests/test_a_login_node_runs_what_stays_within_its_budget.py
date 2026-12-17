@@ -40,6 +40,7 @@ def _watch(rounds, **kw):
     it = iter(rounds)
     stopped, groups, notes = [], [], []
     kw.setdefault("end_group", lambda pgid: pytest.fail(f"group {pgid} ended"))
+    kw.setdefault("record", lambda ids, verb, why: None)   # nothing under the real HOME
     hpc_guard.watch(interval=30, strikes=2, rounds=len(rounds) - 1,
                     sample=lambda: next(it), stop=stopped.append,
                     stop_group=groups.append, note=notes.append,
@@ -245,3 +246,82 @@ def test_workers_from_pytest_addopts_are_refused_too():
     assert hpc_guard.login_test_refusal(["tests/test_a.py"], None) == ""
     conftest = Path(__file__).with_name("conftest.py").read_text(encoding="utf-8")
     assert 'getattr(config.option, "numprocesses", None)' in conftest
+
+
+def _an_exited_build(pid, returncode, stderr="", *, while_waited=lambda: None):
+    """A build that exits while it is waited for (communicate for MANTA, wait
+    for the builders); *while_waited* is what happens meanwhile -- the
+    watcher's note, which always comes after the build started."""
+    import types
+
+    def _the_build_exits(*_a, **_k):
+        while_waited()
+        return returncode
+
+    return types.SimpleNamespace(
+        pid=pid, returncode=returncode,
+        communicate=lambda input=None, timeout=None: ("", stderr, _the_build_exits())[:2],
+        wait=_the_build_exits)
+
+
+def test_a_build_the_memory_rule_ended_says_so_and_why(login, monkeypatch, tmp_path):
+    """Ended by the memory rule, a build exits on SIGTERM; its waiter says the
+    login-node guard ended it, and why -- not only "Subprocess failed (exit -15)"."""
+    from delfin.common import external_builders, manta_build
+
+    monkeypatch.setattr(hpc_guard, "_notes_dir", lambda: tmp_path / "acted")
+
+    def at(t, build_gb):
+        return [P(10, 0, KERNEL, 1, 10, GB), P(200, 30 * t, MANTA, 10, 200, build_gb * GB)]
+    recorded, ended = [], []
+    _watch([at(0, 2), at(1, 13), at(2, 14)], end_group=ended.append,
+           record=lambda ids, verb, why: recorded.append((set(ids), verb, why)))
+    assert ended == [200]
+    assert [r[:2] for r in recorded] == [({200}, "ended")]
+    assert "memory budget of 12 GB" in recorded[0][2]
+
+    def noted():
+        hpc_guard.record_guard_action(*recorded[0])
+    _out, _err, why = manta_build._communicate_watching(
+        _an_exited_build(200, -15, "Terminated", while_waited=noted), "", None)
+    assert "ended by DELFIN's login-node guard" in why and "memory budget of 12 GB" in why
+    assert hpc_guard.guard_note(200) == ("", ""), "a note is read once"
+
+    with pytest.raises(external_builders._Stopped) as stop:
+        external_builders._wait_watching(_an_exited_build(200, -15, while_waited=noted), 60)
+    said = hpc_guard.stopped_message("rxembed", stop.value.noted)
+    assert said.startswith("rxembed was ended by DELFIN's login-node guard")
+    assert "memory budget of 12 GB" in said
+
+
+def test_a_note_of_the_guard_belongs_to_one_build(monkeypatch, tmp_path):
+    """A note older than the build (an earlier process with the same pid) is
+    not its; a build that failed by itself keeps its own error."""
+    import time
+
+    from delfin.common import manta_build
+
+    monkeypatch.setattr(hpc_guard, "_notes_dir", lambda: tmp_path / "acted")
+    hpc_guard.record_guard_action({200}, "ended", "an earlier build")
+    assert hpc_guard.guard_note(200, since=time.time() + 60) == ("", "")
+    assert hpc_guard.guard_note(200)[1] == "an earlier build"
+    assert manta_build._communicate_watching(
+        _an_exited_build(300, 1, "boom"), "", None) == ("", "boom", "")
+
+
+def test_the_core_rule_stops_the_build_and_never_the_busier_kernel(login):
+    """The kernel keeps 3 cores busy, a MANTA build 1.5: over the budget the
+    build's group is stopped, the kernel never."""
+    def at(t):
+        return [P(10, 90 * t, KERNEL, 1, 10), P(200, 45 * t, MANTA, 10, 200)]
+    stopped, groups, notes = _watch([at(t) for t in range(5)])
+    assert 10 not in stopped and groups and set(groups) == {200}
+    assert not any("pid 10" in n for n in notes)
+
+
+def test_when_only_the_kernel_keeps_the_cores_busy_it_is_said_once(login):
+    def at(t):
+        return [P(10, 180 * t, KERNEL, 1, 10), P(50, 0, AGENT, 1, 50)]
+    stopped, groups, notes = _watch([at(t) for t in range(7)])
+    assert stopped == [] and groups == []
+    assert len(notes) == 1 and "never stops" in notes[0]

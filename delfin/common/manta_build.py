@@ -95,23 +95,28 @@ def _communicate_watching(proc, payload, timeout):
 
     A build the login-node guard stopped (SIGSTOP, delfin.hpc_guard) waits
     forever without this: the dashboard then shows a build that never ends.
-    Returns ``(stdout, stderr, why)``; *why* is set and the process group
-    killed when it timed out or was stopped.
+    A build the guard ended (its memory rule) says so and why, not only
+    "exit -15" (hpc_guard.guard_note). Returns ``(stdout, stderr, why)``;
+    *why* is set and the process group killed when it timed out or was
+    stopped.
     """
     from delfin import hpc_guard
 
+    started = time.time()
     deadline = None if timeout is None else time.monotonic() + float(timeout)
     first = True
     while True:
         step = 5.0 if deadline is None else max(0.0, min(5.0, deadline - time.monotonic()))
         try:
             out, err = proc.communicate(input=payload if first else None, timeout=step)
-            return out, err, ""
+            noted = hpc_guard.guard_note(proc.pid, since=started) if proc.returncode else ("", "")
+            return out, err, (hpc_guard.stopped_message("The build", noted) if noted[1] else "")
         except subprocess.TimeoutExpired:
             first = False
         if hpc_guard.is_stopped(proc.pid):
             kill_process_group(proc)
-            return "", "", hpc_guard.stopped_message("The build")
+            return "", "", hpc_guard.stopped_message(
+                "The build", hpc_guard.guard_note(proc.pid, since=started))
         if deadline is not None and time.monotonic() >= deadline:
             kill_process_group(proc)
             return "", "", f"Subprocess timed out after {timeout}s"

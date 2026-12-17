@@ -424,6 +424,7 @@ def watch(*, budget: float = LOGIN_CORE_BUDGET, interval: float = 30.0,
           memory_gb: float = LOGIN_MEMORY_BUDGET_GB,
           stop_group: Callable[[int], None] = lambda pgid: os.killpg(pgid, signal.SIGSTOP),
           end_group: Optional[Callable[[int], None]] = None,
+          record: Optional[Callable[[Iterable[int], str, str], None]] = None,
           ) -> int:
     """Sample this user's load on the login node; stop what keeps it high.
 
@@ -434,7 +435,10 @@ def watch(*, budget: float = LOGIN_CORE_BUDGET, interval: float = 30.0,
     (at least :data:`MIN_STOP_CORES`) is stopped with SIGSTOP -- with its
     process group when an agent or a build started it in one
     (:func:`_group_to_stop`); ``kill -CONT`` resumes it inside a job -- and
-    the stop is reported through *note*.
+    the stop is reported through *note*. A service (:func:`is_service`: the
+    dashboard kernel, the agent service) is never the one stopped: the
+    busiest DELFIN process that is not one is; when only services keep the
+    cores busy, that is said once and nothing is stopped.
 
     DELFIN's resident memory over *memory_gb* for *strikes* samples is
     answered differently, because a stop frees no memory: the target is what
@@ -442,10 +446,14 @@ def watch(*, budget: float = LOGIN_CORE_BUDGET, interval: float = 30.0,
     (:func:`is_service`: the dashboard kernel, the agent service), never a
     process already stopped and never one this rule already acted on. A
     process group (a build, a command an agent started) is ended
-    (*end_group*: SIGTERM, then SIGKILL); a lone process is stopped.
+    (*end_group*: SIGTERM, then SIGKILL); a lone process is stopped. What it
+    ended or stopped is noted first (*record*, :func:`record_guard_action`),
+    so the build's waiter in the dashboard says the guard did it and why.
     Returns the number of stops and ends. Off a login node it does nothing."""
     if end_group is None:
         from delfin.agent.contained_run import end_group
+    if record is None:
+        record = record_guard_action
     if not on_login_node(env):
         note("hpc_guard watch: not a login node, nothing to watch")
         return 0
@@ -471,6 +479,7 @@ def watch(*, budget: float = LOGIN_CORE_BUDGET, interval: float = 30.0,
 
     handled: set = set()    # ("group", pgid) / ("pid", pid) the memory rule acted on
     mem_noted = False
+    services_noted = False
     done = 0
     while rounds is None or done < rounds:
         sleep(interval)
@@ -504,6 +513,13 @@ def watch(*, budget: float = LOGIN_CORE_BUDGET, interval: float = 30.0,
                     mem_noted = True
                     continue
                 kind, ident, pid = target
+                # Noted before it happens: the waiter may see the end at once.
+                # A lone process is also noted under its group, which is what
+                # a build's waiter knows (the build leads its group).
+                groups = {p.pgid for p in cur if p.pid == ident and p.pgid > 1}
+                record({ident, *groups}, "ended" if kind == "group" else "stopped",
+                       f"DELFIN held {gb:.1f} GB on this login node, over its "
+                       f"memory budget of {memory_gb:g} GB")
                 try:
                     if kind == "group":
                         end_group(ident)
@@ -524,6 +540,7 @@ def watch(*, budget: float = LOGIN_CORE_BUDGET, interval: float = 30.0,
             mem_noted = False
         if total <= budget:
             over = 0
+            services_noted = False
             # Not DELFIN's to stop, but worth a line when it alone is high.
             others_over = others_over + 1 if everything > budget else 0
             if others_over >= strikes:
@@ -537,10 +554,17 @@ def watch(*, budget: float = LOGIN_CORE_BUDGET, interval: float = 30.0,
         over += 1
         if over < strikes:
             continue
-        candidates = sorted((pid for pid, cores in mine.items()
-                             if cores >= MIN_STOP_CORES),
+        busy = [pid for pid, cores in mine.items() if cores >= MIN_STOP_CORES]
+        # The dashboard kernel and the agent service are never stopped: the
+        # dashboard would freeze with nothing on the screen saying why.
+        candidates = sorted((pid for pid in busy if not is_service(names.get(pid, ""))),
                             key=lambda pid: mine[pid], reverse=True)
         if not candidates:
+            if busy and not services_noted:
+                note(f"hpc_guard: {total:.1f} cores busy with DELFIN on the login node "
+                     f"(budget {budget:g}), in the dashboard or the agent service, which "
+                     "DELFIN never stops -- look with htop")
+                services_noted = True
             over = 0
             continue
         pid = candidates[0]
@@ -775,8 +799,70 @@ def is_stopped(pid: int, proc: Path = Path("/proc")) -> bool:
     return False
 
 
-def stopped_message(what: str) -> str:
+#: What a build's waiter says when the watcher noted why it acted
+#: (:func:`record_guard_action`): the memory rule ends a build's group, and
+#: the build then only exits on SIGTERM ("exit -15") without this.
+GUARD_ACTED = ("{what} was {verb} by DELFIN's login-node guard (hpc_guard): {why}. "
+               "Start it again once the other DELFIN work here has finished, or run "
+               "the dashboard as a job (delfin-voila --job).")
+
+#: How long a note of the watcher is kept; a waiter reads it within seconds.
+GUARD_NOTE_DAYS = 1.0
+
+
+def stopped_message(what: str, noted: tuple = ("", "")) -> str:
+    """What the waiter of *what* says; *noted* is :func:`guard_note`'s answer."""
+    verb, why = noted
+    if why:
+        return GUARD_ACTED.format(what=what, verb=verb or "stopped", why=why)
     return STOPPED_BUILD.format(what=what, budget=LOGIN_CORE_BUDGET)
+
+
+def _notes_dir() -> Path:
+    """Where this host's watcher notes what it ended or stopped (pids are
+    per host, HOME is shared between the login nodes)."""
+    lock = _watch_files()[0]
+    return lock.parent / lock.name.replace("hpc_watch.", "hpc_acted.").replace(".lock", "")
+
+
+def record_guard_action(ids: Iterable[int], verb: str, why: str, *,
+                        where: Optional[Path] = None) -> None:
+    """Note that the watcher *verb* ("ended", "stopped") the process or group
+    of each id in *ids*, and *why*; a build's waiter reads it
+    (:func:`guard_note`). Notes older than :data:`GUARD_NOTE_DAYS` go."""
+    ids = sorted(int(ident) for ident in ids)
+    where = _notes_dir() if where is None else Path(where)
+    try:
+        where.mkdir(parents=True, exist_ok=True)
+        old = time.time() - GUARD_NOTE_DAYS * 86400
+        for entry in where.iterdir():
+            if entry.stat().st_mtime < old:
+                entry.unlink()
+        now = time.time()      # in the note: HOME's server keeps another clock
+        for ident in ids:
+            (where / str(ident)).write_text(f"{verb}\n{why}\n{now!r}\n")
+    except OSError as exc:
+        # The action itself still happens; only its explanation is missing.
+        print(f"hpc_guard: could not note why {ids} were {verb}: {exc}",
+              file=sys.stderr, flush=True)
+
+
+def guard_note(pid: int, *, since: float = 0.0,
+               where: Optional[Path] = None) -> tuple:
+    """``(verb, why)`` when the watcher noted, at or after *since*, that it
+    ended or stopped *pid* (or the group *pid* leads); else ``("", "")``.
+
+    *since* is when the build started: a note about an earlier process with
+    the same pid is not this build's. A note is read once and removed."""
+    note = Path(_notes_dir() if where is None else where) / str(int(pid))
+    try:
+        verb, why, when = (note.read_text().splitlines() + ["", "", ""])[:3]
+        if float(when or 0) < since:
+            return ("", "")
+        note.unlink()
+    except (OSError, ValueError):
+        return ("", "")
+    return (verb.strip(), why.strip())
 
 
 # --------------------------------------------------------------------------
