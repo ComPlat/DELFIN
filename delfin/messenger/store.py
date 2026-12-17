@@ -12,6 +12,7 @@ DELFIN_MESSENGER_DIR), ``pair.json``, format 2::
      "revoked": [{"contact", "person", "label", "at", "by", "cleaned"}],
      "handled": {"<person>": {"<request id>": ts}},
      "schedules_room", "schedule_seq",
+     "notice_times": {"alert": [ts, ...], "other": [ts, ...], "capped": bool},
      "mac": "<HMAC-SHA256 of the rest>"}
 
 ``person`` is a person of people mode (delfin.messenger.people), ``""``,
@@ -665,6 +666,40 @@ def set_schedule_seq(seq: int, *, owner: str) -> None:
     with _editing() as data:
         _person_for(data, owner, OWNER)
         data['schedule_seq'] = int(seq)
+
+
+#: Send times kept per budget.
+NOTICE_TIMES_KEPT = 64
+
+
+def notice_times() -> dict:
+    """When attention notices went out (delfin.messenger.notices): the
+    send times per budget and whether the "more waiting" line was said.
+    {} when nothing was recorded; the caller checks the values."""
+    value = load().get('notice_times')
+    return dict(value) if isinstance(value, dict) else {}
+
+
+def set_notice_times(times: dict) -> None:
+    """Keep the notices' send times across a gateway restart: at most
+    NOTICE_TIMES_KEPT finite numbers per budget (the caps are far below
+    that)."""
+    kept = {}
+    for name in ('alert', 'other'):
+        values = []
+        for at in (times.get(name) if isinstance(times.get(name), list) else []):
+            if isinstance(at, bool) or not isinstance(at, (int, float)):
+                continue
+            try:
+                number = float(at)
+            except (OverflowError, ValueError):
+                continue
+            if number == number and abs(number) != float('inf'):
+                values.append(number)
+        kept[name] = values[-NOTICE_TIMES_KEPT:]
+    kept['capped'] = times.get('capped') is True
+    with _editing() as data:
+        data['notice_times'] = kept
 
 
 def forget_room(chat: str) -> None:

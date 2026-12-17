@@ -176,6 +176,7 @@ def _supplied_host(monkeypatch, *, isolation: str, bwrap: bool = False,
     on the order they run in.
     """
     from delfin.agent import api_client
+    from delfin.agent import shell_sandbox
     import delfin.user_settings as us
 
     monkeypatch.setattr(api_client, "_BASH_ISOLATION_OVERRIDE", "")
@@ -184,11 +185,11 @@ def _supplied_host(monkeypatch, *, isolation: str, bwrap: bool = False,
         lambda *a, **k: {"agent": {"bash_isolation": isolation}})
     monkeypatch.setattr(api_client.shutil, "which",
                         lambda name: "/usr/bin/bwrap" if bwrap else None)
-    monkeypatch.setattr(api_client, "_bwrap_functional", lambda: bwrap)
-    monkeypatch.setattr(api_client, "_landlock_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: bwrap)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: False)
     monkeypatch.setattr(api_client, "_seatbelt_functional", lambda: False)
-    monkeypatch.setattr(api_client, "_process_cage_functional", lambda: cage)
-    monkeypatch.setattr(api_client, "_PROCESS_CAGE_FUNCTIONAL", cage)
+    monkeypatch.setattr(shell_sandbox, "_process_cage_functional", lambda: cage)
+    monkeypatch.setattr(shell_sandbox, "_PROCESS_CAGE_FUNCTIONAL", cage)
     monkeypatch.delenv(api_client._PROCESS_CAGE_ENV, raising=False)
     return api_client
 
@@ -343,13 +344,14 @@ def test_the_host_answers_nothing_these_tests_ask(monkeypatch, tmp_path):
     this is what says so -- a leak would otherwise only show up as two
     failures in a full run that nobody can reproduce in isolation.
     """
+    from delfin.agent import shell_sandbox
     api_client = _supplied_host(monkeypatch, isolation="off", cage=False)
-    assert api_client._process_cage_functional() is False
-    assert api_client._PROCESS_CAGE_FUNCTIONAL is False
+    assert shell_sandbox._process_cage_functional() is False
+    assert shell_sandbox._PROCESS_CAGE_FUNCTIONAL is False
 
     api_client = _supplied_host(monkeypatch, isolation="off", cage=True)
-    assert api_client._process_cage_functional() is True
-    assert api_client._PROCESS_CAGE_FUNCTIONAL is True
+    assert shell_sandbox._process_cage_functional() is True
+    assert shell_sandbox._PROCESS_CAGE_FUNCTIONAL is True
     # The env switch is cleared too: a host with it set in the
     # environment would answer "no cage" for a different reason.
     import os
