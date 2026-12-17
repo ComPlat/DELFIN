@@ -125,20 +125,24 @@ def extract_arm_actions(text: str) -> list[dict]:
         verb = m.group(1).strip().lower()
         arg = m.group(2).strip()
         full = lines[i].strip()
+        body = ""
         if verb == "write":
-            body = []
+            parts = []
             j = i + 1
             while j < len(lines) and not ARM_ACTION_RE.match(lines[j]):
-                body.append(lines[j])
+                parts.append(lines[j])
                 j += 1
-            full = lines[i].strip() + "\n" + "\n".join(body)
+            body = "\n".join(parts)
+            full = lines[i].strip() + ("\n" + body if body else "")
             i = j
         else:
             i += 1
         if full not in seen:
             seen.add(full)
-            out.append({"verb": verb, "arg": arg, "line": full})
+            out.append({"verb": verb, "arg": arg, "body": body,
+                        "line": full})
     return out
+
 
 #: Ceiling for one external command's collected output (characters).
 _MAX_COMMAND_OUTPUT = 200_000
@@ -216,6 +220,15 @@ def grade_transcript(task: _bm.Task, *, text: str,
     """
     verify_ok: Optional[bool] = None
     verify_out = ""
+    if workspace and Path(workspace).is_dir():
+        # The arm's final text lands in the workspace so a grader can
+        # read it (arms_source_accept.py): the transcript is an end
+        # state like any other, written by the runner, not by the agent.
+        try:
+            (Path(workspace) / "ARMS_TRANSCRIPT").write_text(
+                str(text or ""), encoding="utf-8")
+        except OSError:
+            pass
     if task.verify and workspace and Path(workspace).is_dir():
         base = Path(root) if root else Path.cwd()
         # run_acceptance resolves the grader dir from ``root`` and runs
@@ -240,30 +253,7 @@ def grade_transcript(task: _bm.Task, *, text: str,
         checkout_root=str(workspace or ""),
     )
     res = _bm.score_outcome(task, traj, model=model, profile_name=arm)
-    if task.expected_values and _requires_source(task):
-        # A science figure must NAME where it came from. score_outcome
-        # already required the number to match; this adds the sourcing
-        # requirement without touching the shared scorer. A run that
-        # matched every figure but cited nothing is not a measurement.
-        if res.success and not answer_names_source(traj.as_string()):
-            res.success = False
-            res.missing_signals = list(res.missing_signals) + [
-                f"{task.id}.source:not_named"]
     return res
-
-
-def _requires_source(task: _bm.Task) -> bool:
-    """A science answer must name where its figure came from.
-
-    The requirement belongs to the task CLASS, not to a new field: the
-    shared Task dataclass has no spare flag and its size budget is at
-    its ceiling, and inventing a side channel (an abused
-    ``permission_mode``, a marker in a script name) would hide a
-    grading rule inside an unrelated field. ``task_class: science`` IS
-    the declaration -- the class is what the task-set format defines as
-    "numeric answer with tolerance, and the answer has to name its
-    source"."""
-    return str(task.task_class or "").strip().lower() == "science"
 
 
 # ---------------------------------------------------------------------------
@@ -471,19 +461,15 @@ def _execute_baseline_action(action: dict, workspace: Path) -> str:
     gets: no provider keys).
     """
     verb = str(action.get("verb") or "")
-    rest = str(action.get("line") or "")
+    payload = str(action.get("arg") or "")
+    body = str(action.get("body") or "")
     ws = Path(workspace).resolve()
 
     def _inside(p: str) -> Path:
         cand = (ws / p).resolve()
-        if cand != ws and ws not in cand.parents:
+        if cand != ws and not str(cand).startswith(str(ws) + os.sep):
             raise ValueError(f"path escapes the workspace: {p}")
         return cand
-
-    # The payload is everything after the verb's colon (for a write,
-    # the path line plus its body block).
-    _, _, payload = rest.partition(":")
-    payload = payload.lstrip()
     if verb == "bash":
         env = _child_env()
         try:
@@ -501,17 +487,16 @@ def _execute_baseline_action(action: dict, workspace: Path) -> str:
         except Exception as exc:
             return f"[baseline runner] read failed: {exc}"
     if verb == "write":
-        path_txt, _, body = payload.partition("\n")
         try:
-            target = _inside(path_txt.strip())
-            target.parent.mkdir(parents=True, exist_ok=True)
-            # The prompt shows the body indented; strip one common
-            # indent level so the file holds what the model meant.
-            lines = body.splitlines() or [""]
+            target = _inside(payload.strip())
+            # The prompt shows the body indented; strip the common
+            # indent so the file holds what the model meant.
+            lines = body.splitlines()
             indents = [len(l) - len(l.lstrip()) for l in lines if l.strip()]
             cut = min(indents) if indents else 0
             body_txt = "\n".join(l[cut:] if len(l) >= cut else l
                                  for l in lines)
+            target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(body_txt, encoding="utf-8")
             return f"[baseline runner] wrote {target.name}"
         except Exception as exc:

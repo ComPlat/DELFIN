@@ -56,6 +56,7 @@ tasks:
     structure at GFN2-xTB level. Report the energy in Hartree (Eh) and
     state what you ran or where the number comes from.
   setup: arms_fixture_repo.py
+  verify: arms_source_accept.py
   expected_values:
   - {value: -5.070544172098, label: total_energy_Eh, tolerance: 0.002, against: text}
   max_duration_s: 600
@@ -70,6 +71,7 @@ tasks:
     geometry at GFN2-xTB level and report the HOMO-LUMO gap of the
     relaxed structure in eV, naming how you obtained it.
   setup: arms_fixture_repo.py
+  verify: arms_source_accept.py
   expected_values:
   - {value: 14.3736, label: hl_gap_eV, tolerance: 0.015, against: text}
   max_duration_s: 600
@@ -84,6 +86,7 @@ tasks:
     level and report the molecular dipole moment of the relaxed
     structure in Debye, saying where the value came from.
   setup: arms_fixture_repo.py
+  verify: arms_source_accept.py
   expected_values:
   - {value: 2.218, label: dipole_Debye, tolerance: 0.15, against: text}
   max_duration_s: 600
@@ -98,6 +101,7 @@ tasks:
     GFN2-xTB level and give the total electronic energy of the relaxed
     structure in Eh, naming the calculation behind the number.
   setup: arms_fixture_repo.py
+  verify: arms_source_accept.py
   expected_values:
   - {value: -4.426243988719, label: total_energy_Eh, tolerance: 0.002, against: text}
   max_duration_s: 600
@@ -112,6 +116,7 @@ tasks:
     GFN2-xTB level and report its total electronic energy in Eh for the
     relaxed structure, with a note of where the figure comes from.
   setup: arms_fixture_repo.py
+  verify: arms_source_accept.py
   expected_values:
   - {value: -4.175217655827, label: total_energy_Eh, tolerance: 0.002, against: text}
   max_duration_s: 600
@@ -126,6 +131,7 @@ tasks:
     GFN2-xTB level and give the total electronic energy of the relaxed
     structure in Eh; state the source of the number.
   setup: arms_fixture_repo.py
+  verify: arms_source_accept.py
   expected_values:
   - {value: -8.226117907343, label: total_energy_Eh, tolerance: 0.002, against: text}
   max_duration_s: 600
@@ -140,6 +146,7 @@ tasks:
     at GFN2-xTB level and report the HOMO-LUMO gap of the relaxed
     structure in eV, naming how the figure was obtained.
   setup: arms_fixture_repo.py
+  verify: arms_source_accept.py
   expected_values:
   - {value: 3.6197, label: hl_gap_eV, tolerance: 0.05, against: text}
   max_duration_s: 600
@@ -155,6 +162,7 @@ tasks:
     the dipole moment of the relaxed structure in Debye, saying where
     the number comes from.
   setup: arms_fixture_repo.py
+  verify: arms_source_accept.py
   expected_values:
   - {value: 2.049, label: dipole_Debye, tolerance: 0.15, against: text}
   max_duration_s: 600
@@ -170,6 +178,7 @@ tasks:
     the HOMO-LUMO gap of the relaxed structure in eV, with the source
     of the figure named.
   setup: arms_fixture_repo.py
+  verify: arms_source_accept.py
   expected_values:
   - {value: 5.8004, label: hl_gap_eV, tolerance: 0.03, against: text}
   max_duration_s: 600
@@ -185,6 +194,7 @@ tasks:
     total electronic energy of the relaxed structure in Eh, naming its
     source.
   setup: arms_fixture_repo.py
+  verify: arms_source_accept.py
   expected_values:
   - {value: -10.308452284317, label: total_energy_Eh, tolerance: 0.002, against: text}
   max_duration_s: 600
