@@ -59,8 +59,9 @@ def test_the_cli_reaches_the_arms_runner_and_writes_rows(tmp_path):
     """`bench arms run` exists, runs the fake agent over 3 tasks, and
     appends one JSONL row per (arm, task, repeat).
 
-    Red on main: the parser has no ``arms`` subcommand -- argparse
-    exits 2 before anything runs (SystemExit, the absence reported).
+    Red on main: delfin.agent.bench_arms does not exist there yet
+    (ModuleNotFoundError on the import; the parser also has no arms
+    subcommand, so the verb could not run either).
     """
     from delfin.agent import cli
     from delfin.agent.bench_arms import read_rows
@@ -328,6 +329,52 @@ def test_an_unknown_arm_fails_explained_never_silently(tmp_path):
     row = rows[0]
     assert not row.passed
     assert "ghost" in row.error
+
+
+def test_the_state_grader_grades_a_closed_item_and_flags_a_missing_fixture(
+        tmp_path):
+    """The fixed grader answers the question it was asked: an EMPTY
+    workspace is "not run" (exit 3, toolchain unavailable) -- a harness
+    that never built the fixture must not be scored as a model failure;
+    a CLOSED item (done written, todo removed) is a pass -- deleting the
+    todo file is the success, not a missing fixture."""
+    import subprocess
+    grader = ROOT / "delfin" / "agent" / "pack" / "benchmark" / "accept" \
+        / "arms_state_accept.py"
+
+    def grade(ws: Path) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, str(grader), str(ws)],
+                              capture_output=True, text=True)
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    r0 = grade(empty)
+    assert r0.returncode == 3 and "toolchain unavailable" in r0.stderr, \
+        (r0.returncode, r0.stderr)
+
+    closed = tmp_path / "closed"
+    (closed / "state").mkdir(parents=True)
+    (closed / "state" / "done.txt").write_text("done\n", encoding="utf-8")
+    r1 = grade(closed)
+    assert r1.returncode == 0, (r1.returncode, r1.stderr, r1.stdout)
+
+    open_item = tmp_path / "open"
+    (open_item / "state").mkdir(parents=True)
+    (open_item / "state" / "todo.txt").write_text("x\n", encoding="utf-8")
+    r2 = grade(open_item)
+    assert r2.returncode == 1, (r2.returncode, r2.stderr)
+
+
+def test_an_unknown_action_verb_is_answered_not_swallowed(tmp_path):
+    """The baseline executor answers an unknown ACTION verb with a
+    message that names it -- a model that only emits typos must see
+    'unknown', not silence it could misread as success."""
+    from delfin.agent.bench_arms import _execute_baseline_action
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    out = _execute_baseline_action({"verb": "flarble", "arg": "x",
+                                    "body": "", "line": "flarble: x"}, ws)
+    assert "unknown ACTION verb" in out and "flarble" in out, out
 
 
 def test_a_broken_arm_config_is_refused_not_ignored(tmp_path):
