@@ -349,6 +349,61 @@ def tool_python(tool: str, environ=None) -> str:
     return sys.executable
 
 
+class EnvBusy(RuntimeError):
+    """The environment of a tool is being installed or updated, or a build runs from it."""
+
+
+def env_lock_path(tool: str, environ=None):
+    """The lock file of the environment DELFIN's installer builds for *tool*:
+    ``<AI tools root>/.mamba_env/.<env>.lock``, beside it; None without one."""
+    managed = managed_python(tool, environ)
+    if not managed:
+        return None
+    env_dir = Path(managed).parent.parent
+    return env_dir.parent / f".{env_dir.name}.lock"
+
+
+def env_lock(tool: str, *, exclusive: bool, environ=None):
+    """Hold the lock of *tool*'s environment, or raise :class:`EnvBusy` at once.
+
+    An install or update holds it exclusively (:func:`delfin.installer.install`),
+    a build shared (:func:`build_frames`): two kernels, or an update while a
+    build runs, never work in the same environment at once. ``flock`` on a
+    file beside the environment, so it holds across processes and is let go
+    when its holder ends, however it ends. Without ``fcntl`` (Windows) or a
+    directory it can write the lock file in, nothing is held: there DELFIN
+    cannot build that environment either.
+    """
+    import contextlib
+
+    @contextlib.contextmanager
+    def held():
+        path = env_lock_path(tool, environ)
+        try:
+            import fcntl
+        except ImportError:
+            fcntl = None
+        fd = None
+        if path is not None and fcntl is not None:
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                fd = os.open(str(path), os.O_RDWR | os.O_CREAT, 0o600)
+            except OSError:
+                fd = None
+        try:
+            if fd is not None:
+                try:
+                    fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise EnvBusy(str(path)) from None
+            yield path if fd is not None else None
+        finally:
+            if fd is not None:
+                os.close(fd)
+
+    return held()
+
+
 def not_installed_message(tool: str, python: str) -> str:
     info = TOOLS[tool_key(tool)]
     if info.get("install"):
@@ -1073,6 +1128,36 @@ def _smiles_tool_runner(key: str):
     return smiles_tools.RUNNERS[key], smiles_tools.NotExpressible
 
 
+def _missing_module(key: str) -> str:
+    """The first module a build of *key* needs that this interpreter cannot find, or ''.
+
+    Every module DELFIN's installer counts the tool by (:data:`delfin.installer.TOOLS`),
+    not only the tool's own package: MeCoBi's sat there without stk and every
+    build failed on importing it. Asked here, in the interpreter the build runs
+    in, rather than with ``installer.present`` -- that looks at the managed
+    environment on disk, and a build may run from another one
+    (``DELFIN_<TOOL>_PYTHON``, ``python=``).
+    """
+    import importlib.util
+
+    modules = [TOOLS[key]["module"]]
+    try:
+        from delfin import installer
+
+        tool = next((t for t in installer.TOOLS if t.own_env == key), None) or installer.find(key)
+        if tool is not None:
+            modules.extend(tool.modules)
+    except Exception:                                     # noqa: BLE001 - the tool's own module still counts
+        pass
+    for module in dict.fromkeys(modules):
+        try:
+            if importlib.util.find_spec(module) is None:
+                return module
+        except (ImportError, ValueError):
+            return module
+    return ""
+
+
 def _worker(tool: str, request_path: str, result_path: str) -> int:
     # rdkit before any tool: see the module docstring (libstdc++).  Only Molassembler's
     # environment has no rdkit, and it needs none; everywhere else a missing rdkit is an error.
@@ -1090,8 +1175,7 @@ def _worker(tool: str, request_path: str, result_path: str) -> int:
             from rdkit import RDLogger  # noqa: F401
             RDLogger.DisableLog("rdApp.*")
         req = json.loads(Path(request_path).read_text())
-        import importlib.util
-        if importlib.util.find_spec(info["module"]) is None or not _is_the_tool(key):
+        if _missing_module(key) or not _is_the_tool(key):
             result["error"] = not_installed_message(key, sys.executable)
             result["not_installed"] = True
         elif key in SMILES_TOOLS:
@@ -1275,6 +1359,19 @@ def build_frames(tool: str, smiles: str, *, options=None, python=None,
          "spec": spec}))
     cmd = [python, "-m", "delfin.common.external_builders", key, request_path, result_path]
     keep = os.environ.get("DELFIN_EXTERNAL_BUILDER_KEEP", "0") == "1"
+    # A build from the environment DELFIN's installer made holds that
+    # environment's lock shared: no update replaces it under the build, and
+    # while one is running (another kernel, another process) nothing starts.
+    import contextlib
+    lock = contextlib.ExitStack()
+    if info.get("managed_env") and python == managed_python(key, environ):
+        try:
+            lock.enter_context(env_lock(key, exclusive=False, environ=environ))
+        except EnvBusy:
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
+            return [], (f"{info['display']} is being installed or updated right now; "
+                        "build again when that has finished.")
     try:
         with open(log_path, "w") as log:
             try:
@@ -1326,6 +1423,7 @@ def build_frames(tool: str, smiles: str, *, options=None, python=None,
             out.append((_xyz_body(f["symbols"], f["coords"]), len(f["symbols"]), label))
         return out, None
     finally:
+        lock.close()
         if not keep:
             import shutil
             shutil.rmtree(tmp, ignore_errors=True)
