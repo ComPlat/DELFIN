@@ -37,7 +37,7 @@ module	1677	delfin/agent/honeytoken.py
 module	1666	delfin/agent/doctor.py
 module	1608	delfin/agent/swarm/capacity.py
 module	1599	delfin/agent/dup_census.py
-module	1525	delfin/agent/swarm/branch_cage.py
+module	1565	delfin/agent/swarm/branch_cage.py
 module	1512	delfin/agent/repl_render.py
 module	1511	delfin/agent/bench_gate.py
 module	1510	delfin/agent/model_capabilities.py

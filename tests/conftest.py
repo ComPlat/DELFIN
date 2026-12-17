@@ -867,6 +867,22 @@ def _each_test_starts_its_own_network_mode(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _each_test_starts_with_no_repository_mapping(monkeypatch):
+    """The land gate's per-repository settings (``agent.swarm.test_python_by_repo``
+    and ``test_env_by_repo``) are read from the person's settings file when
+    ``land`` is imported. Set there, every land test whose fake run names no
+    repository was refused (the resolver never falls back to the member's
+    worktree), so the suite depended on the host. CI sets neither; a test that
+    needs a mapping sets its own."""
+    import sys
+    land = sys.modules.get("delfin.agent.swarm.land")
+    if land is not None:
+        for key in ("test_python_by_repo", "test_env_by_repo"):
+            monkeypatch.setitem(land._S, key, {})
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _each_test_starts_with_no_failed_wrap(monkeypatch):
     """``api_client._BWRAP_RUNTIME_FAILURE`` withdraws the caged admission
     for the rest of a process once a wrap failed at run time; reset per

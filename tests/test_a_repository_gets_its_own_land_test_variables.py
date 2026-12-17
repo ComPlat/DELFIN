@@ -17,8 +17,8 @@ bind read-only. Every land-test pytest call on ``test_python(wt, run)`` passes
 them on. Anything else in the setting refuses before anything runs.
 
 The behaviour cases drive ``land.test_duty`` or ``land.run_branch_code``
-through the REAL cage (skipped where no cage can be built): the variable is
-asserted inside the caged command itself.
+through the REAL cage, and the variable is asserted inside the caged command
+itself; on a host where no cage can be built they assert the refusal instead.
 """
 from __future__ import annotations
 
@@ -45,8 +45,10 @@ _BLIND = ("import os\n\n\n"
           "    assert 'SQC_MODE' not in os.environ\n"
           "    assert 'SQC_TBLITE' not in os.environ\n")
 
-needs_cage = pytest.mark.skipif(not branch_cage.available()[0],
-                                reason="no cage can be built on this host")
+#: Whether this host can build the cage. Where it cannot, the behaviour cases
+#: assert the other half of the contract instead of skipping: the gate
+#: refuses (``CageUnavailable``) and runs nothing.
+_CAGE = branch_cage.available()[0]
 
 
 def _git(*args, cwd):
@@ -70,11 +72,19 @@ def _member(tmp_path: Path, name: str, test: str) -> dict:
     (wt / "tests" / "test_env.py").write_text(test)
     _git("add", "tests/test_env.py", cwd=wt)
     _git("commit", "-qm", "add a test", cwd=wt)
-    return {"repo": repo, "wt": wt, "base": base}
+    _RUNS[name] = {"repo": str(repo)}
+    return {"repo": repo, "wt": wt, "base": base, "run": name}
+
+
+#: The runs' states the fixture serves: run name -> {"repo": path}.
+_RUNS: dict = {}
 
 
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
+    from delfin.agent.swarm import wave
+    _RUNS.clear()
+    monkeypatch.setattr(wave, "load_state", lambda run: dict(_RUNS.get(run, {})))
     for k, v in {"GIT_AUTHOR_NAME": "person", "GIT_AUTHOR_EMAIL": "person@example.org",
                  "GIT_COMMITTER_NAME": "person",
                  "GIT_COMMITTER_EMAIL": "person@example.org",
@@ -96,21 +106,33 @@ def _configure(monkeypatch, repo: Path, env: dict, prefix: str = "SQC_") -> None
 
 
 def _duty(m: dict) -> dict:
-    return land.test_duty(m["wt"], "main", resolved={"sha": m["base"]})
+    return land.test_duty(m["wt"], "main", run=m["run"], resolved={"sha": m["base"]})
+
+
+def _ok_or_refused(run) -> None:
+    """``run()`` must give a green duty where a cage can be built, and refuse
+    with ``CageUnavailable`` where none can."""
+    if not _CAGE:
+        with pytest.raises(branch_cage.CageUnavailable):
+            run()
+        return
+    got = run()
+    assert got["ok"] is True and got["own"] == [], got
+
+
+def _cage(m: dict) -> dict:
+    return land.test_cage(m["wt"], m["run"])
 
 
 # -- (1), (2), (4): the variable reaches the configured repository alone ----
 
 
-@needs_cage
 def test_the_configured_repository_sees_its_variable_in_the_cage(setup, monkeypatch):
     m = _member(setup["tmp"], "project", _SEES)
     _configure(monkeypatch, m["repo"], {"SQC_MODE": "fast"})
-    got = _duty(m)
-    assert got["ok"] is True and got["own"] == [], got
+    _ok_or_refused(lambda: _duty(m))
 
 
-@needs_cage
 def test_another_repository_does_not_see_it(setup, monkeypatch):
     configured = _member(setup["tmp"], "project", _SEES)
     other = _member(setup["tmp"], "delfin", _BLIND)
@@ -118,18 +140,15 @@ def test_another_repository_does_not_see_it(setup, monkeypatch):
                {"SQC_MODE": "fast", "SQC_TBLITE": str(setup["tool"])})
     # Not even through the harness's own environment.
     monkeypatch.setenv("SQC_MODE", "fast")
-    assert land.test_cage(other["wt"]) == {}
-    assert land.test_cage(configured["wt"])["setenv"]["SQC_MODE"] == "fast"
-    got = _duty(other)
-    assert got["ok"] is True and got["own"] == [], got
+    assert _cage(other) == {}
+    assert _cage(configured)["setenv"]["SQC_MODE"] == "fast"
+    _ok_or_refused(lambda: _duty(other))
 
 
-@needs_cage
 def test_an_absolute_path_value_is_readable_in_the_cage(setup, monkeypatch):
     m = _member(setup["tmp"], "project", _READS)
     _configure(monkeypatch, m["repo"], {"SQC_TBLITE": str(setup["tool"])})
-    got = _duty(m)
-    assert got["ok"] is True and got["own"] == [], got
+    _ok_or_refused(lambda: _duty(m))
 
 
 # -- F1: the repository is the run's, not the one the worktree names --------
@@ -146,14 +165,37 @@ def test_a_worktree_that_names_the_configured_repository_gets_nothing(setup, mon
                         {str(sqc["repo"]): "/opt/sqc/bin/python"})
     gitdir = Path(_git("rev-parse", "--absolute-git-dir", cwd=delfin["wt"]))
     (gitdir / "commondir").write_text(str(sqc["repo"] / ".git") + "\n")
-    from delfin.agent.swarm import wave
-    monkeypatch.setattr(wave, "load_state",
-                        lambda run: {"repo": str(delfin["repo"])} if run == "r1" else {})
-    assert land.test_cage(delfin["wt"], "r1") == {}
-    assert land.test_python(delfin["wt"], "r1") == land.PYCI
+    assert _cage(delfin) == {}
+    assert land.test_python(delfin["wt"], delfin["run"]) == land.PYCI
+    # No run named: no fallback to what the worktree names, a refusal.
+    for call in (land.test_cage, land.test_python):
+        with pytest.raises(branch_cage.CageUnavailable, match="cannot be told"):
+            call(delfin["wt"], "")
     # The run's own repository still gets its configuration.
-    monkeypatch.setattr(wave, "load_state", lambda run: {"repo": str(sqc["repo"])})
-    assert land.test_cage(delfin["wt"], "r1")["setenv"] == {"SQC_MODE": "fast"}
+    assert land.test_cage(delfin["wt"], sqc["run"])["setenv"] == {"SQC_MODE": "fast"}
+
+
+def test_a_run_whose_state_names_no_repository_is_refused(setup, monkeypatch):
+    from delfin.agent.swarm import landcheck
+    m = _member(setup["tmp"], "project", _SEES)
+    _configure(monkeypatch, m["repo"], {"SQC_MODE": "fast"})
+    with pytest.raises(ValueError, match="names no repository"):
+        landcheck.operator_repo("ghost", m["wt"], strict=True)
+    with pytest.raises(branch_cage.CageUnavailable, match="names no repository"):
+        land.test_cage(m["wt"], "ghost")
+    monkeypatch.setitem(land._S, "test_python_by_repo", {str(m["repo"]): sys.executable})
+    with pytest.raises(branch_cage.CageUnavailable, match="names no repository"):
+        land.test_python(m["wt"], "ghost")
+
+
+def test_the_run_is_a_required_argument_of_every_resolver():
+    import inspect
+
+    from delfin.agent.swarm import landcheck, land_routes, patch_coverage
+    for fn in (land_routes._by_repo, land_routes.test_python, land_routes.test_cage,
+               patch_coverage.measure, landcheck._measure):
+        p = inspect.signature(fn).parameters["run"]
+        assert p.default is inspect.Parameter.empty, fn.__qualname__
 
 
 # -- (3), F3, F4: what the setting may not say -------------------------------
@@ -163,13 +205,14 @@ def test_a_worktree_that_names_the_configured_repository_gets_nothing(setup, mon
     "PATH", "PYTHONPATH", "LD_PRELOAD", "HOME", "XDG_CONFIG_HOME", "GIT_DIR",
     "BASH_ENV", "ENV", "PYTEST_ADDOPTS", "GCONV_PATH", "OTHER_TOOL",
     "SQC_API_KEY", "SQC_TOKEN", "SQC_SECRET", "SQC_PASSWORD", "SQC_", "sqc_x", "SQC-X",
+    "SQC_AUTH", "SQC_CREDENTIALS", "SQC_PASS", "SQC_PASSWD", "SQC_COOKIE",
 ])
 def test_a_name_without_the_prefix_or_naming_a_credential_is_refused(
         setup, monkeypatch, name):
     m = _member(setup["tmp"], "project", _SEES)
     _configure(monkeypatch, m["repo"], {"SQC_MODE": "fast", name: "x"})
     with pytest.raises(branch_cage.CageUnavailable, match="test_env_by_repo"):
-        land.test_cage(m["wt"])
+        _cage(m)
     # Before anything runs: the duty raises rather than running the tests.
     with pytest.raises(branch_cage.CageUnavailable):
         _duty(m)
@@ -184,7 +227,7 @@ def test_a_reserved_or_malformed_prefix_is_refused(setup, monkeypatch, prefix):
     name = (prefix + "MODE") if isinstance(prefix, str) else "SQC_MODE"
     _configure(monkeypatch, m["repo"], {name: "fast"}, prefix=prefix)
     with pytest.raises(branch_cage.CageUnavailable, match="test_env_by_repo"):
-        land.test_cage(m["wt"])
+        _cage(m)
 
 
 @pytest.mark.parametrize("value", [
@@ -195,7 +238,7 @@ def test_a_value_that_is_not_a_usable_string_is_refused(setup, monkeypatch, valu
     m = _member(setup["tmp"], "project", _SEES)
     _configure(monkeypatch, m["repo"], {"SQC_MODE": value})
     with pytest.raises(branch_cage.CageUnavailable, match="test_env_by_repo"):
-        land.test_cage(m["wt"])
+        _cage(m)
 
 
 @pytest.mark.parametrize("shape", ["top-list", "entry-flat", "entry-no-prefix",
@@ -210,10 +253,9 @@ def test_a_setting_of_the_wrong_shape_is_refused(setup, monkeypatch, shape):
                "env-empty": {repo: {"prefix": "SQC_", "env": {}}}}[shape]
     monkeypatch.setitem(land._S, "test_env_by_repo", setting)
     with pytest.raises(branch_cage.CageUnavailable, match="test_env_by_repo"):
-        land.test_cage(m["wt"])
+        _cage(m)
 
 
-@needs_cage
 def test_the_variable_is_not_in_the_environment_of_bwrap_or_its_wrappers(
         setup, monkeypatch):
     m = _member(setup["tmp"], "project", _SEES)
@@ -229,8 +271,11 @@ def test_the_variable_is_not_in_the_environment_of_bwrap_or_its_wrappers(
 
     from delfin.agent import contained_run
     monkeypatch.setattr(contained_run, "run", spy)
+    # Only the launch is under test, not the cage: no bubblewrap is needed.
+    monkeypatch.setattr(branch_cage, "available", lambda: (True, ""))
+    monkeypatch.setattr(branch_cage, "_bwrap", lambda: "/usr/bin/bwrap")
     with pytest.raises(Stop):
-        land.run_branch_code(["true"], m["wt"], **land.test_cage(m["wt"]))
+        land.run_branch_code(["true"], m["wt"], **_cage(m))
     assert "SQC_MODE" not in seen["env"]
     i = seen["argv"].index("--setenv")
     assert seen["argv"][i:i + 3] == ["--setenv", "SQC_MODE", "fast"]
@@ -258,7 +303,7 @@ def test_a_path_the_cage_hides_is_refused(setup, monkeypatch, target):
     _configure(monkeypatch, m["repo"], {"SQC_TOOL": str(home / target) if target
                                         else str(home)})
     with pytest.raises(branch_cage.CageUnavailable, match="hides"):
-        land.test_cage(m["wt"])
+        _cage(m)
 
 
 def test_a_socket_is_refused(setup, monkeypatch):
@@ -269,16 +314,94 @@ def test_a_socket_is_refused(setup, monkeypatch):
         srv.bind(str(path))
         _configure(monkeypatch, m["repo"], {"SQC_SOCK": str(path)})
         with pytest.raises(branch_cage.CageUnavailable, match="neither a file"):
-            land.test_cage(m["wt"])
+            _cage(m)
     finally:
         srv.close()
+
+
+def _listen(path: Path) -> socket.socket:
+    srv = socket.socket(socket.AF_UNIX)
+    srv.bind(str(path))
+    srv.listen(1)
+    return srv
+
+
+def test_a_directory_holding_a_socket_below_it_is_refused(setup, monkeypatch):
+    """A directory bind brings everything below it, and ``connect()`` works
+    through a read-only bind: a host socket in a subdirectory would be a way
+    out of the cage."""
+    m = _member(setup["tmp"], "project", _SEES)
+    tools = setup["tmp"] / "tools"
+    (tools / "run" / "deep").mkdir(parents=True)
+    _configure(monkeypatch, m["repo"], {"SQC_DIR": str(tools)})
+    assert _cage(m)["read"] == [str(tools)]       # clean: accepted
+    srv = _listen(tools / "run" / "deep" / "s")
+    try:
+        with pytest.raises(branch_cage.CageUnavailable, match="socket, fifo or device"):
+            _cage(m)
+    finally:
+        srv.close()
+    (tools / "run" / "deep" / "s").unlink()
+    os.mkfifo(tools / "run" / "pipe")
+    with pytest.raises(branch_cage.CageUnavailable, match="socket, fifo or device"):
+        _cage(m)
+
+
+def test_a_program_whose_bound_prefix_holds_a_socket_is_refused(setup, monkeypatch):
+    m = _member(setup["tmp"], "project", _SEES)
+    env = setup["tmp"] / "env"
+    (env / "bin").mkdir(parents=True)
+    (env / "conda-meta").mkdir()
+    (env / "var").mkdir()
+    prog = env / "bin" / "tool"
+    prog.write_text("#!/bin/sh\n")
+    prog.chmod(0o755)
+    _configure(monkeypatch, m["repo"], {"SQC_TOOL": str(prog)})
+    assert _cage(m)["setenv"] == {"SQC_TOOL": str(prog)}
+    srv = _listen(env / "var" / "svc")
+    try:
+        with pytest.raises(branch_cage.CageUnavailable, match="socket, fifo or device"):
+            _cage(m)
+    finally:
+        srv.close()
+
+
+def test_the_walk_fails_closed_past_its_limits(tmp_path):
+    (tmp_path / "a" / "b" / "c").mkdir(parents=True)
+    for i in range(5):
+        (tmp_path / f"f{i}").write_text("x")
+    assert branch_cage.special_file_in(str(tmp_path)) == ""
+    assert "larger" in branch_cage.special_file_in(str(tmp_path), max_entries=3)
+    assert "larger" in branch_cage.special_file_in(str(tmp_path), max_depth=2)
+
+
+@pytest.mark.parametrize("rel", [
+    ".local/share/keyrings", ".mozilla", ".config/google-chrome", ".config/chromium",
+    ".cache/huggingface/token", ".bash_history", ".zsh_history", ".gnupg",
+])
+def test_browser_profiles_keyrings_and_histories_are_masked(setup, monkeypatch, rel):
+    """Masked by the branch cage (``masked_paths``), so neither bound nor
+    named by a variable. The sandbox's own list stays as it is: the person's
+    bypass cage reads these on purpose."""
+    home = _fake_home(setup["tmp"], monkeypatch)
+    target = home / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if rel.endswith(("token", "history")):
+        target.write_text("private\n")
+    else:
+        target.mkdir()
+    assert any(str(target) == m or str(target).startswith(m + "/")
+               for m in branch_cage.masked_paths([str(home)]))
+    m = _member(setup["tmp"], "project", _SEES)
+    _configure(monkeypatch, m["repo"], {"SQC_X": str(target)})
+    with pytest.raises(branch_cage.CageUnavailable, match="hides"):
+        _cage(m)
 
 
 def test_the_cage_binds_nothing_under_a_mask(setup, monkeypatch):
     """A read path under a masked directory would stay readable: the masks
     cover only what lies under a bind. ``argv`` skips such a bind."""
-    if not branch_cage._bwrap():
-        pytest.skip("no bubblewrap: the argv is never built here")
+    monkeypatch.setattr(branch_cage, "_bwrap", lambda: "/usr/bin/bwrap")  # argv only
     home = _fake_home(setup["tmp"], monkeypatch)
     key = str(home / ".ssh" / "id_ed25519")
     wt = setup["tmp"] / "tree"
@@ -289,7 +412,6 @@ def test_the_cage_binds_nothing_under_a_mask(setup, monkeypatch):
     assert str(setup["tool"]) in args
 
 
-@needs_cage
 def test_a_link_swapped_after_the_check_does_not_redirect_the_bind(setup, monkeypatch):
     m = _member(setup["tmp"], "project", _SEES)
     good, other = setup["tmp"] / "tools" / "good.txt", setup["tmp"] / "other.txt"
@@ -298,12 +420,16 @@ def test_a_link_swapped_after_the_check_does_not_redirect_the_bind(setup, monkey
     link = setup["tmp"] / "tools" / "current"
     link.symlink_to(good)
     _configure(monkeypatch, m["repo"], {"SQC_DATA": str(link)})
-    cage = land.test_cage(m["wt"])
+    cage = _cage(m)
     link.unlink()
     link.symlink_to(other)
-    r = land.run_branch_code(
-        [sys.executable, "-c", "import os; print(open(os.environ['SQC_DATA']).read())"],
-        m["wt"], **cage)
+    assert cage["setenv"]["SQC_DATA"] == cage["read"][0] == str(good)
+    cmd = [sys.executable, "-c", "import os; print(open(os.environ['SQC_DATA']).read())"]
+    if not _CAGE:
+        with pytest.raises(branch_cage.CageUnavailable):
+            land.run_branch_code(cmd, m["wt"], **cage)
+        return
+    r = land.run_branch_code(cmd, m["wt"], **cage)
     assert r.stdout.strip() == "good", (r.stdout, r.stderr)
 
 
@@ -311,30 +437,40 @@ def test_a_link_swapped_after_the_check_does_not_redirect_the_bind(setup, monkey
 
 
 def test_every_land_test_on_the_repository_interpreter_gets_its_variables():
-    """Each call of ``test_python`` in the land modules names the run and sits
-    in a statement that also passes ``test_cage(wt, run)``: a pytest run on
-    the repository's interpreter without its variables, or resolved from the
-    member's worktree instead of the run, is the defect."""
-    root = Path(land.__file__).resolve().parent
-    seen = 0
-    for name in ("land.py", "landcheck.py", "patch_coverage.py"):
-        src = (root / name).read_text()
+    """Every caller in ``delfin/`` of ``test_python`` names the run and sits in
+    a statement that also passes ``test_cage(wt, run)``; every ``test_cage``
+    call names the run; every ``patch_coverage.measure`` call passes ``run=``.
+    A pytest run on the repository's interpreter without its variables, or
+    resolved without the run, is the defect."""
+    pkg = Path(land.__file__).resolve().parents[2]
+    seen = {"test_python": 0, "test_cage": 0, "measure": 0}
+    for path in sorted(pkg.rglob("*.py")):
+        src = path.read_text(errors="replace")
+        if not any(w in src for w in ("test_python(", "test_cage(", "patch_coverage")):
+            continue
         tree = ast.parse(src)
         parent = {c: p for p in ast.walk(tree) for c in ast.iter_child_nodes(p)}
         for node in ast.walk(tree):
-            if not (isinstance(node, ast.Call) and (
-                    getattr(node.func, "id", "") == "test_python"
-                    or getattr(node.func, "attr", "") == "test_python")):
+            if not isinstance(node, ast.Call):
                 continue
-            assert ast.get_source_segment(src, node).endswith("(wt, run)"), \
-                f"{name}:{node.lineno} resolves without the run"
+            fname = getattr(node.func, "id", "") or getattr(node.func, "attr", "")
+            where = f"{path.relative_to(pkg)}:{node.lineno}"
+            if fname == "measure" and getattr(node.func, "value", None) is not None \
+                    and getattr(node.func.value, "id", "") in ("patch_coverage", "pc"):
+                assert any(k.arg == "run" for k in node.keywords), f"{where} names no run"
+                seen["measure"] += 1
+            if fname not in ("test_python", "test_cage"):
+                continue
+            assert len(node.args) == 2 and getattr(node.args[1], "id", "") == "run", \
+                f"{where} resolves without the run"
+            seen[fname] += 1
+            if fname == "test_cage":
+                continue
             up = node
             while not isinstance(parent[up], ast.stmt):
                 up = parent[up]
             stmt = parent[up]
             scope = up if isinstance(stmt, ast.For) and up is stmt.iter else stmt
             seg = ast.get_source_segment(src, scope) or ""
-            assert "test_cage(wt, run)" in seg, f"{name}:{node.lineno} runs without test_cage"
-            seen += 1
-    assert seen >= 7, seen
-    assert os.path.isfile(root / "land_routes.py")
+            assert "test_cage(wt, run)" in seg, f"{where} runs without test_cage"
+    assert seen["test_python"] >= 7 and seen["test_cage"] >= 7 and seen["measure"] >= 2, seen

@@ -75,6 +75,7 @@ import pwd
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1217,10 +1218,49 @@ def scrub_env(extra: Optional[Mapping[str, str]] = None,
     return env
 
 
+def special_file_in(top: str, *, max_entries: int = 200_000, max_depth: int = 40) -> str:
+    """What below directory ``top`` a read-only bind must not bring into the
+    cage, or "": a socket, fifo or device (``connect()`` works through a
+    read-only bind), or "more than the walk checks" past ``max_entries``
+    entries or ``max_depth`` levels (fail closed). Links are not followed:
+    inside the cage a link resolves to the cage's own view."""
+    seen, stack = 0, [(str(top), 0)]
+    while stack:
+        d, depth = stack.pop()
+        try:
+            with os.scandir(d) as it:
+                entries = list(it)
+        except OSError:
+            return f"{d}, which cannot be listed"
+        for e in entries:
+            seen += 1
+            if seen > max_entries or depth >= max_depth:
+                return f"{top}, which is larger than the walk checks"
+            try:
+                st = e.stat(follow_symlinks=False)
+            except OSError:
+                return f"{e.path}, which cannot be read"
+            if stat.S_ISDIR(st.st_mode):
+                stack.append((e.path, depth + 1))
+            elif not (stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode)):
+                return f"{e.path}, which is a socket, fifo or device"
+    return ""
+
+
+#: Home entries this cage masks besides the sandbox's secrets: keyrings,
+#: browser profiles, tokens and shell histories. Not in the sandbox's list,
+#: because the person's own bypass cage may read them; branch code may not.
+_BRANCH_HOME_MASKS = (".local/share/keyrings", ".mozilla", ".config/google-chrome",
+                      ".config/chromium", ".cache/huggingface", ".huggingface",
+                      ".password-store", ".vault-token", ".kaggle",
+                      ".bash_history", ".zsh_history", ".python_history")
+
+
 def masked_paths(homes: Iterable) -> list[str]:
     """What every cage masks after its binds: the sandbox's home secrets of
-    each of ``homes``, the run's DELFIN_CAGE_HIDE and ``branch_cage_hide``."""
-    masks: list[str] = []
+    each of ``homes`` and ``_BRANCH_HOME_MASKS``, the run's DELFIN_CAGE_HIDE
+    and ``branch_cage_hide``."""
+    masks = [_real(os.path.join(h, e)) for h in homes for e in _BRANCH_HOME_MASKS]
     try:
         from delfin.agent import sandbox as _sb
         for h in homes:

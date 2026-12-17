@@ -673,21 +673,21 @@ def _new_paths(wt, base: str, rev: str = "HEAD") -> frozenset[str]:
     return frozenset(changed_paths(wt, base, rev, diff_filter="A"))
 
 
-def operator_repo(run: str, wt) -> Path:
-    """The repository the HARNESS owns for ``run``: ``state["repo"]``.
-
-    Never derived from the member's worktree: its ``.git`` file and its
+def operator_repo(run: str, wt, *, strict: bool = False) -> Path:
+    """The repository the HARNESS owns for ``run``: ``state["repo"]``. Never
+    derived from the member's worktree: its ``.git`` file and its
     ``config.worktree`` are the member's to write (``wave._launch`` turns on
     ``extensions.worktreeConfig``, and the member's gitdir is writable in its
-    cage). A caller that names no run (a person's own checkout, a test) gets
-    ``wt`` itself, which is then that person's repository.
-    """
+    cage). No run (a person's checkout, a test): ``wt``; ``strict``: a run
+    whose state names no repository raises ``ValueError``, never ``wt``."""
     if run:
         try:
             from . import wave
             repo = (wave.load_state(run) or {}).get("repo")
         except Exception:
             repo = None
+        if strict and not repo:
+            raise ValueError(f"the run {run!r} names no repository in its state")
         if repo:
             return Path(str(repo)).expanduser()
     return Path(wt)
@@ -2497,7 +2497,7 @@ def _record(run: str, tid: str, result: dict) -> None:
 
 
 def _measure(wt, base: str, result: dict, *, timeout: int, cap: float,
-             started: float, caged_pytest=None, run: str = "") -> None:
+             started: float, run: str, caged_pytest=None) -> None:
     """Fill ``result`` in place; the temporary trees are removed by the caller.
 
     ``base`` is the base COMMIT :func:`run` resolved once, never a ref name.

@@ -362,7 +362,7 @@ def report_block(uncovered: dict[str, list[tuple[int, int]]],
     return "\n".join(lines) + "\n"
 
 
-def measure(wt: Path, base: str, *, timeout: int = 3600, run: str = "") -> tuple[str, str]:
+def measure(wt: Path, base: str, *, run: str, timeout: int = 3600) -> tuple[str, str]:
     """The land stage's patch-coverage step: measure and RETURN the block.
 
     Input: the member's worktree and its base, the run and member ids, a

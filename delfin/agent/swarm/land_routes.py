@@ -107,7 +107,7 @@ def review_route(model: str) -> tuple[str, str]:
     return base, key_name
 
 
-def _by_repo(wt, key: str, run: str = ""):
+def _by_repo(wt, key: str, run: str):
     """The value the setting ``agent.swarm.<key>`` maps the repository of
     worktree ``wt`` to, or None. The one resolver of every ``*_by_repo``
     setting.
@@ -117,17 +117,28 @@ def _by_repo(wt, key: str, run: str = ""):
     worktree names: its ``.git`` file and its gitdir's ``commondir`` are the
     member's to write, and a member that pointed them at another repository
     would otherwise get that repository's interpreter, variables and binds.
-    Without a run (a person's own checkout) it is ``wt``'s own. Its git
-    common directory's parent is compared with each mapping key; an unset
+    There is no fallback to the worktree: with the mapping set, a call that
+    names no run, or a run whose state names no repository, raises
+    ``branch_cage.CageUnavailable`` (the tests are not run). The repository's
+    git common directory's parent is compared with each mapping key; an unset
     mapping asks git nothing.
     """
     from . import land
+    from .branch_cage import CageUnavailable
     from .landcheck import operator_repo
     by_repo = land._S.get(key) or {}
     if not isinstance(by_repo, dict) or not by_repo:
         return None
+    try:
+        if not run:
+            raise ValueError("no run is named")
+        where = operator_repo(run, wt, strict=True)
+    except ValueError as exc:
+        raise CageUnavailable(f"agent.swarm.{key} is set and the repository of "
+                              f"{Path(wt).name} cannot be told ({exc}); the tests "
+                              "were not run") from exc
     common = land.git(["rev-parse", "--path-format=absolute", "--git-common-dir"],
-                      operator_repo(run, wt)).stdout.strip()
+                      where).stdout.strip()
     if not common:
         return None
     repo = Path(common).resolve()
@@ -138,7 +149,7 @@ def _by_repo(wt, key: str, run: str = ""):
     return None
 
 
-def test_python(wt, run: str = "") -> str:
+def test_python(wt, run: str) -> str:
     """The interpreter the tests of worktree ``wt`` (of ``run``) run on: the
     one ``agent.swarm.test_python_by_repo`` maps its repository to
     (:func:`_by_repo`), else ``land.PYCI``."""
@@ -158,7 +169,7 @@ _RESERVED_STEMS = ("PYTHON", "PYTEST", "COVERAGE", "DELFIN", "GIT", "XDG", "LD",
 _ENV_SECRET_PARTS = ("KEY", "TOKEN", "SECRET", "PASSWORD")
 
 
-def test_cage(wt, run: str = "") -> dict:
+def test_cage(wt, run: str) -> dict:
     """What the caged test run of worktree ``wt`` (of ``run``) adds for its
     repository: ``{"setenv": {VAR: value}, "read": [paths]}``, or ``{}``.
 
@@ -176,15 +187,20 @@ def test_cage(wt, run: str = "") -> dict:
     "the tests were not run" -- for a setting that is not a mapping; an entry
     that is not ``{"prefix", "env"}``; a prefix outside ``^[A-Z][A-Z0-9]+_$``
     or on a reserved stem (``_RESERVED_STEMS``); a name that is not a
-    variable name, does not carry the prefix, or holds KEY, TOKEN, SECRET or
-    PASSWORD; a value that is not a non-empty string or holds a NUL; a value
+    variable name, does not carry the prefix, holds KEY, TOKEN, SECRET or
+    PASSWORD or is a secret's name to ``scrub.is_secret_env_name``; a value that is not a non-empty string or holds a NUL; a value
     that looks like a path (``/``, ``~`` or ``.``) and is not absolute; and an
     absolute path that is missing, neither a regular file nor a directory,
     a home directory or one containing it, or equal to, under or containing
     a path the cage masks (``branch_cage.masked_paths``), ``~/.delfin`` or
-    ``~/.ssh``.
+    ``~/.ssh``; a directory, or a program's bound prefix, that holds a socket,
+    fifo or device or is too large to check (``branch_cage.special_file_in``);
+    and, with the mapping set, no run or a run with no repository
+    (:func:`_by_repo`).
     """
     import stat
+
+    from delfin.agent.scrub import is_secret_env_name
 
     from . import branch_cage, land
 
@@ -216,7 +232,7 @@ def test_cage(wt, run: str = "") -> dict:
         name = str(name)
         if not (_ENV_NAME.match(name) and name.startswith(prefix) and name != prefix):
             refuse(f"names {name[:40]!r}, which is not a variable name with {prefix}")
-        if any(p in name for p in _ENV_SECRET_PARTS):
+        if any(p in name for p in _ENV_SECRET_PARTS) or is_secret_env_name(name):
             refuse(f"may not set {name}: a credential is never handed to branch code")
         if not isinstance(value, str) or not value or "\0" in value:
             refuse(f"sets {name} to something that is not a non-empty string")
@@ -232,6 +248,15 @@ def test_cage(wt, run: str = "") -> dict:
             refuse(f"sets {name} to a path that does not exist")
         if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
             refuse(f"sets {name} to a path that is neither a file nor a directory")
+        # A directory brings everything below it: a host socket there (tmux,
+        # an ssh agent, a service) would be reachable from the cage. The same
+        # for the prefix a program is bound with.
+        tops = [real] if stat.S_ISDIR(mode) else (
+            branch_cage._prefix_of(real) if os.access(real, os.X_OK) else [])
+        for top in [t for t in tops if not any(t != o and branch_cage._under(t, o) for o in tops)]:
+            special = branch_cage.special_file_in(top)
+            if special:
+                refuse(f"sets {name} to a path that brings {special} into the cage")
         under = branch_cage._under
         if (any(under(h, real) for h in homes)
                 or any(under(real, g) or under(g, real) for g in guarded)):
