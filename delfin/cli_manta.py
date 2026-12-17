@@ -468,7 +468,7 @@ _CHAMPION_EXTRA_ENV = {
 
 
 def construction_env(config: str, *, rank: bool = False, method: str = "gfn2",
-                     charge=None, environ=None) -> dict:
+                     charge=None, environ=None, manta2=None) -> dict:
     """The environment a MANTA build needs, as a dict -- the ONE definition.
 
     Every entry point that builds a MANTA manifold (this CLI, the dashboard's MANTA
@@ -479,6 +479,15 @@ def construction_env(config: str, *, rank: bool = False, method: str = "gfn2",
     * ``rank``/``method``: the in-library GFN energy ranking (``--rank``).
     * ``charge``: the complex charge for that ranking (``DELFIN_GFNFF_CHARGE``); the
       caller derives it from the SMILES when the user gave none.
+    * ``manta2``: the MANTA2 rebuild, ON by default -- the best construction DELFIN ships.
+      ``DELFIN_MANTA2`` is read by ``smiles_converter`` in the build process, which then
+      rebuilds MANTA's frames by distance geometry (``delfin.manta.manta2``).  ``None``
+      (the default): on for ``champion`` and ``builder``, unless ``DELFIN_MANTA2`` is
+      already set in ``environ`` (an explicit ``0`` there is the environment-level
+      opt-out); ``config='default'`` (no construction switches) stays without it.
+      ``True`` / ``False``: forced on / off (``--manta2-rebuild`` / ``--no-manta2-rebuild``,
+      the dashboard's "MANTA2 rebuild" setting).  Off gives MANTA's own frames, as in
+      the MANTA/WEDDELL paper.
     * ``environ``: where overrides are read from (default ``os.environ``).  The
       ``DELFIN_FFFREE_*`` set and the master switches are always forced to 1; the
       non-FFFREE champion settings in ``_CHAMPION_EXTRA_ENV`` keep a value that is
@@ -492,6 +501,9 @@ def construction_env(config: str, *, rank: bool = False, method: str = "gfn2",
     if rank:
         env["DELFIN_FFFREE_GFNFF_RANK"] = "1"
         env["DELFIN_CONF_RANK_METHOD"] = method
+    if manta2 is None:
+        manta2 = environ.get("DELFIN_MANTA2", "0" if config == "default" else "1") == "1"
+    env["DELFIN_MANTA2"] = "1" if manta2 else "0"
     if config == "default":
         return env
     env["DELFIN_FFFREE_BUILDER"] = "1"
@@ -617,6 +629,11 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="skip the UFF cleanup of emitted geometries (default: UFF on)")
     p.add_argument("--no-deterministic", dest="deterministic", action="store_false", default=True,
                    help="allow non-deterministic embedding (default: deterministic)")
+    p.add_argument("--manta2-rebuild", dest="manta2_rebuild", action="store_true", default=None,
+                   help="rebuild MANTA's frames by whole-molecule distance geometry (MANTA2; "
+                        "default: ON for the champion and builder constructions)")
+    p.add_argument("--no-manta2-rebuild", dest="manta2_rebuild", action="store_false",
+                   help="keep MANTA's own frames, as in the MANTA/WEDDELL paper (MANTA2 off)")
     p.add_argument("--charge", type=int, default=None,
                    help="override the metal/complex charge (default: read from the SMILES)")
     p.add_argument("-q", "--quiet", action="store_true",
@@ -652,7 +669,8 @@ def main(argv=None) -> int:
     _charge = _charge_for_opt(args.smiles, args.charge)
     _rank_charge = _charge if (args.rank or args.charge is not None) else None
     env = construction_env(args.construction, rank=bool(args.rank),
-                           method=args.method, charge=_rank_charge)
+                           method=args.method, charge=_rank_charge,
+                           manta2=args.manta2_rebuild)
 
     cap = args.max_isomers if args.max_isomers is not None else _ALL_ISOMERS
     kwargs = {

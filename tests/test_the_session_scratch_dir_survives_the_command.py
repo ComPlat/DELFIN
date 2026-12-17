@@ -41,6 +41,7 @@ import pytest
 
 from conftest import child_env, requires_a_working_sandbox
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 from delfin.agent.api_client import KitToolPermissions, _doc_executor
 
 
@@ -72,7 +73,7 @@ def _cage_runs() -> bool:
         from delfin.agent.api_client import _bwrap_functional
         if not _bwrap_functional():
             return False
-        ws = Path(A._session_scratch_dir()).parent
+        ws = Path(shell_sandbox._session_scratch_dir()).parent
         argv = _bash_argv("true", ws)
         if not argv or argv[0] != "bwrap":
             return False
@@ -131,7 +132,7 @@ def _read_via_tool(ws: Path, rel: str) -> str:
 
 
 def test_scratch_dir_exists_private_and_per_process():
-    d = Path(A._session_scratch_dir())
+    d = Path(shell_sandbox._session_scratch_dir())
     assert d.is_dir()
     mode = stat.S_IMODE(os.stat(d).st_mode)
     assert mode == 0o700, mode
@@ -141,8 +142,8 @@ def test_scratch_dir_exists_private_and_per_process():
 
 
 def test_tmpdir_points_at_scratch_in_the_cage():
-    ws = Path(A._session_scratch_dir()).parent.parent  # any existing dir
-    scratch = A._session_scratch_dir()
+    ws = Path(shell_sandbox._session_scratch_dir()).parent.parent  # any existing dir
+    scratch = shell_sandbox._session_scratch_dir()
     argv = _bash_argv('echo "$TMPDIR"', ws)
     argv_carries_scratch(ws, argv, scratch)
     if _cage_runs():
@@ -160,8 +161,8 @@ def argv_carries_scratch(ws, argv, scratch):
 
 @requires_a_working_sandbox
 def test_file_written_by_one_command_survives_to_the_next():
-    ws = Path(A._session_scratch_dir()).parent
-    scratch = A._session_scratch_dir()
+    ws = Path(shell_sandbox._session_scratch_dir()).parent
+    scratch = shell_sandbox._session_scratch_dir()
     # The argv DELFIN would run binds the scratch read-write and points
     # TMPDIR at it (the security property this change controls).
     argv_carries_scratch(ws, _bash_argv("true", ws), scratch)
@@ -182,7 +183,7 @@ def test_file_written_by_one_command_survives_to_the_next():
 
 def test_another_process_cannot_see_the_same_scratch(tmp_path):
     """A fresh process (a different session) gets a different scratch tree."""
-    mine = Path(A._session_scratch_dir()).resolve()
+    mine = Path(shell_sandbox._session_scratch_dir()).resolve()
     # A child process of this one is a separate session process: its scratch
     # is its own private temp dir, not this one. child_env keeps the child's
     # own user state out of the real home (conftest; the suite's in-memory
@@ -212,7 +213,7 @@ def test_write_gate_does_not_treat_scratch_as_a_file_tool_root(tmp_path):
     is the only route to it."""
     ws = tmp_path / "ws"
     ws.mkdir()
-    scratch = A._session_scratch_dir()
+    scratch = shell_sandbox._session_scratch_dir()
     perms = _perms(ws)
     assert Path(scratch) not in perms.all_workspace_roots(), \
         list(perms.all_workspace_roots())
@@ -230,7 +231,7 @@ def test_write_gate_does_not_treat_scratch_as_a_file_tool_root(tmp_path):
     # tools' writable and readable root lists" until 2026-11-22, while
     # these two assertions have always said it is not. A prose claim and a
     # gate drift apart silently, so the claim is read back here.
-    doc = A._session_scratch_dir.__doc__ or ""
+    doc = shell_sandbox._session_scratch_dir.__doc__ or ""
     assert "not a file-tool root" in doc, (
         "_session_scratch_dir's docstring no longer states that the file "
         "tools cannot reach it, which this test measures")
@@ -247,7 +248,7 @@ def test_a_read_from_a_workspace_elsewhere_is_refused():
     No cage is needed for this, so unlike the end-to-end test it is
     measured on every host.
     """
-    scratch = A._session_scratch_dir()
+    scratch = shell_sandbox._session_scratch_dir()
     note = Path(scratch) / "from-a-command.txt"
     note.write_text("written by a caged command", encoding="utf-8")
     elsewhere = Path(tempfile.mkdtemp())
@@ -273,7 +274,7 @@ def test_landlock_cage_grants_the_scratch_dir():
     therefore have exactly one --tmpdir and it must be the scratch dir."""
     plain = ["bash", "-c", "echo ok"]
     argv = A._landlock_argv(plain, _perms(Path("/tmp")), extra_write=())
-    scratch = A._session_scratch_dir()
+    scratch = shell_sandbox._session_scratch_dir()
     tmpdirs = [argv[i + 1] for i, a in enumerate(argv) if a == "--tmpdir"]
     assert tmpdirs == [scratch], (tmpdirs, scratch)
     write_args = [argv[i + 1] for i, a in enumerate(argv) if a == "--write"]
@@ -289,7 +290,7 @@ def test_landlock_cage_falls_back_to_private_tmp_when_scratch_unavailable(monkey
     invariant that TMPDIR is under our control."""
     def _boom():
         raise RuntimeError("scratch unavailable")
-    monkeypatch.setattr(A, "_session_scratch_dir", _boom)
+    monkeypatch.setattr(shell_sandbox, "_session_scratch_dir", _boom)
     plain = ["bash", "-c", "echo ok"]
     argv = A._landlock_argv(plain, _perms(Path("/tmp")), extra_write=())
     tmpdirs = [argv[i + 1] for i, a in enumerate(argv) if a == "--tmpdir"]
@@ -306,17 +307,17 @@ def test_two_kit_tool_permissions_in_one_process_share_the_scratch_dir(tmp_path)
     as a root — it is shell-state; the workspace is their route)."""
     _perms(Path(tmp_path) / "sa")
     _perms(Path(tmp_path) / "sb")
-    scratch = A._session_scratch_dir()
+    scratch = shell_sandbox._session_scratch_dir()
     # The TMPDIR every caged command gets comes from that one global.
     env = A._scrubbed_bash_env()
     assert env["TMPDIR"] == env["TMP"] == env["TEMP"] == scratch
     # stable across calls: the global is cached once made
-    assert A._session_scratch_dir() == scratch
+    assert shell_sandbox._session_scratch_dir() == scratch
 
 
 @requires_a_working_sandbox
 def test_tmp_is_still_fresh_a_file_there_does_not_survive():
-    ws = Path(A._session_scratch_dir()).parent
+    ws = Path(shell_sandbox._session_scratch_dir()).parent
     # /tmp stays a fresh tmpfs: the bwrap argv makes /tmp a tmpfs and never
     # binds the scratch there, so a file written to /tmp does not persist.
     argv = _bash_argv("true", ws)

@@ -173,7 +173,9 @@ def _hook(env, tool, tool_input, *, mode="default", answer=None,
 # ----------------------------------------------------------------- shell
 
 DENY_LISTED = (
-    RM_RF + " build",
+    # Outside the roots: in bypass an rm -rf strictly inside them runs
+    # (bypass_scope.in_root_delete_rest).
+    RM_RF + " ../build",
     "git reset --hard HEAD~3",
     "git push --force origin main",
     "chmod -R 777 .",
@@ -535,12 +537,12 @@ def test_plan_mode_refuses_any_other_sub_agent(world, kind):
 
 
 def test_a_sub_agent_s_deny_listed_command_is_refused(world):
-    """What the sub-agent runs is decided like any call: its rm -rf in
-    bypass is refused by the native deny tier."""
+    """What the sub-agent runs is decided like any call: its rm -rf of a
+    root in bypass is refused by the native deny tier."""
     token = _state(world, "bypassPermissions", None)
     assert _hook(world, "Agent", SUB, mode="bypassPermissions",
                  token=token)[0] == "allow"
-    decision, reason, _ = _hook(world, "Bash", {"command": RM_RF + " build"},
+    decision, reason, _ = _hook(world, "Bash", {"command": RM_RF + " ."},
                                 mode="bypassPermissions", token=token)
     assert decision == "deny" and "deny-pattern" in reason
     assert (world["ws"] / "build" / "keep.txt").exists()

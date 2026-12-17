@@ -206,6 +206,90 @@ def latex_smiles_block(smiles: str, escape, step: int = 50) -> str:
             + r"}\end{quote}")
 
 
+#: Where TeX Live keeps a prebuilt pdflatex format, relative to the var tree
+#: kpathsea reports as TEXMFSYSVAR. kpathsea looks for a format file ONLY
+#: under TEXMFVAR/TEXMFSYSVAR -- `pdflatex.fmt` is not found through
+#: TEXMFDIST or TEXINPUTS.
+_FMT_RELPATH = ("web2c", "pdftex", "pdflatex.fmt")
+
+
+def _pdflatex_format_candidates() -> List[str]:
+    """Every path where this installation could keep a prebuilt format.
+
+    The first entry is the authoritative one: TEXMFSYSVAR as kpathsea itself
+    reports it, which is where a distribution installs ``pdflatex.fmt``. The
+    literal paths after it cover a TeX Live whose ``kpsewhich`` is missing or
+    prints nothing, so the export still works on a minimal image.
+    """
+    import subprocess as _sp
+
+    candidates: List[str] = []
+    try:
+        sys_var = _sp.run(["kpsewhich", "-var-value", "TEXMFSYSVAR"],
+                          capture_output=True, timeout=10, text=True)
+        if sys_var.returncode == 0 and sys_var.stdout.strip():
+            candidates.append(os.path.join(sys_var.stdout.strip(),
+                                           *_FMT_RELPATH))
+    except (OSError, _sp.TimeoutExpired):
+        pass
+    candidates.extend([
+        os.path.join("/usr/share/texlive/texmf-var", *_FMT_RELPATH),
+        os.path.join("/var/lib/texmf", *_FMT_RELPATH),
+        os.path.join("/usr/share/texmf", *_FMT_RELPATH),
+    ])
+    # Deduplicate, order preserved: on a stock Debian TEXMFSYSVAR IS
+    # /usr/share/texlive/texmf-var, so the first fallback repeats it.
+    seen: set = set()
+    unique = []
+    for path in candidates:
+        if path not in seen:
+            seen.add(path)
+            unique.append(path)
+    return unique
+
+
+def _seed_pdflatex_format(texmf_var: str,
+                          candidates: "List[str] | None" = None) -> str:
+    """Put an existing ``pdflatex.fmt`` into the export's TEXMFVAR tree.
+
+    Returns ``""`` when the file was found and linked or copied, else a short
+    reason the format could not be provided (for the status line).
+
+    Why this exists: with TEXMFVAR pointed at an empty temporary directory --
+    which is what the export did to escape a read-only HOME -- kpathsea has
+    no format to load, so pdflatex exits 1 with "I can't find the format file
+    `pdflatex.fmt'!" and tries a format rebuild that mktexfmt cannot write
+    (measured 2026-12-08: "mkdir(~/.texlive2020) failed ... Read-only file
+    system"). No doc.log is written, which is why the user saw the
+    no-log branch. The format the installation already built is still on
+    disk; carrying it into the temporary tree keeps the run independent of
+    HOME without throwing the format away.
+
+    ``candidates`` is injectable so a test can prove the copy/link decision
+    without this machine's TeX Live.
+    """
+    import shutil
+
+    src_list = _pdflatex_format_candidates() if candidates is None \
+        else list(candidates)
+    dest_dir = os.path.join(texmf_var, *_FMT_RELPATH[:-1])
+    dest = os.path.join(dest_dir, _FMT_RELPATH[-1])
+    for src in src_list:
+        if not src or not os.path.isfile(src):
+            continue
+        try:
+            os.makedirs(dest_dir, exist_ok=True)
+            try:
+                os.symlink(src, dest)  # cheap, and the source is read-only
+            except OSError:
+                shutil.copyfile(src, dest)
+        except OSError:
+            continue  # try the next candidate before giving up
+        return ""
+    return ("no pdflatex format file (pdflatex.fmt) found in the TeX "
+            "installation's TEXMFSYSVAR tree")
+
+
 class ResultsOverviewPanel:
     """Multi-select calculations x multi-select quantities -> table + PNGs."""
 
@@ -650,7 +734,7 @@ class ResultsOverviewPanel:
 
     # -- export -------------------------------------------------------------
 
-    def _table_bytes_csv(self) -> bytes:
+    def _table_bytes_csv(self, on_row=None) -> bytes:
         """CSV of the current table (format_value strings, Excel-friendly).
 
         Every text cell goes through ``neutralise_formula``: a value read
@@ -658,6 +742,9 @@ class ResultsOverviewPanel:
         to a spreadsheet program.  Metric values are neutralised BEFORE
         ``format_value``, so only stored strings are touched and a negative
         number is written as the number it is.
+
+        ``on_row(done, total)`` is called after the header row and after each
+        data row; the export uses it to move the progress bar.
         """
         assert self._table is not None
         buf = _io.StringIO()
@@ -669,13 +756,18 @@ class ResultsOverviewPanel:
         w.writerow([neutralise_formula(h) for h in
                     ["Calculation", "SMILES"] + stages
                     + [c["label"] for c in self._table["columns"]]])
-        for row in self._table["rows"]:
+        total = len(self._table["rows"]) + 1  # header counts as one unit
+        if on_row is not None:
+            on_row(1, total)
+        for i, row in enumerate(self._table["rows"], start=1):
             text = ([row["label"], get_smiles(row["path"] or "")]
                     + [_stage_smiles(row["path"], st) for st in stages])
             w.writerow([neutralise_formula(v) for v in text]
                        + [format_value(neutralise_formula(
                            row["values"].get(c["id"])))
                           for c in self._table["columns"]])
+            if on_row is not None:
+                on_row(1 + i, total)
         return buf.getvalue().encode("utf-8-sig")  # BOM: Excel opens UTF-8
 
     def _xlsx_layout(self, stages) -> List[tuple]:
@@ -710,13 +802,17 @@ class ResultsOverviewPanel:
         layout.append(("rss", None, "RSS PNG (relative)"))
         return layout
 
-    def _table_bytes_xlsx(self) -> bytes:
+    def _table_bytes_xlsx(self, on_row=None) -> bytes:
         """XLSX of the current table; missing values as empty cells.
 
         The columns follow :meth:`_xlsx_layout`; the 2D/3D checkboxes steer
         which image columns exist at all.  Text cells are neutralised like
         the CSV's (openpyxl stores a string starting with ``=`` as a
         formula); numbers stay numbers.
+
+        ``on_row(done, total)`` is called after each data row; drawing and
+        embedding the structure images is what makes this path slow, so the
+        callback fires where the time actually goes.
         """
         import openpyxl  # already a DELFIN dependency
         from openpyxl.drawing.image import Image as XLImage
@@ -734,7 +830,8 @@ class ResultsOverviewPanel:
         # openpyxl would evaluate back into a string (spreadsheet_cells).
         ws.append([h for _k, _key, h in layout])
         as_text(ws[1])
-        for r, row in enumerate(self._table["rows"], start=2):
+        rows = self._table["rows"]
+        for r, row in enumerate(rows, start=2):
             smiles = get_smiles(row["path"])
             # Heading cell with a rich-text formula (true sub/superscripts).
             label_cell = row["label"]
@@ -820,7 +917,8 @@ class ResultsOverviewPanel:
             if rel_only:
                 try:
                     with open(rel_only[0]["abs"], "rb") as fh:
-                        scan_img = XLImage(_io.BytesIO(fh.read(8 * 1024 * 1024)))
+                        scan_img = XLImage(
+                            _io.BytesIO(fh.read(8 * 1024 * 1024)))
                     orig_w, orig_h = scan_img.width, scan_img.height
                     scan_img.height = 100
                     scan_img.width = max(1, int(orig_w * 100 / orig_h))
@@ -828,6 +926,8 @@ class ResultsOverviewPanel:
                         scan_img, f"{get_column_letter(col_of['rss'])}{r}")
                 except OSError:
                     pass
+            if on_row is not None:
+                on_row(r - 1, len(rows) + 1)
         out = _io.BytesIO()
         wb.save(out)
         return out.getvalue()
@@ -849,18 +949,58 @@ class ResultsOverviewPanel:
         return out.getvalue()
 
 
-    def _progress_html(self, done: int, total: int, filename: str) -> str:
-        """Status line with a progress bar (transfer phase)."""
-        pct = int(100 * done / max(total, 1))
+    def _progress_html(self, done: int, total: int, filename: str,
+                       elapsed: float = 0.0, stage: str = "") -> str:
+        """Status line with a progress bar, elapsed time and an estimate.
+
+        ``done``/``total`` are progress units the caller actually advances as
+        it works (rows written, images packed, LaTeX pages built), so the bar
+        moves during the export instead of jumping from 0 to 100 at the end.
+
+        The estimate is extrapolated from what has actually been measured in
+        this run -- ``elapsed * (total - done) / done`` -- and is therefore
+        only shown once there is something to extrapolate from. Before that
+        the status says "estimating ...", because a made-up constant would be
+        a number the user cannot act on.
+        """
+        total = max(total, 1)
+        done = max(0, min(done, total))
+        pct = int(100 * done / total)
+        # The compile ticker advances in fractions of a unit so the bar keeps
+        # moving; the counter in the text names whole units only.
+        shown = int(done)
+        eta = "" if done <= 0 else self._eta_text(
+            elapsed * (total - done) / max(done, 1))
+        if done >= total:
+            line = f"{filename}: 100 % done"
+        elif eta:
+            line = (f"{filename}: {stage or 'working'} "
+                    f"({shown}/{total}, {pct} %) - about {eta} left")
+        else:
+            line = (f"{filename}: {stage or 'working'} "
+                    f"({shown}/{total}, {pct} %) - estimating ...")
+        # The bar itself always carries the percentage, so "how far along"
+        # is readable without parsing the sentence.
         return (
             "<div style='font-family:sans-serif'>"
             f"<div style='font-size:13px;margin-bottom:4px'>"
-            f"{_html.escape(filename)}: {done}/{total} parts "
-            f"({pct} %)</div>"
+            f"{_html.escape(line)}</div>"
             "<div style='background:#e9ecef;border-radius:4px;"
             "height:10px;width:280px'>"
             f"<div style='background:#28a745;height:10px;"
             f"width:{pct}%;border-radius:4px'></div></div></div>")
+
+    @staticmethod
+    def _eta_text(seconds: float) -> str:
+        """A remaining time a person can read: seconds or ``m``/``h`` parts."""
+        seconds = max(0.0, float(seconds))
+        if seconds < 1:
+            return "<1 s"
+        if seconds < 90:
+            return f"{int(round(seconds))} s"
+        if seconds < 5400:
+            return f"{int(round(seconds / 60))} min"
+        return f"{seconds / 3600:.1f} h"
 
     def _export_bytes(self, filename: str, payload: bytes,
                       mime: str) -> None:
@@ -981,13 +1121,49 @@ class ResultsOverviewPanel:
             "failure is reported here or in the browser console "
             "(F12).</span>")
 
+    def _run_with_progress(self, filename: str, label: str, work) -> bytes:
+        """Run ``work(report)`` and keep the status bar moving meanwhile.
+
+        ``report(done, total, stage)`` is what ``work`` calls as it advances;
+        the elapsed time is measured here, so the estimate is extrapolated
+        from this run's own pace rather than from a constant that would be
+        wrong on a different machine or table size. A failure goes to the
+        status line unchanged -- the export must not swallow it.
+        """
+        import time as _time
+
+        start = _time.monotonic()
+        last = {"text": ""}
+
+        def report(done: int, total: int, stage: str = "") -> None:
+            text = self._progress_html(done, total, filename,
+                                       elapsed=_time.monotonic() - start,
+                                       stage=stage)
+            if text != last["text"]:  # a redraw per row is not free
+                last["text"] = text
+                self._export_status.value = text
+
+        report(0, 1, label)
+        payload = work(report)
+        report(1, 1, label)
+        self._export_status.value = (
+            f"<span style='color:#28a745'>{_html.escape(filename)}: "
+            f"built in {self._eta_text(_time.monotonic() - start)} "
+            f"({len(payload) // 1024} KB) - transferring ...</span>")
+        return payload
+
     def _on_export_csv(self, _btn=None) -> None:
         if self._table is None:
             self._export_status.value = (
                 "<span style='color:#dc3545'>Build a table "
                 "first.</span>")
             return
-        self._export_bytes("results_overview.csv", self._table_bytes_csv(),
+        payload = self._run_with_progress(
+            "results_overview.csv", "writing rows",
+            lambda report: self._table_bytes_csv(
+                on_row=lambda done, total=None, _r=report: _r(
+                    done, total or done, "writing rows")))
+        self._export_bytes("results_overview.csv", payload,
                            "text/csv;charset=utf-8")
 
     def _on_export_xlsx(self, _btn=None) -> None:
@@ -996,7 +1172,12 @@ class ResultsOverviewPanel:
                 "<span style='color:#dc3545'>Build a table "
                 "first.</span>")
             return
-        self._export_bytes("results_overview.xlsx", self._table_bytes_xlsx(),
+        payload = self._run_with_progress(
+            "results_overview.xlsx", "drawing structures",
+            lambda report: self._table_bytes_xlsx(
+                on_row=lambda done, total=None, _r=report: _r(
+                    done, total or done, "drawing structures")))
+        self._export_bytes("results_overview.xlsx", payload,
                            "application/vnd.openxmlformats-"
                            "officedocument.spreadsheetml.sheet")
 
@@ -1012,22 +1193,30 @@ class ResultsOverviewPanel:
                 "<span style='color:#dc3545'>Build a table first "
                 "(select calculations).</span>")
             return
-        self._export_status.value = (
-            "<span style='color:#856404'>Building the LaTeX "
-            "source ...</span>")
+        import time as _time
+
+        start = _time.monotonic()
+
+        def _tick(done, total, stage):
+            self._export_status.value = self._progress_html(
+                done, total, "results_overview_latex.zip",
+                elapsed=_time.monotonic() - start, stage=stage)
+
+        _tick(0, 1, "building the LaTeX source")
         tex = self._latex_bytes()
         n_img = len(self._latex_images)
-        self._export_status.value = (
-            "<span style='color:#856404'>Packing images "
-            f"({n_img} files) ...</span>")
+        # Units: the .tex itself plus every image that goes into the archive.
+        # The denominator is only known after the source is built (the image
+        # list comes out of that call), so the first tick above is a coarse
+        # "started" and every later one counts against the real total.
+        total = 1 + n_img
         out = _io.BytesIO()
         with _zipfile.ZipFile(out, "w", _zipfile.ZIP_DEFLATED) as zf:
             zf.writestr("results.tex", tex)
+            _tick(1, total, f"packing images (0/{n_img})")
             for i, (name, data) in enumerate(self._latex_images, 1):
                 zf.writestr(name, data)
-                self._export_status.value = (
-                    "<span style='color:#856404'>Packing images "
-                    f"({i}/{n_img}) ...</span>")
+                _tick(1 + i, total, f"packing images ({i}/{n_img})")
         self._export_bytes("results_overview_latex.zip",
                            out.getvalue(), "application/zip")
 
@@ -1076,7 +1265,7 @@ class ResultsOverviewPanel:
         except Exception:
             return png
 
-    def _latex_bytes(self) -> bytes:
+    def _latex_bytes(self, on_page=None) -> bytes:
         """LaTeX source: one page per calculation, in the ticked order.
 
         Per calculation: name, then the ticked structure images side by
@@ -1084,6 +1273,9 @@ class ResultsOverviewPanel:
         then the RSS scan PNG, then the metric list.
         \newpage between calculations.  With more than two images the
         width shrinks so all fit on one line.
+
+        ``on_page(done, total)`` is called after each calculation's page;
+        drawing the structures is the expensive part, so it fires there.
         """
         assert self._table is not None
         want_2d = bool(self._show_2d.value)
@@ -1122,7 +1314,7 @@ class ResultsOverviewPanel:
             images.append((name, png))
             return name
 
-        for row in self._table["rows"]:
+        for _i, row in enumerate(self._table["rows"], start=1):
             formula = molecular_formula(row["path"])
             # The plain name is escaped here; the formula escapes its OWN
             # text inside formula_to_latex (before adding the subscripts, so
@@ -1272,6 +1464,8 @@ class ResultsOverviewPanel:
                     lines.extend(state["xyz"].splitlines())
                     lines.append(r"\end{verbatim}")
             lines.append(r"\newpage")
+            if on_page is not None:
+                on_page(_i, len(self._table["rows"]))
         lines.append(r"\end{document}")
         # Store the LaTeX text under .tex key so the handler can also
         # offer the raw source; images ride along in the zip when asked.
@@ -1283,11 +1477,30 @@ class ResultsOverviewPanel:
             self._export_status.value = (
                 "<span style='color:#dc3545'>Build a table first.</span>")
             return
-        self._export_status.value = (
-            "<span style='color:#856404'>Building the LaTeX "
-            "source ...</span>")
+        import time as _time
+
+        start = _time.monotonic()
+        rows = len(self._table["rows"]) if self._table else 0
+        # Three phases with comparable weight: build each page (the image
+        # drawing), write the files into the build dir, compile. pdflatex
+        # has no progress output we could parse, so the compile phase runs a
+        # ticker thread that advances within its own reserved slot -- an
+        # estimate that keeps moving and never claims 100 % before the PDF
+        # exists.
+        n_pages = max(rows, 1)
+        total = n_pages + 2
+
+        def _tick(done, total_units, stage):
+            self._export_status.value = self._progress_html(
+                done, total_units, "results_overview.pdf",
+                elapsed=_time.monotonic() - start, stage=stage)
+
+        _tick(0, total, "building page 1")
         try:
-            tex = self._latex_bytes().decode("utf-8")
+            tex = self._latex_bytes(
+                on_page=lambda done, _n: _tick(
+                    done, total, f"building page {min(done + 1, n_pages)}")
+            ).decode("utf-8")
         except Exception as exc:  # noqa: BLE001 - one bad image/SMILES
             # must never freeze the status line; the ZIP button stays
             # available as a fallback export.
@@ -1296,13 +1509,23 @@ class ResultsOverviewPanel:
                 + _html.escape(repr(exc)[:300]) + "</span>")
             return
         # PDF when pdflatex is available; else the source alone.
-        self._export_status.value = (
-            "<span style='color:#856404'>Compiling the PDF "
-            "(pdflatex) ...</span>")
+        _tick(n_pages, total, "writing the build directory")
         pdf = None
         pdf_err = ""
         try:
+            import shutil
             import subprocess
+            if shutil.which("pdflatex") is None:
+                # Say what is true. The old code fell through to the generic
+                # no-log message, which guesses "binary missing or not
+                # executable?" -- and guessed wrong on a machine where
+                # pdflatex was installed and only its format was unreachable.
+                self._export_status.value = (
+                    "<span style='color:#dc3545'>pdflatex is not on PATH "
+                    "in this environment - use the LaTeX-ZIP "
+                    "(tex + images) button instead.</span>")
+                self._latex_source = tex
+                return
             # pdflatex needs writable TeX-MF variables; on this cluster the
             # real HOME paths are read-only and the format build would fail
             # ("I can't find the format file pdflatex.fmt").
@@ -1318,6 +1541,11 @@ class ResultsOverviewPanel:
                 os.makedirs(os.path.join(tmp_texmf, "web2c"), exist_ok=True)
                 for var in ("TEXMFHOME", "TEXMFVAR", "VARTEXMF"):
                     env[var] = tmp_texmf
+                # ... and carry the installation's prebuilt format into that
+                # tree: an empty TEXMFVAR is not enough, because kpathsea
+                # looks for pdflatex.fmt ONLY under TEXMFVAR-class paths, so
+                # emptying it makes pdflatex exit before it writes a log.
+                fmt_problem = _seed_pdflatex_format(tmp_texmf)
                 with open(os.path.join(td, "doc.tex"), "w",
                           encoding="utf-8") as fh:
                     fh.write(tex)
@@ -1326,6 +1554,7 @@ class ResultsOverviewPanel:
                                 exist_ok=True)
                     with open(os.path.join(td, name), "wb") as fh:
                         fh.write(png)
+                _tick(n_pages + 1, total, "compiling with pdflatex")
                 try:
                     # A document built from data files is not allowed to
                     # run shell commands or read outside its own directory.
@@ -1336,12 +1565,33 @@ class ResultsOverviewPanel:
                     # interpolated text is the first line of defence; this
                     # is the one that holds if a new interpolation is added
                     # later and forgets it.
-                    proc = subprocess.run(
-                        ["pdflatex", "-interaction=nonstopmode",
-                         "-halt-on-error", "-no-shell-escape",
-                         "-cnf-line=openin_any=p",
-                         "doc.tex"],
-                        cwd=td, capture_output=True, timeout=120, env=env)
+                    # pdflatex prints nothing parseable while it runs, so a
+                    # ticker holds the bar awake: without it the export looks
+                    # frozen from "compiling" to done, which is the phase the
+                    # user asked to be covered. The ticker is a daemon and is
+                    # stopped in `finally` -- an exception must not leave a
+                    # thread redrawing a finished status line.
+                    _stop = threading.Event()
+
+                    def _ticker() -> None:
+                        steps = 0
+                        while not _stop.wait(1.0):
+                            steps = min(steps + 1, 8)
+                            _tick(n_pages + 1.0 + steps / 10.0, total,
+                                  "compiling with pdflatex")
+
+                    _thr = threading.Thread(target=_ticker, daemon=True)
+                    _thr.start()
+                    try:
+                        proc = subprocess.run(
+                            ["pdflatex", "-interaction=nonstopmode",
+                             "-halt-on-error", "-no-shell-escape",
+                             "-cnf-line=openin_any=p",
+                             "doc.tex"],
+                            cwd=td, capture_output=True, timeout=120, env=env)
+                    finally:
+                        _stop.set()
+                        _thr.join(timeout=2)
                     pdf_path = os.path.join(td, "doc.pdf")
                     if proc.returncode == 0 and os.path.exists(pdf_path):
                         with open(pdf_path, "rb") as fh:
@@ -1351,8 +1601,7 @@ class ResultsOverviewPanel:
                     pdf_err = repr(exc)
                 # Diagnose the silent failure path: without the last
                 # log lines the status shows only "unavailable" and the
-                # real cause (format build, missing binary, LaTeX error)
-                # stays invisible.
+                # real cause (format build, LaTeX error) stays invisible.
                 if pdf is None:
                     log = os.path.join(td, "doc.log")
                     if os.path.exists(log):
@@ -1360,17 +1609,35 @@ class ResultsOverviewPanel:
                                   errors="replace") as fh:
                             tail = fh.read().splitlines()[-6:]
                             pdf_err = " | ".join(tail)
+                    elif fmt_problem:
+                        # The format never got into the tree, so pdflatex
+                        # could not start: name that, not a missing binary.
+                        pdf_err = fmt_problem
                     elif pdf_err:
                         pdf_err = f"pdflatex failed: {pdf_err}"
                     else:
-                        pdf_err = ("pdflatex produced no log (binary "
-                                   "missing or not executable?)")
+                        # No log and no exception: report pdflatex' own
+                        # words. `capture_output` keeps them; dropping them
+                        # is what forced the old message to guess.
+                        detail = ""
+                        for stream in (proc.stderr, proc.stdout):
+                            text = (stream or b"").decode(
+                                "utf-8", "replace").strip()
+                            if text:
+                                detail = text.splitlines()[-2:]
+                                detail = " | ".join(
+                                    line.strip() for line in detail)
+                                break
+                        pdf_err = (f"pdflatex exited "
+                                   f"{proc.returncode} and wrote no log: "
+                                   f"{detail or 'no output'}")
         except Exception as exc:  # noqa: BLE001 - pdflatex optional
             pdf = None
             pdf_err = repr(exc)
         # PDF only: the editable source ships in the LaTeX-ZIP button
         # (results.tex + all referenced images, consistent names).
-        if pdf:
+        if pdf:  # noqa: SIM108 - the branches set different status text
+            _tick(total, total, "compiled")
             self._export_status.value = (
                 "<span style='color:#856404'>Transferring the PDF ...</span>")
             self._export_bytes("results_overview.pdf",

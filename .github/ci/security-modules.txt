@@ -28,8 +28,10 @@ delfin/agent/sandbox.py
 delfin/agent/scrub.py
 delfin/agent/seatbelt.py
 delfin/agent/security_events.py
+delfin/agent/shell_sandbox.py
 delfin/agent/socket_guard.py
 delfin/agent/untrusted.py
+delfin/agent/watcher_floor.py
 delfin/agent/web_tools.py
 delfin/agent/workspace_trust.py
 delfin/cli_voila.py

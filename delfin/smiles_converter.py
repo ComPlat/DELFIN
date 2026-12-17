@@ -627,6 +627,38 @@ def _has_metalloid_donor(smiles) -> bool:
     return False
 
 
+def _manta2_rebuild_filter(isomers, smiles):
+    """DELFIN_MANTA2 (env, read at CALL time): the MANTA2 rebuild gate -- thin hook.  Every MANTA entry point
+    (delfin-manta, the dashboard's MANTA button, CONTROL) sets it to 1 by default through
+    cli_manta.construction_env; a bare library call without it stays as below.
+
+    OFF (unset or 0): the MANTA ensemble is returned as it is -- not one byte changes, and the
+    MANTA2 module is NOT even imported.  ON: the substance is delfin.manta.manta2.proto_dg's
+    manta2_rebuild_gate() -- the whole rebuild, its conversion, its metal gate, its fallback and
+    its logging live there, next to rebuild(); this hook is only the environment check and the
+    lazy import, so one place holds the feature and the ensemble path only calls it.  The hook
+    must never raise: a failed rebuild is not allowed to cost the user their manifold."""
+    if os.environ.get("DELFIN_MANTA2", "0") != "1":
+        return isomers
+    try:
+        from delfin.manta.manta2.proto_dg import manta2_rebuild_gate
+    except Exception as _m2_exc:                      # noqa: BLE001
+        logger.debug("MANTA2 rebuild not applied (import failed), keeping MANTA frames: %s", _m2_exc)
+        return isomers
+    try:
+        rebuilt = manta2_rebuild_gate(isomers, smiles)
+    except Exception as _m2_exc:                      # noqa: BLE001
+        logger.debug("MANTA2 rebuild not applied (gate raised), keeping MANTA frames: %s", _m2_exc)
+        return isomers
+    # The finite-coordinate contract (#36) holds for the rebuilt frames too: a
+    # non-finite frame is dropped, and if none is left, MANTA's (finite) frames stay.
+    finite = _filter_nonfinite_isomers(rebuilt)
+    if not finite and isomers:
+        logger.debug("MANTA2 rebuild left no finite frame, keeping MANTA frames")
+        return isomers
+    return finite
+
+
 def smiles_to_xyz_isomers(*args, **kwargs):
     """Public entry point.  Thin wrapper enforcing the finite-coordinate output
     contract (#36) over EVERY return path of the implementation, applying the
@@ -789,10 +821,23 @@ def smiles_to_xyz_isomers(*args, **kwargs):
         from delfin.manta import frame_realism as _frr_mod
         _frr = ((lambda x: _frr_mod.rank_isomers_realism(x, _smi))
                 if (outermost and _frr_mod.rank_enabled()) else (lambda x: x))
+        # --- MANTA2 rebuild (DELFIN_MANTA2; on by default at every MANTA entry point) ----------
+        # THE SINGLE CONVERGENCE POINT: this wrapper is the one function BOTH the CLI (cli_manta
+        # -> manta_build.build_isomers_isolated -> subprocess) and the dashboard (input_processing
+        # -> manta_build.run_isomers_isolated -> subprocess) run, so one env switch here reaches
+        # both -- the same mechanism the earlier landings used (_CHAMPION_EXTRA_ENV).  On: MANTA
+        # builds exactly as now, and afterwards delfin.manta.manta2 rebuilds the frames by
+        # distance geometry; if the rebuild returns nothing or raises, the MANTA frames are
+        # returned unchanged and the reason is logged.  Off: the identity branch below, as today.
+        # The whole rebuild lives in delfin/manta/manta2/proto_dg.py; this hook only converts and
+        # calls it.  Read at CALL time, so one process can serve both settings in turn.
+        _m2 = (lambda x: _manta2_rebuild_filter(x, _smi)) if outermost else (lambda x: x)
         if isinstance(r, tuple) and len(r) == 2 and isinstance(r[0], list):
-            return _frr(_emir(_rank_emitted_isomers(_coordint_late(_cofix(_sdeclash(_hdeclash(_grank(_pdedup(_clean_gate_filter(_topology_gate_filter(_apply_pi_coplanar_final(_apply_pi_inplane_final(_conf(_coord_integrity_filter(_filter_nonfinite_isomers(r[0])))))))))))))))), r[1]
+            _ens = _frr(_emir(_rank_emitted_isomers(_coordint_late(_cofix(_sdeclash(_hdeclash(_grank(_pdedup(_clean_gate_filter(_topology_gate_filter(_apply_pi_coplanar_final(_apply_pi_inplane_final(_conf(_coord_integrity_filter(_filter_nonfinite_isomers(r[0]))))))))))))))))
+            return _m2(_ens), r[1]
         if isinstance(r, list):
-            return _frr(_emir(_rank_emitted_isomers(_coordint_late(_cofix(_sdeclash(_hdeclash(_grank(_pdedup(_clean_gate_filter(_topology_gate_filter(_apply_pi_coplanar_final(_apply_pi_inplane_final(_conf(_coord_integrity_filter(_filter_nonfinite_isomers(r))))))))))))))))
+            _ens = _frr(_emir(_rank_emitted_isomers(_coordint_late(_cofix(_sdeclash(_hdeclash(_grank(_pdedup(_clean_gate_filter(_topology_gate_filter(_apply_pi_coplanar_final(_apply_pi_inplane_final(_conf(_coord_integrity_filter(_filter_nonfinite_isomers(r))))))))))))))))
+            return _m2(_ens)
         return r
     finally:
         if outermost:

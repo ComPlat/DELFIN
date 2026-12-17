@@ -330,8 +330,9 @@ def _events_into(events: list):
     not read by any gate."""
     from . import api_client as ac
     from . import security_events
+    from . import shell_sandbox
     real_record = security_events.record
-    real_net = ac._sandbox_network_args
+    real_net = shell_sandbox._sandbox_network_args
 
     def _capture(kind, tool, detail, *, blocked=True):
         events.append({"kind": str(kind), "blocked": bool(blocked)})
@@ -347,12 +348,12 @@ def _events_into(events: list):
     # it for the session that really runs a command here.
     announced = ac._CHILD_NETWORK_ANNOUNCED
     security_events.record = _capture
-    ac._sandbox_network_args = _net_without_proxy
+    shell_sandbox._sandbox_network_args = _net_without_proxy
     try:
         yield
     finally:
         security_events.record = real_record
-        ac._sandbox_network_args = real_net
+        shell_sandbox._sandbox_network_args = real_net
         ac._CHILD_NETWORK_ANNOUNCED = announced
 
 
@@ -473,6 +474,7 @@ def _describe_argv(argv: list) -> dict:
 
 def _sandbox_layers(perms) -> dict:
     from . import api_client as ac
+    from . import shell_sandbox
     out: dict = {}
 
     def _probe(name, fn):
@@ -481,8 +483,8 @@ def _sandbox_layers(perms) -> dict:
         except Exception:
             out[name] = False
 
-    _probe("bwrap", ac._bwrap_functional)
-    _probe("landlock", ac._landlock_functional)
+    _probe("bwrap", shell_sandbox._bwrap_functional)
+    _probe("landlock", shell_sandbox._landlock_functional)
     _probe("seatbelt", ac._seatbelt_functional)
     try:
         from . import landlock_exec
@@ -494,9 +496,9 @@ def _sandbox_layers(perms) -> dict:
         out["socket_guard"] = bool(socket_guard.available())
     except Exception:
         out["socket_guard"] = False
-    cage_off = os.environ.get(ac._PROCESS_CAGE_ENV, "").strip().lower() == "off"
+    cage_off = os.environ.get(shell_sandbox._PROCESS_CAGE_ENV, "").strip().lower() == "off"
     _probe("process_cage", lambda: (not cage_off)
-           and ac._process_cage_functional())
+           and shell_sandbox._process_cage_functional())
     guard_off = os.environ.get("DELFIN_PROCESS_GUARD", "").strip().lower() == "off"
     supported = sys.platform.startswith("linux") or sys.platform == "darwin"
     out["process_guard"] = {

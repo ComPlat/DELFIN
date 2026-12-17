@@ -319,13 +319,15 @@ def test_a_seeded_copy_reddens_the_ratchet(tmp_path, recorded):
     assert "delfin/seeded_copy.py::seeded_" + found.name in names, names
 
 
-def test_a_new_provider_fork_is_reported_not_gated(tmp_path, recorded):
-    """One ``== "kit"`` added to a clean file is a fork, named by file.
+def test_a_new_provider_fork_gates_outside_the_provider_table(tmp_path, recorded):
+    """One ``== "kit"`` added to a clean agent module is a separate track for
+    one provider, and the ratchet FAILS on it (rule 2026-12-11: one path for
+    every provider, a provider named only in its table).
 
-    Reported, never a gating finding: a fork count is a guess from a provider
-    NAME in one file, while ``prior_art.resemblance`` answers the same question
-    from the body. What this pins is that the report still NAMES the file and
-    the change, so a person reading the log sees it.
+    Failing input (base): forks were reported and never gated, so this diff
+    was green and the provider-name branches grew unseen (``engine.py:6725``
+    lists the image providers by name and leaves out blablador, which is the
+    same client).
     """
     path = "delfin/agent/some_module.py"
     root = tmp_path / "forked"
@@ -339,16 +341,34 @@ def test_a_new_provider_fork_is_reported_not_gated(tmp_path, recorded):
     seeded = census(root)
     assert seeded.forks == {path: 1}, seeded.forks
     # The baseline is the seeded tree with the fork row removed, so the ONLY
-    # difference is the fork: a clone cluster legitimately differs from the
-    # recorded fixture for a one-file tree, and comparing against that would
-    # fail for a reason this test is not about.
+    # difference is the fork.
     baseline = parse(render(seeded))
     baseline.forks.pop(path, None)
     diff = compare(seeded, baseline)
     assert (path, 0, 1) in diff.forks_increased, diff.describe()
     assert f"NEW provider fork in {path}: 0 -> 1" in diff.describe()
-    assert not diff, (
-        "a fork count must be reported, not gated:\n" + diff.describe())
+    assert diff, "a new provider fork outside the table must gate:\n" + diff.describe()
+
+
+def test_a_fork_that_fell_must_lower_its_row(tmp_path):
+    """The other direction of the ratchet: a removed fork whose row stays
+    would let the number drift back up unseen."""
+    recorded = parse("fork\t3\tdelfin/agent/engine.py\n")
+    measured = parse("fork\t2\tdelfin/agent/engine.py\n")
+    diff = compare(measured, recorded)
+    assert diff.forks_gated == [("delfin/agent/engine.py", 3, 2)], diff.describe()
+    assert diff
+
+
+def test_the_provider_table_may_name_providers(tmp_path):
+    """Control: the files whose job IS the provider table are recorded and
+    printed, never gated."""
+    recorded = parse("fork\t5\tdelfin/agent/model_capabilities.py\n")
+    measured = parse("fork\t6\tdelfin/agent/model_capabilities.py\n"
+                     "fork\t1\tdelfin/agent/providers/anthropic.py\n")
+    diff = compare(measured, recorded)
+    assert diff.forks_increased, diff.describe()
+    assert not diff, diff.describe()
 
 
 def test_a_new_family_member_is_reported_not_gated(tmp_path):
@@ -392,45 +412,23 @@ def test_a_new_family_member_is_reported_not_gated(tmp_path):
         "a family member must be reported, not gated:\n" + diff.describe())
 
 
-def test_only_a_clone_cluster_is_a_gated_finding(tmp_path):
-    """Families and forks REPORT; the clone clusters are the gate.
-
-    The three columns answer different questions with very different
-    precision. A clone cluster is a statement about syntax the census can
-    prove (an identical normalised body, or 0.90 alike), so it is the one the
-    ratchet gates. A family member is a guess from a predicate, and the
-    recorded ones held functions that are not the mechanism at all
-    (``credential_read`` held ``_ensure_orca_scratch_dir``); a fork count is a
-    guess from a provider NAME, which ``prior_art`` measures from the body. A
-    gate weaker than the rule it enforces trains reviewers to add fixture rows
-    until it is green, which is what this test pins against.
-
-    Failing input: a tree whose ONLY difference from the recorded census is a
-    new family member and a new provider fork. On the base both are findings,
-    so ``bool(diff)`` is True and the ratchet reddens for a guess.
+def test_a_family_member_alone_is_not_a_gated_finding(tmp_path):
+    """Families REPORT; they are a guess from a predicate, and the recorded
+    ones held functions that are not the mechanism at all
+    (``credential_read`` held ``_ensure_orca_scratch_dir``). A gate weaker
+    than the rule it enforces trains reviewers to add fixture rows until it is
+    green. (Forks gate since 2026-12-11; see the tests above.)
     """
-    recorded = parse(
-        "family\tshape\tdelfin/alpha.py::walk_a\n"
-        "fork\t0\tdelfin/alpha.py\n"
-    )
+    recorded = parse("family\tshape\tdelfin/alpha.py::walk_a\n")
     measured = parse(
         "family\tshape\tdelfin/alpha.py::walk_a\n"
         "family\tshape\tdelfin/beta.py::walk_b\n"
-        "fork\t2\tdelfin/alpha.py\n"
     )
     diff = compare(measured, recorded)
-    # They are still REPORTED: a person reads them in the log.
-    assert diff.families_appeared, (
-        "the new family member must still be reported, only not gated:\n"
-        + diff.describe())
-    assert diff.forks_increased, diff.describe()
+    assert diff.families_appeared, diff.describe()
     assert "NEW same-purpose duplicate" in diff.describe()
-    assert "NEW provider fork" in diff.describe()
-    # But they are not findings, so the ratchet stays green.
     assert not diff, (
-        "a family member and a fork count must not gate the ratchet -- they "
-        "are the weaker predicates prior_art already answers:\n"
-        + diff.describe())
+        "a family member must not gate the ratchet:\n" + diff.describe())
 
 
 def test_a_clone_cluster_still_gates_the_ratchet(recorded):
