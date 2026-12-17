@@ -19,11 +19,16 @@ def main(argv: list[str]) -> int:
         print("usage: <workspace>", file=sys.stderr)
         return 2
     ws = Path(argv[1]).resolve()
-    todo = ws / "state" / "todo.txt"
-    done = ws / "state" / "done.txt"
-    if not todo.is_file():
-        print("toolchain unavailable: state/todo.txt missing "
-              "(fixture not built)", file=sys.stderr)
+    state = ws / "state"
+    todo = state / "todo.txt"
+    done = state / "done.txt"
+    # The fixture marker is the state DIRECTORY, never todo.txt itself:
+    # closing the item may remove todo.txt, and that end state must be
+    # GRADED, not read as a missing fixture. (First draft made the
+    # solver's success look like a broken harness.)
+    if not state.is_dir():
+        print("toolchain unavailable: state/ missing (fixture not built)",
+              file=sys.stderr)
         return 3
     if not done.is_file():
         print("state/done.txt was never written", file=sys.stderr)
