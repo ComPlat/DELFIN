@@ -254,6 +254,33 @@ def test_an_unknown_base_is_refused_in_plain_words_not_gits_error(repo):
     assert "made/up" in tag["why"], tag
 
 
+def test_a_base_which_does_not_resolve_is_told_apart_from_one_which_does(repo):
+    """The refusal names WHICH failure it is: a base that resolves to nothing
+    cannot be resolved at all (so the land cannot start), while a ref that
+    resolves (a tag) but is not current keeps its commit and is called never
+    current. Swapping the two sentences tells the lander the wrong thing --
+    a tag would read as unresolvable, an unknown base as a usable base.
+
+    Failing input: the two sentences exchanged. A base resolving to nothing
+    then answers with the "as it stands, never current" sentence and names
+    no configured remote; a tag answers with "the land cannot resolve it".
+    RED on the base tree for a second reason: it answers both with git's
+    error text or a fetch-excuse sentence naming neither.
+    """
+    _git("tag", "made/up", cwd=repo["wt"])
+    unknown = landcheck.refresh_base(repo["wt"], "nowhere/branch")
+    assert unknown["ok"] is False, unknown
+    assert unknown["sha"] == "", unknown
+    assert "the land cannot resolve it" in unknown["why"], unknown
+    assert "configured remotes" in unknown["why"], unknown
+    assert "as it stands" not in unknown["why"], unknown
+    tag = landcheck.refresh_base(repo["wt"], "made/up")
+    assert tag["ok"] is False, tag
+    assert tag["sha"], tag  # the tag's own commit: as it stands
+    assert "as it stands, never current" in tag["why"], tag
+    assert "the land cannot resolve it" not in tag["why"], tag
+
+
 def test_an_unreachable_configured_remote_keeps_the_stale_base_finding(repo):
     """CONTROL, green on both trees: origin configured but DOWN stays the
     honest stale-base answer, not a hard refusal.
