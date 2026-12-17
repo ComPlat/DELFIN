@@ -177,6 +177,22 @@ def test_the_pinned_archive_without_what_it_needs_is_not_up_to_date(root):
     assert tool_updates.row("rxembed").state == "up_to_date"
 
 
+def test_mecobi_without_stk_is_a_repair_not_up_to_date(root):
+    """The case B1 was found on: MeCoBi's pinned archive installed, its own package
+    importable, and stk, mchammer and torch missing (built before #1268)."""
+    pin = PINS["mecobi"]
+    prefix = _env(root, "mecobi", "mecobi", "0.1.1", sha=pin.sha, complete=False)
+    package = prefix / "lib" / "python3.12" / "site-packages" / "mecobi"
+    package.mkdir(parents=True, exist_ok=True)
+    (package / "__init__.py").write_text("")
+    (package / "pipeline.py").write_text("")
+    row = tool_updates.row("mecobi")
+    assert row.state == "repair", row
+    assert tool_updates.button(row.state, row.pinned) == (f"Repair {pin.text()}", False)
+    _env(root, "mecobi", "mecobi", "0.1.1", sha=pin.sha)          # stk, mchammer, torch there
+    assert tool_updates.row("mecobi").state == "up_to_date"
+
+
 def test_changed_conda_or_pip_pins_are_an_update(root):
     """install_ai_tools.sh records the pins an environment was built with (.delfin-pins)."""
     pin = PINS["rxembed"]
