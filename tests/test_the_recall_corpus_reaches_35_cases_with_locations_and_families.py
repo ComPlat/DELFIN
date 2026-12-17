@@ -110,7 +110,12 @@ def test_two_sided_interval_brackets_the_rate_and_the_family_writer_records_it()
         assert doc["family"] == "glm"
         role = doc["roles"]["behaviour"]
         assert role["caught"] == 3 and role["of"] == 4
-        assert role["ci95"]["lower"] <= role["rate"] <= role["ci95"]["upper"]
+        ci = role["ci95"]
+        # Exact two-sided 95 % interval for 3/4 is ~[0.194, 0.994]; a trivial
+        # [0, 1] interval from a mutant is not that.
+        assert 0.1 < ci["lower"] < 0.25, ci
+        assert 0.98 < ci["upper"] <= 1.0, ci
+        assert ci["lower"] <= role["rate"] <= ci["upper"]
 
     # A model with no known family is refused, never written under "".
     import pytest
