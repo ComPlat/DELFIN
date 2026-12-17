@@ -19,6 +19,18 @@ Three ways to use it::
     # 3. compare the working tree against a reference commit built on the fly
     python tools/split_identity.py --ref-commit <sha>
 
+    # 4. the same for the single-structure conversion (the dashboard's Convert,
+    #    deterministic), on another SMILES set
+    python tools/split_identity.py --convert --smiles tools/etkdg_sweep_identity_smiles.tsv \
+        --ref-commit <sha>
+
+``tools/etkdg_sweep_identity_smiles.tsv`` is the sample that proved the
+side-by-side ETKDG seed sweep of ``single_structure.smiles_to_xyz`` byte-identical
+to the sequential one (mononuclear CN 2-8, chelates and monodentates, hapto,
+multinuclear, the ammine and aqua complexes that reach the sweep).  Each built
+row reports how often the build ran that sweep (``sweeps``; trees without the
+function report ``None``).
+
 The manifest (``tools/split_identity_manifest.json``) stores the sha256 of
 every artefact per SMILES plus the commit it was recorded at.  A compare run
 rebuilds every SMILES on the tree under test and reports N/N identical; any
@@ -53,9 +65,27 @@ DEFAULT_MANIFEST = HERE / "split_identity_manifest.json"
 # label line, atom lines).
 _WORKER = r"""
 import json, sys
-from delfin.smiles_converter import smiles_to_xyz_isomers
+from delfin.smiles_converter import smiles_to_xyz_isomers, smiles_to_xyz
 req = json.loads(sys.stdin.read())
-res, err = smiles_to_xyz_isomers(req['smiles'], **req['kwargs'])
+# How often the build ran the single-structure ETKDG seed sweep (trees that have it).
+sweeps = [None]
+try:
+    from delfin.manta import single_structure as _ss
+    if hasattr(_ss, '_etkdg_seed_sweep'):
+        sweeps[0] = 0
+        _orig_sweep = _ss._etkdg_seed_sweep
+        def _counted_sweep(*a, **k):
+            sweeps[0] += 1
+            return _orig_sweep(*a, **k)
+        _ss._etkdg_seed_sweep = _counted_sweep
+except Exception:
+    pass
+if req.get('convert'):
+    # The single-structure conversion (the dashboard's Convert / Convert+UFF).
+    xyz, err = smiles_to_xyz(req['smiles'], apply_uff=True)
+    res = [(xyz, 'convert')] if xyz else []
+else:
+    res, err = smiles_to_xyz_isomers(req['smiles'], **req['kwargs'])
 frames = []
 labels = []
 for xyz, label in (res or []):
@@ -64,7 +94,7 @@ for xyz, label in (res or []):
         lines = lines[2:]
     frames.append("%d\n%s\n%s\n" % (len(lines), label or "", "\n".join(lines)))
     labels.append(label)
-out = {"xyz": "".join(frames), "labels": labels, "error": err}
+out = {"xyz": "".join(frames), "labels": labels, "error": err, "sweeps": sweeps[0]}
 sys.stdout.write("__SPLIT_IDENTITY__" + json.dumps(out))
 """
 
@@ -110,10 +140,17 @@ def probe_construction(tree: Path, construction: str = "champion") -> dict:
 
 
 def build_one(tree: Path, construction: dict, sid: str, smiles: str,
-              out_dir: Path, timeout: float | None) -> dict:
-    """Build one SMILES on ``tree`` and write xyz / labels / trace files."""
+              out_dir: Path, timeout: float | None, convert: bool = False) -> dict:
+    """Build one SMILES on ``tree`` and write xyz / labels / trace files.
+
+    ``convert``: the single-structure conversion instead of the manifold, without
+    the construction env and with the determinism master switch on.
+    """
     env = tree_env(tree)
-    env.update(construction["env"])
+    if convert:
+        env["DELFIN_DETERMINISTIC"] = "1"
+    else:
+        env.update(construction["env"])
     env["PYTHONHASHSEED"] = "0"
     trace_path = out_dir / f"{sid}.trace"
     if trace_path.exists():
@@ -127,7 +164,7 @@ def build_one(tree: Path, construction: dict, sid: str, smiles: str,
         "deterministic": True,
         "quality_mode": "extreme",
     }
-    payload = json.dumps({"smiles": smiles, "kwargs": kwargs})
+    payload = json.dumps({"smiles": smiles, "kwargs": kwargs, "convert": convert})
     t0 = time.time()
     proc = subprocess.Popen([sys.executable, "-c", _WORKER], stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -166,22 +203,25 @@ def build_one(tree: Path, construction: dict, sid: str, smiles: str,
         "n_frames": len(result["labels"]), "n_atoms": n_atoms,
         "sha_xyz": _sha(xyz), "sha_labels": _sha(labels),
         "sha_error": _sha(error), "sha_trace": _sha(trace),
+        "sweeps": result.get("sweeps"),
     }
 
 
 def build_set(tree: Path, rows, out_dir: Path, workers: int, timeout,
-              construction_name: str = "champion") -> dict:
+              construction_name: str = "champion", convert: bool = False) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     construction = probe_construction(tree, construction_name)
     results = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        futs = {pool.submit(build_one, tree, construction, sid, smi, out_dir, timeout): sid
+        futs = {pool.submit(build_one, tree, construction, sid, smi, out_dir, timeout,
+                            convert): sid
                 for sid, smi in rows}
         for fut in concurrent.futures.as_completed(futs):
             r = fut.result()
             results[r["id"]] = r
             print(f"  built {r['id']:18s} {r['status']:8s} "
-                  f"{r.get('n_frames', '-')!s:>4} frames  {r['seconds']:6.1f} s",
+                  f"{r.get('n_frames', '-')!s:>4} frames  {r['seconds']:6.1f} s"
+                  f"  sweeps {r.get('sweeps')}" + (f"  {r['detail']}" if r.get('detail') else ""),
                   flush=True)
     return {"construction": construction, "results": results}
 
@@ -258,6 +298,8 @@ def main(argv=None) -> int:
     ap.add_argument("--only", default=None, help="comma-separated ids to build")
     ap.add_argument("--quick", type=float, default=None, metavar="SECONDS",
                     help="only the ids whose recorded build took at most this long")
+    ap.add_argument("--convert", action="store_true",
+                    help="the single-structure conversion (Convert) instead of the manifold")
     args = ap.parse_args(argv)
 
     rows = read_smiles(args.smiles)
@@ -281,7 +323,11 @@ def main(argv=None) -> int:
                               capture_output=True, text=True).stdout.strip()
         new_dir = out / "tree"
         print(f"building on tree {args.tree} (HEAD {head[:12]})")
-        new = build_set(args.tree, rows, new_dir, args.workers, args.timeout, args.construction)
+        new = build_set(args.tree, rows, new_dir, args.workers, args.timeout, args.construction,
+                        args.convert)
+        swept = [r["id"] for r in new["results"].values() if r.get("sweeps")]
+        print(f"{len(swept)} of {len(rows)} builds ran the single-structure ETKDG seed sweep"
+              + (f": {', '.join(sorted(swept))}" if swept else ""))
 
         if args.record:
             manifest = {
@@ -303,7 +349,8 @@ def main(argv=None) -> int:
             export_commit(args.ref_commit, ref_tree)
             ref_dir = out / "ref"
             print(f"building reference commit {args.ref_commit}")
-            ref = build_set(ref_tree, rows, ref_dir, args.workers, args.timeout, args.construction)
+            ref = build_set(ref_tree, rows, ref_dir, args.workers, args.timeout, args.construction,
+                            args.convert)
             print(f"\ncompare tree vs commit {args.ref_commit}:")
             return compare(ref["results"], new["results"], ref_dir, new_dir)
 
