@@ -452,31 +452,26 @@ def test_the_baseline_model_provider_and_backend_reach_the_arm(tmp_path,
                     "backend": "api"}, seen
 
 
-def test_a_relative_workspaces_flag_still_finds_the_arms_transcript(
-        tmp_path):
-    """A relative --workspaces path is resolved once, not twice.
+def test_a_relative_workspace_base_marks_nothing_unmeasured(tmp_path,
+                                                            monkeypatch):
+    """A relative workspace base is resolved once, not twice.
 
     The workspace is passed to the setup and acceptance scripts as their
     argv[1] AND as their cwd; both scripts resolve argv[1] against that
-    cwd, so a relative workspace became ws/ws/...: the fixture landed in
-    a nested directory, the source grader found no ARMS_TRANSCRIPT and
-    every science answer was refused as unsourced. Red before the
-    resolve() in run_task_repeats, green after it.
+    cwd, so a relative base ("ws") became ws/ws/...: the fixture landed
+    in a nested directory and the source grader found no ARMS_TRANSCRIPT,
+    refusing every science answer as unsourced. Red before the resolve()
+    in run_task_repeats, green after it.
     """
-    import os
-    from delfin.agent import cli
-    from delfin.agent.bench_arms import read_rows
+    from delfin.agent.bench_arms import load_task_set, run_task_repeats
 
-    rel = os.path.relpath(tmp_path / "ws", Path.cwd())
+    monkeypatch.chdir(tmp_path)
+    task = next(t for t in load_task_set(SUITE)
+                if t.id == "arms_sci_water_energy")
     cfg = _config(tmp_path, f'"{sys.executable}" {FAKE_AGENT}')
-    rows = tmp_path / "rows.jsonl"
-    code = cli.main([
-        "bench", "arms", "run",
-        "--suite", str(SUITE), "--task", "arms_sci_water_energy",
-        "--arm", "fake", "--arms-config", str(cfg),
-        "--workspaces", rel, "--out", str(rows)])
-    assert code == 0, f"exit {code}"
-    got = read_rows(rows)
+    got = run_task_repeats(
+        task, {"fake": "fake-model-1"}, config_path=cfg, root=ROOT,
+        workspace_base="ws", repeats=1)
     assert [r.task_id for r in got] == ["arms_sci_water_energy"]
     assert got[0].passed, (got[0].error, got[0].quality_0_100)
 
