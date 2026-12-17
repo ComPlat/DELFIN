@@ -345,7 +345,7 @@ def _run_orca_plot_density(gbw_path: Path, out_cube: Path) -> bool:
 
     before = time.time()
     for plot_type in DENSITY_PLOT_TYPE_IDS:
-        ok = _orca_plot_run(gbw_path, f"1\n{plot_type}\n0\n11\n12\n")
+        ok = _orca_plot_run(gbw_path, f"1\n{plot_type}\n0\n")
         if not ok:
             continue
         produced = _pick_density_cube(gbw_path.parent, modified_after=before)
