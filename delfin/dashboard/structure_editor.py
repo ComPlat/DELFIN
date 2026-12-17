@@ -19,7 +19,7 @@ a frame, and leaves the model -- and with it the bonds -- untouched.
 """
 
 from __future__ import annotations
-from . import output_guard
+from . import editor_switch as _switch, output_guard
 
 import base64
 import html
@@ -10569,16 +10569,13 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 )
                 state['optimize_rounds'] = rounds if carry_on else 0
                 state['optimize_still'] = still if carry_on else 0
-                # Converged, failed or stopped -- the switch goes back up by
-                # itself, so it never claims to be working when it is not.
                 if state.get('optimize_run') is token:
                     state['optimize_run'] = None
+                # Converged, failed or stopped: the switch goes up by itself,
+                # after the result is written (editor_switch.land_then_lift).
+                lift[0] = not carry_on
                 if not carry_on:
-                    for switch in (submit_optimize_btn, submit_optimize_all_btn):
-                        if switch.value:
-                            switch.value = False
-                        switch.disabled = False
-                    # And the budget's zero, if this press moved the question
+                    # The budget's zero, if this press moved the question
                     # it answers.  A multiplicity scan settles on one and every
                     # later run uses it, so a press with auto M ticked changes
                     # the question without anybody asking -- and the guard in
@@ -10735,7 +10732,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                     return
                 _set_mol_status(said, *(failures + unfinished)[:2])
 
-            schedule_ui_update(_apply)
+            lift = [False]
+            schedule_ui_update(lambda: _switch.land_then_lift(
+                _apply, lift, (submit_optimize_btn, submit_optimize_all_btn)))
 
         _start_background(_work, 'The optimisation',
                           guards={'optimize_run': None},
