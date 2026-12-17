@@ -19,6 +19,7 @@ import time
 from typing import Optional, Sequence
 
 from delfin.common.logging import get_logger
+from delfin.orca_plot_menu import run_plot
 
 logger = get_logger(__name__)
 
@@ -94,7 +95,13 @@ def _orca_plot_binary() -> Optional[str]:
 
 
 def _orca_plot_run(gbw_path: Path, stdin: str) -> bool:
-    """Run orca_plot in interactive/batch mode with a provided stdin script."""
+    """Run orca_plot in interactive mode with ``stdin`` as the settings script.
+
+    ``stdin`` holds only the settings (plot type and its answers, grid, ...);
+    the "Generate the plot" and "exit this program" entries are appended here
+    from the menu of the binary that runs, because their numbers differ
+    between ORCA versions (see delfin.orca_plot_menu).
+    """
     exe = _orca_plot_binary()
     if not exe:
         logger.warning("orca_plot not found (PATH or /opt/orca/orca_plot); skipping cube generation")
@@ -103,18 +110,10 @@ def _orca_plot_run(gbw_path: Path, stdin: str) -> bool:
     if not gbw_path.exists():
         return False
 
-    cmd = [exe, str(gbw_path.name), "-i"]
-    logger.info("Running %s (cwd=%s)", " ".join(cmd), gbw_path.parent)
+    logger.info("Running %s %s -i (cwd=%s)", exe, gbw_path.name, gbw_path.parent)
     try:
         start = time.time()
-        proc = subprocess.run(
-            cmd,
-            input=stdin,
-            text=True,
-            capture_output=True,
-            cwd=str(gbw_path.parent),
-            check=False,
-        )
+        proc = run_plot(exe, gbw_path, stdin)
         elapsed = time.time() - start
         if proc.returncode != 0:
             # A missing plot costs a picture in the report, not the result the
@@ -127,8 +126,8 @@ def _orca_plot_run(gbw_path: Path, stdin: str) -> bool:
                 "plot.\nstdout:\n%s\nstderr:\n%s",
                 proc.returncode,
                 elapsed,
-                (proc.stdout or "").strip(),
-                (proc.stderr or "").strip(),
+                proc.stdout.decode(errors="replace").strip(),
+                proc.stderr.decode(errors="replace").strip(),
             )
             return False
         logger.info("orca_plot finished in %.1fs", elapsed)
@@ -141,14 +140,10 @@ def _orca_plot_run(gbw_path: Path, stdin: str) -> bool:
 def _orca_plot_generate_esp_cube(gbw_path: Path) -> bool:
     """Generate an ESP cube via orca_plot.
 
-    Sequence (as requested):
-      1
-      43
-      0
-      11
-      12
+    Settings: 1 (type of plot), 43 (Electrostatic Potential), 0 (the first
+    listed density); generate and exit are appended by ``_orca_plot_run``.
     """
-    return _orca_plot_run(gbw_path, "1\n43\n0\n11\n12\n")
+    return _orca_plot_run(gbw_path, "1\n43\n0\n")
 
 
 def _pick_esp_cube(folder: Path, modified_after: float | None = None) -> Optional[Path]:
@@ -201,7 +196,7 @@ def _orca_plot_generate_density_cube(gbw_path: Path, plot_type_ids: Sequence[int
     ORCA's plot-type numbering can differ between versions; we try a small set of common IDs.
     """
     for plot_type in plot_type_ids:
-        ok = _orca_plot_run(gbw_path, f"1\n{plot_type}\n0\n11\n12\n")
+        ok = _orca_plot_run(gbw_path, f"1\n{plot_type}\n0\n")
         if ok:
             return True
     return False
