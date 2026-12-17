@@ -333,6 +333,158 @@ def test_a_first_install_of_another_tool_is_not_held_up(tmp_path, managed, monke
         _let_go(proc, release)
 
 
+def _no_family_run(monkeypatch) -> list:
+    ran = []
+    monkeypatch.setattr(installer, "_install_family", lambda *a, **k: ran.append(a) or (True, []))
+    return ran
+
+
+def test_a_custom_root_is_where_the_installer_installs_looks_and_locks(tmp_path, monkeypatch):
+    """DELFIN_AI_TOOLS_ROOT: the installer runs there, DELFIN looks for the
+    environment there, and the lock it holds is the one beside that environment
+    -- not ~/.delfin/ai_tools for the install and the variable for the rest."""
+    custom = tmp_path / "custom_root"
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("DELFIN_AI_TOOLS_ROOT", str(custom))
+    monkeypatch.delenv("DELFIN_RXEMBED_PYTHON", raising=False)
+    monkeypatch.delenv("DELFIN_HELD_ENV_LOCKS", raising=False)
+    seen = {}
+
+    def fake_run(command, *, cwd, env, on_line, timeout):
+        seen.update(cwd=Path(cwd), root=env.get("DELFIN_AI_TOOLS_ROOT"), script=Path(command[1]),
+                    held=env.get("DELFIN_HELD_ENV_LOCKS", ""))
+        with pytest.raises(eb.EnvBusy):                   # held while the installer runs
+            with eb.env_lock("rxembed", exclusive=False):
+                pass
+        return True, []
+
+    monkeypatch.setattr(installer, "_run", fake_run)
+
+    installer.install(["rxembed"], update=True)
+
+    assert seen["cwd"] == custom and seen["script"].parent == custom
+    assert seen["root"] == str(custom)
+    assert Path(eb.managed_python("rxembed")).parents[3] == custom
+    assert eb.env_lock_path("rxembed") == custom / ".mamba_env" / ".rxembed.lock"
+    assert "rxembed" in seen["held"].split()
+    assert not (home / ".delfin" / "ai_tools").exists()
+
+
+def test_a_lock_file_that_cannot_be_written_still_locks(tmp_path, managed):
+    """A shared root whose lock file the person may read and not write: flock
+    works on a descriptor opened for reading, so the lock is still held."""
+    if os.geteuid() == 0:
+        pytest.skip("root writes any file")
+    lock = eb.env_lock_path("rxembed")
+    lock.write_text("")
+    lock.chmod(0o400)
+
+    with eb.env_lock("rxembed", exclusive=True) as held:
+        assert held == lock
+        with pytest.raises(eb.EnvBusy):
+            with eb.env_lock("rxembed", exclusive=False):
+                pass
+    with eb.env_lock("rxembed", exclusive=False) as held:
+        assert held == lock
+
+
+def test_an_update_is_refused_when_no_lock_can_be_taken(tmp_path, managed, monkeypatch):
+    """No lock file and none can be made: the update is refused and says why,
+    rather than running without a lock. A build changes nothing there and runs."""
+    if os.geteuid() == 0:
+        pytest.skip("root writes any directory")
+    ran = _no_family_run(monkeypatch)
+    lock = eb.env_lock_path("rxembed")
+    managed.parent.chmod(0o500)
+    try:
+        said = []
+        outcome = installer.install(["rxembed"], update=True, on_line=said.append)
+        with eb.env_lock("rxembed", exclusive=False) as held:
+            assert held is None
+    finally:
+        managed.parent.chmod(0o700)
+
+    assert ran == [] and outcome["ok"] is False
+    assert any(str(lock) in line and "not updated" in line for line in said), said
+    assert outcome["results"][0].get("busy") is None
+    assert not lock.exists() and (managed / "old-env").is_file()
+
+
+def test_a_lock_file_that_is_a_symbolic_link_is_refused(tmp_path, managed, monkeypatch):
+    """The lock file is opened without following a link: a link there is not
+    the lock DELFIN made, and what it points at is neither made nor touched."""
+    ran = _no_family_run(monkeypatch)
+    lock = eb.env_lock_path("rxembed")
+    pointed_at = tmp_path / "somewhere" / "else"
+    pointed_at.parent.mkdir()
+    lock.symlink_to(pointed_at)
+    said = []
+
+    outcome = installer.install(["rxembed"], update=True, on_line=said.append)
+
+    assert ran == [] and outcome["ok"] is False
+    assert any(str(lock) in line for line in said), said
+    assert not pointed_at.exists() and lock.is_symlink()
+    with eb.env_lock("rxembed", exclusive=False) as held:   # a build: unlocked, nothing made
+        assert held is None
+    assert not pointed_at.exists()
+
+
+# ---- B2: only a directory an earlier update built is ever removed -----------------
+
+@pytest.mark.parametrize("target", [".rxembed.env-1/../../../victim", "VICTIM"])
+def test_an_environment_linked_anywhere_else_is_left_untouched(tmp_path, stand_ins, target):
+    """.mamba_env/rxembed a link whose target is not a plain .rxembed.env-STAMP-PID
+    beside it: no update replaces it, sweeps beside it or removes what it names."""
+    root = tmp_path / "ai_tools"
+    victim = _old_env(tmp_path / "victim_root").rename(tmp_path / "victim")
+    mamba_env = root / ".mamba_env"
+    leftover = mamba_env / ".rxembed.env-1"
+    (leftover / "keep").mkdir(parents=True)
+    env_dir = mamba_env / "rxembed"
+    env_dir.symlink_to(str(victim) if target == "VICTIM" else target)
+    assert (env_dir / "old-env").is_file()                 # the link names a working environment
+    link = os.readlink(env_dir)
+
+    done = _script(tmp_path, stand_ins, root, "ok")
+
+    assert done.returncode != 0
+    assert "left as it is" in done.stderr, done.stderr[-2000:]
+    assert os.readlink(env_dir) == link
+    assert (victim / "old-env").is_file() and (leftover / "keep").is_dir()
+    calls = tmp_path / "calls.log"
+    assert not calls.exists() or "create" not in calls.read_text()
+
+
+# ---- the installer script run by hand takes the same lock -------------------------
+
+def test_the_script_run_by_hand_takes_the_environments_lock(tmp_path, stand_ins, managed):
+    """bash install_ai_tools.sh started by hand while a build runs from rxembed (or
+    DELFIN updates it) leaves that environment alone; DELFIN's installer, which
+    holds the lock already, says so (DELFIN_HELD_ENV_LOCKS) and is not refused."""
+    root = managed.parent.parent
+    proc, release = _hold(tmp_path, "shared")
+    try:
+        done = _script(tmp_path, stand_ins, root, "ok")
+        assert done.returncode != 0
+        assert "in use" in done.stderr, done.stderr[-2000:]
+        assert (managed / "old-env").is_file() and not managed.is_symlink()
+    finally:
+        _let_go(proc, release)
+
+    proc, release = _hold(tmp_path, "exclusive")
+    try:
+        done = _script(tmp_path, stand_ins, root, "ok", DELFIN_HELD_ENV_LOCKS="rxembed")
+        assert done.returncode == 0, done.stderr[-2000:]
+        assert managed.is_symlink() and (managed / "new-env").is_file()
+    finally:
+        _let_go(proc, release)
+
+    done = _script(tmp_path, stand_ins, root, "ok")           # nobody holds it: runs
+    assert done.returncode == 0, done.stderr[-2000:]
+
+
 # ---- the build worker asks for everything a build imports ------------------------
 
 def test_the_worker_calls_a_tool_missing_a_dependency_not_installed(tmp_path, monkeypatch):
