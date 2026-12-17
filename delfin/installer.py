@@ -26,6 +26,7 @@ installer can read the list with any Python before DELFIN's venv exists::
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shlex
@@ -60,7 +61,10 @@ class Tool:
     ``own_env`` names the :mod:`delfin.common.external_builders` tool (or program) whose
     interpreter the package lives in, for a tool that cannot live in DELFIN's
     own environment (epic-MACE needs Python 3.7): its installer builds that
-    environment, and ``modules`` are looked for there, not here.
+    environment, and ``modules`` are looked for there, not here: every one of
+    them (a dotted one by its file), the first being what a build imports,
+    which a repair imports. MeCoBi's own package sat there without stk and
+    counted as installed while every build failed on importing it.
     ``dist`` is the distribution that proves the tool is in that environment
     when it is not the environment's own (an extra stack added to an
     environment that already exists, like orca-mlips' MACE). ``notice`` is
@@ -170,8 +174,11 @@ TOOLS: Tuple[Tool, ...] = (
          own_env="metallogen"),
     # MeCoBi (MIT, v0.1.1, pinned commit 1e6b047ec3db), in an environment of its own
     # (micromamba); its GFN2-xTB relaxation needs xtb beside its interpreter.
-    Tool("mecobi", "ai", "MeCoBi", switch="INSTALL_MECOBI", modules=("mecobi",),
-         own_env="mecobi"),
+    # Found by what a build imports (smiles_tools.run_mecobi: mecobi.pipeline,
+    # which imports stk, whose MCHammer optimiser imports mchammer) and the
+    # torch of its ligand perception; "mecobi" alone was there without them.
+    Tool("mecobi", "ai", "MeCoBi", switch="INSTALL_MECOBI",
+         modules=("mecobi.pipeline", "stk", "mchammer", "torch"), own_env="mecobi"),
     # orca-mlips, the ProgExt program of ORCA's ExtOpt (MLIP GOAT / Opt), in an
     # environment of its own (micromamba): a CUDA build of PyTorch and the
     # aimnet2 (MIT) and orb (Apache-2.0) plugins, whose pins DELFIN's own
@@ -555,6 +562,34 @@ _UPDATE_ENV: Dict[str, Dict[str, str]] = {
 }
 
 
+def _lock_environments(locks: "contextlib.ExitStack", tools: List[Tool], update: bool) -> List[Tool]:
+    """Take the lock of every environment of its own this run will build or
+    replace (:func:`delfin.common.external_builders.env_lock`), into *locks*.
+
+    An update replaces every one named; an install only builds what is not
+    there. The tools whose environment is in use -- a build running from it, or
+    an install or update in another kernel or process -- are returned, and then
+    nothing is held: the family's installer is not run.
+    """
+    from delfin.common import external_builders
+
+    wanted = [tool for tool in tools if tool.own_env and (update or not present(tool))]
+    taken: Dict[str, Tool] = {}
+    busy: List[Tool] = []
+    for tool in sorted(wanted, key=lambda t: str(external_builders.env_lock_path(t.own_env))):
+        path = str(external_builders.env_lock_path(tool.own_env))
+        if path in taken:
+            continue
+        try:
+            locks.enter_context(external_builders.env_lock(tool.own_env, exclusive=True))
+            taken[path] = tool
+        except external_builders.EnvBusy:
+            busy.append(tool)
+    if busy:
+        locks.close()
+    return busy
+
+
 def install(requested: Iterable[str], *, on_line: Optional[Callable[[str], None]] = None,
             env: Optional[Dict[str, str]] = None, timeout: Optional[float] = None,
             force: bool = False, update: bool = False) -> Dict[str, object]:
@@ -583,9 +618,21 @@ def install(requested: Iterable[str], *, on_line: Optional[Callable[[str], None]
         elif group == "py":
             ok, lines = _install_python_tools(tools, on_line=on_line, timeout=timeout)
         else:
-            group_env = dict(_UPDATE_ENV.get(group, {})) if update else {}
-            group_env.update(env or {})
-            ok, lines = _install_family(group, tools, on_line=on_line, env=group_env, timeout=timeout)
+            with contextlib.ExitStack() as locks:
+                busy = _lock_environments(locks, tools, update)
+                if busy:
+                    line = (f"{', '.join(tool.label for tool in busy)}: its environment is in use "
+                            "(a build from it, or another install or update, is running); "
+                            "try again when that has finished")
+                    _say(on_line, line)
+                    results.append({"group": group, "tools": [tool.name for tool in tools],
+                                    "ok": False, "missing": [], "lines": [line],
+                                    "busy": [tool.name for tool in busy]})
+                    continue
+                group_env = dict(_UPDATE_ENV.get(group, {})) if update else {}
+                group_env.update(env or {})
+                ok, lines = _install_family(group, tools, on_line=on_line, env=group_env,
+                                            timeout=timeout)
         # Asked afterwards, not taken from the exit code: these installers say
         # "Packmol installation requires conda" and still return 0.
         missing = [tool.name for tool in tools if not present(tool)]
@@ -632,7 +679,8 @@ def _own_env_has(tool: Tool, python: str) -> bool:
 
     By its distribution metadata when the environment's entry names the
     distribution (``dist``: orca-mlips, whose package is not named like it),
-    else by the module's files. Read from disk; that interpreter is not run.
+    else by the files of every one of its modules. Read from disk; that
+    interpreter is not run.
     """
     prefix = Path(python).resolve().parent.parent
     from delfin.common import external_builders
@@ -658,11 +706,12 @@ def _own_env_has(tool: Tool, python: str) -> bool:
                    for name in names):
                 return True
         return False
-    for module in tool.modules:
-        for site in prefix.glob("lib/python*/site-packages"):
-            if (site / module / "__init__.py").is_file() or (site / f"{module}.py").is_file():
-                return True
-    return False
+    def on_disk(site: Path, module: str) -> bool:
+        path = site.joinpath(*module.split("."))
+        return (path / "__init__.py").is_file() or path.with_name(path.name + ".py").is_file()
+
+    return any(tool.modules and all(on_disk(site, module) for module in tool.modules)
+               for site in prefix.glob("lib/python*/site-packages"))
 
 
 def _probe_name(tool: Tool) -> str:

@@ -42,7 +42,7 @@ test-only	_bypass_failure_asks	delfin/agent/api_client.py:15924
 # production path disables the keyring. Mounting one would be a new
 # capability; what would decide a delete is a product need to run
 # keyless, which does not exist.
-test-only	_disabled_keyring_factory	delfin/agent/credentials.py:395
+test-only	_disabled_keyring_factory	delfin/agent/credentials.py:396
 # category_names STAYS, and the reason is the measure's own weak spot: this
 # test counts any mention of a name, so `from .compaction_quality import
 # category_names` in the funnel module would close the row without anything
@@ -291,9 +291,9 @@ test-only	workflow_is	delfin/agent/pack/benchmark/accept/w20_common.py:15
 # then 3308 when the added-path diff learned to fail closed, then 3337 once
 # the reviewer role-recall verb (whose recall scorer's case loop moved out of
 # calibrate) met both, then 3331 once the precheck shard check lost its dead
-# plan helper);
+# plan helper, then 3333 when the land test variables became per repository);
 # the row's tier is unchanged.
-test-only	calibration_record	delfin/agent/swarm/land.py:3332
+test-only	calibration_record	delfin/agent/swarm/land.py:3333
 # ---------------------------------------------------------------------------
 # Rows added 2026-11-25 by the widening of the census to delfin/tools/.
 # Measured on the tree BEFORE that widening: delfin/tools/ held 591
