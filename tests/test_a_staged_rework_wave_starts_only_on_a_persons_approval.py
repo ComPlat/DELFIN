@@ -349,8 +349,17 @@ def test_a_task_appended_after_the_approval_is_refused_at_the_writer(world, monk
 def test_a_task_appended_before_any_approval_is_kept(world):
     """The control for the case above: a STAGED but unapproved wave is a draft,
     and the orchestrator composes later stages into it as before. The refusal
-    is about an approval that already binds the bytes, never about appending."""
+    is about an approval that already binds the bytes, never about appending.
+
+    RED on base for the staging itself: there the tick starts the wave from the
+    record, so no ``staged.json`` is written and the run is not a draft at all
+    -- the assertion below fails on origin/main. On the branch the tick staged
+    it, the marker is there, and the append is kept.
+    """
     run = _staged_run(world)
+    assert (wave.run_dir(run) / "staged.json").exists(), (
+        "the tick did not STAGE the wave: on base it starts it instead, so "
+        "there is no draft to append to")
     out = wave.add_tasks(run, [{"id": "later-fixer", "brief": "fix it", "base": "main"}])
     assert out["added"] == ["later-fixer"]
 
