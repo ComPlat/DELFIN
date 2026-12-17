@@ -279,3 +279,22 @@ def test_a_resume_queued_for_room_is_not_a_refusal(waves, capsys, monkeypatch):
     assert not json.loads(M.h_status("q1")).get("resume_refusals"), \
         json.loads(M.h_status("q1"))
     wave.stop("q2", "live")
+
+
+@pytest.mark.parametrize("answer", [
+    None,
+    "refused",
+    {"error": "wave is locked"},
+])
+def test_only_a_plain_refusal_answer_is_classified_as_one(answer):
+    """Each guard the classifier states, exercised on the shipped classifier.
+
+    The lander's mutation run left two of these lines surviving, because no
+    added test drove them: a non-dict answer, and an answer carrying an
+    ``error`` (the call did not run, so nothing refused it). ``is_refusal`` is
+    what ``mcp_server.h_resume`` calls before recording, and a wrong answer
+    here either records a refusal that never happened or hides a real one.
+    """
+    from delfin.agent.swarm import resume_refusal
+
+    assert resume_refusal.is_refusal(answer) is False
