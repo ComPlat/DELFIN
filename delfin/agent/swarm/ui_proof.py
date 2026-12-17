@@ -128,33 +128,32 @@ def _helper_intact(source: str) -> bool:
 def helper_available(wt, base: str, changed: list[str]) -> bool:
     """Whether the bundle will have an INTACT :data:`RENDER_HELPER` to call.
 
-    Two ways, and both are the same proof: the bundle SHIPS the helper, or the
-    base it lands on already has it and the bundle is the test that calls it.
-    The second is not a nicety -- the helper lands once, and every held split
-    that follows reuses it: refusing a bundle for not re-adding a file its base
-    already carries would leave every later one permanently unprovable.
-
-    Either way the helper's source is read and checked (:func:`_helper_intact`):
-    a same-named stub at the same path is not the proof.
+    Once the base carries the helper, the BASE copy is the one the move is
+    measured with and any bundle change to it is refused: a bundle that
+    rewrites the helper into a stub would otherwise be judged by its own copy.
+    When the base does not carry it, the bundle may ship it, and the shipped
+    source is checked (:func:`_helper_intact`) like the base copy.
 
     Fail closed: a helper that cannot be read at ``base`` or in the worktree
     is not assumed to be the intact one.
     """
-    if RENDER_HELPER in changed:
-        from . import member_files
-        try:
-            source = member_files.read_text(wt, RENDER_HELPER, limit=1 << 22)
-        except OSError:
-            return False
-        return _helper_intact(source)
     from delfin.agent.quality import rev_blobs
     try:
         got = rev_blobs(wt, base, lambda p: p == RENDER_HELPER)
     except ValueError:
         return False
-    if not got:
+    if got:
+        if RENDER_HELPER in changed:
+            return False
+        return _helper_intact(got[0][1].decode("utf-8", "replace"))
+    if RENDER_HELPER not in changed:
         return False
-    return _helper_intact(got[0][1].decode("utf-8", "replace"))
+    from . import member_files
+    try:
+        source = member_files.read_text(wt, RENDER_HELPER, limit=1 << 22)
+    except OSError:
+        return False
+    return _helper_intact(source)
 
 
 def ui_claims(text: str) -> list[str]:
@@ -180,30 +179,230 @@ def drives_a_page(text: str) -> bool:
     return any(re.search(p, text or "", re.I) for p in PAGE_DRIVERS)
 
 
-def compares_renders(text: str, *, helper_shipped: bool) -> bool:
+def _helper_bindings(tree: ast.AST) -> tuple[dict[str, str], set[str], set[str]]:
+    """``(bare, modules, defined)``: the names bound to the helper by import.
+
+    ``bare`` maps a local name to the helper function it imports (``from
+    tests.support.render_equality import assert_renders_identical [as x]``);
+    ``modules`` holds the names bound to the helper MODULE itself (``from
+    tests.support import render_equality [as x]`` or ``import ... as x``);
+    ``defined`` is every other module-level name the file binds or defines, so
+    a same-named local function shadows the import and a call to it is not a
+    call to the helper.
+    """
+    bare: dict[str, str] = {}
+    modules: set[str] = set()
+    defined: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            if node.level == 0 and mod == RENDER_MODULE:
+                for a in node.names:
+                    if a.name in RENDER_CALLS:
+                        bare[a.asname or a.name] = a.name
+                    elif a.asname:
+                        defined.add(a.asname)
+            elif node.level == 0 and mod == "tests.support":
+                for a in node.names:
+                    if a.name == "render_equality":
+                        modules.add(a.asname or a.name)
+                    elif a.asname:
+                        defined.add(a.asname)
+            else:
+                for a in node.names:
+                    if a.asname:
+                        defined.add(a.asname)
+        elif isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name == RENDER_MODULE and a.asname:
+                    modules.add(a.asname)
+                elif a.asname:
+                    defined.add(a.asname)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                               ast.ClassDef)):
+            defined.add(node.name)
+        elif isinstance(node, ast.Assign):
+            for t in node.targets:
+                if isinstance(t, ast.Name):
+                    defined.add(t.id)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            defined.add(node.target.id)
+    bare = {k: v for k, v in bare.items() if k not in defined}
+    return bare, modules - defined, defined
+
+
+def _call_kind(call: ast.Call, bare: dict[str, str], modules: set[str]) -> str | None:
+    """The helper function *call* invokes, or None when it is not the helper's."""
+    f = call.func
+    if isinstance(f, ast.Name):
+        return bare.get(f.id)
+    if (isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name)
+            and f.value.id in modules and f.attr in RENDER_CALLS):
+        return f.attr
+    return None
+
+
+def _is_skipped(decorator: ast.expr) -> bool:
+    """Whether a decorator marks a test skipped (or xfailed)."""
+    node = decorator.func if isinstance(decorator, ast.Call) else decorator
+    parts: list[str] = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+    dotted = ".".join(reversed(parts))
+    return bool(re.search(r"(?:^|\.)(?:skip|skipif|xfail)(?:$|\.)", dotted))
+
+
+def _module_level_skip(tree: ast.AST) -> bool:
+    """Whether ``pytestmark`` at module level skips the whole file."""
+    for node in tree.body:
+        if (isinstance(node, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == "pytestmark"
+                        for t in node.targets)):
+            for sub in ast.walk(node.value):
+                if (isinstance(sub, ast.Attribute)
+                        and sub.attr in ("skip", "skipif", "xfail")):
+                    return True
+    return False
+
+
+def _calls_in_body(func: ast.AST) -> list[ast.Call]:
+    """Calls in a test function's body, never inside a nested def or lambda."""
+    out: list[ast.Call] = []
+
+    def walk(node: ast.AST) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                  ast.Lambda, ast.ClassDef)):
+                continue
+            if isinstance(child, ast.Call):
+                out.append(child)
+            walk(child)
+
+    for stmt in getattr(func, "body", ()):
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        walk(stmt)
+    return out
+
+
+def _result_checked(call: ast.Call, parent: dict) -> bool:
+    """Whether ``renders_identical(...)``'s result is asserted as a verdict.
+
+    The tuple ``(same, why)`` is only checked by ``assert ... [0]`` (or
+    ``assert ... [0] is True``); a bare call throws the verdict away.
+    """
+    sub = parent.get(call)
+    if not (isinstance(sub, ast.Subscript) and isinstance(sub.slice, ast.Constant)
+            and sub.slice.value == 0):
+        return False
+    up = parent.get(sub)
+    if isinstance(up, ast.Assert) and up.test is sub:
+        return True
+    if (isinstance(up, ast.Compare) and up.left is sub and len(up.ops) == 1
+            and isinstance(up.ops[0], ast.Is)
+            and isinstance(up.comparators[0], ast.Constant)
+            and up.comparators[0].value is True):
+        top = parent.get(up)
+        return isinstance(top, ast.Assert) and top.test is up
+    return False
+
+
+def _proof_calls(tree: ast.AST, parent: dict) -> list[ast.Call]:
+    """The helper calls that can prove a move: in a collected, unskipped test."""
+    from . import landcheck
+    bare, modules, _ = _helper_bindings(tree)
+    if _module_level_skip(tree):
+        return []
+    out: list[ast.Call] = []
+    for _prefix, test in landcheck._test_defs(tree):
+        if any(_is_skipped(d) for d in getattr(test, "decorator_list", ())):
+            continue
+        for call in _calls_in_body(test):
+            kind = _call_kind(call, bare, modules)
+            if kind is None:
+                continue
+            if kind == "renders_identical" and not _result_checked(call, parent):
+                continue
+            out.append(call)
+    return out
+
+
+def _literal_kwarg(call: ast.Call, name: str) -> str:
+    """The string literal a keyword argument carries, or "" when not literal."""
+    for kw in call.keywords:
+        if kw.arg == name:
+            if isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                return kw.value.value
+            return ""
+    return ""
+
+
+def _module_path(name: str) -> str:
+    """The repository path of a dotted module name, or "" when not dotted."""
+    if not re.fullmatch(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)+", name or ""):
+        return ""
+    return name.replace(".", "/") + ".py"
+
+
+def _ref_matches_base(wt, ref: str, base: str) -> bool:
+    """Whether the literal *ref* names the BASE commit, not the bundle's tree.
+
+    ``ref='HEAD'`` is the tree being compared in a landing worktree; any ref
+    must resolve to the same commit as the base the bundle lands on.
+    """
+    from . import landcheck
+    if not wt or not base or not ref:
+        return False
+    if ref == "HEAD" or ref.startswith(("HEAD~", "HEAD^", "@")):
+        return False
+
+    def commit(name: str) -> str:
+        got = landcheck._git(["rev-parse", "--verify", "--quiet",
+                              f"{name}^{{commit}}"], wt)
+        return (got.stdout or "").strip() if got.returncode == 0 else ""
+
+    target = commit(base)
+    return bool(target) and commit(ref) == target
+
+
+def _call_targets_base_and_changed(call: ast.Call, wt, base: str,
+                                   changed: list[str]) -> bool:
+    """B5: the call names the base ref and a CHANGED dashboard module."""
+    module = _literal_kwarg(call, "module")
+    path = _module_path(module)
+    if not path or path not in changed or not path.startswith("delfin/dashboard/"):
+        return False
+    return _ref_matches_base(wt, _literal_kwarg(call, "ref"), base)
+
+
+def compares_renders(text: str, *, helper_shipped: bool, base: str = "",
+                     changed: list[str] | None = None, wt=None,
+                     renderable: bool = False) -> bool:
     """Whether a test file CALLS the render helper across a move.
 
     *helper_shipped* says whether the bundle ships (or inherits) an intact
-    :data:`RENDER_HELPER`. Without it, a file naming the helper is describing a
-    module that is not there; with it, a real call imported from that module
-    is what makes the file a proof rather than a plan.
-
-    The call is read from the parsed syntax tree, not the raw text: a docstring
-    or a comment that names ``assert_renders_identical`` is prose, and a file
-    that does not parse has no call in it. Fail closed on a parse error.
+    :data:`RENDER_HELPER`. *renderable* says every changed UI path is a
+    dashboard module the helper can import and render (a tui/ change is not).
+    The call must be the imported helper's name (not a local same-named
+    function), inside a collected unskipped ``test_`` function, its result
+    checked when it is ``renders_identical``, and it must name the base ref
+    and a changed dashboard ``module=``. Fail closed on a parse error.
     """
-    if not helper_shipped:
+    if not helper_shipped or not renderable or not wt:
         return False
     try:
         tree = ast.parse(text or "")
     except SyntaxError:
         return False
-    from . import landcheck
-    imports = landcheck._imported_modules(tree)
-    if not any(m == RENDER_MODULE or m.startswith(RENDER_MODULE + ".")
-               for m in imports):
-        return False
-    return bool(landcheck._called_names(tree) & RENDER_CALLS)
+    parent = {c: n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
+    paths = list(changed or ())
+    for call in _proof_calls(tree, parent):
+        if _call_targets_base_and_changed(call, wt, base, paths):
+            return True
+    return False
 
 
 def is_ui_path(path: str) -> bool:
@@ -243,6 +442,10 @@ def findings(wt, base: str, *, rev: str = "HEAD") -> tuple[list[str], str]:
     if not claims:
         return [], ""
     shipped = helper_available(wt, base, changed)
+    # The helper renders a dashboard module of the repository; a change under
+    # tui/ (or the page-check driver itself) is not something it can compare.
+    renderable = all(p.startswith("delfin/dashboard/") and p.endswith(".py")
+                     for p in ui_paths)
     # The HELPER is not a test that uses it: it is a file under tests/ whose own
     # source contains the call, and scanning it would accept every bundle that
     # ships the helper. A run-configuration file (conftest.py and friends) is
@@ -257,7 +460,9 @@ def findings(wt, base: str, *, rev: str = "HEAD") -> tuple[list[str], str]:
             source = member_files.read_text(wt, path, limit=1 << 22)
         except OSError as exc:
             return [], f"{path} cannot be read ({exc})"
-        if drives_a_page(source) or compares_renders(source, helper_shipped=shipped):
+        if drives_a_page(source) or compares_renders(
+                source, helper_shipped=shipped, base=base, changed=changed,
+                wt=wt, renderable=renderable):
             return [], ""
     return [f"PR.md claims a UI behaviour and no test drives it: "
             f"{claim!r} -- the bundle changes {', '.join(ui_paths[:3])}, and "
