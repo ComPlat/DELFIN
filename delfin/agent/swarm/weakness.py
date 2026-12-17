@@ -520,7 +520,7 @@ def landed_pr_findings(root: Path | None = None) -> list[dict]:
     A record whose JSON is unreadable is listed with ``"unreadable"`` rather
     than skipped: a missing point in a series has to be visible.
     """
-    d = (root or wave.root()) / "reviews"
+    d = (Path(root) if root else wave.root()) / "reviews"
     try:
         files = sorted(d.glob("*.json"))
     except OSError as exc:
