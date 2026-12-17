@@ -1261,7 +1261,7 @@ def create_tab(ctx):
         text = control_widget.value or ''
         value, raw = _goat_method.read_method(text)
         if value == _goat_method.UNKNOWN:
-            goat_method_status.value = _goat_method.status_html(value, {}, raw)
+            goat_method_status.value = _goat_method.status_html(raw)
             return
         try:
             note = _tool_install.missing_note(text)
