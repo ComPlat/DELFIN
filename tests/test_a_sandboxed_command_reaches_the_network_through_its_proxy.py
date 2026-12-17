@@ -30,6 +30,7 @@ import pytest
 import _egress_test_support as ES
 from conftest import child_env
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 from delfin.agent import egress_proxy as EP
 from delfin.agent import landlock_exec as LL
 from delfin.agent import socket_guard as SG
@@ -180,7 +181,7 @@ def _helper(proxy, web, mode, tmp_path):
 
 @guard
 def test_proxy_mode_is_the_only_way_out(proxy, web, tmp_path):
-    if not A._landlock_functional():
+    if not shell_sandbox._landlock_functional():
         pytest.skip("needs Landlock")
     out = _helper(proxy, web, "proxy", tmp_path)
     fields = out.stdout.split()
@@ -190,7 +191,7 @@ def test_proxy_mode_is_the_only_way_out(proxy, web, tmp_path):
 
 @guard
 def test_open_mode_still_refuses_the_metadata_address(proxy, web, tmp_path):
-    if not A._landlock_functional():
+    if not shell_sandbox._landlock_functional():
         pytest.skip("needs Landlock")
     out = _helper(proxy, web, "open", tmp_path)
     fields = out.stdout.split()
@@ -200,7 +201,7 @@ def test_open_mode_still_refuses_the_metadata_address(proxy, web, tmp_path):
 @guard
 def test_a_connect_from_a_thread_is_answered(proxy, web, tmp_path):
     """The notification names the THREAD; the socket is the process's."""
-    if not A._landlock_functional():
+    if not shell_sandbox._landlock_functional():
         pytest.skip("needs Landlock")
     out = _helper(proxy, web, "open", tmp_path)
     assert out.stdout.split()[-3] == "connected", out
@@ -215,11 +216,12 @@ def test_an_attended_command_is_caged_and_reaches_the_net_through_the_proxy(
     Measured before that change: `echo x > "$HOME"/f` in acceptEdits wrote
     into the home directory, because the gate reads the command TEXT and
     the path was not in it."""
-    monkeypatch.setattr(A, "_process_cage_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_process_cage_functional", lambda: False)
     monkeypatch.setattr(A, "_record_security_event", lambda *a, **k: None)
+    monkeypatch.setattr(shell_sandbox, "_record_security_event", lambda *a, **k: None)
     monkeypatch.setattr(SG, "available", lambda: True)
-    monkeypatch.setattr(A, "_bwrap_functional", lambda: False)
-    monkeypatch.setattr(A, "_landlock_functional", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: True)
     monkeypatch.delenv(A._PROCESS_CAGE_ENV, raising=False)
     perms = A.KitToolPermissions(workspace=str(tmp_path), mode="acceptEdits")
     argv = A._bash_isolation_argv("ls", tmp_path, perms, mode="auto")
@@ -229,7 +231,7 @@ def test_an_attended_command_is_caged_and_reaches_the_net_through_the_proxy(
     # With the cage switched off by name and no filesystem layer, the
     # filesystem is as it is -- and the network is still held by the
     # socket guard (no --fs policy, --net proxy).
-    monkeypatch.setattr(A, "_landlock_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: False)
     monkeypatch.setenv(A._PROCESS_CAGE_ENV, "off")
     argv = A._bash_isolation_argv("ls", tmp_path, perms, mode="auto")
     assert argv[-4:] == ["--", "/bin/bash", "-c", "ls"], argv
@@ -244,9 +246,10 @@ def test_an_attended_command_is_caged_and_reaches_the_net_through_the_proxy(
 
 
 def test_an_isolated_command_under_bubblewrap_runs_the_guard_inside(tmp_path, monkeypatch):
-    monkeypatch.setattr(A, "_bwrap_functional", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: True)
     monkeypatch.setattr(A.shutil, "which", lambda _x: "/usr/bin/bwrap")
     monkeypatch.setattr(A, "_record_security_event", lambda *a, **k: None)
+    monkeypatch.setattr(shell_sandbox, "_record_security_event", lambda *a, **k: None)
     monkeypatch.setattr(SG, "available", lambda: True)
     perms = A.KitToolPermissions(workspace=str(tmp_path), lock_workspace=True)
     argv = A._bash_isolation_argv("ls", tmp_path, perms)
@@ -330,7 +333,8 @@ def _helper_argv(proxy, perms, ws, extra):
 def test_a_child_python_cannot_connect_directly_in_any_mode(
         session_proxy, session_web, tmp_path, monkeypatch, mode):
     monkeypatch.setattr(A, "_record_security_event", lambda *a, **k: None)
-    if not (A._bwrap_functional() or A._landlock_functional()):
+    monkeypatch.setattr(shell_sandbox, "_record_security_event", lambda *a, **k: None)
+    if not (shell_sandbox._bwrap_functional() or shell_sandbox._landlock_functional()):
         pytest.skip("needs bubblewrap or Landlock for the default isolation")
     perms = ES.perms_in(tmp_path, mode=mode)
     probe = Path(perms.workspace) / "probe.py"
@@ -354,7 +358,7 @@ def test_landlock_tcp_holds_the_child_to_the_proxy_without_the_socket_guard(
     assert out.stdout.split() == ["refused", "hello", "HTTP403"], out
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None or not A._bwrap_functional(),
+@pytest.mark.skipif(shutil.which("bwrap") is None or not shell_sandbox._bwrap_functional(),
                     reason="needs a working bubblewrap")
 def test_a_network_namespace_reaches_the_proxy_without_the_socket_guard(
         session_proxy, session_web, tmp_path):
@@ -378,9 +382,10 @@ def test_a_network_namespace_reaches_the_proxy_without_the_socket_guard(
 @guard
 def test_an_unattended_run_installs_fetches_and_calls_its_model(
         session_proxy, session_web, tmp_path, monkeypatch):
-    if not (A._bwrap_functional() or A._landlock_functional()):
+    if not (shell_sandbox._bwrap_functional() or shell_sandbox._landlock_functional()):
         pytest.skip("needs bubblewrap or Landlock for the default isolation")
     monkeypatch.setattr(A, "_record_security_event", lambda *a, **k: None)
+    monkeypatch.setattr(shell_sandbox, "_record_security_event", lambda *a, **k: None)
     port = session_web.server_address[1]
     index = f"http://pypi.test:{port}/simple"
     monkeypatch.setenv("PIP_INDEX_URL", index)
@@ -493,7 +498,7 @@ def test_an_unattended_command_reaches_its_own_server_and_no_other(
         loopback_proxy, loopback_web, tmp_path):
     """Its own server directly and through the proxy, a POST included; the
     test's server on the same loopback (not the command's) neither way."""
-    if not A._landlock_functional():
+    if not shell_sandbox._landlock_functional():
         pytest.skip("needs Landlock")
     perms = ES.perms_in(tmp_path, mode="bypassPermissions")
     ws = Path(perms.workspace)
@@ -515,7 +520,8 @@ def test_the_bash_tools_cage_reaches_the_commands_own_server(
     """The same through the argv the bash tool builds (bubblewrap with the
     helper inside where it works, the helper alone otherwise)."""
     monkeypatch.setattr(A, "_record_security_event", lambda *a, **k: None)
-    if not (A._bwrap_functional() or A._landlock_functional()):
+    monkeypatch.setattr(shell_sandbox, "_record_security_event", lambda *a, **k: None)
+    if not (shell_sandbox._bwrap_functional() or shell_sandbox._landlock_functional()):
         pytest.skip("needs bubblewrap or Landlock for the default isolation")
     perms = ES.perms_in(tmp_path, mode="bypassPermissions")
     ws = Path(perms.workspace)
@@ -532,7 +538,7 @@ def test_a_background_jobs_listener_is_reached_only_when_named(loopback_proxy,
                                                                tmp_path):
     """The inode named with --own-listener is the only loopback listener a
     command that holds nothing itself may reach."""
-    if not A._landlock_functional():
+    if not shell_sandbox._landlock_functional():
         pytest.skip("needs Landlock")
     perms = ES.perms_in(tmp_path, mode="bypassPermissions")
     ws = Path(perms.workspace)

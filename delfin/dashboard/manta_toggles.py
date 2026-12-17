@@ -22,11 +22,12 @@ def determinism_dropdown() -> widgets.Dropdown:
 
 
 def manta2_rebuild_dropdown() -> widgets.Dropdown:
-    """MANTA2 rebuild (default Off): the same switch as delfin-manta --manta2-rebuild."""
+    """MANTA2 rebuild (default On): the same switch as delfin-manta --manta2-rebuild / --no-manta2-rebuild."""
     return widgets.Dropdown(
-        options=['Off', 'On'], value='Off',
+        options=['On', 'Off'], value='On',
         description='MANTA2 rebuild:', style={'description_width': 'initial'},
         layout=widgets.Layout(width='180px'),
-        tooltip='MANTA2 REBUILD (DEFAULT Off) — On: MANTA builds the ensemble as usual, then every '
+        tooltip='MANTA2 REBUILD (DEFAULT On, the best construction) — On: MANTA builds the ensemble as usual, then every '
                 'frame is rebuilt by whole-molecule distance geometry around its metal shell '
-                '(same as delfin-manta --manta2-rebuild). Off = MANTA\'s own frames, unchanged.')
+                '(same as delfin-manta). Off = MANTA\'s own frames, as in the MANTA/WEDDELL paper '
+                '(delfin-manta --no-manta2-rebuild).')

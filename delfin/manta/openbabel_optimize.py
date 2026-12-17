@@ -363,8 +363,12 @@ def _apply_template_kekule_orders(ob_mol, mol_template) -> int:
 
 
 def _ob_full_setup_enabled() -> bool:
-    """DELFIN_OB_FULL_SETUP (default off -> Open Babel's setup shortcut, byte-identical)."""
-    return os.environ.get("DELFIN_OB_FULL_SETUP", "0") == "1"
+    """DELFIN_OB_FULL_SETUP on when 1, or -- unset -- whenever the build is
+    deterministic (DELFIN_DETERMINISTIC=1).  An explicit 0 keeps the setup shortcut."""
+    v = os.environ.get("DELFIN_OB_FULL_SETUP")
+    if v is not None:
+        return v == "1"
+    return os.environ.get("DELFIN_DETERMINISTIC", "0") == "1"
 
 
 def _forget_previous_setup(ff) -> None:
