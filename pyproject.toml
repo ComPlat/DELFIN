@@ -150,7 +150,7 @@ dependencies = [
 # A general web metasearch for web_search (delfin/agent/search_sources.py),
 # OFF unless the person switches it on by name: the setting
 # ``agent.web_metasearch`` in the settings file, or ``DELFIN_WEB_METASEARCH=on``
-# for a scripted run. There is no control for it in the dashboard. ddgs asks
+# for a scripted run; in the dashboard, Settings > Web search. ddgs asks
 # third-party engines under a
 # browser identity of its own and chooses its engines per call, which is why
 # an installed copy is not consent and why the engines are named explicitly
