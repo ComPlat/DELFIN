@@ -335,7 +335,7 @@ def test_a_writer_that_used_json_dump_keeps_ascii_bytes(tmp_path):
 _ASCII_WRITERS = (
     "agent/loops.py", "agent/refusal_memory.py", "agent/remote_gate.py",
     "agent/repair.py", "agent/scheduler.py", "agent/swarm/autoscale.py",
-    "agent/swarm/capacity.py", "agent/swarm/landcheck.py",
+    "agent/swarm/capacity.py", "agent/swarm/land_delta.py",
     "agent/swarm/rework.py", "dashboard/kept_agent_sessions.py",
     "dashboard/turn_record.py", "dashboard/window_state.py",
     "tools/chain_state.py",
