@@ -95,12 +95,18 @@ def test_the_committed_run_ids_are_actions_run_ids():
 # --------------------------------------------------------------------------
 
 def test_the_committed_files_still_load_and_plan():
-    """Control: the artifact still loads and plans on both trees.
+    """The artifact loads and plans, from the provenance it names.
 
-    The provenance work must not have broken the artifact's primary job —
-    this passes on the base and on the branch, so the red above is the
-    missing provenance and not a broken loader.
+    RED on the base: the committed durations file there carries no
+    ``date`` and no ``run_ids``, so the provenance this test reads before
+    planning is missing (KeyError) — the branch's changed lines do not
+    exist yet. On HEAD a mutant that corrupts the date, moves the
+    measurement day, or swaps the run id fails an exact-value assertion
+    below; the plan itself stays the artifact's primary job.
     """
+    data = json.loads(COMMITTED.read_text(encoding="utf-8"))
+    assert data["date"] == "2026-12-15", data.get("date")
+    assert data["run_ids"] == [49527979293], data.get("run_ids")
     durations = cs.load_durations(COMMITTED)
     assert durations, "the committed durations file is empty"
     plan = cs.plan(sorted(durations), durations, 7)

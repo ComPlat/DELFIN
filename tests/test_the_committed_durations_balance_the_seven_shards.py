@@ -74,11 +74,20 @@ def test_the_durations_name_the_date_and_the_runs_they_were_measured_on():
 
 
 def test_every_measured_file_lands_in_exactly_one_shard():
-    """Control (green on both trees): the plan covers the artifact once.
+    """The plan covers the artifact once, from the provenance it names.
 
-    A mutant that drops a file from the plan, assigns one outside the
-    shard range, or mis-sizes the loader's output fails this.
+    RED on the base: the committed durations file there has no ``date``
+    and no ``run_ids``, so the provenance this test reads before planning
+    is missing (KeyError) — the branch's changed lines do not exist yet.
+    On HEAD a mutant that drops a file from the plan, assigns one outside
+    the shard range, corrupts the recorded date or swaps the run id fails
+    an exact-value assertion below.
     """
+    data = json.loads(DURATIONS.read_text(encoding="utf-8"))
+    # The changed lines: the artifact names the measurement run. The base
+    # has neither key; KeyError is the red.
+    assert data["date"] == "2026-12-15", data.get("date")
+    assert data["run_ids"] == [49527979293], data.get("run_ids")
     durations = cs.load_durations(DURATIONS)
     files = sorted(durations)
     n = _matrix_shards()
@@ -89,10 +98,16 @@ def test_every_measured_file_lands_in_exactly_one_shard():
 
 
 def test_the_committed_durations_balance_the_shards():
-    """Control (green on both trees): max/min shard time stays <= 1.15.
+    """Max/min shard time stays <= 1.15, on the named measurement.
 
-    A mutant that skews the assignment toward one shard fails the ratio.
+    RED on the base for the same reason: the provenance keys this test
+    asserts are absent there. On HEAD a mutant that skews the assignment
+    toward one shard breaks the ratio; one that corrupts the run id or
+    date breaks the exact values first.
     """
+    data = json.loads(DURATIONS.read_text(encoding="utf-8"))
+    assert data["date"] == "2026-12-15", data.get("date")
+    assert data["run_ids"] == [49527979293], data.get("run_ids")
     durations = cs.load_durations(DURATIONS)
     files = sorted(durations)
     n = _matrix_shards()
