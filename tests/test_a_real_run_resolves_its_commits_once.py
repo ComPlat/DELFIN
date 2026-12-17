@@ -377,6 +377,16 @@ def test_a_repo_workspace_refuses_when_the_side_resolved_no_commit(world):
     assert "resolved commit" in raised, (
         "the refusal does not say the resolved commit is what is missing: "
         f"{raised!r}")
+    # The empty ref is its own guard, not the ref-name guard downstream: with
+    # ``if not ref:`` dropped, ``_is_sha("")`` still refuses with a message
+    # that says "resolved commit" too, so that substring alone let the mutant
+    # live (measured: drop_raise at realrun.py:754 passed this test).
+    assert "was called without one" in raised, (
+        "the refusal for an empty ref came from the ref-name guard instead: "
+        f"{raised!r}")
+    assert "ref name" not in raised, (
+        "an empty ref is not a ref name and must not be reported as one: "
+        f"{raised!r}")
 
 
 def test_an_archive_that_names_no_commit_is_refused_not_defaulted_to_the_ref(
