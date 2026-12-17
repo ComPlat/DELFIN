@@ -139,47 +139,45 @@ def run_isomers_isolated(smiles, kwargs, *, timeout=None, env=None):
         "out = {'r': [list(t) for t in (res or [])], 'e': err}\n"
         "sys.stdout.write('__DELFIN_RESULT__' + json.dumps(out))\n"
     )
+    # The caller's environment, plus this build's construction switches (env),
+    # plus the fixed hash seed.  Only the child sees them.  PYTHONHASHSEED is
+    # forced, not defaulted: without a fixed value the enumerator's
+    # candidate-retention order can follow hash randomisation (once measured:
+    # 1 vs 9 vs 30 isomers between runs), and the dashboard and the CLI would
+    # differ by whatever the kernel or the shell happened to carry.
+    child_env = dict(os.environ)
+    child_env.update(env or {})
+    child_env["PYTHONHASHSEED"] = HASH_SEED
+    # On a login node the build keeps to one core (delfin.hpc_guard).
+    from delfin import hpc_guard
+    child_env.update(hpc_guard.login_build_env())
+    # ``start_new_session`` puts the child in its own process group so the
+    # timeout can kill the group.  ``subprocess.run(timeout=)`` kills only
+    # the direct child, and this child is not a leaf: the builder opens a
+    # ProcessPoolExecutor for batch UFF with up to DELFIN_MAX_PROCESS_WORKERS
+    # (64) workers.  Killing the parent alone leaves those reparented to
+    # init, holding RAM until somebody notices -- measured elsewhere in this
+    # tree as 128 orphans alive for 3-5 hours after one such kill.
+    proc = subprocess.Popen(
+        [sys.executable, "-c", script],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=child_env,
+        start_new_session=True,
+    )
+    from delfin.common import build_registry
+    build_registry.started(proc)
     try:
-        # The caller's environment, plus this build's construction switches (env),
-        # plus the fixed hash seed.  Only the child sees them.  PYTHONHASHSEED is
-        # forced, not defaulted: without a fixed value the enumerator's
-        # candidate-retention order can follow hash randomisation (once measured:
-        # 1 vs 9 vs 30 isomers between runs), and the dashboard and the CLI would
-        # differ by whatever the kernel or the shell happened to carry.
-        child_env = dict(os.environ)
-        child_env.update(env or {})
-        child_env["PYTHONHASHSEED"] = HASH_SEED
-        # On a login node the build keeps to one core (delfin.hpc_guard).
-        from delfin import hpc_guard
-        child_env.update(hpc_guard.login_build_env())
-        # ``start_new_session`` puts the child in its own process group so the
-        # timeout can kill the group.  ``subprocess.run(timeout=)`` kills only
-        # the direct child, and this child is not a leaf: the builder opens a
-        # ProcessPoolExecutor for batch UFF with up to DELFIN_MAX_PROCESS_WORKERS
-        # (64) workers.  Killing the parent alone leaves those reparented to
-        # init, holding RAM until somebody notices -- measured elsewhere in this
-        # tree as 128 orphans alive for 3-5 hours after one such kill.
-        proc = subprocess.Popen(
-            [sys.executable, "-c", script],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            env=child_env,
-            start_new_session=True,
-        )
-        from delfin.common import build_registry
-        build_registry.started(proc)
-        try:
-            out, err, why = _communicate_watching(proc, payload, timeout)
-        finally:
-            build_registry.finished(proc)
-        if why:
-            return [], why
-        proc = subprocess.CompletedProcess(
-            proc.args, proc.returncode, stdout=out, stderr=err)
-    except subprocess.TimeoutExpired:
-        return [], f"Subprocess timed out after {timeout}s"
+        # A timeout and a stop are answered in there, the group killed.
+        out, err, why = _communicate_watching(proc, payload, timeout)
+    finally:
+        build_registry.finished(proc)
+    if why:
+        return [], why
+    proc = subprocess.CompletedProcess(
+        proc.args, proc.returncode, stdout=out, stderr=err)
     if proc.returncode != 0:
         tail = (proc.stderr or "").splitlines()[-10:]
         return [], f"Subprocess failed (exit {proc.returncode}): {' | '.join(tail)}"
