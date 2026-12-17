@@ -12,8 +12,7 @@ import json
 
 from delfin.common.logging import get_logger
 from delfin.common.units import HARTREE_TO_EV
-from delfin.orca_plot_densities import recorded_densities_available
-from delfin.orca_plot_menu import finish_script
+from delfin.orca_plot_menu import mo_plot_settings, run_plot
 
 logger = get_logger(__name__)
 
@@ -2524,8 +2523,6 @@ def _create_mo_visualizations(project_dir: Path, mo_entries: list[Dict[str, Any]
     Returns:
         Dictionary mapping orbital names (e.g., 'HOMO', 'LUMO+1') to PNG paths
     """
-    import subprocess
-
     try:
         import pymol
         from pymol import cmd
@@ -2617,20 +2614,8 @@ def _create_mo_visualizations(project_dir: Path, mo_entries: list[Dict[str, Any]
             env["ORCA_SCRDIR"] = str(esd_dir)
             env["ORCA_TMPDIR"] = str(esd_dir)
             env.setdefault("TMPDIR", str(esd_dir))
-            orca_input = (
-                f"1\n1\n2\n{abs_mo_number}\n3\n{spin_op}\n4\n70\n"
-                + finish_script(orca_plot_exe, gbw_file, env)
-            )
-            with recorded_densities_available(gbw_file):
-                result = subprocess.run(
-                    [orca_plot_exe, gbw_file.name, "-i"],
-                    input=orca_input.encode(),
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    cwd=esd_dir,
-                    env=env,
-                    timeout=120
-                )
+            mo_settings = mo_plot_settings(abs_mo_number, spin_op)
+            result = run_plot(orca_plot_exe, gbw_file, mo_settings, env=env, timeout=120)
 
             if result.returncode != 0:
                 stderr_text = result.stderr.decode()
@@ -2647,15 +2632,8 @@ def _create_mo_visualizations(project_dir: Path, mo_entries: list[Dict[str, Any]
                             shutil.copy2(dens_src, retry_path)
                             created_temp_files.append(retry_path)
                         logger.info("Copied %s to %s for orca_plot retry", dens_src.name, retry_path.parent)
-                        result = subprocess.run(
-                            [orca_plot_exe, gbw_file.name, "-i"],
-                            input=orca_input.encode(),
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE,
-                            cwd=esd_dir,
-                            env=env,
-                            timeout=120
-                        )
+                        result = run_plot(orca_plot_exe, gbw_file, mo_settings,
+                                          env=env, timeout=120)
                     except Exception:
                         pass
                 if result.returncode != 0:

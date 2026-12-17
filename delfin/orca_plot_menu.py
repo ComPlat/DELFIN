@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Optional
 
 from delfin.common.logging import get_logger
+from delfin.orca_plot_densities import recorded_densities_available
 
 logger = get_logger(__name__)
 
@@ -153,27 +154,43 @@ def finish_script(exe: str, gbw_path: Path, env: Optional[dict] = None) -> str:
     return f"{generate}\n{leave}\n"
 
 
-def mo_plot_script(mo_index: int, spin_operator: int, exe: str, gbw_path: Path,
-                   env: Optional[dict] = None) -> str:
-    """The stdin lines that plot one molecular orbital with 70 grid intervals.
+def mo_plot_settings(mo_index: int, spin_operator: int) -> str:
+    """The settings that plot one molecular orbital with 70 grid intervals.
 
     1 = type of plot -> 1 (MO), 2 = orbital -> ``mo_index``, 3 = operator ->
-    ``spin_operator`` (0 alpha, 1 beta), 4 = grid intervals -> 70, then the
-    closing entries of ``exe``.
+    ``spin_operator`` (0 alpha, 1 beta), 4 = grid intervals -> 70.
     """
-    return (f"1\n1\n2\n{mo_index}\n3\n{spin_operator}\n4\n70\n"
-            + finish_script(exe, gbw_path, env))
+    return f"1\n1\n2\n{mo_index}\n3\n{spin_operator}\n4\n70\n"
 
 
-def spin_density_script(plot_type: int, grid_intervals: int, exe: str, gbw_path: Path,
-                        env: Optional[dict] = None) -> str:
-    """The stdin lines that plot a density of the plot-type submenu.
+def spin_density_settings(plot_type: int, grid_intervals: int) -> str:
+    """The settings that plot a density of the plot-type submenu.
 
     1 = type of plot -> ``plot_type`` (3 is "(scf) spin density", 2 the total
     electron density scfp), y = accept the default density file orca_plot
     offers ("Is this the one you want (y/n)?", <base>.scfr for the spin
     density; verified against ORCA 6.1.1), 4 = grid intervals ->
-    ``grid_intervals``, then the closing entries of ``exe``.
+    ``grid_intervals``.
     """
-    return (f"1\n{plot_type}\ny\n4\n{grid_intervals}\n"
-            + finish_script(exe, gbw_path, env))
+    return f"1\n{plot_type}\ny\n4\n{grid_intervals}\n"
+
+
+def run_plot(exe: str, gbw_path: Path, settings: str, *, env: Optional[dict] = None,
+             timeout: Optional[float] = None) -> subprocess.CompletedProcess:
+    """Run ``exe <gbw> -i`` in the folder of ``gbw_path``: ``settings``, then
+    the closing entries of that binary, while the densities recorded in the
+    .gbw are readable (``delfin.orca_plot_densities``). stdout and stderr
+    are returned as bytes; ``subprocess.TimeoutExpired`` is raised."""
+    gbw_path = Path(gbw_path)
+    script = settings + finish_script(exe, gbw_path, env)
+    with recorded_densities_available(gbw_path):
+        return subprocess.run(
+            [exe, gbw_path.name, "-i"],
+            input=script.encode(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=str(gbw_path.parent),
+            env=env,
+            timeout=timeout,
+            check=False,
+        )
