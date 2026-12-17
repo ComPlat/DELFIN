@@ -106,6 +106,11 @@ def stage(tmp_path, monkeypatch):
     def archive(repo, ref, dest):
         (dest / "delfin").mkdir(parents=True)
         (dest / "delfin" / "__init__.py").write_text("")
+        # The commit the archive says it cut from: ``run`` records this and
+        # passes it to the repo workspace, so a stub that returns nothing is
+        # no longer accepted -- and this fixture's repository path is not a
+        # real repository, so the sha is a fixed one.
+        return "0" * 39 + ("1" if ref == "main" else "2")
 
     def cage(cmd, **kw):
         home_dir = Path(kw["home"])
