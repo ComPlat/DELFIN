@@ -113,7 +113,40 @@ def _neutral_electrons(smiles: Any) -> "tuple[Optional[int], Optional[str]]":
 # ---------------------------------------------------------------------------
 
 
-def control_config_to_spec(config: Mapping[str, Any]) -> Dict[str, Any]:
+def _input_transition_metals(text: Optional[str]) -> Optional[List[str]]:
+    """Transition metals of a run's input file text, None when there is none.
+
+    Coordinate lines (an element symbol and three numbers) are read the way
+    ``utils.search_transition_metals`` reads the input file the run starts
+    from; a text without one is a SMILES and is read by
+    ``utils.smiles_transition_metals``. Only lines with three numbers count,
+    so a SMILES such as ``OS(=O)(=O)O`` is never taken for osmium.
+    """
+    if not _text(text):
+        return None
+    from delfin.utils import _ELEM_FROM_TOKEN, _TM_LIST, smiles_transition_metals
+
+    found: List[str] = []
+    coordinates = False
+    for line in str(text).splitlines():
+        parts = line.split()
+        match = _ELEM_FROM_TOKEN.match(parts[0]) if len(parts) >= 4 else None
+        if not match:
+            continue
+        try:
+            tuple(map(float, parts[1:4]))
+        except ValueError:
+            continue
+        coordinates = True
+        sym = match.group(1)
+        sym = sym[0].upper() + sym[1:].lower()
+        if sym in _TM_LIST and sym not in found:
+            found.append(sym)
+    return found if coordinates else smiles_transition_metals(str(text))
+
+
+def control_config_to_spec(config: Mapping[str, Any], *,
+                           input_text: Optional[str] = None) -> Dict[str, Any]:
     """Adapt a parsed CONTROL configuration to a pipeline-spec-shaped dict.
 
     The mapping is deliberately conservative: a CONTROL file states ONE
@@ -122,6 +155,10 @@ def control_config_to_spec(config: Mapping[str, Any]) -> Dict[str, Any]:
     carrying the kwargs the step-level rules read (method, basis,
     dispersion, relativity, solvent, solvent_model, charge, mult,
     electrons, metals, tda).
+
+    *input_text* is the run's input file (``input_file``, input.txt by
+    default) when the caller has one: without a SMILES in the CONTROL it is
+    where the metals come from.
 
     Chain-level rules (level consistency, freq-after-opt, TS/IRC) describe
     multi-step structure, so a classic run is emitted as the SEQUENCE of
@@ -147,12 +184,22 @@ def control_config_to_spec(config: Mapping[str, Any]) -> Dict[str, Any]:
         if reason:
             adapter_notes.append(f"spin-parity rule not evaluated: {reason}")
     else:
-        metals = []
         neutral_electrons = None
         if smiles:
             adapter_notes.append(
                 "spin-parity rule not evaluated: SMILES is still a template "
                 "placeholder")
+        # No SMILES in the CONTROL: the structure is the run's input file
+        # (XYZ coordinates, or a SMILES there). Its metals decide relativity
+        # exactly as they do for a SMILES; without it they are unknown, and
+        # an unchecked relativity rule is said, never passed in silence.
+        metals = _input_transition_metals(input_text)
+        if metals is None:
+            metals = []
+            if _rel_method_token(cfg):
+                adapter_notes.append(
+                    "relativity rule not evaluated: no SMILES and no input "
+                    "file, metals unknown")
 
     # The basis the run will ACTUALLY use, decided by DELFIN's own policy
     # (utils.set_main_basisset) — reused, not re-implemented.

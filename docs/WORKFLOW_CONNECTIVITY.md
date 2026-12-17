@@ -98,11 +98,11 @@ would miss it, which is how two of these were once reported as unused.
 | `XTB_SOLVATOR` | own name | `delfin/cli.py`, `delfin/cli_recalc.py`, `delfin/recalc_control.py`, `delfin/workflows/engine/occupier.py` (+2 more) |
 | `number_explicit_solv_molecules` | own name | `delfin/cli.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/recalc_control.py` (+1 more) |
 | `smiles_converter` | own name | `delfin/cli_fukui.py`, `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/submit_form.py` (+9 more) |
-| `xTB_method` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/dashboard/goat_method.py`, `delfin/dashboard/submit_form.py` (+9 more) |
+| `xTB_method` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/dashboard/submit_form.py`, `delfin/dashboard/tab_help.py` (+8 more) |
 | `XTB_preOPT` | read as `XTB_OPT` (alias) | `delfin/cli.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/config.py` (+5 more) |
-| `global_optimizer` | own name | `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/constants.py`, `delfin/dashboard/goat_method.py` (+7 more) |
+| `global_optimizer` | own name | `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/constants.py`, `delfin/dashboard/submit_form.py` (+6 more) |
 | `global_opt_method` | own name | `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/goat_method.py`, `delfin/dashboard/submit_form.py` (+6 more) |
-| `global_opt_mlip_model` | own name | `delfin/common/control_validator.py`, `delfin/dashboard/goat_method.py`, `delfin/dashboard/submit_form.py`, `delfin/recalc_control.py` (+3 more) |
+| `global_opt_mlip_model` | own name | `delfin/common/control_validator.py`, `delfin/dashboard/submit_form.py`, `delfin/recalc_control.py`, `delfin/workflow_connectivity.py` (+2 more) |
 | `global_opt_time_limit` | own name | `delfin/common/control_validator.py`, `delfin/dashboard/submit_form.py`, `delfin/workflow_connectivity.py`, `delfin/workflows/gpu_stage.py` |
 | `multiplicity_global_opt` | own name | `delfin/cli.py`, `delfin/cli_fukui.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py` (+8 more) |
 | `IMAG` | own name | `delfin/cli_imag.py`, `delfin/dashboard/tab_help.py`, `delfin/doc_server/calc_indexer.py`, `delfin/doc_server/calc_search.py` (+9 more) |

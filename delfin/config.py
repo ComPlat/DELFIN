@@ -393,6 +393,20 @@ def _control_names_a_smiles(config: Dict[str, Any]) -> bool:
     return bool(str(value or "").strip()) and not _is_placeholder_value(value)
 
 
+def _input_file_text(config: Dict[str, Any], control_path: Optional[str]) -> str:
+    """The geometry source named by the CONTROL file, "" when there is none."""
+    if not control_path:
+        return ""
+    try:
+        entry = str(config.get("input_file") or "input.txt").strip() or "input.txt"
+        source = Path(control_path).parent / entry
+        if not source.is_file():
+            return ""
+        return source.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return ""
+
+
 def _input_file_holds_a_smiles(config: Dict[str, Any], control_path: Optional[str]) -> bool:
     """Whether the geometry source named by the CONTROL file is a SMILES.
 
@@ -400,16 +414,7 @@ def _input_file_holds_a_smiles(config: Dict[str, Any], control_path: Optional[st
     0.4 s, and the question only has to be answered when smiles_converter is
     missing in the first place.
     """
-    if not control_path:
-        return False
-    try:
-        entry = str(config.get("input_file") or "input.txt").strip() or "input.txt"
-        source = Path(control_path).parent / entry
-        if not source.is_file():
-            return False
-        content = source.read_text(encoding="utf-8", errors="ignore")
-    except OSError:
-        return False
+    content = _input_file_text(config, control_path)
     if not content.strip():
         return False
     try:
@@ -589,7 +594,8 @@ def set_control_value(control_text: str, key: str, value: Any) -> str:
     return control_text.rstrip() + f"\n{replacement}\n"
 
 
-def _science_rule_problems(config: Dict[str, Any]) -> List[str]:
+def _science_rule_problems(config: Dict[str, Any],
+                           control_path: Optional[str] = None) -> List[str]:
     """Error-level findings from the one science-rule entry point.
 
     Audit row 9: ``scientific_lint`` used to run only for agent-built specs.
@@ -599,11 +605,14 @@ def _science_rule_problems(config: Dict[str, Any]) -> List[str]:
     time. This adapter call puts every CONTROL run behind the same 19
     rules. Warnings are logged, errors are returned and refuse the run;
     if the rule engine itself cannot run the gate FAILS CLOSED and the
-    input is refused unexamined rather than passed unexamined.
+    input is refused unexamined rather than passed unexamined. With a
+    CONTROL file the run's input file beside it is read too, so an XYZ
+    input's metals reach the rules.
     """
     from delfin.tools.science_gate import control_config_to_spec, science_gate
 
-    gate = science_gate(control_config_to_spec(config))
+    gate = science_gate(control_config_to_spec(
+        config, input_text=_input_file_text(config, control_path) or None))
     if gate.get("gate_error"):
         return [f"science rules could not run: {gate['gate_error']}"]
     for msg in gate.get("warning_messages") or []:
@@ -652,7 +661,7 @@ def read_control_file(file_path: str) -> Dict[str, Any]:
         if key not in user_keys:
             merged[key] = value
 
-    science_errors = _science_rule_problems(merged)
+    science_errors = _science_rule_problems(merged, file_path)
     if science_errors:
         raise ValueError("; ".join(science_errors))
 
