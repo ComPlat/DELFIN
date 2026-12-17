@@ -151,12 +151,12 @@ would miss it, which is how two of these were once reported as unused.
 | `odd_seq` | own name | `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/copy_helpers.py`, `delfin/occupier.py` (+4 more) |
 | `keyword:basename` | own name | **none by name** — see the note below |
 | `additions:basename` | own name | **none by name** — see the note below |
-| `co2_coordination` | own name | `delfin/cli.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/config.py` (+5 more) |
+| `co2_coordination` | own name | `delfin/cli.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/config.py` (+6 more) |
 | `co2_species_delta` | own name | `delfin/cli.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/config.py` (+4 more) |
-| `calc_prop_of_interest` | own name | `delfin/doc_server/calc_indexer.py`, `delfin/esd_input_generator.py`, `delfin/recalc_control.py`, `delfin/workflow_connectivity.py` (+2 more) |
+| `calc_prop_of_interest` | own name | `delfin/dashboard/submit_form.py`, `delfin/doc_server/calc_indexer.py`, `delfin/esd_input_generator.py`, `delfin/recalc_control.py` (+3 more) |
 | `properties_of_interest` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/doc_server/calc_indexer.py`, `delfin/esd_input_generator.py` (+5 more) |
 | `reorganisation_energy` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/dashboard/tab_help.py`, `delfin/doc_server/calc_indexer.py` (+5 more) |
-| `ESD_modul` | own name | `delfin/cli.py`, `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/doc_server/calc_indexer.py` (+6 more) |
+| `ESD_modul` | own name | `delfin/cli.py`, `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/submit_form.py` (+7 more) |
 | `ESD_modus` | own name | `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/doc_server/calc_indexer.py`, `delfin/esd_input_generator.py` (+6 more) |
 | `ESD_T1_opt` | own name | `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/esd_input_generator.py`, `delfin/tools/workflows.py` (+1 more) |
 | `ESD_frequency` | own name | `delfin/esd_input_generator.py`, `delfin/esd_module.py`, `delfin/tools/esd_opi.py`, `delfin/workflow_connectivity.py` |
@@ -257,14 +257,14 @@ would miss it, which is how two of these were once reported as unused.
 | `MANTA_ENERGY_WINDOW` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/manta_settings.py`, `delfin/workflows/pipeline.py` |
 | `MANTA_PARALLEL_JOBS` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/manta_settings.py` |
 | `MANTA_TIME_BUDGET` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/manta_settings.py` |
-| `hyperpol_xTB` | own name | `delfin/cli.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/dashboard/tab_help.py` (+5 more) |
+| `hyperpol_xTB` | own name | `delfin/cli.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/dashboard/submit_form.py` (+6 more) |
 | `hyperpol_xTB_xyz` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/workflow_connectivity.py`, `delfin/workflows/pipeline.py` |
 | `hyperpol_xTB_preopt` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/workflow_connectivity.py`, `delfin/workflows/pipeline.py` |
 | `hyperpol_xTB_engine` | own name | `delfin/common/control_validator.py`, `delfin/workflow_connectivity.py`, `delfin/workflows/pipeline.py` |
 | `hyperpol_xTB_bfw` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/workflow_connectivity.py`, `delfin/workflows/pipeline.py` |
 | `hyperpol_xTB_wavelengths` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/workflow_connectivity.py`, `delfin/workflows/pipeline.py` |
 | `hyperpol_xTB_energy_window` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/workflow_connectivity.py`, `delfin/workflows/pipeline.py` |
-| `tadf_xTB` | own name | `delfin/cli.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/dashboard/tab_help.py` (+5 more) |
+| `tadf_xTB` | own name | `delfin/cli.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/dashboard/submit_form.py` (+6 more) |
 | `tadf_xTB_xyz` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/workflow_connectivity.py`, `delfin/workflows/pipeline.py` |
 | `tadf_xTB_preopt` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/workflow_connectivity.py`, `delfin/workflows/contrib/tadf_xtb_workflow.py` (+1 more) |
 | `tadf_xTB_excited_method` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/workflow_connectivity.py`, `delfin/workflows/contrib/tadf_xtb_workflow.py` (+1 more) |

@@ -284,6 +284,28 @@ def test_the_line_under_the_control_checks_what_validate_checks(tab, capsys, mon
     assert "✗" in refs["control_check"].value and "METHOD" in refs["control_check"].value.upper()
 
 
+def test_global_optimisation_only_switches_the_other_modules_off(tab, capsys):
+    refs, ctx = tab
+    field = _ready_control(refs["control_widget"].value)
+    for key, value in (("co2_coordination", "on"), ("co2_species_delta", "1"),
+                       ("ESD_modul", "yes"), ("calc_prop_of_interest", "yes"),
+                       ("hyperpol_xTB", "yes"), ("tadf_xTB", "yes"),
+                       ("thermodynamics", "yes")):
+        field = set_control_value(field, key, value)
+    refs["control_widget"].value = field
+    refs["coords_widget"].value = WATER_XYZ
+    refs["job_name_widget"].value = "only"
+    refs["calculation_widget"].value = "goat"
+    refs["handle_submit"](object())
+    assert len(ctx.backend.calls) == 1, _out(refs, capsys)
+    assert ctx.backend.calls[0]["mode"] == "delfin"
+    written = (ctx.calc_dir / "only" / "CONTROL.txt").read_text()
+    for line in ("co2_coordination=off", "ESD_modul=no", "calc_prop_of_interest=no",
+                 "hyperpol_xTB=no", "tadf_xTB=no", "thermodynamics=no",
+                 "global_optimizer=GOAT"):
+        assert f"\n{line}\n" in written, line
+
+
 def test_a_submit_nobody_pressed_never_asks_for_more_than_was_checked(tab, capsys):
     refs, ctx = tab
     refs["control_widget"].value = _ready_control(refs["control_widget"].value)

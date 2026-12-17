@@ -188,13 +188,24 @@ def settings_from_control(calculation: str, control_text: str) -> List[Tuple[str
     return rows
 
 
+#: The modules a run that is only the global optimisation switches off, at
+#: the template's own off value: each would start work after it -- the CO2
+#: chain (its own submit mode), excited states, properties, the xTB screens
+#: and the thermodynamics.
+MODULES_OFF_FOR_ONLY_GLOBAL_OPTIMISATION: Tuple[Tuple[str, str], ...] = (
+    ("co2_coordination", "off"), ("ESD_modul", "no"), ("calc_prop_of_interest", "no"),
+    ("hyperpol_xTB", "no"), ("tadf_xTB", "no"), ("thermodynamics", "no"),
+)
+
+
 def only_global_optimisation(control_text: str, site_template: Optional[str] = None) -> str:
     """The CONTROL of a run that is only the global optimisation.
 
     From the CONTROL in the field: no redox steps, the classic workflow so
-    nothing waits on an OCCUPIER tree, and the optimiser it names -- GOAT
-    unless it names CREST. A site that keeps its own ``only_GOAT.txt`` keeps
-    it: that file is the base, and the field's charge, solvent, converter and
+    nothing waits on an OCCUPIER tree, every other module off
+    (:data:`MODULES_OFF_FOR_ONLY_GLOBAL_OPTIMISATION`), and the optimiser it
+    names -- GOAT unless it names CREST. A site that keeps its own
+    ``only_GOAT.txt`` keeps it: that file is the base, and the field's charge, solvent, converter and
     global-optimisation keys are carried into it where the field sets them.
     """
     text = str(control_text or "")
@@ -211,7 +222,8 @@ def only_global_optimisation(control_text: str, site_template: Optional[str] = N
                        ("calc_initial", "no"),
                        ("method", "classic"),
                        ("oxidation_steps", ""),
-                       ("reduction_steps", "")):
+                       ("reduction_steps", ""),
+                       *MODULES_OFF_FOR_ONLY_GLOBAL_OPTIMISATION):
         text = set_control_value(text, key, value)
     return text
 
