@@ -31015,7 +31015,9 @@ class _DocToolExecutor:
             return json.dumps({"error": "query must be non-empty"})
         try:
             from . import web_tools as _wt
-            payload = _wt.web_search(query, max_results=max_results)
+            payload = _wt.web_search(query, max_results=max_results, **{
+                k: arguments[k] for k in ("allowed_domains", "blocked_domains")
+                if arguments.get(k)})
         except Exception as exc:
             return json.dumps({"error": f"web_search failed: {exc}"})
         return _wrap_untrusted(json.dumps(payload, ensure_ascii=False))
