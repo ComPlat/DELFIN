@@ -339,7 +339,7 @@ _BASELINE_TOKENS = 11_422
 # (standard / extended) and one sentence -- read the best hits with
 # web_fetch, end with a Sources list; web_fetch gains `question` (only the
 # passages answering it) and says it reads PDFs. Each is a parameter an
-# agent needs to search the way Claude Code, Hermes and OpenClaw do; the
+# agent needs to search the way other agents do; the
 # sentence is the citation duty, which a model left uninstructed skips.
 _TOKEN_BUDGET = 12_162
 
