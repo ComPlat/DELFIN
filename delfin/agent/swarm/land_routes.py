@@ -1,6 +1,6 @@
-"""Where the land gate sends a review, and which interpreter runs a repository's tests.
+"""Where the land gate sends a review, and how a repository's tests run (interpreter, variables).
 
-Two lookups the gate in :mod:`delfin.agent.swarm.land` makes per call
+Three lookups the gate in :mod:`delfin.agent.swarm.land` makes per call
 instead of once per process:
 
 * :func:`review_route` -- the endpoint and the credential NAME for a reviewer
@@ -13,15 +13,22 @@ instead of once per process:
   the swarm's provider table (``realrun.provider_endpoint`` and
   ``realrun.PROVIDER_KEYS``). Nothing here is a second table.
 * :func:`test_python` -- the interpreter a worktree's tests run on, from the
-  ONE per-repository setting ``agent.swarm.test_python_by_repo``
+  per-repository setting ``agent.swarm.test_python_by_repo``
   (``{repository path: interpreter}``); every repository it does not name,
   DELFIN's own included, keeps ``agent.swarm.test_python`` (``land.PYCI``).
+* :func:`test_cage` -- the variables a worktree's caged tests get, from
+  ``agent.swarm.test_env_by_repo`` (``{repository path: {VAR: value}}``),
+  resolved by the same :func:`_by_repo`; checked, and nothing for any
+  repository it does not name.
 
-Both fail closed: a model whose provider cannot be resolved, or whose
-provider bills per token or has no known endpoint, is not sent anywhere.
+All fail closed: a model whose provider cannot be resolved, or whose
+provider bills per token or has no known endpoint, is not sent anywhere; a
+variable that would weaken the cage refuses the run.
 """
 from __future__ import annotations
 
+import os
+import re
 from pathlib import Path
 
 
@@ -97,25 +104,94 @@ def review_route(model: str) -> tuple[str, str]:
     return base, key_name
 
 
-def test_python(wt) -> str:
-    """The interpreter the tests of worktree ``wt`` run on.
+def _by_repo(wt, key: str):
+    """The value the setting ``agent.swarm.<key>`` maps the repository of
+    worktree ``wt`` to, or None.
 
     The repository is the one the worktree belongs to (its git common
-    directory's parent), resolved through the gate's ``safe_git``; a path
-    ``agent.swarm.test_python_by_repo`` names maps to its interpreter, any
-    other to ``land.PYCI``. An unset mapping asks git nothing.
+    directory's parent), resolved through the gate's ``safe_git``; a mapping
+    key is a repository path. An unset mapping asks git nothing. The one
+    resolver of every ``*_by_repo`` setting.
     """
     from . import land
-    by_repo = land._S.get("test_python_by_repo") or {}
+    by_repo = land._S.get(key) or {}
     if not isinstance(by_repo, dict) or not by_repo:
-        return land.PYCI
+        return None
     common = land.git(["rev-parse", "--path-format=absolute", "--git-common-dir"],
                       wt).stdout.strip()
     if not common:
-        return land.PYCI
+        return None
     repo = Path(common).resolve()
     repo = repo.parent if repo.name == ".git" else repo
-    for path, python in by_repo.items():
-        if python and Path(str(path)).expanduser().resolve() == repo:
-            return str(python)
-    return land.PYCI
+    for path, value in by_repo.items():
+        if value and Path(str(path)).expanduser().resolve() == repo:
+            return value
+    return None
+
+
+def test_python(wt) -> str:
+    """The interpreter the tests of worktree ``wt`` run on: the one
+    ``agent.swarm.test_python_by_repo`` maps its repository to
+    (:func:`_by_repo`), else ``land.PYCI``."""
+    from . import land
+    return str(_by_repo(wt, "test_python_by_repo") or land.PYCI)
+
+
+#: A variable name ``test_env_by_repo`` may set.
+_ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]*$")
+#: Names it may not set: the cage's own (HOME, the XDG and temp directories),
+#: the interpreter's (PATH, PYTHON*, the dynamic loader's LD_*), git's, and the
+#: shell start-up files a ``sh -c`` reads.
+_ENV_REFUSED = frozenset({"PATH", "HOME", "BASH_ENV", "ENV", "TMPDIR", "TMP", "TEMP"})
+_ENV_REFUSED_PREFIXES = ("PYTHON", "LD_", "XDG_", "GIT_")
+_ENV_REFUSED_PARTS = ("KEY", "TOKEN", "SECRET", "PASSWORD")
+
+
+def test_cage(wt) -> dict:
+    """What the caged test run of worktree ``wt`` adds for its repository:
+    ``{"env": {VAR: value}, "read": [paths]}``, or ``{}``.
+
+    From ``agent.swarm.test_env_by_repo`` (``{repository path: {VAR: value}}``,
+    resolved like ``test_python_by_repo`` by :func:`_by_repo`): every
+    repository it does not name, DELFIN's own included, gets nothing, so its
+    land tests see what CI sees. A value that is an absolute path is bound
+    into the cage read-only (``branch_cage.argv``'s ``read``; a program with its
+    environment's prefix): a file under a home directory or /tmp is otherwise
+    hidden there and the variable would name nothing.
+
+    Fails closed: raises ``branch_cage.CageUnavailable`` -- every caller's
+    "the tests were not run" -- for a mapping that is not ``{name: string}``,
+    a name outside ``^[A-Z_][A-Z0-9_]*$`` or one that would weaken the cage or
+    the interpreter (PATH, PYTHON*, LD_*, HOME, XDG_*, GIT_*, BASH_ENV, ENV,
+    the temp directories, a name holding KEY, TOKEN, SECRET or PASSWORD, any
+    name the cage would drop as a secret), a value with a NUL, and an absolute
+    path that does not exist.
+    """
+    from . import branch_cage
+    got = _by_repo(wt, "test_env_by_repo")
+    if got is None:
+        return {}
+
+    def refuse(why: str):
+        raise branch_cage.CageUnavailable(
+            f"agent.swarm.test_env_by_repo {why}; the tests were not run")
+    if not isinstance(got, dict):
+        refuse("maps this repository to something that is not {name: value}")
+    env: dict[str, str] = {}
+    read: list[str] = []
+    for name, value in got.items():
+        name = str(name)
+        if not _ENV_NAME.match(name):
+            refuse(f"names {name[:40]!r}, which is not a variable name")
+        if (name in _ENV_REFUSED or name.startswith(_ENV_REFUSED_PREFIXES)
+                or any(p in name for p in _ENV_REFUSED_PARTS)
+                or name not in branch_cage.scrub_env({name: "x"}, base={})):
+            refuse(f"may not set {name}: it would weaken the cage or the interpreter")
+        if not isinstance(value, str) or "\0" in value:
+            refuse(f"sets {name} to something that is not a string")
+        if os.path.isabs(value):
+            if not os.path.exists(value):
+                refuse(f"sets {name} to a path that does not exist")
+            read.append(value)
+        env[name] = value
+    return {"env": env, "read": read} if env else {}

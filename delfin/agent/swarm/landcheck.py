@@ -2396,7 +2396,7 @@ def is_ui_path(path: str) -> bool:
 
 
 def run_caged(python: str, tree, tests, *, tag: str, limit: float,
-              **_) -> dict[str, str]:
+              **cage) -> dict[str, str]:
     """Run ``tests`` in ``tree`` through the cage; ``{case: ok|fail|skip}``.
 
     The only execution path in the product: ``land.run_branch_code`` is the
@@ -2425,7 +2425,7 @@ def run_caged(python: str, tree, tests, *, tag: str, limit: float,
                  "-p", "no:cacheprovider", "-p", "no:randomly",
                  f"--junitxml={report}",
                  *[str(t) for t in tests]],
-                tree, timeout=max(30, int(min(limit, 7200))), write=[report_dir])
+                tree, timeout=max(30, int(min(limit, 7200))), write=[report_dir], **cage)
         except subprocess.TimeoutExpired:
             raise RuntimeError(f"{tag}: the run did not finish within its "
                                f"{max(30, int(min(limit, 7200)))} s")
@@ -2543,7 +2543,7 @@ def _measure(wt, base: str, result: dict, *, timeout: int, cap: float,
         if not tests:
             return {}
         got = caged_pytest(land.test_python(wt), Path(tree), list(tests), tag=tag,
-                           limit=limit)
+                           limit=limit, **land.test_cage(wt))
         missing = [n for n in expect if not subtree_case(got, n)]
         if missing:
             raise RuntimeError(

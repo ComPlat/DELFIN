@@ -20,7 +20,7 @@ the secret list and the hide list are ``sandbox``'s):
   read-only. Bound back: the worktree and the caller's ``write`` dirs
   read-write; the interpreter's prefix, the ``PYTHONPATH`` and ``PATH``
   entries under a hidden home, the worktree's git metadata and the
-  caller's ``read`` dirs read-only. The git ``config`` files are masked
+  caller's ``read`` paths read-only. The git ``config`` files are masked
   (a remote URL can carry a token), and every ``sandbox`` home secret and
   ``DELFIN_CAGE_HIDE`` / ``agent.swarm.branch_cage_hide`` path that a bind
   brings back is masked again after the binds.
@@ -1294,8 +1294,8 @@ def argv(cmd: Sequence[str], *, worktree, home: str, write: Iterable = (),
     """The bubblewrap argv that runs ``cmd`` in the cage (see the module).
 
     Input: the command; the member's ``worktree`` (read-write); the cage's
-    ``home`` (read-write, made by the caller); further ``write`` and
-    ``read`` directories; ``network`` (False: a namespace of its own);
+    ``home`` (read-write, made by the caller); further ``write`` directories
+    and ``read`` directories or files; ``network`` (False: a namespace of its own);
     ``cwd`` inside a writable or readable bind (default: the worktree);
     ``env``, the environment the command will see (its PATH and PYTHONPATH
     entries are bound back read-only where a fresh mount hides them);
@@ -1321,7 +1321,8 @@ def argv(cmd: Sequence[str], *, worktree, home: str, write: Iterable = (),
                 f"the cage cannot make {p} writable: it holds the home directory")
     ro: list[str] = []
     ro += _git_metadata(wt)
-    ro += [_real(p) for p in read]
+    for p in read:      # a program brings what it runs with, as ``cmd``'s do
+        ro += [_real(p)] + (_prefix_of(p) if os.access(p, os.X_OK) and os.path.isfile(p) else [])
     env = os.environ if env is None else env
     env_path = str(env.get("PATH") or "")
     for prog in _programs(cmd, env_path):
@@ -1338,7 +1339,7 @@ def argv(cmd: Sequence[str], *, worktree, home: str, write: Iterable = (),
     # Only what the fresh mounts hide needs binding back, and never a
     # directory that would bring a whole home back with it.
     def needed(p: str) -> bool:
-        return (os.path.isdir(p) and not any(_under(h, p) for h in homes)
+        return (os.path.exists(p) and not any(_under(h, p) for h in homes)
                 and (any(_under(p, h) for h in homes) or _under(p, "/tmp")))
 
     binds: list[tuple[str, str]] = [(p, "--bind") for p in dict.fromkeys(rw)]
@@ -1443,7 +1444,7 @@ def run(cmd: Sequence[str], *, worktree, write: Iterable = (), read: Iterable = 
     """Run branch code ``cmd`` in the cage; the harness's only way to do so.
 
     Input: ``cmd`` an argv list; ``worktree`` the member's tree; ``write``
-    and ``read`` further directories; ``env`` extra variables (filtered,
+    further directories and ``read`` directories or files (read-only); ``env`` extra variables (filtered,
     see :func:`scrub_env`), ``grant`` variables handed in on purpose,
     ``base_env`` the environment to filter instead of the harness's own;
     ``home`` a directory to use as HOME (default: a fresh one, removed
