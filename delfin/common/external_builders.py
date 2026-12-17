@@ -1142,6 +1142,28 @@ def _xyz_body(symbols, coords) -> str:
     return "\n".join(f"{s}  {x:.6f}  {y:.6f}  {z:.6f}" for s, (x, y, z) in zip(symbols, coords))
 
 
+class _Stopped(Exception):
+    """The builder was stopped by the login-node guard (delfin.hpc_guard)."""
+
+
+def _wait_watching(proc, timeout):
+    """``proc.wait(timeout)`` that raises :class:`_Stopped` for a stopped one."""
+    import time as _time
+
+    from delfin import hpc_guard
+
+    deadline = _time.monotonic() + float(timeout)
+    while True:
+        try:
+            proc.wait(timeout=max(0.0, min(5.0, deadline - _time.monotonic())))
+            return
+        except subprocess.TimeoutExpired:
+            if hpc_guard.is_stopped(proc.pid):
+                raise _Stopped() from None
+            if _time.monotonic() >= deadline:
+                raise
+
+
 def build_frames(tool: str, smiles: str, *, options=None, python=None,
                  timeout=None, workdir=None, environ=None):
     """Build *smiles* with *tool*; ``([(xyz_body, n_atoms, label), ...], error)``.
@@ -1212,6 +1234,9 @@ def build_frames(tool: str, smiles: str, *, options=None, python=None,
     env["PYTHONHASHSEED"] = "0"
     for var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
         env.setdefault(var, "1")
+    # On a login node every builder keeps to one core (delfin.hpc_guard).
+    from delfin import hpc_guard
+    env.update(hpc_guard.login_build_env())
     env.setdefault("OMP_STACKSIZE", "1G")
     if timeout is None:
         named = (os.environ.get("DELFIN_EXTERNAL_BUILDER_TIMEOUT") or "").strip()
@@ -1246,8 +1271,14 @@ def build_frames(tool: str, smiles: str, *, options=None, python=None,
                                         cwd=work, env=env, start_new_session=True)
             except OSError as exc:
                 return [], f"{info['display']} could not be started with {python}: {exc}"
+            from delfin.common import build_registry
+            build_registry.started(proc)
             try:
-                proc.wait(timeout=timeout)
+                _wait_watching(proc, timeout)
+            except _Stopped:
+                from delfin.common.manta_build import kill_process_group
+                kill_process_group(proc)
+                return [], hpc_guard.stopped_message(info['display'])
             except subprocess.TimeoutExpired:
                 from delfin.common.manta_build import kill_process_group
                 kill_process_group(proc)
@@ -1256,6 +1287,8 @@ def build_frames(tool: str, smiles: str, *, options=None, python=None,
                     return [], (f"{info['display']} did not finish within {int(timeout)} s; "
                                 f"the arrangements it finished are kept in {partial_path}")
                 return [], f"{info['display']} did not finish within {int(timeout)} s"
+            finally:
+                build_registry.finished(proc)
         if not os.path.exists(result_path):
             tail = Path(log_path).read_text(errors="replace")[-600:]
             keep = True

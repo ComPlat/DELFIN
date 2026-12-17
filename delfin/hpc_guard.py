@@ -34,8 +34,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable, Optional, Sequence
 
-#: Cores this user's processes may keep busy on a login node, together.
+#: Cores DELFIN's own processes of this user may keep busy on a login node,
+#: together. The person's editor, shell and other programs are not DELFIN's
+#: to stop and do not count against it: an editor server that keeps two cores
+#: busy by itself used to leave no room at all, and every one-core MANTA build
+#: in the dashboard was stopped the moment it started.
 LOGIN_CORE_BUDGET = 2.0
+
+#: A process busy with less than this is never the one stopped: stopping an
+#: idle process frees nothing (an idle ssh connection was stopped this way).
+MIN_STOP_CORES = 0.5
 
 #: Where the compute-node session goes when the settings name nothing. The
 #: dev partitions cap the time at 30 minutes, too short for a session.
@@ -263,9 +271,14 @@ def busy_cores(before: Iterable[Proc], after: Iterable[Proc],
 
 
 def is_delfin(cmdline: str) -> bool:
-    """A process DELFIN started (its interpreter runs delfin code or a
-    delfin entry point), never the person's shell or editor."""
-    return "delfin" in cmdline and "hpc_guard" not in cmdline
+    """A process DELFIN started (a Python interpreter running delfin code, or
+    a delfin entry point), never the person's shell, editor or ssh -- an ssh
+    connection whose control path happens to contain "delfin" is not DELFIN."""
+    if "delfin" not in cmdline or "hpc_guard" in cmdline:
+        return False
+    words = cmdline.split()
+    program = os.path.basename(words[0]) if words else ""
+    return program.startswith(("python", "delfin"))
 
 
 def watch(*, budget: float = LOGIN_CORE_BUDGET, interval: float = 30.0,
@@ -277,9 +290,10 @@ def watch(*, budget: float = LOGIN_CORE_BUDGET, interval: float = 30.0,
           env: Optional[dict] = None) -> int:
     """Sample this user's load on the login node; stop what keeps it high.
 
-    Every *interval* seconds the cores this user's processes keep busy are
-    added up. Over *budget* for *strikes* samples in a row, the busiest
-    DELFIN process is stopped with SIGSTOP (by its PID; ``kill -CONT <pid>``
+    Every *interval* seconds the cores this user's DELFIN processes keep busy
+    are added up (the person's editor and shell do not count; they are not
+    DELFIN's to stop). Over *budget* for *strikes* samples in a row, the busiest
+    DELFIN process (at least :data:`MIN_STOP_CORES`) is stopped with SIGSTOP (by its PID; ``kill -CONT <pid>``
     resumes it inside a job) and the stop is reported through *note*.
     Returns the number of processes stopped. Off a login node it does
     nothing."""
@@ -288,6 +302,7 @@ def watch(*, budget: float = LOGIN_CORE_BUDGET, interval: float = 30.0,
         return 0
     stopped = 0
     over = 0
+    others_over = 0
     prev = sample()
     done = 0
     while rounds is None or done < rounds:
@@ -296,19 +311,30 @@ def watch(*, budget: float = LOGIN_CORE_BUDGET, interval: float = 30.0,
         load = busy_cores(prev, cur, interval)
         prev = cur
         done += 1
-        total = sum(load.values())
+        names = {p.pid: p.cmdline for p in cur}
+        everything = sum(load.values())
+        mine = {pid: cores for pid, cores in load.items()
+                if is_delfin(names.get(pid, ""))}
+        total = sum(mine.values())
         if total <= budget:
             over = 0
+            # Not DELFIN's to stop, but worth a line when it alone is high.
+            others_over = others_over + 1 if everything > budget else 0
+            if others_over >= strikes:
+                note(f"hpc_guard: {everything:.1f} cores busy on the login node, "
+                     + ("none of it DELFIN" if total < 0.05 else
+                        f"{total:.1f} of them DELFIN (within its budget)")
+                     + " -- look with htop")
+                others_over = 0
             continue
+        others_over = 0
         over += 1
         if over < strikes:
             continue
-        names = {p.pid: p.cmdline for p in cur}
-        candidates = sorted((pid for pid in load if is_delfin(names.get(pid, ""))),
-                            key=lambda pid: load[pid], reverse=True)
+        candidates = sorted((pid for pid, cores in mine.items()
+                             if cores >= MIN_STOP_CORES),
+                            key=lambda pid: mine[pid], reverse=True)
         if not candidates:
-            note(f"hpc_guard: {total:.1f} cores busy on the login node, none "
-                 "of it DELFIN -- look with htop")
             over = 0
             continue
         pid = candidates[0]
@@ -319,10 +345,53 @@ def watch(*, budget: float = LOGIN_CORE_BUDGET, interval: float = 30.0,
             continue
         stopped += 1
         over = 0
-        note(f"hpc_guard: {total:.1f} cores busy on the login node (budget "
-             f"{budget:g}); stopped pid {pid} ({load[pid]:.1f} cores): "
+        note(f"hpc_guard: {total:.1f} cores busy with DELFIN on the login node (budget "
+             f"{budget:g}); stopped pid {pid} ({mine[pid]:.1f} cores): "
              f"{names.get(pid, '')[:160]}")
     return stopped
+
+
+# --------------------------------------------------------------------------
+# A structure built on a login node: one core, and said when it is stopped
+# --------------------------------------------------------------------------
+
+#: What a construction (MANTA, rxembed, Molassembler, MetalloGen, MeCoBi,
+#: Architector, molSimplify, epic-MACE) started on a login node runs with: one
+#: core, no thread or process pools. Off a login node nothing is changed.
+LOGIN_BUILD_ENV = {
+    "OMP_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "OPENBLAS_NUM_THREADS": "1",
+    "NUMEXPR_NUM_THREADS": "1",
+    "DELFIN_MAX_PROCESS_WORKERS": "1",
+    "DELFIN_MAX_THREAD_WORKERS": "1",
+}
+
+STOPPED_BUILD = ("{what} was stopped by DELFIN's login-node guard (hpc_guard): "
+                 "DELFIN's processes kept more than {budget:g} cores busy on this "
+                 "login node. Start it again once the other DELFIN work here has "
+                 "finished, or run the dashboard as a job (delfin-voila --job).")
+
+
+def login_build_env(env: Optional[dict] = None) -> dict:
+    """:data:`LOGIN_BUILD_ENV` on a login node, else ``{}``."""
+    try:
+        return dict(LOGIN_BUILD_ENV) if on_login_node(env) else {}
+    except Exception:  # noqa: BLE001 - no answer is no reason to stop a build
+        return {}
+
+
+def is_stopped(pid: int, proc: Path = Path("/proc")) -> bool:
+    """Whether *pid* is stopped (state T), as the watcher leaves it."""
+    try:
+        fields = (proc / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()
+    except (OSError, IndexError):
+        return False
+    return bool(fields) and fields[0] == "T"
+
+
+def stopped_message(what: str) -> str:
+    return STOPPED_BUILD.format(what=what, budget=LOGIN_CORE_BUDGET)
 
 
 # --------------------------------------------------------------------------
