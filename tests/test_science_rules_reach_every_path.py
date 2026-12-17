@@ -113,6 +113,61 @@ class TestControlRunsPassScienceRules:
                    for r in caplog.records), (
             "an advisory science finding was silently dropped")
 
+    def test_an_xyz_input_brings_its_metals_to_the_relativity_rule(
+            self, tmp_path, caplog):
+        """No SMILES in the CONTROL, a Pd complex as XYZ in input.txt: the run
+        uses ZORA with main_basisset_rel, so a non-relativistic basis there is
+        warned about exactly as for the same complex given as a SMILES. RED
+        when the metals come from the SMILES only (none, so no ZORA judged)."""
+        path = _control(tmp_path, smiles="", charge=2, basis="def2-SVP")
+        text = path.read_text(encoding="utf-8")
+        text = text.replace("relativity=none", "relativity=ZORA")
+        text = text.replace("main_basisset=def2-SVP",
+                            "main_basisset=def2-SVP\nmain_basisset_rel=def2-SVP")
+        path.write_text(text, encoding="utf-8")
+        (tmp_path / "input.txt").write_text(
+            "Pd  0.000  0.000  0.000\n"
+            "N   2.050  0.000  0.000\nN  -2.050  0.000  0.000\n"
+            "N   0.000  2.050  0.000\nN   0.000 -2.050  0.000\n",
+            encoding="utf-8")
+        with caplog.at_level("WARNING", logger="delfin.config"):
+            read_control_file(str(path))
+        assert any("relativity-without-rel-basis" in r.message
+                   for r in caplog.records), (
+            "the metals of an XYZ input never reached the relativity rule")
+        assert not any("relativity rule not evaluated" in r.message
+                       for r in caplog.records)
+
+    def test_without_smiles_or_input_the_relativity_rule_says_it_did_not_run(
+            self, tmp_path, caplog):
+        """No SMILES and no input file: the metals are unknown, and a skipped
+        relativity rule is said, never passed in silence."""
+        path = _control(tmp_path, smiles="", basis="def2-SVP")
+        text = path.read_text(encoding="utf-8").replace("relativity=none",
+                                                        "relativity=ZORA")
+        path.write_text(text, encoding="utf-8")
+        with caplog.at_level("WARNING", logger="delfin.config"):
+            read_control_file(str(path))
+        assert any("relativity rule not evaluated" in r.message
+                   for r in caplog.records)
+
+    def test_an_input_file_is_read_as_coordinates_or_as_a_smiles(self):
+        """Coordinates give their metals; a SMILES in the input file is read
+        as a SMILES, so OS(=O)(=O)O is sulfuric acid, not osmium."""
+        from delfin.tools.science_gate import control_config_to_spec
+
+        cfg = {"relativity": "ZORA", "main_basisset": "def2-SVP",
+               "main_basisset_rel": "def2-SVP", "method": "manually"}
+
+        def kwargs(text):
+            return control_config_to_spec(cfg, input_text=text)["steps"][0]["kwargs"]
+
+        xyz = "3\ncomment\nIr 0.0 0.0 0.0\nCl 2.3 0.0 0.0\nCl -2.3 0.0 0.0\n"
+        assert kwargs(xyz)["metals"] == ["Ir"] and kwargs(xyz)["relativity"] == "zora"
+        assert kwargs("[Pd+2]([NH3])([NH3])([NH3])[NH3]")["metals"] == ["Pd"]
+        assert "metals" not in kwargs("OS(=O)(=O)O")
+        assert "relativity" not in kwargs("OS(=O)(=O)O")
+
     def test_unreadable_smiles_leaves_a_visible_note_not_silence(
             self, tmp_path, caplog):
         """When the parity rule cannot be evaluated (placeholder SMILES) the
