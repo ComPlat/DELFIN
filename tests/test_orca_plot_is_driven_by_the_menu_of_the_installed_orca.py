@@ -155,11 +155,26 @@ def test_no_caller_hardcodes_the_generate_and_exit_entries():
     pattern = re.compile(r"\\n1[0-3]\\n1[1-3]\\n")
     offenders = [c for c in callers if pattern.search((REPO / c).read_text(encoding="utf-8"))]
     assert offenders == []
-    # cli_fukui goes through esp_report._orca_plot_run, which appends them.
+    # cli_fukui goes through esp_report._orca_plot_run, which appends them; the
+    # calculations browser takes its whole scripts from delfin.orca_plot_menu.
+    indirect = {
+        "delfin/cli_fukui.py": ("_orca_plot_run",),
+        "delfin/dashboard/tab_calculations_browser.py": ("mo_plot_script(", "spin_density_script("),
+    }
     for caller in callers:
-        if caller != "delfin/cli_fukui.py":
-            assert "finish_script" in (REPO / caller).read_text(encoding="utf-8"), caller
-    assert "_orca_plot_run" in (REPO / "delfin/cli_fukui.py").read_text(encoding="utf-8")
+        text = (REPO / caller).read_text(encoding="utf-8")
+        for name in indirect.get(caller, ("finish_script",)):
+            assert name in text, (caller, name)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX stand-in binary")
+@pytest.mark.parametrize("layout", [6, 7])
+def test_the_browser_scripts_end_with_the_menu_entries_of_that_binary(tmp_path, layout):
+    exe = str(_fake_orca_plot(tmp_path / "bin", layout))
+    gbw = _gbw(tmp_path / "calc")
+    generate, leave = ORCA7_FINISH if layout == 7 else ORCA6_FINISH
+    assert orca_plot_menu.mo_plot_script(42, 1, exe, gbw) == f"1\n1\n2\n42\n3\n1\n4\n70\n{generate}\n{leave}\n"
+    assert orca_plot_menu.spin_density_script(3, 80, exe, gbw) == f"1\n3\ny\n4\n80\n{generate}\n{leave}\n"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX stand-in binary")
