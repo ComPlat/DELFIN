@@ -883,11 +883,22 @@ def run(run_name: str, tid: str) -> dict:
         # commit was measured. Resolving at the archive and not beside it also
         # closes the smaller window between the resolution and the archive.
         repos = {"base": repo, "branch": wt}
-        # ``_archive`` returns the sha it cut from. A caller that stubs it out
-        # (a test's fixture) returns nothing, and then the ref name stands as
-        # before -- it is resolved only where a ``repo`` workspace needs it.
-        commits = {side: (_archive(repos[side], ref, Path(codes) / side) or ref)
-                   for side, ref in sides.items()}
+        # ``_archive`` returns the sha it cut from, and that sha is the only
+        # commit this run names. There is no fallback to the ref name: a ref
+        # resolved again is the per-probe resolution this run removed, and a
+        # repo workspace handed no sha refuses rather than guess one. A
+        # caller whose stub returns nothing is refused here instead of
+        # silently naming the ref it was given: the ref is not the commit the
+        # copy was cut from.
+        commits = {}
+        for side, ref in sides.items():
+            sha = _archive(repos[side], ref, Path(codes) / side)
+            if not sha:
+                raise wave.WaveError(
+                    f"the archive of the {side} side ({ref}) returned no commit: "
+                    "every probe and the run's record must name the commit its "
+                    "code copy was cut from")
+            commits[side] = sha
         for probe in req["probes"]:
             for side in sides:
                 row = _one(probe, side, Path(codes) / side, provider, model, key, out,

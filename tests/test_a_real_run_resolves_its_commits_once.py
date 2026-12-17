@@ -334,3 +334,39 @@ def test_a_repo_workspace_refuses_when_the_side_resolved_no_commit(world):
     assert "resolved commit" in raised, (
         "the refusal does not say the resolved commit is what is missing: "
         f"{raised!r}")
+
+
+def test_an_archive_that_names_no_commit_is_refused_not_defaulted_to_the_ref(
+        world, monkeypatch):
+    """``run`` refuses when ``_archive`` returns no sha.
+
+    The ref name stands in for the commit in no branch of ``run``: an
+    ``_archive`` that returns nothing (a stub, or a real one that stopped
+    returning its sha) must refuse rather than let the ref it was given become
+    the commit the probes and the record name -- the ref is not what the copy
+    was cut from, and passing it on would bring back the per-probe resolution
+    this bundle removed.
+
+    Red on the base, where ``run`` ignores ``_archive``'s return completely
+    and ``_one`` resolves the ref again for every probe.
+    """
+    def archive_returns_nothing(repo, ref, dest):
+        (dest / "delfin").mkdir(parents=True)
+        (dest / "delfin" / "__init__.py").write_text("")
+        return ""
+
+    monkeypatch.setattr(realrun, "_archive", archive_returns_nothing)
+
+    raised = ""
+    try:
+        world["go"](probes=1)
+    except wave.WaveError as exc:
+        raised = str(exc)
+    assert raised, (
+        "an archive that returned no commit did not refuse: the run went on "
+        "and named the ref name as the commit its probes measured")
+    assert "returned no commit" in raised, (
+        f"the refusal does not say the archive returned no commit: {raised!r}")
+    assert not [e for e in world["events"] if e["kind"] == "realrun"], (
+        "the run recorded a realrun event for a side whose archive named no "
+        "commit")
