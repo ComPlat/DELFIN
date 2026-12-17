@@ -37,7 +37,7 @@ module	1677	delfin/agent/honeytoken.py
 module	1666	delfin/agent/doctor.py
 module	1608	delfin/agent/swarm/capacity.py
 module	1599	delfin/agent/dup_census.py
-module	1583	delfin/agent/swarm/branch_cage.py
+module	1565	delfin/agent/swarm/branch_cage.py
 module	1512	delfin/agent/repl_render.py
 module	1511	delfin/agent/bench_gate.py
 module	1510	delfin/agent/model_capabilities.py
@@ -79,7 +79,6 @@ function	317	delfin/dashboard/gfn_optimize.py::contacts_holding
 function	660	delfin/dashboard/gfn_optimize.py::optimize_with_gfn
 function	427	delfin/dashboard/ketcher_panel.py::build
 function	721	delfin/dashboard/live_tab.py::build_live_tab
-function	340	delfin/dashboard/local_runner.py::_run_mode
 function	401	delfin/dashboard/molecule_forcefield.py::export_forcefield_terms
 function	368	delfin/dashboard/resume_server.py::resume_kernel_manager_class
 function	320	delfin/dashboard/saddle.py::neb_to_saddle
@@ -110,7 +109,7 @@ function	1298	delfin/dashboard/tab_literature.py::create_tab
 function	3251	delfin/dashboard/tab_orca_builder.py::create_tab
 function	4858	delfin/dashboard/tab_remote_archive.py::create_tab
 function	5469	delfin/dashboard/tab_settings.py::create_tab
-function	2363	delfin/dashboard/tab_submit.py::create_tab
+function	1887	delfin/dashboard/tab_submit.py::create_tab
 function	333	delfin/dashboard/tab_swarm.py::create_tab
 function	643	delfin/dashboard/tab_turbomole_builder.py::create_tab
 function	996	delfin/dashboard/ts_goat_panel.py::build_ts_goat_panel
@@ -135,4 +134,4 @@ module	3501	delfin/dashboard/tab_orca_builder.py
 module	4971	delfin/dashboard/tab_remote_archive.py
 module	1821	delfin/dashboard/tab_results_overview.py
 module	5569	delfin/dashboard/tab_settings.py
-module	2452	delfin/dashboard/tab_submit.py
+module	1975	delfin/dashboard/tab_submit.py

@@ -112,7 +112,7 @@ _DELFIN_FEATURES: dict[str, dict] = {
             "ORCA Builder and batch flows."
         ),
         "see_also": [
-            "delfin/guppy_sampling.py", "delfin/guppy_batch.py",
+            "delfin/guppy_sampling.py",
         ],
     },
     "csp": {

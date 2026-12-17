@@ -236,7 +236,9 @@ def test_the_drawing_lands_in_the_box_the_rest_of_the_tab_reads(editor, tmp_path
 
     editor["submit_draw_open_btn"].value = True
     assert editor["submit_draw_frame"].layout.display == ""
-    assert editor["submit_draw_get_btn"].layout.display == ""
+    # In the Submit tab the SMILES | Draw switch reads the drawing back, so
+    # TO SMILES stays out of sight there (the ORCA Builder keeps it).
+    assert editor["submit_draw_get_btn"].layout.display == "none"
     assert "/voila/files/.delfin/ketcher/index.html" in editor["submit_draw_frame"].value
 
     editor["submit_draw_sync"].value = "1\n" + molblock("CCO")
@@ -336,6 +338,9 @@ def test_the_editor_stands_between_drawing_and_converting(tmp_path, monkeypatch)
             order.append("input")
         elif child is refs["submit_draw_frame"]:
             order.append("editor")
+        elif child is refs.get("structure_step"):
+            # Step 2, the method and its BUILD button.
+            order.append("convert")
         elif isinstance(child, widgets.HBox):
             labels = [getattr(k, "description", "") for k in child.children]
             if "DRAW" in labels:
@@ -343,7 +348,8 @@ def test_the_editor_stands_between_drawing_and_converting(tmp_path, monkeypatch)
             elif "CONVERT SMILES" in labels:
                 order.append("convert")
 
-    assert order.index("input") < order.index("draw") < order.index("editor")
+    # SMILES / Draw: the editor takes the input box's place, right under it.
+    assert order.index("editor") == order.index("input") + 1
     assert order.index("editor") < order.index("convert"), (
         "the convert buttons belong below the editor, not above it"
     )

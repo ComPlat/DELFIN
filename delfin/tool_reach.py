@@ -79,7 +79,7 @@ TOOL_ROUTES: Tuple[ToolRoute, ...] = (
     ),
     ToolRoute(
         module="SMILES / structure construction", control_switch="smiles_converter",
-        steps=("smiles_to_xyz", "obabel_from_smiles", "guppy_sampling"),
+        steps=("smiles_to_xyz", "obabel_from_smiles"),
         agent_tools=("geometry_build_smiles",),
     ),
     ToolRoute(
