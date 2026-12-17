@@ -267,14 +267,22 @@ METALLOGEN_PIP_DEPS="${METALLOGEN_PIP_DEPS:-}"
 
 # MeCoBi (TheFreiLab, MIT), v0.1.1, pinned GitHub commit; its GFN2-xTB
 # relaxation needs xtb inside the environment (conda-forge), beside the
-# interpreter (build_complex's xtb_bin = <env>/bin/xtb).
+# interpreter (build_complex's xtb_bin = <env>/bin/xtb). Its dependencies are
+# the exact versions of MeCoBi's own lock (constraints.txt of that commit, the
+# set its CI and its Docker image install): stk, stko and MCHammer (MIT), a CPU
+# build of PyTorch (BSD-3) from the PyTorch index as its CI takes it, and polars
+# held at 1.34 as the lock holds it (stk -> atomlite -> polars). xtb 6.7.1 is
+# the version of its Docker image. Without them, MeCoBi imported and every
+# build failed with "No module named 'stk'".
 MECOBI_REF="${MECOBI_REF:-1e6b047ec3db}"
 MECOBI_URL="${MECOBI_URL:-https://github.com/TheFreiLab/MeCoBi/archive/${MECOBI_REF}.tar.gz}"
-# SHA-256 of the pinned tarball.  NOT KNOWN Offline: computed on the first
-# install from the network, or set here before installing offline.
-MECOBI_SHA256="${MECOBI_SHA256:-}"
-MECOBI_CONDA_SPECS="${MECOBI_CONDA_SPECS:-python=3.12 rdkit numpy xtb pip}"
-MECOBI_PIP_DEPS="${MECOBI_PIP_DEPS:-}"
+MECOBI_SHA256="${MECOBI_SHA256:-d145868258bcabdf440e91dca435189b7f586bd3d0f55ca41fe50cccfbe28a75}"
+MECOBI_CONDA_SPECS="${MECOBI_CONDA_SPECS:-python=3.12.16 xtb=6.7.1 pip}"
+MECOBI_PIP_DEPS="${MECOBI_PIP_DEPS:---extra-index-url https://download.pytorch.org/whl/cpu torch==2.12.1+cpu numpy==2.4.6 pandas==3.0.3 rdkit==2026.3.3 stk==2026.1.4.0 stko==2025.12.7.1 MCHammer==2024.2.29.0 tqdm==4.68.3 polars==1.34.0 polars-runtime-32==1.34.0}"
+# What a build imports (smiles_tools.run_mecobi: mecobi.pipeline, and through it
+# stk, MCHammer and polars) is the check that MeCoBi is there, not "import
+# mecobi", which succeeded without any of them.
+MECOBI_MODULE="${MECOBI_MODULE:-mecobi.pipeline}"
 
 sha256_of() {
   if have sha256sum; then sha256sum "$1" | awk '{print $1}'
@@ -383,7 +391,7 @@ install_smiles_tools() {
   # Its dependencies (rdkit, numpy, scipy, cclib, pulp) come pinned from conda-forge above.
   install_own_env INSTALL_METALLOGEN MetalloGen metallogen MetalloGen \
     "${METALLOGEN_CONDA_SPECS}" "${METALLOGEN_PIP_DEPS}" "${METALLOGEN_URL}" "${METALLOGEN_SHA256}"
-  install_own_env INSTALL_MECOBI MeCoBi mecobi mecobi \
+  install_own_env INSTALL_MECOBI MeCoBi mecobi "${MECOBI_MODULE}" \
     "${MECOBI_CONDA_SPECS}" "${MECOBI_PIP_DEPS}" "${MECOBI_URL}" "${MECOBI_SHA256}"
 }
 
@@ -641,7 +649,7 @@ main() {
     printf "  %-24s %s\n" "epic-MACE" "not installed"
   fi
   for env_label in "rxembed:rxembed:rxembed" "molassembler:scine_molassembler:Molassembler" \
-      "metallogen:MetalloGen:MetalloGen" "mecobi:mecobi:MeCoBi" "orca_mlips:orca_mlips_plugins:orca-mlips" \
+      "metallogen:MetalloGen:MetalloGen" "mecobi:${MECOBI_MODULE}:MeCoBi" "orca_mlips:orca_mlips_plugins:orca-mlips" \
       "orca_mlips:mace:orca-mlips MACE" "orca_mlips_uma:fairchem.core:orca-mlips UMA" \
       "oet:oet:orca-external-tools" "reinvent:reinvent:REINVENT4" "mattergen:mattergen:MatterGen" \
       "cdvae:cdvae:CDVAE" "aizynthfinder:aizynthfinder:AiZynthFinder"; do
