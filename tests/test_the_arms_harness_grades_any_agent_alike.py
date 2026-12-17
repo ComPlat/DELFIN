@@ -452,6 +452,35 @@ def test_the_baseline_model_provider_and_backend_reach_the_arm(tmp_path,
                     "backend": "api"}, seen
 
 
+def test_a_relative_workspaces_flag_still_finds_the_arms_transcript(
+        tmp_path):
+    """A relative --workspaces path is resolved once, not twice.
+
+    The workspace is passed to the setup and acceptance scripts as their
+    argv[1] AND as their cwd; both scripts resolve argv[1] against that
+    cwd, so a relative workspace became ws/ws/...: the fixture landed in
+    a nested directory, the source grader found no ARMS_TRANSCRIPT and
+    every science answer was refused as unsourced. Red before the
+    resolve() in run_task_repeats, green after it.
+    """
+    import os
+    from delfin.agent import cli
+    from delfin.agent.bench_arms import read_rows
+
+    rel = os.path.relpath(tmp_path / "ws", Path.cwd())
+    cfg = _config(tmp_path, f'"{sys.executable}" {FAKE_AGENT}')
+    rows = tmp_path / "rows.jsonl"
+    code = cli.main([
+        "bench", "arms", "run",
+        "--suite", str(SUITE), "--task", "arms_sci_water_energy",
+        "--arm", "fake", "--arms-config", str(cfg),
+        "--workspaces", rel, "--out", str(rows)])
+    assert code == 0, f"exit {code}"
+    got = read_rows(rows)
+    assert [r.task_id for r in got] == ["arms_sci_water_energy"]
+    assert got[0].passed, (got[0].error, got[0].quality_0_100)
+
+
 def test_the_h2s_fixture_is_three_atoms_and_carries_its_own_reference(
         tmp_path):
     """The hydrogen_sulfide geometry is H2S (3 atoms), not three H's:
