@@ -219,6 +219,7 @@ their Corresponding Source or a written offer for it.
 | MetalloGen | <https://github.com/kyunghoonlee777/MetalloGen> (commit fa26e2ad) | BSD-3-Clause | `python -m delfin.installer --install metallogen` (own environment, run as an external program with ORCA) |
 | MeCoBi, with the versions of its own lock: stk, stko, MCHammer, a CPU build of PyTorch, xtb | <https://github.com/TheFreiLab/MeCoBi> (commit 1e6b047e, v0.1.1) | MIT (MeCoBi, stk, stko, MCHammer), BSD-3-Clause (PyTorch), LGPL-3.0-or-later (xtb, conda-forge) | `python -m delfin.installer --install mecobi` (own environment, run as an external program) |
 | ORCA | <https://www.faccts.de/> | proprietary (ORCA EULA) | never downloaded; each user installs a licensed copy |
+| storytold office engines (PdfCraft CLI, GridCraft, WordCraft) | <https://github.com/storytold> (pinned tags v0.23.2 / v0.20.0 / v0.21.0 with per-asset SHA-256 in `tests/fixtures/office_engine_pins.json`) | Apache-2.0 | never downloaded by DELFIN; an operator may fetch the pinned release asset into a directory outside the repository, where `delfin/dashboard/office_engines.py` detects it and runs it headless inside the agent shell sandbox (no network, time and memory limits). The setting is off by default; with the engine absent the dashboard office views are unchanged. |
 
 A compiled terminal window (`tui/scripts/build-binary.ts`, `bun build --compile`)
 embeds the Bun runtime with JavaScriptCore and every bundled npm package. No

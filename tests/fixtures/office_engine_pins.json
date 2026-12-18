@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "purpose": "Pinned releases of the storytold pure-Rust office engines that delfin/dashboard/office_engines.py can drive headlessly. DELFIN does not distribute these binaries: they are downloaded by an operator from the exact asset named here, into a directory outside the repository (delfin/agent shell sandbox runs them), and detected by office_engines.detect(). Each entry is immutable: tag + commit + asset + sha256.",
+  "recorded_at": "2026-12-17",
+  "licence_note": "All three engines are Apache-2.0 (github.com/storytold). See THIRD_PARTY_NOTICES.md section 2.",
+  "sha256_source": "SHA256SUMS.txt attached to each GitHub release (fetched 2026-12-17).",
+  "engines": {
+    "pdfcraft": {
+      "repo": "storytold/pdfcraft",
+      "tag": "v0.23.2",
+      "commit": "1955e5635f37405e001a086eb00f06762d3296a7",
+      "licence": "Apache-2.0",
+      "asset": "pdfcraft-cli-0.23.2-linux-x86_64.tar.gz",
+      "sha256": "39a39bffa0509b3579639c6588024a7bc3b5e749d7701a41ec41ddcc95b7e4d1",
+      "binary": "pdfcraft-cli",
+      "role": "PDF page rasterisation (MCP render_preview over stdio)"
+    },
+    "gridcraft": {
+      "repo": "storytold/gridcraft",
+      "tag": "v0.20.0",
+      "commit": "fc9fd456b70041e7beced6d295085b83349c3ea3",
+      "licence": "Apache-2.0",
+      "asset": "gridcraft-0.20.0-linux-x86_64.tar.gz",
+      "sha256": "c990bb81168d50382ac5194b09cb93db4cd37a21ccd517c190f5557f57233165",
+      "binary": "gridcraft-cli",
+      "role": "workbook recalculation and sheet inspection (CLI info/cat/convert, MCP evaluate_formula)"
+    },
+    "wordcraft": {
+      "repo": "storytold/wordcraft",
+      "tag": "v0.21.0",
+      "commit": "261c6192c03d90fe6de6ca2ccd4beae37f865159",
+      "licence": "Apache-2.0",
+      "asset": "wordcraft-0.21.0-linux-x86_64.tar.gz",
+      "sha256": "c2528a92a18eed37bd19439323cf86fb67d05088b5c9ef925a5105c2e9b5dde7",
+      "binary": "wordcraft-cli",
+      "role": "docx text/PDF export for render-fidelity measurement (MCP open_document/file.exportPdf)",
+      "note": "Linux x86_64 ships only the full app tarball; the CLI lives inside it. Optional for the browser hooks."
+    }
+  }
+}
