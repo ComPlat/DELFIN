@@ -52,7 +52,6 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from ..state_file import write_json_atomic
 #: Item 7's rule -- what proves a claim about a page -- lives in its own module
 #: and these names come FROM there: one definition, so the check cannot drift
 #: between the two places a lander reads it. See ``ui_proof``.
@@ -60,6 +59,9 @@ from .ui_proof import (PAGE_DRIVERS, UI_PATHS, UI_WORDS,  # noqa: F401
                        drives_a_page, findings as ui_findings, is_ui_path,
                        ui_claims)
 from .junit_cases import _file_of, cases, subtree_case  # noqa: F401  (re-exported)
+from . import land_delta  # the incremental re-check and the record store below
+from .land_delta import read_record, write_record  # used below, in run()
+from .land_delta import record_path  # noqa: F401  (re-exported: callers reach the record's location through landcheck)
 
 #: The request a member writes to ask the land stage for the duty. The whole
 #: content is one optional key: the selection is the stage's, not the member's.
@@ -70,12 +72,6 @@ REQUEST_REL = "scratch/landtest.json"
 #: worktree (it is the member's), so a result read from there is the member's
 #: word and not the harness's measurement.
 RESULT_REL = "scratch/landtest/result.json"
-
-#: The harness's own record of the last measurement, under the RUN's directory
-#: (``wave.run_dir(run)``), keyed by the HEAD it measured. Written by the
-#: stage's process, in the run's tree -- which no member's cage can write. The
-#: member's ``RESULT_REL`` copy is for reading, never for the gate.
-RECORD_REL_TMPL = "{tid}.landtest_result.json"
 
 #: The characters a base ref may hold before it reaches a git argv
 #: (:func:`check_base`). The base is always the HARNESS's (the run's task
@@ -409,53 +405,10 @@ def resolve_base(wt, base: str = "origin/main", *, run: str = "",
     return out
 
 
-def record_path(run: str, tid: str):
-    """The harness's own result file for ``tid`` in ``run`` (or None).
-
-    ``None`` when the run does not resolve (a terminal verb called with a run
-    name that names no directory): the caller then measures without persisting,
-    which is still a measurement -- it is just not one a final mark can read.
-    """
-    if not (run and tid):
-        return None
-    try:
-        from . import wave
-        return wave.run_dir(run) / RECORD_REL_TMPL.format(tid=tid)
-    except Exception:
-        return None
-
-
-def write_record(run: str, tid: str, result: dict) -> bool:
-    """Persist the result in the RUN's tree, keyed by the HEAD it measured."""
-    path = record_path(run, tid)
-    if path is None:
-        return False
-    try:
-        write_json_atomic(path, result, ensure_ascii=True, indent=1, sort_keys=True,
-                          newline=True)
-        return True
-    except OSError:
-        return False
-
-
-def read_record(run: str, tid: str) -> dict | None:
-    """The harness's last result for ``tid``, or None -- NEVER the member's copy.
-
-    This is the only read the gate's verdict may take (P1/P2). A result the
-    member wrote in its own worktree is the member's word: the stage wrote a
-    copy there for it to READ, and a member that overwrites it (P2: ``{"findings":
-    []}`` after "2 blocking findings") must not change the verdict.
-    """
-    path = record_path(run, tid)
-    if path is None:
-        return None
-    try:
-        got = json.loads(path.read_text())
-    except (OSError, ValueError):
-        return None
-    return got if isinstance(got, dict) else None
-
-
+# The harness's own result-record store (record_path / write_record / read_record)
+# is in ``land_delta`` — the module that READS the earlier record to decide the
+# incremental re-check and the one that WRITES this head's record belong together.
+# It is re-exported above, so every caller keeps using ``landcheck.read_record``.
 _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
 
@@ -2111,7 +2064,9 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
                     "duty_failures": 0,
                     "evidence_files": [],
                     "untouched_tests": [], "claims": [], "text_only": [],
-                    "classes_not_measured": []}
+                    "classes_not_measured": [],
+                    "mode": "full",
+                    "mode_why": "full: the duty did not reach the mode decision"}
     # A base that never resolved names no commit. Its NAME must not stand in
     # for it: every read below runs git in the MEMBER's worktree, whose refs
     # and ``config.worktree`` the member writes, so a fallback to the name
@@ -2208,9 +2163,20 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
         # bundle reads as having nothing resembling it. The error is reported
         # by ``blocking_findings`` from ``prior_art_error`` below.
         result["prior_art_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+    # The mode: FULL measures everything again, INCREMENTAL measures only the
+    # delta since the harness's own last CLEAN record for this member and carries
+    # the verdicts outside it (:mod:`land_delta`). The earlier record is read
+    # HERE -- before this duty's own ``write_record`` replaces it. A mode or
+    # selection that cannot be decided answers full with the reason: an
+    # unjustified delta is never a smaller duty.
+    prior = read_record(run, tid) if run and tid else None
+    decision, plan = land_delta.build_plan(wt, str(result.get("head") or ""),
+                                           base_sha, prior)
+    result["mode"] = decision["mode"]
+    result["mode_why"] = decision["reason"]
     try:
         _measure(wt, base_sha, result, timeout=timeout, cap=cap, started=started,
-                 caged_pytest=caged_pytest, run=run)
+                 caged_pytest=caged_pytest, run=run, plan=plan)
     except Exception as exc:
         # Any exception from the measurement is a measurement NOT MADE -- the
         # reasoning below holds for every cause, not only the ``RuntimeError``
@@ -2251,6 +2217,11 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
             f"claims: {type(exc).__name__}: {str(exc)[:200]}")
     reasons = not_red_reasons(wt, [n["test"] for n in result.get("not_red") or []])
     for node in result.get("not_red") or []:
+        # A CARRIED verdict rode the earlier CLEAN record with its reason read
+        # there; re-reading PR.md would wipe it and resurrect a blocking finding
+        # from a verdict a person already settled. The carry keeps its own.
+        if node.get("carried_from") and node.get("reason"):
+            continue
         node["reason"] = reasons.get(node["test"], "")
     from . import mutation_proof        # may stand in for "red on the base"
     try:
@@ -2378,13 +2349,14 @@ def _record(run: str, tid: str, result: dict) -> None:
                     survived=len(result.get("survived") or []),
                     pins_lines=len(result.get("pins_lines") or []),
                     cage=(result.get("cage") or {}).get("available"),
+                    mode=result.get("mode", "full"),
                     findings=len(result.get("findings") or []))
     except Exception:
         pass
 
 
 def _measure(wt, base: str, result: dict, *, timeout: int, cap: float,
-             started: float, run: str, caged_pytest=None) -> None:
+             started: float, run: str, caged_pytest=None, plan=None) -> None:
     """Fill ``result`` in place; the temporary trees are removed by the caller.
 
     ``base`` is the base COMMIT :func:`run` resolved once, never a ref name.
@@ -2438,11 +2410,18 @@ def _measure(wt, base: str, result: dict, *, timeout: int, cap: float,
                 f"the report, so they did not run: {', '.join(missing[:5])}")
         return got
 
-    tests, why = land.consuming_tests(Path(wt), base)
-    if why:
-        result["ok"] = False
-        result["tests"] = []
-        raise RuntimeError(why)
+    if plan is None:
+        tests, why = land.consuming_tests(Path(wt), base)
+        if why:
+            result["ok"] = False
+            result["tests"] = []
+            raise RuntimeError(why)
+    else:
+        # The incremental duty's selection: the tests that consume the DELTA
+        # (land_delta.select from the previous head), so a rework of a few lines
+        # re-runs a few suites, not the 6000-8000 s full selection; the verdicts
+        # outside it are CARRIED by ``plan["merge"]``, and CI still runs all.
+        tests = list(plan["tests"])
     result["tests"] = list(tests)
 
     # (2) the merged tree against current main, and the base as control.
@@ -2520,7 +2499,7 @@ def _measure(wt, base: str, result: dict, *, timeout: int, cap: float,
     # NOT "fail": cases() only files a case with a failure/error child as
     # red, and an uncollected file has no case at all -- calling that "fail"
     # would claim a verdict nobody measured.
-    added = added_tests(Path(wt), base)
+    added = added_tests(Path(wt), base) if plan is None else list(plan["added"])
     result["added_tests"] = added
     result["added_not_green_on_head"] = [
         n for n in added if subtree_case(on_merged, n) not in ("ok", "pass")]
@@ -2567,19 +2546,28 @@ def _measure(wt, base: str, result: dict, *, timeout: int, cap: float,
 
     # (4a) the mutation gate, on the tests the bundle adds. No decisive changed
     # line (a constant, a docstring) is no mutant to run, not a budget miss.
-    chosen = mutants(Path(wt), base)
+    # In incremental mode the mutants are the DELTA's own lines only
+    # (``land_delta.select`` ran ``mutants`` against the previous head): the
+    # earlier head's mutants were applied and killed there, and their kills are
+    # carried with that record.
+    chosen = list(plan["mutants"]) if plan is not None else mutants(Path(wt), base)
     result["mutants_chosen"] = len(chosen)
     if chosen and left() > 0:
-        _mutate(wt, base, result, chosen, pytest_dir, dirs, left)
+        _mutate(wt, base, result, chosen, pytest_dir, dirs, left, added)
     elif chosen:
         _skip(result, "the mutation gate")
 
     # (4b) the drift check: one blank line at the top of each file, judged by
-    # the added tests -- no added test, nothing to judge.
+    # the added tests -- no added test, nothing to judge. In incremental mode
+    # the shifted files are the DELTA's product files plus the core files, so a
+    # rework cannot re-introduce the line-number pin PR #1015 measured.
     if added and left() > 0:
-        _drift(wt, base, result, pytest_dir, dirs, left)
+        _drift(wt, base, result, pytest_dir, dirs, left, added,
+               drift_base=(plan or {}).get("delta_base", ""))
     elif added:
         _skip(result, "the drift check")
+    if plan is not None:
+        plan["merge"](result)
     return None
 
 
@@ -2660,8 +2648,11 @@ def _base_with_branch_tests(wt, base: str, dirs: list[str]) -> str:
 
 
 def _mutate(wt, base: str, result: dict, chosen: list[dict],
-            pytest_dir, dirs: list[str], left) -> None:
+            pytest_dir, dirs: list[str], left, tests=None) -> None:
     """Apply each mutant to ONE merged worktree and run the bundle's tests.
+
+    ``tests`` overrides which tests judge a mutant: the incremental duty
+    passes the DELTA's added tests instead of the full duty's own selection.
 
     The MERGED tree, so a mutant is judged by the tests as they will run on
     main -- not on the stale base that hid w62's failure.
@@ -2674,7 +2665,8 @@ def _mutate(wt, base: str, result: dict, chosen: list[dict],
     start from the bytes the previous one started from -- and one checkout is
     what the wall-clock budget can afford.
     """
-    tests = added_tests(Path(wt), base)
+    if tests is None:
+        tests = added_tests(Path(wt), base)
     if not tests:
         return
     tree_home = Path(tempfile.mkdtemp(prefix="delfin-lsc-mutants-"))
@@ -2718,9 +2710,17 @@ def _mutate(wt, base: str, result: dict, chosen: list[dict],
             result["survived"].append(entry)
 
 
-def _drift(wt, base: str, result: dict, pytest_dir, dirs: list[str], left) -> None:
-    """Insert one blank line at the top of each file and run the added tests."""
-    tests = added_tests(Path(wt), base)
+def _drift(wt, base: str, result: dict, pytest_dir, dirs: list[str], left,
+           tests=None, drift_base: str = "") -> None:
+    """Insert one blank line at the top of each file and run the added tests.
+
+    ``tests`` overrides the judging tests and ``drift_base`` the ref the
+    shifted files are taken from: the incremental duty passes the delta's
+    added tests and the previous head, so it shifts the files the REWORK
+    touched (plus the core files), not every file of the whole bundle.
+    """
+    if tests is None:
+        tests = added_tests(Path(wt), base)
     if not tests:
         return
     if left() <= 0:
@@ -2730,7 +2730,7 @@ def _drift(wt, base: str, result: dict, pytest_dir, dirs: list[str], left) -> No
     tree = tree_home / "wt"
     dirs.append(str(tree_home))
     worktree_of_tree(Path(wt), result["merged"]["tree"], tree, _merged_parents(result))
-    for path in drift_files(Path(wt), base):
+    for path in drift_files(Path(wt), drift_base or base):
         if left() <= 0:
             result["truncated"] = True
             break
