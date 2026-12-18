@@ -144,7 +144,7 @@ def test_the_settings_tab_has_the_section_and_stores_the_token_like_any_key():
     src = Path(__file__).resolve().parents[1].joinpath(
         "delfin", "dashboard", "tab_settings.py").read_text(encoding="utf-8")
     assert "'Electronic Lab Notebook (Chemotion)'" in src
-    assert "eln_access.build()" in src
+    assert "_optional_section('eln_access'" in src
     assert "'CHEMOTION_API_TOKEN'" in src
 
 

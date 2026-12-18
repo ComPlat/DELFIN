@@ -279,9 +279,12 @@ def test_a_repo_probe_is_handed_a_workspace_git_answers_in(source, tmp_path, mon
 
     def fake_archive(repo, ref, dest):
         # The code copy itself is not what this test judges: give it a package
-        # so the "import from there" check has something to read.
+        # so the "import from there" check has something to read. Return the
+        # commit the side is at -- ``run`` passes it to ``_workspace``, so the
+        # stub reports the sha exactly as the real archive does.
         (dest / "delfin").mkdir(parents=True)
         (dest / "delfin" / "__init__.py").write_text("")
+        return _git("rev-parse", ref, cwd=Path(repo)).stdout.strip()
 
     def cage(cmd, **kw):
         ws = Path(kw["worktree"])
