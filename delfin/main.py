@@ -21,21 +21,41 @@ _CHEMISTRY_STACK = frozenset({
 })
 
 
-def _is_chemistry_missing(exc: ModuleNotFoundError) -> bool:
+def _is_chemistry_missing(exc: BaseException) -> bool:
     """Is this failure the absent chemistry stack, or something else?
 
     ``ModuleNotFoundError`` is raised for a missing *transitive* import too
     (a package DELFIN imports that itself needs something absent), so the
     name tested is the top-level one the message names. Only a name from
     :data:`_CHEMISTRY_STACK` is answered with the install hint -- a typo or
-    a bug keeps its traceback, which is what a developer needs to see.
+    a bug keeps its traceback.
+
+    The second shape (measured 2026-12-17 on an agent-only import): a DELFIN
+    module re-exports a name a guarded import only binds when the stack is
+    present -- ``delfin.smiles_converter`` imports ``AllChem`` from
+    ``delfin.manta.ml_tables``, which binds it only under an importable
+    rdkit. That raises a plain ImportError ("cannot import name 'AllChem'
+    from 'delfin.manta.ml_tables'") that names no stack package at all.
+    It is the same absent stack and gets the same answer, but only when
+    BOTH halves hold: the failing import points into ``delfin`` itself, and
+    a ``find_spec`` probe confirms a stack member is genuinely absent. A
+    broken re-export WITH the stack installed is a bug and keeps its
+    traceback.
     """
-    name = (exc.name or "").split(".")[0]
-    if not name:
-        # ``from x.y import z`` on a name z that does not exist sets no .name.
-        text = str(exc)
-        name = next((n for n in _CHEMISTRY_STACK if f"'{n}" in text), "")
-    return name in _CHEMISTRY_STACK
+    if isinstance(exc, ModuleNotFoundError):
+        name = (exc.name or "").split(".")[0]
+        if not name:
+            # ``from x.y import z`` on a name z that does not exist sets no .name.
+            text = str(exc)
+            name = next((n for n in _CHEMISTRY_STACK if f"'{n}" in text), "")
+        return name in _CHEMISTRY_STACK
+    if isinstance(exc, ImportError) and str(exc).startswith("cannot import name"):
+        if "delfin" not in str(exc):
+            return False
+        import importlib.util
+        return any(importlib.util.find_spec(top) is None
+                   for top in ("rdkit", "openbabel", "stk"))
+    return False
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -63,10 +83,18 @@ def main(argv: list[str] | None = None) -> int:
             raise
         print(_hint(exc), file=sys.stderr)
         return 3
+    except ImportError as exc:
+        # The re-export shape _is_chemistry_missing documents; a healthy
+        # ImportError (a real bug) re-raises with its traceback.
+        if not _is_chemistry_missing(exc):
+            raise
+        print(_hint(exc), file=sys.stderr)
+        return 3
 
 
-def _hint(exc: ModuleNotFoundError) -> str:
-    missing = (exc.name or "").split(".")[0] or "a chemistry package"
+def _hint(exc: BaseException) -> str:
+    missing = getattr(exc, "name", None)
+    missing = (missing or "").split(".")[0] or "a chemistry package"
     return (
         f"DELFIN's calculation needs its chemistry stack, and "
         f"{missing!r} is not installed.\n"
