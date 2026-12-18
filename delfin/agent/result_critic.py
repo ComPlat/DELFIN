@@ -66,8 +66,18 @@ def _finding(level: str, code: str, message: str,
     ``level`` is the gate's word ("ok"/"warn"/"error") and maps onto the
     ontology severity. Every finding the gate emits carries non-empty
     ``evidence``: the values the verdict was made from, so a reader can
-    check the rule rather than trust it.
+    check the rule rather than trust it. Fail-closed: an empty evidence
+    tuple or an unknown verdict word raises instead of emitting a finding
+    nobody can check.
     """
+    if not evidence:
+        raise ValueError(
+            f"finding {code!r} ({level}) carries no evidence; every finding "
+            "must record the values its verdict was made from")
+    if level not in _LEVEL_TO_SEVERITY:
+        raise ValueError(
+            f"unknown verdict level {level!r} for finding {code!r}; "
+            f"expected one of {sorted(_LEVEL_TO_SEVERITY)}")
     return Finding(code, _LEVEL_TO_SEVERITY[level], message, tuple(evidence))
 
 

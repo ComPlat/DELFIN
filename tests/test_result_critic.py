@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from delfin.agent import result_critic as rc
 
 
@@ -198,3 +200,15 @@ def test_hard_scf_failure_stays_an_error_alongside_the_soft_check(tmp_path):
     crits = rc.critique_output(out)
     assert "scf-not-converged" in _codes(crits)
     assert rc.worst_level(crits) == "error"
+
+
+def test_a_finding_without_evidence_is_refused():
+    # Fail-closed: a finding must carry the values its verdict was made from.
+    with pytest.raises(ValueError, match="no evidence"):
+        rc._finding("warn", "demo", "a verdict nobody can check")
+
+
+def test_a_finding_with_an_unknown_verdict_word_is_refused():
+    with pytest.raises(ValueError, match="unknown verdict level"):
+        rc._finding("fatal", "demo", "an unknown verdict word",
+                    (("value", 1),))
