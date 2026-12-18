@@ -33,7 +33,10 @@ lines written before the chain existed are counted as legacy. Appends
 are serialised across processes by ``flock`` on ``audit.log.lock``.
 Where the head file did not match the log at the time of a write (the
 log was changed outside DELFIN), that record carries ``chain_break`` and
-a blocked ``audit_chain_broken`` event is recorded.
+a blocked ``audit_chain_broken`` event is recorded. A log that is gone
+while its head file is not (renamed by hand) is not written at all: only
+a person's ``delfin-agent audit restart`` (``audit_restart``) starts the
+chain again, with a signed record of why and of what it closes.
 
 The chain is KEYED. A record written by a process that holds the account
 key carries ``mac`` as its last field: HMAC-SHA256, under
@@ -78,6 +81,7 @@ first day of a new week the active log is empty, and reporting that as
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import json
@@ -395,11 +399,14 @@ def _rotate_if_needed(path: Path, now: datetime) -> Optional[str]:
     return _line_hash(last) if last is not None else None
 
 
-def _append_chained(path: Path, enriched: dict, now: datetime) -> str:
-    """Write ``enriched`` as the next link of the chain; return the line.
+class ChainRenamed(OSError):
+    """The active log is gone and its head file is still there."""
 
-    Under ``flock`` on the lock file beside the log, so two processes
-    that append to one log extend one chain."""
+
+@contextlib.contextmanager
+def _chain_lock(path: Path):
+    """``flock`` on the lock file beside ``path``: one writer of its chain at
+    a time, across processes (``audit_restart`` takes it too)."""
     lock_fd = _open_private(path.with_name(path.name + ".lock"),
                             os.O_RDWR | os.O_CREAT)
     try:
@@ -408,57 +415,82 @@ def _append_chained(path: Path, enriched: dict, now: datetime) -> str:
                 _fcntl.flock(lock_fd, _fcntl.LOCK_EX)
             except OSError:
                 pass        # a file system without locks: still written
-        link = _rotate_if_needed(path, now)
-        fd = _open_private(path, os.O_RDWR | os.O_APPEND | os.O_CREAT)
-        try:
-            size = os.fstat(fd).st_size
-            last = _last_line(fd, size)
-            prev = _line_hash(last) if last is not None else (link or GENESIS)
-            head = _read_head(path)
-            rec = dict(enriched)
-            rec.pop("prev", None)
-            rec.pop("chain_break", None)
-            rec.pop("mac", None)
-            if head is not None:
-                expected = prev if last is not None else None
-                if head.get("last") != expected or head.get("size") != size:
-                    rec["chain_break"] = {
-                        "head_last": head.get("last"),
-                        "head_size": head.get("size"), "found_size": size}
-            rec["prev"] = prev
-            line = _sign_line(json.dumps(rec, ensure_ascii=False),
-                              _audit_key())
-            data = line.encode("utf-8") + b"\n"
-            if size and os.pread(fd, 1, size - 1) != b"\n":
-                data = b"\n" + data     # a torn line stays on its own line
-            view = memoryview(data)
-            while view:
-                view = view[os.write(fd, view):]
-            _write_head(path, _line_hash(line.encode("utf-8")),
-                        size + len(data))
-            end = size + len(data)
-            try:
-                _write_anchor(path, _line_hash(line.encode("utf-8")), end)
-                done = _checkpointed_at(path)
-                # A checkpoint past the end names the log this path held
-                # before a rotation: start a fresh one, or the new log has
-                # nothing to start a bounded verify from until it outgrows
-                # the old one.
-                if done > end or end - done >= CHECKPOINT_BYTES:
-                    _write_checkpoint(path, _line_hash(line.encode("utf-8")),
-                                      end)
-            except Exception:  # best-effort: the record itself is written, with its head file and signature; only the trust store's copy of its end marker is lost
-                pass
-        finally:
-            os.close(fd)
+        yield
     finally:
         os.close(lock_fd)
+
+
+def _append_chained(path: Path, enriched: dict, now: datetime) -> str:
+    """Write ``enriched`` as the next link of the chain; return the line."""
+    with _chain_lock(path):
+        line, rec, size = _append_locked(path, enriched,
+                                         _rotate_if_needed(path, now))
     if "chain_break" in rec:
         _note_event("audit_chain_broken",
                     f"{path}: the log was changed outside DELFIN "
                     f"(head {rec['chain_break']['head_size']} bytes, "
                     f"log {size} bytes)")
     return line + "\n"
+
+
+def _append_locked(path: Path, enriched: dict, link: Optional[str]
+                   ) -> "tuple[str, dict, int]":
+    """The append itself, with the chain lock held: ``(line, record, size
+    before)``. ``link`` is the ``prev`` of a first line (a rotated log's
+    or a closed log's last line hash).
+
+    A log that is gone while its head file is not was renamed or removed
+    outside DELFIN: refused (``ChainRenamed``) rather than started over with
+    ``chain_break`` -- which person's act that was, and what the new chain
+    continues, is ``delfin-agent audit restart``'s to record."""
+    if (link is None and not os.path.lexists(path)
+            and os.path.lexists(head_path(path))):
+        raise ChainRenamed(
+            "renamed outside DELFIN (its head file is still here): run "
+            "`delfin-agent audit restart --reason ... --continues <it>`")
+    fd = _open_private(path, os.O_RDWR | os.O_APPEND | os.O_CREAT)
+    try:
+        size = os.fstat(fd).st_size
+        last = _last_line(fd, size)
+        prev = _line_hash(last) if last is not None else (link or GENESIS)
+        head = _read_head(path)
+        rec = dict(enriched)
+        rec.pop("prev", None)
+        rec.pop("chain_break", None)
+        rec.pop("mac", None)
+        if head is not None:
+            expected = prev if last is not None else None
+            if head.get("last") != expected or head.get("size") != size:
+                rec["chain_break"] = {
+                    "head_last": head.get("last"),
+                    "head_size": head.get("size"), "found_size": size}
+        rec["prev"] = prev
+        line = _sign_line(json.dumps(rec, ensure_ascii=False),
+                          _audit_key())
+        data = line.encode("utf-8") + b"\n"
+        if size and os.pread(fd, 1, size - 1) != b"\n":
+            data = b"\n" + data     # a torn line stays on its own line
+        view = memoryview(data)
+        while view:
+            view = view[os.write(fd, view):]
+        _write_head(path, _line_hash(line.encode("utf-8")),
+                    size + len(data))
+        end = size + len(data)
+        try:
+            _write_anchor(path, _line_hash(line.encode("utf-8")), end)
+            done = _checkpointed_at(path)
+            # A checkpoint past the end names the log this path held
+            # before a rotation: start a fresh one, or the new log has
+            # nothing to start a bounded verify from until it outgrows
+            # the old one.
+            if done > end or end - done >= CHECKPOINT_BYTES:
+                _write_checkpoint(path, _line_hash(line.encode("utf-8")),
+                                  end)
+        except Exception:  # best-effort: the record itself is written, with its head file and signature; only the trust store's copy of its end marker is lost
+            pass
+    finally:
+        os.close(fd)
+    return line, rec, size
 
 
 def _note_event(kind: str, detail: str) -> None:
@@ -947,6 +979,9 @@ def _scan(log_path: Optional[Path] = None, *,
             problem(i, "head_at_write", "when this record was written the "
                     "log did not end where the last write left it: "
                     + json.dumps(rec["chain_break"]))
+        if rec.get("tool") == "audit_chain_restarted":
+            from .audit_restart import restart_note
+            rep["notes"].append(restart_note(i, rec))
         prev_hash = _line_hash(raw)
     end_size = base + len(data)      # the log's size, not the tail's
     head = _read_head(path)
@@ -1679,79 +1714,5 @@ def format_changes_report(report: dict) -> str:
         return "No recorded changes — report unavailable."
 
 
-def steps_since(offset: int = 0, *, log_path: Optional[Path] = None,
-                session: str = "", denied_only: bool = False
-                ) -> "tuple[list[dict], int]":
-    """Records written after *offset*, and the offset to pass next time.
-
-    An offset rather than a count, because a follower that asks for "the
-    last 50" prints some records twice and misses others when a burst
-    arrives between two looks. The offset is a byte position in the log:
-    what has been read is read.
-
-    ``denied_only`` keeps what the gate REFUSED, which is the line a
-    supervisor stops on. ``error`` is deliberately not that -- a grep
-    that finds nothing exits 1, and reading those as refusals is how a
-    first draft of the watcher reported 46 false alarms in one session.
-
-    Never raises: a supervisor's view of the world must not be the thing
-    that ends the supervisor.
-    """
-    path = log_path or _default_log_path()
-    out: list[dict] = []
-    try:
-        size = path.stat().st_size
-    except OSError:
-        return out, 0
-    start = int(offset or 0)
-    if start > size:
-        start = 0            # rotated out from under us: begin again
-    try:
-        with path.open("r", encoding="utf-8", errors="replace") as fh:
-            fh.seek(start)
-            text = fh.read()
-            end = fh.tell()
-    except OSError:
-        return out, start
-    # A line still being written has no newline yet; leave it for next time.
-    if text and not text.endswith("\n"):
-        keep = text.rfind("\n")
-        if keep < 0:
-            return out, start
-        end = start + len(text[:keep + 1].encode("utf-8", "replace"))
-        text = text[:keep + 1]
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            record = json.loads(line)
-        except Exception:
-            continue
-        if not isinstance(record, dict):
-            continue
-        if session and not str(record.get("session_id") or "").startswith(session):
-            continue
-        if denied_only and str(record.get("decision") or "") != "denied":
-            continue
-        out.append(record)
-    return out, end
-
-
-def render_step(record: dict) -> str:
-    """One step, as a supervisor reads it. Never raises."""
-    try:
-        record = record or {}
-        ts = str(record.get("ts") or "")[11:19] or "--:--:--"
-        session = str(record.get("session_id") or "")[:8] or "--------"
-        tool = str(record.get("tool") or "?")[:22]
-        what = str(record.get("command") or record.get("path") or "")
-        what = " ".join(what.split())[:96]
-        decision = str(record.get("decision") or "")
-        if decision == "denied":
-            reason = " ".join(str(record.get("reason") or "").split())[:120]
-            return f"{ts} {session} DENIED {tool}: {what}\n         └─ {reason}"
-        mark = "!" if decision == "error" else " "
-        return f"{ts} {session} {mark}      {tool}: {what}"
-    except Exception:  # best-effort: one record renders as no line; the count line above still counts it
-        return ""
+# The follower read side lives in audit_steps; re-exported for its callers.
+from .audit_steps import render_step, steps_since  # noqa: E402,F401
