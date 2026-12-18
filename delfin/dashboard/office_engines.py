@@ -275,7 +275,9 @@ def _cage_argv(binary: Path, args: list, step: Path, net: str) -> list:
     argv += ["--ro-bind", str(step / "in"), str(step / "in")]
     argv += ["--bind", str(step / "out"), str(step / "out")]
     # The engine: its directory blanked to an empty tmpfs, the binary
-    # itself bound read-only into it (only the executable survives).
+    # itself bound read-only into it (only the executable survives; a
+    # caged render proved byte-size equality with the uncaged one, so the
+    # binary carries its own fonts -- no sibling files needed).
     argv += ["--tmpfs", str(binary.parent)]
     argv += ["--ro-bind", str(binary), str(binary)]
     try:
@@ -545,17 +547,15 @@ def wrap_pdf_panel(panel) -> None:
         if path is None or getattr(panel, "_fields", False):
             return original(index)
         result = getattr(panel, "_result", None)
-        try:
-            highlighted = bool(result is not None and len(result.hits or ()))
-        except Exception:                       # noqa: BLE001 - stay on old path
-            highlighted = True
+        highlighted = bool(result is not None and len(result.hits or ()))
         if highlighted or getattr(panel, "_focus_rect", None) is not None:
             return original(index)
         png = None
         try:
             png = render_pdf_page(Path(path), int(index), int(panel.dpi()))
-        except Exception:                       # noqa: BLE001 - old path answers
-            png = None
+        except Exception as exc:                # noqa: BLE001 - the view must
+            # never break over a trial renderer: leave a trace describe_run()
+            _refuse("wrap_pdf_panel", f"engine path raised {type(exc).__name__}")
         if png is None:
             return original(index)
         image = panel.page_image(index)

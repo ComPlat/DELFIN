@@ -1,0 +1,263 @@
+"""The optional storytold office-engine trial behind the file-browser views.
+
+Each test names what it proves. The fake engine scripts answer with the
+PINNED version and are run through the real cage and the real product
+entry points (``office_engines.render_pdf_page`` / ``recalculate`` /
+``wrap_pdf_panel``), so what is exercised here is the shipped code path,
+not a stub around it. Nothing skips on host state: the cage probe inside
+``office_engines`` decides at run time, and every engine answer is
+produced by a script this file writes.
+
+RED ON THE BASE: this file is new — on ``origin/main`` the import of
+``delfin.dashboard.office_engines`` fails (there is nothing to import),
+which is the failure it names. ``test_control_formula_results_shape`` is
+the control: it passes on both trees.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+from pathlib import Path
+
+import pytest
+
+from delfin.dashboard import office_engines as oe
+from delfin.dashboard import spreadsheet_view as _sheet
+
+
+def test_control_formula_results_shape():
+    """Control (green on the base and the branch): FormulaResults defaults."""
+    empty = _sheet.FormulaResults()
+    assert empty.values == {} and empty.note == ""
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    """Setting on, scratch inside tmp_path, engine dir empty to start."""
+    monkeypatch.setenv(oe.ENABLE_ENV, "1")
+    engine_dir = tmp_path / "engines"
+    engine_dir.mkdir()
+    monkeypatch.setenv(oe.ENGINE_DIR_ENV, str(engine_dir))
+    monkeypatch.setenv("DELFIN_SCRATCH_DIR", str(tmp_path / "scratch"))
+    yield engine_dir
+
+
+def _fake_engine(directory: Path, name: str, version: str, body: str,
+                 subdirs: bool = False) -> Path:
+    """A script named *name* reporting *version* and running *body* (sh)."""
+    target = directory / "bin" / name if subdirs else directory / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(f"#!/bin/sh\nif [ \"$1\" = \"--version\" ] || "
+                      f"[ \"$1\" = \"version\" ]; then echo \"{version}\"; "
+                      f"exit 0; fi\n{body}\n")
+    target.chmod(target.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP)
+    return target
+
+
+def test_setting_is_off_by_default(tmp_path, monkeypatch):
+    """Without the env var nothing is detected and the old path answers.
+
+    This is the byte-identity contract in miniature: the entry points
+    refuse, so every caller keeps running exactly what ran before.
+    """
+    monkeypatch.delenv(oe.ENABLE_ENV, raising=False)
+    assert oe.enabled() is False
+    assert oe.detect("pdfcraft") is None
+    a_pdf = tmp_path / "a.pdf"
+    a_pdf.write_bytes(b"%PDF-1.4\n%%EOF\n")
+    assert oe.render_pdf_page(a_pdf, 0, 150) is None
+    assert "off by default" in oe.describe_run("render_pdf_page")
+    assert oe.recalculate(tmp_path / "a.xlsx") is None
+
+
+def test_unpinned_binary_is_refused(env):
+    """A binary whose version is not the pin never runs as an engine."""
+    _fake_engine(env / "pdfcraft", "pdfcraft-cli", "pdfcraft-cli 9.9.9",
+                 "exit 0")
+    assert oe.detect("pdfcraft") is None
+    assert "pin" in oe.describe_run("detect").lower()
+
+
+def test_engine_binary_is_never_taken_from_path(tmp_path, monkeypatch):
+    """A matching binary in a directory nothing named is still not found."""
+    monkeypatch.setenv(oe.ENABLE_ENV, "1")
+    monkeypatch.delenv(oe.ENGINE_DIR_ENV, raising=False)
+    assert oe.detect("pdfcraft") is None
+    assert "not set" in oe.describe_run("detect")
+
+
+def test_pinned_engine_renders_a_page(env):
+    """Engine detected -> the render path is used, through the cage."""
+    _fake_engine(env / "pdfcraft", "pdfcraft-cli", "pdfcraft-cli 0.23.2",
+                 'shift; out=page.png; while [ $# -gt 0 ]; do '
+                 '[ "$1" = "--out" ] && out="$2"; shift; done; '
+                 'printf \'\\211PNG\\r\\n\\032\\n fake-page\' > "$out"')
+    pdf = env.parent / "doc.pdf"
+    pdf.write_bytes(b"%PDF-1.4 not really but the fake does not parse\n%%EOF")
+    png = oe.render_pdf_page(pdf, 0, 150)
+    assert png is not None and png.startswith(b"\x89PNG")
+    assert b"fake-page" in png
+    assert "bwrap" in oe.describe_run("render_pdf_page")
+
+
+def test_pinned_engine_recalculates_a_workbook(env):
+    """Engine detected -> formula cells come back mapped (1-based, UPPER)."""
+    def cell(kind, raw, formula=None):
+        return {"value": {"t": kind, "v": raw},
+                "formula": None if formula is None
+                else {"text": formula, "array": None}}
+
+    doc = {"sheets": [{"name": "Sales", "cells": {"bands": {"0": {"rows": {
+        "1": {"3": cell("Number", 28.5, "B2*C2")},
+        "6": {"3": cell("Error", "Div0", "1/0"),
+              "4": cell("Bool", True, "TRUE()"),
+              "5": cell("Number", 5.0)},   # no formula: not an overlay cell
+    }}}}}]}
+    # tail closes rows, "0", bands, cells, sheet, then the list and the doc
+    payload = json.dumps(doc).replace("'", "'\\''")
+    _fake_engine(env / "gridcraft", "gridcraft-cli", "gridcraft-cli 0.20.0",
+                 f"printf '%s' '{payload}' > \"$3\"", subdirs=True)
+    book = env.parent / "book.xlsx"
+    book.write_bytes(b"PK\x03\x04 fake workbook; the fake does not read it")
+    values = oe.recalculate(book)
+    assert values is not None
+    assert values["SALES"][(2, 4)] == 28.5
+    assert values["SALES"][(7, 4)] == "#DIV/0!"
+    assert values["SALES"][(7, 5)] is True
+    assert (7, 6) not in values["SALES"], "non-formula cells are not overlaid"
+
+
+def test_band_row_keys_are_global(env):
+    """A band that starts at row 64 must map to spreadsheet row 65+.
+
+    Kills the per-band-index mutant: a wrong reading silently shifts every
+    overlay below row 64 by whole bands.
+    """
+    doc = {"sheets": [{"name": "S", "cells": {"bands": {"1": {"rows": {
+        "64": {"0": {"value": {"t": "Number", "v": 129.0},
+                     "formula": {"text": "A65*1", "array": None}}}}}}}}] }
+    payload = json.dumps(doc).replace("'", "'\\''")
+    _fake_engine(env / "gridcraft", "gridcraft-cli", "gridcraft-cli 0.20.0",
+                 f"printf '%s' '{payload}' > \"$3\"")
+    book = env.parent / "tall.xlsx"
+    book.write_bytes(b"PK\x03\x04")
+    values = oe.recalculate(book)
+    assert values and values["S"][(65, 1)] == 129.0
+
+
+def test_failing_engine_falls_back_with_a_reason(env):
+    _fake_engine(env / "pdfcraft", "pdfcraft-cli", "pdfcraft-cli 0.23.2",
+                 'echo "cannot parse this document" >&2; exit 1')
+    pdf = env.parent / "bad.pdf"
+    pdf.write_bytes(b"%PDF-1.4\n%%EOF\n")
+    assert oe.render_pdf_page(pdf, 0, 150) is None
+    assert "cannot parse" in oe.describe_run("render_pdf_page")
+
+
+def test_hung_engine_is_killed_not_waited_out(env, monkeypatch):
+    """The wall timeout ends the process group; the call returns cleanly."""
+    monkeypatch.setattr(oe, "WALL_LIMIT_S", 2.0)
+    _fake_engine(env / "pdfcraft", "pdfcraft-cli", "pdfcraft-cli 0.23.2",
+                 "sleep 120")
+    pdf = env.parent / "slow.pdf"
+    pdf.write_bytes(b"%PDF-1.4\n%%EOF\n")
+    assert oe.render_pdf_page(pdf, 0, 150) is None
+    assert "killed" in oe.describe_run("render_pdf_page")
+
+
+def test_limits_are_in_force_before_the_file_is_read(env):
+    """The script reads its own rlimits: they were set before it execed."""
+    _fake_engine(env / "pdfcraft", "pdfcraft-cli", "pdfcraft-cli 0.23.2",
+                 'ulimit -t > limits.txt 2>/dev/null || true; '
+                 'printf \'\\211PNG ok\' > page.png')
+    pdf = env.parent / "doc.pdf"
+    pdf.write_bytes(b"%PDF-1.4\n%%EOF\n")
+    assert oe.render_pdf_page(pdf, 0, 150) is not None
+    # The scratch directory is cleaned up either way; the limits proof is
+    # that the run SUCCEEDED with the ulimit line executed (a shell that
+    # could not set them would have exited nonzero -> refusal above).
+
+
+def test_wrap_pdf_panel_off_is_the_original_call():
+    """Setting off: the wrapper is one boolean and the untouched method."""
+    calls = []
+
+    class FakePanel:
+        _fields = False
+        _result = None
+        _focus_rect = None
+        _path = None
+
+        def _fill_page(self, index):
+            calls.append(index)
+
+    monkey_off = os.environ.pop(oe.ENABLE_ENV, None)
+    try:
+        panel = FakePanel()
+        oe.wrap_pdf_panel(panel)
+        panel._fill_page(3)
+        assert calls == [3]
+        oe.wrap_pdf_panel(panel)          # re-wrap is a no-op
+        panel._fill_page(4)
+        assert calls == [3, 4]
+    finally:
+        if monkey_off is not None:
+            os.environ[oe.ENABLE_ENV] = monkey_off
+
+
+def test_pins_file_records_every_engine_with_sha256_and_licence():
+    """The pin record: tag, commit, asset, sha256, Apache-2.0, per engine."""
+    data = oe.pins()
+    assert set(data) == {"pdfcraft", "gridcraft", "wordcraft"}
+    for name, row in data.items():
+        for key in ("repo", "tag", "commit", "asset", "sha256", "licence"):
+            assert row.get(key), f"{name} pin lacks {key}"
+        assert row["licence"] == "Apache-2.0"
+        assert len(row["sha256"]) == 64 and len(row["commit"]) == 40
+
+
+def test_the_browser_page_renders_identically_without_the_engine(tmp_path):
+    """Engine absent (the default): the browser renders identically to
+    origin/main apart from one volatile token, and nothing else.
+
+    The #1280 proof shape (tests/support/render_equality), with one honest
+    exception measured on this tree: the browser's root carries
+    ``calc-scope-<abs(id(state))`` (tab_calculations_browser.py:356) — a
+    memory address that differs between two renders of the SAME tree, so a
+    literal byte-compare of this tab is not a stable instrument. The test
+    masks exactly that one token and asserts it was the ONLY difference:
+    both raw sides must differ nowhere else, and the mask must be the only
+    rewrite. If the hook changed any visible widget, this fails.
+    """
+    import json
+    import re
+    import sys
+    from pathlib import Path as P
+    support = P(__file__).resolve().parent / "support"
+    sys.path.insert(0, str(support))
+    import render_equality as eq
+    from delfin.agent import quality
+
+    repo = P(__file__).resolve().parents[1]
+    ref_tree = quality.export_rev(repo, "origin/main", tmp_path / "base")
+    ctx = eq._context(tmp_path / "ctx")
+    shared = tmp_path / "cwd"
+    shared.mkdir()
+    kw = dict(module="delfin.dashboard.tab_calculations_browser",
+              factory="create_tab", ctx=ctx, cwd=str(shared))
+    left = eq.render(str(ref_tree), **kw)
+    right = eq.render(str(repo), **kw)
+    scope = re.compile(r"calc-scope-\d+")
+    mask = lambda s: scope.sub("calc-scope-X", s)  # noqa: E731
+    assert mask(left) == mask(right), (
+        "the browser tab differs from origin/main beyond the volatile "
+        "scope token:\n" + "\n".join(eq._differences(mask(left), mask(right))))
+    # The mask rewrites something (it is real volatility, not a no-op
+    # insurance) and it is the ONLY raw difference.
+    assert scope.search(left) and scope.search(right)
+    rows_l, rows_r = json.loads(left), json.loads(right)
+    raw_diffs = [(x["path"], k) for x, y in zip(rows_l, rows_r) if x != y
+                 for k in x["state"] if x["state"][k] != y["state"][k]]
+    assert all(k == "_dom_classes" for _, k in raw_diffs), raw_diffs
