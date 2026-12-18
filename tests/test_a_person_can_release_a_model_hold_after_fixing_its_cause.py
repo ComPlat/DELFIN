@@ -227,6 +227,44 @@ def test_a_failure_newer_than_the_release_re_earns_the_hold(waves, capsys):
         "re-earn its hold from its members' own NEW endings"
 
 
+def test_an_error_at_the_release_instant_is_released_and_a_later_one_is_not(
+        waves, capsys, monkeypatch):
+    """The release boundary, pinned from both sides: a failure whose member
+    log last grew AT the recorded release time stays covered by the release,
+    while one that grew AFTER it is evidence again. RED on the mutant that
+    swaps ``at <= rel`` for ``at < rel`` in the release comparison: with it
+    the at-the-instant failure is counted again and raises the hold."""
+    _plant(waves, "rb", ["m1", "m2"])
+    guard.tick()
+    assert MODEL in _held()
+    logs = [Path(wave.load_state("rb")["agents"][tid]["log"])
+            for tid in ("m1", "m2")]
+    # a whole second, then the value the filesystem actually kept, so
+    # ``at == rel`` holds exactly whatever the filesystem's resolution is.
+    t_rel = float(int(time.time()) - 5)
+    for log in logs:
+        os.utime(log, (t_rel, t_rel))
+    t_rel = logs[0].stat().st_mtime
+    for log in logs:
+        os.utime(log, (t_rel, t_rel))
+    assert logs[1].stat().st_mtime == t_rel
+    assert round(t_rel, 1) == t_rel
+    monkeypatch.setattr(guard, "_now", lambda: t_rel)
+    code, res = _release(MODEL, "--reason", "key fixed; release boundary",
+                         capsys=capsys)
+    assert code == 0 and res.get("released") is True, res
+    rel = json.loads(guard._state_file().read_text())["hold_releases"][MODEL]
+    assert float(rel) == t_rel
+    guard.tick()
+    assert MODEL not in _held(), \
+        "a failure at the release instant must stay covered by the release"
+    for log in logs:
+        os.utime(log, (t_rel + 60.0, t_rel + 60.0))
+    guard.tick()
+    assert MODEL in _held(), \
+        "a failure after the release must re-earn the hold"
+
+
 def test_release_hold_requires_a_reason(waves, capsys):
     """The verb's --reason is required at the parser level: a release with
     no reason cannot be recorded. RED on main for a sharper reason than the
