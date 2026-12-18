@@ -17,8 +17,9 @@ kit.glm-5.3 and reproduced 12/12:
 
 So a supervisor reading the JSON sees success, and the recovery is a human
 at the keyboard. The engine already knows: ``engine.last_empty_turn``
-(engine.py:4904) is filled with the reason, the thinking length, the tool
-count and the duration -- and nothing in ``delfin/`` reads it.
+(``AgentEngine.stream_response``) is filled with the reason, the thinking
+length, the tool count and the duration -- and nothing in ``delfin/``
+reads it.
 
 WHAT THIS FILE JUDGES
 
@@ -28,10 +29,12 @@ WHAT THIS FILE JUDGES
                          the run on the "[empty turn]" sentence.
 
   a silent end is not    every round silent: the reported stop reason is
-  done                   "incomplete" (exit 9, the code the outcome schema
-                         already reserves for "the turn ended with work
-                         left") and the text names the next move. RED on
-                         the base: it reports "done", exit 0.
+  done                   never "done" -- it keeps the "empty" (exit 13)
+                         the CLI already reports for an unanswered turn,
+                         or "incomplete" (exit 9) where the reason was
+                         still "done" -- and the text names what the
+                         harness re-asked and the next move. RED on the
+                         base: the text does not say the harness re-asked.
 
   the bound is a bound   the request count of an all-silent run stays
                          within the recovery budget -- the run budget,

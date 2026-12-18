@@ -8,7 +8,7 @@ answers). A round comes back with ``finish_reason="stop"``, no text and no
 tool call. The engine notices — ``AgentEngine.stream_response`` fills
 ``self.last_empty_turn`` with the reasoning length, the tool count, the
 duration, the model and whether the answer was there but unusable
-(engine.py:4904) — and then:
+(``AgentEngine.stream_response``) — and then:
 
 * the client gives up after its ONE non-streaming re-read of the same
   round (api_client ``_should_retry_empty_round``), and
@@ -55,12 +55,15 @@ is the default because the measured failure is transient, and a third
 re-send of a prompt that answered nothing twice is not a diagnosis.
 
 WHEN IT GIVES UP, IT SAYS SO
-    The turn's reported ``stop_reason`` becomes ``"incomplete"`` (exit 9,
-    the code the outcome schema already reserves for "the turn ended with
-    work left") rather than ``"done"``, and the answer keeps the engine's
-    own sentence plus one line naming what the harness already tried. A
-    run that answered nothing is allowed to fail; it is not allowed to
-    look finished.
+    The turn's reported ``stop_reason`` is never ``"done"``: a run that
+    answered nothing keeps the empty-turn reason the CLI already sets
+    (``_run_once`` labels it ``"empty_turn"``, which ``turn_outcome`` maps
+    to ``"empty"``, exit 13), and one whose reason was still ``"done"`` is
+    relabelled ``"incomplete"`` (exit 9, the code the outcome schema already
+    reserves for "the turn ended with work left"). The answer keeps the
+    engine's own sentence plus one line naming what the harness already
+    tried. A run that answered nothing is allowed to fail; it is not allowed
+    to look finished.
 """
 
 from __future__ import annotations
@@ -122,7 +125,8 @@ def answered_nothing(engine: Any, out: Any = None) -> bool:
     empty turn ``out["text"]`` is NOT empty — it holds the engine's
     ``[empty turn]`` report — so a text check would call the worst case
     healthy. The record is reset at the start of every turn
-    (engine.py:3923), so non-None here means THIS turn answered nothing.
+    (in ``AgentEngine.stream_response``), so non-None here means THIS turn
+    answered nothing.
 
     A caller whose engine has no record (a test double, an out-of-tree
     backend) falls back to the tag, which is the same fact in the text.
@@ -179,8 +183,9 @@ def continue_silent_turn(engine: Any, prompt: str, out: dict, *,
     ``_run_once``, the terminal's ``turn``), so this stays one behaviour
     shared by every surface rather than a second turn implementation.
     Returns the run's result dict: the recovered answer, or the failed one
-    with ``stop_reason`` set to ``"incomplete"`` and a sentence that names
-    what to do.
+    with a stop reason that is never ``"done"`` (``"empty"`` where the CLI
+    already reported one, ``"incomplete"`` otherwise) and a sentence that
+    names what to do.
     """
     if not isinstance(out, dict) or str(out.get("error") or ""):
         return out
