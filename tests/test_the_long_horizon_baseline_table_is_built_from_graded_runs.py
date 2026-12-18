@@ -221,6 +221,19 @@ def test_an_unreadable_artifact_verdict_classifies_as_unreadable(
         f"got {row['failure_classes']!r}")
 
 
+def test_a_missing_runs_directory_is_refused_with_exit_two(
+        redirected_store, tmp_path, capsys):
+    """A runs directory that does not exist is refused with exit 2 and the
+    named path — never an empty table that reads like 'no runs measured'."""
+    from delfin.agent.longhorizon import baseline
+    missing = tmp_path / "no_such_runs_dir"
+    rc = baseline.main([str(missing)])
+    out = capsys.readouterr()
+    assert rc == 2
+    assert "runs dir not found" in out.err
+    assert str(missing) in out.err
+
+
 def test_two_repeats_do_not_make_a_row(redirected_store, tmp_path, capsys):
     """The docs' adoption rule needs 3 repeats; 2 usable runs must NOT
     become a row — exit 1, the table stays _pending_, and the skip names
