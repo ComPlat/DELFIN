@@ -27,7 +27,9 @@ from delfin.common import weddell_judge as _wj
 JUDGE_CONFIG = "best"
 #: How the panel names a configuration (the last, small line).
 _CONFIG_WORDS = {"default": "as installed",
-                 "paper_2026": "the settings validated in the MANTA/WEDDELL paper"}
+                 "paper_2026": "the settings validated in the MANTA/WEDDELL paper",
+                 "best_2026_12": "the settings validated in the MANTA/WEDDELL paper "
+                                 "and the checks measured better since"}
 
 
 def _symbols_of(xyz_text: str) -> List[str]:
