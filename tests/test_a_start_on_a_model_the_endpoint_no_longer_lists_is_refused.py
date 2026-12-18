@@ -99,6 +99,14 @@ def endpoint(monkeypatch):
         return base if provider == "kit" else ""
     monkeypatch.setattr(roster, "endpoint_for", _endpoint_for)
     monkeypatch.setattr(roster, "_failed_at", {})
+    # A successful listing is cached per endpoint URL for its TTL
+    # (``model_capabilities._SERVED_CACHE``). Other files in the same process
+    # list their own local servers on 127.0.0.1, and the OS hands a freed port
+    # out again, so a URL this server gets may already be cached: the gate then
+    # reads no listing and the count below is 0. Each case starts with no
+    # cached listing.
+    from delfin.agent import model_capabilities
+    monkeypatch.setattr(model_capabilities, "_SERVED_CACHE", {})
     # The credential lookup would reach a real store; a listed model needs
     # none, and the refusal path must not depend on one being present.
     monkeypatch.setattr("delfin.agent.credentials.load_credential", lambda *a, **k: "")

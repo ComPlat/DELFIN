@@ -337,10 +337,21 @@ _SCRIPTS: Dict[str, Tuple[str, str, Tuple[str, ...]]] = {
 
 
 def _stage(group: str) -> Path:
-    """The user's copy of a family's installer -- where the Settings buttons install."""
+    """The user's copy of a family's installer -- where the Settings buttons install.
+
+    The AI tools' at :func:`delfin.common.external_builders.ai_tools_root`
+    (``DELFIN_AI_TOOLS_ROOT`` when set): where DELFIN looks for their
+    environments and where their locks are, so an install with a root of its
+    own is the environment its lock guards.
+    """
     from delfin import runtime_setup
 
-    return Path(getattr(runtime_setup, _SCRIPTS[group][0])())
+    stage = getattr(runtime_setup, _SCRIPTS[group][0])
+    if group == "ai":
+        from delfin.common import external_builders
+
+        return Path(stage(external_builders.ai_tools_root()))
+    return Path(stage())
 
 
 def _run(command: List[str], *, cwd: Path, env: Dict[str, str],
@@ -562,20 +573,26 @@ _UPDATE_ENV: Dict[str, Dict[str, str]] = {
 }
 
 
-def _lock_environments(locks: "contextlib.ExitStack", tools: List[Tool], update: bool) -> List[Tool]:
+def _lock_environments(locks: "contextlib.ExitStack", tools: List[Tool],
+                       update: bool) -> Tuple[List[Tool], List[str], List[str]]:
     """Take the lock of every environment of its own this run will build or
     replace (:func:`delfin.common.external_builders.env_lock`), into *locks*.
 
     An update replaces every one named; an install only builds what is not
-    there. The tools whose environment is in use -- a build running from it, or
-    an install or update in another kernel or process -- are returned, and then
-    nothing is held: the family's installer is not run.
+    there. Returns ``(busy, refused, held)``: the tools whose environment is in
+    use -- a build running from it, or an install or update in another kernel
+    or process --, why a lock could not be taken at all (its lock file cannot
+    be opened, or is a symbolic link), and the names of the environments whose
+    lock is held. With anything busy or refused nothing is held: the family's
+    installer is not run.
     """
     from delfin.common import external_builders
 
     wanted = [tool for tool in tools if tool.own_env and (update or not present(tool))]
     taken: Dict[str, Tool] = {}
     busy: List[Tool] = []
+    refused: List[str] = []
+    held: List[str] = []
     for tool in sorted(wanted, key=lambda t: str(external_builders.env_lock_path(t.own_env))):
         path = str(external_builders.env_lock_path(tool.own_env))
         if path in taken:
@@ -583,11 +600,15 @@ def _lock_environments(locks: "contextlib.ExitStack", tools: List[Tool], update:
         try:
             locks.enter_context(external_builders.env_lock(tool.own_env, exclusive=True))
             taken[path] = tool
+            held.append(Path(external_builders.managed_python(tool.own_env)).parent.parent.name)
         except external_builders.EnvBusy:
             busy.append(tool)
-    if busy:
+        except external_builders.EnvLockUnavailable as exc:
+            refused.append(f"{tool.label}: not updated or installed, no lock can be taken on its "
+                           f"environment -- {exc}")
+    if busy or refused:
         locks.close()
-    return busy
+    return busy, refused, held
 
 
 def install(requested: Iterable[str], *, on_line: Optional[Callable[[str], None]] = None,
@@ -619,18 +640,27 @@ def install(requested: Iterable[str], *, on_line: Optional[Callable[[str], None]
             ok, lines = _install_python_tools(tools, on_line=on_line, timeout=timeout)
         else:
             with contextlib.ExitStack() as locks:
-                busy = _lock_environments(locks, tools, update)
-                if busy:
-                    line = (f"{', '.join(tool.label for tool in busy)}: its environment is in use "
-                            "(a build from it, or another install or update, is running); "
-                            "try again when that has finished")
-                    _say(on_line, line)
-                    results.append({"group": group, "tools": [tool.name for tool in tools],
-                                    "ok": False, "missing": [], "lines": [line],
-                                    "busy": [tool.name for tool in busy]})
+                busy, refused, held = _lock_environments(locks, tools, update)
+                if busy or refused:
+                    said = list(refused)
+                    if busy:
+                        said.append(f"{', '.join(tool.label for tool in busy)}: its environment is "
+                                    "in use (a build from it, or another install or update, is "
+                                    "running); try again when that has finished")
+                    for line in said:
+                        _say(on_line, line)
+                    entry = {"group": group, "tools": [tool.name for tool in tools],
+                             "ok": False, "missing": [], "lines": said}
+                    if busy:
+                        entry["busy"] = [tool.name for tool in busy]
+                    results.append(entry)
                     continue
                 group_env = dict(_UPDATE_ENV.get(group, {})) if update else {}
                 group_env.update(env or {})
+                # The environments whose lock this process holds: install_ai_tools.sh
+                # takes the same lock when run by hand, and not these (it would wait
+                # on its own caller).
+                group_env["DELFIN_HELD_ENV_LOCKS"] = " ".join(held)
                 ok, lines = _install_family(group, tools, on_line=on_line, env=group_env,
                                             timeout=timeout)
         # Asked afterwards, not taken from the exit code: these installers say
