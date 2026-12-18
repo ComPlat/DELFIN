@@ -92,7 +92,6 @@ import itertools
 import json
 import os
 import queue
-import re
 import subprocess
 import sys
 import threading
@@ -255,52 +254,10 @@ def _load_configs(workspace: Path | None) -> dict[str, dict]:
     return _load_configs_with_sources(workspace)[0]
 
 
-def _flatten_content(content: Any) -> str:
-    """Flatten an MCP content value (str | {type:text,text} | list) to text."""
-    if content is None:
-        return ""
-    if isinstance(content, str):
-        return content
-    if isinstance(content, dict):
-        if content.get("type") == "text" or content.get("text") is not None:
-            return str(content.get("text", ""))
-        return json.dumps(content)[:1000]
-    if isinstance(content, list):
-        out: list[str] = []
-        for c in content:
-            if isinstance(c, dict):
-                if c.get("type") == "text" or c.get("text") is not None:
-                    out.append(str(c.get("text", "")))
-                else:
-                    out.append(json.dumps(c)[:1000])
-            elif isinstance(c, str):
-                out.append(c)
-        return "\n".join(out)
-    return str(content)
-
-
-def _extract_jsonrpc_from_sse(raw: str, rid: Any) -> dict:
-    """Pull the JSON-RPC message matching ``rid`` out of an SSE body.
-
-    SSE frames are blank-line-separated; ``data:`` lines carry the payload
-    (concatenated with newlines per spec). Returns the frame whose ``id``
-    matches, else the first JSON object seen, else an error dict.
-    """
-    best: dict | None = None
-    for block in re.split(r"\n\n+", raw):
-        datas = [ln[len("data:"):].lstrip()
-                 for ln in block.splitlines() if ln.startswith("data:")]
-        if not datas:
-            continue
-        try:
-            msg = json.loads("\n".join(datas))
-        except json.JSONDecodeError:
-            continue
-        if isinstance(msg, dict):
-            if msg.get("id") == rid:
-                return msg
-            best = best or msg
-    return best or {"error": {"message": "no JSON-RPC payload in SSE stream"}}
+from .mcp_wire import (  # noqa: E402  (extracted; see mcp_wire's docstring)
+    _extract_jsonrpc_from_sse,
+    _flatten_content,
+)
 
 
 def _env_spec(raw) -> dict:
@@ -685,6 +642,19 @@ class MCPServer:
             return  # HTTP is connectionless — nothing to spawn
         with self._lock:
             if self.proc is not None and self.proc.poll() is None:
+                return
+            # The package preflight, before anything spawns: a launch
+            # naming a known-malicious or too-new registry package is
+            # refused here, the one entry every stdio server passes
+            # through (mcp_preflight). A refusal records itself (audit
+            # log + security event) and lands in last_error, the field
+            # the /mcp listing, the doctor and the dashboard already
+            # report for a server that did not come up.
+            from . import mcp_preflight
+            refusal = mcp_preflight.launch_refusal(self)
+            if refusal:
+                self.last_error = refusal
+                self.proc = None
                 return
             # The environment every bash child gets (no provider key, no
             # GitHub/cloud token, no *_TOKEN/*_SECRET variable), plus what
