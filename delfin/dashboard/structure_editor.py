@@ -32,7 +32,6 @@ import time
 from pathlib import Path
 
 import ipywidgets as widgets
-from delfin.dashboard.manta_toggles import determinism_dropdown, manta2_rebuild_dropdown
 
 
 from . import climb as _climb
@@ -801,6 +800,7 @@ def atom_charge_texts(charges, decimals=CHARGE_DECIMALS):
     return said
 
 
+from delfin import cli_manta as _cli_manta
 from delfin.cli_manta import construction_env as _manta_construction_env
 from delfin.common import build_registry as _build_registry
 from delfin.common.manta_build import OPT_TOPN as _MANTA_OPT_TOPN, OPT_WORKERS as _MANTA_OPT_WORKERS
@@ -887,45 +887,38 @@ def _manta_best_env(charge, construction="champion", method="gfn2", rank=True, m
                                    manta2=manta2)
 
 
-# Power-user knobs (construction / seeds / confs-per-isomer / rank-method /
-# merge-variants) are CLI-only on purpose: each has one sensible value for the
-# dashboard (construction is ALWAYS champion = best; the rest are redundant with
-# Quality), so exposing them only confuses users.  Pinned here.
-_MANTA_DASH_DEFAULTS = dict(construction="champion", num_confs=None, collapse=False)
-# Quality preset -> conformer-seed count.  Selecting a preset auto-fills the
-# Seeds field (transparent: extreme = 60), but the field stays editable so a
-# user can dial a custom seed count on top of the preset's cap/templates.
-_MANTA_PROFILE_SEEDS = {'fast': 12, 'normal': 20, 'max': 40, 'extreme': 60}
-# Opt dropdown -> top-N int: No = -1 (off, keep construction geometry); All = 0; Top-N = N.
-_MANTA_OPT_MAP = {'No': -1, 'Top 5': 5, 'Top 10': 10, 'Top 20': 20, 'All': 0}
+# The MANTA button always builds the best MANTA DELFIN ships, asked at every build, with
+# the SMILES, of the one place that names it (cli_manta.best_construction, also the
+# default of delfin-manta): today MANTA2 -- the champion construction with the MANTA2 rebuild,
+# deterministic, quality extreme, the complete manifold.  A better version ships by
+# changing that definition alone; nothing here has to follow.  The knobs that change
+# the construction (quality, seeds, isomer cap, construction, determinism, rebuild,
+# rank method) stay on the command line (delfin-manta --help), so the dashboard build
+# is the CLI build (tests/test_cli_dashboard_parity.py).
+
+# Optimise dropdown -> top-N: No = -1 (keep the construction geometry); All = 0.
+_MANTA_OPT_MAP = {'No': -1, 'Best 5': 5, 'All': 0}
 
 
-def _manta_button_kwargs(*, rank_sel='No', quality='extreme', seeds=60, max_iso=0,
-                         opt_sel='No', spin='auto', det='On', manta2='On'):
+def _manta_button_kwargs(*, sort_by_energy=False, optimise='No', spin='auto'):
     """MANTA settings row -> keyword arguments of the build (widget-free).
 
-    The defaults are the widget defaults, so ``_manta_button_kwargs()`` is exactly
-    what a user gets by pressing MANTA without touching the settings row.
+    Only what a chemist decides is asked: sort the frames by GFN2-xTB energy
+    (delfin-manta --rank), optimise the best five or all of them with GFN2-xTB
+    (--opt 5 / --opt 0), and the spin for both (--spin).  The defaults are the
+    widget defaults, so ``_manta_button_kwargs()`` is exactly what a user gets by
+    pressing MANTA without touching the row -- and what ``delfin-manta SMILES``
+    builds.
     """
     return dict(
-        apply_uff=True, quick=False,
-        rank=(rank_sel != 'No'),
-        method=(rank_sel if rank_sel != 'No' else 'gfn2'),
-        quality_mode=(quality or None),
-        # seeds field = preset value (transparent) unless the user edited it ->
-        # custom seed count on top of the preset's cap/templates.
-        seeds_override=(int(seeds) or None),
-        # 0 -> COMPLETE manifold (never cut off); else user cap
-        max_isomers=(int(max_iso) or 100000),
-        opt_topn=_MANTA_OPT_MAP.get(opt_sel, -1),
-        spin=str(spin),     # 'auto' (scan) or fixed multiplicity (1/2/3/...)
-        # Determinism toggle (default On) -> byte-identical, IDENTICAL to the CLI
-        # and the development loop (ship = validate).  Off = non-deterministic embed.
-        deterministic=(det == 'On'),
-        # MANTA2 rebuild toggle (default On, as delfin-manta) -> Off = --no-manta2-rebuild.
-        manta2_rebuild=(manta2 == 'On'),
-        # construction always champion + power-user knobs CLI-only -> pinned here
-        **_MANTA_DASH_DEFAULTS,
+        # Resolved by _run_smiles_build with the SMILES (cli_manta.best_construction).
+        construction='best',
+        apply_uff=True,
+        quick=False,
+        rank=bool(sort_by_energy),
+        method='gfn2',
+        opt_topn=_MANTA_OPT_MAP.get(optimise, -1),
+        spin=str(spin),     # 'auto' (scan) or a fixed multiplicity (1/2/3/...)
     )
 
 # The opt-in post-processing is shared with delfin-manta (--rank / --opt), so a
@@ -944,9 +937,18 @@ def _run_smiles_build(cleaned_data, *, quick, apply_uff, rank=False, quality_mod
     CLI/dashboard parity test (tests/test_cli_dashboard_parity.py).  Returns the result
     dict that ``_apply_smiles_conversion_result`` consumes.
     """
-    # MANTA "best version": derive the GFN2 charge from the SMILES, then
-    # apply the SHIP-31 champion construction + GFN2-rank env for this
-    # build only.  The env is handed to the build subprocess, never set here.
+    # construction='best' (the MANTA button): every construction setting is the best
+    # shipped MANTA's for this SMILES, from the one place that names it.
+    if construction == 'best':
+        best = _cli_manta.best_construction(cleaned_data)
+        construction, manta2_rebuild = best['construction'], best['manta2_rebuild']
+        quality_mode, seeds_override = best['quality_mode'], best['seeds_override']
+        num_confs, max_isomers = best['num_confs'], best['max_isomers']
+        collapse, deterministic = best['collapse'], best['deterministic']
+        apply_uff = best['apply_uff']
+    # MANTA: derive the GFN2 charge from the SMILES, then apply the construction
+    # env (and the GFN2-rank env) for this build only.  The env is handed to the
+    # build subprocess, never set here.
     manta = construction is not None   # the MANTA button; Convert/Quick pass None
     _chg = 0
     if rank or construction:
@@ -1151,8 +1153,9 @@ class Editor:
                 'manta_settings_row', 'architector_button', 'molsimplify_button',
                 'mace_button', 'rxembed_button', 'molassembler_button',
                 'metallogen_button', 'mecobi_button',
-                # The WEDDELL check under the constructors (button, panel).
-                'weddell_check_row',
+                # The WEDDELL check under the constructors (row, its parts).
+                'weddell_check_row', 'weddell_check_button', 'weddell_sort_button',
+                'weddell_smiles', 'weddell_output',
                 'convert_smiles_button',
                 'convert_smiles_quick_button', 'convert_smiles_uff_button',
                 'isomer_nav_row', 'isomer_label', 'isomer_prev_btn',
@@ -1169,7 +1172,7 @@ class Editor:
 def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
           update_view, get_smiles_charge, set_buttons_disabled=None,
           offer_structures=None, read_input=None, write_input=None,
-          list_structures=None, show_output=None):
+          list_structures=None, show_output=None, order_structures=None):
     """Make one structure editor over the coordinates a tab keeps.
 
     *state* is the tab's own dictionary -- the editor keeps its history, its
@@ -1224,6 +1227,10 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         # over its own, or the animation runs where nobody can see it.
         def show_output(items):
             mol_output.outputs = tuple(items)
+    # order_structures(order): a tab that keeps its structures itself (the ORCA
+    # Builder's named blocks) puts them in this order -- a list of indices into
+    # list_structures() -- and shows the first.  Without one, SORT FRAMES orders
+    # the editor's own stepper.
     if list_structures is None:
         # What "all" means. The Submit tab holds a set of isomers; the ORCA
         # Builder holds named blocks, and each of those is a frame too.
@@ -20979,128 +20986,72 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 'delfin.installer --install mecobi, or DELFIN_MECOBI_PYTHON.',
     )
 
-    # --- MANTA settings (the 5 keys a user actually needs; MANTA button sits BELOW) ---
-    # Power-user knobs are CLI-only and pinned in _MANTA_DASH_DEFAULTS (module level).
-    manta_quality = widgets.Dropdown(
-        options=['fast', 'normal', 'max', 'extreme'], value='extreme',
-        description='Quality:', style={'description_width': 'initial'},
-        layout=widgets.Layout(width='160px'),
-        tooltip='Construction depth (seeds and conformer counts; the main thoroughness<->speed '
-                'switch). extreme is the most thorough; fast/normal build fewer candidates and can '
-                'miss low-energy frames on multi-isomer systems.')
-    manta_seeds = widgets.IntText(
-        value=_MANTA_PROFILE_SEEDS['extreme'], description='Seeds:',
-        style={'description_width': 'initial'}, layout=widgets.Layout(width='130px'),
-        tooltip='ETKDG conformer seeds. Auto-fills from Quality (extreme=60) for transparency; '
-                'edit it to use a custom seed count (more seeds = more conformers, slower).')
-
-    def _sync_seeds_to_quality(change):
-        try:
-            manta_seeds.value = _MANTA_PROFILE_SEEDS.get(change['new'], manta_seeds.value)
-        except Exception:
-            pass
-    manta_quality.observe(_sync_seeds_to_quality, names='value')
-    manta_max_iso = widgets.IntText(
-        value=0, description='Max isomers (0=ALL):', style={'description_width': 'initial'},
-        layout=widgets.Layout(width='190px'),
-        tooltip='Cap emitted isomers. 0 = no cap, every isomer the builder realises (recommended).')
-    # DEFAULT = No / No -> users get ONLY the manifold (no post-processing).  Rank and Opt are
-    # SEPARATE opt-ins: Rank reorders by xtb single-point energy (geometry UNCHANGED); Opt xtb-
-    # geometry-optimises structures (changes geometry).  You can Rank without Opt, or Opt without Rank.
-    manta_rank = widgets.Dropdown(
-        options=['No', 'gfn2', 'gfnff', 'gfn1', 'gfn0'], value='No',
-        description='Rank:', style={'description_width': 'initial'},
+    # --- MANTA settings: only what a chemist decides (the MANTA button sits below) ---
+    # The construction itself is always the best one (_MANTA_BEST, module level).
+    manta_sort = widgets.Checkbox(
+        value=False, description='Sort by energy', indent=False,
         layout=widgets.Layout(width='150px'),
-        tooltip='Energy-RANK the ensemble so the lowest-energy frame is first — '
-                'single-point xtb energy, geometry UNCHANGED (pure reordering, no post-processing of '
-                'the structures). No = keep construction order (already best-first by realism). '
-                'gfn2 = standard; gfnff = fast force-field.')
+        tooltip='Put the lowest-energy structure first (GFN2-xTB single point). The '
+                'structures are not changed, only their order. Off: the order MANTA '
+                'builds them in, the most realistic first.')
     manta_opt = widgets.Dropdown(
-        options=['No', 'Top 5', 'Top 10', 'Top 20', 'All'], value='No',
-        description='Opt:', style={'description_width': 'initial'},
-        layout=widgets.Layout(width='140px'),
-        tooltip='Geometry-OPTimise structures to a clean final geometry (xtb; method FOLLOWS Rank, or '
-                'gfn2 if Rank=No). No = keep the construction geometry (pure ensemble, DEFAULT). '
-                'Top-N = optimise the N best; All = the whole ensemble (slowest/best). '
-                'Independent of Rank.')
+        options=['No', 'Best 5', 'All'], value='No',
+        description='Optimise:', style={'description_width': 'initial'},
+        layout=widgets.Layout(width='160px'),
+        tooltip='Relax structures with GFN2-xTB. No: keep the built geometry. Best 5: the '
+                'first five in the list. All: every structure (slowest).')
     manta_spin = widgets.Dropdown(
         options=['auto', '1', '2', '3', '4', '5', '6', '7'], value='auto',
         description='Spin:', style={'description_width': 'initial'},
-        layout=widgets.Layout(width='130px'),
-        tooltip='Spin multiplicity for the GFN2 energy/rank. auto = scan parity/+2/+4 and take the '
-                'GFN2 ground state (parity-correct for open-shell TM). Or FIX it (1=singlet, 2=doublet, '
-                '3=triplet, ...) when you know the state. NOTE: GFN2 spin energetics for TM are '
-                'approximate -> set it explicitly for accuracy.')
-    manta_det = determinism_dropdown()
-    manta_m2 = manta2_rebuild_dropdown()
-    # Two settings in sight -- how thorough, and how many isomers -- and the
-    # rest folded with its defaults shown: eight fields in a row read as
-    # eight decisions to make before a build, and the defaults are the
-    # settings a build should normally run with.
-    manta_more = widgets.Accordion(children=[widgets.HBox(
-        [manta_seeds, manta_rank, manta_opt, manta_spin, manta_det, manta_m2],
-        layout=widgets.Layout(grid_gap='12px', flex_flow='row wrap', align_items='center',
-                              width='100%'))])
-    manta_more.set_title(0, 'More MANTA settings')
-    manta_more.selected_index = None
+        layout=widgets.Layout(width='130px', display='none'),
+        tooltip='Spin multiplicity for the energies (1 = singlet, 2 = doublet, ...). '
+                'auto: the lowest-energy spin state GFN2-xTB finds. Set it when you know '
+                'the state: GFN2-xTB spin energies of metal complexes are approximate.')
+
+    def _show_spin_when_used(change=None):
+        used = manta_sort.value or manta_opt.value != 'No'
+        manta_spin.layout.display = '' if used else 'none'
+    manta_sort.observe(_show_spin_when_used, names='value')
+    manta_opt.observe(_show_spin_when_used, names='value')
     manta_settings_row = widgets.VBox([
         widgets.HTML("<b style='color:#1FA9C0'>MANTA settings</b> "
-                     "<span style='color:#888;font-size:90%'>— isomer–conformer ensemble</span>"),
-        widgets.HBox([manta_quality, manta_max_iso],
-                     layout=widgets.Layout(grid_gap='12px', flex_flow='row wrap', align_items='center', width='100%')),
-        manta_more,
+                     "<span style='color:#888;font-size:90%'>— every isomer and conformer, "
+                     "as built</span>"),
+        widgets.HBox([manta_sort, manta_opt, manta_spin],
+                     layout=widgets.Layout(grid_gap='12px', flex_flow='row wrap',
+                                           align_items='center', width='100%')),
     ], layout=widgets.Layout(border='1px solid #d0e7ec', padding='8px', margin='4px 0'))
 
     # --- WEDDELL check: the judge on the structure on screen (and its ensemble) ---
     # The work is delfin.dashboard.weddell_check, run on a background thread;
-    # the judge itself runs in a child process (delfin.common.weddell_judge).
+    # the judge itself runs in a child process (delfin.common.weddell_judge),
+    # always with the best judge configuration DELFIN ships (weddell_check.JUDGE_CONFIG).
     weddell_check_button = widgets.Button(
         description='WEDDELL CHECK', button_style='',
         layout=widgets.Layout(width='150px'),
-        tooltip='WEDDELL: judge the structure on screen (realism score, findings with the '
-                'atoms named) and, for a built ensemble with a SMILES, the isomers built '
-                'vs. the Polya count. Read-only: nothing is changed.')
+        tooltip='WEDDELL: is the structure on screen realistic? A score and the problems '
+                'found, with their atoms. For a built ensemble with a SMILES also the '
+                'isomers built against the number that exist. Nothing is changed.')
     weddell_check_button.style.button_color = '#7FB8C8'
     weddell_check_button.style.font_weight = 'bold'
-    weddell_scope = widgets.Dropdown(
-        options=list(_weddell_check.SCOPES), value='shown', description='Frames:',
-        style={'description_width': 'initial'}, layout=widgets.Layout(width='190px'),
-        tooltip='Shown frame = the structure on screen; All frames = every frame the '
-                'isomer stepper walks (one judge run, longer).')
-    weddell_config = widgets.Dropdown(
-        options=list(_weddell_check.CONFIG_CHOICES), value='default',
-        description='Judge:', style={'description_width': 'initial'},
-        layout=widgets.Layout(width='190px'),
-        tooltip='Default = the judge as installed (as delfin weddell on the command line); '
-                'Paper 2026 = the judge switches of the MANTA/WEDDELL paper '
-                '(delfin/weddell/configs/paper_2026.env).')
+    # Asked for only when no SMILES of this structure is known (it was not built
+    # from one, or the one it was built from does not fit any more).
     weddell_smiles = widgets.Text(
-        value='', placeholder='SMILES (empty: the one it was built from)',
-        layout=widgets.Layout(width='320px'))
+        value='', placeholder='SMILES of this structure (optional)',
+        layout=widgets.Layout(width='320px', display='none'),
+        tooltip='With a SMILES the judge also checks the bonds it describes and counts '
+                'the isomers of the ensemble.')
     weddell_output = widgets.HTML(value='')
     weddell_sort_button = widgets.Button(
         description='SORT FRAMES', button_style='',
-        layout=widgets.Layout(width='130px'),
+        layout=widgets.Layout(width='130px', display='none'),
         tooltip='Judge every frame and put the most realistic first: fewest hard '
                 'problems, then the lowest WEDDELL score. The stepper starts on the best.')
     weddell_sort_button.style.button_color = '#B9DCE6'
-    # Shown only where they can act: the frame choice and SORT FRAMES need an
-    # ensemble, the whole row a structure; the judge switches and the SMILES
-    # (empty: the one it was built from) are folded, their defaults the usual.
-    weddell_ensemble_part = widgets.HBox(
-        [weddell_scope, weddell_sort_button],
-        layout=widgets.Layout(grid_gap='12px', align_items='center', display='none'))
-    weddell_options = widgets.Accordion(children=[widgets.HBox(
-        [weddell_config, weddell_smiles],
-        layout=widgets.Layout(grid_gap='12px', flex_flow='row wrap', align_items='center',
-                              width='100%'))])
-    weddell_options.set_title(0, 'Judge options')
-    weddell_options.selected_index = None
     weddell_check_row = widgets.VBox([
-        widgets.HBox([weddell_check_button, weddell_ensemble_part],
+        widgets.HBox([weddell_check_button, weddell_sort_button, weddell_smiles],
                      layout=widgets.Layout(grid_gap='12px', flex_flow='row wrap',
                                            align_items='center', width='100%')),
-        weddell_options,
         weddell_output,
     ], layout=widgets.Layout(border='1px solid #d0e7ec', padding='8px', margin='4px 0',
                              display='none'))
@@ -21951,55 +21902,88 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     def handle_manta(button):
         # MANTA: full coordination-isomer manifold (with UFF cleanup) + GFN2
         # energy ranking, shown in the viewer with the existing isomer nav.
-        # Read the exposed settings row (Quality/Seeds/Max-iso/Rank/Opt-top).
+        # The settings row: sort by energy, optimise, spin.
         _start_smiles_conversion(**_manta_button_kwargs(
-            rank_sel=manta_rank.value, quality=manta_quality.value,
-            seeds=manta_seeds.value, max_iso=manta_max_iso.value,
-            opt_sel=manta_opt.value, spin=manta_spin.value, det=manta_det.value,
-            manta2=manta_m2.value))
+            sort_by_energy=manta_sort.value, optimise=manta_opt.value,
+            spin=manta_spin.value))
 
     def _weddell_ensemble():
-        """The stepper's frames, when there is more than one."""
-        isomers = list(state.get('isomers') or [])
+        """The tab's structures, when there are more than one: the stepper's
+        frames in the Submit tab, the named blocks in the ORCA Builder."""
+        isomers = list(list_structures() or [])
         return isomers if len(isomers) > 1 else []
 
     def _weddell_ensemble_key():
         return tuple(str(item[0])[:160] for item in _weddell_ensemble())
 
+    def _weddell_shown_index():
+        """Which of the tab's structures is on screen (0 when none is)."""
+        found = _weddell_check.shown_index(coords_widget.value or '', _weddell_ensemble())
+        return state.get('isomer_index', 0) if found is None else found
+
     def _weddell_answer_is_stale():
         """Whether the panel's answer is about something no longer on screen:
-        another ensemble, or -- without one -- another structure."""
+        another ensemble, a structure that is none of its frames (pasted or
+        edited -- the tab may drop its ensemble only after this has run), or
+        -- without an ensemble -- another structure."""
         if not state.get('weddell_last'):
             return False
-        if _weddell_ensemble():
-            return state.get('weddell_last_for') != _weddell_ensemble_key()
-        return state.get('weddell_last_xyz') != (coords_widget.value or '')
+        shown = coords_widget.value or ''
+        ensemble = _weddell_ensemble()
+        if ensemble and state.get('weddell_last_for') != _weddell_ensemble_key():
+            return True
+        if shown == state.get('weddell_last_xyz'):
+            return False
+        return not ensemble or _weddell_check.shown_index(shown, ensemble) is None
 
     def _forget_weddell_answer():
         state.pop('weddell_last', None)
         weddell_output.value = ''
 
+    def _weddell_built_from():
+        return (state.get('converted_xyz_cache') or {}).get('smiles')
+
+    def _weddell_smiles_known():
+        """Whether the SMILES the structure was built from fits it, so none is asked for."""
+        known, _notes = _weddell_check.choose_smiles(
+            '', _weddell_built_from(), coords_widget.value or '')
+        return known is not None
+
     def refresh_weddell_row(change=None):
         """The row where it can act: a structure on screen for the check, an
-        ensemble for the frame choice and SORT FRAMES -- and no answer left
-        standing under a structure it was not about."""
+        ensemble for SORT FRAMES, the SMILES field only when no SMILES of the
+        structure is known -- and no answer left standing under a structure it
+        was not about.  Another of the tab's structures on screen (the ORCA
+        Builder's block stepper) moves the answer along, as the isomer stepper
+        does."""
         has_structure = bool(_gfn.atom_lines(coords_widget.value or ''))
         weddell_check_row.layout.display = '' if has_structure else 'none'
-        weddell_ensemble_part.layout.display = '' if _weddell_ensemble() else 'none'
-        if not _weddell_ensemble() and weddell_scope.value != 'shown':
-            weddell_scope.value = 'shown'
+        weddell_sort_button.layout.display = '' if _weddell_ensemble() else 'none'
+        weddell_smiles.layout.display = (
+            'none' if not has_structure or _weddell_smiles_known() else '')
         if _weddell_answer_is_stale():
             _forget_weddell_answer()
+        elif (state.get('weddell_last') and _weddell_ensemble()
+              and state.get('weddell_last_shown') != _weddell_shown_index()):
+            weddell_follow_the_stepper()
 
     def _show_weddell(result):
         """The panel for *result*, its findings marking atoms on hover."""
         state['weddell_last'] = result
         state['weddell_last_for'] = _weddell_ensemble_key()
         state['weddell_last_xyz'] = coords_widget.value or ''
-        _run_manip_js(_weddell_check.mark_js())
-        shown = state.get('isomer_index', 0) if _weddell_ensemble() else 0
-        weddell_output.value = _weddell_check.check_html(
-            result, scope_id=submit_scope_id, shown_index=shown)
+        shown = _weddell_shown_index() if _weddell_ensemble() else 0
+        state['weddell_last_shown'] = shown
+        try:
+            _run_manip_js(_weddell_check.mark_js())
+            page = _weddell_check.check_html(
+                result, scope_id=submit_scope_id, shown_index=shown)
+        except Exception as exc:              # noqa: BLE001 - shown, not raised
+            # An answer the panel cannot draw is said in words; the panel is
+            # never left standing on "judging...".
+            page = _weddell_check.check_html(
+                {'error': f'the answer could not be shown ({type(exc).__name__}: {exc})'})
+        weddell_output.value = page
 
     def weddell_follow_the_stepper():
         """Another frame on screen: the table highlights it and its findings
@@ -22015,53 +21999,58 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             _forget_weddell_answer()
 
     def _weddell_request(scope):
-        return dict(isomers=list(state.get('isomers') or []),
-                    typed_smiles=weddell_smiles.value,
-                    built_from=(state.get('converted_xyz_cache') or {}).get('smiles'),
-                    scope=scope, config=weddell_config.value)
+        # A SMILES typed into a field no longer shown does not count.
+        typed = weddell_smiles.value if weddell_smiles.layout.display != 'none' else ''
+        return dict(isomers=_weddell_ensemble(),
+                    typed_smiles=typed, built_from=_weddell_built_from(),
+                    scope=scope, config=_weddell_check.JUDGE_CONFIG)
 
-    def handle_weddell_check(button):
-        # Read-only: the structure on screen (and the stepper's ensemble when it
-        # belongs to it) is judged on a thread; the panel shows the answer.
+    def _weddell_judge(request, answer, what):
+        """Judge on a thread with the structure on screen; *answer* gets the
+        result -- or the error, in words -- on the interface thread."""
         shown = coords_widget.value or ''
-        if not shown.strip():
-            weddell_output.value = _weddell_check.check_html(
-                {'error': 'no structure on screen: build or load one first'})
-            return
-        state['weddell_task_id'] = state.get('weddell_task_id', 0) + 1
-        task_id = state['weddell_task_id']
-        request = _weddell_request(weddell_scope.value)
-        weddell_output.value = "<i style='color:#888'>WEDDELL is judging...</i>"
-
-        def _show_weddell_answer(result):
-            if state.get('weddell_task_id') == task_id:
-                _show_weddell(result)
 
         def _judge_in_background():
             try:
                 result = _weddell_check.run_check(shown, **request)
             except Exception as exc:              # noqa: BLE001 - shown, not raised
                 result = {'error': f'{type(exc).__name__}: {exc}'}
-            schedule_ui_update(_show_weddell_answer, result)
+            schedule_ui_update(answer, result)
 
-        _start_background(_judge_in_background, 'The WEDDELL check')
+        _start_background(_judge_in_background, what)
+
+    def handle_weddell_check(button):
+        # Read-only: the structure on screen (and the tab's ensemble when it
+        # belongs to it) is judged on a thread; the panel shows the answer.
+        if not (coords_widget.value or '').strip():
+            weddell_output.value = _weddell_check.check_html(
+                {'error': 'no structure on screen: build or load one first'})
+            return
+        state['weddell_task_id'] = state.get('weddell_task_id', 0) + 1
+        task_id = state['weddell_task_id']
+        weddell_output.value = "<i style='color:#888'>WEDDELL is judging...</i>"
+
+        def _show_weddell_answer(result):
+            if state.get('weddell_task_id') == task_id:
+                _show_weddell(result)
+
+        _weddell_judge(_weddell_request('shown'), _show_weddell_answer, 'The WEDDELL check')
 
     def handle_weddell_sort(button):
         """Judge every frame, then step through them most realistic first.
 
-        The frames are reordered in the stepper itself, and the table lists
-        them in the new order; nothing about a frame is changed. A structure
-        changed while the judge ran is left as it is.
+        The frames are reordered where the tab keeps them -- the isomer
+        stepper, or the ORCA Builder's named blocks -- and the table lists
+        them in the new order; nothing about a frame is changed. Structures
+        changed while the judge ran are left as they are.
         """
         isomers = _weddell_ensemble()
-        shown = coords_widget.value or ''
-        if not isomers or not shown.strip():
+        if not isomers or not (coords_widget.value or '').strip():
             weddell_output.value = _weddell_check.check_html(
                 {'error': 'SORT FRAMES needs a built ensemble of more than one frame'})
             return
         state['weddell_task_id'] = state.get('weddell_task_id', 0) + 1
         task_id = state['weddell_task_id']
-        request = _weddell_request('all')
         weddell_output.value = (f"<i style='color:#888'>WEDDELL is judging all "
                                 f"{len(isomers)} frames...</i>")
 
@@ -22070,24 +22059,19 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 return
             frames = (result.get('full') or {}).get('frames') or []
             if (result.get('error') or len(frames) != len(isomers)
-                    or list(state.get('isomers') or []) != isomers):
+                    or _weddell_ensemble() != isomers):
                 _show_weddell(result)
                 return
             order = _weddell_check.order_by_realism(frames)
-            state['isomers'] = [isomers[k] for k in order]
-            weddell_scope.value = 'all'
-            _isomer_stepped_to(0)
+            if order_structures is not None:
+                order_structures(order)
+            else:
+                state['isomers'] = [isomers[k] for k in order]
+                _isomer_stepped_to(0)
             _show_weddell(_weddell_check.reorder(result, order))
             _set_mol_status('Frames sorted by WEDDELL: the most realistic first.')
 
-        def _judge_in_background():
-            try:
-                result = _weddell_check.run_check(shown, **request)
-            except Exception as exc:              # noqa: BLE001 - shown, not raised
-                result = {'error': f'{type(exc).__name__}: {exc}'}
-            schedule_ui_update(_apply_order, result)
-
-        _start_background(_judge_in_background, 'Sorting the frames')
+        _weddell_judge(_weddell_request('all'), _apply_order, 'Sorting the frames')
 
     def handle_convert_smiles_uff(button):
         _convert_smiles(apply_uff=True)
@@ -22180,6 +22164,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     weddell_check_button.on_click(handle_weddell_check)
     weddell_sort_button.on_click(handle_weddell_sort)
     coords_widget.observe(refresh_weddell_row, names='value')
+    refresh_weddell_row()          # a box that already holds a structure
     architector_button.on_click(handle_architector)
     molsimplify_button.on_click(handle_molsimplify)
     mace_button.on_click(handle_mace)
