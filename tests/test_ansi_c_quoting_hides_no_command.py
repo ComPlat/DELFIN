@@ -66,6 +66,8 @@ def test_every_policy_splits_after_an_ansi_c_word(word, op):
     for policy in (W.AUTO_ALLOW, W.GATE, W.READONLY, W.SHELL_ARGV):
         segs = [s.strip() for s in W._scan_segments(cmd, policy) if s.strip()]
         assert segs[-1] == "rm -rf x", (policy, cmd, segs)
+    assert W._split_shell_segments(cmd)[-1] == "rm -rf x"
+    assert W._shell_segments(cmd)[-1].strip() == "rm -rf x"
     assert readonly_pipeline.is_safe(cmd) is False
 
 
@@ -85,3 +87,23 @@ def test_a_dollar_inside_double_quotes_or_escaped_is_no_ansi_c_quote():
     # \$' is an escaped $ followed by an ordinary single quote
     assert W._split_shell_segments("echo \\$'a\\' ; ls") == [
         "echo \\$'a\\'", "ls"]
+
+
+def test_the_two_named_splitters_are_the_walk():
+    """``_split_shell_segments`` and ``_shell_segments_ops`` walk no
+    characters of their own: each is one call of the scanner."""
+    import ast
+    import inspect
+    import textwrap
+    for fn, policy in ((W._split_shell_segments, "AUTO_ALLOW"),
+                       (W._shell_segments_ops, "SHELL_ARGV")):
+        tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
+        loops = [n for n in ast.walk(tree)
+                 if isinstance(n, (ast.For, ast.While, ast.comprehension))]
+        assert not loops, fn.__name__
+        names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+        assert policy in names, fn.__name__
+    assert W._shell_segments_ops("a |& b ;\n c && d") == [
+        ("a ", "|&"), (" b ", ";\n"), (" c ", "&&"), (" d", "")]
+    # a leading `&` has no `<`/`>` before it: it separates, as on the base
+    assert W._shell_segments("&ls") == ["ls"]
