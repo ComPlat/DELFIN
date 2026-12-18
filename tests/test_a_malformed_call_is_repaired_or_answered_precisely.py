@@ -70,6 +70,8 @@ REPAIRS = [
     ('{"query": "x,}"}', {"query": "x,}"},
      "comma inside string: the VALUE must survive"),
     ('{"query": "x"}', {"query": "x"}, "plain JSON passes untouched"),
+    ('{"query": "x"', {"query": "x"},
+     "closing bracket added, no value lost: it RUNS"),
 ]
 
 
