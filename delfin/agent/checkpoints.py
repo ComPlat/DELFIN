@@ -695,18 +695,10 @@ def _new_workspace_for(src_ws: Path, new_id: str,
 
 
 def _clone_workspace(src_ws: Path, dst: Path) -> None:
-    """Copy ``src_ws`` to ``dst`` through a staged temp directory, so a
-    failed copy leaves no partial destination and never touches the source."""
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    stage = dst.parent / f".{dst.name}.tmp-{os.getpid()}"
-    if stage.exists():
-        shutil.rmtree(stage, ignore_errors=True)
-    try:
-        shutil.copytree(src_ws, stage, symlinks=True)
-        os.replace(stage, dst)
-    except BaseException:
-        shutil.rmtree(stage, ignore_errors=True)
-        raise
+    """Copy ``src_ws`` to ``dst`` whole or not at all (the one staged copy
+    in ``state_file``); the source is never touched."""
+    from .state_file import copytree_atomic
+    copytree_atomic(src_ws, dst)
 
 
 def _relocate_path(path: str, root_map: list[tuple[Path, Path]]) -> Optional[str]:

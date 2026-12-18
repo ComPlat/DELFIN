@@ -356,9 +356,10 @@ def test_branch_copies_an_overlay_trash_record_into_the_copy_state(session):
     assert target.read_text() == "a2-overlay\n"
 
 
-def test_branch_replaces_a_stale_staging_directory_and_succeeds(session, tmp_path):
-    """A leftover ``.<name>.tmp-<pid>`` staging directory from an interrupted
-    copy is cleared before the copy, so the branch still succeeds."""
+def test_branch_succeeds_beside_a_stale_staging_directory(session, tmp_path):
+    """A leftover staging directory from an interrupted copy does not block
+    the branch, and nothing in it reaches the copy (each copy stages in its
+    own fresh temp directory)."""
     from tests.test_a_session_rewinds_to_a_step_with_its_files import _two_turns
     from delfin.agent import session_store as ss
     _two_turns(session, None)
@@ -371,7 +372,6 @@ def test_branch_replaces_a_stale_staging_directory_and_succeeds(session, tmp_pat
     rc, out, err = session.cli(
         ["sessions", "branch", sid, "--at", "T1.end", "--workspace", str(dst)])
     assert rc == 0, f"stdout={out!r} stderr={err!r}"
-    assert not stage.exists(), "the stale staging directory was left behind"
     assert (dst / "a.txt").exists() and not (dst / "stale.txt").exists()
     rows = [r for r in ss.list_sessions(limit=50) if r["session_id"] != sid]
     assert len(rows) == 1, rows
@@ -425,8 +425,8 @@ def test_branch_fails_closed_when_the_copy_raises_and_leaves_no_partial_copy(ses
     assert "refused" in text.lower(), text
     assert "branch failed" in text.lower(), text
     assert not dst.exists(), "a partial destination was left behind"
-    stage = dst.parent / f".{dst.name}.tmp-{os.getpid()}"
-    assert not stage.exists(), "the staging directory was left behind"
+    left = sorted(p.name for p in dst.parent.glob(f".{dst.name}.*"))
+    assert not left, f"the staging directory was left behind: {left}"
     assert sorted(p.name for p in Path(ss._SESSIONS_DIR).glob("*.json")) == before
 
 
