@@ -1231,6 +1231,15 @@ def _save_session(engine, repo_root: Path, *, title: str = "") -> str:
         # reads it back so a resumed session compares against its own.
         estate.setdefault("last_compaction_info",
                           getattr(engine, "last_compaction_info", None))
+        # The benchmark's own tag: the runner exports DELFIN_BENCH_TASK_ID
+        # into every task child env (benchmark_runner.BENCH_TASK_ID_ENV),
+        # so a session started under a benchmark task records which one.
+        # delfin-agent session train drops rows carrying a packaged task
+        # id — training data must never contaminate the evaluation set —
+        # and it can only drop what the record says.
+        _bt = os.environ.get("DELFIN_BENCH_TASK_ID", "")
+        if _bt:
+            estate["bench_task_id"] = _bt
         _ss.save_session(chat_messages=_display_messages(engine),
                          workspace=str(repo_root), **estate)
     except Exception as exc:
@@ -5094,92 +5103,6 @@ def cmd_memory(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_messages(args: argparse.Namespace) -> int:
-    """Delivery receipts for one sender, from the terminal.
-
-    Both subcommands are scoped to the caller's own ``--from`` key
-    (``status(message_id, from_key)`` / ``ls(from_key)``), the security
-    boundary the operator set: a caller that names no key, or a key that is
-    not the sender, sees nothing -- ``unknown`` covers both 'no such message'
-    and 'not yours', so a foreign message's existence is never revealed.
-    Rows and receipts carry no message body, so the CLI never prints one.
-    """
-    from . import session_messages as _msgs
-    from_key = getattr(args, "from_key", "") or ""
-    if args.messages_action == "ls":
-        rows = _msgs.ls(from_key)
-        if not rows:
-            print("(nothing to see)" if not from_key else "(no messages)")
-            return 0
-        for r in rows:
-            print(f"{r['id'][:12]:<14} "
-                  f"{str(r.get('to') or ''):<12} {r['status']}")
-        return 0
-    if args.messages_action == "status":
-        mid = getattr(args, "message_id", "") or ""
-        if not mid:
-            print("ERROR: message_id is required", file=sys.stderr)
-            return 2
-        print(_msgs.status(mid, from_key))
-        return 0
-    print("ERROR: unknown messages action", file=sys.stderr)
-    return 2
-
-
-def cmd_session(args: argparse.Namespace) -> int:
-    from . import session_store as _ss
-    if args.session_action == "ls":
-        rows = _ss.list_sessions(limit=args.limit or 20)
-        if not rows:
-            print("(no saved sessions)")
-            return 0
-        import time
-        for r in rows:
-            when = time.strftime("%Y-%m-%d %H:%M",
-                                  time.localtime(r.get("updated_at", 0)))
-            print(f"{when}  {r['session_id'][:16]:<18}  "
-                  f"{r.get('title','')[:60]}")
-        return 0
-    if args.session_action == "search":
-        if not args.query:
-            print("ERROR: query is required", file=sys.stderr)
-            return 2
-        q = (args.query or "").lower()
-        hits = []
-        for r in _ss.list_sessions(limit=100):
-            data = _ss.load_session(r["session_id"]) or {}
-            for i, m in enumerate(data.get("chat_messages") or []):
-                if q in str(m.get("content", "")).lower():
-                    hits.append((r["session_id"], i, m.get("role", "?"),
-                                 str(m.get("content", ""))[:120]))
-        for sid, i, role, snippet in hits[:30]:
-            print(f"  {sid[:12]}  msg#{i:<3}  {role:<10}  "
-                  f"{snippet.replace(chr(10), ' ')}")
-        if not hits:
-            print(f"(no matches for {args.query!r})")
-        return 0
-    if args.session_action == "export":
-        from . import session_export as _se
-        sid = args.session_id
-        if sid == "latest":
-            row = _ss.latest_session()
-            if not row:
-                print("ERROR: no saved sessions to export", file=sys.stderr)
-                return 1
-            sid = row["session_id"]
-        data = _ss.load_session(sid)
-        if data is None:
-            print(f"ERROR: session {sid!r} not found", file=sys.stderr)
-            return 1
-        out = args.notebook or f"{sid}.ipynb"
-        path = _se.export_session_to_file(data, out)
-        print(f"exported {sid} -> {path}")
-        return 0
-    print(f"ERROR: unknown session action {args.session_action!r}",
-          file=sys.stderr)
-    return 2
-
-
 def _print_stop_all_check(report: dict) -> int:
     """Print ``stop_all.status()``. Returns 0 when nothing is running, 1
     when something is."""
@@ -7497,37 +7420,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Actually delete; without it nothing is removed")
     st.set_defaults(func=cmd_state, state_action="usage", apply=False)
 
-    # session
-    sess = sub.add_parser("session", help="Session inspection")
-    sess_sub = sess.add_subparsers(dest="session_action", required=True)
-    ls = sess_sub.add_parser("ls", help="List recent sessions")
-    ls.add_argument("--limit", type=int, default=20)
-    srch = sess_sub.add_parser("search", help="Grep across session chats")
-    srch.add_argument("query")
-    exp = sess_sub.add_parser(
-        "export", help="Export a session as a replayable notebook")
-    exp.add_argument("session_id",
-                     help="Session id, or 'latest' for the most recent")
-    exp.add_argument("--notebook", default="",
-                     help="Write the notebook here (default: <session_id>.ipynb)")
-    sess.set_defaults(func=cmd_session)
+    # session / messages -- the parser blocks and handlers live in
+    # cli_session.py (same one-hunk pattern as cli_swarm): build_parser is
+    # at its size budget, and every flag a session verb adds used to grow
+    # it. `session train` reaches delfin.agent.training_export from there.
+    from . import cli_session as _cli_session
+    _sess_p = sub.add_parser("session", help="Session inspection")
+    _cli_session.configure_session_parser(_sess_p)
 
     # messages -- delivery receipts for one sender, scoped to --from
-    msgs_p = sub.add_parser("messages",
-                            help="Session-message delivery receipts")
-    msgs_sub = msgs_p.add_subparsers(dest="messages_action", required=True)
-    msgs_ls = msgs_sub.add_parser("ls",
-                                  help="List the mail the sender knows about")
-    msgs_ls.add_argument("--from", dest="from_key", default="",
-                         help="Sender key; without it nothing is shown")
-    msgs_status = msgs_sub.add_parser(
-        "status", help="Receipt for one message (queued/delivered/read/"
-                        "unknown)")
-    msgs_status.add_argument(
-        "message_id", help="The message id to ask about")
-    msgs_status.add_argument("--from", dest="from_key", default="",
-                             help="Sender key; without it status is unknown")
-    msgs_p.set_defaults(func=cmd_messages)
+    _msgs_p = sub.add_parser("messages",
+                             help="Session-message delivery receipts")
+    _cli_session.configure_messages_parser(_msgs_p)
 
     # watchpost — read-only look-out over the user's own account
     wp = sub.add_parser(
