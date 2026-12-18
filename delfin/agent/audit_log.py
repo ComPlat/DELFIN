@@ -30,7 +30,8 @@ the byte size of the last line written, so a tail cut off the log shows
 too. ``verify`` (``delfin-agent audit verify``) reports an edited,
 removed or inserted line, a cut tail and a line that does not parse;
 lines written before the chain existed are counted as legacy. Appends
-are serialised across processes by ``flock`` on ``audit.log.lock``.
+are serialised across processes by ``flock`` on ``audit.log.lock``,
+and ``verify`` takes its snapshot of the end markers under the same lock.
 Where the head file did not match the log at the time of a write (the
 log was changed outside DELFIN), that record carries ``chain_break`` and
 a blocked ``audit_chain_broken`` event is recorded. Only a person's
@@ -80,7 +81,6 @@ first day of a new week the active log is empty, and reporting that as
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import hmac
 import json
@@ -92,11 +92,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-try:
-    import fcntl as _fcntl
-except ImportError:          # pragma: no cover - non-POSIX
-    _fcntl = None
-
+from . import audit_snapshot
 
 _LOG_LOCK = threading.Lock()
 
@@ -398,21 +394,9 @@ def _rotate_if_needed(path: Path, now: datetime) -> Optional[str]:
     return _line_hash(last) if last is not None else None
 
 
-@contextlib.contextmanager
-def _chain_lock(path: Path):
-    """``flock`` on the lock file beside ``path``: one writer of its chain at
-    a time, across processes (``audit_restart`` takes it too)."""
-    lock_fd = _open_private(path.with_name(path.name + ".lock"),
-                            os.O_RDWR | os.O_CREAT)
-    try:
-        if _fcntl is not None:
-            try:
-                _fcntl.flock(lock_fd, _fcntl.LOCK_EX)
-            except OSError:
-                pass        # a file system without locks: still written
-        yield
-    finally:
-        os.close(lock_fd)
+#: The one lock of a chain: an append and ``audit_restart`` take it
+#: exclusive, a verify's snapshot (``audit_snapshot.take``) takes it shared.
+_chain_lock = audit_snapshot.chain_lock
 
 
 def _append_chained(path: Path, enriched: dict, now: datetime) -> str:
@@ -625,38 +609,6 @@ def verify(log_path: Optional[Path] = None, *, bounded: bool = False) -> dict:
     return _scan(log_path, bounded=bounded)[1]
 
 
-def _read_private_span(path: Path, offset: int) -> "tuple[bytes, int]":
-    """The bytes of ``path`` from ``offset``, and the file's total size.
-
-    The bounded reader's one read: it never touches the prefix before
-    ``offset``, which is the whole point -- reading a 38 MB log to verify
-    its last megabyte is the cost this exists to avoid. Private in the same
-    sense as ``_read_private`` (a link, a non-regular file or one owned by
-    another account is refused).
-    """
-    fd = _open_private(path, os.O_RDONLY)
-    try:
-        size = os.fstat(fd).st_size
-        offset = max(0, min(int(offset), size))
-        chunks = []
-        pos = offset
-        # Bounded by `size`, not only by the end-of-file read: a short read at
-        # EOF is the exit, and leaving that one condition to carry the whole
-        # loop means any defect in it (or in the arithmetic below) spins on a
-        # file that stopped growing. `size` is what `fstat` said a moment ago,
-        # so the loop cannot outlive the file it is reading.
-        while pos < size:
-            chunk = os.pread(fd, min(1 << 20, size - pos), pos) if pos else \
-                os.read(fd, min(1 << 20, size))
-            if not chunk:
-                break
-            chunks.append(chunk)
-            pos += len(chunk)
-        return b"".join(chunks), size
-    finally:
-        os.close(fd)
-
-
 def _lines_before(path: Path, offset: int) -> int:
     """How many lines end before ``offset`` in ``path`` (0 when unreadable).
 
@@ -685,29 +637,33 @@ def _lines_before(path: Path, offset: int) -> int:
         os.close(fd)
 
 
-def _last_line_before(path: Path, offset: int) -> "tuple[Optional[bytes], str]":
+def _last_line_before(path: Path, offset: int, fd: Optional[int] = None
+                      ) -> "tuple[Optional[bytes], str]":
     """The last whole line ending at ``offset``, and why it could not be read.
 
     A checkpoint names a SIZE and the hash of the line ending there; a
     bounded verify that took that hash on trust missed a same-length edit of
     the last line (tests/test_a_large_chain_is_verified_in_bounded_time.py).
     One seek makes it a claim the reader checks; also finds a predecessor.
+    ``fd``: a snapshot's open log, read instead of opening ``path``.
     """
     if offset <= 0:
         return None, "no line ends at the checkpoint's offset"
     try:
-        fd = _open_private(path, os.O_RDONLY)
+        own = _open_private(path, os.O_RDONLY) if fd is None else fd
     except OSError as exc:
         return None, f"{type(exc).__name__}: {exc}"
     try:
-        return _last_line(fd, int(offset)), ""
+        return _last_line(own, int(offset)), ""
     except OSError as exc:
         return None, f"{type(exc).__name__}: {exc}"
     finally:
-        os.close(fd)
+        if fd is None:
+            os.close(own)
 
 
-def _checkpoint_start(path: Path, size: int, key: Optional[bytes]
+def _checkpoint_start(path: Path, snap: "audit_snapshot.Snapshot",
+                      key: Optional[bytes]
                       ) -> "tuple[int, Optional[str], str, int]":
     """Where a bounded verify may start, and why it may not start there.
 
@@ -723,9 +679,10 @@ def _checkpoint_start(path: Path, size: int, key: Optional[bytes]
     ``(0, None, "", 0)`` means "no checkpoint needed": a log no larger than
     one checkpoint interval is read whole, which is bounded by construction.
     """
+    size = snap.size
     if size <= CHECKPOINT_BYTES:
         return 0, None, "", 0
-    record, why = _read_checkpoint(path)
+    record, why = snap.checkpoint, snap.checkpoint_error
     if why:
         return 0, None, (f"the trust store's checkpoint could not be read "
                          f"({why}): the chain was not verified in bounded "
@@ -755,7 +712,7 @@ def _checkpoint_start(path: Path, size: int, key: Optional[bytes]
     if a_size > size:
         return 0, None, (f"the checkpoint covers {a_size} bytes and the log "
                          f"holds {size}: lines were cut off"), 0
-    line, why = _last_line_before(path, a_size)
+    line, why = _last_line_before(path, a_size, snap.fd)
     if why or line is None:
         return 0, None, ("the line the checkpoint ends at could not be read "
                          f"({why or 'no line there'}): the chain was not "
@@ -803,6 +760,11 @@ def _scan(log_path: Optional[Path] = None, *,
     the same reader and the same checks -- the only difference is which
     bytes are handed to them.
 
+    The bytes and the end markers are ONE snapshot (``audit_snapshot.take``:
+    size, head, anchor and checkpoint under the append's lock, then the read
+    of ``[0:size]`` unlocked). A lock held past the reader's deadline gives
+    ``busy`` -- not ok, no problems: neither intact nor tampered.
+
     Problem kinds: ``unparseable`` (a torn or edited line), ``chain`` (a
     line's ``prev`` does not match the line before it: that line was
     edited, or lines were removed or inserted), ``unchained`` (a line
@@ -819,6 +781,15 @@ def _scan(log_path: Optional[Path] = None, *,
     verify there -- is what this signature makes impossible.
     """
     path = Path(log_path or _default_log_path())
+    with audit_snapshot.take(path, bounded=bounded) as snap:
+        if snap.busy:
+            return [], audit_snapshot.busy_report(path)
+        return _scan_snapshot(path, snap, bounded=bounded)
+
+
+def _scan_snapshot(path: Path, snap: "audit_snapshot.Snapshot", *,
+                   bounded: bool) -> tuple[list[dict], dict]:
+    """``_scan`` of the bytes and end markers in ``snap``."""
     records: list[dict] = []
     rep: dict = {"path": str(path), "ok": True, "records": 0, "chained": 0,
                  "legacy": 0, "keyed": 0, "unkeyed": 0, "problems": [],
@@ -850,51 +821,42 @@ def _scan(log_path: Optional[Path] = None, *,
             line += _count_before()
         rep["problems"].append({"line": line, "kind": kind, "detail": detail})
 
-    if bounded:
-        try:
-            size = _private_size(path)
-        except FileNotFoundError:
-            size = None
-        except OSError as exc:
-            problem(0, "unreadable", f"{type(exc).__name__}: {exc}")
+    if bounded and snap.fd is not None:
+        size = snap.size
+        start, last_hash, why, ckpt_line = _checkpoint_start(
+            path, snap, key)
+        if why:
+            # Fail closed, and say so: the caller asked for a bounded
+            # check and there is no checkpoint this process can trust.
+            # Reading the whole log instead would answer a different
+            # question than the one asked (and cost what a start cannot
+            # pay), and returning "ok" would certify bytes nobody read.
+            problem(0, "checkpoint", why)
             rep["ok"] = False
             return [], rep
-        if size is not None:
-            start, last_hash, why, ckpt_line = _checkpoint_start(
-                path, size, key)
-            if why:
-                # Fail closed, and say so: the caller asked for a bounded
-                # check and there is no checkpoint this process can trust.
-                # Reading the whole log instead would answer a different
-                # question than the one asked (and cost what a start cannot
-                # pay), and returning "ok" would certify bytes nobody read.
-                problem(0, "checkpoint", why)
-                rep["ok"] = False
-                return [], rep
-            if start:
-                base, prev_hash, started = start, last_hash, True
-                ckpt_bytes = ckpt_line + 1      # the line, and its newline
-                rep["verified_from"] = start
-                rep["notes"].append(
-                    f"verified from the signed checkpoint at byte {start}: "
-                    f"{size - start} of {size} bytes checked after it, and the "
-                    f"checkpoint's own line ({ckpt_line} bytes) checked "
-                    f"against its signed hash; the {start} before that only "
-                    "as far as the checkpoint's signature covers them "
-                    "(`delfin-agent audit verify` checks all)")
+        if start:
+            base, prev_hash, started = start, last_hash, True
+            ckpt_bytes = ckpt_line + 1      # the line, and its newline
+            rep["verified_from"] = start
+            rep["notes"].append(
+                f"verified from the signed checkpoint at byte {start}: "
+                f"{size - start} of {size} bytes checked after it, and the "
+                f"checkpoint's own line ({ckpt_line} bytes) checked "
+                f"against its signed hash; the {start} before that only "
+                "as far as the checkpoint's signature covers them "
+                "(`delfin-agent audit verify` checks all)")
 
-    try:
-        if base:
-            data, _size = _read_private_span(path, base)
-        else:
-            data = _read_private(path)
-    except FileNotFoundError:
-        if head_path(path).exists():
+    if snap.fd is None and snap.error is None:
+        if snap.head is not None:
             problem(0, "head", "the log is missing but its head file exists")
         else:
             rep["notes"].append("no log at this path")
         rep["ok"] = not rep["problems"]
         return records, rep
+    try:
+        if snap.error is not None:
+            raise snap.error
+        data = audit_snapshot.read_span(snap.fd, base, snap.size)
     except OSError as exc:
         problem(0, "unreadable", f"{type(exc).__name__}: {exc}")
         rep["ok"] = False
@@ -973,12 +935,12 @@ def _scan(log_path: Optional[Path] = None, *,
             rep["notes"].append(restart_note(i, rec))
         prev_hash = _line_hash(raw)
     end_size = base + len(data)      # the log's size, not the tail's
-    head = _read_head(path)
+    head = snap.head
     if head is None:
         if started:
             rep["notes"].append("no head file: a cut tail cannot be shown")
     elif _just_grew(head, data, base=base, size=end_size):
-        # ``_append_chained`` writes the line and then the head file, so an
+        # Only a read without the lock (no flock here) can see this: an
         # append in flight leaves the log longer than the head for an
         # instant. Calling that tampering cried wolf on a log that is
         # written all day: 16.6 % of reads under a live writer
@@ -994,7 +956,7 @@ def _scan(log_path: Optional[Path] = None, *,
         problem(len(lines), "head", "the log does not end where the last "
                 f"write left it ({head.get('size')} bytes then, {end_size} "
                 "now): lines were cut off, or written outside DELFIN")
-    anchor, anchor_error = _read_anchor(path)
+    anchor, anchor_error = snap.anchor, snap.anchor_error
     if anchor_error:
         # The one check that shows a cut tail with an old head file put
         # back. It cannot run, so the log is not intact -- it is
@@ -1093,7 +1055,8 @@ def format_verify(reports: list[dict]) -> str:
         return "no audit log found"
     out = []
     for rep in reports:
-        state = "intact" if rep["ok"] else "NOT intact"
+        state = ("busy, NOT verified" if rep.get("busy")
+                 else "intact" if rep["ok"] else "NOT intact")
         out.append(f"{rep['path']}: {state} -- {rep['records']} records "
                    f"({rep['chained']} chained, {rep.get('keyed', 0)} signed, "
                    f"{rep['legacy']} legacy)")
