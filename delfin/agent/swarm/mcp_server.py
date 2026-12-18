@@ -266,6 +266,8 @@ def h_land_test(run: str, member: str, base: str = "origin/main") -> str:
     the phase's wall-clock seconds recorded into the run's event log."""
     def duty():
         from . import land, wave
+        if wave.land_closed(run):
+            raise wave.WaveError(f"{run} is closed (zz-land.closed): never measured again")
         st = wave.load_state(run)
         a = (st.get("agents") or {}).get(member)
         if not a:
