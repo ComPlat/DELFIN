@@ -8,10 +8,32 @@ an accordion of sub-functions, plus a CONTROL-key reference generated from
 
 
 def test_the_tab_registers_itself_and_builds():
+    """The tab is in the discovery tuple AND its registration lands.
+
+    Read order-independently, because registration is an import side effect
+    of ``tab_help`` and ``tab_registry._discover()`` imports each tab once and
+    latches (``_DISCOVERED``): it swallows an import error with
+    ``except Exception: pass``. When some earlier file in the same pytest
+    process made that first import fail -- 2026-12-14, CI shard 1, where a
+    reordered plan put such a file before this one: the registry then held
+    {'pipelines', 'reactions', 'results_overview', 'review', 'swarm',
+    'swarm-watch'} and never retried -- the module's top-level
+    ``register_tab`` call has long since run, and asserting on it alone would
+    report the neighbour's damage as a missing Help tab.
+
+    ``importlib.reload(tab_help)`` re-executes the module's own
+    ``register_tab("help", ...)``, so this asserts what the tab itself is
+    responsible for. The assertions are unchanged: the tab must be listed for
+    discovery and its id must reach the registry.
+    """
+    import importlib
+
     from delfin.dashboard import tab_help, tab_registry
 
     assert 'delfin.dashboard.tab_help' in \
         tab_registry._BUILTIN_DYNAMIC_TABS, 'or it is never imported'
+
+    importlib.reload(tab_help)
 
     registered = {t.id for t in tab_registry.registered_tabs()}
     assert 'help' in registered, 'or the dashboard will not show it'

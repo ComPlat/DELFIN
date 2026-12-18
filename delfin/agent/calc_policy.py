@@ -1099,60 +1099,14 @@ def check_sbatch(run: _Run, cwd: Path,
 # The verdict
 # --------------------------------------------------------------------------
 
-#: Commands that are a test run or a build: on a cluster login node they
-#: belong in a SLURM job (issue #640: the account was suspended for the load
-#: of test suites and builds that agent sessions ran there). Matched at the
-#: command position of a segment only, so `grep pytest` stays free.
-_LOGIN_NODE_HEAVY = re.compile(
-    r"(?:\S*/)?(?:"
-    r"py\.?test"
-    r"|python[\d.]*\s+(?:-\S+\s+)*-m\s+(?:pytest|unittest|tox|nox|pip\s+install)"
-    r"|tox|nox"
-    r"|tsc|vitest|jest|esbuild|webpack"
-    r"|bun\s+(?:test|build|run|x)"
-    r"|npm\s+(?:test|t|ci|install|i|run(?:-script)?)"
-    r"|npx|pnpm|yarn"
-    r"|cargo\s+(?:build|test|run|check)"
-    r"|make|cmake|ninja"
-    r"|pip[\d.]*\s+install"
-    r"|delfin-voila"
-    r")(?=\s|$)")
-
-#: What may stand before the program: assignments and plain wrappers.
-_WRAPPER = re.compile(
-    r"^(?:\w+=\S*\s+|(?:env|nice|nohup|time|command|exec)\s+"
-    r"|timeout\s+(?:-\S+\s+)*\S+\s+|uv\s+run\s+|poetry\s+run\s+)")
-
-
 def login_node_heavy(command: str, kind: Optional[str] = None) -> str:
-    """The refusal for a test run or a build on a cluster login node, or "".
+    """The refusal for what is too large for a cluster login node, or "".
 
-    Not a dialog: the cluster's rule is not the user's to wave through one
-    command at a time. The way that works is named, so the session goes on.
+    The rule (proportional since 16.12.) lives in
+    :func:`delfin.hpc_guard.command_refusal`; the host is decided here.
     """
-    kind = kind or host_kind()
-    if kind != "login_node":
-        return ""
-    hit = False
-    for seg in re.split(r"[;&|()\n]+|\$\(|`", command or ""):
-        seg = seg.strip()
-        while True:
-            m = _WRAPPER.match(seg)
-            if not m:
-                break
-            seg = seg[m.end():]
-        if _LOGIN_NODE_HEAVY.match(seg):
-            hit = True
-            break
-    if not hit:
-        return ""
-    return ("Refused on this cluster login node: tests, builds and installs "
-            "run on a compute node (the cluster's rule; issue #640). Commit, "
-            "then run the tests with `delfin-agent test-on-slurm --run-dir "
-            "<repo>/.delfin/hpc_tests/<name> <repo> <ref> dev_cpu 20 "
-            "<test files>` and read the log it names, or submit the build "
-            "with sbatch. (Not a shared login node: the user sets "
-            "DELFIN_HOST_KIND=workstation or hpc.host_kind.)")
+    from delfin.hpc_guard import command_refusal
+    return command_refusal(command or "", kind or host_kind())
 
 
 def judge_command(segments: list, cwd: Path,

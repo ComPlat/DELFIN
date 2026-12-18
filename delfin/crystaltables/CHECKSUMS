@@ -1,0 +1,37 @@
+# Content checksums (sha256) of the crystal tables in manta/ and ranking/ of a
+# crystal-tables folder (docs/crystal_tables.md).  WEDDELL's tables (weddell/)
+# are listed in delfin/weddell/calibration/CHECKSUMS.
+#
+# A content checksum leaves out every full-line comment of a TSV table (the
+# provenance markers) and the "source"/"generator" keys of a JSON table, the
+# definition of delfin/weddell/tools/calibration/compare_tables.py, so a copy
+# with another provenance label still verifies:
+#
+#   delfin crystal-tables verify <folder>
+#
+# Two sets.  cod/ = the tables DELFIN ships (COD 2026-05-21, CC0).  csd/ = the
+# project's CSD tables, which are NOT in the repository and never will be;
+# only their checksums are here, so that a folder handed from one CSD licence
+# holder to another can be checked without distributing a single value.
+#
+# ---- cod (shipped) ----------------------------------------------------------
+4da1a1f047b4fe6c436b0981ec06df46a2e0ab8b9d5269064ff88268c2d5e2fe  cod/manta/frame_realism.json
+a26f792f98b738678bf9b7a32966ce5b721105b34e6ed8746f275c0b96e1f36c  cod/manta/ml_targets_bv.tsv
+a676a4c97fa9987bb33333e923a660668f760b062de16e69a1a59d7587a3e49c  cod/ranking/crystal_frequency.tsv
+#
+# ---- csd (the project's tables; not shipped) -- how to get them --------------
+# manta/frame_realism.json   no generator in DELFIN (copy from a licensed colleague)
+# manta/ml_targets_bv.tsv    tools/derive_ml_targets.py records-pairs + table on the project's SMILES pool
+#                            (one crystal per refcode family, held-out families excluded; pool not distributed)
+# manta/chelate_fold.tsv     no generator in DELFIN
+# manta/ligand_swing.tsv     no generator in DELFIN
+# ranking/crystal_frequency.tsv
+#                            delfin crystal-tables build (ranking step, no --exclude) on the export of
+#                            export_csd_corpus.py: CSD 2026.1, 307 369 of the 307 370 refcodes of the
+#                            corpus line in delfin/weddell/calibration/CHECKSUMS (one file was taken out
+#                            of the project's export after an anomaly check, so a fresh export moves a row)
+509c7267e2418f2c94892523fd33b63d74f2b7956ef7cccfcfdf8993a32184da  csd/manta/frame_realism.json
+2a0114bfa936c45eb68657b013c268e443f02ebac45c978301c6fc36d2e02f89  csd/manta/ml_targets_bv.tsv
+ae53c5d32b0056256ddbd5476398da7cd6d82c6a5956b061dc32713263bb4772  csd/manta/chelate_fold.tsv
+5a804f568ef5bf9c79d488d8d1cbf8594a19870527b7d1e3a26ec2c26e8b008e  csd/manta/ligand_swing.tsv
+2ebcffee6bec14e04fab11d2d341a23f045ecac5b30daea2f029c2c7c0482f66  csd/ranking/crystal_frequency.tsv

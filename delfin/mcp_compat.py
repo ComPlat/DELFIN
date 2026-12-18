@@ -85,6 +85,22 @@ def request_meta(ctx: Any) -> dict:
     return dict(extra) if isinstance(extra, dict) else {}
 
 
+def client_name(ctx: Any) -> str:
+    """The ``clientInfo`` name the client sent in ``initialize`` ("" when none).
+
+    1.x exposes the initialize parameters as ``clientInfo``, 2.x as
+    ``client_info``. Never raises: no context, no session or no client
+    information all mean "no name".
+    """
+    try:
+        params = ctx.session.client_params
+    except Exception:  # no context, or 2.x without a request
+        return ""
+    info = getattr(params, "client_info", None) or getattr(
+        params, "clientInfo", None)
+    return str(getattr(info, "name", "") or "")
+
+
 def _installed_version() -> str:
     """The MCP SDK version actually present, for the failure message."""
     try:

@@ -223,12 +223,30 @@ def test_an_unwritable_audit_log_is_reported_as_unavailable(
 
 def test_a_broken_audit_chain_is_reported_with_its_problem_count(
         host, monkeypatch, capsys):
+    """A ``chain`` problem is evidence a record was edited: TAMPERED, not
+    the "degraded" it used to read as (a tampered log and an unverified one
+    are different answers, and only the second starts; see
+    tests/test_a_tampered_audit_chain_refuses_an_unattended_start.py)."""
     host["chain_problems"] = [{"line": 4, "kind": "chain", "detail": "x"}]
     rc, text = _posture(monkeypatch, capsys)
     assert rc == 0, text
     log = [l for l in text.splitlines() if l.startswith("audit log")]
-    assert log and "DEGRADED" in log[0], text
+    assert log and "TAMPERED" in log[0], text
     assert "1 problem(s)" in log[0] and "line 4: chain" in log[0], log
+
+
+def test_an_unverifiable_bounded_chain_is_still_reported_degraded(
+        host, monkeypatch, capsys):
+    """The other half of the split: a ``checkpoint`` problem says the
+    bounded check had nowhere to start reading. That is not an edit --
+    DEGRADED, and an unattended start is not refused for it."""
+    host["chain_problems"] = [{"line": 0, "kind": "checkpoint",
+                               "detail": "no checkpoint"}]
+    rc, text = _posture(monkeypatch, capsys)
+    assert rc == 0, text
+    log = [l for l in text.splitlines() if l.startswith("audit log")]
+    assert log and "DEGRADED" in log[0], text
+    assert "UNVERIFIED" in log[0], log
 
 
 # ---------------------------------------------------------------------------

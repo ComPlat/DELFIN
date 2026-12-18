@@ -25,6 +25,7 @@ import stat
 import pytest
 
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 from delfin.agent.api_client import KitToolPermissions, _doc_executor
 
 MARKER = "DELFIN_AGENT_SESSION"
@@ -95,6 +96,8 @@ def events(monkeypatch):
     seen = []
     monkeypatch.setattr(A, "_record_security_event",
                         lambda kind, *a, **k: seen.append(kind))
+    monkeypatch.setattr(shell_sandbox, "_record_security_event",
+                                    lambda kind, *a, **k: seen.append(kind))
     return seen
 
 
