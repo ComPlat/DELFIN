@@ -157,16 +157,21 @@ wants the R2 order calls the loader.
 Measured on dev2k (family-disjoint held-out split, n = 748; first frame =
 crystal isomer):
 
-| tool set | R1 (no table) | R2, COD table | R2, project's CSD table |
-|---|---|---|---|
-| rxembed | 44.9 % | 55.4 % | 61.7 % |
-| MANTA2 | 43.9 % | 53.4 % | 58.9 % |
-| Molassembler | 27.8 % | 53.0 % | 61.7 % |
-| MANTA2 + Molassembler | 45.7 % | 56.0 % | 62.6 % |
+| tool set | R1 (no table) | R2, COD table | R2, CSD table built here | R2, project's CSD table |
+|---|---|---|---|---|
+| rxembed | 44.9 % | 55.4 % | 59.9 % | 61.7 % |
+| MANTA2 | 43.9 % | 53.4 % | 57.9 % | 58.9 % |
+| Molassembler | 27.8 % | 53.0 % | 59.3 % | 61.7 % |
+| MANTA2 + Molassembler | 45.7 % | 56.0 % | 61.4 % | 62.6 % |
 
 - The COD table keeps about 60 % of the CSD gain.
 - The rest is coverage: 29 % of the held-out patterns have no COD row (CSD: 13 %),
-  mostly CN 5 to 8 and hapto.
+  mostly CN 5 to 8 and hapto. Where a pattern has a row, the most frequent
+  arrangement is the crystal's about as often for both tables.
+- "CSD table built here" is what `delfin crystal-tables build` makes from a CSD
+  export (with the same exclusions as the COD table); it stays within 1 to 2.5
+  points of the project's CSD table, so the gap of the COD table is the size of
+  the corpus, not the way the table is read.
 - "First frame clean" and "clean with every M-L within 0.05 A" do not depend on
   the table.
 
