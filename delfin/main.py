@@ -8,3 +8,8 @@ python -m delfin
 or install delfin via "pip install -e ." and run:
 delfin
 """
+
+if __name__ == "__main__":
+    import sys
+
+    sys.exit(main())
