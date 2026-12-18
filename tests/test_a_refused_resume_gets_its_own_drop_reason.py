@@ -230,6 +230,56 @@ def test_the_refusal_is_recorded_once_not_once_per_ask(waves, capsys):
     assert len(_events("rrd3", "resume_refused")) == 1
 
 
+def test_a_refusal_repeated_after_a_launch_is_a_second_event(waves, capsys):
+    """Refused "still running", then launched, then refused again: 2 events.
+
+    RED on the base: the module is absent there and no ``resume_refused`` event
+    is written at all. RED on the old dedup: it suppressed a refusal whose
+    member and reason matched ANY earlier refusal -- so the refusal after the
+    launch was dropped and the run reported one refusal where two facts had
+    happened. What is suppressed is only the same sentence still standing as
+    the newest thing said about the member (the retype case above).
+    """
+    out = M.h_start("rrd5", [_task("a", "sleep:2 done")], str(waves["repo"]),
+                    stages_on=False)
+    assert '"error"' not in out, out
+    # Refused while the member is still running: the first refusal.
+    _verb("resume", "rrd5", "a")
+    first = json.loads(capsys.readouterr().out)
+    assert first["resumed"] is False and first["why"] == "still running", first
+    assert len(_events("rrd5", "resume_refused")) == 1
+
+    # The member ends on its own, then a resume LAUNCHES it: the ``resumed``
+    # event in between is what makes the next refusal a new fact.
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        a = wave.load_state("rrd5")["agents"].get("a")
+        if a and not wave.alive(a["pid"]):
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("rrd5/a did not end")
+    _verb("resume", "rrd5", "a", "--note", "sleep:30 go on")
+    launched = json.loads(capsys.readouterr().out)
+    assert launched["resumed"] is True, launched
+    assert len(_events("rrd5", "resumed")) == 1
+
+    # Running again: the SAME sentence comes back, and it is a second event.
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        a = wave.load_state("rrd5")["agents"].get("a")
+        if a and wave.member_alive(a):
+            break
+        time.sleep(0.05)
+    _verb("resume", "rrd5", "a")
+    second = json.loads(capsys.readouterr().out)
+    assert second["resumed"] is False and second["why"] == "still running", second
+    evs = _events("rrd5", "resume_refused")
+    assert len(evs) == 2, f"{len(evs)} resume_refused events: {evs}"
+    assert [e["why"] for e in evs] == ["still running", "still running"]
+    wave.stop("rrd5", "a")
+
+
 # -- controls: green on BOTH sides, and they are what makes the change honest -
 
 def test_a_resume_that_launches_is_not_a_refusal(waves, capsys):
