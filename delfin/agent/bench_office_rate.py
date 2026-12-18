@@ -228,12 +228,18 @@ def measure(tasks: list, *, model: str, repeats: int = 3,
 
 
 def build_record(tasks: list, measured: dict, *, model: str, repeats: int,
-                 provider: str, backend: str, dry_run: bool) -> dict:
+                 provider: str, backend: str, dry_run: bool,
+                 commit: str = "") -> dict:
     """Assemble the JSON record: identity fields first, then what the
     run measured. The field vocabulary follows ``office_baseline.json``
     (model, mode, measured_at, commit, repeats, per-shape n_samples /
     n_passed / per_run_success) and adds the per-repeat wall time and
     tokens the baseline had no room for.
+
+    ``commit`` is the checkout's commit read BEFORE the run: the runner
+    restores its fixture files between attempts, which stats them as
+    modified, and ``get_git_commit_info`` read afterwards reports
+    ``-dirty`` for a tree that was clean when the measurement started.
     """
     from delfin.utils import get_git_commit_info
 
@@ -247,7 +253,7 @@ def build_record(tasks: list, measured: dict, *, model: str, repeats: int,
         "mode": "office",
         "measured_at": datetime.now(timezone.utc).isoformat(
             timespec="seconds"),
-        "commit": get_git_commit_info() or "",
+        "commit": commit or (get_git_commit_info() or ""),
         "repeats": int(repeats),
         "population": ("every load_tasks() task with task_class in "
                        + "/".join(OFFICE_CLASSES)),
@@ -332,6 +338,12 @@ def run(args: argparse.Namespace, *,
               f"{args.repeats}  q={result.quality_0_100:>3}  "
               f"{result.duration_s:>5.1f}s", flush=True)
 
+    # Read the checkout's commit BEFORE measuring: the runner restores its
+    # fixture files between attempts, which stats them modified, and a
+    # commit read afterwards would say "-dirty" for a tree that was clean.
+    from delfin.utils import get_git_commit_info as _git_commit
+    commit = _git_commit() or ""
+
     try:
         measured = measure(tasks, model=model, repeats=args.repeats,
                            backend=args.backend, provider=provider,
@@ -347,7 +359,7 @@ def run(args: argparse.Namespace, *,
 
     record = build_record(tasks, measured, model=model, repeats=args.repeats,
                           provider=provider, backend=args.backend,
-                          dry_run=bool(args.dry_run))
+                          dry_run=bool(args.dry_run), commit=commit)
     out = Path(args.out) if args.out else Path(
         f"office_rate_{model}-"
         f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}.json")
