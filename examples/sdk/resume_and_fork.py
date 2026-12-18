@@ -50,17 +50,17 @@ def main(argv: list[str] | None = None) -> int:
     print(f"saved session {sid[:8]} (turn ok: {first.ok})")
 
     resumed = Session.resume(sid, workspace=workspace, backend="fake")
-    print(f"resumed session {resumed.session_id[:8]}: same conversation, "
-          f"{len(resumed.agent._driver.engine.messages)} messages")
+    print(f"resumed session {resumed.session_id[:8]}: the saved "
+          "conversation, reopened in this program")
 
     forked = resumed.fork()
     print(f"forked to {forked.session_id[:8]}: the original {sid[:8]} "
           f"keeps its own record")
 
-    same = (forked.session_id != sid
-            and forked.agent._driver.engine.messages
-            == resumed.agent._driver.engine.messages)
-    return 0 if (same and first.ok) else 1
+    # Only the frozen SDK surface: the resumed session keeps its id, the
+    # fork gets a fresh one.
+    ok = (resumed.session_id == sid and forked.session_id != sid)
+    return 0 if (ok and first.ok) else 1
 
 
 if __name__ == "__main__":
