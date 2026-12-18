@@ -1,0 +1,68 @@
+diff --git a/delfin/agent/api_client.py b/delfin/agent/api_client.py
+index 3c838673b..edc5fec84 100644
+--- a/delfin/agent/api_client.py
++++ b/delfin/agent/api_client.py
+@@ -23438,8 +23438,14 @@ class _DocToolExecutor:
+         # the client's independence choice (model_capabilities). Tests and
+         # direct drivers leave perms unset and fall back to a single model
+         # (no confirmation) -- the old behaviour.
+-        _primary = str(getattr(perms, "classifier_model", None)
+-                       or cfg.get("model") or _ac.DEFAULT_MODEL)
++        # An EMPTY ``classifier_model`` is the resolver saying NO independent
++        # judge exists (only the actor's family is served): the question is
++        # asked, not allowed on the actor's own family. Tests and direct
++        # drivers leave the attribute UNSET (None), which keeps the single
++        # configured default.
++        _set = getattr(perms, "classifier_model", None)
++        _primary = (str(_set) if _set is not None
++                    else str(cfg.get("model") or _ac.DEFAULT_MODEL))
+         _confirm = tuple(getattr(perms, "classifier_confirm_models", None)
+                          or ())
+         # A confirm slot identical to the primary is not a second opinion:
+@@ -23561,6 +23567,16 @@ class _DocToolExecutor:
+                 # A screened verdict is not a model's opinion: it is a
+                 # deterministic allow (or a user rule), so no second-family
+                 # confirmation is owed for it.
++            elif not _primary:
++                # The resolver found no independent judge (only the actor's
++                # family is served): ask the person, record the outage, and
++                # never fall back to the configured model, which would be the
++                # actor's own family by construction.
++                decision = "ask" if can_ask else "refuse"
++                reason = ("no independent judge is served beside the actor's "
++                          "family, so the action is asked, not allowed on one "
++                          "family.")
++                failed.append("no-independent-judge")
+             else:
+                 verdict = _ac.judge(
+                     action, context, model=_ask, runner=_bounded,
+@@ -34700,7 +34716,7 @@ class OpenAIClient(_BaseClient):
+         resp = self.client.with_options(
+             timeout=_classifier_timeout_s(), max_retries=0,
+         ).chat.completions.create(
+-            model=wire or self.model,
++            model=wire,
+             messages=[{"role": "user", "content": prompt}],
+             max_tokens=budget, stream=False)
+         choice = resp.choices[0]
+@@ -34723,11 +34739,6 @@ class OpenAIClient(_BaseClient):
+         watcher as down. Any other empty reply is returned as it is.
+         """
+         wire = str(model or "")
+-        if wire.startswith("kit.") and getattr(self, "_provider", "") != "kit":
+-            # The configured classifier model lives on the KIT proxy; a
+-            # session on another backend asks its own model instead of
+-            # failing on every action.
+-            wire = self.model
+         t0 = time.monotonic()
+         outcome = "error"
+         try:
+@@ -34809,7 +34820,7 @@ class OpenAIClient(_BaseClient):
+                 permissions.classifier_confirm_models = (
+                     _mc.classifier_confirmation(
+                         served=served, primary=primary,
+-                        cfg_model=cfg_model))
++                        cfg_model=cfg_model, session_model=model))
+         except Exception:
+             # A roster that could not be asked leaves the configured default:
+             # the old behaviour, never a missing classifier.
