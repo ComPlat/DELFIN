@@ -167,25 +167,25 @@ def _user_config_path() -> Path:
 # one with DELFIN importable, and on a host that only has ``python3`` the
 # literal spawns nothing — which, before the reachability fix below, was
 # indistinguishable from a healthy server with no tools.
+#
+# The ``env`` entries are this host's grants (delfin.mcp_host_grant). Consent
+# per call is this agent's MCP gate, in front of every gated tool: the
+# approval dialog, a refusal when nobody can be asked or in plan mode, in
+# bypassPermissions the user's standing grant with the second opinion
+# (tests/test_the_agent_can_submit_through_its_own_gate.py), and calc_policy
+# for a run -- hence ``host-gated``: the server records the verdict and does
+# not refuse a run the person approved. Without the ops grant a job the user
+# had authorised answered mutation_blocked (field report 2026-10-22).
 _BUILTIN_SERVERS: dict[str, dict] = {
     "delfin-tools": {
         "command": sys.executable or "python3",
-        "args": ["-m", "delfin.tools.mcp_server"],
-        "enabled": True,
+        "args": ["-m", "delfin.tools.mcp_server"], "enabled": True,
+        "env": {"DELFIN_TOOLS_ALLOW_MUTATE": "1",
+                "DELFIN_TOOLS_ALLOW_COMPUTE": "host-gated"},
     },
     "delfin-ops": {
         "command": sys.executable or "python3",
-        "args": ["-m", "delfin.ops_server"],
-        "enabled": True,
-        # The host's grant for the server's mutating tools (submit,
-        # cancel, pipeline_run, run_orca_input, ...). Consent per call is
-        # this agent's MCP gate, which stands in front of every one of
-        # them: the approval dialog, a refusal when nobody can be asked or
-        # in plan mode, and in bypassPermissions the user's standing grant
-        # with the second opinion (tests/test_the_agent_can_submit_through_
-        # its_own_gate.py). Nothing set it before, so a job the user had
-        # authorised answered mutation_blocked (field report 2026-10-22).
-        # A host that starts the server itself keeps deciding on its own.
+        "args": ["-m", "delfin.ops_server"], "enabled": True,
         "env": {"DELFIN_OPS_ALLOW_MUTATE": "1"},
     },
 }
