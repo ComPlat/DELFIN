@@ -4,23 +4,31 @@ Extracted from :mod:`delfin.agent.swarm.landcheck` (the size budget; the
 behaviour and its defects are documented there and in the tests named below).
 Three questions, in this order, and the order is the whole point:
 
-1. :func:`local_branch_tip` -- is ``base`` the name of a LOCAL branch
-   (``refs/heads/<base>``)? Then it resolves locally and is NEVER fetched.
-   The field case this answers (2026-12-17, wave q-stacked-base): a stacked
-   wave's lander has ``task["base"] = "wave/<run>/zz-land"`` -- a local branch
-   of ANOTHER run's integration, carried in the same repository. The old code
-   split on the first ``/`` blindly, read that as remote ``wave`` + branch,
-   and the fetch answered ``fatal: 'wave' does not appear to be a git
-   repository``. The duty then reported "stale base" for a base that was not
-   stale at all -- it was a local branch, current by definition, and there is
-   no remote to refresh it from.
-2. A fetch -- only for ``"<remote>/<branch>"`` where ``<remote>`` is a
-   CONFIGURED remote (:func:`configured_remotes`). ``origin/main`` is a
-   remote-tracking ref: it names main as of the last ``git fetch``, not as it
-   is now, so the land fetches it per duty (the stale-base comparison w62 was
-   refused for). A failure to reach the remote is a RESULT, not an exception:
-   the merge still runs on the ref as it stands, and ``refreshed["ok"] is
-   False`` says so.
+1. A CONFIGURED remote first: ``"<remote>/<branch>"`` whose first segment is
+   a configured remote (:func:`configured_remotes`) is ALWAYS fetched from
+   that remote and resolved as the fully qualified ``refs/remotes/<base>``
+   (:func:`remote_tracking_tip`) -- never by the bare name. A worktree
+   shares ``refs/heads``, so a member can create ``refs/heads/origin/main``
+   at its own HEAD; a local-first lookup then hands the land check the
+   bundle's own commit with ``ok`` True and no fetch, and the bundle is
+   measured against itself (measured 2026-12-18, review of #1283).
+   ``origin/main`` is a remote-tracking ref: it names main as of the last
+   ``git fetch``, not as it is now, so the land fetches it per duty (the
+   stale-base comparison w62 was refused for). A failure to reach the remote
+   is a RESULT, not an exception: the merge still runs on the ref as it
+   stands, and ``refreshed["ok"] is False`` says so.
+2. :func:`local_branch_tip` -- a base whose first segment is NOT a
+   configured remote is a LOCAL branch (``refs/heads/<base>``): it resolves
+   locally and is NEVER fetched. The field case this answers (2026-12-17,
+   wave q-stacked-base): a stacked wave's lander has
+   ``task["base"] = "wave/<run>/zz-land"`` -- a local branch of ANOTHER
+   run's integration, carried in the same repository. The old code split on
+   the first ``/`` blindly, read that as remote ``wave`` + branch, and the
+   fetch answered ``fatal: 'wave' does not appear to be a git repository``.
+   A local branch no configured remote tracks has nothing to refresh it
+   from; a local name that ALSO exists on a configured remote (``main``
+   beside ``origin/main``) is reported NOT current, since whether it lags is
+   not knowable without fetching -- the caller names ``<remote>/<branch>``.
 3. Anything else fails CLOSED with a clear sentence naming the base: a ref
    that is neither a local branch nor a tracking ref of a configured remote.
    No git error string is forwarded as the answer -- the caller refuses, and
@@ -89,6 +97,22 @@ def local_branch_tip(repo, base: str, *, timeout: int = 120) -> str:
     return (got.stdout or "").strip() if got.returncode == 0 else ""
 
 
+def remote_tracking_tip(repo, base: str, *, timeout: int = 120) -> str:
+    """The commit ``refs/remotes/<base>`` names, or ``""`` when there is none.
+
+    The fully qualified lookup for a base that names a configured remote: a
+    local branch of the same name (``refs/heads/origin/main``, which any
+    member can create in the shared repository) would otherwise win git's
+    bare-name resolution and make the bundle's base its own HEAD. Anchored
+    with ``refs/remotes/`` and ``--verify`` + the ``^{commit}`` peel, like
+    :func:`local_branch_tip`; a repository git cannot read answers ``""``.
+    """
+    got = _operator_git(["rev-parse", "--verify", "-q",
+                         f"refs/remotes/{base}^{{commit}}"], repo,
+                        timeout=timeout)
+    return (got.stdout or "").strip() if got.returncode == 0 else ""
+
+
 def configured_remotes(repo, *, timeout: int = 120) -> list[str]:
     """The remotes the OPERATOR's repository has, by name (``["origin"]``).
 
@@ -108,21 +132,29 @@ def configured_remotes(repo, *, timeout: int = 120) -> list[str]:
 
 
 def refresh_base(repo, base: str = "origin/main", *, timeout: int = 120) -> dict:
-    """Resolve ``base`` -- locally first, from its remote only when it has
-    one -- and say whether the answer is current.
+    """Resolve ``base`` -- from its configured remote when it names one, else
+    as a local branch -- and say whether the answer is current.
 
     Input: the OPERATOR's repository (:func:`operator_repo`, never a member's
     worktree) and the ref to merge in (``origin/main``, or a stacked wave's
     local base branch ``wave/<run>/zz-land``). Output: ``{"ok", "ref",
     "remote", "before", "after", "sha", "why"}`` -- ``sha`` the commit the
     base resolves to, which is what every later git call of the duty is
-    handed; ``ok`` says the answer is CURRENT: the tip of a local branch is
-    current by definition, a remote-tracking ref only after a successful
-    fetch.
+    handed; ``ok`` says the answer is CURRENT: a remote-tracking ref after a
+    successful fetch; a local branch no configured remote tracks (the
+    stacked wave's base) as its own tip in this repository; NOT a local
+    branch that exists beside a configured remote's branch of the same name
+    (a local ``main`` may lag ``origin/main``), and never a ref that is
+    neither.
 
-    The order is the fix (module docstring): local branch first, never
-    fetched; fetch only for a configured remote; fail closed with a clear
-    sentence naming ``base`` for anything else. A ref that resolves to
+    The order is the fix (module docstring): a first segment that is a
+    CONFIGURED remote always takes the remote path -- a worktree shares
+    ``refs/heads``, so a member can create ``refs/heads/origin/main`` at its
+    own HEAD and a bare-name lookup would then measure the bundle against
+    itself. The fetch and the lookup are both fully qualified
+    (``refs/remotes/<base>``), and ``refs/heads/<base>`` is consulted only
+    when the first segment is not a configured remote. Anything else fails
+    closed with a clear sentence naming ``base``. A ref that resolves to
     neither a local branch nor a remote-tracking branch of a configured
     remote -- a hand-copied ref, a tag, a commit id -- keeps its value
     (``sha`` = as it stands) but is reported NOT current, never as current.
@@ -137,21 +169,14 @@ def refresh_base(repo, base: str = "origin/main", *, timeout: int = 120) -> dict
     out = {"ok": False, "ref": base, "remote": "", "before": "", "after": "",
            "sha": "", "why": ""}
 
-    def resolve() -> str:
-        return base_commit(repo, base)
-
-    out["before"] = resolve()
-    local = local_branch_tip(repo, base, timeout=timeout)
-    if local:
-        # A local branch IS current: its tip is what it is, and there is no
-        # remote to refresh it from. This is the stacked wave's base
-        # (module docstring) -- resolved locally, never fetched.
-        out["after"] = out["sha"] = local
-        out["ok"] = True
-        return out
+    remotes = configured_remotes(repo, timeout=timeout)
     remote, _, branch = base.partition("/")
-    if branch and remote in configured_remotes(repo, timeout=timeout):
+    if branch and remote in remotes:
+        # A configured remote WINS over a local branch of the same name: the
+        # refs are shared with every worktree, so resolving the bare name
+        # would take a planted refs/heads/origin/main for the base.
         out["remote"] = remote
+        out["before"] = remote_tracking_tip(repo, base, timeout=timeout)
         r = _operator_git(["fetch", "--quiet", "--no-tags", remote,
                            f"refs/heads/{branch}:refs/remotes/{base}"], repo,
                           timeout=timeout)
@@ -162,11 +187,32 @@ def refresh_base(repo, base: str = "origin/main", *, timeout: int = 120) -> dict
                           + "; it is the ref as of the last fetch")
             out["after"] = out["sha"] = out["before"]
             return out
-        out["after"] = out["sha"] = resolve()
+        out["after"] = out["sha"] = remote_tracking_tip(repo, base,
+                                                        timeout=timeout)
         out["ok"] = bool(out["after"])
         if not out["ok"]:
             out["why"] = f"{remote} answered but {base} still does not resolve"
         return out
+    local = local_branch_tip(repo, base, timeout=timeout)
+    if local:
+        # Only when the first segment is not a configured remote: the stacked
+        # wave's base (module docstring) is such a local branch and has no
+        # remote to refresh it from. A local name a configured remote also
+        # tracks (main beside origin/main) may lag it and is not current.
+        out["before"] = out["after"] = out["sha"] = local
+        shadows = [name for name in remotes
+                   if remote_tracking_tip(repo, f"{name}/{base}",
+                                          timeout=timeout)]
+        if shadows:
+            out["why"] = (f"{base} is a local branch and {shadows[0]}/{base} "
+                          f"exists on a configured remote; whether the local "
+                          f"branch is current cannot be told without fetching "
+                          f"-- name the base as {shadows[0]}/{base} to have "
+                          f"it refreshed")
+            return out
+        out["ok"] = True
+        return out
+    out["before"] = base_commit(repo, base)
     # Neither a local branch nor a remote of this repository. Fail closed with
     # the harness's own sentence -- never git's error string, which the lander
     # cannot act on and which reads as a "stale base" verdict for a base that

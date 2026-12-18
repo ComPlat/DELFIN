@@ -9,12 +9,14 @@ be a git repository``. The duty then reported ``stale base: the base could
 not be refreshed from wave (...)`` for a base that was not stale at all: a
 local branch is current by definition and has no remote to refresh it from.
 
-What the branch does (``delfin/agent/swarm/base_ref.py``): the resolution
-order is local branch first -- ``refs/heads/<base>`` exists, so it resolves
-locally and is NEVER fetched -- then a fetch, only for
-``"<remote>/<branch>"`` whose first segment is a configured remote, then a
-fail-closed refusal that names the base in the harness's own words; no git
-error string is forwarded as the answer.
+What the branch does (``delfin/agent/swarm/base_ref.py``): a base whose
+first segment is a CONFIGURED remote always takes the remote path -- fetch,
+then resolve the fully qualified ``refs/remotes/<base>``, never the bare
+name, because worktrees share ``refs/heads`` and a member can plant
+``refs/heads/origin/main`` at its own HEAD -- otherwise the name is a local
+branch (``refs/heads/<base>``) and is NEVER fetched, then a fail-closed
+refusal names the base in the harness's own words; no git error string is
+forwarded as the answer.
 
 The tests drive the duty the land stage runs: ``landcheck.run`` (what the
 detached duty process reaches through ``landcheck.main``) over a planted
@@ -152,19 +154,21 @@ def test_a_stacked_wave_lands_on_its_local_base(repo):
     assert not [f for f in got["findings"] if "does not appear" in f], got["findings"]
 
 
-def test_the_local_base_is_never_fetched_even_when_a_wave_remote_exists(repo):
-    """A base that names a local branch resolves locally even if a remote
-    with the first segment's name IS configured -- the rule is "local first,
-    NEVER fetched", not "fetch failed differently".
+def test_a_configured_remote_wins_over_a_same_named_local_branch(repo):
+    """When the first segment of the base names a CONFIGURED remote, that
+    remote wins over a local branch of the same name, and the result is the
+    fully qualified ``refs/remotes/<base>`` -- never the bare name.
 
     Failing input: a remote ``wave`` configured on the harness repository,
-    holding ``x/zz-land`` AHEAD of the local branch. On the base tree the
-    fetch for the base runs against it and fails or rewrites the base's
-    identity -- either way ``refreshed["remote"]`` reads ``wave``, never the
-    empty string that says "resolved locally", so the assertion on
-    ``refreshed`` fails there. After: the local branch answers first and the
-    fetch NEVER runs: ``remote`` is empty and no remote-tracking ref is
-    created.
+    holding ``x/zz-land`` AHEAD of the local branch ``wave/x/zz-land``, and
+    a base spelled ``wave/x/zz-land``. On the base tree the fetch runs from
+    ``wave`` but the bare ``rev-parse`` prefers ``refs/heads/`` (git's
+    ambiguity order: refs/heads before refs/remotes), so the base resolves
+    to the LOCAL branch's tip while the remote says otherwise; and a
+    local-first lookup would skip the fetch altogether. After: ``remote``
+    is ``wave``, the sha IS the remote's tip, the tracking ref
+    ``refs/remotes/wave/x/zz-land`` is the remote's tip, and the local
+    branch is untouched.
     """
     ahead = repo["root"] / "wave-remote.git"
     _git("clone", "-q", "--bare", str(repo["wt"]), str(ahead), cwd=repo["root"])
@@ -181,18 +185,73 @@ def test_the_local_base_is_never_fetched_even_when_a_wave_remote_exists(repo):
     remote_tip = _git("rev-parse", "refs/heads/x/zz-land", cwd=other)
     assert local_tip != remote_tip, "the fixture must make the two differ"
     got = _run(repo["wt"], "wave/x/zz-land")
-    assert got["base_sha"] == local_tip, (
-        "a local branch base was fetched away to a remote's tip: "
-        f"{got['base_sha']} != {local_tip} (remote has {remote_tip})")
+    assert got["base_sha"] == remote_tip, (
+        "the base resolved to the local branch, not the configured remote's "
+        f"tip: {got['base_sha']} (local {local_tip}, remote {remote_tip})")
     refreshed = got["merged"].get("refreshed") or {}
     assert refreshed.get("ok") is True and refreshed.get("why") == "", refreshed
-    assert refreshed.get("remote") == "", refreshed
-    track = subprocess.run(["git", "rev-parse", "--verify", "-q",
-                            "refs/remotes/wave/x/zz-land"],
-                           cwd=str(repo["wt"]), capture_output=True, text=True)
-    assert track.returncode != 0, (
-        "the duty fetched a remote for a base that names a local branch: "
-        f"{track.stdout.strip()} was created")
+    assert refreshed.get("remote") == "wave", refreshed
+    track = _git("rev-parse", "--verify", "-q", "refs/remotes/wave/x/zz-land",
+                 cwd=repo["wt"])
+    assert track == remote_tip, track
+    assert _git("rev-parse", "refs/heads/wave/x/zz-land",
+                cwd=repo["wt"]) == local_tip
+
+
+def test_a_planted_local_branch_cannot_stand_in_for_the_configured_remote(repo):
+    """A worktree shares ``refs/heads`` with the operator: a member that
+    plants ``refs/heads/origin/main`` at its own HEAD must not turn the
+    bundle's base into the bundle's own commit.
+
+    Failing input: ``git branch origin/main <bundle HEAD>`` in the shared
+    repository, then the base ``origin/main``. A local-first lookup returns
+    the planted branch tip with ``ok`` True and ``remote`` empty, so the
+    duty compares the bundle with itself (every test green, no fetch). After:
+    ``origin/main`` takes the configured remote's path, the sha is origin's
+    own main tip, and the duty's ``base_sha`` is that tip.
+    """
+    origin_tip = _git("rev-parse", "refs/remotes/origin/main", cwd=repo["wt"])
+    planted_tip = _git("rev-parse", "HEAD", cwd=repo["wt"])
+    assert origin_tip != planted_tip, "the fixture must make the two differ"
+    _git("branch", "origin/main", "HEAD", cwd=repo["wt"])
+    assert _git("rev-parse", "refs/heads/origin/main", cwd=repo["wt"]) == planted_tip
+    refreshed = landcheck.refresh_base(repo["wt"], "origin/main")
+    assert refreshed["ok"] is True, refreshed
+    assert refreshed["remote"] == "origin", refreshed
+    assert refreshed["sha"] == origin_tip, (
+        "the planted local branch became the base: "
+        f"{refreshed['sha']} is the bundle's HEAD, origin is {origin_tip}")
+    assert refreshed["why"] == "", refreshed
+    got = _run(repo["wt"], "origin/main")
+    assert got["base_sha"] == origin_tip, got["base_sha"]
+    assert (got["merged"].get("refreshed") or {}).get("sha") == origin_tip
+
+
+def test_a_local_name_shadowed_by_a_configured_remote_is_not_called_current(repo):
+    """A slash-less local name that a configured remote also tracks is NOT
+    current: local ``main`` may lag ``origin/main``, and calling it current
+    by definition would hide that.
+
+    Failing input: the base ``main`` beside ``refs/remotes/origin/main``. A
+    local-first lookup answers ``ok`` True with a blank ``why``; the old
+    base tree answers ``ok`` False but with its own "names no
+    remote-tracking branch" sentence that never names ``origin/main``. After:
+    ``ok`` is False, the sha is the local branch's own tip, the duty reports
+    a stale-base finding, and the sentence names ``origin/main`` and says the
+    question cannot be told without fetching.
+    """
+    local_tip = _git("rev-parse", "refs/heads/main", cwd=repo["wt"])
+    assert _git("rev-parse", "--verify", "-q", "refs/remotes/origin/main",
+                cwd=repo["wt"]), "the fixture must have origin/main tracking"
+    refreshed = landcheck.refresh_base(repo["wt"], "main")
+    assert refreshed["ok"] is False, refreshed
+    assert refreshed["sha"] == local_tip, refreshed
+    assert "origin/main" in refreshed["why"], refreshed
+    assert "cannot be told without fetching" in refreshed["why"], refreshed
+    got = _run(repo["wt"], "main")
+    assert got["base_sha"] == local_tip, got["base_sha"]
+    assert any("stale base" in f and "origin/main" in f
+               for f in got["findings"]), got["findings"]
 
 
 def test_origin_main_still_resolves_and_fetches(repo):
@@ -346,6 +405,10 @@ def test_base_ref_functions_resolve_local_and_remote_bases_directly(repo):
     assert base_ref.local_branch_tip(repo["wt"], "wave/x/zz-land") == tip
     assert base_ref.local_branch_tip(repo["wt"], "origin/main") == ""
     assert base_ref.local_branch_tip(repo["wt"], "no/such/base") == ""
+    assert base_ref.remote_tracking_tip(
+        repo["wt"], "origin/main") == _git("rev-parse", "refs/remotes/origin/main",
+                                            cwd=repo["wt"])
+    assert base_ref.remote_tracking_tip(repo["wt"], "wave/x/zz-land") == ""
     assert base_ref.configured_remotes(repo["wt"]) == ["origin"]
     assert landcheck.refresh_base is base_ref.refresh_base
     assert landcheck.base_commit is base_ref.base_commit
