@@ -204,6 +204,23 @@ def test_a_missing_artifact_verdict_classifies_as_artifact_missing(
         f"got {row['failure_classes']!r}")
 
 
+def test_an_unreadable_artifact_verdict_classifies_as_unreadable(
+        redirected_store, tmp_path, capsys, monkeypatch):
+    """The accept script's "unreadable" verdict classifies as
+    artifact_unreadable (and 'not an object' too), never 'other'."""
+    from delfin.agent.longhorizon import baseline
+    runs_root = _runs_dir(tmp_path, [(EASY, {})] * 3)
+    monkeypatch.setattr(baseline, "_grade_fn",
+                        lambda: (lambda folder: (
+                            False, "metrics file unreadable: bad json")))
+    out_json = tmp_path / "b.json"
+    rc = baseline.main([str(runs_root), "--json", str(out_json)])
+    assert rc == 0, capsys.readouterr().out
+    row = json.loads(out_json.read_text("utf-8"))["rows"][0]
+    assert row["failure_classes"] == ["artifact_unreadable"], (
+        f"got {row['failure_classes']!r}")
+
+
 def test_two_repeats_do_not_make_a_row(redirected_store, tmp_path, capsys):
     """The docs' adoption rule needs 3 repeats; 2 usable runs must NOT
     become a row — exit 1, the table stays _pending_, and the skip names
