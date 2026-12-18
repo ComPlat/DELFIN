@@ -591,6 +591,7 @@ export interface SwarmTriageAnswerParams {
   "answer": string
 }
 export interface SwarmMessageParams {
+  "run": string
   "to": string
   "text": string
 }
@@ -832,7 +833,9 @@ export interface SwarmTriageAnswerResult {
 }
 export interface SwarmMessageResult {
   "sent": boolean
-  "to": string
+  "run": string
+  "id": string
+  "queued"?: boolean | null
 }
 export interface SwarmPrcheckResult {
   "pr"?: number | null

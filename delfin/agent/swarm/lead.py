@@ -102,12 +102,30 @@ def request_swarm_start(spec: dict[str, Any], *,
                 "refused": str(exc)}
 
 
-def swarm_message(member: str, text: str, *, from_key: str = "lead") -> dict:
-    """Send a plain partner message to one member (read-only in the
-    permission sense: it goes through session_messages, not a shell)."""
-    from .. import session_messages as _sm
-    _sm.send(member, text, from_key=from_key)
-    return {"sent": True, "to": member}
+def swarm_message(member: str, text: str, *, run: str = "",
+                  from_key: str = "lead") -> dict:
+    """Steer ONE member of a wave, addressed by its full ``(run, member)``.
+
+    ``run`` is required: a member id alone is not an address, because the
+    same id exists in every run that composes it, and the presence key a
+    bare id used to be written to is a lossy filename (see
+    ``swarm/notes.py``). The note goes through ``notes.note`` -- the one
+    place that resolves the pair and delivers along the path a wave member
+    actually reads. A target that does not resolve is refused with the
+    reason and ``sent`` is False; nothing is left in any mailbox.
+
+    Without a run this returns the refusal rather than raising, because the
+    lead session reads its tools' answers as data (an exception there would
+    read as a broken tool, not as "name the run").
+    """
+    from . import notes as _notes
+    try:
+        return _notes.note(run, member, text)
+    except (ValueError, RuntimeError) as exc:
+        # NoteRefused and a WaveError from the resolution or the launch are
+        # both refusals with a reason, answered as data.
+        return {"sent": False, "to": str(member or ""), "run": str(run or ""),
+                "refused": str(exc)}
 
 
 def swarm_triage_list(queue: list[dict[str, Any]]) -> list[dict]:
