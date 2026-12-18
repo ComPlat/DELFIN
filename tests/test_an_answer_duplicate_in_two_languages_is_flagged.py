@@ -106,3 +106,22 @@ def test_a_purely_german_answer_to_an_english_question_is_flagged():
 def test_a_monolingual_answer_in_the_users_language_is_left_alone():
     en = ANSWER_DUPLICATED.split("\n\n")[1]
     assert vg.scan_for_language_mismatch(en, QUESTION_EN) == ""
+
+
+# --- the shape guard's defensive branches ---------------------------------
+
+# Two blocks: a German one with a verdict, and a short neutral one with no
+# verdict.  That is not the duplicated-translation shape (both languages
+# must hold a substantial share and each block must carry a verdict).
+PARTIAL_BILINGUAL = (
+    "Die Rechnung Molekuel Orbital Energie Uebergang Bereich Tabelle Wert "
+    "gut ist und der\n\n"
+    "the gap of the table is here"
+)
+
+
+def test_a_two_block_answer_with_one_neutral_block_is_not_flagged():
+    """A block verdict set other than exactly {de, en} is not the shape."""
+    assert vg.detect_language(PARTIAL_BILINGUAL) == ""
+    assert vg.scan_for_language_mismatch(PARTIAL_BILINGUAL, QUESTION_EN) == ""
+    assert vg._is_duplicated_translation(PARTIAL_BILINGUAL) is False
