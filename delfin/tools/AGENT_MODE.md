@@ -23,11 +23,16 @@ The agent "sees" the platform tools once `delfin-tools` is in its MCP config
 The `env` entries are the host's grants; no tool argument can set them.
 Without `DELFIN_TOOLS_ALLOW_MUTATE`, `register_module` and `save_application`
 are not listed and a call to them is refused. Without
-`DELFIN_TOOLS_ALLOW_COMPUTE`, `run_application` and `submit_application` are
-refused; with `1` they run only when `calc_policy.judge_application_run`
-admits them. (`host-gated` is for a host whose own per-call gate already asks
-a person and applies calc_policy, as DELFIN's agent does.) Every call to
-these four tools is written to `~/.delfin/audit.log`.
+`DELFIN_TOOLS_ALLOW_COMPUTE`, `run_application`, `submit_application` and
+`cancel_run` are refused; with `1` a run starts only when
+`calc_policy.judge_application_run` admits it. `inputs` may carry only the
+keys the application declares and the ones calc_policy judges (`smiles`,
+`charge`, `mult`); runner keys such as `work_dir`, `backend`, `slurm_time`,
+`maxcore` or `validate` are refused by name. (`host-gated` is for a host whose
+own per-call gate already asks a person and applies calc_policy, as DELFIN's
+agent does.) Every call to these five tools is written to
+`~/.delfin/audit.log`, best-effort: a failed write does not block the call and
+is reported as an `audit_write_failed` security event.
 
 ## 2. Tool inventory (over MCP)
 
