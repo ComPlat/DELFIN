@@ -375,3 +375,13 @@ test-only	forget_stackexchange_pause	delfin/agent/search_sources.py:1899
 # tests/test_a_public_source_receives_only_public_words.py, built from the
 # same tables, so it cannot drift from them. There is no row for it here
 # because there is no product symbol left to point at.
+
+# surfaces_by_name STAYS test-only, measured 2026-12-18 (wave wave/q-prompt-surface-golden). It maps a
+# surface name to its spec and its only callers are the three falsifier
+# cases in tests/test_the_built_prompt_surface_is_pinned_byte_for_byte.py
+# (edit one tool description, delete one prompt rule, add a volatile field),
+# which need the "repl" spec by name. The product iterates surface_specs()
+# directly (render_all, check_fixtures): mounting it would build a dict for
+# a lookup the product never makes. The helper arrived with the snapshot
+# module and is harmless here.
+test-only	surfaces_by_name	delfin/agent/prompt_surface.py:150
