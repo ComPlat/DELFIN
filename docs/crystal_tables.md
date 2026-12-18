@@ -153,12 +153,27 @@ Both keys are read from each crystal the way WEDDELL reads a crystal
 - 14 575 patterns.
 
 `delfin.crystaltables.ranking.load_ranking_table()` loads the table in use, and
-`order_key()` gives the R2 sort key of a frame: (-frequency, not clean, emitted
-index). A pattern without a row orders its frames as R1 (clean first, then
-emitted order); that fall-back is per system.
+`order_key()` gives the R2 sort key of a frame: (hard finding, -frequency, not
+clean, emitted index). Without a hard finding this is the evaluation's order. A
+pattern without a row orders its frames as R1 (clean first, then emitted
+order); that fall-back is per system.
 
-Nothing in MANTA or WEDDELL reads the ranking table yet. A selection stage that
-wants the R2 order calls the loader.
+The WEDDELL selection of the constructor funnel reads this table
+(`SELECTION_RANKING=CRYSTAL`, the default; docs/CONSTRUCTOR_FUNNEL.md):
+1. the table comes from `DELFIN_RANKING_TABLE`, else the folder's
+   `ranking/crystal_frequency.tsv`, else the shipped COD table; only with none
+   of them does the run fall back to `CLEAN`;
+2. the keys of the built frames come from `ranking_build.rk_frame_keys`, the
+   definition that reads the crystals of the table. The selection runs it in a
+   child process under the `paper_2026` judge configuration, so the run's own
+   environment is not touched;
+3. `SELECT/selection_report.json` records, under `crystal_ranking`:
+   - the table (origin, path, source, key version);
+   - its content checksum next to the shipped table's (`same_as_shipped`);
+   - the system's pattern and its row support;
+   - every frame's arrangement and crystal frequency.
+
+MANTA and WEDDELL themselves still read nothing of it.
 
 Measured on dev2k (family-disjoint held-out split, n = 748; first frame =
 crystal isomer):
