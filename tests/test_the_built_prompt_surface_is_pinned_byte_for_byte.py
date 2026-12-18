@@ -232,6 +232,31 @@ def test_adding_a_volatile_field_makes_the_snapshot_red():
     assert "2026-01-01T12:00:00Z" in with_stamp
 
 
+def test_check_reports_a_surface_that_cannot_render(monkeypatch, tmp_path):
+    """A surface whose render raises is reported as drift, never skipped.
+
+    The fail-closed claim covers the guard's own failure path: a render
+    that blows up must become a drift line naming the failure, not a
+    silent pass. Driven with a surface spec naming a preset that does not
+    exist — the REAL render path fails on it (build_subagent_prompt
+    refuses an unregistered preset); only the spec list is swapped.
+    """
+    from delfin.agent import prompt_surface as PS
+
+    def broken_specs():
+        return [PS.Surface(name="ghost", kind="preset",
+                           preset="no-such-preset")]
+
+    monkeypatch.setattr(PS, "surface_specs", broken_specs)
+    fixtures = tmp_path / "fixtures"
+    fixtures.mkdir()
+    problems = PS.check_fixtures(fixtures)
+    assert len(problems) == 1, (
+        f"a surface that cannot render must report drift, got {problems!r}")
+    assert "render failed" in problems[0]
+    assert "no-such-preset" in problems[0]
+
+
 # ---------------------------------------------------------------------------
 # the surfaces really are the four product surfaces
 # ---------------------------------------------------------------------------
