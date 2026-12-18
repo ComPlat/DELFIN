@@ -125,12 +125,12 @@ def verify_folder(root: Path) -> Tuple[int, Dict[str, object]]:
 
 # ------------------------------------------------------------------------------------------- manifest
 def _ct_delfin_commit() -> Optional[str]:
-    try:
-        r = subprocess.run(["git", "-C", str(_REPO), "rev-parse", "HEAD"], capture_output=True, text=True,
-                           timeout=10)
-        return r.stdout.strip() or None if r.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError):
+    """The commit of the DELFIN checkout this runs from (None for an installed package)."""
+    from delfin.agent import safe_git
+    if not safe_git.is_checkout(_REPO):
         return None
+    r = safe_git.run(["rev-parse", "HEAD"], _REPO, timeout=10)
+    return (r.stdout.strip() or None) if r.returncode == 0 else None
 
 
 def write_manifest(root: Path, source: str, csd_version: Optional[str], steps: Dict[str, object]) -> Path:
