@@ -903,9 +903,16 @@ def test_optimise_is_a_switch_that_can_be_turned_off(editor):
     assert "state['optimize_run'] = None" in handler, "off has to end the run"
     assert "should_stop=_stopped" in handler, "the run has to watch for it"
     apply_body = handler.split("def _apply")[1]
-    assert "switch.value = False" in apply_body, (
+    assert "_switch.land_then_lift(" in apply_body and "lift[0] = not carry_on" in apply_body, (
         "the switches have to release themselves when the work is over"
     )
+    from delfin.dashboard import editor_switch
+
+    class _Sw:
+        value, disabled = True, True
+    one, lift = _Sw(), [True]
+    editor_switch.land_then_lift(lambda: None, lift, (one,))
+    assert (one.value, one.disabled) == (False, False), "a finished run lifts its switch"
 # Real chemistry, and un-skipped by PR #70: it runs xtb and reads the
 # result, so it belongs in slow-tests.yml rather than the fast gate.
 # #70 moved it into the gate on the claim that it never consumed xtb
