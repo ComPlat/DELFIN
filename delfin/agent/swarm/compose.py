@@ -14,8 +14,8 @@ each stage exists because leaving it out cost something measured:
   lander      once the integrators are final: bundles the landing branches
               into ONE branch for ONE full CI run (a serial lander starves
               every other merger) and asks for the real runs of the whole;
-  reviewers   four, of ANOTHER family than the lander, read-only, each with
-              one focus -- behaviour, tests, safety, claims;
+  reviewers   five, of ANOTHER family than the lander, read-only, each with
+              one focus -- behaviour, tests, safety, claims, adversary;
   fixer       works through every confirmed finding on the lander's branch
               and writes the final pull-request text.
 
@@ -638,7 +638,7 @@ THE LANDING RULES -- each one is a landing that measured its absence:
         tasks.append({"id": "zz-fix", "base": f"wave/{land_ref}", "seconds": 14400, "turns": 200,
                       **m(fixer), "after": revs, "collect": [land_ref] + revs,
                       "brief": f"""FIXER of the bundle. Your worktree starts on the lander's branch
-(wave/{land_ref}). Four reviewers read it; their reports are in
+(wave/{land_ref}). Five reviewers read it; their reports are in
 scratch/arms/zz-rev-*/REVIEW.md, the lander's in scratch/arms/zz-land/.
 
 1. For every finding: confirm it yourself (run the command, read the
