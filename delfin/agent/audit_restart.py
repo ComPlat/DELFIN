@@ -34,7 +34,8 @@ closed, in what state, by whom and why. What it does not prove: that the
 closed logs are intact. They keep every problem they had (verify reports
 them for their own file), and the record repeats them. A restart is refused
 inside an agent session or a process a person did not start, without a
-reason, and when the active log is intact (unless ``--force``).
+reason, without the account key (an unsigned restart record proves
+nothing), and when the active log is intact (unless ``--force``).
 """
 from __future__ import annotations
 
@@ -144,6 +145,14 @@ def restart(reason: str, *, continues: Optional[str] = None,
     if why:
         raise RestartRefused(f"{why}; restarting the audit chain is a "
                              "person's act, run from their own terminal")
+    if _al._audit_key() is None:
+        # Unsigned, a restart record is one any process of the account can
+        # write: edit the log, restart, delete the closed log, and the new
+        # chain verifies intact. The signature is what makes it a record.
+        raise RestartRefused("the account key is not available here (the "
+                             "trust store is refused or unreadable), so the "
+                             "restart record could not be signed; fix the "
+                             "trust store first (`delfin-agent doctor`)")
     path = Path(log_path or _al._default_log_path())
     cont = Path(continues).expanduser() if continues else None
     if cont is not None:
