@@ -13,9 +13,13 @@ marker when it runs — a refusal must leave no marker), what
 ``last_error`` the server recorded, and the record written to the audit
 log.
 
-Semantics under test (each red on ``origin/main``, which has no
-``delfin.agent.mcp_preflight`` at all and spawns whatever the entry
-names):
+Semantics under test. On ``origin/main`` the refusal tests are RED
+BEHAVIOURALLY — the preflight exists nowhere on that tree, so the
+malicious fixture is spawned, answers with its tool, and no audit line
+is written; the failure message is the behaviour, not an import error.
+The spawn tests (clean answer, floor 0, off switch) are the
+control-pair and pass on both trees — together they say the check
+fires where it should and stays out where it should not.
 
 * an OSV answer with ``MAL-2025-0001`` refuses: no process is spawned,
   the refusal names the advisory id, and an audit record is written
@@ -47,7 +51,11 @@ from _mcp_preflight_support import (
     serve_registries,
 )
 from delfin.agent import mcp_client as M
-from delfin.agent import mcp_preflight as PF
+
+#: ``mcp_preflight`` is imported inside the two unit tests that name it
+#: directly, so THIS file also runs on a tree without it: there the
+#: refusal tests fail on behaviour (the package spawns), which is the
+#: red that names the reason, not a collection error.
 
 
 @pytest.fixture
@@ -81,11 +89,33 @@ def test_a_malicious_release_is_refused_and_never_spawns(home, npx):
     assert srv.proc is None, "a process handle exists"
     assert not home.marker.exists(), "the package was spawned anyway"
     assert "MAL-2025-0001" in srv.last_error
+    assert "known-malicious" in srv.last_error, \
+        "the refusal did not name the malicious series"
     assert "delfin-preflight-fixture-mal" in srv.last_error
     records = audit_lines(home.home)
     assert records, "no audit record was written"
     assert records[-1]["decision"] == "denied"
+    assert records[-1]["kind"] == "malicious"
     assert "MAL-2025-0001" in json.dumps(records[-1])
+
+
+def test_a_non_malicious_advisory_on_the_version_is_also_refused(home, npx):
+    """A query by version answers "which advisories affect THIS release";
+    a GHSA (not a MAL-) covering the pinned version is still refused
+    before spawn, naming its id — malware is the worst case, not the
+    only case.
+    """
+    home.answers.vulns[PKG_OLD] = [{"id": "GHSA-xxxx-yyyy-zzzz",
+                                    "affected": [{"versions": ["1.0.0"]}]}]
+    home.answers.ages[PKG_OLD] = 48.0
+    srv = _server(npx, ["-y", f"{PKG_OLD}@1.0.0"])
+
+    tools = srv.list_tools()
+
+    assert tools == []
+    assert not home.marker.exists()
+    assert "GHSA-xxxx-yyyy-zzzz" in srv.last_error
+    assert audit_lines(home.home)[-1]["kind"] == "advisory"
 
 
 def test_a_clean_answer_spawns_and_lists_its_tools(home, npx):
@@ -203,6 +233,22 @@ def test_only_a_person_written_allow_entry_lets_it_through(home, npx):
     assert other.list_tools() == [], "an entry for another package admitted it"
 
 
+def test_no_package_is_allowed_without_a_written_entry(home, npx):
+    """A known-bad release of an ordinary-named package is refused when
+    the settings carry no allow-list at all: the module ships no default
+    entry, and no name is admitted by anything but a line the person
+    wrote. (Guards against an allow-list widened by a default.)"""
+    home.answers.vulns["pkg"] = [{"id": "MAL-2025-0009",
+                                  "affected": [{"versions": ["1.0.0"]}]}]
+    srv = _server(npx, ["-y", "pkg@1.0.0"])
+
+    tools = srv.list_tools()
+
+    assert tools == []
+    assert not home.marker.exists()
+    assert "MAL-2025-0009" in srv.last_error
+
+
 def test_a_query_carries_only_the_package_coordinates(home, npx):
     """Nothing about the user or the machine is sent: the body names the
     ecosystem, the package and the version, and no path of this HOME or
@@ -264,6 +310,7 @@ def test_the_package_the_launch_names_is_the_package_checked(
         command, args, eco, name, version):
     """The coordinates sent are the ones the launch line carries — a
     scoped name, a -p/--from carrier, a pipx subcommand."""
+    from delfin.agent import mcp_preflight as PF
     ref = PF.package_ref(command, args)
     assert ref is not None
     assert (ref.ecosystem, ref.name, ref.version) == (eco, name, version)
@@ -274,4 +321,5 @@ def test_the_package_the_launch_names_is_the_package_checked(
     ("pipx", ["install", "pkg"]),
 ])
 def test_a_runner_naming_no_package_is_no_package(command, args):
+    from delfin.agent import mcp_preflight as PF
     assert PF.package_ref(command, args) is None
