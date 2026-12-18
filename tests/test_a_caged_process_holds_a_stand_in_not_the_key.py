@@ -33,7 +33,7 @@ import pytest
 from delfin.agent import api_client as A
 from delfin.agent import egress_proxy as EP
 
-HONEY = "sk-honey-9f2c41d7b0e54a8f-not-a-real-key"  # planted, never real
+HONEY = "sk-honey-9f2c41d7b0e54a8f-not-a-real-key"  # planted, never real  # secret-guard: allow (synthetic honeytoken, never a real key)
 API_HOST = "api.acme.test"
 OTHER_HOST = "evil.example"
 
@@ -236,7 +236,7 @@ def test_an_unregistered_standin_lookalike_is_refused(proxy_env):
     s.sendall(f"GET http://{API_HOST}/v1/ping HTTP/1.1\r\n"
               f"Host: {API_HOST}\r\n"
               f"Proxy-Authorization: Basic {authz}\r\n"
-              "Authorization: Bearer DELFIN_KEY_deadbeefcafe0000\r\n\r\n".encode())
+              "Authorization: Bearer DELFIN_KEY_deadbeefcafe0000\r\n\r\n".encode())  # secret-guard: allow (forged lookalike literal, never a real token)
     answer = s.recv(65536)
     s.close()
     assert answer.startswith(b"HTTP/1.1 403"), answer[:80]
