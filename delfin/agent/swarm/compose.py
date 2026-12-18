@@ -425,6 +425,19 @@ def _validate_packages(packages: Any) -> list[dict]:
     return packages
 
 
+def reviewer_focus(key: str) -> str:
+    """The focus text for reviewer role ``key``, from :data:`REVIEW_FOCUS`.
+
+    A key the wave does not run is a :class:`wave.WaveError`, so a
+    measurement cannot silently score a role that does not exist.
+    """
+    text = REVIEW_FOCUS.get(key)
+    if text is None:
+        raise wave.WaveError(f"no reviewer focus {key!r}; the wave runs "
+                             + ", ".join(sorted(REVIEW_FOCUS)))
+    return text
+
+
 def reviewer_brief(key: str, *, run: str, land_ref: str, base: str) -> str:
     """The brief a ``zz-rev-<key>`` reviewer is given, as ONE text.
 
@@ -434,16 +447,13 @@ def reviewer_brief(key: str, *, run: str, land_ref: str, base: str) -> str:
     text to a model answering a corpus case, so what it measures is the
     instruction the wave actually issues and not a description of it.
 
-    ``key`` selects the reviewer's focus from :data:`REVIEW_FOCUS`; ``base``
-    is the branch the bundle is reviewed against and the only thing filled
-    into that focus text. A key the wave does not run is a
-    :class:`wave.WaveError`, so a measurement cannot silently score a role
-    that does not exist.
+    ``key`` selects the reviewer's focus from :data:`REVIEW_FOCUS` through
+    :func:`reviewer_focus`; ``base`` is the branch the bundle is reviewed
+    against and the only thing filled into that focus text. A key the wave
+    does not run is a :class:`wave.WaveError`, so a measurement cannot
+    silently score a role that does not exist.
     """
-    text = REVIEW_FOCUS.get(key)
-    if text is None:
-        raise wave.WaveError(f"no reviewer focus {key!r}; the wave runs "
-                             + ", ".join(sorted(REVIEW_FOCUS)))
+    text = reviewer_focus(key)
     return f"""REVIEWER ({key}) of the bundle another model built.
 
 Your worktree is the lander's branch (wave/{land_ref}); its reports are in
