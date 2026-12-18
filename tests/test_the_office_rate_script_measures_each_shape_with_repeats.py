@@ -223,3 +223,107 @@ def test_the_python_m_route_runs_end_to_end(tmp_path):
     rec = json.loads(out.read_text(encoding="utf-8"))
     assert rec["model"] == "scripted-fake"
     assert rec["shapes"][FAIL_SHAPE]["per_run_success"] == [False]
+
+
+# --------------------------------------------------------------------------
+# the branches the land-stage mutation duty found unpinned
+# --------------------------------------------------------------------------
+
+def test_each_replicate_is_reported_as_it_lands(tmp_path, monkeypatch, capsys):
+    """``measure``'s ``_on_replicate`` calls the progress callback for every
+    replicate: without it the terminal prints no per-replicate line and a
+    long measurement looks hung."""
+    rc = _main(["--dry-run", "--repeats", "1", "--task", PASS_SHAPE,
+                "--out", str(tmp_path / "r.json")], monkeypatch)
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert f"[P] {PASS_SHAPE}" in out
+    assert "rep 1/1" in out
+
+
+def test_an_explicit_model_never_consults_the_configured_default(
+        tmp_path, monkeypatch):
+    """A ``--model`` on the command line wins before the settings fallback:
+    ``default_model`` must not be consulted at all."""
+    from delfin.agent import bench_office_rate as bor
+
+    def explode():
+        raise AssertionError("default_model consulted although --model was given")
+
+    monkeypatch.setattr(bor, "default_model", explode)
+    monkeypatch.setattr(bor, "measure", lambda *a, **k: {
+        "suite_pass_rate": 1.0, "suite_ci95": [0.0, 1.0],
+        "measured_attempts": 1,
+        "shapes": {PASS_SHAPE: {"n_samples": 1, "error": ""}}})
+    monkeypatch.chdir(ROOT)
+    rc = bor.main(["--model", "some-model", "--repeats", "3",
+                   "--task", PASS_SHAPE,
+                   "--out", str(tmp_path / "r.json")])
+    assert rc == 0
+
+
+def test_no_model_and_no_configured_default_is_a_refusal(tmp_path, monkeypatch,
+                                                         capsys):
+    """With settings naming no model and no flag, the run refuses with exit
+    2 and says so instead of measuring under an empty model."""
+    from delfin.agent import bench_office_rate as bor
+
+    monkeypatch.setattr(bor, "default_model", lambda: ("", ""))
+
+    def should_not_run(*a, **k):
+        raise AssertionError("measure ran with no model resolved")
+
+    monkeypatch.setattr(bor, "measure", should_not_run)
+    monkeypatch.chdir(ROOT)
+    rc = bor.main(["--repeats", "3", "--task", PASS_SHAPE,
+                   "--out", str(tmp_path / "r.json")])
+    assert rc == 2
+    assert "no model" in capsys.readouterr().err
+
+
+def test_the_floor_itself_is_not_a_below_floor_warning(tmp_path, monkeypatch,
+                                                       capsys):
+    """The warning is for fewer than MIN_REPEATS: exactly the floor is not a
+    warning."""
+    from delfin.agent import bench_office_rate as bor
+
+    assert bor.MIN_REPEATS == 3
+    monkeypatch.chdir(ROOT)
+    rc = bor.main(["--dry-run", "--repeats", str(bor.MIN_REPEATS),
+                   "--task", PASS_SHAPE, "--out", str(tmp_path / "r.json")])
+    assert rc == 0
+    assert "below the floor" not in capsys.readouterr().err
+
+
+def test_a_fixture_lock_refusal_names_itself_and_exits_three(tmp_path,
+                                                             monkeypatch,
+                                                             capsys):
+    """The fixture lock's refusal is a queue, not a crash: exit 3 with the
+    holder named on stderr."""
+    from delfin.agent import bench_office_rate as bor
+    from delfin.agent.benchmark_runner import BenchmarkRunInProgress
+
+    def locked(*a, **k):
+        raise BenchmarkRunInProgress("another run holds the fixtures (pid 123)")
+
+    monkeypatch.setattr(bor, "measure", locked)
+    monkeypatch.chdir(ROOT)
+    rc = bor.main(["--dry-run", "--repeats", "3", "--task", PASS_SHAPE,
+                   "--out", str(tmp_path / "r.json")])
+    assert rc == 3
+    assert "office-rate not started" in capsys.readouterr().err
+
+
+def test_any_other_error_is_not_swallowed(tmp_path, monkeypatch):
+    """An exception that is not the fixture lock propagates out of main()
+    instead of being turned into a bogus record."""
+    from delfin.agent import bench_office_rate as bor
+
+    def boom(*a, **k):
+        raise ValueError("boom")
+
+    monkeypatch.setattr(bor, "measure", boom)
+    monkeypatch.chdir(ROOT)
+    with pytest.raises(ValueError, match="boom"):
+        bor.main(["--dry-run", "--repeats", "3", "--task", PASS_SHAPE,
+                  "--out", str(tmp_path / "r.json")])
