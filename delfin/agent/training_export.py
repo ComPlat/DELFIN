@@ -167,12 +167,6 @@ class RedactionReport:
     emails: int = 0
     leaks: list[str] = field(default_factory=list)
 
-    def as_dict(self) -> dict:
-        return {"ok": self.ok, "reason": self.reason,
-                "credentials": self.credentials, "home_paths": self.home_paths,
-                "names": self.names, "emails": self.emails,
-                "leaks": self.leaks[:10]}
-
 
 def _walk_strings(value: Any, fn) -> Any:
     """Map every string inside a JSON-ish structure through ``fn``."""
@@ -410,7 +404,9 @@ def _landcheck_record_path(run: str, tid: str):
 
 
 def measured_outcome(session: dict, *, waves_root: "Path | str",
-                     turn_index: int = 0) -> "MeasuredOutcome | None":
+                     turn_index: int = 0,
+                     member: "tuple[str, str] | None" = None
+                     ) -> "MeasuredOutcome | None":
     """The measured outcome for one session, or None when nothing measured it.
 
     Two sources, both harness artifacts rather than the model's own text,
@@ -441,8 +437,8 @@ def measured_outcome(session: dict, *, waves_root: "Path | str",
         if rows and 0 <= turn_index < len(rows):
             if str(rows[turn_index].get("error") or "").strip():
                 return MeasuredOutcome("failure", "turn_metrics.error")
-    member = _member_for_workspace(str(session.get("workspace") or ""),
-                                   waves_root=waves_root)
+    member = member or _member_for_workspace(
+        str(session.get("workspace") or ""), waves_root=waves_root)
     if member:
         got = landtest_outcome(member[0], member[1], waves_root=waves_root)
         if got is not None:
@@ -693,11 +689,15 @@ def build_rows(record: dict, *,
     if slices is None:
         return rows, "unaligned"
     reasons: set[str] = set()
+    member = _member_for_workspace(str(record.get("workspace") or ""),
+                                   waves_root=waves_root)
+    src = ("sessions" if member is None
+           else f"swarm/{member[0]}/{member[1]}")
     for i, turn in enumerate(turns):
         if not _sequence_has_tools(turn):
             continue
         outcome = measured_outcome(record, waves_root=waves_root,
-                                   turn_index=i)
+                                   turn_index=i, member=member)
         if outcome is None:
             reasons.add("unlabelled")
             continue
@@ -753,7 +753,7 @@ def build_rows(record: dict, *,
                 "session_id": sid,
                 "model": model,
                 "licence": "",
-                "source": record.get("_train_source") or "sessions",
+                "source": src,
                 "turn_index": i,
                 "bench_task_id": bench,
                 "tokens_estimate": _tokens(messages),
@@ -879,8 +879,7 @@ def export_sessions(*, out_dir: "Path | str",
                     model_licences: "dict[str, str] | None" = None,
                     extra_names: "list[str] | None" = None,
                     exclude_task_ids: "list[str] | None" = None,
-                    waves_root: "Path | str" = "",
-                    verbose: bool = False) -> ExportReport:
+                    waves_root: "Path | str" = "") -> ExportReport:
     """Export labelled trajectories from this account's session store.
 
     ``sessions_root`` points at another store (a fixture, an archive copy);
@@ -923,17 +922,11 @@ def export_sessions(*, out_dir: "Path | str",
             if not _consent_ok(str(rec_path),
                                allowed_prefixes=allowed_prefixes):
                 report.refused_consent += 1
-                if verbose:
-                    print(f"refused (consent): {rec_path.name}")
                 continue
             bench = str(record.get("bench_task_id") or "")
             if bench and bench in banned:
                 report.dropped_bench += 1
-                if verbose:
-                    print(f"dropped (benchmark task {bench}): "
-                          f"{rec_path.name}")
                 continue
-            src = str(record.get("_train_source") or "sessions")
             sid = str(record.get("session_id") or rec_path.stem)
             trace_entries = _read_trace(sid, surface=rec_path.parent)
             counts = _turn_tool_counts(sid)
@@ -962,7 +955,7 @@ def export_sessions(*, out_dir: "Path | str",
                     continue
                 sink.write(json.dumps(red, ensure_ascii=False) + "\n")
                 report.rows_written += 1
-                report.sources.append(src)
+                report.sources.append(str(row["meta"]["source"]))
                 report.licences[licence] = report.licences.get(licence, 0) + 1
     card = report.card(out_path=str(rows_path), allow_file=str(allow_file),
                        schema_doc=ROW_SCHEMA_DOC)

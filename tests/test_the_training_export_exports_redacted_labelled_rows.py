@@ -236,6 +236,9 @@ def test_a_member_session_gets_the_land_stages_measured_verdict(tmp_path):
     assert len(rows) == 1, card
     assert rows[0]["label"]["outcome"] == "success"
     assert rows[0]["label"]["source"] == "landtest:run1/a1"
+    # The card's population: a member row is labelled with the run it
+    # came from, not merged into the plain sessions.
+    assert rows[0]["meta"]["source"] == "swarm/run1/a1"
 
 
 def test_a_source_without_an_allow_line_is_refused(tmp_path):
