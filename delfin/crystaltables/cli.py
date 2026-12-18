@@ -159,7 +159,8 @@ def _ct_inside_repo(p: Path) -> bool:
         p.resolve().relative_to(_REPO.resolve())
     except ValueError:
         return False
-    return (_REPO / ".git").exists()
+    from delfin.agent import safe_git
+    return safe_git.is_checkout(_REPO)
 
 
 def build_plan(a: argparse.Namespace) -> List[Tuple[str, List[str], Dict[str, str]]]:
