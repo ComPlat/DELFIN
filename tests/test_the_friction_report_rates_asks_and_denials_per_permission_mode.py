@@ -1,13 +1,19 @@
 """The friction report gives one number per permission mode: asks and
-denials per 100 tool calls, bucketed by kind.
+denials per 100 audited calls, bucketed by kind.
 
 The audit log is the only store that names the permission mode: the
 turn metrics' ``mode`` is the engine mode (solo / dashboard / ...). So
-the population of a rate is the audited tool calls of one permission
-mode in the window -- the same records ``actions`` counts, a dialog
-record not being a call -- and the numerator is the approval dialogs
-asked (``event: dialog``, by ``kind``) or the records whose decision is
-``denied`` (by the bucket key ``buckets`` already uses).
+the population of a rate is the audited calls of one permission mode in
+the window -- one record without an ``event``, one per ``apply_patch``
+call, a dialog record not being a call -- and the numerator is the
+approval dialogs asked (``event: dialog``, not the ``by: changed``
+record of an already-changed command, by ``kind``) or the records whose
+decision is ``denied`` (by the bucket key ``buckets`` already uses).
+
+A record whose ``mode`` is not one of the five permission modes (hook,
+trust, process_budget, auto_install, sandbox, mode-less undo) is still
+in ``actions``/``refusals_by_mode``/``buckets`` but is never a
+per-mode row.
 
 A mode with no call in the window has NO rate: ``None``, never 0.0.
 
@@ -213,3 +219,131 @@ def test_the_window_reports_the_log_files_it_read(synthetic_home, capsys):
     assert set(data) == set(friction_report.collect(since_s=7 * 86400))
     text = _cli_json(capsys, parse=False)
     assert "store is absent" not in text
+
+
+def test_one_call_per_apply_patch_and_no_row_for_a_non_permission_mode(
+        tmp_path, monkeypatch, capsys):
+    """The record shapes the product really writes, each once.
+
+    ``_audit_call`` writes one ``apply_patch`` record per touched file
+    (api_client.py:19241) and a ``bash_background`` launch record plus an
+    ``event: completed`` record (api_client.py:19289); hooks, workspace
+    trust, the process budget, cluster installs and the sandbox route
+    write their own ``mode`` (hook, trust, process_budget, auto_install,
+    firejail) and an undo record has none. Only a real permission-mode
+    row may appear in ``per_mode``, and each call counts once.
+    """
+    now = time.time()
+    home = tmp_path / "home"
+    log = home / ".delfin" / "audit.log"
+    monkeypatch.setattr(audit_log, "_default_log_path", lambda: log)
+    monkeypatch.setenv("HOME", str(home))
+    t_patch = _iso(now - 3600)
+    recs = [
+        # One apply_patch call touching two files: two records, one call.
+        {"ts": t_patch, "tool": "apply_patch", "decision": "ok",
+         "mode": "default", "session_id": "s1", "path": PATHLIKE},
+        {"ts": t_patch, "tool": "apply_patch", "decision": "ok",
+         "mode": "default", "session_id": "s1", "path": PATHLIKE + ".2"},
+        # bash_background: the launch record and its completion record.
+        {"ts": _iso(now - 3500), "tool": "bash_background",
+         "decision": "ok", "mode": "default", "session_id": "s1",
+         "command": "pytest -q tests/a.py"},
+        {"ts": _iso(now - 3490), "tool": "bash_background",
+         "decision": "ok", "mode": "default", "session_id": "s1",
+         "command": "pytest -q tests/a.py", "job_id": "j1",
+         "exit_code": 0, "event": "completed",
+         "observed_by": "bash_status"},
+        {"ts": _iso(now - 3400), "tool": "bash", "decision": "ok",
+         "mode": "default", "command": "pytest -q tests/b.py"},
+        # by: changed is a run of an already-changed command, not an ask.
+        {"ts": _iso(now - 3300), "event": "dialog", "decision": "dialog",
+         "tool": "bash", "answer": "approved", "by": "changed",
+         "mode": "default", "subject": f"echo {SECRET}"},
+        # The one real question of the window.
+        {"ts": _iso(now - 3200), "event": "dialog", "decision": "dialog",
+         "tool": "bash", "kind": "bash", "answer": "approved",
+         "by": "terminal", "mode": "default",
+         "subject": f"echo {SECRET}"},
+        # Non-permission modes: counted nowhere in per_mode.
+        {"ts": _iso(now - 3100), "tool": "hook", "decision": "denied",
+         "mode": "hook", "command": "[PreToolUse] x",
+         "reason": "blocked by hook: no"},
+        {"ts": _iso(now - 3050), "tool": "workspace_trust",
+         "decision": "denied", "mode": "trust", "path": PATHLIKE,
+         "reason": "blocked: untrusted workspace"},
+        {"ts": _iso(now - 3000), "tool": "process_budget",
+         "decision": "block", "mode": "process_budget",
+         "reason": "process count over the budget"},
+        {"ts": _iso(now - 2950), "tool": "cluster_install",
+         "decision": "allow", "mode": "auto_install", "path": PATHLIKE,
+         "reason": "install x"},
+        {"ts": _iso(now - 2900), "tool": "bash", "decision": "denied",
+         "mode": "firejail", "command": "git stash",
+         "reason": DENY_REASON, "route": "approval_runner"},
+        {"ts": _iso(now - 2850), "tool": "undo_changes",
+         "decision": "ok", "path": PATHLIKE, "session_id": "s1"},
+        # One real denial in a permission mode.
+        {"ts": _iso(now - 2800), "tool": "bash", "decision": "denied",
+         "mode": "default", "command": "git stash",
+         "reason": DENY_REASON},
+    ]
+    for rec in recs:
+        audit_log.append(rec)
+    data = _cli_json(capsys, "--json")
+    per_mode = data["per_mode"]
+    # Only real permission modes get a row; no "?", "hook" or "trust".
+    assert set(per_mode) == {"default"}
+    default = per_mode["default"]
+    # apply_patch (1) + bash_background (1) + bash ok (1) + bash denied (1).
+    assert (default["calls"], default["asks"], default["denials"]) == (4, 1, 1)
+    assert default["asks_per_100"] == 25.0
+    assert default["denials_per_100"] == 25.0
+    assert default["asks_by_kind"] == {"bash": 1}
+    # The non-permission records are still counted where they belong.
+    assert data["refusals_by_mode"]["hook"] == 1
+    assert data["refusals_by_mode"]["trust"] == 1
+    assert data["refusals_by_mode"]["firejail"] == 1
+    keys = {b["key"]: b["count"] for b in data["buckets"]}
+    assert keys["deny_pattern"] == 2
+
+
+def test_the_changed_run_dialog_shape_is_not_an_ask(tmp_path, monkeypatch,
+                                                   capsys):
+    """``terminal_confirm.audit_changed_run`` writes a dialog record with
+    ``by: changed``, ``answer: approved`` and no ``kind`` for a command the
+    person had already changed: no new question, so not an ask."""
+    home = tmp_path / "home"
+    log = home / ".delfin" / "audit.log"
+    monkeypatch.setattr(audit_log, "_default_log_path", lambda: log)
+    monkeypatch.setenv("HOME", str(home))
+    audit_log.append({"tool": "bash", "decision": "ok", "mode": "default",
+                      "command": "ls", "session_id": "s1"})
+    # The exact shape audit_changed_run appends (no mode, no kind).
+    audit_log.append({"subject": "ls", "reason": "", "event": "dialog",
+                      "session_id": "s1", "session_key": "k",
+                      "tool": "bash", "answer": "approved",
+                      "by": "changed"})
+    data = _cli_json(capsys, "--json")
+    assert data["per_mode"]["default"]["asks"] == 0
+    assert "?" not in data["per_mode"]
+    assert data["dialogs"]["count"] == 1
+
+
+def test_an_absent_store_still_says_absent_beside_slow_turns(
+        tmp_path, monkeypatch, capsys):
+    """A window with a slow turn and no audit log still says the store is
+    absent -- the absent line is not hidden by a non-empty bucket list."""
+    home = tmp_path / "home"
+    metrics = home / ".delfin" / "agent_metrics.jsonl"
+    metrics.parent.mkdir(parents=True, exist_ok=True)
+    metrics.write_text(json.dumps({
+        "ts": _iso(time.time() - 600), "model": "m-slow",
+        "duration_s": 400.0, "session_id": "s1"}) + "\n")
+    monkeypatch.setenv("HOME", str(home))
+    data = _cli_json(capsys, "--json")
+    assert data["log_files"] == 0
+    assert any(b["key"] == "slow_turns" for b in data["buckets"])
+    text = _cli_json(capsys, parse=False)
+    assert "Turns of five minutes or more" in text
+    assert "store is absent" in text

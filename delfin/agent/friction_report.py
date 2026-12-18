@@ -31,13 +31,20 @@ Semantics:
 - Dialogs are counted by mode and kind (``dialogs``), next to the
   refusals by mode (``refusals_by_mode``): a dialog is friction the person
   pays, a refusal is friction the model pays. A dialog is not an action.
-- Per permission mode (``per_mode``): the audited tool calls of the
-  window (the same records ``actions`` counts), the approval dialogs
-  asked (``asks``) and the denials, each as a rate per 100 tool calls
-  (``None`` when the mode has no call in the window), asks by ``kind``
-  and denials by the same bucket key as ``buckets``. The audit log is
-  the one store that names the permission mode: the turn metrics'
-  ``mode`` is the engine mode (solo / dashboard / ...), not the
+- Per permission mode (``per_mode``): the audited calls of the window,
+  the approval dialogs asked (``asks``) and the denials, each as a rate
+  per 100 audited calls (``None`` when the mode has no call in the
+  window), asks by ``kind`` and denials by the same bucket key as
+  ``buckets``. Only the five permission modes (``managed_policy.MODES``)
+  get a row: a hook, trust, process-budget, cluster-install, sandbox or
+  mode-less record is still counted in ``actions``, ``refusals_by_mode``
+  and ``buckets``, never as a permission-mode row. A call is one record
+  without an ``event`` (the ``bash_background`` completion record is not
+  a second call) and one per ``apply_patch`` call (its per-file records
+  are one call). A dialog record with ``by: changed`` reports a run of an
+  already-changed command, not a new question, so it is not an ask. The
+  audit log is the one store that names the permission mode: the turn
+  metrics' ``mode`` is the engine mode (solo / dashboard / ...), not the
   permission mode, so it cannot be the denominator.
 
 Rejected alternatives:
@@ -58,6 +65,8 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
+
+from .managed_policy import MODES as PERMISSION_MODES
 
 #: A turn at or above this many seconds is a slow turn.
 SLOW_TURN_S = 300.0
@@ -277,26 +286,42 @@ def collect(*, since_s: float, home: "Path | str | None" = None) -> dict:
     dialogs = _new_dialogs()
     per_mode: dict[str, dict] = defaultdict(_new_mode)
     refusals_by_mode: Counter = Counter()
+    seen_patch: set = set()
     log_files = _audit_files(base / "audit.log", since_s)
     for path in log_files:
         for rec in _jsonl(path):
             if _ts(rec.get("ts")) < since_s or not rec.get("tool"):
                 continue
-            mode = str(rec.get("mode") or "?")
+            raw_mode = str(rec.get("mode") or "?")
+            mode = raw_mode if raw_mode in PERMISSION_MODES else None
             if rec.get("event") == "dialog":
                 _count_dialog(dialogs, rec)
-                per_mode[mode]["asks"] += 1
-                per_mode[mode]["asks_by_kind"][
-                    str(rec.get("kind") or "?")] += 1
+                if mode is not None and rec.get("by") != "changed":
+                    per_mode[mode]["asks"] += 1
+                    per_mode[mode]["asks_by_kind"][
+                        str(rec.get("kind") or "?")] += 1
                 continue
             actions += 1
-            per_mode[mode]["calls"] += 1
+            if mode is not None and not rec.get("event"):
+                # One call per apply_patch call: the gate writes one record
+                # per file it touched, all with the same timestamp, session
+                # and mode. The first record of the call is the call; the
+                # rest only carry their path.
+                if str(rec.get("tool") or "") == "apply_patch":
+                    key = (str(rec.get("session_id") or ""),
+                           str(rec.get("ts") or ""), mode,
+                           str(rec.get("decision") or ""))
+                    if key in seen_patch:
+                        continue
+                    seen_patch.add(key)
+                per_mode[mode]["calls"] += 1
             if rec.get("decision") != "denied":
                 continue
-            refusals_by_mode[mode] += 1
+            refusals_by_mode[raw_mode] += 1
             bucket = bucket_of(rec.get("reason", ""))
-            per_mode[mode]["denials"] += 1
-            per_mode[mode]["denials_by_kind"][bucket] += 1
+            if mode is not None:
+                per_mode[mode]["denials"] += 1
+                per_mode[mode]["denials_by_kind"][bucket] += 1
             b = buckets[bucket]
             b["count"] += 1
             if rec.get("session_id"):
@@ -359,7 +384,7 @@ def _new_mode() -> dict:
 
 
 def _rate(n: int, calls: int) -> "float | None":
-    """``n`` per 100 calls, or None when the mode had no call at all.
+    """``n`` per 100 audited calls, or None when the mode had no call at all.
 
     None and not 0.0: a mode with no call in the window has no rate, and
     a 0.0 would read as "asked nothing" instead of "no data".
@@ -413,7 +438,7 @@ def _render_per_mode(data: dict) -> list[str]:
     with_calls = {m: v for m, v in modes.items() if v.get("calls")}
     if not with_calls:
         return []
-    lines = ["Per permission mode (asks / denials per 100 tool calls):"]
+    lines = ["Per permission mode (asks / denials per 100 audited calls):"]
     ranked = sorted(with_calls.items(),
                     key=lambda kv: (-(kv[1].get("denials_per_100") or 0.0),
                                     -(kv[1].get("asks_per_100") or 0.0),
@@ -521,4 +546,7 @@ def render_text(data: dict, previous: "dict | None" = None) -> str:
         lines += ["", "Proposed tasks (nothing starts without your yes):"]
         for i, b in enumerate(tasks, 1):
             lines.append(f"T{i} [{b['key']}, {b['count']}] {b['task']}")
+    if not data.get("log_files", 1):
+        lines.append("No audit log was found for this window -- the "
+                     "store is absent, not the use quiet.")
     return "\n".join(lines)
