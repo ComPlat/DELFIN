@@ -12,10 +12,22 @@ The agent "sees" the platform tools once `delfin-tools` is in its MCP config
 ```json
 {
   "mcpServers": {
-    "delfin-tools": { "command": "python", "args": ["-m", "delfin.tools.mcp_server"] }
+    "delfin-tools": {
+      "command": "python", "args": ["-m", "delfin.tools.mcp_server"],
+      "env": {"DELFIN_TOOLS_ALLOW_MUTATE": "1", "DELFIN_TOOLS_ALLOW_COMPUTE": "1"}
+    }
   }
 }
 ```
+
+The `env` entries are the host's grants; no tool argument can set them.
+Without `DELFIN_TOOLS_ALLOW_MUTATE`, `register_module` and `save_application`
+are not listed and a call to them is refused. Without
+`DELFIN_TOOLS_ALLOW_COMPUTE`, `run_application` and `submit_application` are
+refused; with `1` they run only when `calc_policy.judge_application_run`
+admits them. (`host-gated` is for a host whose own per-call gate already asks
+a person and applies calc_policy, as DELFIN's agent does.) Every call to
+these four tools is written to `~/.delfin/audit.log`.
 
 ## 2. Tool inventory (over MCP)
 
