@@ -482,19 +482,18 @@ def _segments(cmd: str) -> list[list[str]]:
     function already called (through api_client, with a ``re.split`` fallback
     of its own). The COMMAND WRAPPER question (``sudo``, ``env``, a leading
     ``A=B``) is ``unrestorable._strip_prefix``'s -- where it has always been
-    for this caller -- and the redirection stripping is ``_strip_redirections``.
+    for this caller -- and the redirection stripping is ``_strip_redirections``,
+    which reads ``&> f`` and ``&>f`` as redirections as bash does (the old
+    inline filter dropped the first and kept the second as a word).
     ``comments=False`` because a ``#`` inside a command is not a comment to a
     destructive-act reader: it must still see the words after it.
     """
-    from .shell_words import (AUTO_ALLOW, _REDIRECTION_NO_AMP,
-                              _scan_word_segments, _strip_redirections,
-                              _with_shell_bodies)
+    from .shell_words import (AUTO_ALLOW, _scan_word_segments,
+                              _strip_redirections, _with_shell_bodies)
     from .unrestorable import _strip_prefix
     out = []
     for words in _scan_word_segments(_with_shell_bodies(cmd), AUTO_ALLOW):
-        # The reader never treated `&>file` as a redirection, so it keeps the
-        # word: its own pattern, not the wider default.
-        words, _ = _strip_redirections(words, pattern=_REDIRECTION_NO_AMP)
+        words, _ = _strip_redirections(words)
         words = _strip_prefix(words)
         if words:
             out.append(words)
