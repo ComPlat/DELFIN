@@ -295,6 +295,8 @@ def test_branch_refuses_a_hand_edited_file_and_cleans_up_the_copy(session):
     hand = "edited by hand\n"
     (session.workspace / "b.txt").write_text(hand)
     before = sorted(p.name for p in Path(ss._SESSIONS_DIR).glob("*.json"))
+    from delfin.agent import change_journal as cj
+    undo_before = sorted(p.name for p in cj._undo_root().glob("*"))
 
     rc, out, err = session.cli(["sessions", "branch", sid, "--at", "T1.end"])
     text = out + err
@@ -304,4 +306,51 @@ def test_branch_refuses_a_hand_edited_file_and_cleans_up_the_copy(session):
     assert "b.txt" in text, text
     assert list(session.workspace.parent.glob("ws.branch-*")) == []
     assert sorted(p.name for p in Path(ss._SESSIONS_DIR).glob("*.json")) == before
+    assert sorted(p.name for p in cj._undo_root().glob("*")) == undo_before
     assert (session.workspace / "b.txt").read_text() == hand
+
+
+def test_branch_copies_an_overlay_trash_record_into_the_copy_state(session):
+    """A change-journal record from the overlay (``root``/``trash``) is
+    relocated onto the copy: its ``trash`` points inside the COPY's own
+    workspace-state directory, the original trash stays where it was, and a
+    restore on the copy takes the original's pre-image."""
+    from tests.test_a_session_rewinds_to_a_step_with_its_files import _two_turns
+    from delfin.agent import change_journal as cj
+    from delfin.agent import overlay_workspace as ow
+    from delfin.agent import session_store as ss
+    from delfin.agent import trash_paths as tp
+
+    _two_turns(session, None)
+    sid = session.saved()["session_id"]
+    ws = session.workspace
+    target = ws / "a.txt"
+    target.write_text("a2-overlay\n")
+    trash = Path(tp.trash_dir(str(ws))) / "cmd-1" / "a.txt"
+    trash.parent.mkdir(parents=True, exist_ok=True)
+    trash.write_text("a1\n")
+    _e, ph, sig, tree = ow.post_state(str(target))
+    assert cj.record_overlay_changes(sid, [{
+        "tool": "bash", "path": str(target), "kind": "modified",
+        "entry": "file", "root": str(ws), "trash": str(trash),
+        "post_hash": ph, "post_sig": sig, "post_tree": tree}])
+
+    rc, out, err = session.cli(["sessions", "branch", sid, "--at", "T1.end"])
+    assert rc == 0, f"stdout={out!r} stderr={err!r}"
+    rows = [r for r in ss.list_sessions(limit=50) if r["session_id"] != sid]
+    assert len(rows) == 1, rows
+    new_id = rows[0]["session_id"]
+    new_ws = Path(ss.load_session(new_id)["workspace"])
+    child = cj.list_changes(new_id)
+    moved = [r for r in child if r.get("tool") == "bash"]
+    assert len(moved) == 1, child
+    rec = moved[0]
+    assert Path(rec["path"]) == new_ws / "a.txt", rec
+    assert Path(rec["root"]) == new_ws, rec
+    state = tp._state(str(new_ws))
+    assert str(rec["trash"]).startswith(state), (rec["trash"], state)
+    assert str(rec["trash"]) != str(trash)
+    # The copy was restored from its own relocated trash, not the original's.
+    assert (new_ws / "a.txt").read_text() == "a1\n"
+    assert trash.exists() and trash.read_text() == "a1\n"
+    assert target.read_text() == "a2-overlay\n"
