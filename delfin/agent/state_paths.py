@@ -1149,18 +1149,6 @@ PROJECT_LEAVES: dict[str, str] = {
 #: not observed" and the cost axis went dark (2026-09-11). The log does
 #: not reach a prompt on its own, and its records carry the workspace
 #: they were made in, so an attempt's lines never read as the user's.
-#:
-#: The key that signs that log follows the LOG, not the process: audit_log
-#: signs with trust_store.store_for_log(log), which for a log under a
-#: `.delfin` directory is the store beside that log -- no keep entry needed,
-#: and none is put in this list: keeping trust_store.store_dir here would
-#: also keep the whole user store for a scratch child (a service with
-#: DELFIN_SCRATCH_STATE keeps its schedules' confirmations there), and a
-#: child signing with the real store cannot verify the scratch ones. The
-#: other reason the real log is kept stands: the bench counts its denials
-#: and the paths it wrote FROM that log after the attempt ends -- the
-#: counter then read a scratch log that no longer existed, and every block
-#: reported "denials not observed".
 KEPT_BY_A_LIVE_RUN: frozenset[tuple[str, str]] = frozenset({
     ("delfin.agent.hooks_editor", "_USER_SETTINGS"),
     ("delfin.agent.kit_settings", "USER_SETTINGS_PATH"),

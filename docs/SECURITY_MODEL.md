@@ -1690,9 +1690,13 @@ anchor). A record whose kid names a DIFFERENT key -- one written by a run
 that kept this log but used another trust store -- is reported as
 foreign_key ("signed with another key than this log's"), which is not the
 same finding as a wrong tag: kinds foreign_key and mac both keep the log not
-ok, and what differs is what a person is told. Migration: records of a log
-from before the key carry prev and no mac and are counted unkeyed; after the
-first signed record an unsigned one is a problem (written by a process
+ok, and what differs is what a person is told. The key follows the LOG, not
+the process, so the real audit log that a live run keeps
+(`state_paths.KEPT_BY_A_LIVE_RUN`) needs no trust-store entry beside it: a
+scratch child keeps its own store, and a child whose store were the real one
+could not verify the scratch confirmations it wrote. Migration: records of a
+log from before the key carry prev and no mac and are counted unkeyed; after
+the first signed record an unsigned one is a problem (written by a process
 without the key, such as one started inside an agent session). Where verify
 runs without the key it checks the hash chain and says the signatures were
 not checked. Measured:
