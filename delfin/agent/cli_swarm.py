@@ -391,8 +391,57 @@ def configure_parser(
                         "measured' and the landing is not blocked")
     wsub.add_parser("mcp", help="Serve the wave verbs over MCP on stdio")
 
+    _add_weakness_parser(sub)
+
     parser.set_defaults(func=run_args, swarm_help=parser.format_help)
     return parser
+
+
+def _add_weakness_parser(sub) -> None:
+    """The ``weakness`` verb group: the ledger, the drafts, the tally.
+
+    Separate from ``wave`` because the ledger is the SWARM's, not one run's:
+    the operator reads it between waves. Each verb is a thin route to
+    delfin/agent/swarm/weakness.py; ``propose`` drafts a wave spec into
+    PROPOSALS and starts nothing -- starting stays ``wave start``, which a
+    person runs.
+    """
+    wk = sub.add_parser(
+        "weakness",
+        help="The swarm's own weaknesses: ledger, drafted waves, daily tally",
+        description="delfin/agent/swarm/weakness.py: five readers (flaky CI "
+                    "candidates, escaped final-tier findings, land-check "
+                    "infrastructure errors, jammed runs, the reachability "
+                    "ratchet) fill one ledger de-duplicated by class+location; "
+                    "a weakness seen twice (a security one once) gets a wave "
+                    "spec DRAFTED into <waves_root>/weakness/PROPOSALS/ -- "
+                    "never started. A refused weakness stays refused until a "
+                    "person acts.")
+    ksub = wk.add_subparsers(dest="weakness_cmd", metavar="VERB")
+    k = ksub.add_parser("scan", help="Run every reader over the records that exist")
+    k.add_argument("--tree", default="",
+                   help="A DELFIN checkout to run the reachability scan on "
+                        "(default: skip it -- it only answers for a real tree)")
+    ksub.add_parser("list", help="The ledger: id, class, count, status")
+    k = ksub.add_parser("show", help="One row with its evidence")
+    k.add_argument("id")
+    k = ksub.add_parser("propose", help="Draft the wave for one weakness")
+    k.add_argument("id")
+    k.add_argument("--base", default="origin/main")
+    k = ksub.add_parser("refuse", help="Refuse a weakness, with the reason")
+    k.add_argument("id")
+    k.add_argument("reason")
+    k = ksub.add_parser("adopt", help="Record that the operator put it into a wave")
+    k.add_argument("id")
+    k.add_argument("run")
+    k = ksub.add_parser("fix", help="Mark it fixed, naming the PR or commit")
+    k.add_argument("id")
+    k.add_argument("reference")
+    k = ksub.add_parser("report", help="Per day: found, proposed, fixed, median days")
+    k.add_argument("--days", type=int, default=30)
+    k = ksub.add_parser("findings-per-pr",
+                        help="Final-tier review findings per PR over time")
+    k.add_argument("--root", default="", help="Waves root (default: settings')")
 
 
 def run_args(args: argparse.Namespace) -> int:
@@ -427,7 +476,57 @@ def run_args(args: argparse.Namespace) -> int:
         return _cmd_merge_run(args)
     if args.swarm_cmd == "wave":
         return _cmd_wave(args)
+    if args.swarm_cmd == "weakness":
+        return _cmd_weakness(args)
     return 2
+
+
+def _cmd_weakness(args: argparse.Namespace) -> int:
+    """`delfin-agent swarm weakness VERB`: the ledger verbs of
+    delfin/agent/swarm/weakness.py, each printing its JSON answer.
+
+    The refusal style matches the other wave verbs: a refused request is
+    one JSON ``{"error": ...}`` line naming what a person must change, not
+    a traceback.
+    """
+    from .swarm import weakness, weakness_sources
+    verb = getattr(args, "weakness_cmd", None)
+    try:
+        if verb == "scan":
+            out = weakness_sources.scan_all(
+                tree_root=getattr(args, "tree", "") or None)
+        elif verb == "list":
+            out = {"ledger": str(weakness.ledger_path()),
+                   "open": weakness.open_count(),
+                   "rows": [{"id": r["id"], "class": r["class"],
+                             "location": r["location"], "count": r["count"],
+                             "status": r["status"],
+                             "first_seen": r["first_seen"],
+                             "last_seen": r["last_seen"]}
+                            for r in weakness.read_ledger()]}
+        elif verb == "show":
+            out = weakness.get(args.id)
+        elif verb == "propose":
+            out = weakness.propose(args.id, base=args.base)
+        elif verb == "refuse":
+            out = weakness.refuse(args.id, args.reason)
+        elif verb == "adopt":
+            out = weakness.adopt(args.id, args.run)
+        elif verb == "fix":
+            out = weakness.mark_fixed(args.id, args.reference)
+        elif verb == "report":
+            out = weakness.daily_report(days=args.days)
+        elif verb == "findings-per-pr":
+            out = {"rows": weakness.landed_pr_findings(
+                args.root or None)}
+        else:
+            print("delfin-agent swarm weakness VERB -- see --help")
+            return 2
+    except (weakness.WeaknessError, ValueError) as exc:
+        print(json.dumps({"error": str(exc)}, indent=1))
+        return 1
+    print(json.dumps(out, indent=1, default=str))
+    return 0
 
 
 def _cmd_wave(args: argparse.Namespace) -> int:
