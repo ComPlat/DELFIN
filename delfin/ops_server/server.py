@@ -46,6 +46,7 @@ import os
 from typing import Any
 
 from delfin import api as delfin_api
+from delfin import mcp_host_grant as host_grant
 from delfin import structure_edit
 
 
@@ -91,16 +92,11 @@ def _refuse_mutation(action: str) -> str:
     the permission gate upstream never saw it. Consent now comes from the
     process that STARTED this server.
     """
-    return json.dumps({
-        "action": action,
-        "ok": False,
-        "error": "mutation_blocked",
-        "message": (
-            f"The tool '{action}' modifies state and this server was not "
-            "started with mutation granted. Ask the USER to approve the "
-            f"action; there is no argument that turns it on."
-        ),
-    }, separators=(",", ":"), ensure_ascii=False)
+    return host_grant.refusal(
+        action, "mutation_blocked",
+        f"The tool '{action}' modifies state and this server was not "
+        "started with mutation granted. Ask the USER to approve the "
+        "action; there is no argument that turns it on.")
 
 
 # Environment variable the host sets when the user has granted this server
@@ -117,8 +113,7 @@ def host_grants_mutation() -> bool:
     model attesting its own consent. This is read from the environment the
     host controls.
     """
-    raw = (os.environ.get(_MUTATION_ENV) or "").strip().lower()
-    return raw in ("1", "true", "yes", "on")
+    return host_grant.host_grants(_MUTATION_ENV)
 
 
 def _host_gated(fn):
@@ -2292,7 +2287,7 @@ def tool_geometry_diff(xyz: str, reference_xyz: str) -> str:
 
 
 def tool_weddell_judge(path: str = "", xyz: str = "", smiles: str = "",
-                       mode: str = "full", config: str = "default",
+                       mode: str = "full", config: str = "best",
                        max_findings: int = 20) -> str:
     """WEDDELL structure judge (delfin.weddell) of an .xyz file (``path``) or
     xyz text (``xyz``); read-only, writes nothing, reads no crystal data.
@@ -2302,8 +2297,9 @@ def tool_weddell_judge(path: str = "", xyz: str = "", smiles: str = "",
     atom_names}] (hard first, at most max_findings). mode=coverage: the whole
     file as an ensemble -> coordination isomers built vs the Polya count (gap,
     verdict). smiles optional: without it the graph-based checks are skipped
-    (notes say so) and coverage has no theoretical count. config: default |
-    paper_2026 (the judge switches of the MANTA/WEDDELL paper).
+    (notes say so) and coverage has no theoretical count. config: best (the
+    best judge configuration DELFIN ships; default) | default (the judge as
+    installed) | paper_2026 (the judge switches of the MANTA/WEDDELL paper).
     """
     return _dumps(delfin_api.weddell_judge(path=path, xyz=xyz, smiles=smiles,
                                            mode=mode, config=config,
