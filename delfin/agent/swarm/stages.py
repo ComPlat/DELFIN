@@ -52,6 +52,7 @@ from pathlib import Path
 from pathlib import PurePosixPath
 
 from . import landcheck, realrun, wave
+from .land_hold import _land_hold, _land_hold_release  # noqa: F401
 
 MAX_PARALLEL_RUNS = 6
 #: A member whose session ended on an endpoint error (a 503, a quota, a
@@ -1099,6 +1100,7 @@ def _mark_final(run: str, tid: str, text: str, wt: Path | None = None) -> dict |
         held = _self_check_hold(run, tid, wt)
         if held:
             return held
+    _land_hold_release(run, tid, "the lander reached its final mark")
     _mark(run, tid, "final", text)
     return None
 
@@ -1775,7 +1777,8 @@ def _land_test_gate(run: str, tid: str, wt: Path, task: dict, *,
                         error="the duty process ended without writing a result")
             n = _bump(d / f"{tid}.landtest_failed")
             if n > MAX_RESUMES:
-                wave.record(run, "land_selfcheck_held", tid, attempts=n)
+                _land_hold(run, tid, "duty_failing", "attempts", attempts=n,
+                           result=str(d / f"{tid}.landtest.log"))
                 return {"id": tid, "did": "held: the duty keeps failing",
                         "why": f"{n} duty runs without a result; a person decides "
                                f"({d / f'{tid}.landtest.log'})"}
@@ -1916,8 +1919,8 @@ def _ask_for_self_check(run: str, tid: str) -> dict:
     asked = d / f"{tid}.landtest_asked"
     n = int(asked.read_text().strip() or 0) if asked.exists() else 0
     if n >= MAX_RESUMES:
-        wave.record(run, "land_selfcheck_held", tid, asked=n,
-                    why="asked for the request this many times")
+        _land_hold(run, tid, "not_asked", f"asked={n}",
+                   result=landcheck.REQUEST_REL)
         return {"id": tid, "did": "held: no self-check requested",
                 "why": (f"asked {n}x and the lander still wrote no "
                         f"{landcheck.REQUEST_REL}; a person decides")}
@@ -2150,6 +2153,8 @@ def _self_check_hold(run: str, tid: str, wt: Path) -> dict | None:
     d = wave.run_dir(run)
     clean, why = _clean_for_head(run, tid, wt)
     if clean:
+        # a clean result for THIS HEAD ends the hold, once (see land_hold)
+        _land_hold_release(run, tid, why)
         return None
     got = _measured(run, tid)
     findings = list((got or {}).get("findings") or [])
@@ -2161,7 +2166,8 @@ def _self_check_hold(run: str, tid: str, wt: Path) -> dict | None:
         failed.write_text(str(n) + "\n")
         wave.record(run, "land_selfcheck_missing", tid, attempt=n, why=why[:200])
         if n > MAX_RESUMES:
-            wave.record(run, "land_selfcheck_held", tid, why=why[:200], attempts=n)
+            _land_hold(run, tid, "no_result", "attempts", attempts=n,
+                       result="scratch/landtest/result.json")
             return {"id": tid, "did": "held: no clean self-check result",
                     "why": f"{why}; {n} attempts. A person decides "
                            f"(scratch/landtest/result.json holds the last report)"}
@@ -2185,7 +2191,8 @@ def _self_check_hold(run: str, tid: str, wt: Path) -> dict | None:
     n = seen.count(key)
     if n > MAX_RESUMES:
         _note_served(run, tid, got or {})
-        wave.record(run, "land_selfcheck_held", tid, findings=len(findings))
+        _land_hold(run, tid, "findings", key, findings=len(findings),
+                   result="scratch/landtest/result.json")
         return {"id": tid, "did": "held on its self-check",
                 "why": (f"the same {len(findings)} finding(s) {n}x; a person "
                         f"decides (scratch/landtest/result.json)")}
