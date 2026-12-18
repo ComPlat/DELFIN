@@ -202,6 +202,348 @@ def run_checks(spec: Dict[str, Any], *, system_size: Optional[int] = None,
 
 
 # ---------------------------------------------------------------------
+# CONTROL.txt from a request.
+#
+# The specialist that sets up a calculation does not hand the chemist a
+# pipeline spec whose kwargs are the placeholders ``{charge}``/``{method}``/
+# ``{basis}`` — it hands over a CONTROL.txt. Before this existed the builder
+# produced no CONTROL at all, so what the specialist wrote came from memory:
+# `delfin --define`'s template (whose ``[CHARGE]``/``[METHOD]``/``[SOLVENT]``
+# placeholders stop the run) or a key the validator does not know
+# (``solvation_model``, ``multiplicity`` — accepted with no error, read by
+# nothing). Both defects were measured; this is the path that closes them.
+#
+# Every value below is DELFIN's own: the defaults are the ones the shipped
+# template writes (``define.py:183-198``), the vocabulary is the validator's
+# (``ControlKeySpec``, ``delfin/tools/workflows.py:276``), and the text is
+# checked with the pipeline's own reader before it leaves this function.
+# ---------------------------------------------------------------------
+
+#: Template values the shipped CONTROL carries, so a draft that leaves a key
+#: out still says what DELFIN would have said (``delfin/define.py``).
+_CONTROL_DEFAULTS: Dict[str, Any] = {
+    "input_file": "input.txt",
+    "charge": 0,
+    "method": "classic",
+    "functional": "PBE0",           # define.py:183
+    "disp_corr": "D4",              # define.py:184
+    "ri_jkx": "RIJCOSX",            # define.py:185
+    "aux_jk": "def2/J",             # define.py:187
+    "main_basisset": "def2-SVP",    # define.py:189
+    "metal_basisset": "def2-TZVP",  # define.py:191
+    "geom_opt": "OPT",              # define.py:195
+    "freq_type": "FREQ",            # define.py:196
+    "initial_guess": "PModel",      # define.py:197
+    "temperature": 298.15,          # define.py:198
+    "implicit_solvation_model": "CPCM",   # define.py:18
+    "solvent": "",
+}
+
+_SOLVENTS = (
+    "acetonitrile", "water", "dichloromethane", "dcm", "chloroform",
+    "tetrahydrofuran", "thf", "toluene", "benzene", "chlorobenzene",
+    "dimethylformamide", "dmf", "dmso", "dimethyl sulfoxide", "acetone",
+    "methanol", "ethanol", "cyclohexane", "hexane", "diethyl ether",
+    "dioxane", "nitromethane", "propionitrile", "pyridine",
+)
+
+# A level of theory the request can name. The vocabulary is DELFIN's own
+# validated list (``delfin.common.control_validator.ORCA_FUNCTIONALS`` /
+# ``ORCA_BASIS_SETS``) and the spelling is resolved by DELFIN's own
+# ``_resolve_functional_name``, never by a pattern written here: a
+# hand-written alternation missed every spelling it did not happen to list
+# ("at B3LYP in water", "with CAM-B3LYP", "at PBEH-3c" all fell through to
+# the default functional), and a name DELFIN accepts but this file does not
+# know is a level of theory the specialist cannot honour.
+#
+# Matching is token-wise on whole words, deliberately: a substring search over
+# the functional list would read "Optimise the molecule" as the functional
+# "PBE"-family names it merely contains, and a wrong functional in a CONTROL
+# that validates is exactly the defect this path exists to prevent.
+_WORD_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9()\-+*,/_]*")
+
+
+def _level_of_theory(request: str) -> tuple[Optional[str], Optional[str]]:
+    """(functional, main_basisset) exactly as the request states them.
+
+    A name is only returned when the request names it as a whole word AND
+    DELFIN's own validator accepts it, so the drafted CONTROL can carry it
+    without a later error. Nothing is guessed: a request that names no level
+    of theory returns ``(None, None)`` and the caller keeps DELFIN's default.
+    """
+    from delfin.common.control_validator import (
+        _resolve_functional_name,
+        ORCA_BASIS_SETS,
+    )
+
+    # CANONICAL spelling -> the name, so "PBEH-3c" and "PBEh-3c" are one entry.
+    funct_of: Dict[str, str] = {}
+    for name in _functional_vocabulary():
+        canonical = _resolve_functional_name(name)
+        if canonical:
+            funct_of.setdefault(canonical.lower(), canonical)
+    # Auxiliary-basis names ("def2/J", "def2-TZVP/C") are never a main basis;
+    # ORCA_BASIS_SETS carries both families, the slash tells them apart.
+    basis_of = {b.lower(): b for b in ORCA_BASIS_SETS if "/" not in b}
+
+    functional: Optional[str] = None
+    basis: Optional[str] = None
+    for token in _WORD_RE.findall(request):
+        # "B3LYP/def2-TZVP" is one token: the slash separates the two halves.
+        for piece in [token, *token.split("/")]:
+            low = piece.lower().rstrip(",;")
+            if functional is None and low in funct_of:
+                functional = funct_of[low]
+            if basis is None and low in basis_of:
+                basis = basis_of[low]
+    return functional, basis
+
+
+def _functional_vocabulary() -> tuple:
+    """DELFIN's curated ORCA functional list (imported, never copied)."""
+    from delfin.common.control_validator import ORCA_FUNCTIONALS
+
+    return ORCA_FUNCTIONALS
+
+
+def _is_composite(functional: str) -> bool:
+    """Whether DELFIN treats *functional* as a composite that defines its own
+    basis and dispersion (``delfin/tools/_science.py:_COMPOSITE_METHODS``)."""
+    from delfin.tools._science import _COMPOSITE_METHODS
+
+    return str(functional or "").strip().lower() in _COMPOSITE_METHODS
+
+_TADF_MARKERS = ("tadf", "delta e_st", "delta e st", "δe_st", "δest", "s1-t1")
+_IMAG_MARKERS = ("imaginary", "saddle")
+_SPIN_QUESTION = ("which spin", "spin state", "spin states", "ground state",
+                  "high spin", "low spin", "multiplicit")
+_EXCITED_MARKERS = ("excited state", "absorption", "emission", "fluorescence",
+                    "phosphorescence", "td-dft", "tddft", " intersystem",
+                    "isc")
+
+
+def _stated_multiplicity(text: str) -> Optional[int]:
+    """The multiplicity a request states in words, or None."""
+    words = {
+        "singlet": 1, "doublet": 2, "triplet": 3, "quartet": 4, "quintet": 5,
+        "sextet": 6, "septet": 7, "octet": 8,
+    }
+    for w, m in words.items():
+        if re.search(rf"\b{w}\b", text):
+            return m
+    return None
+
+
+def _stated_states(text: str) -> Optional[str]:
+    """The states a request lists (``S1, T1`` -> ``S1,T1``), or None."""
+    found = re.findall(r"\b([ST]\d)\b", text, re.IGNORECASE)
+    if not found:
+        return None
+    seen, out = set(), []
+    for s in found:
+        s = s.upper()
+        if s not in seen:
+            seen.add(s)
+            out.append(s)
+    return ",".join(out)
+
+
+def _control_values(request: str, spec: Dict[str, Any]) -> Dict[str, Any]:
+    """The CONTROL values a request asks for, over DELFIN's defaults.
+
+    A stated value wins (the chemist meant it); an unstated one keeps the
+    template's documented value. What is deliberately NOT guessed: a basis or
+    functional the request does not name (DELFIN's default is used and the
+    draft does not pretend the chemist chose it).
+    """
+    text = request.lower()
+    values: Dict[str, Any] = {}
+
+    # Charge: the signed number the request gives for the system.
+    m = re.search(r"charge\s*(?:of\s*|=\s*)?([+-]?\d+)", text) or \
+        re.search(r"\bcharge\s*([+-]\d+)\b", text)
+    if m:
+        values["charge"] = int(m.group(1))
+
+    # Solvent.
+    for name in sorted(_SOLVENTS, key=len, reverse=True):
+        if re.search(rf"\b{re.escape(name)}\b", text):
+            values["solvent"] = name
+            break
+    m = re.search(r"\bgas phase\b|\bin vacuo\b|\bgas-phase\b", text)
+    if m and "solvent" not in values:
+        values["solvent"] = ""      # the documented way to say gas phase
+
+    # Level of theory, only when the request names one.
+    functional, basis = _level_of_theory(request)
+    if functional:
+        values["functional"] = functional
+    if basis:
+        values["main_basisset"] = basis
+
+    # A composite (-3c) defines its own basis AND its own dispersion, fitted to
+    # that one method (delfin/tools/_science.py:_COMPOSITE_METHODS,
+    # docs/physical_realism.md:19-20). DELFIN's validator already says so
+    # (control_validator.py:1707) but only as a log warning, so a draft that
+    # adds D4 on top of one validates cleanly and silently double-corrects.
+    # Only the value the DRAFT would have contributed is dropped: a dispersion
+    # the chemist wrote is theirs, and stays.
+    if functional and _is_composite(functional) and "D4" not in request.upper().split():
+        values["disp_corr"] = ""
+
+    # Workflow engine: the spin question is OCCUPIER's; a redox series is
+    # OCCUPIER's when a transition metal carries the spin, classic otherwise.
+    has_tm = bool(re.search(r"\b(Fe|Mn|Co|Ni|Cu|Zn|Ru|Rh|Pd|Ir|Pt|Os|Au|Mo|W|Cr|V|Ti|Re|U)\b"
+                            r"|[A-Z][a-z]?[+-]?\d?\]", request))
+    # A spin the chemist STATES is an answer, not a question: "the doublet
+    # ground state" means classic with that multiplicity, while "which spin"
+    # is the question OCCUPIER answers. Treating the stated case as a
+    # question was measured as a defect: it turned a one-state run into a
+    # spin scan over states the chemist had already ruled out.
+    stated_spin = _stated_multiplicity(text)
+    asks_which_spin = any(w in text for w in _SPIN_QUESTION) and not (
+        stated_spin is not None and "which" not in text)
+    if asks_which_spin:
+        values["method"] = "OCCUPIER"
+    elif "redox" in text or "potential" in text:
+        values["method"] = "OCCUPIER" if has_tm else "classic"
+    else:
+        values["method"] = "classic"
+
+    # A stated spin reaches the run through multiplicity_global_opt — the key
+    # cli.py reads (cli.py:2056). multiplicity_0 is read only by the manuals
+    # phase (pipeline.py:690) and `multiplicity` is not a CONTROL key at all.
+    if values["method"] == "classic" and stated_spin is not None:
+        values["multiplicity_global_opt"] = stated_spin
+
+    # Redox steps: "one step each" / "oxidation and reduction potential".
+    if values["method"] in ("classic", "OCCUPIER") and (
+            "redox" in text or "potential" in text):
+        values["calc_initial"] = "yes"
+        if re.search(r"oxidation|oxidise|oxidize|ox\b", text):
+            values["oxidation_steps"] = "1"
+        if re.search(r"reduction|reduce|red\b", text):
+            values["reduction_steps"] = "1"
+
+    if values["method"] == "OCCUPIER":
+        values["OCCUPIER_method"] = "auto"
+        values["OCCUPIER_compare"] = "FSPE"
+        if has_tm:
+            values["first_coordination_sphere_metal_basisset"] = "yes"
+
+    # TADF: the screen is tadf_xTB, not ESD (USER_MANUAL.md:483-489).
+    if any(w in text for w in _TADF_MARKERS):
+        values["tadf_xTB"] = "yes"
+        values["tadf_xTB_excited_method"] = "stda"
+        values["tadf_xTB_run_t1_opt"] = "yes"
+
+    # Excited states / spectra: ESD. Refused by DELFIN with OCCUPIER or
+    # manually (USER_MANUAL.md:451), so the engine is classic here.
+    elif any(w in text for w in _EXCITED_MARKERS):
+        values["method"] = "classic"
+        values["ESD_modul"] = "yes"
+        values["ESD_modus"] = "TDDFT"
+        states = _stated_states(request) or "S1,T1,S2,T2"
+        values["states"] = states
+        # "a few above the highest state of interest" (notes TDDFT_nroots);
+        # +4 rather than +2 because a root can be missed when the ordering
+        # shifts between the ground- and excited-state geometries.
+        nroots = max([int(s[1:]) for s in states.split(",")] + [0]) + 4
+        values["TDDFT_nroots"] = nroots
+        # TDA moves every reported excitation energy: state it, never inherit.
+        values["TDDFT_TDA"] = "TRUE"
+        if "emission" in text or "fluorescence" in text or "phosphorescence" in text:
+            values["emission_rates"] = "f,p"
+        if "intersystem" in text or "isc" in text:
+            values["ISCs"] = "S1>T1,T1>S1"
+        if "absorption" in text or "internal conversion" in text:
+            values["ICs"] = "S1>S0"
+
+    # IMAG: an imaginary mode the chemist wants removed.
+    if any(w in text for w in _IMAG_MARKERS):
+        values["IMAG"] = "yes"
+        values["IMAG_scope"] = "initial"
+        values["allow_imaginary_freq"] = "-50"   # measured noise floor
+
+    # A SMILES run needs its converter named (USER_MANUAL.md:371); MANTA is
+    # the one that searches binding modes for a metal complex.
+    if _smiles_of(request):
+        values["SMILES"] = _smiles_of(request)
+        values["smiles_converter"] = "MANTA" if has_tm else "QUICK"
+
+    # The pipeline spec's own labels the CONTROL should carry: nothing here
+    # rewrites the spec, it records the geometry source the spec starts from.
+    for step in spec.get("steps", []):
+        if step.get("step") == "smiles_to_xyz":
+            kwargs = step.get("kwargs") or {}
+            smiles = kwargs.get("smiles")
+            if isinstance(smiles, str) and smiles and "{" not in smiles:
+                values.setdefault("SMILES", smiles)
+                values.setdefault("smiles_converter", "QUICK")
+    return values
+
+
+def _control_text_for(request: str, spec: Dict[str, Any]) -> str:
+    """The CONTROL.txt an expert would write for ``request``.
+
+    Deterministic and DELFIN-only: values from the request where it states
+    them, DELFIN's documented defaults elsewhere, ``key=value`` lines in the
+    template's own order, and no placeholder left behind — the text has been
+    through the pipeline's own reader before it is returned.
+    """
+    values = dict(_CONTROL_DEFAULTS)
+    # The template ships metal_basisset=def2-TZVP; leave it out unless the
+    # system has a metal, so a light-element draft does not imply a per-atom
+    # override DELFIN would not apply.
+    values.pop("metal_basisset", None)
+    values.update(_control_values(request, spec))
+
+    order = [
+        "input_file", "NAME", "SMILES", "charge", "smiles_converter",
+        "implicit_solvation_model", "solvent",
+        "xTB_method", "XTB_preOPT", "global_optimizer",
+        "multiplicity_global_opt",
+        "IMAG", "IMAG_scope", "allow_imaginary_freq", "IMAG_max_rounds",
+        "method", "calc_initial", "oxidation_steps", "reduction_steps",
+        "calc_potential_method",
+        "OCCUPIER_method", "OCCUPIER_compare",
+        "functional", "disp_corr", "ri_jkx", "aux_jk",
+        "main_basisset", "metal_basisset",
+        "first_coordination_sphere_metal_basisset",
+        "geom_opt", "freq_type", "initial_guess", "temperature",
+        "ESD_modul", "ESD_modus", "states", "ISCs", "ICs", "emission_rates",
+        "TDDFT_nroots", "TDDFT_TDA",
+        "tadf_xTB", "tadf_xTB_excited_method", "tadf_xTB_energy_window",
+        "tadf_xTB_run_t1_opt",
+    ]
+    lines: List[str] = []
+    for key in order:
+        if key not in values:
+            continue
+        value = values[key]
+        if value is None or value == "":
+            lines.append(f"{key}=")
+        else:
+            lines.append(f"{key}={value}")
+    # Anything the request stated that the order does not list, so a value
+    # can never be dropped silently.
+    for key in sorted(set(values) - set(order)):
+        value = values[key]
+        lines.append(f"{key}=" if value in (None, "") else f"{key}={value}")
+
+    text = "\n".join(lines) + "\n"
+    # Read it the way the pipeline will. A key the validator does not know,
+    # or a value it refuses, is a finding — never a silent pass.
+    from delfin.config import validate_control_text
+    errors = validate_control_text(text)
+    if errors:
+        raise ValueError(
+            "the CONTROL drafted for this request does not validate: "
+            + "; ".join(errors))
+    return text
+
+
+# ---------------------------------------------------------------------
 # Draft construction.
 # ---------------------------------------------------------------------
 
@@ -263,11 +605,24 @@ def build_workflow(request: str, *, base_template: Optional[str] = None,
         spec = _draft_spec(request)
 
     spec.setdefault("description", request.strip()[:200])
+    control_text = _control_text_for(request, spec)
     checks = run_checks(spec, system_size=system_size, geometry=geometry)
+    # The CONTROL the specialist writes is checked by the same chain: an
+    # error here is a finding returned verbatim, never a silently shipped
+    # input (the same rule the spec's own checks follow).
+    from delfin.config import validate_control_text
+    control_errors = validate_control_text(control_text)
+    checks["control_errors"] = control_errors
+    checks["control_ok"] = not control_errors
+    if control_errors:
+        checks["ok"] = False
+        checks["errors"] = list(checks["errors"]) + [
+            f"[control] {e}" for e in control_errors]
     return {
         "request": request,
         "source": source,
         "spec": spec,
+        "control_text": control_text,
         "steps_reasons": _steps_reasons(spec),
         "checks": checks,
         "cost": checks["cost"],
