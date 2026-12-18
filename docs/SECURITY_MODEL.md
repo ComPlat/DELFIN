@@ -1671,10 +1671,11 @@ tail and a torn line, for the active log and every rotated week; records
 from before the chain are counted as legacy. A write that fails records one
 blocked `audit_write_failed` event per process; a write that finds the log
 changed since the last one marks its record (field chain_break) and records
-`audit_chain_broken`. A log that is gone while its head file is still there
-(renamed or moved by hand) is not written at all: the append is refused, an
-`audit_write_failed` event names `delfin-agent audit restart`, and verify
-reports the missing log (kind head) until a person restarts the chain.
+`audit_chain_broken`. A log renamed or moved by hand while its head file
+stays is still written (auditing never stops): the new log's first record
+carries chain_break, verify reports it (kind head_at_write), and an
+unattended start is refused, naming `delfin-agent audit restart`, until a
+person restarts the chain.
 
 **Restarting the chain after a known break** (`delfin-agent audit restart
 --reason TEXT [--continues PATH] [--force] [--yes]`, `audit_restart`). When
