@@ -130,8 +130,8 @@ def identity_surface() -> dict:
 def _identity_replacements(surface: dict, extra_names: list[str]) -> list:
     """The ordered (pattern, placeholder) pairs the redactor applies.
 
-    Longer strings first: ``/home/ann/proj`` must be replaced before
-    ``/home/ann`` is tried, and a two-word name before its first word.
+    Longer strings first: ``<home>/proj`` must be replaced before the bare
+    home directory is tried, and a two-word name before its first word.
     """
     pairs: list[tuple[re.Pattern, str]] = [
         (_EMAIL_RE, _PLACEHOLDER_EMAIL),
