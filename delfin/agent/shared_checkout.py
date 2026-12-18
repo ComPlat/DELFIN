@@ -37,6 +37,8 @@ from . import safe_git
 from .shell_words import _scan_shlex_words
 
 ENV = "DELFIN_SHARED_CHECKOUT"
+
+
 def _git(cwd, *args: str) -> subprocess.CompletedProcess:
     return safe_git.run(args, cwd, timeout=15)
 
@@ -72,11 +74,10 @@ def shared_checkouts(env=None) -> list[Path]:
 def _segments(command: str) -> list[list[str]]:
     """Each command of *command* as words, quotes respected.
 
-    The mechanism is ``shell_words._scan_word_segments``: this function was
-    the third copy of a ``shlex``-based splitter in the tree. The policy is
-    the one it implemented -- ``;``, ``&``, ``|`` and a newline separate, a
-    quoted operator stays inside its word, and ``comments`` is off so a ``#``
-    in a path is not read as a comment.
+    ``shell_words._scan_shlex_words`` is this module's former ``shlex``
+    splitter, moved there unchanged (not the character walk): ``;``, ``&``,
+    ``|`` and a newline separate, a quoted operator stays inside its word, a
+    ``#`` starts a comment, and a line that does not tokenise has no command.
     """
     return _scan_shlex_words(command)
 

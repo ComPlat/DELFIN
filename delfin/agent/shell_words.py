@@ -32,43 +32,12 @@ def _shell_segments(cmd: str) -> list[str]:
 
 def _shell_segments_ops(cmd: str) -> list:
     """``(segment, operator after it)`` for each of :func:`_shell_segments`:
-    ``;``, ``&``, ``&&``, ``|``, ``||``, ``|&``, a newline, or "" at the end."""
-    out: list = []
-    cur: list[str] = []
-    quote = ""
-    i = 0
-    text = cmd or ""
-    while i < len(text):
-        ch = text[i]
-        if quote:
-            if ch == "\\" and quote == '"' and i + 1 < len(text):
-                cur.append(ch + text[i + 1])
-                i += 2
-                continue
-            if ch == quote:
-                quote = ""
-            cur.append(ch)
-        elif ch in "'\"":
-            quote = ch
-            cur.append(ch)
-        elif ch == "\\" and i + 1 < len(text):
-            cur.append(ch + text[i + 1])
-            i += 2
-            continue
-        elif ch == "&" and ((i > 0 and text[i - 1] in "<>")
-                            or (i + 1 < len(text) and text[i + 1] == ">")):
-            cur.append(ch)          # 2>&1, &>file: a redirection, not a split
-        elif ch in ";&|\n":
-            if not "".join(cur).strip() and out:
-                out[-1][1] += ch        # `&&`, `||`, `|&`, `;\n`
-            else:
-                out.append(["".join(cur), ch])
-            cur = []
-        else:
-            cur.append(ch)
-        i += 1
-    out.append(["".join(cur), ""])
-    return [(seg, op) for seg, op in out if seg.strip()]
+    ``;``, ``&``, ``&&``, ``|``, ``||``, ``|&``, a newline, or "" at the end.
+
+    The walk is :func:`_scan_segments_ops` under :data:`SHELL_ARGV`. Operators
+    with only white space between them are ONE operator of the segment before
+    (``|&``, ``;\n``), because the empty piece between them is dropped."""
+    return _scan_segments_ops(cmd, SHELL_ARGV)
 
 
 _SHELL_BODY_RE = re.compile(
@@ -257,7 +226,7 @@ def _git_calls(cmd: str) -> list:
 
 
 def _split_shell_segments(cmd: str) -> list[str]:
-    """Split a shell command into the segments chained by ``||``, ``&&``,
+    r"""Split a shell command into the segments chained by ``||``, ``&&``,
     ``;``, ``|`` or newline, ignoring operators inside single/double quotes.
 
     Used so the auto-allow check can require EVERY segment to be safe rather
@@ -265,77 +234,21 @@ def _split_shell_segments(cmd: str) -> list[str]:
     ``>&``) is preserved — only ``&&`` splits, not a lone ``&`` — so common
     redirects don't fragment a segment. Quoted operators (``grep 'a|b'``) are
     left intact. Empty/whitespace-only segments are dropped.
-    """
-    segs: list[str] = []
-    buf: list[str] = []
-    q: str | None = None
-    i, n = 0, len(cmd)
-    while i < n:
-        c = cmd[i]
-        # A backslash takes the next character literally, outside quotes
-        # and inside double ones (not inside single quotes, where bash
-        # keeps it as a plain backslash). Without this `"not\":\|x"`
-        # closed its quote at the escaped `\"` and the `\|` after it split
-        # a grep pattern into a pseudo-command (asked, 2026-09-25).
-        if c == "\\" and q != "'" and i + 1 < n:
-            buf.append(cmd[i:i + 2])
-            i += 2
-            continue
-        if q is not None:
-            buf.append(c)
-            if c == q:
-                q = None
-            i += 1
-            continue
-        if c in ("'", '"'):
-            q = c
-            buf.append(c)
-            i += 1
-            continue
-        if cmd[i:i + 3] == "<<<":
-            # A here-STRING, not a here-document: no terminator line, and
-            # the operator has to be stepped over whole or the `<<` that
-            # follows is read as the start of a heredoc named "hi".
-            buf.append(cmd[i:i + 3])
-            i += 3
-            continue
-        if cmd[i:i + 2] == "<<":
-            # A here-document body is DATA, not a chain of commands.
-            #
-            # Splitting on newlines turned `python3 - <<'EOF' … EOF` into
-            # one pseudo-segment per line of the program: `import os`,
-            # `x = 1`, `os.system("rm -rf /tmp/x")`. The auto-allow check
-            # then refused it because those are not commands — right by
-            # accident, and wrong the other way round as soon as the
-            # lines happen to READ as commands. With a user grant of
-            # `^\s*python3\b`, which is exactly what the refusal tells
-            # the model to ask for, a body of `ls` / `cat` was allowed
-            # through without one line of it being read as Python.
-            #
-            # Consumed here so the body stays with its command: the
-            # segment is then a single opaque unit that the payload
-            # analyser can be asked about, and nothing inside it is ever
-            # mistaken for a shell command.
-            consumed = _consume_heredoc(cmd, i)
-            if consumed is not None:
-                body, i = consumed
-                buf.append(body)
-                continue
-        if cmd[i:i + 2] in ("||", "&&"):
-            segs.append("".join(buf))
-            buf = []
-            i += 2
-            continue
-        if c in (";", "|", "\n"):
-            segs.append("".join(buf))
-            buf = []
-            i += 1
-            continue
-        buf.append(c)
-        i += 1
-    segs.append("".join(buf))
-    return [s.strip() for s in segs if s.strip()]
 
+    A backslash escapes outside quotes, inside ``"..."`` and inside ANSI-C
+    ``$'...'``, and stays verbatim inside ``'...'``: without that
+    ``"not\":\|x"`` closed its quote at the escaped ``\"`` and the ``\|``
+    after it split a grep pattern into a pseudo-command (asked, 2026-09-25).
+
+    A here-document body is DATA and stays with its command. Splitting on its
+    newlines turned ``python3 - <<'EOF' … EOF`` into one pseudo-segment per
+    line of the program, and with a user grant of ``^\s*python3\b`` a body
+    of ``ls`` / ``cat`` was then allowed without one line of it being read as
+    Python. ``<<<`` is a here-STRING and is stepped over whole.
+
+    The walk is :func:`_scan_segments` under :data:`AUTO_ALLOW`.
+    """
+    return _scan_segments(cmd, AUTO_ALLOW)
 
 
 _HEREDOC_START_RE = re.compile(r"<<(-?)\s*(?:(['\"])([\w.-]+)\2|([\w.-]+))")
@@ -592,10 +505,11 @@ AUTO_ALLOW = ScanPolicy(separators=";|\n")
 GATE = ScanPolicy(lone_ampersand=True, crlf=True, strip=False,
                   drop_empty=False, heredoc_start="delimited")
 
-#: ``shell_words._shell_segments``: a lone ``&`` separates, the ``&`` of a
-#: redirect does not, no here-document is consumed (that reader never looked
-#: for one, so a body stays ordinary text to it), and segments come back
-#: VERBATIM -- it tests emptiness on the stripped form and keeps the bytes.
+#: :func:`_shell_segments` / :func:`_shell_segments_ops` (the read scan and
+#: shell_walk): a lone ``&`` separates, the ``&`` of a redirect does not, no
+#: here-document is consumed (those readers strip bodies first, with
+#: :func:`_strip_heredoc_bodies`), and segments come back VERBATIM -- emptiness
+#: is judged on the stripped form and the bytes are kept.
 SHELL_ARGV = ScanPolicy(separators=";&|\n", heredoc=False, strip=False)
 
 #: The read-only pipeline's reader: segments come back VERBATIM (that reader
@@ -628,14 +542,28 @@ def _is_redirect_ampersand(text: str, i: int) -> bool:
     operator. Without this a ``2>&1`` cut its command in two and the second
     half was read as a command of its own.
     """
-    prev = text[i - 1] if i else ""
-    nxt = text[i + 1] if i + 1 < len(text) else ""
-    return prev in "<>" or nxt == ">" or text[i:i + 2] == "&>"
+    # `"" in "<>"` is True, so the first character needs its own guard:
+    # a leading `&` has no `<`/`>` before it.
+    after_angle = i > 0 and text[i - 1] in "<>"
+    return after_angle or text[i + 1:i + 2] == ">"
 
 
 def _scan_segments(cmd: str, policy: "ScanPolicy | None" = None,
                    *, heredoc_regex=None) -> list[str]:
-    """The ONE segment walk: *cmd* split into segments under *policy*.
+    """*cmd* split into segments under *policy*: :func:`_scan_segments_ops`
+    without the operators."""
+    return [seg for seg, _ in _scan_segments_ops(cmd, policy,
+                                                 heredoc_regex=heredoc_regex)]
+
+
+def _scan_segments_ops(cmd: str, policy: "ScanPolicy | None" = None,
+                       *, heredoc_regex=None) -> list[tuple[str, str]]:
+    """The ONE segment walk: ``(segment, operator after it)`` under *policy*.
+
+    The operator is the separator text that ended the segment (``;``, ``&&``,
+    ``\n``, ``\r\n``, ...) or "" for the last one. When a whitespace-only
+    segment is dropped, its operator joins the one before it, so ``a |& b``
+    answers ``("a ", "|&")``.
 
     Every segment splitter in the tree is this function with a different
     :class:`ScanPolicy`; the caller's own docstring says which choice it makes
@@ -651,19 +579,21 @@ def _scan_segments(cmd: str, policy: "ScanPolicy | None" = None,
     """
     policy = policy or AUTO_ALLOW
     text = cmd or ""
-    segs: list[str] = []
+    segs: list[tuple[str, str]] = []
     buf: list[str] = []
     quote: str | None = None
     i, n = 0, len(text)
 
-    def _end() -> None:
+    def _end(op: str) -> None:
         nonlocal buf
         raw = "".join(buf)
         stripped = raw.strip()
         # Emptiness is judged on the STRIPPED form always: neither reader
         # wants the whitespace-only piece between two separating operators.
         if stripped or not policy.drop_empty:
-            segs.append(stripped if policy.strip else raw)
+            segs.append((stripped if policy.strip else raw, op))
+        elif segs:
+            segs[-1] = (segs[-1][0], segs[-1][1] + op)
         buf = []
 
     while i < n:
@@ -710,11 +640,11 @@ def _scan_segments(cmd: str, policy: "ScanPolicy | None" = None,
         if text[i:i + 2] in policy.double_separators:
             if policy.keep_double:
                 buf.append(text[i:i + 2])
-            _end()
+            _end(text[i:i + 2])
             i += 2
             continue
         if ch == "\r" and policy.crlf and text[i:i + 2] == "\r\n":
-            _end()
+            _end("\r\n")
             i += 2
             continue
         if ch in policy.separators:
@@ -724,12 +654,12 @@ def _scan_segments(cmd: str, policy: "ScanPolicy | None" = None,
                     buf.append(ch)
                     i += 1
                     continue
-            _end()
+            _end(ch)
             i += 1
             continue
         buf.append(ch)
         i += 1
-    _end()
+    _end("")
     return segs
 
 
@@ -767,28 +697,23 @@ def _scan_word_segments(cmd: str, policy: "ScanPolicy | None" = None,
     return out
 
 
-def _scan_shlex_words(cmd: str, *, punctuation=";&|",
-                      newline_as_separator: bool = True,
-                      comments: bool = True) -> list[list[str]]:
-    """The whole-line ``shlex`` reader, for the callers that made that choice.
+def _scan_shlex_words(cmd: str) -> list[list[str]]:
+    """``shared_checkout``'s own ``shlex`` splitter, MOVED here unchanged.
 
-    A different mechanism from :func:`_scan_word_segments`, kept because ONE
-    caller's behaviour depends on it and a character walk cannot reproduce it:
-    ``newline_as_separator`` substitutes ``" ; "`` for a newline BEFORE
-    tokenising, so a newline inside a quoted word is substituted too -- that
-    is what that caller measured, not an accident. ``comments=True`` is what
-    makes ``cd repo  # it's the main checkout`` one command.
-
-    A line that does not tokenise answers ``[]``: no command, never a guess.
+    Not a use of :func:`_scan_segments` and not unified with it: this is the
+    splitter that module always had, relocated so the census counts it once,
+    with one change: an empty ``''`` word is now a word (the old filter took
+    ``set('') <= set(';&|')`` for a separator and dropped it). It differs
+    from the walk on purpose, measured by the differential test: a
+    newline is replaced by ``" ; "`` BEFORE tokenising (so also inside a
+    quoted word), ``#`` starts a comment (``cd repo  # it's the main
+    checkout`` is one command), and shlex knows no ``$'...'`` and no
+    here-document. A line that does not tokenise answers ``[]``.
     """
-    text = cmd or ""
-    if newline_as_separator:
-        text = text.replace("\n", " ; ")
+    text = (cmd or "").replace("\n", " ; ")
     try:
-        lex = shlex.shlex(text, posix=True, punctuation_chars=punctuation)
+        lex = shlex.shlex(text, posix=True, punctuation_chars=";&|")
         lex.whitespace_split = True
-        if not comments:
-            lex.commenters = ""
         toks = list(lex)
     except ValueError:
         return []
