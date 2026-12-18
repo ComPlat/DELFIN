@@ -279,6 +279,16 @@ def _judge_child_env(config: str) -> Dict[str, str]:
     return env
 
 
+def _crystal_tables_used(env: Dict[str, str]) -> Dict[str, Any]:
+    """The crystal-derived tables the judge child reads (its environment ``env``):
+    shipped COD, the crystal-tables folder or a variable (docs/crystal_tables.md)."""
+    try:
+        from delfin.crystaltables import tables_provenance
+        return tables_provenance(dict(env))
+    except Exception as exc:  # noqa: BLE001 - the record never stops a reading
+        return {"error": f"{type(exc).__name__}: {exc}"}
+
+
 def _run_judge_child(request: Dict[str, Any], env: Dict[str, str],
                      timeout: Optional[float]) -> Tuple[List[Dict[str, Any]], Optional[str]]:
     """Run :func:`_child_main` in a fresh process group; ``(answers, error)``."""
@@ -330,6 +340,7 @@ def judge_xyz(xyz_text: str, smiles: Optional[str] = None, *, mode: str = "full"
     except (ValueError, OSError) as exc:
         record["error"] = str(exc)
         return record
+    record["crystal_tables"] = _crystal_tables_used(env)
     parsed = xyz_frames(xyz_text)
     record["n_frames"] = len(parsed)
     if not parsed:
