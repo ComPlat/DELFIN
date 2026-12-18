@@ -256,6 +256,25 @@ def test_a_metric_with_no_value_renders_as_na(redirected_store, tmp_path,
         f"a float metric rendered as {cells[turns_col]!r}")
 
 
+def test_docs_without_markers_refuse_and_stay_untouched(
+        redirected_store, tmp_path, capsys):
+    """A docs file without the table markers is refused (exit 2, named
+    reason) and left byte-for-byte untouched — filling never guesses a
+    position."""
+    from delfin.agent.longhorizon import baseline
+    runs_root = _runs_dir(tmp_path, [(EASY, {})] * 3)
+    docs = tmp_path / "BENCH.md"
+    docs.write_text("# Bench\n\nno markers here\n", "utf-8")
+    before = docs.read_text("utf-8")
+    out_json = tmp_path / "b.json"
+    rc = baseline.main([str(runs_root), "--docs", str(docs),
+                        "--json", str(out_json)])
+    out = capsys.readouterr()
+    assert rc == 2
+    assert "markers" in out.err
+    assert docs.read_text("utf-8") == before
+
+
 def test_two_repeats_do_not_make_a_row(redirected_store, tmp_path, capsys):
     """The docs' adoption rule needs 3 repeats; 2 usable runs must NOT
     become a row — exit 1, the table stays _pending_, and the skip names
