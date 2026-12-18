@@ -29,12 +29,13 @@ network); the scripted model is the fake the runner's own seams document.
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+
+from conftest import child_env
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -216,7 +217,7 @@ def test_the_python_m_route_runs_end_to_end(tmp_path):
         [sys.executable, "-m", "delfin.agent.bench_office_rate",
          "--dry-run", "--repeats", "1", "--task", FAIL_SHAPE,
          "--out", str(out)],
-        cwd=str(ROOT), env={**os.environ, "PYTHONPATH": str(ROOT)},
+        cwd=str(ROOT), env={**child_env(tmp_path), "PYTHONPATH": str(ROOT)},
         capture_output=True, text=True, timeout=300)
     assert proc.returncode == 0, proc.stderr[-800:]
     rec = json.loads(out.read_text(encoding="utf-8"))
