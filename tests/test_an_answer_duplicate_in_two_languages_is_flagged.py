@@ -151,6 +151,8 @@ def test_a_zero_word_pair_is_not_a_duplicated_translation(monkeypatch):
     monkeypatch.setattr(vg, "detect_language",
                         _zero_word_stub(vg.detect_language))
     assert vg._is_duplicated_translation(ZERO_WORD_ANSWER) is False
+    assert vg.scan_for_language_mismatch(ZERO_WORD_ANSWER,
+                                         QUESTION_EN) == ""
 
 
 # A classifier that raises while the helper inspects a block: the helper is
