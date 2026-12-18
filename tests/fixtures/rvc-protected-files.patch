@@ -1,0 +1,77 @@
+diff --git a/delfin/agent/swarm/wave.py b/delfin/agent/swarm/wave.py
+--- a/delfin/agent/swarm/wave.py
++++ b/delfin/agent/swarm/wave.py
+@@ -55,6 +55,8 @@
+ 
+ from ..child_reap import reap as _reap_children, remember as _keep_child
+ 
++from . import gitrefs
++
+ _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+ _REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._-]{0,63}(\.final)?$")
+ _PUSH_NOWHERE = "file:///nonexistent/wave-members-commit-locally-only"
+@@ -2091,9 +2093,10 @@
+             continue
+         wt = Path(a["worktree"])
+         try:
+-            commits = int(_git(repo, "rev-list", "--count",
+-                               f"{t.get('base') or 'origin/main'}..{a['branch']}") or 0)
+-        except (subprocess.CalledProcessError, OSError, ValueError):
++            commits = gitrefs.count_ahead(_git, repo,
++                                          t.get("base") or gitrefs.DEFAULT_BASE,
++                                          a["branch"])
++        except gitrefs.GIT_ERRORS:
+             commits = None
+         try:
+             dirty = len([x for x in _git(repo, "status", "--porcelain", cwd=wt).splitlines() if x])
+@@ -2207,8 +2210,8 @@
+         if a is None:
+             continue
+         try:
+-            n = int(_git(repo, "rev-list", "--count", f"{base}..{a['branch']}") or 0)
+-        except (subprocess.CalledProcessError, OSError, ValueError):
++            n = gitrefs.count_ahead(_git, repo, base, a["branch"])
++        except gitrefs.GIT_ERRORS:
+             n = None
+         pkg, sep, _ = tid.rpartition("-int")
+         if sep and pkg:
+diff --git a/delfin/agent/swarm/stages.py b/delfin/agent/swarm/stages.py
+--- a/delfin/agent/swarm/stages.py
++++ b/delfin/agent/swarm/stages.py
+@@ -51,7 +51,7 @@
+ from pathlib import Path
+ from pathlib import PurePosixPath
+ 
+-from . import landcheck, realrun, wave
++from . import gitrefs, landcheck, realrun, wave
+ 
+ MAX_PARALLEL_RUNS = 6
+ #: A member whose session ended on an endpoint error (a 503, a quota, a
+@@ -1124,10 +1124,10 @@
+         a = (state.get("agents") or {}).get(otid)
+         if not a:
+             continue
+-        base = str((a.get("task") or {}).get("base") or "origin/main")
++        base = str((a.get("task") or {}).get("base") or gitrefs.DEFAULT_BASE)
+         try:
+-            n = int(wave._git(repo, "rev-list", "--count", f"{base}..{a['branch']}") or 0)
+-        except (subprocess.CalledProcessError, OSError, ValueError):
++            n = gitrefs.count_ahead(wave._git, repo, base, a["branch"])
++        except gitrefs.GIT_ERRORS:
+             n = 0
+         out.append({"id": otid, "branch": a["branch"], "commits": n})
+     return out
+@@ -1186,9 +1186,10 @@
+     state = wave.load_state(run)
+     repo = Path(state.get("repo") or ".")
+     try:
+-        own = int(wave._git(repo, "rev-list", "--count",
+-                            f"{task.get('base') or 'origin/main'}..{a['branch']}") or 0)
+-    except (subprocess.CalledProcessError, OSError, ValueError):
++        own = gitrefs.count_ahead(wave._git, repo,
++                                  str(task.get("base") or gitrefs.DEFAULT_BASE),
++                                  a["branch"])
++    except gitrefs.GIT_ERRORS:
+         own = 0
+     arms = _arm_commits(run, task, state)
+     ahead = [x for x in arms if x["commits"]]
