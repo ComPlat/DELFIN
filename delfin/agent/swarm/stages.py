@@ -1995,6 +1995,10 @@ def _land_test_wanted(run: str, tid: str, wt: Path) -> bool:
     """
     if not _is_lander(tid):
         return False
+    if wave.land_closed(run):
+        # A person closed this run's land stage: never measure again
+        # (the 2026-12-17 field case spent 70 duty-minutes 14 min too late).
+        return False
     head = _head_of(wt)
     if not head:
         return False
