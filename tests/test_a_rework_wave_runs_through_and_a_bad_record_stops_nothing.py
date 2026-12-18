@@ -53,6 +53,31 @@ def world(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     repo.mkdir()
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "m@example.invalid"],
+                   check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "m"], check=True)
+    # A real PR branch at ``origin/<record branch>``: the repair door reads what
+    # that branch changed to decide whether a rework stays inside the package's
+    # own task, so a fixture without one cannot answer the question at all.
+    (repo / "pkg").mkdir()
+    (repo / "pkg" / "core.py").write_text("x = 1\n")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "base"], check=True)
+    subprocess.run(["git", "-C", str(repo), "branch", "-m", "main"], check=True)
+    branch = _RECORD["branch"]
+    subprocess.run(["git", "-C", str(repo), "checkout", "-q", "-b", branch], check=True)
+    (repo / "pkg" / "core.py").write_text("x = 2\n")
+    (repo / "delfin").mkdir(exist_ok=True)
+    (repo / "delfin" / "agent").mkdir(parents=True, exist_ok=True)
+    (repo / "delfin" / "agent" / "cli_swarm.py").write_text("# the PR branch's own work\n")
+    (repo / "delfin" / "agent" / "rework_mod.py").write_text("# the PR branch's own work\n")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "the package's own task"],
+                   check=True)
+    subprocess.run(["git", "-C", str(repo), "update-ref", f"refs/remotes/origin/{branch}",
+                    f"refs/heads/{branch}"], check=True)
+    subprocess.run(["git", "-C", str(repo), "update-ref", "refs/remotes/origin/main",
+                    "refs/heads/main"], check=True)
     cfg = {"roster": _ROSTER, "repo": str(repo)}
 
     def settings():
@@ -85,9 +110,29 @@ def world(tmp_path, monkeypatch):
 
 
 def _record(world, **over) -> dict:
+    """Write the record, with findings a package may repair by itself unless
+    the call names its own.
+
+    The shipped fixture's findings name ``delfin/agent/swarm/guard.py``, which
+    the one repair door classifies as containment code, so under the binding
+    rule that rework is a PROPOSAL -- not a start. Every case here asserts a
+    wave STARTS, which needs findings inside the package's own task: files the
+    fixture PR branch changed, each with a line.
+    """
+    if "findings" not in over:
+        over = dict(over, findings=_narrow_this())
     rec = dict(_RECORD, **over)
     (world["root"] / "reviews" / f"{rec['pr']}.json").write_text(json.dumps(rec))
     return rec
+
+
+def _narrow_this() -> list[dict]:
+    return [{"id": "n1", "severity": "should fix", "verdict": "REWORK",
+             "file": "delfin/agent/cli_swarm.py", "line": 12,
+             "failure": "the verb reads the wrong flag", "fix": "read it"},
+            {"id": "n2", "severity": "note", "verdict": "REWORK",
+             "file": "delfin/agent/rework_mod.py", "line": 7,
+             "failure": "the helper drops its argument", "fix": "pass it"}]
 
 
 def _events(run: str) -> list[dict]:

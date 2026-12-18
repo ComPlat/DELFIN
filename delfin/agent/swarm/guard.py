@@ -68,7 +68,7 @@ import time
 from pathlib import Path
 
 from .. import state_file as sf
-from . import friction, stages, stall_reader, startable, wave
+from . import friction, proposal, stages, stall_reader, startable, wave
 from ..state_file import StateFileUnreadable, read_json
 
 PROMPT_MARKER = "[swarm-guard]"
@@ -1222,6 +1222,7 @@ def _tick(start_tasks: bool) -> dict:
     did["stalls"] = raise_stalls(found, st.setdefault("stalls", {}))
     did["friction"] = _ledger(lim)
     did["rework"] = _rework_wave_starts()
+    did.update(proposal.tick_report())
     _save(st)
     return did
 
@@ -1252,7 +1253,7 @@ def _rework_wave_starts() -> list[dict]:
     for rec in pending:
         try:
             started.append(rework.start_from_record(
-                rework._rework_run(rec["pr"]), rec, repo=repo))
+                rework._rework_run(rec["pr"]), rec, repo=repo, automatic=True))
         except Exception as exc:  # noqa: BLE001 -- one record never stops the tick
             started.append({"pr": rec.get("pr") if isinstance(rec, dict) else None,
                             "error": str(exc)[:200]})
