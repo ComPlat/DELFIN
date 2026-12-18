@@ -379,6 +379,30 @@ def test_an_unrelated_missing_module_keeps_its_traceback(tmp_path):
     assert lines == ["HINTED False", "HINTED True"], lines
 
 
+def test_a_broken_reexport_of_another_package_stays_a_bug(tmp_path):
+    """`cannot import name ...` is the hint only when it points INTO delfin.
+
+    Failing input (rule 5): an ImportError "cannot import name 'FOO' from
+    'pandas.io'" -- a broken re-export inside a third-party package, while
+    the chemistry stack is genuinely absent from this child. The correct
+    guard answers False (that is someone's bug; the traceback is the right
+    answer); a guard that answers the re-export shape just by its prefix and
+    the absent stack -- dropping the points-into-delfin condition -- answers
+    True and papers a third-party bug up as "install delfin[chem]". Red on
+    the baseline because delfin.main has no _is_chemistry_missing there.
+    """
+    payload = _run(tmp_path, step="reexport_other_pkg", body=textwrap.dedent('''\
+        from delfin.main import _is_chemistry_missing
+        bug = ImportError("cannot import name 'FOO' from 'pandas.io' "
+                          "(/elsewhere/pandas/io.py)", name="pandas.io")
+        print("HINTED", _is_chemistry_missing(bug))
+    '''))
+    assert "raised" not in payload, payload
+    lines = [line for line in payload["stdout"].splitlines()
+             if line.startswith("HINTED")]
+    assert lines == ["HINTED False"], payload
+
+
 # ---------------------------------------------------------------------------
 # The two modules that pulled the stack in at import time (RED on baseline)
 # ---------------------------------------------------------------------------
