@@ -53,6 +53,8 @@ import time
 from pathlib import Path
 from typing import Any, Iterable
 
+from ..child_reap import reap as _reap_children, remember as _keep_child
+
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._-]{0,63}(\.final)?$")
 _PUSH_NOWHERE = "file:///nonexistent/wave-members-commit-locally-only"
@@ -200,6 +202,19 @@ def run_dir(run: str) -> Path:
 
 def _state_path(run: str) -> Path:
     return run_dir(run) / "state.json"
+
+
+def land_closed(run: str) -> bool:
+    """Whether a person closed the run's land stage (``zz-land.closed``).
+
+    Measured 2026-12-17: a run whose marker was written got a NEW land duty
+    14 minutes later -- 70 min of CPU spent measuring a run nobody will
+    land. One predicate for every measure route: the stage gate
+    (``stages._land_test_wanted``) and both re-measure verbs
+    (``swarm wave land-test``, MCP ``wave_land_test``) ask it, so a closed
+    run is never measured again. A run name that cannot name a directory
+    has no marker; the callers' own state load raises for it."""
+    return (run_dir(run) / "zz-land.closed").exists()
 
 
 def load_state(run: str) -> dict:
@@ -352,37 +367,25 @@ def validate_tasks(tasks: Any) -> list[dict]:
 # -- processes ---------------------------------------------------------------------
 
 def alive(pid: int) -> bool:
-    """Running and not a zombie: a member whose launcher has not reaped it
-    yet has ended all the same (a stage stalled on one for an hour,
-    2026-11-24)."""
+    """The swarm's ONE liveness answer: running, and not a process that has
+    ended while its number still answers ``kill(pid, 0)``.
+    ``proc_identity.ended`` answers the two facts ``kill(0)`` does not."""
     try:
-        os.kill(int(pid), 0)
+        pid = int(pid)
+        os.kill(pid, 0)
     except (OSError, ValueError, TypeError):
         return False
-    try:
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
-    except OSError:
-        return True                              # no /proc (macOS): kill(0) answered
-
-
-#: How far a process may have begun after the moment written down beside its
-#: pid and still be the one written down: the launcher's ``Popen`` precedes
-#: its ``time.time()``, so the true gap is negative; ``btime`` is a whole
-#: second and the start a clock tick, so the slack covers the rounding.
-_BEGAN_SLACK_S = 5.0
+    from .. import proc_identity
+    return not proc_identity.ended(pid)
 
 
 def began_by(pid: int, at: float) -> bool:
     """Whether the process holding ``pid`` now began no later than ``at``
-    (seconds since the epoch, within :data:`_BEGAN_SLACK_S`).
-
-    A process that began after the moment a record was written cannot be
-    the process the record names: the number was handed out again. True
-    where the start cannot be read (no /proc), so a host that cannot answer
-    keeps the plain pid check."""
+    (seconds since the epoch). The one reader of the fact is
+    :func:`delfin.agent.proc_identity.began_by`; this name is kept because
+    the swarm's readers (``stages``, ``guard``) call it here."""
     from .. import proc_identity
-    began = proc_identity.start_epoch(pid)
-    return began is None or began <= float(at) + _BEGAN_SLACK_S
+    return proc_identity.began_by(pid, at)
 
 
 def member_alive(a: dict) -> bool:
@@ -1315,6 +1318,7 @@ def _worktree_back(repo: Path, wt: Path, branch: str, base: str) -> None:
 
 
 def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
+    _reap_children()                             # a member of OURS that ended
     cfg = settings()
     tid = task["id"]
     d = run_dir(run)
@@ -1388,6 +1392,7 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
         proc = subprocess.Popen(_scoped(member_argv(run, task, session=session, cfg=cfg), cfg),
                                 cwd=str(root()), env=env, stdin=subprocess.DEVNULL,
                                 stdout=fh, stderr=subprocess.STDOUT, start_new_session=True)
+        _keep_child(proc)
     from .. import proc_identity
     # The process fingerprint is the member's identity (``member_alive``):
     # its pid alone is handed out again once it ends.
@@ -1559,6 +1564,7 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
     tasks = validate_tasks(tasks)
     repo = Path(repo).resolve()
     _git(repo, "rev-parse", "--git-dir")
+    _reap_children()                             # a member of OURS that ended
     cfg = settings()
     denied = denied_tracked_files(repo, [str(t.get("base") or "origin/main") for t in tasks], cfg)
     if denied:
@@ -1871,6 +1877,7 @@ def resume(run: str, tid: str, note: str = "", *, fresh: bool = False,
     for a caller that resumes many members at once and must neither wait
     for room nor launch them all past the start gate together: clearing a
     host emergency stop (``guard.clear_stop``)."""
+    _reap_children()                             # a member of OURS that ended
     with _state_lock(run):
         a = load_state(run)["agents"].get(tid)
     if a is None:
@@ -1958,6 +1965,10 @@ def resume(run: str, tid: str, note: str = "", *, fresh: bool = False,
 STOPPED_BY_A_PERSON = "a person"
 STOPPED_BY_THE_HOST_GUARD = "the host guard"
 
+#: How many 0.1 s polls ``stop`` waits after each signal for the processes to
+#: go. A name, so a test that answers ``alive`` itself can shorten the wait.
+STOP_POLLS = 50
+
 
 def stop(run: str, tid: str = "", *, by: str = STOPPED_BY_A_PERSON,
          only_running: bool = False) -> dict:
@@ -1995,7 +2006,16 @@ def stop(run: str, tid: str = "", *, by: str = STOPPED_BY_A_PERSON,
         # killed five unrelated processes on 2026-12-06 (``member_alive``).
         holders = _worktree_pids(a)
         running = member_alive(a)
-        ours = ([pid] if running else []) + [p for p in holders if p != pid]
+        # A signal cannot be taken back, so the recorded pid gets one only
+        # when it is shown to be the member (``proc_identity.not_the_process``:
+        # ``member_alive`` says yes where the start cannot be read). Otherwise
+        # the run's events say why nothing was sent.
+        from .. import proc_identity
+        doubt = running and proc_identity.not_the_process(
+            pid, a.get("proc_start"), a.get("started"))
+        if doubt:
+            record(run, "not_signalled", t, pid=pid, why=doubt)
+        ours = ([pid] if running and not doubt else []) + [p for p in holders if p != pid]
         # ``only_running`` asks about the MEMBER's own process. A holder of
         # its worktree (a stage's git, a person's shell, a leftover job) is
         # still ended below, but it does not make the member "running": it
@@ -2023,7 +2043,7 @@ def stop(run: str, tid: str = "", *, by: str = STOPPED_BY_A_PERSON,
                             os.kill(p, sig)
                         except OSError:
                             pass
-                for _ in range(50):
+                for _ in range(STOP_POLLS):
                     if not any(alive(p) for p in ours):
                         break
                     time.sleep(0.1)
@@ -2279,6 +2299,7 @@ def observe(run: str, *, silent_min: float = 60.0) -> list[dict]:
     One look at a time per run: the tick (a service), ``watch`` and a tick
     run by hand all call it, and two looks at once recorded each event
     twice and collided on the cursor file (seen 2026-11-24)."""
+    _reap_children()                             # a member of OURS that ended
     with _flock(run_dir(run) / ".observe.lock"):
         return _observe(run, silent_min)
 

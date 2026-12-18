@@ -1,0 +1,354 @@
+"""``delfin crystal-tables``: build, verify, install and show the crystal-tables folder.
+
+    delfin crystal-tables status [--json]
+    delfin crystal-tables verify DIR [--json]
+    delfin crystal-tables build --csd-export DIR --out DIR --source-label TEXT [--csd-version TEXT]
+                                [--organic-export DIR --smiles-pool FILE] [--pairs FILE]
+                                [--exclude F1,F2] [--only weddell,manta,ranking] [--workers N]
+                                [--csd-python PATH] [--dry-run]
+    delfin crystal-tables install DIR [--to DIR] [--force]
+
+CSD-derived tables are for CSD licence holders only and must never be
+published or committed. See docs/crystal_tables.md.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Dict, List, Optional, Sequence, Tuple
+
+from delfin import crystaltables as CT
+
+_PKG = Path(__file__).resolve().parent
+_DELFIN = _PKG.parent
+_REPO = _DELFIN.parent
+PUBLISHED = _PKG / "CHECKSUMS"
+WEDDELL_CHECKSUMS = _DELFIN / "weddell" / "calibration" / "CHECKSUMS"
+LICENCE_NOTE = ("CSD-derived tables are for CSD licence holders only and must never be published or "
+                "committed.")
+
+
+# ------------------------------------------------------------------------------------------- checksums
+def published_checksums() -> Dict[str, Dict[str, str]]:
+    """``{"csd": {rel: sha}, "cod": {rel: sha}}`` of every published table (content checksums).
+
+    manta/ and ranking/ come from delfin/crystaltables/CHECKSUMS (``csd/<rel>`` and
+    ``cod/<rel>`` lines); weddell/ from delfin/weddell/calibration/CHECKSUMS (its
+    ``csd/<name>`` lines and its shipped COD lines).
+    """
+    from delfin.weddell.tools.calibration.compare_tables import read_checksums
+    out: Dict[str, Dict[str, str]] = {"csd": {}, "cod": {}}
+    if PUBLISHED.is_file():
+        for name, sha in read_checksums(str(PUBLISHED)).items():
+            kind, _, rel = name.partition("/")
+            if kind in out and rel:
+                out[kind][rel] = sha
+    if WEDDELL_CHECKSUMS.is_file():
+        for name, sha in read_checksums(str(WEDDELL_CHECKSUMS)).items():
+            if name.startswith("csd/"):
+                out["csd"]["weddell/" + name[4:]] = sha
+            elif "/" not in name:
+                out["cod"]["weddell/" + name] = sha
+    return out
+
+
+def _ct_table_files(root: Path) -> List[str]:
+    """Relative paths of every table file under manta/, weddell/ and ranking/."""
+    rels = []
+    for area in CT.AREAS:
+        d = root / area
+        if not d.is_dir():
+            continue
+        for p in sorted(d.iterdir()):
+            if p.is_file() and not p.name.startswith(".") and p.suffix in (".tsv", ".json", ".py", ".csv", ".txt"):
+                rels.append(f"{area}/{p.name}")
+    return rels
+
+
+def verify_folder(root: Path) -> Tuple[int, Dict[str, object]]:
+    """``(exit code, report)``: is every table of the folder one of the published tables,
+    and (with a MANIFEST.json) did every file arrive as it was written?"""
+    rep: Dict[str, object] = {"root": str(root), "files": {}, "manifest": None, "problems": []}
+    problems: List[str] = rep["problems"]  # type: ignore[assignment]
+    if not root.is_dir():
+        problems.append(f"no such folder: {root}")
+        return 2, rep
+    pub = published_checksums()
+    rels = _ct_table_files(root)
+    if not rels:
+        problems.append("the folder holds no table under manta/, weddell/ or ranking/")
+    man_path = root / CT.MANIFEST_NAME
+    manifest = None
+    if man_path.is_file():
+        try:
+            manifest = json.loads(man_path.read_text(encoding="utf-8"))
+            rep["manifest"] = {k: manifest.get(k) for k in ("source", "csd_version", "created", "delfin_version")}
+        except ValueError:
+            problems.append("MANIFEST.json is not valid JSON")
+    files: Dict[str, Dict[str, object]] = rep["files"]  # type: ignore[assignment]
+    for rel in rels:
+        sha = CT.table_content_sha256(str(root / rel))
+        if pub["csd"].get(rel) == sha:
+            verdict = "csd"
+        elif pub["cod"].get(rel) == sha:
+            verdict = "cod"
+        elif rel in pub["csd"] or rel in pub["cod"]:
+            verdict = "differs"
+            problems.append(f"{rel}: content differs from the published table")
+        else:
+            verdict = "unpublished"
+            problems.append(f"{rel}: no published checksum for this table")
+        rec: Dict[str, object] = {"match": verdict, "content_sha256": sha}
+        if manifest is not None:
+            m = (manifest.get("files") or {}).get(rel)
+            if m is None:
+                rec["manifest"] = "not listed"
+                problems.append(f"{rel}: not listed in MANIFEST.json")
+            else:
+                ok = m.get("sha256") == CT.ct_file_sha256(str(root / rel))
+                rec["manifest"] = "intact" if ok else "changed"
+                if not ok:
+                    problems.append(f"{rel}: bytes differ from MANIFEST.json (changed after the build)")
+        files[rel] = rec
+    if manifest is not None:
+        for rel in sorted((manifest.get("files") or {})):
+            if rel not in files:
+                problems.append(f"{rel}: listed in MANIFEST.json but missing")
+    return (0 if not problems else 1), rep
+
+
+# ------------------------------------------------------------------------------------------- manifest
+def _ct_delfin_commit() -> Optional[str]:
+    """The commit of the DELFIN checkout this runs from (None for an installed package)."""
+    from delfin.agent import safe_git
+    if not safe_git.is_checkout(_REPO):
+        return None
+    r = safe_git.run(["rev-parse", "HEAD"], _REPO, timeout=10)
+    return (r.stdout.strip() or None) if r.returncode == 0 else None
+
+
+def write_manifest(root: Path, source: str, csd_version: Optional[str], steps: Dict[str, object]) -> Path:
+    """MANIFEST.json: source label, CSD version, date, DELFIN version, and per file the byte
+    checksum, the content checksum, the marker and the table version."""
+    from delfin import __version__
+    files = {}
+    for rel in _ct_table_files(root):
+        p = str(root / rel)
+        files[rel] = {"sha256": CT.ct_file_sha256(p), "content_sha256": CT.table_content_sha256(p),
+                      "bytes": os.path.getsize(p), "source": CT.table_marker(p),
+                      "generator": CT.table_marker(p, "generator"),
+                      "table_version": CT.table_marker(p, "key_version") or CT.table_marker(p, "generator")}
+    man = {"schema": 1, "source": source, "csd_version": csd_version,
+           "created": _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0).isoformat(),
+           "delfin_version": __version__, "delfin_commit": _ct_delfin_commit(),
+           "licence": LICENCE_NOTE, "steps": steps, "files": files}
+    out = root / CT.MANIFEST_NAME
+    out.write_text(json.dumps(man, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    return out
+
+
+# ------------------------------------------------------------------------------------------- build
+def _ct_inside_repo(p: Path) -> bool:
+    try:
+        p.resolve().relative_to(_REPO.resolve())
+    except ValueError:
+        return False
+    from delfin.agent import safe_git
+    return safe_git.is_checkout(_REPO)
+
+
+def build_plan(a: argparse.Namespace) -> List[Tuple[str, List[str], Dict[str, str]]]:
+    """The commands of a build, in order: ``[(step, argv, extra env)]``."""
+    out = Path(a.out).expanduser().resolve()
+    corpus = str(Path(a.csd_export).expanduser().resolve())
+    only = set((a.only or "weddell,manta,ranking").split(","))
+    py = sys.executable
+    env_path = {"PYTHONPATH": os.pathsep.join([str(_REPO)] + [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p])}
+    plan: List[Tuple[str, List[str], Dict[str, str]]] = []
+    if a.csd_python and not (Path(corpus) / "corpus.ids").is_file():
+        plan.append(("export", [a.csd_python, "-m", "delfin.weddell.tools.calibration.export_csd_corpus",
+                                "--out-dir", corpus, "--verify"], env_path))
+    if "weddell" in only:
+        cmd = [py, "-m", "delfin.weddell.tools.calibration.rebuild_tables", "--corpus", corpus,
+               "--out", str(out / "weddell"), "--source-label", a.source_label, "--workers", str(a.workers)]
+        if a.organic_export:
+            cmd += ["--organic-corpus", str(Path(a.organic_export).expanduser().resolve())]
+        if a.smiles_pool:
+            cmd += ["--smiles-pool", str(Path(a.smiles_pool).expanduser().resolve())]
+        plan.append(("weddell", cmd, env_path))
+    if "manta" in only and a.pairs:
+        tool = _REPO / "tools" / "derive_ml_targets.py"
+        rec = str(out / "manta" / ".ml_targets_records.jsonl")
+        c1 = [py, str(tool), "records-pairs", str(Path(a.pairs).expanduser().resolve()), "--xyz-dir", corpus,
+              "--out", rec, "--workers", str(a.workers)]
+        c2 = [py, str(tool), "table", rec, "--out", str(out / "manta" / "ml_targets_bv.tsv"),
+              "--source", a.source_label, "--fit"]
+        if a.exclude:
+            c1 += ["--exclude", a.exclude]
+            c2 += ["--exclude", a.exclude]
+        plan += [("manta:ml_targets_bv records", c1, env_path), ("manta:ml_targets_bv table", c2, env_path)]
+    if "ranking" in only:
+        cmd = [py, "-m", "delfin.crystaltables.ranking_build", "--corpus", corpus,
+               "--out", str(out / "ranking" / "crystal_frequency.tsv"), "--source", a.source_label,
+               "--workers", str(a.workers)]
+        if a.exclude:
+            cmd += ["--exclude", a.exclude]
+        plan.append(("ranking", cmd, env_path))
+    return plan
+
+
+def run_build(a: argparse.Namespace) -> int:
+    out = Path(a.out).expanduser().resolve()
+    if _ct_inside_repo(out):
+        print(f"refused: --out {out} is inside the DELFIN repository; crystal tables live outside it "
+              f"(for example ~/.delfin/crystal_tables). {LICENCE_NOTE}")
+        return 2
+    corpus = Path(a.csd_export).expanduser()
+    if not corpus.is_dir() and not a.csd_python:
+        print(f"no export folder {corpus}: export your CSD first (docs/crystal_tables.md) or pass --csd-python")
+        return 2
+    plan = build_plan(a)
+    only = set((a.only or "weddell,manta,ranking").split(","))
+    notes = []
+    if "manta" in only and not a.pairs:
+        notes.append("manta/ml_targets_bv.tsv skipped: it needs --pairs (one id;SMILES per exported structure)")
+    if "manta" in only:
+        notes.append("the other manta/ tables have no generator in DELFIN; copy them from a licensed colleague's "
+                     "folder (delfin crystal-tables verify checks them)")
+    if a.dry_run:
+        for step, cmd, _env in plan:
+            print(f"[{step}] {' '.join(cmd)}")
+        for n in notes:
+            print("note:", n)
+        return 0
+    for area in CT.AREAS:
+        (out / area).mkdir(parents=True, exist_ok=True)
+    steps: Dict[str, object] = {}
+    rc = 0
+    for step, cmd, extra in plan:
+        print(f"== {step}: {' '.join(cmd)}", flush=True)
+        env = dict(os.environ)
+        env.update(extra)
+        r = subprocess.run(cmd, env=env)
+        steps[step] = {"exit": r.returncode}
+        if r.returncode != 0:
+            print(f"step {step} failed (exit {r.returncode})")
+            rc = 1
+            break
+    rec = out / "manta" / ".ml_targets_records.jsonl"
+    if rec.exists():
+        rec.unlink()
+    steps["notes"] = notes
+    man = write_manifest(out, a.source_label, a.csd_version, steps)
+    for n in notes:
+        print("note:", n)
+    print(f"manifest: {man}\n{LICENCE_NOTE}\nUse it: export {CT.ROOT_ENV}={out}  "
+          f"(or: delfin crystal-tables install {out})")
+    return rc
+
+
+# ------------------------------------------------------------------------------------------- commands
+def _ct_print_status(st: Dict[str, object]) -> None:
+    root = st.get("root")
+    how = st.get("root_from")
+    if root:
+        print(f"crystal-tables folder: {root}  ({'from ' + CT.ROOT_ENV if how == CT.ROOT_ENV else 'default location'})")
+    elif how == "off":
+        print(f"crystal-tables folder: switched off ({CT.ROOT_ENV}=none)")
+    else:
+        print(f"crystal-tables folder: none ({CT.ROOT_ENV} unset, {CT.DEFAULT_ROOT} absent): shipped COD tables")
+    if st.get("manifest"):
+        print(f"manifest: {json.dumps(st['manifest'])}")
+    print()
+    print(f"{'table':34s} {'source':8s} {'variable':42s} path")
+    for rel, rec in st["tables"].items():  # type: ignore[union-attr]
+        print(f"{rel:34s} {str(rec['source']):8s} {str(rec['env']):42s} {rec.get('path') or '-'}"
+              + ("  (MISSING)" if rec.get("missing") else ""))
+    print("\nsource: folder = the crystal-tables folder, env = an explicit variable, shipped = DELFIN's COD "
+          "table, none = no table (the reader keeps its built-in rule)")
+
+
+def install_folder(src: Path, dest: Path, force: bool) -> int:
+    rc, rep = verify_folder(src)
+    if rc != 0 and not force:
+        for p in rep["problems"]:  # type: ignore[union-attr]
+            print("  ", p)
+        print("not installed: the folder does not verify (use --force to install it anyway)")
+        return rc
+    if _ct_inside_repo(dest):
+        print(f"refused: {dest} is inside the DELFIN repository")
+        return 2
+    if dest.exists():
+        if not force:
+            print(f"{dest} exists; use --force to replace it")
+            return 2
+        shutil.rmtree(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(src, dest)
+    print(f"installed {src} -> {dest}\n{LICENCE_NOTE}")
+    if str(dest) != CT._ct_abspath(CT.DEFAULT_ROOT):
+        print(f"point DELFIN at it: export {CT.ROOT_ENV}={dest}")
+    return 0
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    ap = argparse.ArgumentParser(prog="delfin crystal-tables", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("status", help="which tables are used now (folder, variable or shipped COD)")
+    s.add_argument("--json", action="store_true")
+    v = sub.add_parser("verify", help="does a folder hold exactly the published tables?")
+    v.add_argument("folder")
+    v.add_argument("--json", action="store_true")
+    b = sub.add_parser("build", help="build every table from your own CSD export")
+    b.add_argument("--csd-export", required=True, help="folder of <refcode>.xyz (export_csd_corpus.py)")
+    b.add_argument("--out", required=True, help="the new crystal-tables folder (outside the repository)")
+    b.add_argument("--source-label", required=True, help='e.g. "CSD 2026.1 export of 2026-06-09"')
+    b.add_argument("--csd-version", default=None, help="CSD release, recorded in MANIFEST.json")
+    b.add_argument("--organic-export", default=None, help="organic export (WEDDELL _org_bond_prior)")
+    b.add_argument("--smiles-pool", default=None, help="<id>|<SMILES> of the organic export")
+    b.add_argument("--pairs", default=None, help="id;SMILES of the export (MANTA ml_targets_bv)")
+    b.add_argument("--exclude", default="", help="id;SMILES files of held-out systems (comma-separated)")
+    b.add_argument("--only", default=None, help="comma-separated subset of weddell,manta,ranking")
+    b.add_argument("--workers", type=int, default=8)
+    b.add_argument("--csd-python", default=None, help="the CSD Python API interpreter: export first when "
+                                                       "the export folder has no corpus.ids")
+    b.add_argument("--dry-run", action="store_true", help="print the commands only")
+    i = sub.add_parser("install", help="verify a folder and copy it to ~/.delfin/crystal_tables")
+    i.add_argument("folder")
+    i.add_argument("--to", default=CT.DEFAULT_ROOT)
+    i.add_argument("--force", action="store_true")
+    a = ap.parse_args(argv)
+    if a.cmd == "status":
+        st = CT.tables_status()
+        if a.json:
+            print(json.dumps(st, indent=1, default=str))
+        else:
+            _ct_print_status(st)
+        return 0
+    if a.cmd == "verify":
+        rc, rep = verify_folder(Path(a.folder).expanduser())
+        if a.json:
+            print(json.dumps(rep, indent=1))
+            return rc
+        for rel, rec in rep["files"].items():  # type: ignore[union-attr]
+            m = rec.get("manifest")
+            print(f"{str(rec['match']).upper():12s} {rel}" + (f"   (manifest: {m})" if m else ""))
+        for p in rep["problems"]:  # type: ignore[union-attr]
+            print("problem:", p)
+        print("OK: every table is a published table; readings with this folder match the project's"
+              if rc == 0 else "NOT OK")
+        return rc
+    if a.cmd == "build":
+        return run_build(a)
+    return install_folder(Path(a.folder).expanduser(), Path(a.to).expanduser(), a.force)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

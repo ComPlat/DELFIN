@@ -1,0 +1,186 @@
+# The constructor funnel
+
+A SMILES run turns the SMILES into one start geometry. Until now only
+`smiles_converter=MANTA` could do more than build: it ran its frames through a
+screen, an optimisation and a refinement (the `MANTA_*` funnel, see
+[USER_MANUAL.md](USER_MANUAL.md#manta-settings)). The constructor funnel puts
+the same funnel, plus a WEDDELL selection in front of it, behind every
+constructor:
+
+<!-- recipe: not-runnable — prose diagram of the stages, not a command -->
+```text
+build (one or more constructors, each its full ensemble)
+  -> SELECTION   WEDDELL judges, ranks, gates and keeps frames   SELECT/
+  -> screen      single point per (frame, multiplicity)          GUPPY/
+  -> optimise    xTB, optionally with the metal shell held       GUPPY/run_NN/
+  -> refine      GOAT or CREST on the best                       GUPPY/
+  -> start.txt   the winner; spin states carried on; branches    BRANCH_NN_*/
+```
+
+## When it runs
+
+Nothing changes for a CONTROL file that does not ask for it. The funnel runs when
+
+* `smiles_converter=AUTO` or `smiles_converter=BEST`, or
+* any constructor (MANTA included) has one of the keys new with the funnel set:
+  `SELECTION` (not `NONE`), `PRESET`, `MANTA_SCREEN_ORDER`, `MANTA_SPIN_CARRY`,
+  `MANTA_SPIN_WINDOW`, `MANTA_BRANCHES`, `AUTO_THOROUGH=yes`, or
+  `MANTA_OPT=xtb_held_shell`.
+
+The older `MANTA_*` keys alone never switch a non-MANTA constructor onto the
+funnel: CONTROL files written from the template carry them for every
+constructor, where they did nothing, and they still do nothing there.
+`smiles_converter=MANTA` with only the older keys runs exactly as before -- the
+same plan, the same `start.txt`, the same `GUPPY/` folder.
+
+## AUTO and BEST
+
+`AUTO` builds with the measured pair, **MANTA2 and Molassembler**, each its
+full ensemble, and lets WEDDELL pick; MANTA2 is first among equals when
+WEDDELL cannot tell two frames apart. With `AUTO_THOROUGH=yes`, rxembed (when
+installed) builds as well for a metal with coordination number 7 or more or a
+hapto ligand. AUTO is not rxembed by default.
+
+When a tool fails on a molecule, AUTO substitutes the next installed tool in
+the order Molassembler -> MANTA2 -> rxembed, and when nothing built a frame,
+NORMAL is the last resort. Every substitution is in the log and in
+`SELECT/selection_report.json`. A constructor named directly
+(`smiles_converter=RXEMBED`, ...) is never substituted.
+
+`BEST` builds what the best-version resolver names (today MANTA2 at its best
+construction). Under AUTO and BEST the selection is WEDDELL unless the file
+says `SELECTION=NONE`. A plain `smiles_converter=MANTA` keeps MANTA's CONTROL
+settings and never asks the resolver.
+
+## Keys
+
+Absent, every key below means what the run did before it existed.
+
+| Key | Default | Values | What it does |
+|-----|---------|--------|--------------|
+| `smiles_converter` | -- | the ten constructors, `AUTO`, `BEST` | `AUTO`: MANTA2 + Molassembler, WEDDELL picks. `BEST`: the resolver's constructor. |
+| `PRESET` | (none) | `FAST`, `STANDARD`, `THOROUGH` | Fills every key below that the file leaves unset (absent, empty or a `[placeholder]`). A key the file sets keeps its value. |
+| `AUTO_THOROUGH` | `no` | `yes`, `no` | AUTO only: rxembed builds too for CN >= 7 or hapto. |
+| `SELECTION` | `NONE` (`WEDDELL` under AUTO/BEST) | `NONE`, `WEDDELL` | WEDDELL judges every frame, orders them, drops frames with a hard finding and keeps what `SELECTION_SCOPE` asks for. |
+| `SELECTION_RANKING` | `CRYSTAL` | `CRYSTAL`, `CLEAN` | `CRYSTAL`: crystal-frequency order of the isomers, then clean first. Needs the crystal-frequency table; without one the run uses `CLEAN` and says so in the report. `CLEAN`: clean frames first, then builder order. |
+| `SELECTION_SCOPE` | `ISOMERS_CONFORMERS` | `ONE`, `BEST_ISOMER`, `ALL_ISOMERS`, `ISOMERS_CONFORMERS`, `ALL` | Which ranked frames go on to the screen. |
+| `SELECTION_TOP_K` | `10` | 1-200 | Isomers kept under `ISOMERS_CONFORMERS`, isomer-stratified. |
+| `SELECTION_CONFORMERS_PER_ISOMER` | `1` | 1-50 | Conformers per isomer under `ISOMERS_CONFORMERS` and `BEST_ISOMER`. |
+| `SELECTION_KEEP_HARD` | `no` | `yes`, `no` | Keep frames with a hard finding. With `no` they are dropped -- never all of them. |
+| `SELECTION_MAX_FRAMES` | `200` | positive integer | Upper bound for `ALL` and `ALL_ISOMERS`. |
+| `MANTA_OPT` | `xtb` | `none`, `xtb`, `xtb_held_shell` | `xtb_held_shell`: the metal and its donor atoms keep their positions, so every metal-donor distance stays as built. |
+| `MANTA_SCREEN_ORDER` | `ENERGY` | `ENERGY`, `WEDDELL` | `WEDDELL`: WEDDELL's isomer order stays; the energy orders only conformers and spin states inside an isomer, and pairs the screen could not score are dropped. Needs `SELECTION=WEDDELL`. |
+| `MANTA_SPIN_CARRY` | (nothing carried) | 1-6 | How many spin states of the winner go on (lowest first, within `MANTA_SPIN_WINDOW`); written to `GUPPY/spin_carry.json`. |
+| `MANTA_SPIN_WINDOW` | `25` | kcal/mol | Window for `MANTA_SPIN_CARRY`. Separate from `MANTA_ENERGY_WINDOW`. |
+| `MANTA_BRANCHES` | `1` | 1-50 | Above 1, the best survivors each get a ready-to-run job folder `BRANCH_NN_isoX_cY[_HARD]/`. |
+
+Charge and spin:
+
+* The charge goes unchanged to every branch (each branch's `CONTROL.txt` is the
+  job's own, with the geometry taken from its `input.txt`).
+* On the funnel, a multiplicity the CONTROL file names (`multiplicity_global_opt`,
+  else `multiplicity_0`) overrides `MANTA_MULTIPLICITIES`.
+* `MANTA_SPIN_CARRY` hands the carried multiplicities on with the run; OCCUPIER
+  decides the spin. With `MANTA_MULTIPLICITIES=auto` only one state is tried,
+  so only one can be carried.
+
+## Presets
+
+A preset fills only the keys the file leaves unset. In a CONTROL file written
+by `delfin --define`, several `MANTA_*` lines carry template values
+(`MANTA_OPT=xtb`, `MANTA_SCREEN_KEEP=all`, `MANTA_REFINE=goat`,
+`MANTA_REFINE_TOPK=0`, `MANTA_MULTIPLICITIES=auto`): those are set, and the
+preset leaves them alone. Empty the lines you want the preset to decide.
+
+`smiles_converter` is a required key for a SMILES run and is checked before the
+preset is read, so write it out (`AUTO`) even with a preset.
+
+### FAST
+
+WEDDELL picks one frame from AUTO's pair; nothing is screened, optimised or
+refined.
+
+<!-- recipe: not-runnable — CONTROL.txt excerpt, not a whole file -->
+```ini
+smiles_converter=AUTO
+PRESET=FAST
+# fills:
+# SELECTION=WEDDELL
+# SELECTION_SCOPE=ONE
+# MANTA_SCREEN=none
+# MANTA_OPT=none
+# MANTA_REFINE=none
+# MANTA_BRANCHES=1
+# MANTA_SPIN_CARRY=1
+```
+
+### STANDARD
+
+The agreed default funnel.
+
+<!-- recipe: not-runnable — CONTROL.txt excerpt, not a whole file -->
+```ini
+smiles_converter=AUTO
+PRESET=STANDARD
+# fills:
+# SELECTION=WEDDELL
+# SELECTION_RANKING=CRYSTAL
+# SELECTION_SCOPE=ISOMERS_CONFORMERS
+# SELECTION_TOP_K=10
+# SELECTION_CONFORMERS_PER_ISOMER=1
+# MANTA_SCREEN=gfn2
+# MANTA_SCREEN_ORDER=WEDDELL
+# MANTA_SCREEN_KEEP=10
+# MANTA_MULTIPLICITIES=auto
+# MANTA_OPT=xtb_held_shell
+# MANTA_ENERGY_WINDOW=15
+# MANTA_SPIN_WINDOW=25
+# MANTA_REFINE=goat
+# MANTA_REFINE_TOPK=3
+# MANTA_BRANCHES=1
+# MANTA_SPIN_CARRY=3
+```
+
+### THOROUGH
+
+STANDARD with rxembed for CN >= 7 and hapto, more isomers and conformers, and
+two branches.
+
+<!-- recipe: not-runnable — CONTROL.txt excerpt, not a whole file -->
+```ini
+smiles_converter=AUTO
+PRESET=THOROUGH
+# fills STANDARD, except:
+# AUTO_THOROUGH=yes
+# SELECTION_TOP_K=20
+# SELECTION_CONFORMERS_PER_ISOMER=3
+# MANTA_SCREEN_KEEP=20
+# MANTA_ENERGY_WINDOW=20
+# MANTA_SPIN_WINDOW=30
+# MANTA_REFINE_TOPK=5
+# MANTA_BRANCHES=2
+# MANTA_SPIN_CARRY=4
+```
+
+## What a run writes
+
+| Path | Content |
+|------|---------|
+| `SELECT/selection_report.json` | Every frame with its WEDDELL reading, isomer key and rank; every dropped frame with the reason; the ranking used (and why, when CRYSTAL fell back to CLEAN); the resolved versions (MANTA construction, WEDDELL configuration, AUTO rule table). |
+| `SELECT/selected.xyz` | The frames handed to the screen, in order. |
+| `GUPPY/` | The funnel, the same files as a MANTA run (`best_coordniation.xyz`, `guppy_run_summary.json`, ...). |
+| `GUPPY/spin_carry.json` | The carried spin states with their energies. |
+| `guppy_settings.json` | The plan: constructors, build log, notes, selection and funnel settings. |
+| `BRANCH_NN_isoX_cY[_HARD]/` | With `MANTA_BRANCHES` > 1: `CONTROL.txt`, `input.txt` (coordinates), `branch.json`. Branch 01 is the geometry the job folder continues with; run `delfin` in another branch folder to follow it. |
+
+## Plug-ins
+
+Two parts of the selection are interfaces, so a later version can swap them
+without touching the funnel (`delfin/workflows/selection.py`):
+
+* the isomer identity -- `set_isomer_identity(fn, name)`; the default is
+  WEDDELL's coordination-isomer fingerprint (donor multiset and trans pairs);
+* the crystal-frequency table -- `register_crystal_table_loader(loader)`; a
+  table has `name`, `version` and `frequency(isomer_key, smiles)`. The default
+  loader asks `delfin.crystal_tables.load_r2_table()` and runs `CLEAN` when
+  there is none.

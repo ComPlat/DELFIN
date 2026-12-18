@@ -47,7 +47,15 @@ Optional GFN2-xTB energy ranking of the ensemble (requires `xtb` on `PATH`):
 DELFIN_FFFREE_GFNFF_RANK=1 DELFIN_CONF_RANK_METHOD=gfn2 python your_script.py
 ```
 
-All new behaviour is **flag-gated and default-OFF** (byte-identical to the prior pipeline unless explicitly enabled).
+Apart from the MANTA2 rebuild below, all new behaviour is **flag-gated and default-OFF** (byte-identical to the prior pipeline unless explicitly enabled). A direct library call such as the one above reads its switches from the environment only; it gets the MANTA2 rebuild with `DELFIN_MANTA2=1`.
+
+### MANTA2 rebuild (on by default)
+
+MANTA builds the ensemble as usual, then each frame is rebuilt around its metal coordination shell. The shell keeps MANTA's donor positions and metal–ligand distances, and the rest of the molecule is re-embedded by RDKit distance geometry and refined by UFF with the shell held fixed. Systems for which MANTA yields no usable shell get shells of their own. The frames are then emitted in a crystal-free order based on trans influence and d-electron count. The rebuild is deterministic: it uses counted work budgets instead of wall-clock limits. If it fails or returns nothing, MANTA's own frames are kept. Code: `delfin/manta/manta2/`.
+
+The rebuild is part of the default MANTA construction everywhere: `delfin-manta`, the dashboard's MANTA button and CONTROL runs all set `DELFIN_MANTA2=1` (through `cli_manta.construction_env`). To get MANTA's own frames, as in the MANTA/WEDDELL paper, use `delfin-manta SMILES --no-manta2-rebuild`, set the dashboard's **MANTA2 rebuild** setting (next to Determinism) to Off, or set `DELFIN_MANTA2=0` in the environment. The `default` construction (no construction switches) stays without the rebuild.
+
+Measured against frozen MANTA, judged by WEDDELL with the same inputs, on two sets of one-metal crystal structures: a development set of 1868 systems and a fresh set of 2066, drawn before any build and never used in development (1885 of them read for all four tools). On the fresh set the first frame was defect-free in 72.2 % instead of 50.3 % of systems, and the crystal isomer was found in 81.0 % instead of 63.2 %. Against rxembed and Molassembler on the fresh set: the first frame defect-free more often (72.2 vs 61.7 and 6.1 %), metal–ligand distances within 0.05 Å of the crystal in many more systems (+21.7 and +17.0 points), the first frame clean about as often as with rxembed (81.5 vs 80.5 %), but the crystal isomer found less often (81.0 vs 87.6 % for both), partly because those tools emit much larger ensembles (rxembed about 1260 frames per system, Molassembler about 630, MANTA2 about 40). The development set gives the same ranking.
 
 ## Package layout
 
