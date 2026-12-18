@@ -22,12 +22,9 @@ set -euo pipefail
 # activated via environment variables so the same script works everywhere.
 #
 # MODES (set via DELFIN_MODE environment variable):
-#   delfin | delfin-recalc | delfin-recalc-classic | orca | build | guppy
-#   | guppy_batch | hyperpol_xtb | tadf_xtb | censo_anmr | delfin-co2-chain
+#   delfin | delfin-recalc | delfin-recalc-classic | orca | build
+#   | hyperpol_xtb | tadf_xtb | censo_anmr | delfin-co2-chain
 #   | auto (default: auto)
-#
-# guppy_batch expects GUPPY_BATCH_CSV pointing to a CSV/txt of SMILES; under
-# `sbatch --array=...` each task runs one row via SLURM_ARRAY_TASK_ID.
 #
 # SITE-SPECIFIC FEATURES:
 #   DELFIN_AUTO_RESOURCES=1  Parse CONTROL.txt to derive sbatch args
@@ -1489,11 +1486,11 @@ copy_workspace_to_scratch() {
     fi
 }
 
-# Fresh DELFIN/BUILD/GUPPY/CO2 runs only need current inputs; recalc and raw ORCA
+# Fresh DELFIN/BUILD/CO2 runs only need current inputs; recalc and raw ORCA
 # runs keep the full workspace copy because they may depend on existing outputs.
 COPY_PROFILE="full"
 case "$MODE" in
-    delfin|build|guppy|guppy_batch|hyperpol_xtb|tadf_xtb|censo_anmr|delfin-co2-chain)
+    delfin|build|hyperpol_xtb|tadf_xtb|censo_anmr|delfin-co2-chain)
         COPY_PROFILE="fresh"
         ;;
 esac

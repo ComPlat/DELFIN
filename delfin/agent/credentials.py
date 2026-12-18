@@ -110,6 +110,7 @@ _WELL_KNOWN_KEYS: tuple[str, ...] = (
     # ``_credential`` helper.
     "BRAVE_SEARCH_API_KEY",
     "GOOGLE_CSE_API_KEY",
+    "TAVILY_API_KEY",
     "SEMANTIC_SCHOLAR_API_KEY",
     "OPENALEX_API_KEY",
 )
