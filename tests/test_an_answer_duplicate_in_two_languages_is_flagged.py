@@ -125,3 +125,29 @@ def test_a_two_block_answer_with_one_neutral_block_is_not_flagged():
     assert vg.detect_language(PARTIAL_BILINGUAL) == ""
     assert vg.scan_for_language_mismatch(PARTIAL_BILINGUAL, QUESTION_EN) == ""
     assert vg._is_duplicated_translation(PARTIAL_BILINGUAL) is False
+
+
+# A two-block text the classifier marks de and en, with no words at all in
+# either block: total == 0 must stop the helper before the share test.
+ZERO_WORD_ANSWER = "----\n\n...."
+
+
+def _zero_word_stub(real):
+    def stub(text, *args, **kwargs):
+        if text == QUESTION_EN:
+            return "en"
+        if text == ZERO_WORD_ANSWER:
+            return ""
+        if text == "----":
+            return "de"
+        if text == "....":
+            return "en"
+        return real(text, *args, **kwargs)
+    return stub
+
+
+def test_a_zero_word_pair_is_not_a_duplicated_translation(monkeypatch):
+    """A verdict per block with zero words in total is not the shape."""
+    monkeypatch.setattr(vg, "detect_language",
+                        _zero_word_stub(vg.detect_language))
+    assert vg._is_duplicated_translation(ZERO_WORD_ANSWER) is False
