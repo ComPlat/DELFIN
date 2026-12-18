@@ -6,7 +6,7 @@ not be recorded simply did not exist: the row a person reads to ask "what did
 the review of this branch say?" (``swarm.inspect._verdict``) was silently
 absent while the landing proceeded as if the review had been held. This module
 is the writer that replaces that block. It lives outside the protected module
-and is wired in by the patch in ``tests/fixtures/land_review_record.patch``
+and is wired in by the patch in ``tests/fixtures/land_call_site.patch``
 (copied into ``scratch/PR.md``).
 
 Two properties, both testable:

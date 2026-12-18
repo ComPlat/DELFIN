@@ -11,7 +11,7 @@ The fix: a writer outside the protected module,
 never swallows; it returns ``Recorded(ok, cause, detail)`` with a ``cause`` from
 ONE closed vocabulary in friction's ``kind:code`` grammar, and it attaches a
 ``cause`` to the record and to every finding. The call site in the protected
-``land.py`` is delivered as ``tests/fixtures/land_review_record.patch``; the
+``land.py`` is delivered as ``tests/fixtures/land_call_site.patch``; the
 product-entry-point tests below apply that patch to a copy of the module and
 drive ``land.main([...])`` through it (the file is protected, so it cannot be
 edited in place here).
@@ -34,10 +34,23 @@ from pathlib import Path
 
 import pytest
 
-from delfin.agent.swarm import review_record as rr
+def _rr():
+    """The bundle-added module, imported when a test runs, not at collection.
+
+    On origin/main ``delfin.agent.swarm.review_record`` does not exist; a
+    module-level import makes this whole file a collection error there, and
+    the land duty then records the base run as NOT MEASURED instead of each
+    case red on its own terms (same convention as
+    tests/test_the_swarm_finds_its_own_weaknesses_and_drafts_a_wave_for_each.py).
+    """
+    from delfin.agent.swarm import review_record
+
+    return review_record
+
+
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-PATCH = REPO_ROOT / "tests" / "fixtures" / "land_review_record.patch"
+PATCH = REPO_ROOT / "tests" / "fixtures" / "land_call_site.patch"
 LAND_PY = REPO_ROOT / "delfin" / "agent" / "swarm" / "land.py"
 BUDGET = REPO_ROOT / "tests" / "fixtures" / "module_size_budget.txt"
 
@@ -188,7 +201,7 @@ def wave(tmp_path, monkeypatch):
 
 @pytest.fixture
 def patched_land(tmp_path):
-    """land.py with tests/fixtures/land_review_record.patch applied, loaded as
+    """land.py with tests/fixtures/land_call_site.patch applied, loaded as
     ``delfin.agent.swarm.land_patched`` so its relative imports resolve against
     the already-imported real package. The protected file itself is untouched."""
     assert PATCH.is_file(), PATCH
@@ -249,6 +262,7 @@ def _retarget(mod, monkeypatch, wave):
 # --------------------------------------------------------------------------
 
 def test_every_cause_the_module_can_emit_is_in_one_closed_list():
+    rr = _rr()
     emitted = set(rr._VERDICT_CAUSES.values())
     emitted |= {f"{kind}:{code}" for _, (kind, code) in rr._PLACE_TABLE}
     emitted |= {f"{kind}:{code}" for _, (kind, code) in rr._WRITE_TABLE}
@@ -265,6 +279,7 @@ def test_every_cause_the_module_can_emit_is_in_one_closed_list():
 
 
 def test_the_vocabulary_reuses_frictions_classifier_not_a_second_one():
+    rr = _rr()
     from delfin.agent.swarm.friction import _classify
 
     # The write and place codes come out of friction's own table walker, so
@@ -295,6 +310,7 @@ def _sample_record():
 
 
 def test_each_recorded_verdict_leaves_exactly_one_parseable_line(tmp_path):
+    rr = _rr()
     log = tmp_path / "review_log.jsonl"
     for i in range(3):
         res = rr.record_review_verdict(_sample_record(), log)
@@ -310,6 +326,7 @@ def test_each_recorded_verdict_leaves_exactly_one_parseable_line(tmp_path):
 
 
 def test_an_injected_open_failure_refuses_instead_of_vanishing(tmp_path, monkeypatch):
+    rr = _rr()
     log = tmp_path / "review_log.jsonl"
 
     def broken_open(path, flags, *args, **kwargs):
@@ -325,6 +342,7 @@ def test_an_injected_open_failure_refuses_instead_of_vanishing(tmp_path, monkeyp
 
 def test_a_open_failure_without_errno_still_lands_in_the_closed_list(
         tmp_path, monkeypatch):
+    rr = _rr()
     class WeirdOSError(OSError):
         errno = None
 
@@ -337,6 +355,7 @@ def test_a_open_failure_without_errno_still_lands_in_the_closed_list(
 
 
 def test_a_non_regular_log_refuses(tmp_path):
+    rr = _rr()
     log = tmp_path / "review_log.jsonl"
     log.mkdir()
     res = rr.record_review_verdict(_sample_record(), log)
@@ -344,6 +363,7 @@ def test_a_non_regular_log_refuses(tmp_path):
 
 
 def test_a_symlinked_log_refuses_rather_than_writing_elsewhere(tmp_path):
+    rr = _rr()
     target = tmp_path / "real.jsonl"
     target.write_text("", encoding="utf-8")
     log = tmp_path / "review_log.jsonl"
@@ -354,6 +374,7 @@ def test_a_symlinked_log_refuses_rather_than_writing_elsewhere(tmp_path):
 
 
 def test_an_unserializable_record_refuses_without_touching_the_log(tmp_path):
+    rr = _rr()
     log = tmp_path / "review_log.jsonl"
     rec = _sample_record()
     rec["findings"] = [{"file": "README", "line": 2, "claim": lambda: None}]
@@ -364,11 +385,13 @@ def test_an_unserializable_record_refuses_without_touching_the_log(tmp_path):
 
 
 def test_a_non_dict_record_refuses_with_a_named_cause(tmp_path):
+    rr = _rr()
     res = rr.record_review_verdict([1, 2, 3], tmp_path / "review_log.jsonl")
     assert (res.ok, res.cause) == (False, "write:bad_record")
 
 
 def test_a_partial_line_left_by_a_crash_is_quarantined_not_concatenated(tmp_path):
+    rr = _rr()
     log = tmp_path / "review_log.jsonl"
     log.write_text('{"ts": 1.0, "trunc', encoding="utf-8")  # no trailing newline
     res = rr.record_review_verdict(_sample_record(), log)
@@ -381,6 +404,7 @@ def test_a_partial_line_left_by_a_crash_is_quarantined_not_concatenated(tmp_path
 
 
 def test_home_paths_do_not_reach_the_log(tmp_path):
+    rr = _rr()
     log = tmp_path / "review_log.jsonl"
     rec = _sample_record()
     rec["notes"] = (["/home/alice/x Permission denied"], [])
@@ -392,6 +416,7 @@ def test_home_paths_do_not_reach_the_log(tmp_path):
 
 
 def test_a_caller_supplied_cause_is_never_trusted(tmp_path):
+    rr = _rr()
     log = tmp_path / "review_log.jsonl"
     rec = _sample_record()
     rec["cause"] = "spoofed:not_in_the_list"
@@ -401,6 +426,7 @@ def test_a_caller_supplied_cause_is_never_trusted(tmp_path):
 
 
 def test_an_unknown_verdict_word_stays_inside_the_list(tmp_path):
+    rr = _rr()
     log = tmp_path / "review_log.jsonl"
     rec = _sample_record()
     rec["verdict"] = "something-no-branch-ever-emits"
@@ -410,6 +436,7 @@ def test_an_unknown_verdict_word_stays_inside_the_list(tmp_path):
 
 
 def test_the_pre_flight_probe_reports_the_same_causes(tmp_path):
+    rr = _rr()
     log = tmp_path / "review_log.jsonl"
     assert rr.probe(log).ok is True
     blocker = tmp_path / "blocker"
@@ -426,6 +453,7 @@ def test_the_pre_flight_probe_reports_the_same_causes(tmp_path):
 # --------------------------------------------------------------------------
 
 def test_causes_are_derived_from_the_real_verified_findings():
+    rr = _rr()
     from delfin.agent.swarm.land import verified_findings
 
     diff = ("diff --git a/README b/README\n"
@@ -462,6 +490,7 @@ def test_causes_are_derived_from_the_real_verified_findings():
 def test_a_finding_the_tables_cannot_classify_stays_inside_the_list():
     # no file/line/claim -> not checkable; missing hunk confirmation -> outside;
     # a held finding with unrecognised prose -> the unconfirmed fallback.
+    rr = _rr()
     assert rr.finding_cause({"place_confirmed": True}) == "place:not_checkable"
     assert rr.finding_cause({"file": "a", "line": 1, "claim": "c",
                              "place_confirmed": False}) == "place:outside_hunk"
@@ -478,6 +507,7 @@ def test_a_finding_the_tables_cannot_classify_stays_inside_the_list():
 
 def test_an_injected_open_failure_refuses_the_landing(
         wave, patched_land, monkeypatch, capsys):
+    rr = _rr()
     mod = patched_land
     _retarget(mod, monkeypatch, wave)
     sent = _script_review(mod, monkeypatch, BOTH_PASS_JSON)
@@ -509,6 +539,7 @@ def test_an_injected_open_failure_refuses_the_landing(
 
 def test_every_review_gate_call_leaves_one_parseable_line(
         wave, patched_land, monkeypatch, capsys):
+    rr = _rr()
     mod = patched_land
     _retarget(mod, monkeypatch, wave)
     # One decision per LANDING (not per call): a landing may ask a reviewer
