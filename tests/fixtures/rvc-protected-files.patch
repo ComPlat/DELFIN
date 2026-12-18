@@ -56,7 +56,7 @@ diff --git a/delfin/agent/swarm/stages.py b/delfin/agent/swarm/stages.py
          try:
 -            n = int(wave._git(repo, "rev-list", "--count", f"{base}..{a['branch']}") or 0)
 -        except (subprocess.CalledProcessError, OSError, ValueError):
-+            n = gitrefs.count_ahead(None, repo, base, a["branch"])
++            n = gitrefs.count_ahead(wave._git, repo, base, a["branch"])
 +        except gitrefs.GIT_ERRORS:
              n = 0
          out.append({"id": otid, "branch": a["branch"], "commits": n})
@@ -68,7 +68,7 @@ diff --git a/delfin/agent/swarm/stages.py b/delfin/agent/swarm/stages.py
 -        own = int(wave._git(repo, "rev-list", "--count",
 -                            f"{task.get('base') or 'origin/main'}..{a['branch']}") or 0)
 -    except (subprocess.CalledProcessError, OSError, ValueError):
-+        own = gitrefs.count_ahead(None, repo,
++        own = gitrefs.count_ahead(wave._git, repo,
 +                                  str(task.get("base") or gitrefs.DEFAULT_BASE),
 +                                  a["branch"])
 +    except gitrefs.GIT_ERRORS:

@@ -29,10 +29,11 @@ The three are different facts and only the first is a refusal:
   the call raised             --          --        no (an error)
   ==========================  ==========  ========  ===========
 
-A refusal is recorded ONCE per member and reason, the shape
-``roster.refuse_start`` already uses for ``start_refused``: the run's event log
-IS the record, and a tick (or a person) that asks again would otherwise append
-the same sentence on every pass.
+A refusal is recorded unless it repeats the member's newest refusal: the run's
+event log IS the record, and a tick (or a person) that asks again would
+otherwise append the same sentence on every pass. Repeating the same sentence
+AFTER something happened to the member -- a launch, a stop lifted, a member
+started again -- is a new refusal and gets its own event.
 """
 from __future__ import annotations
 
@@ -103,9 +104,24 @@ def refusals(run: str) -> list[dict]:
     return [e for e in events if e.get("kind") == EVENT]
 
 
+def _newest_event(run: str, tid: str) -> dict | None:
+    """The newest event the run's log holds for ``tid``, or None.
+
+    The one log read: ``wave.events`` owns the JSONL shape and already answers
+    "could not read" as no events.
+    """
+    try:
+        events = wave.events(run)["events"]
+    except (wave.WaveError, OSError, ValueError):
+        return None
+    mine = [e for e in events if str(e.get("id") or "") == str(tid or "")]
+    return mine[-1] if mine else None
+
+
 def note_refusal(run: str, tid: str, answer) -> dict:
     """Record a refused resume for ``run/tid``, unless that refusal is already
-    the newest one this run holds; return what was recorded.
+    the newest thing the run's log says about that member; return what was
+    recorded.
 
     ``{"recorded": bool, "reason": RESUME_REFUSED, "why": ..., "error": str}``.
     A write that fails says so in ``error`` instead of pretending: the refusal
@@ -113,14 +129,19 @@ def note_refusal(run: str, tid: str, answer) -> dict:
     that was NOT written is named rather than hidden (a log the person trusts
     reads as "no refusal" otherwise).
 
-    Recorded once per (member, reason): a person may type the verb again and a
-    stage retries, and neither is evidence of a second, different refusal.
+    Compare against the member's NEWEST event only, not any earlier refusal.
+    A refusal, then a launch, then the same refusal again is two different
+    facts: the launch happened in between, so the second refusal gets its own
+    event. What is suppressed is the same sentence asked again while it is
+    still the newest thing said about that member -- a person retyping the
+    verb or a stage retrying, with nothing having happened since.
     """
     reason = why(answer)
-    for e in refusals(run):
-        if str(e.get("id") or "") == str(tid or "") and str(e.get("why") or "") == reason:
-            return {"recorded": False, "reason": RESUME_REFUSED, "why": reason,
-                    "error": ""}
+    newest = _newest_event(run, tid)
+    if (newest is not None and newest.get("kind") == EVENT
+            and str(newest.get("why") or "") == reason):
+        return {"recorded": False, "reason": RESUME_REFUSED, "why": reason,
+                "error": ""}
     try:
         wave.record(run, EVENT, tid, reason=RESUME_REFUSED, why=reason)
     except OSError as exc:
