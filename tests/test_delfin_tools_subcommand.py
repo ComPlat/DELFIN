@@ -251,12 +251,22 @@ def test_list_reports_orca_not_found_and_never_installed(monkeypatch, capsys):
     assert "never installed" in out, out
 
 
-def test_orca_is_not_an_installable_tool_name(monkeypatch):
-    """Control: the installer never names ORCA as something it can install."""
-    from delfin import installer
+def test_orca_is_not_an_installable_tool_name(monkeypatch, capsys):
+    """Control: the installer never names ORCA as something it can install.
+
+    RED on base for the ORCA line itself: there `--list` prints no ORCA line
+    at all, so the output assertion fails on origin/main. On the branch
+    `--list` reports ORCA not found and never installed, while the tool list
+    still holds no ORCA entry.
+    """
+    from delfin import installer, qm_runtime
 
     assert installer.find("orca") is None
     assert "orca" not in [tool.name for tool in installer.TOOLS]
+    monkeypatch.setattr(qm_runtime, "find_orca_dir", lambda *a, **k: "")
+    assert installer.main(["--list"]) == 0
+    out = capsys.readouterr().out
+    assert "ORCA not found (licensed, never installed)" in out, out
 
 
 def test_the_delfin_help_lists_the_tools_subcommand():
