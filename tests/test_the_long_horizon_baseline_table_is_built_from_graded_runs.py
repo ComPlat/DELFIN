@@ -139,6 +139,17 @@ def test_three_repeats_fill_one_named_row(redirected_store, tmp_path, capsys,
     assert rc == 0, capsys.readouterr().out
     table = capsys.readouterr().out
     assert "3/3" in table
+    # The rendered header names every column in order, including the last
+    # one ("failure classes") — a column silently dropped from COLUMNS would
+    # make the row and the header disagree on width.
+    table_lines = [ln for ln in table.splitlines() if ln.startswith("|")]
+    assert table_lines[0] == (
+        "| task | model | commit | date | repeats | success | "
+        "recall_late | redone_work | turns | tokens | wall_s | "
+        "compactions | failure classes |")
+    cells = [c.strip() for c in table_lines[-1].strip("|").split("|")]
+    assert len(cells) == 13
+    assert cells[12] == "-"
     row = json.loads(out.read_text("utf-8"))
     assert len(row["rows"]) == 1
     r = row["rows"][0]
