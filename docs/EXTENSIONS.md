@@ -12,7 +12,7 @@ line. The details belong to the guide for each surface —
 |---|---|---|---|---|
 | Python SDK | `SDK_VERSION` in `delfin/agent/sdk/__init__.py` | `0.1` | every public name in `delfin.agent.sdk.__all__`, the `Result` and `Event` fields, the event vocabulary | **additive within a minor; a removal or change needs the next major** |
 | Plugin contract | `CONTRACT_VERSION` in `delfin/agent/plugin_contract.py` | `1` | what a plugin directory may contain and how it is read: hooks, skill frontmatter, slash-command frontmatter, role specs, `mcp_servers.json` — schemas and loader patterns alike | the whole number: any change a validator would reject, or a loader constant a plugin could notice, moves it |
-| Wire protocol | `PROTOCOL_VERSION` in `delfin/agent/service/protocol.py` | `1` | every worker message: requests, results, events, their fields and the JSON-RPC error codes | the whole number: additive drift (an optional field, a new event type) is allowed and pinned by regenerating the golden; anything a pinned client cannot ignore needs a bump |
+| Wire protocol | `PROTOCOL_VERSION` in `delfin/agent/service/protocol.py` | `1` | every worker message: requests, results, events, their fields and the JSON-RPC error codes | the whole number: additive drift (an optional field, a new event type) is allowed without a bump and recorded under the version in `protocol_releases.json`; anything a pinned client cannot ignore needs a bump and a new frozen `protocol_v{N}.schema.json` |
 | Service capabilities | `SERVICE_VERSION` in `delfin/agent/service/supervisor.py` | `8` | what the agent *service* answers beyond the protocol — advertised as `hello.serviceVersion`; a launcher checks it before sending a newer request (e.g. `DRY_RUN_SERVICE_VERSION = 2`) | raised with each capability a client must be able to test for; older services keep answering older clients |
 
 ## What the rules promise
@@ -24,7 +24,8 @@ line. The details belong to the guide for each surface —
   that compares the live surface against a committed record —
   `tests/fixtures/sdk_surface.json` (with its `releases` history) for the
   SDK, `delfin/agent/pack/contract/` for plugins,
-  `tests/fixtures/protocol_v1.schema.json` for the wire protocol. Editing
+  `tests/fixtures/protocol_v1.schema.json` (frozen; its hash and the
+  additions since are in `protocol_releases.json`) for the wire protocol. Editing
   the record without a version change fails; changing the version without
   updating the record fails; a breaking change under a minor fails because
   the record remembers what the old release promised.

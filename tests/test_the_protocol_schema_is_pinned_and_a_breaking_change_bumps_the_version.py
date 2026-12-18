@@ -1,31 +1,50 @@
-"""The wire protocol is pinned: a committed golden, and a breaking change
+"""The wire protocol is pinned: each release is frozen, and a breaking change
 needs a version bump.
 
 ``delfin.agent.service.protocol`` is the single definition of every message
 (``json_schema()`` is what ``python -m delfin.agent.service.protocol`` prints
 and what the TUI's generated types are made from). docs/TUI_PROTOCOL.md states
-the versioning rule in prose; this test is the mechanism that enforces it:
+the versioning rule in prose; this test is the mechanism that enforces it.
+It mirrors the SDK's ``releases`` history (tests/test_sdk_surface_is_frozen.py):
 
-- ``json_schema()`` must equal the committed golden
-  ``tests/fixtures/protocol_v1.schema.json``.
-- A difference is allowed only when a client pinned to the old schema can
-  ignore it: an added optional field, an added request/result/event type, or
-  a raised ``protocolVersion``.
-- Any other difference — a removed method or field, a renamed field, a
-  changed field type, a new required field, a lowered ``protocolVersion``, a
-  changed or removed error code — is breaking, and stays red until
-  ``PROTOCOL_VERSION`` is raised and a new golden is committed.
+- ``tests/fixtures/protocol_v{N}.schema.json`` is the FROZEN release record of
+  protocol version N: written once, when N is introduced, and never
+  regenerated. A new version adds a new file; the old ones stay.
+- ``tests/fixtures/protocol_releases.json`` is the history, keyed by version
+  like the SDK's ``releases``. Each entry carries the ``sha256`` of its frozen
+  record (canonical JSON), so regenerating ``protocol_v{N}`` in place is red,
+  and the ``additions`` made under N (below).
+- The live ``json_schema()`` is classified against every frozen record with
+  ``classify_changes``. A breaking difference — a removed method or field, a
+  renamed field, a changed field type, a new required field, a lowered
+  ``protocolVersion``, a changed or removed error code — is red unless
+  ``PROTOCOL_VERSION`` is greater than N.
+- Additive drift (an optional field, a new request/result/event type, a new
+  error code) is what the protocol allows WITHOUT a bump, so it cannot go
+  into a new frozen record. It is recorded in the current version's
+  ``additions``: the exact lines ``classify_changes`` reports against that
+  version's frozen record. An unrecorded addition is red (nothing reaches
+  the wire unreviewed), and a recorded addition that is gone again is
+  breaking: once it shipped under version N, a client may rely on it.
 
+There is no exact-equality pin of the live schema. What stops a silent break
+is that the record it is checked against is never regenerated; editing a
+frozen record AND its hash together is still possible, but it is two
+deliberate edits to release files, visible in any review.
 Every mutation below goes through the real ``protocol.json_schema()`` (the
-worker's own function), never a copy of the schema, so a change in how the
-schema is built cannot slip past either.
+worker's own function), never a copy of the schema.
 """
 
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
+import re
+import sys
 from pathlib import Path
+
+import pytest
 
 try:
     from delfin.agent.service import protocol
@@ -38,25 +57,43 @@ except ImportError:  # a base tree without the service: every test fails its own
     protocol = _Absent()
 
 REPO = Path(__file__).resolve().parents[1]
-GOLDEN = REPO / "tests" / "fixtures" / "protocol_v1.schema.json"
+RECORDS = REPO / "tests" / "fixtures"
+RELEASES = RECORDS / "protocol_releases.json"
 
-REGEN = ("python -m delfin.agent.service.protocol > "
-         "tests/fixtures/protocol_v1.schema.json")
+FREEZE = ("python -m delfin.agent.service.protocol > "
+          "tests/fixtures/protocol_v{N}.schema.json")
 
-MISSING = (
-    "tests/fixtures/protocol_v1.schema.json is missing: the protocol is not "
-    f"pinned. Commit the golden (`{REGEN}`) so a breaking change cannot land "
-    "silently.")
+_RECORD_NAME = re.compile(r"^protocol_v(\d+)\.schema\.json$")
+
+#: The line ``classify_changes`` writes for a raised version: the bump itself,
+#: not an addition to record.
+_BUMP = "protocolVersion bumped"
 
 
-def _load_golden() -> dict:
-    if not GOLDEN.exists():
-        raise FileNotFoundError(MISSING)
-    return json.loads(GOLDEN.read_text(encoding="utf-8"))
+def frozen_records() -> dict[int, dict]:
+    """``{N: schema}`` for every committed ``protocol_v{N}.schema.json``."""
+    records: dict[int, dict] = {}
+    for path in sorted(RECORDS.glob("protocol_v*.schema.json")):
+        match = _RECORD_NAME.match(path.name)
+        if match:
+            records[int(match.group(1))] = json.loads(
+                path.read_text(encoding="utf-8"))
+    return records
+
+
+def release_history() -> dict[str, dict]:
+    """``{"N": {"sha256": ..., "additions": [...]}}`` from the history file."""
+    return json.loads(RELEASES.read_text(encoding="utf-8"))
+
+
+def record_hash(schema: dict) -> str:
+    """The content hash a release entry pins: canonical, whitespace-free."""
+    return hashlib.sha256(json.dumps(schema, sort_keys=True).encode(
+        "utf-8")).hexdigest()
 
 
 def classify_changes(old: dict, new: dict) -> tuple[list[str], list[str]]:
-    """Classify drift from the committed golden ``old`` to ``new``.
+    """Classify drift from the frozen release record ``old`` to ``new``.
 
     Returns ``(breaking, allowed)``. Allowed: an added optional field, an
     added request/result/event type, a raised ``protocolVersion``. Everything
@@ -147,122 +184,264 @@ def classify_changes(old: dict, new: dict) -> tuple[list[str], list[str]]:
     return breaking, allowed
 
 
-def verdict(old: dict, new: dict) -> str:
-    """The one-line verdict for schema drift: pinned, allowed, or breaking."""
-    if old == new:
-        return "pinned: the schema matches the golden"
-    breaking, allowed = classify_changes(old, new)
-    if breaking:
-        if new.get("protocolVersion", 0) > old.get("protocolVersion", 0):
-            return ("breaking, bumped: regenerate the golden "
-                    f"(`{REGEN}`)")
-        return ("breaking without bump: " + "; ".join(breaking)
-                + ". Raise PROTOCOL_VERSION and commit a new golden.")
-    return ("allowed drift: " + "; ".join(allowed)
-            + f". Regenerate the golden to pin it (`{REGEN}`).")
+def check_protocol_history(records: dict[int, dict],
+                           releases: dict[str, dict],
+                           live: dict) -> list[str]:
+    """Problems (empty = fine) between every frozen release and ``live``.
 
-
-def test_the_schema_matches_the_golden():
-    """The live schema is exactly the committed golden."""
-    assert protocol.json_schema() == _load_golden(), verdict(
-        _load_golden(), protocol.json_schema())
-
-
-def test_a_removed_field_is_breaking_without_a_bump():
-    """Drop one field from ``session.prompt``: red, and it names the field.
-
-    This is the mutation the pin exists for: a field removed from the wire
-    is invisible until a client asks for it.
+    The protocol's counterpart of ``check_release_history`` for the SDK:
+    breaking drift from release N needs ``PROTOCOL_VERSION > N``; additive
+    drift from the CURRENT release must be exactly what its ``additions``
+    record; every frozen record must still hash to what its release entry
+    pins. A missing history fails closed.
     """
+    if not records or not isinstance(releases, dict) or not releases:
+        raise AssertionError(
+            "no tests/fixtures/protocol_v{N}.schema.json or no "
+            f"{RELEASES.name}: the protocol has no frozen release record, so "
+            "a breaking change would pass. Commit the record of the current "
+            f"version once (`{FREEZE}`) and its entry in {RELEASES.name}.")
+    current = live.get("protocolVersion")
+    problems: list[str] = []
+    if current not in records:
+        problems.append(
+            f"PROTOCOL_VERSION {current} has no frozen record: commit it once "
+            f"(`{FREEZE.format(N=current)}`) and keep the older ones")
+    for version, record in sorted(records.items()):
+        if record.get("protocolVersion") != version:
+            problems.append(
+                f"protocol_v{version}.schema.json records protocolVersion "
+                f"{record.get('protocolVersion')}: the file name and its "
+                "content must name the same release")
+            continue
+        entry = releases.get(str(version))
+        if not isinstance(entry, dict) or "sha256" not in entry:
+            problems.append(
+                f"protocol_v{version}.schema.json has no entry with a sha256 "
+                f"in {RELEASES.name}: a frozen record nothing pins can be "
+                "regenerated in place")
+        elif entry["sha256"] != record_hash(record):
+            problems.append(
+                f"protocol_v{version}.schema.json no longer matches the "
+                f"sha256 {RELEASES.name} pins for it: a release record is "
+                "frozen. A changed protocol goes into a NEW version and its "
+                f"own record (`{FREEZE}`).")
+        breaking, allowed = classify_changes(record, live)
+        if breaking and not current > version:
+            problems.append(
+                f"breaking change since protocol v{version} without a bump: "
+                + "; ".join(breaking)
+                + ". Raise PROTOCOL_VERSION and freeze the new version in "
+                f"its own record (`{FREEZE}`); never regenerate "
+                f"protocol_v{version}.schema.json.")
+        if version != current:
+            continue
+        drift = {line for line in allowed if not line.startswith(_BUMP)}
+        promised = set((entry or {}).get("additions", []))
+        for line in sorted(drift - promised):
+            problems.append(
+                f"unrecorded addition to protocol v{version}: {line}. "
+                f"Add the line to {RELEASES.name} under "
+                f"[\"{version}\"][\"additions\"].")
+        for line in sorted(promised - drift):
+            problems.append(
+                f"breaking change in protocol v{version}: the recorded "
+                f"addition '{line}' is gone. It shipped under v{version}, so "
+                "taking it back needs a bump.")
+    return problems
+
+
+def test_the_live_schema_honours_every_frozen_release():
+    """The enforcement: live schema vs every frozen record + the additions."""
+    problems = check_protocol_history(frozen_records(), release_history(),
+                                      protocol.json_schema())
+    assert not problems, "\n".join(problems)
+
+
+# --------------------------------------------------------------------------
+# the classifier on single mutations
+# --------------------------------------------------------------------------
+
+def _v1() -> dict:
+    return frozen_records()[1]
+
+
+def test_a_removed_field_is_breaking():
+    """Drop one field from ``session.prompt``: breaking, and it names it."""
     mutated = copy.deepcopy(protocol.json_schema())
     spec = mutated["requests"]["session.prompt"]
     del spec["properties"]["text"]
     spec["required"] = [f for f in spec["required"] if f != "text"]
-    mutated["protocolVersion"] = protocol.PROTOCOL_VERSION
-    breaking, _allowed = classify_changes(_load_golden(), mutated)
+    breaking, _allowed = classify_changes(_v1(), mutated)
     assert any("session.prompt: field removed: text" in line
                for line in breaking), breaking
-    message = verdict(_load_golden(), mutated)
-    assert message.startswith("breaking without bump"), message
 
 
-def test_a_renamed_field_is_breaking_without_a_bump():
+def test_a_renamed_field_is_breaking():
     """Rename ``text`` to ``body``: both halves of the rename are breaking."""
     renamed = {("body" if field == "text" else field): kind
                for field, kind in protocol.REQUESTS["session.prompt"].items()}
     mutated = copy.deepcopy(protocol.json_schema())
     mutated["requests"]["session.prompt"] = protocol._object_schema(renamed)
-    mutated["protocolVersion"] = protocol.PROTOCOL_VERSION
-    breaking, _allowed = classify_changes(_load_golden(), mutated)
-    assert breaking, ("the checker found nothing breaking in a renamed field; "
-                      "it cannot do its job")
-    message = verdict(_load_golden(), mutated)
-    assert message.startswith("breaking without bump"), message
-    assert "session.prompt: field removed: text" in message, message
-    assert "session.prompt: new required field: body" in message, message
+    breaking, _allowed = classify_changes(_v1(), mutated)
+    assert "requests.session.prompt: field removed: text" in breaking, breaking
+    assert ("requests.session.prompt: new required field: body"
+            in breaking), breaking
 
 
-def test_a_removed_request_method_is_breaking_without_a_bump():
-    """A whole request disappearing is the most breaking change there is."""
-    mutated = copy.deepcopy(protocol.json_schema())
-    del mutated["requests"]["session.replay"]
-    breaking, _allowed = classify_changes(_load_golden(), mutated)
-    assert any("requests.session.replay: removed" in line
-               for line in breaking), breaking
-    assert verdict(_load_golden(), mutated).startswith("breaking without bump")
-
-
-def test_a_changed_error_code_is_breaking_without_a_bump():
+def test_a_changed_error_code_is_breaking():
     """Clients branch on the numeric codes; renumbering one breaks them."""
     mutated = copy.deepcopy(protocol.json_schema())
     mutated["errors"]["NOT_ALLOWED"] = mutated["errors"]["NOT_ALLOWED"] + 1
-    breaking, _allowed = classify_changes(_load_golden(), mutated)
+    breaking, _allowed = classify_changes(_v1(), mutated)
     assert any("errors.NOT_ALLOWED: code changed" in line
                for line in breaking), breaking
-    assert verdict(_load_golden(), mutated).startswith("breaking without bump")
 
 
-def test_a_new_required_field_is_breaking_without_a_bump():
+def test_a_new_required_field_is_breaking():
     """A field every old client now has to send is not additive."""
     mutated = copy.deepcopy(protocol.json_schema())
     spec = mutated["requests"]["session.prompt"]
     spec["properties"]["requiredNew"] = {"type": "string"}
     spec["required"] = list(spec["required"]) + ["requiredNew"]
-    breaking, _allowed = classify_changes(_load_golden(), mutated)
+    breaking, _allowed = classify_changes(_v1(), mutated)
     assert any("new required field: requiredNew" in line
                for line in breaking), breaking
 
 
-def test_an_added_optional_field_is_allowed():
-    """The other side of the rule: a new optional field must NOT be red."""
-    drifted = copy.deepcopy(protocol.json_schema())
-    drifted["requests"]["session.prompt"]["properties"]["note"] = {
-        "type": "string"}
-    breaking, allowed = classify_changes(_load_golden(), drifted)
-    assert not breaking, breaking
-    assert any("optional field added: note" in line for line in allowed), allowed
-    assert verdict(_load_golden(), drifted).startswith("allowed drift")
-
-
-def test_a_new_event_type_is_allowed():
+def test_a_new_event_type_is_additive():
     """A new event kind is additive: a client that ignores it is unharmed."""
     drifted = copy.deepcopy(protocol.json_schema())
     drifted["events"]["worker.newKind"] = drifted["events"]["worker.ready"]
-    breaking, allowed = classify_changes(_load_golden(), drifted)
+    breaking, allowed = classify_changes(_v1(), drifted)
     assert not breaking, breaking
-    assert any("events: type added: worker.newKind" in line
-               for line in allowed), allowed
-    assert verdict(_load_golden(), drifted).startswith("allowed drift")
+    assert "events: type added: worker.newKind" in allowed, allowed
 
 
-def test_a_bumped_version_with_a_stale_golden_says_so():
-    """After a bump the drift is still there, and the message says what to do."""
-    drifted = copy.deepcopy(protocol.json_schema())
-    drifted["protocolVersion"] = protocol.PROTOCOL_VERSION + 1
-    drifted["requests"]["session.prompt"]["properties"]["text"] = {
-        "type": "integer"}
-    message = verdict(_load_golden(), drifted)
-    assert message.startswith("breaking, bumped"), message
+# --------------------------------------------------------------------------
+# the real guard, wired: its shipped test against a mutated live schema
+# --------------------------------------------------------------------------
+
+def _live_with(monkeypatch, mutate) -> None:
+    schema = copy.deepcopy(protocol.json_schema())
+    mutate(schema)
+    monkeypatch.setattr(protocol, "json_schema", lambda: schema)
+
+
+def _drop_replay_turns(schema: dict) -> None:
+    del schema["requests"]["session.replay"]["properties"]["turns"]
+
+
+def test_a_dropped_field_without_a_bump_is_red(monkeypatch):
+    """``turns`` leaves ``session.replay``: red, however the files are
+    regenerated, because protocol_v1 is not one of them."""
+    _live_with(monkeypatch, _drop_replay_turns)
+    with pytest.raises(AssertionError,
+                       match="session.replay: field removed: turns"):
+        test_the_live_schema_honours_every_frozen_release()
+
+
+def test_a_dropped_method_without_a_bump_is_red(monkeypatch):
+    _live_with(monkeypatch,
+               lambda s: s["requests"].pop("session.replay"))
+    with pytest.raises(AssertionError,
+                       match="requests.session.replay: removed"):
+        test_the_live_schema_honours_every_frozen_release()
+
+
+def _add_note(schema: dict) -> None:
+    schema["requests"]["session.prompt"]["properties"]["note"] = {
+        "type": "string"}
+
+
+NOTE = "requests.session.prompt: optional field added: note"
+
+
+def _releases_file(monkeypatch, tmp_path, releases: dict) -> None:
+    fake = tmp_path / "protocol_releases.json"
+    fake.write_text(json.dumps(releases), encoding="utf-8")
+    monkeypatch.setattr(sys.modules[__name__], "RELEASES", fake)
+
+
+def test_a_recorded_addition_without_a_bump_is_green(monkeypatch, tmp_path):
+    """The other side of the rule: an optional field, recorded, passes."""
+    _live_with(monkeypatch, _add_note)
+    shipped = release_history()
+    shipped["1"]["additions"].append(NOTE)
+    _releases_file(monkeypatch, tmp_path, shipped)
+    test_the_live_schema_honours_every_frozen_release()
+
+
+def test_an_unrecorded_addition_is_red(monkeypatch):
+    _live_with(monkeypatch, _add_note)
+    with pytest.raises(AssertionError, match="unrecorded addition"):
+        test_the_live_schema_honours_every_frozen_release()
+
+
+def test_a_recorded_addition_that_is_gone_again_is_red(monkeypatch,
+                                                       tmp_path):
+    """Taking back what shipped under v1 is a removal like any other."""
+    shipped = release_history()
+    shipped["1"]["additions"].append(NOTE)
+    _releases_file(monkeypatch, tmp_path, shipped)
+    with pytest.raises(AssertionError, match="recorded addition .* is gone"):
+        test_the_live_schema_honours_every_frozen_release()
+
+
+def test_a_bump_with_a_new_frozen_record_makes_the_break_green(monkeypatch,
+                                                               tmp_path):
+    """Drop ``turns`` and raise the version to 2: v1 stays frozen, v2 is
+    frozen beside it, and the guard is green."""
+    def bump(schema: dict) -> None:
+        _drop_replay_turns(schema)
+        schema["protocolVersion"] = 2
+
+    _live_with(monkeypatch, bump)
+    records = tmp_path / "records"
+    records.mkdir()
+    (records / "protocol_v1.schema.json").write_text(
+        json.dumps(_v1()), encoding="utf-8")
+    (records / "protocol_v2.schema.json").write_text(
+        json.dumps(protocol.json_schema()), encoding="utf-8")
+    monkeypatch.setattr(sys.modules[__name__], "RECORDS", records)
+    releases = release_history()
+    releases["2"] = {"sha256": record_hash(protocol.json_schema()),
+                     "additions": []}
+    _releases_file(monkeypatch, tmp_path, releases)
+    test_the_live_schema_honours_every_frozen_release()
+
+
+def test_a_bump_without_its_frozen_record_is_red(monkeypatch):
+    def bump(schema: dict) -> None:
+        schema["protocolVersion"] = 2
+
+    _live_with(monkeypatch, bump)
+    with pytest.raises(AssertionError, match="has no frozen record"):
+        test_the_live_schema_honours_every_frozen_release()
+
+
+def test_regenerating_a_frozen_record_in_place_is_red(monkeypatch,
+                                                     tmp_path):
+    """The reported hole: drop ``turns`` and regenerate protocol_v1 with no
+    bump. The live schema then equals the record, and the release history
+    still refuses it, because v1 no longer hashes to what v1 shipped as."""
+    _live_with(monkeypatch, _drop_replay_turns)
+    records = tmp_path / "records"
+    records.mkdir()
+    (records / "protocol_v1.schema.json").write_text(
+        json.dumps(protocol.json_schema()), encoding="utf-8")
+    monkeypatch.setattr(sys.modules[__name__], "RECORDS", records)
+    with pytest.raises(AssertionError, match="release record is frozen"):
+        test_the_live_schema_honours_every_frozen_release()
+
+
+def test_no_history_fails_closed():
+    live = protocol.json_schema()
+    for records, releases in (({}, release_history()),
+                              (frozen_records(), {}),
+                              (frozen_records(), [])):
+        with pytest.raises(AssertionError, match="no frozen release record"):
+            check_protocol_history(records, releases, live)
 
 
 def test_the_committed_tui_types_match_the_live_protocol():
