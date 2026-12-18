@@ -249,6 +249,11 @@ def test_a_metric_with_no_value_renders_as_na(redirected_store, tmp_path,
     cells = [c.strip() for c in lines[-1].strip("|").split("|")]
     col = header.index("recall_late")
     assert cells[col] == "n/a", f"a None metric rendered as {cells[col]!r}"
+    # A float median is rendered with %g (120.0 -> "120"), never str()'s
+    # "120.0" — the table's numbers are read by people comparing runs.
+    turns_col = header.index("turns")
+    assert cells[turns_col] == "120", (
+        f"a float metric rendered as {cells[turns_col]!r}")
 
 
 def test_two_repeats_do_not_make_a_row(redirected_store, tmp_path, capsys):
