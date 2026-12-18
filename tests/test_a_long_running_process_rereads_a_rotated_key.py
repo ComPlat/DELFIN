@@ -247,3 +247,51 @@ def test_a_non_401_answer_never_touches_the_store(monkeypatch):
     out = doctor.check_kit_toolbox_key_live()
     assert "HTTP 500" in out.detail
     assert not state["forget_ran"] and len(sent) == 1
+
+
+def test_the_model_answer_probe_reports_a_non_auth_failure_as_itself(monkeypatch):
+    """A 500 from the chat endpoint is a server answer, not a refused key.
+
+    On the base this check returns "the server answered HTTP 500" -- pinning
+    that answer is the regression guard: the rotation change once let the
+    HTTPError escape the 401 branch unhandled (UnboundLocalError on data).
+    """
+    _store_stub(monkeypatch, rotate=False)
+    sent = []
+
+    def _500(request, timeout=None):
+        sent.append(request.get_header("Authorization"))
+        raise urllib.error.HTTPError("u", 500, "Server Error", {}, None)
+
+    monkeypatch.setattr("urllib.request.urlopen", _500)
+    out = doctor.check_model_answers_live("blablador", "some-model")
+    assert out.status == doctor.MISSING
+    assert "the server answered HTTP 500" in out.detail
+    assert "refused" not in out.detail
+    assert len(sent) == 1
+
+
+def test_a_rotated_key_that_then_answers_500_is_not_reported_as_refused(monkeypatch):
+    """The retry after a rotation can fail with another HTTP status.
+
+    Store rotated A->B; the endpoint 401s on A and 500s on B. The answer must
+    be the 500 the server sent -- not "the stored key is refused" and not an
+    escaping HTTPError. On the base the first 401 is reported as refused
+    after one request, so this is red there for that reason.
+    """
+    _store_stub(monkeypatch)
+    sent = []
+
+    def urlopen(request, timeout=None):
+        auth = request.get_header("Authorization")
+        sent.append(auth)
+        if auth == f"Bearer {KEY_A}":
+            raise urllib.error.HTTPError("u", 401, "Unauthorized", {}, None)
+        raise urllib.error.HTTPError("u", 500, "Server Error", {}, None)
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    out = doctor.check_model_answers_live("blablador", "some-model")
+    assert out.status == doctor.MISSING
+    assert "the server answered HTTP 500" in out.detail
+    assert "refused" not in out.detail
+    assert sent == [f"Bearer {KEY_A}", f"Bearer {KEY_B}"]

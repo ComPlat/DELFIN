@@ -455,26 +455,34 @@ def check_model_answers_live(provider: str, model: str,
     try:
         data = _ask(key)
     except urllib.error.HTTPError as exc:
-        if exc.code in (401, 403):
-            # Same rotation case as _key_live: the refusal may be about a
-            # key the store rotated away while this process kept its copy.
-            fresh = _reread_after_refusal(key_name, key)
-            if fresh:
-                try:
-                    data = _ask(fresh)
-                except urllib.error.HTTPError as exc2:
-                    exc = exc2
-                else:
-                    exc = None
-            if exc is not None:
-                if exc.code in (401, 403):
-                    return CheckResult(
-                        check, MISSING,
-                        f"{model}: the stored key is refused (HTTP {exc.code})",
-                        f"delfin-agent credentials set {key_name}")
+        if exc.code not in (401, 403):
+            return CheckResult(check, MISSING,
+                               f"{model}: the server answered HTTP {exc.code}")
+        # Same rotation case as _key_live: the refusal may be about a
+        # key the store rotated away while this process kept its copy.
+        fresh = _reread_after_refusal(key_name, key)
+        if fresh:
+            try:
+                data = _ask(fresh)
+            except urllib.error.HTTPError as exc2:
+                exc = exc2
+            except Exception as exc2:
+                return CheckResult(
+                    check, MISSING, f"{model}: could not be checked: "
+                    f"{type(exc2).__name__}",
+                    "this says nothing about the key or the model; check the "
+                    "connection first")
+            else:
+                exc = None
+        if exc is not None:
+            if exc.code in (401, 403):
                 return CheckResult(
                     check, MISSING,
-                    f"{model}: the server answered HTTP {exc.code}")
+                    f"{model}: the stored key is refused (HTTP {exc.code})",
+                    f"delfin-agent credentials set {key_name}")
+            return CheckResult(
+                check, MISSING,
+                f"{model}: the server answered HTTP {exc.code}")
     except Exception as exc:
         return CheckResult(
             check, MISSING, f"{model}: could not be checked: "
