@@ -19,7 +19,7 @@ module	2864	delfin/agent/tool_catalog.py
 module	2611	delfin/agent/bash_jobs.py
 module	2556	delfin/agent/repl_commands.py
 module	2440	delfin/agent/search_sources.py
-module	2391	delfin/agent/swarm/wave.py
+module	2387	delfin/agent/swarm/wave.py
 module	2386	delfin/agent/memory_store.py
 module	2317	delfin/agent/swarm/stages.py
 module	2306	delfin/agent/bench_ab.py
@@ -28,7 +28,7 @@ module	2154	delfin/agent/service/worker.py
 module	1920	delfin/agent/swarm/guard.py
 module	1901	delfin/agent/web_tools.py
 module	1836	delfin/agent/benchmark_runner.py
-module	1757	delfin/agent/audit_log.py
+module	1670	delfin/agent/audit_log.py
 module	1728	delfin/agent/mcp_client.py
 module	1723	delfin/agent/calc_policy.py
 module	1705	delfin/agent/service/bridge.py
