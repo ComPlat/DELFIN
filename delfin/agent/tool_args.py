@@ -39,8 +39,7 @@ __all__ = ["Result", "check", "NameRepair", "ParsedArgs",
            "parse_arguments", "resolve_tool_name",
            "MAX_MALFORMED_CALLS", "describe_strikes",
            "record_malformed_call", "malformed_call_count",
-           "reset_malformed_calls", "last_malformed_reason",
-           "repair_call_shape"]
+           "reset_malformed_calls", "repair_call_shape"]
 
 
 @dataclass
@@ -710,7 +709,6 @@ def describe_strikes(count: int, last_reason: str) -> str:
 #: entry leaves when a new turn would exceed ``_STRIKE_ROOM``, so a
 #: long-lived dashboard kernel cannot accumulate one entry per session.
 _strikes: "dict[str, int]" = {}
-_strike_last: "dict[str, str]" = {}
 _STRIKE_ROOM = 64
 
 
@@ -727,9 +725,7 @@ def record_malformed_call(turn_key: str, reason: str) -> int:
     if key not in _strikes and len(_strikes) >= _STRIKE_ROOM:
         oldest = next(iter(_strikes))
         _strikes.pop(oldest, None)
-        _strike_last.pop(oldest, None)
     _strikes[key] = _strikes.get(key, 0) + 1
-    _strike_last[key] = str(reason or "")[:200]
     return _strikes[key]
 
 
@@ -742,15 +738,8 @@ def reset_malformed_calls(turn_key: str = "") -> None:
     """Clear one turn's strikes (empty key: every turn's)."""
     if turn_key:
         _strikes.pop(str(turn_key), None)
-        _strike_last.pop(str(turn_key), None)
     else:
         _strikes.clear()
-        _strike_last.clear()
-
-
-def last_malformed_reason(turn_key: str) -> str:
-    """The reason of this turn's most recent malformed call."""
-    return _strike_last.get(str(turn_key or ""), "")
 
 
 def _advertised_names() -> list[str]:
