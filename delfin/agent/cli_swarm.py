@@ -292,6 +292,9 @@ def configure_parser(
     w = wsub.add_parser("emergency-stop", help="Stop every member of every run and hold")
     w.add_argument("why")
     wsub.add_parser("clear-stop", help="Lift an emergency stop (a person's decision); members the host guard stopped are queued to resume")
+    w = wsub.add_parser("release-hold", help="Lift one model's hold after you fixed its cause (a person's decision)")
+    w.add_argument("model")
+    w.add_argument("--reason", required=True)
     w = wsub.add_parser("friction", help="What the members ran into, counted")
     w.add_argument("runs", nargs="*")
     wsub.add_parser(
@@ -573,6 +576,8 @@ def _cmd_wave(args: argparse.Namespace) -> int:
         out = M.h_emergency_stop(args.why)
     elif verb == "clear-stop":
         out = M.h_clear_stop()
+    elif verb == "release-hold":
+        out = M.h_release_hold(args.model, args.reason)
     elif verb == "friction":
         out = M.h_friction(args.runs or None)
     elif verb == "capacity":
@@ -961,6 +966,10 @@ def _cmd_land_test(args: argparse.Namespace, land) -> int:
     runs the old duty alone (for a report of the consuming tests only).
     """
     from .swarm import wave
+    if wave.land_closed(args.run):
+        print(f"ERROR: {args.run} is closed (zz-land.closed): never measured "
+              "again", file=sys.stderr)
+        return 1
     try:
         st = wave.load_state(args.run)
     except Exception as exc:
