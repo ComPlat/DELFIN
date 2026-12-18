@@ -59,7 +59,11 @@ def test_every_shipped_example_is_there_and_documented(name):
         raise AssertionError(
             f"examples/sdk/{name} is missing: the SDK advertises it and "
             "the suite runs it") from None
-    assert text.startswith("#!/usr/bin/env python"), "not a runnable program"
+    # lstrip, as tests/test_t6_build_job.py does: the shebang's meaning is the
+    # first line WHEN there is no leading blank, and a blank line at the top
+    # of the file is not a change to the program (landcheck._drift inserts one).
+    assert text.lstrip().startswith("#!/usr/bin/env python"), \
+        "not a runnable program"
     assert "python examples/sdk/" in text, (
         f"{name} does not show its own run command")
     assert 'backend="fake"' in text, (
