@@ -9,10 +9,13 @@ are K different isomers before any isomer gets a second conformer.  Its output
 is the ensemble MANTA_SCREEN sees.
 
 Why the ranking and not the routing: WEDDELL's crystal-frequency order (R2)
-lifts every constructor by about 15 points on "first frame = crystal isomer";
-choosing the constructor per class adds at most about 2.  Stratification by
-isomer adds 7 points at K = 10 (85.7 % recall for the MANTA2 + Molassembler
-pair).  Numbers: AUTO_BUILDER_1812 (aggregates only).
+lifts every constructor on "first frame = crystal isomer" -- by about 10
+points with the shipped COD table (this selection, run on the held-out
+frames of the evaluation: MANTA2 + Molassembler 45.7 -> 55.8 %), by about 15
+with a CSD table; choosing the constructor per class adds at most about 2.
+Stratification by isomer adds 7 points at K = 10 (85.7 % recall for the
+MANTA2 + Molassembler pair).  Numbers: AUTO_BUILDER_1812, CRYSTAL_TABLES_1812
+and CODRANK_1812 (aggregates only).
 
 Two parts are pluggable because better versions are coming:
 

@@ -196,6 +196,19 @@ crystal isomer):
 - "First frame clean" and "clean with every M-L within 0.05 A" do not depend on
   the table.
 
+The selection itself, run on the same held-out frames with the same WEDDELL
+readings (the table from `selection_table()`, the keys from the key child):
+- with the readings as the evaluation used them, it gives every number of
+  the COD and R1 columns to the decimal, system by system;
+- the arrangement keys read in code give the same crystal frequency for
+  99.96 to 100 % of the frames, and no first frame changes its label;
+- as shipped, with its hard gate, it gives 55.8 % (MANTA2 + Molassembler),
+  55.1 % (rxembed), 53.2 % (MANTA2) and 52.2 % (Molassembler). The gate drops
+  the evaluation's first frame when it carries a hard WEDDELL finding, and a
+  frame the evaluation ranked lower only for a probe class ties as clean.
+  Those two causes explain every system that differs (1 to 13 of 661 per tool
+  set).
+
 ## Which tables a result used
 
 A result records its tables:
