@@ -371,11 +371,6 @@ def render_all() -> dict[str, dict[str, str]]:
     return {s.name: render_surface(s) for s in surface_specs()}
 
 
-def fixture_files() -> dict[str, list[str]]:
-    """The per-surface file list, from the surface spec (not the disk)."""
-    return {s.name: ["prompt.txt", "tools.json"] for s in surface_specs()}
-
-
 def write_fixtures(out_dir: Path | str) -> list[Path]:
     """Render everything and write it under *out_dir*; returns paths."""
     _pin_fake_environment()
