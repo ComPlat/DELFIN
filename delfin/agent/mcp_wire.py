@@ -49,9 +49,9 @@ def _extract_jsonrpc_from_sse(raw: str, rid: Any) -> dict:
     matches, else the first JSON object seen, else an error dict.
     """
     best: dict | None = None
-    for block in re.split(r"\n\n+", raw):
+    for frame in re.split(r"\n\n+", raw):
         datas = [ln[len("data:"):].lstrip()
-                 for ln in block.splitlines() if ln.startswith("data:")]
+                 for ln in frame.splitlines() if ln.startswith("data:")]
         if not datas:
             continue
         try:
