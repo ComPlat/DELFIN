@@ -656,7 +656,10 @@ def _scan_segments(cmd: str, policy: "ScanPolicy | None" = None,
 
     while i < n:
         ch = text[i]
-        if ch == "\\" and policy.splits_backslash(quote or "") and i + 1 < n:
+        if ch == "\\" and policy.splits_backslash(quote or ""):
+            # No `i + 1 < n` bound: the slice below clamps at the end of the
+            # text, so at the last character it takes that one character and
+            # the loop ends either way (the bound was a dead comparison).
             buf.append(text[i:i + 2])
             i += 2
             continue
