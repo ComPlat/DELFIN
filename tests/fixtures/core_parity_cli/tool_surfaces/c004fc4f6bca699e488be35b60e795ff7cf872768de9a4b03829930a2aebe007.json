@@ -368,10 +368,22 @@
   },
   {
     "function": {
-      "description": "Web search; returns {title, url, snippet}. Only for facts not in the codebase or the indexed docs — search those first.",
+      "description": "Web search for facts not in the codebase or indexed docs.",
       "name": "web_search",
       "parameters": {
         "properties": {
+          "allowed_domains": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "blocked_domains": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "max_results": {
             "type": "integer"
           },
@@ -389,7 +401,7 @@
   },
   {
     "function": {
-      "description": "Fetch one URL as plain text (HTML stripped). Binaries and PDFs are refused; localhost, RFC1918 and *.internal hosts are blocked. 1 MB / 50k char cap.",
+      "description": "One URL as text (HTML stripped, PDFs read); localhost, RFC1918, *.internal blocked.",
       "name": "web_fetch",
       "parameters": {
         "properties": {
@@ -849,34 +861,6 @@
         "required": [
           "question",
           "options"
-        ],
-        "type": "object"
-      }
-    },
-    "type": "function"
-  },
-  {
-    "function": {
-      "description": "Schedule ONE future agent invocation; the prompt fires back at the chosen time and survives restarts.",
-      "name": "schedule_wakeup",
-      "parameters": {
-        "properties": {
-          "delay_seconds": {
-            "maximum": 86400,
-            "minimum": 60,
-            "type": "integer"
-          },
-          "prompt": {
-            "type": "string"
-          },
-          "reason": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "delay_seconds",
-          "prompt",
-          "reason"
         ],
         "type": "object"
       }

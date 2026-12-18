@@ -145,6 +145,9 @@ def _ensemble(tmp_path: Path) -> Path:
     src = tmp_path / "goat" / "molecule.finalensemble.xyz"
     src.parent.mkdir()
     src.write_text(ENVELOPE)
+    # The GOAT input the ensemble came from: prepare reads the single-point
+    # solvent from it, so every case needs one beside the ensemble.
+    (src.parent / "molecule.inp").write_text("! XTB2 GOAT\n")
     return src
 
 
@@ -213,9 +216,10 @@ def test_unimportable_delfin_falls_back_to_cpu(tmp_path, cluster):
     if cluster is None:
         pytest.skip("Slurm/bash workflow needs a POSIX host")
     # A copy of the standalone script outside the repo, run with -I -S:
-    # no site-packages, no user site, no PYTHONPATH, so the probe's
-    # 'from delfin ... import' really fails, the submit falls back to
-    # 'cpu' and each stage says why once on stderr.
+    # no site-packages, no user site, no PYTHONPATH. prepare now reads the
+    # GOAT solvent from delfin, so it must refuse; submit/report stay
+    # stdlib-only: the probe's 'from delfin ... import' really fails, the
+    # submit falls back to 'cpu' and each stage says why once on stderr.
     lone = tmp_path / "lone"
     lone.mkdir()
     staged = lone / "prescreen.py"
@@ -237,6 +241,21 @@ def test_unimportable_delfin_falls_back_to_cpu(tmp_path, cluster):
                           "--gxtb", str(cluster["bin"] / "xtb"),
                           "--orca", str(cluster["bin"] / "orca"),
                           "--submit"], cwd=tmp_path,
+                         capture_output=True, text=True, timeout=120,
+                         env=env)
+    assert out.returncode != 0, out.stdout + out.stderr
+    assert "goat_solvent" in out.stdout + out.stderr
+    assert not run.exists()
+    assert not cluster["log"].exists()
+    # prepare runs with this checkout importable; it copies prescreen.py
+    # into the run dir, and the submit there runs without delfin again.
+    prep = _run("prepare", "--ensemble", str(src), "--run-dir", str(run),
+                "--gxtb", str(cluster["bin"] / "xtb"),
+                "--orca", str(cluster["bin"] / "orca"),
+                "--charge", "0", "--multiplicity", "1", cwd=tmp_path)
+    assert prep.returncode == 0, prep.stdout + prep.stderr
+    out = subprocess.run([sys.executable, "-I", "-S", str(run / "prescreen.py"),
+                          "submit", "--run-dir", str(run)], cwd=tmp_path,
                          capture_output=True, text=True, timeout=120,
                          env=env)
     assert out.returncode == 0, out.stdout + out.stderr
