@@ -354,3 +354,24 @@ def test_branch_copies_an_overlay_trash_record_into_the_copy_state(session):
     assert (new_ws / "a.txt").read_text() == "a1\n"
     assert trash.exists() and trash.read_text() == "a1\n"
     assert target.read_text() == "a2-overlay\n"
+
+
+def test_branch_replaces_a_stale_staging_directory_and_succeeds(session, tmp_path):
+    """A leftover ``.<name>.tmp-<pid>`` staging directory from an interrupted
+    copy is cleared before the copy, so the branch still succeeds."""
+    from tests.test_a_session_rewinds_to_a_step_with_its_files import _two_turns
+    from delfin.agent import session_store as ss
+    _two_turns(session, None)
+    sid = session.saved()["session_id"]
+    dst = tmp_path / "copy"
+    stage = dst.parent / f".{dst.name}.tmp-{os.getpid()}"
+    stage.mkdir()
+    (stage / "stale.txt").write_text("stale\n")
+
+    rc, out, err = session.cli(
+        ["sessions", "branch", sid, "--at", "T1.end", "--workspace", str(dst)])
+    assert rc == 0, f"stdout={out!r} stderr={err!r}"
+    assert not stage.exists(), "the stale staging directory was left behind"
+    assert (dst / "a.txt").exists() and not (dst / "stale.txt").exists()
+    rows = [r for r in ss.list_sessions(limit=50) if r["session_id"] != sid]
+    assert len(rows) == 1, rows
