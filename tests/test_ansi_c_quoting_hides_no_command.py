@@ -1,0 +1,87 @@
+r"""ANSI-C ``$'...'`` quoting is a quote kind of its own for the one scanner.
+
+Inside ``$'...'`` bash takes a backslash as an escape, so ``$'a\'b'`` is ONE
+word (``a'b``) and the ``;`` after it runs the next command. The shared walk
+first read it as ``'a\'`` (backslash verbatim, as in plain ``'...'``) followed
+by an OPEN quote, which swallowed the rest of the line: the batch gate then
+allowed ``echo $'a\'b' ; sbatch <<EOF`` -- refused on the base, allowed by the
+merged walk although bash runs both commands.
+
+Every policy the walk serves is checked here, not only the gate's: the class
+is "a quote state that differs from bash's hides a command", and the auto-allow,
+read-only and argv readers ride the same walk.
+"""
+from __future__ import annotations
+
+import pytest
+
+from delfin import hpc_io_check
+from delfin.agent import readonly_pipeline, shell_words as W
+
+ENV = {"HOME": "/home/x"}
+HEREDOC = "sbatch <<EOF\nls\nEOF\n"
+
+#: ANSI-C words whose quote state the walk must read as bash does.
+ANSI = {
+    "escaped-quote": r"$'a\'b'",
+    "backslash-then-escaped-quote": r"$'a\\\'b'",
+    "only-escaped-quote": r"$'\''",
+}
+
+OPS = [";", "&&", "|", "&", "\n"]
+
+
+@pytest.mark.parametrize("word", list(ANSI.values()), ids=list(ANSI))
+@pytest.mark.parametrize("op", OPS, ids=["semi", "and", "pipe", "bg", "nl"])
+def test_the_batch_gate_sees_the_submit_after_an_ansi_c_word(word, op):
+    cmd = f"echo {word} {op} {HEREDOC}"
+    verdict, _text, may_run = hpc_io_check.sbatch_gate(cmd, env=dict(ENV))
+    assert verdict == "refuse" and may_run is False, (cmd, verdict)
+
+
+def test_the_measured_case_is_refused():
+    cmd = "echo $'a\\'b' ; sbatch <<EOF\nls\nEOF\n"
+    assert hpc_io_check.sbatch_gate(cmd, env=dict(ENV))[0] == "refuse"
+    assert hpc_io_check._split_gate_segments(cmd) == [
+        "echo $'a\\'b' ", " sbatch <<EOF\nls\nEOF", ""]
+
+
+def test_an_ansi_c_word_inside_a_heredoc_body_is_data():
+    """A body line is never scanned for quotes: the body is consumed whole,
+    so a stray quote in it neither opens a quote nor hides the next command."""
+    cmd = "cat <<X\necho $'a\\'b\nX\n" + HEREDOC
+    assert hpc_io_check.sbatch_gate(cmd, env=dict(ENV))[0] == "refuse"
+    segs = hpc_io_check._split_gate_segments(cmd)
+    assert segs[0] == "cat <<X\necho $'a\\'b\nX"
+    assert any(s.strip().startswith("sbatch") for s in segs)
+    # and a body that itself holds a complete ANSI-C word is one segment
+    body = "sbatch <<EOF\necho $'a\\'b' ; ls\nEOF\n"
+    assert hpc_io_check.sbatch_gate(body, env=dict(ENV))[0] == "refuse"
+
+
+@pytest.mark.parametrize("word", list(ANSI.values()), ids=list(ANSI))
+@pytest.mark.parametrize("op", [";", "&&", "|", "||", "\n"])
+def test_every_policy_splits_after_an_ansi_c_word(word, op):
+    cmd = f"echo {word} {op} rm -rf x"
+    for policy in (W.AUTO_ALLOW, W.GATE, W.READONLY, W.SHELL_ARGV):
+        segs = [s.strip() for s in W._scan_segments(cmd, policy) if s.strip()]
+        assert segs[-1] == "rm -rf x", (policy, cmd, segs)
+    assert readonly_pipeline.is_safe(cmd) is False
+
+
+def test_a_backslash_in_plain_single_quotes_stays_verbatim():
+    """The other half: in '...' bash keeps the backslash, so ``'a\'`` closes
+    and the ``;`` after it separates (the base gate read it as an escape and
+    hid the submit)."""
+    cmd = "echo 'a\\' ; " + HEREDOC
+    assert hpc_io_check.sbatch_gate(cmd, env=dict(ENV))[0] == "refuse"
+    assert W._split_shell_segments("grep 'a\\' f | rm x") == [
+        "grep 'a\\' f", "rm x"]
+
+
+def test_a_dollar_inside_double_quotes_or_escaped_is_no_ansi_c_quote():
+    # "$'" inside "..." is a literal $ and a literal ' -- no quote opens
+    assert W._split_shell_segments('echo "$\'" ; ls') == ['echo "$\'"', "ls"]
+    # \$' is an escaped $ followed by an ordinary single quote
+    assert W._split_shell_segments("echo \\$'a\\' ; ls") == [
+        "echo \\$'a\\'", "ls"]
