@@ -181,9 +181,19 @@ def test_a_release_of_a_model_that_is_not_held_is_refused(waves, capsys):
 
 
 def test_a_release_waits_for_the_tick_and_survives_its_next_save(waves):
-    """The race, made deterministic: while a tick pass holds the tick's lock,
-    release_hold must WAIT (same lock, no second writer), then its write
-    lands; the tick's next save carries the release, never the old hold."""
+    """The race, made deterministic: a tick pass holds the tick's lock for its
+    WHOLE load-sleep-save of a STALE copy -- exactly what ``_tick`` does
+    (``tick`` takes ``.tick.lock`` non-waiting and holds it through its
+    ``_load`` ... ``_save(st)``) -- and release_hold must WAIT for that lock,
+    then its write lands AFTER the pass's stale save, never under it.
+
+    The pass must save stale state inside the lock, not merely sleep holding
+    it (follow-up item 3 of #1293's final review): with only a sleep, a
+    release_hold that forgot the lock would still pass, because nothing wrote
+    over it. With the stale ``_save`` the lost-lock mutant is caught twice
+    over: the release does not wait (the timing assert), and the pass's stale
+    save resurrects the hold and drops the release record (the state asserts).
+    The next tick then re-raises the hold from the failures still on disk."""
     _plant(waves, "r4", ["m1", "m2"])
     guard.tick()
     assert MODEL in _held()
@@ -191,8 +201,10 @@ def test_a_release_waits_for_the_tick_and_survives_its_next_save(waves):
 
     def fake_tick_pass():
         with wave._flock(wave.root() / ".tick.lock"):
+            st = guard._load()                  # the pass's read (stale by design)
             gate.set()
             time.sleep(1.2)                     # a pass mid-write
+            guard._save(st)                     # stale copy, written at the end
 
     t = threading.Thread(target=fake_tick_pass)
     t.start()
@@ -204,7 +216,8 @@ def test_a_release_waits_for_the_tick_and_survives_its_next_save(waves):
     assert res["released"] is True, res
     assert waited >= 0.9, "the release did not wait for the tick's lock"
     st = json.loads(guard._state_file().read_text())
-    assert MODEL not in st["model_holds"] and MODEL in st["hold_releases"]
+    assert MODEL not in st["model_holds"] and MODEL in st["hold_releases"], \
+        "the pass's stale save resurrected the hold / lost the release"
     guard.tick()
     assert MODEL not in _held()
 
