@@ -41,7 +41,7 @@ import re
 # imports nothing else from ``delfin.agent``), so asking it here does not
 # widen this module's import graph.
 from .shell_words import _git_calls
-from .shell_words import READONLY, _scan_segments
+from .shell_words import READONLY, _has_ansi_c_quote, _scan_segments
 
 #: Commands that cannot write to a file or start a program on their own,
 #: so they are read-only for any flags/arguments once shell redirection
@@ -348,6 +348,11 @@ def is_safe(cmd: str) -> bool:
     if not isinstance(cmd, str) or not cmd.strip():
         return False
     cmd2 = _SHELL_OPT_PREFIX.sub("", cmd)
+    # An ANSI-C word is judged by what bash DECODES, and every test below
+    # reads the literal text: `sort $'\x2do' out f` is `sort -o out f`, a
+    # write, and passed as read-only on the base. Not judged -> not safe.
+    if _has_ansi_c_quote(cmd2, READONLY):
+        return False
     segments = _split_segments(cmd2)
     if not segments:
         return False
