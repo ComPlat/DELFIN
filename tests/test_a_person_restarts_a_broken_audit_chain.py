@@ -331,3 +331,16 @@ def test_reading_the_audit_log_is_not_refused(cmd):
     from delfin.agent import approval_guard
     from delfin.agent.api_client import _prose_blanked
     assert approval_guard.operator_command(_prose_blanked(cmd)) is None, cmd
+
+
+def test_a_restart_without_the_key_is_refused(home, monkeypatch):
+    """Unsigned, edit + restart + delete the closed log + append would
+    verify intact: without the key there is no restart."""
+    from delfin.agent.audit_restart import RestartRefused
+    _today_break(home)
+    before = sorted(p.name for p in (home / ".delfin").iterdir())
+    monkeypatch.setattr(AL, "_audit_key", lambda: None)
+    with pytest.raises(RestartRefused, match="key"):
+        _restart(reason="no key here", force=True)
+    assert sorted(p.name for p in (home / ".delfin").iterdir()) == before
+    assert not AL.verify(_log(home))["ok"]
