@@ -428,3 +428,26 @@ def test_branch_fails_closed_when_the_copy_raises_and_leaves_no_partial_copy(ses
     stage = dst.parent / f".{dst.name}.tmp-{os.getpid()}"
     assert not stage.exists(), "the staging directory was left behind"
     assert sorted(p.name for p in Path(ss._SESSIONS_DIR).glob("*.json")) == before
+
+
+def test_branch_refuses_a_workspace_inside_its_source_and_leaves_the_source_alone(session):
+    """``--workspace`` inside the source workspace would copy the source into
+    itself (a copy that recurses until the path is too long) and leave a stray
+    directory in the original. It is refused by name before anything is
+    copied; the source keeps exactly its files and no session is created."""
+    from tests.test_a_session_rewinds_to_a_step_with_its_files import _two_turns
+    from delfin.agent import session_store as ss
+    _two_turns(session, None)
+    sid = session.saved()["session_id"]
+    before_files = _snapshot_files(session.workspace)
+    before_sessions = sorted(p.name for p in Path(ss._SESSIONS_DIR).glob("*.json"))
+
+    rc, out, err = session.cli(
+        ["sessions", "branch", sid, "--at", "T1.end",
+         "--workspace", str(session.workspace / "sub" / "copy")])
+    text = out + err
+    assert rc != 0, f"a nested destination must be refused: {text!r}"
+    assert "nest" in text.lower(), text
+    assert _snapshot_files(session.workspace) == before_files
+    assert not (session.workspace / "sub").exists(), "a stray directory was left in the source"
+    assert sorted(p.name for p in Path(ss._SESSIONS_DIR).glob("*.json")) == before_sessions

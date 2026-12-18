@@ -683,8 +683,15 @@ def _new_workspace_for(src_ws: Path, new_id: str,
         dst = Path(wanted).expanduser()
         if dst.exists():
             raise FileExistsError(f"the branch workspace already exists: {dst}")
-        return dst
-    return src_ws.parent / f"{src_ws.name}.branch-{new_id[:8]}"
+    else:
+        dst = src_ws.parent / f"{src_ws.name}.branch-{new_id[:8]}"
+    # A copy inside its own source recurses into itself (and leaves a stray
+    # directory in the source); a source inside the copy is the same loop.
+    src, new = src_ws.resolve(), dst.resolve()
+    if new == src or src in new.parents or new in src.parents:
+        raise ValueError(f"the branch workspace may not nest with its source: "
+                         f"{dst} and {src_ws}")
+    return dst
 
 
 def _clone_workspace(src_ws: Path, dst: Path) -> None:
@@ -878,6 +885,10 @@ def branch(session_id: str, target: str, *,
         dst_ws = _new_workspace_for(src_ws, new_id, workspace)
     except FileExistsError as exc:
         return {"ok": False, "refused": "workspace_exists",
+                "source": session_id, "checkpoint": cp.id,
+                "message": str(exc)}
+    except ValueError as exc:
+        return {"ok": False, "refused": "workspace_nested",
                 "source": session_id, "checkpoint": cp.id,
                 "message": str(exc)}
     root_map = [(src_ws, dst_ws)]
