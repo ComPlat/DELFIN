@@ -93,3 +93,75 @@ def _endpoint_failures(now: float, rows: list[dict] | None = None,
                     "norm": _normalise_error(res.get("error") or ""),
                     "at": at})
     return out
+
+
+def host_guard_stopped() -> list[str]:
+    """``"run/tid"`` for every member the host guard's emergency stop ended
+    and nobody has started again (a person's or a security check's stop is
+    not the guard's to lift). ``guard.clear_stop`` calls this, then queues
+    the pairs it returns through :func:`resume_through_queue`."""
+    pairs: list[str] = []
+    for run in wave.runs():
+        try:
+            agents = wave.load_state(run)["agents"]
+        except wave.WaveError:
+            continue
+        pairs += [f"{run}/{t}" for t, a in agents.items()
+                  if (a.get("stopped") or {}).get("by") == wave.STOPPED_BY_THE_HOST_GUARD
+                  and wave.stopped_by_a_person(run, t)]
+    return pairs
+
+
+def endpoint_failed_members(model: str) -> list[str]:
+    """``"run/tid"`` for every member of ``model`` still sitting under its
+    ``endpoint_failed`` marker -- the members an outage left behind, wherever
+    they are (the hold row names only those alive when it was raised, and
+    members that failed while the hold stood are the same case). A hold
+    another verdict wrote (``no_deliverable``, ``dirty``, ...) is not this
+    verb's to lift. ``guard.release_hold`` calls this, then queues the pairs
+    through :func:`resume_through_queue`."""
+    pairs: list[str] = []
+    for run in wave.runs():
+        try:
+            agents = wave.load_state(run)["agents"]
+        except wave.WaveError:
+            continue
+        d = wave.run_dir(run)
+        pairs += [f"{run}/{t}" for t, a in agents.items()
+                  if str(((a.get("task") or {}).get("model")) or "") == model
+                  and (d / f"{t}.endpoint_failed").exists()]
+    return pairs
+
+
+def resume_through_queue(pairs: list[str], note: str, *,
+                         after_stop: bool = False) -> list[dict]:
+    """Queue the resume of every member in ``pairs`` (``"run/tid"`` strings).
+
+    The ONE queue-bound resume path: ``wave.resume`` with ``via_queue``, so
+    the tick's drain launches the members under the caps and the host's
+    room in the queue's order, instead of all of them now -- the path
+    ``guard.clear_stop`` has always taken, and ``guard.release_hold`` since
+    follow-up item 4 of #1293 (a member the outage left under its
+    ``endpoint_failed`` marker is resumed by the release that unblocks its
+    model, not by a hand-resume per member). One member's refusal or error
+    is an answer row of its own, never a cancelled rest. A member whose
+    stage is done with it (``.final``) is left alone; WHICH members to queue
+    is the caller's scan (``host_guard_stopped``, ``endpoint_failed_members``)
+    -- a hold a different verdict wrote is not the release's to lift.
+    """
+    out: list[dict] = []
+    for key in pairs:
+        run, _, tid = key.partition("/")
+        try:
+            d = wave.run_dir(run)
+        except wave.WaveError:
+            continue
+        if (d / f"{tid}.final").exists():
+            continue                         # its stage is done with it
+        try:
+            out.append(wave.resume(run, tid, note, after_stop=after_stop,
+                                   via_queue=True))
+        except (wave.WaveError, OSError) as exc:
+            out.append({"run": run, "id": tid, "resumed": False,
+                        "error": f"{type(exc).__name__}: {str(exc)[:160]}"})
+    return out

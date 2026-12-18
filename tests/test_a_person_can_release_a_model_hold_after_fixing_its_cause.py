@@ -35,7 +35,17 @@ brief = sys.argv[sys.argv.index("-p") + 1]
 calls = []
 err = ("Error code: 401 - {"
        "\"error\": \"Your API key has been revoked. Please rotate your key.\"}")
-if "error" in brief:
+# The endpoint this stand-in member talks to is switchable: the fixture
+# starts it broken (every first request dies on the 401 below), and a test
+# that models the operator having FIXED the cause flips DELFIN_TEST_ENDPOINT_OK
+# to 1 (item 4 of #1293: a release resumes the held members, so the resumed
+# member's ending depends on whether the endpoint was repaired -- the release
+# row's own promise). The env passes through the launch like a real key does.
+if os.environ.get("DELFIN_TEST_ENDPOINT_OK") == "1":
+    print(json.dumps({"type": "result", "stop_reason": "done",
+                      "session_id": "s" + str(os.getpid()),
+                      "tool_calls": [{"name": "bash"}], "text": "ok"}))
+elif "error" in brief:
     print(json.dumps({"type": "result", "stop_reason": "error",
                       "session_id": "s" + str(os.getpid()),
                       "tool_calls": calls, "text": "", "resumed_from": "",
@@ -131,12 +141,16 @@ def test_hand_editing_the_store_under_the_tick_resurrects_the_hold(waves):
 
 # -- the door ----------------------------------------------------------------
 
-def test_the_verb_releases_the_hold_and_the_tick_never_resurrects_it(waves, capsys):
+def test_the_verb_releases_the_hold_and_the_tick_never_resurrects_it(waves, capsys,
+                                                                     monkeypatch):
     """RED ON MAIN: the verb does not exist there (argparse exits 2, so this
     test errors on the FIRST assertion). On the branch: release-hold lifts
     the mass-failure hold, and two later ticks -- with the very same
     endpoint errors still sitting on disk, still inside the hour -- do not
-    bring the hold back."""
+    bring the hold back. The release also queues the held members (item 4),
+    and the two ticks drain that queue: the run models the operator's own
+    world (the cause FIXED), so the resumed members answer now -- which is
+    exactly why the hold does not come back."""
     _plant(waves, "r2", ["m1", "m2"])
     guard.tick()
     assert MODEL in _held()
@@ -145,6 +159,7 @@ def test_the_verb_releases_the_hold_and_the_tick_never_resurrects_it(waves, caps
     assert res.get("released") is True, res
     assert code == 0
     assert MODEL not in _held()
+    monkeypatch.setenv("DELFIN_TEST_ENDPOINT_OK", "1")   # the cause is fixed
     guard.tick()
     guard.tick()
     assert MODEL not in _held(), "a tick resurrected a hold a person released"
@@ -229,6 +244,12 @@ def test_a_failure_newer_than_the_release_re_earns_the_hold(waves, capsys):
     guard.tick()
     _release(MODEL, "--reason", "key fixed", capsys=capsys)
     assert MODEL not in _held()
+    # One tick drains the queue the release wrote (item 4): its held members
+    # go back onto the endpoint. Here the fix did not take -- the outage
+    # never really ended -- so their relaunched sessions die on the same 401
+    # again, and the queue that claims the provider's place is empty before
+    # the next run starts.
+    guard.tick()
     # a THIRD member dies now, and the old two logs are touched to now as
     # if they died after the fix too (the outage never really ended).
     _plant(waves, "r6", ["m1"])
