@@ -50,6 +50,7 @@ from . import docx_view as _docx
 from . import formula_engine as _formula_engine
 from . import ketcher as _ketcher
 from . import ketcher_panel as _ketcher_panel
+from . import office_engines as _engines
 from . import pdf_view as _pdf
 from . import spreadsheet_view as _sheet
 from . import text_view as _text_view
@@ -12245,6 +12246,16 @@ def create_tab(ctx):
         if cached and cached[0] == (str(path), stamp):
             return cached[1]
         results = _sheet.evaluate_workbook(path)
+        if _engines.enabled():
+            # The measured trial (office_engines): a pinned GridCraft CLI
+            # recalculates through the agent's cage. Off by default, so the
+            # line above is the whole story without DELFIN_OFFICE_ENGINES=1.
+            extra = _engines.recalculate(path)
+            if extra:
+                results = _sheet.FormulaResults(extra, note=(
+                    results.note + ' ' if results.note else '')
+                    + 'recalculated by ' + _engines.describe_run(
+                        'recalculate').removeprefix('ok: '))
         state['formula_results'] = ((str(path), stamp), results)
         if results.note:
             state['formula_note'] = results.note
@@ -12803,6 +12814,7 @@ def create_tab(ctx):
                 backup_dir_name=OFFICE_BACKUP_DIR if _OFFICE_DOC_FEEL else None,
                 height_px=None if _DOC_VIEW_FEEL else max(240, CALC_CONTENT_HEIGHT - 80),
             )
+            _engines.wrap_pdf_panel(panel)   # no-op unless the trial is on
             state['pdf_panel'] = panel
             calc_pdf_container.children = [panel.widget]
         return panel

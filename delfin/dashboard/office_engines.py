@@ -31,27 +31,19 @@ mask the session's SSH-agent, tmux and service doors; the engine's HOME is
 an empty tmpfs. Inside the wrap a shell sets CPU and address-space limits
 with ``ulimit`` before ``exec``, so the limits are in force before the
 first byte of a hostile file is parsed — the race-free shape already used
-by ``delfin/agent/page_text.py`` for untrusted PDFs, reached here with the
-CLI taking a path rather than stdin. A wall-clock timeout ends the process
-GROUP, so a fork or a hang dies too. Network: the wrap unshares the network
-namespace wherever the host can create one (probed, not assumed); on a host
-already inside a namespace that lacks the capability it refuses to
-pretend — the cage string then says ``fs`` only, and the trial relies on
-the engines being offline by design upstream ("no telemetry, no cloud").
+by ``delfin/agent/page_text.py`` for untrusted PDFs. A wall-clock timeout
+ends the process GROUP, so a fork or a hang dies too. Network: the wrap
+unshares the network namespace wherever the host can create one (probed,
+not assumed); on a host that lacks the capability the cage string says
+``fs`` only rather than pretending, and the trial relies on the engines
+being offline by design upstream ("no telemetry, no cloud").
 
-WHAT IS MEASURED, AND WHERE. ``delfin/dashboard/measure_office_engines.py``
-drives the same entry points as the views over a fixed synthetic corpus and
-writes the comparison table (render fidelity against PyMuPDF, recalculation
-against the cached values, wall time, binary size, peak memory); the
-committed table is its output. The recommendation lives in the PR record.
-
-WHAT THIS MODULE IS NOT. Not a dependency: nothing is downloaded,
-installed, or added to PATH — detection looks inside the one directory the
-operator named and never at ``PATH`` or ``qm_runtime`` (contrast
-``delfin/agent/optional_tools.py``'s ``_find_binary``, which resolves
-DELFIN's own QM tools through exactly that shared machinery; these engines
-must not join it). Not an editor: engines run read-only here; every write
-path stays in DELFIN's own view modules.
+WHAT THIS MODULE IS NOT. Not a dependency: nothing is downloaded or added
+to PATH — detection looks inside the one directory the operator named and
+never at ``PATH`` or ``qm_runtime`` (contrast ``delfin/agent/optional_tools``
+``_find_binary``, which resolves DELFIN's own QM tools through that shared
+machinery; these engines must not join it). Not an editor: engines run
+read-only here; every write path stays in DELFIN's own view modules.
 """
 
 from __future__ import annotations
@@ -68,7 +60,7 @@ from typing import Any, Dict, List, Optional, Tuple
 __all__ = [
     "ENABLE_ENV", "ENGINE_DIR_ENV", "PINS_FILE",
     "EngineRefused", "pins", "enabled", "engine_dir", "detect",
-    "render_pdf_page", "recalculate", "describe_run",
+    "render_pdf_page", "recalculate", "describe_run", "wrap_pdf_panel",
 ]
 
 #: The setting. On only when exactly ``1`` — a typo must not enable an
@@ -85,21 +77,17 @@ PINS_FILE = (Path(__file__).resolve().parents[2]
 #: cage would cost more than the page is worth. Matches pdf_view's own cap.
 MAX_INPUT_BYTES = 400 * 1024 * 1024
 
-#: Wall-clock seconds for one engine call, and the CPU seconds the child
-#: is allowed before the kernel stops it. The wall limit ends the process
-#: group and is the backstop; the CPU limit is the polite one.
+#: Wall-clock seconds for one engine call, and CPU seconds before the
+#: kernel stops it. The wall limit ends the process group (the backstop).
 WALL_LIMIT_S = 60.0
 CPU_LIMIT_S = 45
-#: Address space for the child, in MiB. A page render and a formula-heavy
-#: recalculation peak far below this on the pinned builds (measured in the
-#: trial); a runaway allocator is stopped at it — a MemoryError inside the
-#: engine is a clean engine exit, not a host stall.
+#: Address space for the child, in MiB. Renders and recalcs peak far below
+#: it (measured); a runaway allocator stops at a clean engine exit.
 MEM_LIMIT_MIB = 6000
 
-# GridCraft's JSON writer groups rows into bands of this many; the row keys
-# inside a band are global zero-based indices (verified against a 260-row
-# workbook in the trial run, and re-checked by a test). Kept as a named
-# constant so a future band change is a visible mismatch, not a silent one.
+# GridCraft's JSON writer groups rows into bands of this many; row keys
+# inside a band are GLOBAL zero-based indices (verified on a 260-row
+# workbook, re-checked by a test). Named: a band change is a visible match.
 _BAND_ROWS = 64
 
 # Excel error names as GridCraft's JSON types them -> as a sheet shows them.
@@ -133,8 +121,7 @@ class Run:
 
 
 # The last refusal per call site, so a status line can say WHY the old view
-# answered rather than leaving the operator guessing. Bounded by nature:
-# the number of call sites is a handful, not per-file.
+# answered. Bounded: call sites are a handful, not per-file.
 _last_refusal: Dict[str, str] = {}
 _probe_cache: Dict[str, Any] = {}
 
@@ -153,10 +140,8 @@ def _refuse(call_site: str, reason: str) -> None:
 
 
 def pins() -> dict:
-    """The pinned engine records, keyed by engine name.
-
-    Fails closed: a missing or unreadable pins file raises — an engine run
-    that cannot check its own pin is an unpinned engine run.
+    """The pinned engine records, keyed by engine name. Fails closed: an
+    engine run that cannot check its own pin is an unpinned engine run.
     """
     cached = _probe_cache.get("pins")
     if cached is not None:
@@ -536,6 +521,50 @@ def recalculate(path: Path) -> Optional[Dict[str, Dict[Tuple[int, int], Any]]]:
     except Exception as exc:                       # noqa: BLE001
         _refuse("recalculate", f"GridCraft's JSON could not be read: {exc}")
         return None
+
+
+def wrap_pdf_panel(panel) -> None:
+    """Engine-first page raster for one PDF panel; unchanged without the trial.
+
+    Called by the file browser wherever a PDF panel is created. The panel's
+    own ``_fill_page`` stays the whole story unless ``enabled()``: the
+    wrapper asks PdfCraft for a PLAIN page and falls through to the
+    original for everything the engine cannot give — search highlights, a
+    clicked-field marker, a form-field overlay (those pixels are MuPDF's),
+    and every ``None``. Setting off: one boolean and the original call.
+    """
+    if getattr(panel, "_engine_fill", False):
+        return                                  # already wrapped (a reopen)
+    panel._engine_fill = True
+    original = panel._fill_page
+
+    def _fill(index: int) -> None:
+        if not enabled():
+            return original(index)
+        path = getattr(panel, "_path", None)
+        if path is None or getattr(panel, "_fields", False):
+            return original(index)
+        result = getattr(panel, "_result", None)
+        try:
+            highlighted = bool(result is not None and len(result.hits or ()))
+        except Exception:                       # noqa: BLE001 - stay on old path
+            highlighted = True
+        if highlighted or getattr(panel, "_focus_rect", None) is not None:
+            return original(index)
+        png = None
+        try:
+            png = render_pdf_page(Path(path), int(index), int(panel.dpi()))
+        except Exception:                       # noqa: BLE001 - old path answers
+            png = None
+        if png is None:
+            return original(index)
+        image = panel.page_image(index)
+        if image is None:
+            return original(index)
+        image.value = png
+        panel._filled.add(index)
+
+    panel._fill_page = _fill
 
 
 def _cells_from_gridcraft_json(doc: dict) -> Dict[str, Dict[Tuple[int, int], Any]]:
