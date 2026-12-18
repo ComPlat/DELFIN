@@ -21,8 +21,8 @@ Semantics pinned here:
   ``--force``;
 * the restart record is signed when the account key is here;
 * an append racing a restart in another process loses no record;
-* a log renamed away while its head file stays is not silently restarted by
-  the next append: the append is refused and names ``audit restart``;
+* a log renamed away while its head file stays keeps being written: the
+  next record carries the gap (``chain_break``), never a silent stop;
 * the posture refusal names ``audit restart`` instead of telling the
   operator to rotate the log away by hand.
 """
@@ -153,28 +153,29 @@ def test_todays_break_is_repaired_and_the_closed_logs_keep_their_problems(
     assert "audit_chain_restarted" in kinds
 
 
-def test_a_rename_without_an_append_between_is_refused_then_restarted(home):
-    """The next append after a hand rename does not start a chain_break'd
-    log: it is refused and names the restart; the restart then links."""
+def test_a_rename_keeps_auditing_with_a_flagged_gap_then_restarts(home):
+    """The next append after a hand rename is still written -- auditing
+    never stops -- and carries the gap; the restart then links."""
     log = _log(home)
     _write(3)
     moved = log.with_name("audit-2026-W51-cut-1812.log")
     os.rename(log, moved)
     _write(1, "after")
-    assert not log.exists(), "the append started a new chain by itself"
-    events = [e for e in SE.recent(50) if e.kind == "audit_write_failed"]
-    assert events and "audit restart" in events[-1].detail
+    assert log.exists(), "a rename silently turned auditing off"
+    first = json.loads(log.read_text().splitlines()[0])
+    assert first["command"] == "echo after0"
+    assert first["chain_break"]["found_size"] == 0
     rep = AL.verify(log)
-    assert not rep["ok"] and rep["problems"][0]["kind"] == "head"
+    assert [p["kind"] for p in rep["problems"]] == ["head_at_write"]
+    assert _audit_missing()
 
     result = _restart(reason="renamed by hand", continues=str(moved))
     assert AL.verify(log)["ok"]
-    cont = result["closed"][0]
-    assert cont["role"] == "continues" and cont["ok"], cont
-    assert result["record"]["prev"] == cont["last"]
+    cont = {c["role"]: c for c in result["closed"]}["continues"]
+    assert cont["ok"] and cont["ends_where_head_said"], cont
     _write(2, "later")
     assert AL.verify(log)["ok"]
-    assert all(r["ok"] for r in AL.verify_all(home / ".delfin"))
+    assert not _audit_missing()
 
 
 def test_a_restart_is_refused_in_an_agent_session_and_a_swarm_member(

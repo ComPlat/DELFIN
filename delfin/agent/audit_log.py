@@ -33,10 +33,9 @@ lines written before the chain existed are counted as legacy. Appends
 are serialised across processes by ``flock`` on ``audit.log.lock``.
 Where the head file did not match the log at the time of a write (the
 log was changed outside DELFIN), that record carries ``chain_break`` and
-a blocked ``audit_chain_broken`` event is recorded. A log that is gone
-while its head file is not (renamed by hand) is not written at all: only
-a person's ``delfin-agent audit restart`` (``audit_restart``) starts the
-chain again, with a signed record of why and of what it closes.
+a blocked ``audit_chain_broken`` event is recorded. Only a person's
+``delfin-agent audit restart`` (``audit_restart``) closes such a break,
+with a signed record of why and of what it closes.
 
 The chain is KEYED. A record written by a process that holds the account
 key carries ``mac`` as its last field: HMAC-SHA256, under
@@ -399,10 +398,6 @@ def _rotate_if_needed(path: Path, now: datetime) -> Optional[str]:
     return _line_hash(last) if last is not None else None
 
 
-class ChainRenamed(OSError):
-    """The active log is gone and its head file is still there."""
-
-
 @contextlib.contextmanager
 def _chain_lock(path: Path):
     """``flock`` on the lock file beside ``path``: one writer of its chain at
@@ -439,15 +434,9 @@ def _append_locked(path: Path, enriched: dict, link: Optional[str]
     before)``. ``link`` is the ``prev`` of a first line (a rotated log's
     or a closed log's last line hash).
 
-    A log that is gone while its head file is not was renamed or removed
-    outside DELFIN: refused (``ChainRenamed``) rather than started over with
-    ``chain_break`` -- which person's act that was, and what the new chain
-    continues, is ``delfin-agent audit restart``'s to record."""
-    if (link is None and not os.path.lexists(path)
-            and os.path.lexists(head_path(path))):
-        raise ChainRenamed(
-            "renamed outside DELFIN (its head file is still here): run "
-            "`delfin-agent audit restart --reason ... --continues <it>`")
+    A log renamed away while its head file stays is still written -- never
+    a silent stop of auditing -- and its first record carries
+    ``chain_break``: the flagged gap ``delfin-agent audit restart`` reads."""
     fd = _open_private(path, os.O_RDWR | os.O_APPEND | os.O_CREAT)
     try:
         size = os.fstat(fd).st_size
