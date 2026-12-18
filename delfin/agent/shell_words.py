@@ -750,8 +750,7 @@ def _scan_shlex_words(cmd: str) -> list[list[str]]:
 _WORD_SEPARATORS = frozenset({";", "&&", "||", "|", "&", "\n"})
 
 
-def _strip_redirections(words: list, *,
-                        pattern: "re.Pattern | None" = None) -> tuple[list, object]:
+def _strip_redirections(words: list) -> tuple[list, object]:
     """*words* without the shell's redirection words, and what stdin is.
 
     ``stdin`` is the file a ``< file`` names, ``False`` for a here-document or
@@ -760,16 +759,15 @@ def _strip_redirections(words: list, *,
     apply a.diff 2>&1`` read ``2>`` as a second patch file and was refused,
     and a redirection's target was read as a plain argument.
 
-    ``pattern`` is the caller's own redirection shape. It is a parameter
-    because two readers measured differently on ``&>file``: one reads it as a
-    redirection and drops it, the other never did and keeps the word. Both
-    share this walk; neither is silently given the other's answer.
+    A bare operator word takes the NEXT word as its target, as bash does:
+    ``>& rm -rf x`` writes a file named ``rm`` and runs ``-rf x``. ``&>f``
+    and ``&> f`` are redirections too (stdout and stderr to ``f``).
     """
     out: list = []
     stdin: object = None
     i = 0
     while i < len(words):
-        m = (pattern or _REDIRECTION).match(str(words[i]))
+        m = _REDIRECTION.match(str(words[i]))
         if not m:
             out.append(words[i])
             i += 1
@@ -791,12 +789,6 @@ def _strip_redirections(words: list, *,
 #: One shell redirection as one word: optional descriptor, the operator, and
 #: the operand when the word carries it (``2>&1``, ``>file``).
 _REDIRECTION = re.compile(r"^(?:\d*|&)(<<<|<<-?|>>|>&|>\||<&|<>|>|<)(.*)$")
-
-#: The same shape without the ``&`` descriptor prefix: a reader that keeps an
-#: ``&>file`` word because it never read that spelling as a redirection. The
-#: difference is the caller's, and it is the caller's parameter here.
-_REDIRECTION_NO_AMP = re.compile(
-    r"^(?:\d*)(<<<|<<-?|>>|>&|>\||<&|<>|>|<)(.*)$")
 
 
 #: Shapes that RUN inside an argument. A token holding one is never
