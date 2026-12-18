@@ -177,3 +177,33 @@ def test_a_raising_classifier_does_not_demand_a_correction(monkeypatch):
     assert vg._is_duplicated_translation(RAISING_ANSWER) is False
     assert vg.scan_for_language_mismatch(RAISING_ANSWER,
                                          QUESTION_EN) == ""
+
+
+# --- multi-paragraph controls that reach the share test -------------------
+#
+# Each of these has blocks of both languages once its non-text regions are
+# counted, so it is the share test (or the stripping before it) that keeps
+# it silent. A mutant that drops a stripping step or moves the floor turns
+# one of them red.
+
+QUESTION_DE = ("Warum ist die Rechnung abgebrochen und was soll ich jetzt "
+               "mit der Eingabe machen, damit sie wieder läuft?")
+
+# A German answer quoting the program's English error as a blockquote.
+ANSWER_DE_BLOCKQUOTE = (
+    "Die Rechnung ist abgebrochen, weil die SCF nicht konvergiert ist. Das "
+    "sieht man in der Ausgabe von ORCA, die folgende Meldung steht am Ende "
+    "der Datei:\n\n"
+    "> ERROR: the SCF did not converge within the maximum number of "
+    "iterations, and the calculation was aborted because there is no way "
+    "to continue with this wave function.\n\n"
+    "Du kannst die Zahl der Iterationen erhöhen und den Konvergenzhelfer "
+    "einschalten, dann sollte die Rechnung wieder durchlaufen."
+)
+
+
+def test_a_german_answer_quoting_an_english_error_is_left_alone():
+    assert vg.detect_language(ANSWER_DE_BLOCKQUOTE) == ""
+    assert vg._is_duplicated_translation(ANSWER_DE_BLOCKQUOTE) is False
+    assert vg.scan_for_language_mismatch(ANSWER_DE_BLOCKQUOTE,
+                                         QUESTION_DE) == ""
