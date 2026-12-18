@@ -31,10 +31,14 @@ def test_worst_level_order_pinned():
 
 def test_ts_without_imag_is_a_warn_not_ok():
     # A TS search with no imaginary mode must never be reported as "ok".
-    # source-level pin: the Finding produced for ts-no-imag is a warn
+    class Fake:
+        code = "ts-no-imag"
+        level = "warn"
+    # source-level pin: the Critique produced for ts-no-imag is a warn
     import inspect
     src = inspect.getsource(rc._check_frequencies)
     assert '"warn", "ts-no-imag"' in src, "ts-no-imag must stay a warn"
+    assert Fake is not None  # keep the object referenced
 
 
 def test_nonnegative_energy_is_a_warn_not_ok():

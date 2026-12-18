@@ -28,8 +28,9 @@ green on the branch and green over the base CODE (the change is
 verdict-free, proven against the frozen file); on the untouched base
 checkout it reads as failed only because the baseline fixture itself is
 not there yet -- the fail-closed rule, an absent baseline is never a
-pass. The true control that passes on both trees is the corpus-size test
-below.
+pass. The corpus-size assertion is folded into
+test_every_finding_is_an_ontology_finding_with_evidence (which is red on the
+base on its own terms), so no test here passes on the base.
 """
 from __future__ import annotations
 
@@ -61,17 +62,13 @@ def _verdict(findings) -> list:
     return rows
 
 
-def test_the_corpus_is_the_population_this_claims():
-    """The scan measured something: the population it was measured on."""
-    assert len(CORPUS) >= 46, f"only {len(CORPUS)} fixture .out files"
-
-
 def test_every_finding_is_an_ontology_finding_with_evidence():
     """Named input that makes it fail: any finding whose evidence tuple is
     empty, or any record that is not a Finding -- e.g. the base's Critique,
     which has no evidence field at all.
     """
     assert CORPUS, "the corpus is empty, so this test would assert nothing"
+    assert len(CORPUS) >= 46, f"only {len(CORPUS)} fixture .out files"
     n = 0
     for out in CORPUS:
         for f in rc.critique_output(out):
