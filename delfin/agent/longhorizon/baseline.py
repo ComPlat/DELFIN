@@ -82,7 +82,7 @@ def failure_classes(verdict: str) -> List[str]:
     empty list on a failed run."""
     text = str(verdict or "")
     prefix = "REJECT "
-    if len(text) > len(prefix) and text[:len(prefix)] == prefix:
+    if text.startswith(prefix):
         classes: List[str] = []
         for clause in text[len(prefix):].split("; "):
             head = clause.split("=", 1)[0].split(" ")[0].strip()
