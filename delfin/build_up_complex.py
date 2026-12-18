@@ -1495,6 +1495,20 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     args = parser.parse_args(argv)
 
+    # Agent-only install (owner condition 4): answer the absent chemistry stack
+    # with the [chem] instruction HERE, at the console-script entry point,
+    # before the SMILES is read -- with the import fallback above, a stub
+    # contains_metal() would otherwise answer "does not appear to contain a
+    # metal complex" for a perfectly good metal SMILES.
+    if not RDKIT_AVAILABLE:
+        print(
+            "delfin-build: the structure builder needs delfin-complat[chem].\n"
+            '  Install it with:  pip install "delfin-complat[chem]"  '
+            '(or [full])',
+            file=sys.stderr,
+        )
+        return 3
+
     # Configure logging
     configure_logging(level=logging.DEBUG if args.verbose else logging.INFO)
 

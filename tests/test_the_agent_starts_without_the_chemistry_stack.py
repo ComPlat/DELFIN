@@ -337,6 +337,33 @@ def test_the_delfin_cli_names_the_chem_extra_instead_of_a_traceback(tmp_path):
     assert "RC 3" in payload["stdout"], payload["stdout"]
 
 
+def test_the_delfin_build_script_names_the_chem_extra_not_a_bad_smiles(tmp_path):
+    """`delfin-build` reaches the builder; the stub must not fake its answer.
+
+    The import fallback in delfin/build_up_complex.py binds a stub
+    `contains_metal` that answers False for EVERY SMILES without the stack --
+    so a good metal SMILES would otherwise be refused with "does not appear
+    to contain a metal complex", blaming the user's input for a missing
+    optional install. The guard must answer [chem] first, from main(), before
+    any SMILES is looked at. On the baseline the module does not import at
+    all without rdkit (the smiles_converter re-export chain), so the runner
+    reports the ImportError -- which is what this test is red for there.
+    """
+    payload = _run(tmp_path, step="build_cli", body=textwrap.dedent('''\
+        from pathlib import Path
+        Path("input.txt").write_text("[Fe]123456(CO)(CO)(CO)(CO)(CO)123\\n")
+        from delfin.build_up_complex import main
+        rc = main(["input.txt", "--dry-run"])
+        print("RC", rc)
+    '''))
+    assert "raised" not in payload, payload
+    err = payload["stderr"]
+    assert "Traceback" not in err, err
+    assert 'delfin-complat[chem]' in err, err
+    assert "does not appear to contain a metal" not in err, err
+    assert "RC 3" in payload["stdout"], payload["stdout"]
+
+
 def test_an_unrelated_missing_module_keeps_its_traceback(tmp_path):
     """The hint is about the chemistry stack, not a blanket except."""
     payload = _run(tmp_path, step="other_missing", body=textwrap.dedent('''\
