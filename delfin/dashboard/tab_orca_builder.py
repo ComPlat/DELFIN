@@ -542,6 +542,8 @@ def create_tab(ctx):
              name[:-4] if name.lower().endswith('.xyz') else name)
             for name, xyz in (state.get('xyz_blocks') or [])],
         write_input=_write_orca_coords,
+        # WEDDELL's SORT FRAMES puts the named blocks in order, here.
+        order_structures=lambda order: _order_blocks(order),
     )
     orca_editor_scope = orca_editor.submit_scope_id
     # The editor's own fullscreen button, at the head of its toolbar where the
@@ -1519,6 +1521,10 @@ def create_tab(ctx):
             # as a list of coordinates with no count and no comment.
             return full_xyz
         records[idx]['full_xyz'] = full_xyz
+        return _blocks_text(records)
+
+    def _blocks_text(records):
+        """Named blocks as the box writes them: name, comment, atoms, a closing star."""
         rebuilt = []
         for record in records:
             label = record.get('raw_name') or record.get('filename') or 'block'
@@ -1526,6 +1532,18 @@ def create_tab(ctx):
             header = f'{label};{suffix}' if suffix else f'{label};'
             rebuilt.append(f'{header}\n{record["full_xyz"].strip()}\n*')
         return '\n\n'.join(rebuilt)
+
+    def _order_blocks(order):
+        """The named blocks in *order* (indices into the block list), the first on screen.
+
+        What WEDDELL's SORT FRAMES asks for once it has judged every block: the
+        same blocks, untouched, most realistic first. Written as new
+        coordinates, so the tab parses them again and shows the first block.
+        """
+        records = _orca_parse_xyz_block_records(orca_coords.value)
+        if sorted(order) != list(range(len(records))):
+            return
+        orca_coords.value = _blocks_text([records[k] for k in order])
 
     def _orca_editor_wrote(change=None):
         """The editor has changed the structure. Put it in the block on screen.
