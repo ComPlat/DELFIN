@@ -37,7 +37,10 @@ from typing import Any, Optional
 
 __all__ = ["Result", "check", "NameRepair", "ParsedArgs",
            "parse_arguments", "resolve_tool_name",
-           "MAX_MALFORMED_CALLS", "describe_strikes"]
+           "MAX_MALFORMED_CALLS", "describe_strikes",
+           "record_malformed_call", "malformed_call_count",
+           "reset_malformed_calls", "last_malformed_reason",
+           "repair_call_shape"]
 
 
 @dataclass
@@ -422,6 +425,17 @@ def parse_arguments(text: str) -> ParsedArgs:
         elif ch in "}]":
             if stack:
                 stack.pop()
+                buf.append(ch)
+                i += 1
+                if not stack and text[i:].strip():
+                    # The top-level call is COMPLETE and text follows:
+                    # trailing junk ("} of the file is below") or a second
+                    # call in one blob. The first complete object is what
+                    # the model started to send, so the rest is dropped --
+                    # visibly, as a recorded repair.
+                    repairs.append("trailing text after the call dropped")
+                    break
+                continue
         elif ch in "TFN" and _word_here(text, i):
             for word, canon in _PY_LITERALS.items():
                 if text.startswith(word, i):
@@ -451,11 +465,14 @@ def parse_arguments(text: str) -> ParsedArgs:
         # where every value was complete and closing what is still open:
         # a half-written value is DROPPED, never completed, so no field
         # carries content the model did not send.
-        recovered, _dropped, detail = _recover_truncated(
+        recovered, dropped, detail = _recover_truncated(
             "".join(buf), quote, stack)
         if recovered is None:
             return ParsedArgs(False, detail="arguments were cut off")
-        cut_off = True
+        # cut_off says a VALUE was lost, not merely that brackets were
+        # missing: {"a": {"b": 1} lost nothing, it just stopped early, and
+        # refusing it for a missing closing brace would be a regression.
+        cut_off = bool(dropped)
         repairs.append("closing brackets added after the cut")
         try:
             value = json.loads(recovered)
@@ -465,9 +482,31 @@ def parse_arguments(text: str) -> ParsedArgs:
 
     try:
         value = json.loads("".join(buf))
-    except (json.JSONDecodeError, ValueError) as exc:
-        return ParsedArgs(False, detail=str(exc)[:160])
+    except (json.JSONDecodeError, ValueError):
+        value = _literal_fallback("".join(buf))
+        if value is None:
+            return ParsedArgs(False, detail="unreadable arguments")
     return ParsedArgs(True, value, repairs)
+
+
+def _literal_fallback(text: str) -> Any:
+    """Python's own literal grammar, the LAST reading of a repaired blob.
+
+    Covers what JSON syntax cannot express but a model writes anyway:
+    ``{"note": "it's fine"}`` -- an apostrophe whose escape is valid
+    Python, invalid JSON. Exact syntax, not a guess: ast.literal_eval
+    only accepts literals, never a name or a call. This is the fallback
+    ``api_client._repair_json_args`` already had; keeping it here is what
+    lets that parser be removed rather than maintained beside this one.
+    """
+    import ast
+    try:
+        val = ast.literal_eval(text)
+    except (ValueError, SyntaxError, MemoryError, RecursionError):
+        return None
+    if isinstance(val, dict):
+        return {str(k): v for k, v in val.items()}
+    return val if isinstance(val, list) else None
 
 
 #: How many cut points a recovery tries before giving up. Deeply nested
@@ -586,10 +625,18 @@ def _ratio(a: str, b: str) -> float:
     return difflib.SequenceMatcher(None, a, b).ratio()
 
 
-#: Below this, a name is not a near-miss but a different word: renaming on
-#: it would answer another question. ``_suggestion`` uses the same bar for
-#: field names, for the same reason.
-_NAME_CUTOFF = 0.6
+#: How close a name must be to the one on the surface before this module
+#: will RUN under the surface name instead of the sent one. Deliberately
+#: far above the 0.5-0.6 bar the advisory hinters use (``action_grounding
+#: ._TOOL_CUTOFF``, ``_suggestion``): those only print a suggestion, this
+#: one executes. Measured against the real 107-name surface, a 0.6 bar
+#: renames ``delete_calc_folder`` to ``get_calc_info`` -- a refusal
+#: laundered into a different tool -- while a genuine single-character
+#: typo (``read_secion`` 0.909, ``bash_kil`` 0.941) clears 0.8 with room
+#: over the runner-up. 0.8 + a 0.1 margin keeps the typo and kills the
+#: synonym.
+_NAME_CUTOFF = 0.8
+_NAME_MARGIN = 0.1
 
 
 def resolve_tool_name(name: str, known: Any) -> NameRepair:
@@ -634,7 +681,7 @@ def resolve_tool_name(name: str, known: Any) -> NameRepair:
                                         "advertised; the call was not run"))
     best = _ratio(key, pool[close[0]])
     runner = _ratio(key, pool[close[1]]) if len(close) > 1 else 0.0
-    if len(close) > 1 and runner >= best - 0.05:
+    if len(close) > 1 and runner >= best - _NAME_MARGIN:
         return NameRepair(
             sent, reason=(f"no tool named '{sent}' matches one name "
                           f"unambiguously -- the call could mean "
@@ -656,6 +703,187 @@ def describe_strikes(count: int, last_reason: str) -> str:
             f"{MAX_MALFORMED_CALLS}); the round ends here with the results "
             f"already produced instead of another retry. Last reason: "
             f"{(last_reason or '')[:200]}")
+
+
+#: Per-turn malformed-call counters, keyed by the turn key the caller
+#: already carries (``permissions.step_turn_key``). Bounded: the oldest
+#: entry leaves when a new turn would exceed ``_STRIKE_ROOM``, so a
+#: long-lived dashboard kernel cannot accumulate one entry per session.
+_strikes: "dict[str, int]" = {}
+_strike_last: "dict[str, str]" = {}
+_STRIKE_ROOM = 64
+
+
+def record_malformed_call(turn_key: str, reason: str) -> int:
+    """Count one malformed call for this turn; return the new count.
+
+    The count is what the caller turns into the strike error: at
+    ``MAX_MALFORMED_CALLS`` the answer stops being "fix this call" and
+    becomes :func:`describe_strikes`. An empty turn key counts against a
+    shared bucket -- a caller with no turn identity still gets the cap,
+    never the silence of an untracked call.
+    """
+    key = str(turn_key or "")
+    if key not in _strikes and len(_strikes) >= _STRIKE_ROOM:
+        oldest = next(iter(_strikes))
+        _strikes.pop(oldest, None)
+        _strike_last.pop(oldest, None)
+    _strikes[key] = _strikes.get(key, 0) + 1
+    _strike_last[key] = str(reason or "")[:200]
+    return _strikes[key]
+
+
+def malformed_call_count(turn_key: str) -> int:
+    """How many malformed calls this turn has answered so far."""
+    return _strikes.get(str(turn_key or ""), 0)
+
+
+def reset_malformed_calls(turn_key: str = "") -> None:
+    """Clear one turn's strikes (empty key: every turn's)."""
+    if turn_key:
+        _strikes.pop(str(turn_key), None)
+        _strike_last.pop(str(turn_key), None)
+    else:
+        _strikes.clear()
+        _strike_last.clear()
+
+
+def last_malformed_reason(turn_key: str) -> str:
+    """The reason of this turn's most recent malformed call."""
+    return _strike_last.get(str(turn_key or ""), "")
+
+
+def _advertised_names() -> list[str]:
+    """The tool names this agent can actually run, read from the product.
+
+    Imported lazily: api_client imports this module at its top, so the
+    reverse import here must stay inside the function (a module-level one
+    would be an import-time cycle). Nothing is copied -- a second list
+    would drift from the one the gate applies. On any failure the answer
+    is the empty list, and an empty known-set means NO rename happens
+    (fail closed, exactly like action_grounding.check's None handling).
+    """
+    try:
+        from . import api_client as _ac
+    except Exception:
+        return []
+    names: set[str] = set()
+    for attr in ("_WRITE_TOOL_NAMES", "_DELFIN_ONLY_TOOL_NAMES",
+                 "_SWARM_LEAD_TOOL_NAMES"):
+        names |= {str(n) for n in getattr(_ac, attr, ()) or ()}
+    for t in getattr(_ac, "_DOC_TOOLS_OPENAI", ()) or ():
+        n = t.get("name") or (t.get("function") or {}).get("name") or ""
+        if n:
+            names.add(str(n))
+    names.discard("")
+    return sorted(names)
+
+
+def repair_call_shape(name: object, arguments: object, permissions: Any = None,
+                      known: Optional[list[str]] = None, *,
+                      rename: bool = True
+                      ) -> tuple[object, object, Optional[str]]:
+    """Bring one incoming call to the shape the dispatcher can read.
+
+    Returns ``(name, arguments, error_json_or_None)``. The executor's
+    public entry calls this BEFORE the permission gate, so a repaired
+    call still passes every gate below it -- under the name that will
+    actually run, never a name a gate has not seen -- and an unresolved
+    call is answered with a tool-role error that reaches no gate at all.
+
+    Three things happen here, and only here:
+
+    * arguments that arrived as one string are read by
+      :func:`parse_arguments`: near-JSON becomes a dict, a call that
+      lost its tail names the field it lost;
+    * a tool name no gate knows is renamed by :func:`resolve_tool_name`
+      only when exactly one advertised name is unambiguously closest.
+      ``mcp__`` names are never renamed: their prefix IS their routing,
+      and rewriting one would send an MCP call down the native path;
+    * every refusal counts against the turn: at
+      ``MAX_MALFORMED_CALLS`` the answer becomes :func:`describe_strikes`
+      -- "stop retrying, finish with what you have" -- instead of a
+      fourth nitpick of the same kind.
+
+    A call whose arguments are already a dict and whose name is known
+    passes through untouched: this is a repair, not a toll.
+    """
+    sent_name = name if isinstance(name, str) else str(name or "")
+    turn_key = str(getattr(permissions, "step_turn_key", "") or "")
+    if isinstance(arguments, str):
+        parsed = parse_arguments(arguments)
+        if parsed.ok and parsed.cut_off:
+            # A call that lost a value is refused even though the rest
+            # parsed: executing {"path": ...} for a write_file whose
+            # content was cut away would create a truncated file that
+            # reads as complete. cut_off BEFORE the dict check on
+            # purpose -- the repaired prefix is not permission to run.
+            return sent_name, arguments, _shape_refusal(
+                turn_key,
+                f"the arguments for '{sent_name}' were cut off at the "
+                f"output limit"
+                + (f": the field '{parsed.detail}' lost its value"
+                   if parsed.detail else "")
+                + "; send a smaller call")
+        elif parsed.ok and isinstance(parsed.value, dict):
+            arguments = parsed.value
+        elif parsed.ok:
+            # Readable JSON, just not a call: "[1,2]" or "\"text\"" as
+            # the whole arguments blob.
+            return sent_name, arguments, _shape_refusal(
+                turn_key,
+                f"the arguments for '{sent_name}' must be a JSON object "
+                f"of fields, not {type(parsed.value).__name__}")
+        else:
+            return sent_name, arguments, _shape_refusal(
+                turn_key,
+                f"the arguments for '{sent_name}' are not readable JSON; "
+                "send the fields as one JSON object")
+    if not isinstance(arguments, dict):
+        return sent_name, arguments, _shape_refusal(
+            turn_key,
+            f"the arguments for '{sent_name}' must be a JSON object of "
+            f"fields, not {type(arguments).__name__}")
+    if sent_name.startswith("mcp__") or not rename:
+        # ``rename=False`` is the untrusted-program path (Code Mode): its
+        # allow-list is an EXACT membership test on purpose, and a fuzzy
+        # rename would launder a refused name into an allowed one. The
+        # name passes through byte for byte; only the arguments were
+        # repaired, and the caller's own list decides what may run.
+        return sent_name, arguments, None
+    repair = resolve_tool_name(sent_name, known if known is not None
+                               else _advertised_names())
+    if repair.reason and repair.close:
+        # Names were CLOSE but not choosable: refusing names them, and
+        # no tool would have run under the sent name anyway -- the
+        # dispatcher's own answer for an unknown name is an error too.
+        return sent_name, arguments, _shape_refusal(turn_key, repair.reason)
+    # Nothing was close at all (or the name is known): pass through
+    # unchanged. Whether the name resolves is the dispatcher's question
+    # to answer, not this repair's -- refusing names an incomplete
+    # collection knows nothing about would refuse calls that work today.
+    return repair.name, arguments, None
+
+
+def _shape_refusal(turn_key: str, reason: str) -> str:
+    """A tool-role error for one malformed call, strike-counted.
+
+    The count comes FIRST in the text at the cap on purpose: an answer
+    that keeps repeating "fix your JSON" is what the model keeps doing;
+    the strike text is the only message that ends the retry loop.
+
+    Counting requires a real turn key. A caller with no turn identity
+    (a direct execute with no permissions) gets the precise refusal
+    every time and never the strike text -- without a turn there is no
+    round to end, and a shared counter in a long-lived kernel would end
+    rounds that were never started together.
+    """
+    if turn_key:
+        count = record_malformed_call(turn_key, reason)
+        if count >= MAX_MALFORMED_CALLS:
+            reason = describe_strikes(count, reason)
+    return json.dumps({"error": reason + ". The call was not run."},
+                      ensure_ascii=False)
 
 
 def check(schema: dict, args: Any, *, unknown: str = "refuse") -> Result:
