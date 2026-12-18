@@ -130,6 +130,8 @@ _KINDS = {
     # was changed outside DELFIN between two writes.
     "audit_write_failed": ("📒", "Audit log could not be written"),
     "audit_chain_broken": ("📒", "Audit log changed outside DELFIN"),
+    # A person restarted the chain after a break (audit_restart).
+    "audit_chain_restarted": ("📒", "Audit chain restarted by a person"),
     # The tool-call trace (tool_trace.py): the record of what the agent did
     # in a session could not be appended, so that session's actions are not
     # on disk. Same doctrine as the audit log, same shape of event.
