@@ -151,3 +151,27 @@ def test_a_zero_word_pair_is_not_a_duplicated_translation(monkeypatch):
     monkeypatch.setattr(vg, "detect_language",
                         _zero_word_stub(vg.detect_language))
     assert vg._is_duplicated_translation(ZERO_WORD_ANSWER) is False
+
+
+# A classifier that raises while the helper inspects a block: the helper is
+# best-effort and must answer "not the shape", never demand a correction.
+RAISING_ANSWER = "Ein Satz.\n\nA sentence."
+
+
+def _raising_stub(real):
+    def stub(text, *args, **kwargs):
+        if text == QUESTION_EN:
+            return "en"
+        if text == RAISING_ANSWER:
+            return ""
+        raise RuntimeError("classifier unavailable")
+    return stub
+
+
+def test_a_raising_classifier_does_not_demand_a_correction(monkeypatch):
+    """The except branch of _is_duplicated_translation returns False."""
+    monkeypatch.setattr(vg, "detect_language",
+                        _raising_stub(vg.detect_language))
+    assert vg._is_duplicated_translation(RAISING_ANSWER) is False
+    assert vg.scan_for_language_mismatch(RAISING_ANSWER,
+                                         QUESTION_EN) == ""
