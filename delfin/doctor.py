@@ -299,6 +299,27 @@ def _stored_key(name: str) -> str:
         return os.environ.get(name, "")
 
 
+def _reread_after_refusal(name: str, sent: str) -> str:
+    """Re-read *name* from the store after the endpoint refused *sent*.
+
+    A long-running process read its key at start; when the operator
+    rotates the key the store now holds the new one while this process
+    keeps sending the old (its store module answers from the copy it read
+    before the rotation). The 401 then says the OLD key is refused -- not
+    that the provider is down -- and a loop that counts such answers acts
+    on a healthy provider. Forget this process's copy through the store
+    module's own reset, read again, and hand back the value ONLY when it
+    differs: the same refused key re-sent proves nothing. Never logged.
+    """
+    try:
+        from delfin.agent import credentials
+        credentials.reset_keyring_state()
+    except Exception:
+        pass
+    fresh = _stored_key(name)
+    return fresh if fresh and fresh != sent else ""
+
+
 def _key_live(check: str, models_url: str, key_name: str,
               timeout_s: float) -> CheckResult:
     """Whether the endpoint accepts the stored key: list its models.
@@ -321,15 +342,34 @@ def _key_live(check: str, models_url: str, key_name: str,
         return CheckResult(
             check, MISSING, f"no {key_name} to check",
             f"delfin-agent credentials set {key_name}")
-    request = urllib.request.Request(
-        models_url, headers={"Authorization": f"Bearer {key}"})
-    try:
+
+    def _ask(k: str):
+        request = urllib.request.Request(
+            models_url, headers={"Authorization": f"Bearer {k}"})
         with urllib.request.urlopen(request, timeout=timeout_s) as answer:
-            data = _json.loads(answer.read() or b"{}")
+            return _json.loads(answer.read() or b"{}")
+
+    try:
+        data = _ask(key)
         count = len(data.get("data") or [])
         return CheckResult(check, OK, f"accepted ({count} models offered)")
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403):
+            # The key THIS call sent may be one the store rotated away
+            # while a long-running process kept its copy: re-read before
+            # counting the stored key refused, and retry once only with a
+            # value that actually differs.
+            fresh = _reread_after_refusal(key_name, key)
+            if fresh:
+                try:
+                    data = _ask(fresh)
+                    count = len(data.get("data") or [])
+                    return CheckResult(
+                        check, OK,
+                        f"accepted after re-reading the store "
+                        f"({count} models offered)")
+                except Exception:
+                    pass
             return CheckResult(
                 check, MISSING,
                 f"the stored key is refused by the server (HTTP {exc.code})",
@@ -404,21 +444,37 @@ def check_model_answers_live(provider: str, model: str,
         "model": model,
         "messages": [{"role": "user", "content": "Reply with exactly: OK"}],
         "max_tokens": 64, "stream": False}).encode()
-    request = urllib.request.Request(
-        base + "/chat/completions", data=body,
-        headers={"Authorization": f"Bearer {key}",
-                 "Content-Type": "application/json"})
-    try:
+    def _ask(k: str):
+        request = urllib.request.Request(
+            base + "/chat/completions", data=body,
+            headers={"Authorization": f"Bearer {k}",
+                     "Content-Type": "application/json"})
         with urllib.request.urlopen(request, timeout=timeout_s) as answer:
-            data = _json.loads(answer.read() or b"{}")
+            return _json.loads(answer.read() or b"{}")
+
+    try:
+        data = _ask(key)
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403):
-            return CheckResult(
-                check, MISSING,
-                f"{model}: the stored key is refused (HTTP {exc.code})",
-                f"delfin-agent credentials set {key_name}")
-        return CheckResult(check, MISSING,
-                           f"{model}: the server answered HTTP {exc.code}")
+            # Same rotation case as _key_live: the refusal may be about a
+            # key the store rotated away while this process kept its copy.
+            fresh = _reread_after_refusal(key_name, key)
+            if fresh:
+                try:
+                    data = _ask(fresh)
+                except urllib.error.HTTPError as exc2:
+                    exc = exc2
+                else:
+                    exc = None
+            if exc is not None:
+                if exc.code in (401, 403):
+                    return CheckResult(
+                        check, MISSING,
+                        f"{model}: the stored key is refused (HTTP {exc.code})",
+                        f"delfin-agent credentials set {key_name}")
+                return CheckResult(
+                    check, MISSING,
+                    f"{model}: the server answered HTTP {exc.code}")
     except Exception as exc:
         return CheckResult(
             check, MISSING, f"{model}: could not be checked: "
