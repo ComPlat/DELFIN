@@ -1,17 +1,12 @@
 """The tick's drain drops a refused resume with its own reason.
 
-PACKAGE rrd, drain half. ``delfin/agent/swarm/wave.py`` is a land-gate self-path
-(``land._GATE_SELF_PATHS``), so the hunk lives in
-``tests/fixtures/rrd-wave-drain.patch`` and a person applies it. This file
-proves what that patch does, against a copy of THIS tree's ``delfin/`` with the
-patch applied, through the real ``wave.drain_resumes()`` the tick calls.
+PACKAGE rrd, drain half, in ``delfin/agent/swarm/wave.py``. This file proves it
+against a copy of THIS tree's ``delfin/``, through the real
+``wave.drain_resumes()`` the tick calls.
 
 RED on the base: ``delfin/agent/swarm/resume_refusal.py`` does not exist there,
-so the patched drain's import of the vocabulary raises at once; and the drain's
-own drop writes no ``reason`` key at all. With the patch unapplied the drain
-still drops a refused entry as ``"launched"`` -- that is the defect the patch
-fixes, and ``wave.py``'s drain still calls ``_queue_drop(entry, "launched")``
-unconditionally until a person applies it.
+so the drain's import of the vocabulary raises at once; and the old drain
+dropped a refused entry as ``"launched"`` with no ``reason`` key.
 """
 from __future__ import annotations
 
@@ -26,22 +21,14 @@ import pytest
 from conftest import child_env
 
 ROOT = Path(__file__).resolve().parents[1]
-PATCH = Path(__file__).resolve().parent / "fixtures" / "rrd-wave-drain.patch"
 
 
 @pytest.fixture
 def patched(tmp_path):
-    """A copy of this tree's ``delfin/`` with the drain patch applied."""
+    """A copy of this tree\'s ``delfin/``."""
     tree = tmp_path / "tree"
     shutil.copytree(ROOT / "delfin", tree / "delfin",
                     ignore=shutil.ignore_patterns("__pycache__"))
-    # ``patch``, not ``git apply``: inside a git checkout ``git apply`` skips
-    # files not tracked in the enclosing repository and exits 0 (measured in
-    # the sibling rvc suite) -- a silent no-op.
-    r = subprocess.run(["patch", "-p1", "-i", str(PATCH), "--batch",
-                        "--forward"], cwd=tree, capture_output=True, text=True)
-    if r.returncode != 0:
-        pytest.fail(f"the drain patch no longer applies: {r.stdout}{r.stderr}")
     return tree
 
 
@@ -144,14 +131,3 @@ def test_a_resume_that_launches_is_still_recorded_as_launched(patched, tmp_path)
     dq = _of_kind(out, "resume_dequeued")
     assert dq and dq[-1].get("reason") == "launched", dq
     assert not _of_kind(out, "resume_refused"), out["events"]
-
-
-def test_the_scratch_copy_and_the_fixture_agree():
-    """When a copy of the patch sits at its old scratch path it must match the
-    tracked fixture byte for byte; a clean checkout has no scratch copy and
-    the fixture alone is the record (the rvc suite's own guard)."""
-    assert PATCH.is_file(), PATCH
-    old = ROOT / "scratch" / "wave-refused-resume.patch"
-    if old.is_file():
-        assert old.read_bytes() == PATCH.read_bytes(), (
-            f"{old} and {PATCH} have drifted apart")
