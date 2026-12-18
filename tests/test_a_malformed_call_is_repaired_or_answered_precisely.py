@@ -60,6 +60,9 @@ REPAIRS = [
     # (raw arguments text, the dict that must reach the tool, why)
     ('{"query": "x", "max_results": 3,}',
      {"query": "x", "max_results": 3}, "trailing comma"),
+    ('{"query": "x", "flag": true,}',
+     {"query": "x", "flag": True},
+     "trailing comma after a JSON keyword: ast.literal_eval rejects it too"),
     ("{'query': 'x', 'flag': True, 'skip': None}",
      {"query": "x", "flag": True, "skip": None},
      "single quotes + Python literals"),
@@ -130,6 +133,11 @@ def test_an_unambiguous_typo_is_renamed_to_the_one_close_name():
         "read_secion", {"doc_id": "d"}, known=["read_section", "list_docs"])
     assert err is None, err
     assert name == "read_section"
+    # the recorded dispatcher typo (api_client.py: "read_fle") is the same one
+    name2, _a2, err2 = T.repair_call_shape(
+        "read_fle", {}, known=["read_file", "list_files"])
+    assert err2 is None, err2
+    assert name2 == "read_file"
 
 
 @pytest.mark.parametrize("sent", ["Read-File", "READ_FILE", "Read_File"])
