@@ -443,3 +443,24 @@ def test_a_pinned_session_nudges_on_a_duplicated_opening():
     engine._session_language = "en"
     engine._nudge_language_if_wrong([ANSWER_DUPLICATED])
     assert len(engine.client.notes) == 1
+
+
+# A German answer with an English code block fenced by tildes, the other
+# fence markdown allows.
+ANSWER_DE_TILDE_CODE = ANSWER_DE_CODE.replace("```python", "~~~python",
+                                              1).replace("```", "~~~")
+
+
+def test_a_german_answer_with_an_english_tilde_fenced_block_is_left_alone():
+    assert "~~~" in ANSWER_DE_TILDE_CODE and "```" not in ANSWER_DE_TILDE_CODE
+    _bilingual_but_not_duplicated(ANSWER_DE_TILDE_CODE)
+
+
+def test_a_correction_that_comes_back_duplicated_gets_the_caveat(tmp_path):
+    """The correction turn is judged by the same verdict: restating the
+    answer once per language did not switch it, so the caveat is added."""
+    engine, client = _pinned_engine(
+        tmp_path, [ANSWER_MODULES_DUPLICATED, ANSWER_MODULES_DUPLICATED])
+    out = engine.stream_response(QUESTION_MODULES_EN)
+    assert client.stream_message.call_count == 2, "one correction turn"
+    assert vg.language_mismatch_caveat("en").strip() in out
