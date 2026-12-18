@@ -661,7 +661,7 @@ The gates are the one deliberate difference between a CONTROL run and `delfin-ma
 | `MANTA_SCREEN` | (empty) | Single-point method: `none`, `clash`, `gfnff`, `gfn0`, `gfn1`, `gfn2`, `gxtb` |
 | `MANTA_SCREEN_ABOVE` | `30` | Screen first only above this many frames |
 | `MANTA_SCREEN_KEEP` | `all` | How many survivors go on to the optimisation |
-| `MANTA_OPT` | `xtb` | Optimise the survivors: `none` or `xtb` |
+| `MANTA_OPT` | `xtb` | Optimise the survivors: `none`, `xtb`, or `xtb_held_shell` (metal and donor atoms held in place) |
 | `MANTA_OPT_METHOD` | (empty) | Override the xTB method used there |
 | `MANTA_MULTIPLICITIES` | `auto` | Which multiplicities are ranked; the ranked unit is a (frame, multiplicity) pair |
 | `MANTA_REFINE` | `goat` | Refine the best: `none`, `goat`, `crest` |
@@ -676,6 +676,12 @@ written before the rename keeps working and means the same thing. Still read:
 `GUPPY_RUNS` (`20`), `GUPPY_SEED` (`31`), `GUPPY_GOAT` (the refinement top-k, not a
 number of runs), `GUPPY_PARALLEL_JOBS`, and the bare `GUPPY=yes`, which means
 `smiles_converter=MANTA`.
+
+The same funnel, with a WEDDELL selection in front, runs behind every
+constructor and behind `smiles_converter=AUTO` / `BEST` when a CONTROL file asks
+for it (`SELECTION`, `PRESET`, `MANTA_SCREEN_ORDER`, `MANTA_SPIN_CARRY`,
+`MANTA_SPIN_WINDOW`, `MANTA_BRANCHES`, `AUTO_THOROUGH`): see
+[CONSTRUCTOR_FUNNEL.md](CONSTRUCTOR_FUNNEL.md).
 
 ### Error Recovery
 
@@ -1132,8 +1138,12 @@ If MANTA's refinement already produced a GOAT-optimised winner, the separate
 ### In the dashboard
 
 The Submit tab builds the 3D structure in its step ② with one **Method** dropdown and one
-**BUILD** button; only the settings of the chosen method are shown (MANTA's Quality and Max
-isomers, the rest folded under *More MANTA settings*).
+**BUILD** button; only the settings of the chosen method are shown. MANTA always builds the
+best MANTA DELFIN ships (today MANTA2: every isomer and conformer, deterministic; the same as
+`delfin-manta SMILES` with no option) and asks only three things: *Sort by energy* (GFN2-xTB
+single point, the structures unchanged), *Optimise* (No, Best 5 or All, with GFN2-xTB) and,
+when either is on, the *Spin*. Quality, seeds, isomer cap, construction and determinism stay
+on the command line (`delfin-manta --help`).
 
 | Method | What it does | Best for |
 |--------|--------------|----------|
@@ -1150,14 +1160,18 @@ On a login node the metal-complex constructors offer **Build it in the job**: it
 `smiles_converter` in the CONTROL to the chosen method, and the submitted job builds the
 SMILES itself on the cluster.
 
-**WEDDELL** appears under the build as soon as a structure is on screen. `WEDDELL CHECK`
-judges it (read-only; [delfin/weddell/README.md](../delfin/weddell/README.md#in-the-dashboard-and-for-the-agent)):
-the verdict in words (no problems, advisories, hard problems), the score (lower is better)
-and the findings -- pointing at a finding marks its atoms in the viewer. With a built
-ensemble, *Frames: All frames* judges every frame and **SORT FRAMES** puts them in order,
-most realistic first (fewest hard findings, then the lowest score), so the isomer stepper
-starts on the best one. The judge configuration and a SMILES of your own are under *Judge
-options*.
+**WEDDELL** appears under the build as soon as a structure is on screen -- built by any
+method, pasted or uploaded as XYZ (one frame or many), edited, or handed over from a
+calculation. `WEDDELL CHECK` judges it with the best judge configuration DELFIN ships
+(read-only; [delfin/weddell/README.md](../delfin/weddell/README.md#in-the-dashboard-and-for-the-agent)):
+the verdict in words (looks realistic, points to check, problems to fix), the score (lower
+is better) and the findings in plain words -- pointing at a finding marks its atoms in the
+viewer. Every frame of a multi-frame XYZ is judged. With a built ensemble **SORT FRAMES**
+judges every frame and puts them in order, most realistic first (fewest hard findings, then
+the lowest score), so the isomer stepper -- in the ORCA Builder, the first named block, the
+one the input reads -- starts on the best one. A SMILES field appears beside the button only
+when no SMILES of the structure is known; without one the geometry is judged alone and the
+panel says what a SMILES would add.
 
 The methods live in the structure editor, which the Submit and ORCA Builder tabs both embed
 (in the ORCA Builder every frame becomes a named block).
@@ -2162,7 +2176,7 @@ A tool reached through MCP runs in a process DELFIN did not start a command line
 
 A stdio server and a hook start with the environment DELFIN's shell commands get: no model provider key, no `GH_TOKEN`/`GITHUB_TOKEN`, no AWS or other cloud secret, and no variable whose name ends in a credential marker such as `_TOKEN`, `_SECRET` or `_API_KEY`. A server or hook that needs one names it in its own entry: `"env": {"GH_TOKEN": "${GH_TOKEN}", "MODE": "ci"}` passes `GH_TOKEN` from your environment and sets `MODE`; `"env": ["GH_TOKEN"]` is the short form for passing names unchanged. For a hook, `env` goes on the command entry beside `command`.
 
-DELFIN ships three servers of its own: `delfin-tools-server` (the tool platform), `delfin-docs-server` (literature and calculation search) and `delfin-ops-server` (typed runtime actions). They can take their roots from your settings with `agent.mcp_isolation: "builtin"`. Among the `delfin-ops` tools is `weddell_judge`, the read-only WEDDELL structure judge of an `.xyz` file or xyz text ([delfin/weddell/README.md](../delfin/weddell/README.md#in-the-dashboard-and-for-the-agent)).
+DELFIN ships three servers of its own: `delfin-tools-server` (the tool platform), `delfin-docs-server` (literature and calculation search) and `delfin-ops-server` (typed runtime actions). They can take their roots from your settings with `agent.mcp_isolation: "builtin"`. The tools that change state or start a calculation act only when the process that starts the server grants it in its environment, never through a tool argument: `DELFIN_OPS_ALLOW_MUTATE` for `delfin-ops`; `DELFIN_TOOLS_ALLOW_MUTATE` (`register_module`, `save_application`, which are not even listed without it) and `DELFIN_TOOLS_ALLOW_COMPUTE` (`run_application`, `submit_application`, `cancel_run`) for `delfin-tools`. With `DELFIN_TOOLS_ALLOW_COMPUTE=1` a run starts only when calc_policy admits it, and accepts only the inputs its application declares and the ones calc_policy judges; a runner key such as `work_dir`, `backend`, `slurm_time` or `maxcore` in `inputs` is refused by name. DELFIN's agent, whose own gate shows you the whole call and applies calc_policy, starts its server with `host-gated`: there runner keys pass, and the audit record names each one with its value. Every call to these five tools, refused or allowed, is written to `~/.delfin/audit.log` with the client name the MCP handshake gave. The record is best-effort: a failed write does not block the call and is reported as an `audit_write_failed` security event. Among the `delfin-ops` tools is `weddell_judge`, the read-only WEDDELL structure judge of an `.xyz` file or xyz text ([delfin/weddell/README.md](../delfin/weddell/README.md#in-the-dashboard-and-for-the-agent)).
 
 A server's tool descriptions are pinned the first time the server is seen: a hash of each tool's description and parameters, kept in `~/.delfin/trust_store` (no agent tool can read or write it). If the server later changes a description or its parameters, or offers a new tool, the model is not shown that tool until you accept it. In a session with an approval dialog you are asked once, with the new text; with nobody to ask the tool is withheld and the attention inbox names it. From your own shell:
 
@@ -2195,9 +2209,18 @@ delfin-agent where               # which node the dashboard runs on, and how to 
 delfin-agent jobs                # watched cluster jobs
 delfin-agent ops status          # checkouts, dashboard servers, session locks, leftovers; changes nothing
 delfin-agent audit verify        # is the audit log intact (no edited, removed or cut-off record); exit 1 if not
+delfin-agent audit restart --reason "..." [--continues PATH]   # after a break you can explain: start a new chain
 ```
 
 `audit verify` checks `~/.delfin/audit.log` and every rotated week (`--log PATH` for one file, `--json` for the reports). Each record carries the hash of the one before it and a head file holds the last one, so an edited, removed or inserted record, a cut tail and a torn line are named with their line number; records written before the chain existed are counted as legacy. Each record is also signed with a key of your account (in `~/.delfin/trust_store`, which no agent tool reaches), and the trust store notes where the log ended at its last write: a program of your account that rewrites the whole log consistently, strips the signatures, or cuts the end and puts an older head file back, is found as well. Records from before the signatures existed are counted as unsigned and are not an error; an unsigned record after a signed one is. Keep the trust store with the log: without its key, earlier signatures can no longer be checked. If the log cannot be written at all (a full disk, a link in its place), the containment panel and the attention inbox say so once.
+
+**After a break you can explain** -- the log was renamed, moved or cut by hand, or `audit verify` names `head_at_write` -- an unattended start (a swarm, a schedule) is refused until the chain is restarted. Do not edit, rename or move the log yourself; run, in your own terminal:
+
+```bash
+delfin-agent audit restart --reason "renamed audit.log by hand at 13:13" --continues ~/.delfin/audit-2026-W51-cut-1812.log
+```
+
+`--continues` names the log that was moved away, if one was. The command shows the verdict on both logs and asks you to type `restart` (`--yes` skips the question; without a terminal and without `--yes` it refuses). It moves the broken active log aside to `audit-YYYY-Www-closed-<time>.log` (nothing is deleted) and starts a new log whose first record says, signed, why, who and when, and which logs it closed in which state. `audit verify` then reports the new log as intact with a note naming the restart; the closed logs keep their own verdicts -- a restart never makes an edited or cut log look intact, and if the moved log's tail was cut, it is named for that file. It is refused inside an agent session or a swarm member, without `--reason`, and on an intact log (`--force` restarts one anyway, with the reason recorded). If the active log has been renamed and nothing has been restarted yet, DELFIN keeps recording into a new log whose first record marks the gap; unattended starts stay refused until the restart.
 
 `ops status` is the first thing to run when the dashboard or the agent behaves oddly around git or sessions (a branch switch that fails, a save that is refused, a git command that reports a lock). It lists:
 
