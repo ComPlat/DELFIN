@@ -1,0 +1,58 @@
+--- a/delfin/agent/api_client.py
++++ b/delfin/agent/api_client.py
+@@ -26,6 +26,7 @@
+ 
+ from . import german as _german
+ from . import go_ahead as _ga
++from . import loop_notes as _loop_notes
+ from . import inline_payload as _inline_payload
+ from . import plan_readonly as _plan_ro
+ from . import shell_reach as _reach
+@@ -37242,24 +37243,12 @@
+                         if _sh_hint and _sh_hint not in _shell_hints_shown:
+                             _shell_hints_shown.add(_sh_hint)
+                             context_result = context_result + "\n" + _sh_hint
+-                    # A show_molecule card reaches the model as its plain
+-                    # summary line only, wrapped as untrusted; the path and
+-                    # title stay in the tool-result event the dashboard
+-                    # draws from. Keyed on the tool name: the same prefix
+-                    # in another tool's output is that tool's text.
+-                    if (fn_name == "show_molecule"
+-                            and str(result).startswith("DELFIN_CARD:")):
+-                        from delfin.dashboard import chat_viewer as _cv
+-                        _cv_text = _cv.card_model_text(str(result))
+-                        if _cv_text is not None:
+-                            context_result = _wrap_untrusted(_cv_text)
+-                    # make_plot: the same split for its plot card.
+-                    if (fn_name == "make_plot"
+-                            and str(result).startswith("DELFIN_CARD:")):
+-                        from delfin.dashboard import chat_viewer as _cv
+-                        _cv_text = _cv.card_model_text(str(result), "plot")
+-                        if _cv_text is not None:
+-                            context_result = _wrap_untrusted(_cv_text)
++                    # The card's model-facing text is decided in
++                    # loop_notes (moved 2026-12-17, size ratchet).
++                    _card_note = _loop_notes.card_result_note(
++                        fn_name, result)
++                    if _card_note:
++                        context_result = _card_note
+                     api_messages.append({
+                         "role": "tool",
+                         "tool_call_id": tc["id"],
+@@ -37504,6 +37493,16 @@
+                         api_messages.append(_harness_row(_nudge))
+                 except Exception:
+                     pass
++                # One reminder per turn that became multi-step with no
++                # task list (w91): conditions and text in task_reminder,
++                # facts read off this client here.
++                _task_note = _loop_notes.task_reminder_note(
++                    self, turn_calls=_work_calls,
++                    tool_names=_turn_tool_names,
++                    turn_token=int(getattr(
++                        self._permissions, "turn_token", 0) or 0))
++                if _task_note:
++                    api_messages.append(_harness_row(_task_note))
+ 
+                 # Steering blocks that changed since the turn started (open
+                 # tasks, budget wind-down, a late answer). Injected here and
