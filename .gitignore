@@ -176,3 +176,14 @@ delfin_voila_runtime/
 # checkout published the traces. Tracked files under scratch/ stay tracked
 # (an ignore rule never hides a file git already follows).
 scratch/
+
+# Crystal-tables folders (docs/crystal_tables.md): CSD-derived tables are for
+# CSD licence holders only and must never be published or committed.  A folder
+# named crystal_tables anywhere in the tree, a build's MANIFEST next to it and
+# the default location ~/.delfin/crystal_tables (.delfin/ above) are ignored;
+# scripts/license_guard.py refuses the same paths.  The shipped COD ranking
+# table lives in delfin/crystaltables/data/ (no underscore) and is not affected.
+crystal_tables/
+**/crystal_tables/
+*_crystal_tables/
+crystal_tables_*/

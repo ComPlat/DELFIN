@@ -5663,7 +5663,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
             print(f"{ts}  {tool:<14} {decision:<8} {sid:<12} {target[:70]}")
         return 0
     if action != "verify":
-        print("usage: delfin-agent audit verify [--log PATH] [--json]",
+        print("usage: delfin-agent audit verify|last|restart",
               file=sys.stderr)
         return 2
     log = str(getattr(args, "log", "") or "")
@@ -7948,21 +7948,18 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.set_defaults(func=cmd_doctor)
 
     # audit verify -- the audit log's hash chain (audit_log.verify)
-    audit_p = sub.add_parser(
-        "audit", help="Check the audit log for edited, removed or cut-off "
-                      "records")
+    audit_p = sub.add_parser("audit", help="Check the audit log for edited, "
+                             "removed or cut-off records")
     audit_sub = audit_p.add_subparsers(dest="audit_action")
-    audit_verify = audit_sub.add_parser(
-        "verify", help="Verify the hash chain of the audit log and its "
-                       "rotated weeks; exit 1 when one is not intact")
+    audit_verify = audit_sub.add_parser("verify", help="Verify the hash chain "
+        "of the audit log and its rotated weeks; exit 1 when one is not intact")
     audit_verify.add_argument("--log", default="",
                               help="One log file (default: ~/.delfin/"
                                    "audit.log and every rotated week)")
     audit_verify.add_argument("--json", action="store_true",
                               help="Emit the reports as JSON")
-    # audit last [N] -- the newest N records through read_last_n (the
-    # one reader); the verdict on those bytes is printed first, so a
-    # tampered log is named before its records are shown.
+    # audit last [N] -- the newest N records through read_last_n (the one
+    # reader); the verdict on those bytes first, so a tampered log is named.
     audit_last = audit_sub.add_parser(
         "last", help="Show the newest audit records (default 20; the "
                      "log's integrity verdict is printed first)")
@@ -7971,6 +7968,9 @@ def build_parser() -> argparse.ArgumentParser:
     audit_last.add_argument("--log", default="",
                             help="One log file (default: ~/.delfin/audit.log)")
     audit_p.set_defaults(func=cmd_audit)
+    from .audit_restart import add_arguments as _restart_arguments
+    _restart_arguments(audit_sub.add_parser("restart", help=(  # a person's act
+        "A person restarts the audit hash chain after a known break")))
 
     # capabilities / gate explain -- the boundary, read before a session
     # starts. Both read only; see delfin/agent/boundaries.py.
