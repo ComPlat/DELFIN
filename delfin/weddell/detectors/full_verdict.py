@@ -1917,8 +1917,9 @@ if os.environ.get("WEDDELL2_SHORT_BOND", "0") == "1":
 _DCOUNT_POLY_ENTRY = ("dcount_polyhedron", adapt_dcount_polyhedron, "hard",
                       "dcount_polyhedron",
                       "WEDDELL2 W2: d8 (Pd/Pt/Au/Rh/Ir) built tetrahedral / d10 (Zn/Cd/Hg/Cu/Ag) "
-                      "built square planar at CN4, from the SMILES d-electron count; Ni(II) and "
-                      "undeterminable states never flagged; thresholds TAU4_TD_MIN/TAU4_SP_MAX "
+                      "built square planar at CN4, from the SMILES d-electron count (hydrides "
+                      "counted); Ni(II), undeterminable states and d10 centres whose ligands "
+                      "impose the plane never flagged; thresholds TAU4_TD_MIN/TAU4_SP_MAX "
                       "measured on crystal structures. Switch WEDDELL2_DCOUNT_POLY (default off)")
 if os.environ.get("WEDDELL2_DCOUNT_POLY", "0").strip() == "1":
     _REGISTRY.append(_DCOUNT_POLY_ENTRY)    # registered only when switched on: off = the registry is unchanged

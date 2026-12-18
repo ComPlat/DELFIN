@@ -8,7 +8,9 @@ charges -> oxidation state -> d-electron count) and the frame (tau4 / shape of a
 four-coordinate center) it flags a square-planar-expected center (d8 of Pd(II),
 Pt(II), Au(III), Rh(I), Ir(I)) built TETRAHEDRAL and a tetrahedral-expected d10
 center (Zn(II), Cd(II), Hg(II), Cu(I), Ag(I)) built SQUARE PLANAR.  First-row
-Ni(II) and anything ambiguous are NOT flagged.
+Ni(II) and anything ambiguous are NOT flagged.  Hydrides count in the oxidation
+state, and a d10 center whose ligands impose the square plane (one tetradentate,
+non-tripodal ligand, or a chelated N2O2 donor set) is not flagged.
 
 Fixtures are built on the spot as ideal square-planar / tetrahedral CN4 frames;
 no crystal structure, no calibration table, no CSD licence.
@@ -165,3 +167,88 @@ def test_thresholds_are_named_and_effective():
     # but an absurdly high floor suppresses it (the parameter is live)
     assert DCP.analyze_dcount_poly(syms, P, "[Pt-2](Cl)(Cl)(Cl)Cl",
                                    tau4_td_min=1.50)["n_flagged"] == 0
+
+
+# --- (b) hydrides count in the oxidation state ---
+# A dihydride with four heavy donors: the geometry does not count H as a donor, so the
+# centre reads CN4.  Without the hydrides the ionic balance says Rh(I) d8 (square planar
+# expected); with them it is Rh(III) d6, which this check does not judge.
+_RH_DIHYDRIDE = "[RhH2-3]([P+](C)(C)C)([P+](C)(C)C)([N+]1=CC=CC=C1)[N+]1=CC=CC=C1"
+_RH_NO_HYDRIDE = "[Rh-3]([P+](C)(C)C)([P+](C)(C)C)([N+]1=CC=CC=C1)[N+]1=CC=CC=C1"
+
+
+def _mixed_frame(metal, donors, kind, d=2.20):
+    syms, P = frame(metal, donors[0], kind, d)
+    return [metal] + list(donors), P
+
+
+def test_hydrides_raise_the_oxidation_state():
+    from rdkit import Chem
+    from delfin.weddell.detectors import _oxidation_state_eye as OX
+    mol = Chem.MolFromSmiles(_RH_DIHYDRIDE)
+    assert OX.oxidation_state(mol, 0) == (1, 8)          # the shared eye sums heavy donors only
+    assert DCP.dcount_state(mol, 0) == (3, 6)            # two H-: Rh(III) d6
+    # trans-[PtHCl(PMe3)2]: Pt(II) d8 only when the hydride counts
+    pt = Chem.MolFromSmiles("[PtH](Cl)([P](C)(C)C)[P](C)(C)C")
+    assert DCP.dcount_state(pt, 0) == (2, 8)
+    # no hydride: exactly the shared eye
+    cis = Chem.MolFromSmiles("Cl[Pt](Cl)(N)N")
+    assert DCP.dcount_state(cis, 1) == OX.oxidation_state(cis, 1) == (2, 8)
+
+
+def test_a_dihydride_built_with_a_tetrahedral_heavy_shell_is_not_flagged():
+    syms, P = _mixed_frame("Rh", ["P", "P", "N", "N"], "td4")
+    assert not flagged(syms, P, _RH_DIHYDRIDE), "Rh(III) d6 dihydride is not a d8 centre"
+    # the same heavy shell without the hydrides is a Rh(I) d8 built tetrahedral: flagged
+    assert flagged(syms, P, _RH_NO_HYDRIDE)
+
+
+# --- (a) a d10 centre whose ligands impose the square plane is not flagged ---
+# Zn(salen): one tetradentate N2O2 ligand, not tripodal.
+_ZN_SALEN = "C1=CC=C2C(=C1)C=[N+]3CC[N+]4=CC5=CC=CC=C5O[Zn-2]34O2"
+# bis(N-methylsalicylaldiminato)Zn: two chelating N,O ligands -> a chelated N2O2 set.
+_ZN_BIS_SALIMINE = "C[N+]1=CC2=CC=CC=C2O[Zn-2]13OC4=CC=CC=C4C=[N+]3C"
+# controls that stay judged: a TRIPODAL tetradentate (tren) and a chelated N4 set (bis-en)
+_ZN_TREN = "[Zn-2]123[N+](CC[NH2+]1)(CC[NH2+]2)CC[NH2+]3"
+_ZN_BIS_EN = "[Zn-2]12([NH2+]CC[NH2+]1)[NH2+]CC[NH2+]2"
+
+
+@pytest.mark.parametrize("smiles,donors,why", [
+    (_ZN_SALEN, ["N", "N", "O", "O"], "tetradentate_nontripodal"),
+    (_ZN_BIS_SALIMINE, ["N", "N", "O", "O"], "chelated_N2O2"),
+])
+def test_d10_with_a_ligand_imposed_plane_is_not_flagged(smiles, donors, why):
+    from rdkit import Chem
+    mol = Chem.MolFromSmiles(smiles)
+    zn = next(a.GetIdx() for a in mol.GetAtoms() if a.GetSymbol() == "Zn")
+    assert DCP.dcount_state(mol, zn) == (2, 10)
+    assert DCP.d10_plane_imposed(mol, zn) == why
+    syms, P = _mixed_frame("Zn", donors, "sp4", 2.0)
+    r = DCP.analyze_dcount_poly(syms, P, smiles)
+    assert r["n_flagged"] == 0 and r["n_exempt"] == 1
+
+
+@pytest.mark.parametrize("smiles", [_ZN_TREN, _ZN_BIS_EN])
+def test_d10_tripodal_or_non_n2o2_chelates_built_planar_are_still_flagged(smiles):
+    from rdkit import Chem
+    mol = Chem.MolFromSmiles(smiles)
+    zn = next(a.GetIdx() for a in mol.GetAtoms() if a.GetSymbol() == "Zn")
+    assert DCP.dcount_state(mol, zn) == (2, 10)
+    assert DCP.d10_plane_imposed(mol, zn) is None
+    syms, P = _mixed_frame("Zn", ["N"] * 4, "sp4", 2.0)
+    r = DCP.analyze_dcount_poly(syms, P, smiles)
+    assert r["n_flagged"] == 1 and r["n_exempt"] == 0
+
+
+def test_a_monodentate_donor_is_never_exempted():
+    # ZnCl2(NH3)2 has the right element count for nothing and no chelate: flagged planar
+    from rdkit import Chem
+    mol = Chem.MolFromSmiles("Cl[Zn](Cl)(N)N")
+    assert DCP.d10_plane_imposed(mol, 1) is None
+
+
+def test_the_exemption_is_only_for_d10():
+    # a d8 Pd(salen) built tetrahedral is still a d8 built tetrahedral: flagged
+    smi = "C1=CC=C2C(=C1)C=[N+]3CC[N+]4=CC5=CC=CC=C5O[Pd-2]34O2"
+    syms, P = _mixed_frame("Pd", ["N", "N", "O", "O"], "td4", 2.0)
+    assert flagged(syms, P, smi)

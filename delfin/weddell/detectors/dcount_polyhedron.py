@@ -26,16 +26,44 @@ eye):
     an unphysical balance) -- "when in doubt, nothing" -- and this detector
     then stays silent for that center, never guessing a state.
 
+  * HYDRIDES COUNT.  A hydride is an X-type ligand (H-, charge -1) like a
+    halide.  The SMILES writes it as an H count on the metal (``[RhH2]``), which
+    the shared oxidation-state eye does not read (it sums the heavy donors only),
+    so a dihydride Rh(III) d6 came out Rh(I) d8.  Here each metal-bound H raises
+    the oxidation state by one and lowers the d count by one (the shared eye
+    itself is left as it is: other checks of the paper read it).  The geometry
+    does not count an H as a donor, so a dihydride with four heavy donors reads
+    CN4 -- its d count must still be the true one.
+
   * flag a SQUARE-PLANAR-EXPECTED center (d8 of Pd(II), Pt(II), Au(III), Rh(I),
     Ir(I)) BUILT TETRAHEDRAL  -> best-fit shape T-4 with tau4 >= TAU4_TD_MIN;
 
   * flag a TETRAHEDRAL-EXPECTED d10 center (Zn(II), Cd(II), Hg(II), Cu(I), Ag(I))
-    BUILT SQUARE PLANAR -> best-fit shape SP-4 with tau4 <= TAU4_SP_MAX.
+    BUILT SQUARE PLANAR -> best-fit shape SP-4 with tau4 <= TAU4_SP_MAX --
+    UNLESS THE LIGANDS IMPOSE THE PLANE (below).
 
   * FIRST-ROW Ni(II) d8 and EVERYTHING AMBIGUOUS are NOT flagged: Ni(II) is
     ligand-field-dependent (Td for weak-field / bulky, SP for strong-field) so a
     tetrahedral Ni(II) is not an anomaly, and an undeterminable d-count, an
     unmapped metal, or any metal outside the two named sets is left alone.
+
+LIGAND-IMPOSED PLANE AT d10 (the exemption)
+-------------------------------------------
+A d10 center has no ligand-field preference: tetrahedral is what the d count
+expects only while the ligands leave the choice open.  Two ligand sets take it
+away, and crystals of both are square planar:
+
+  * ONE TETRADENTATE LIGAND that is not tripodal holds all four donors (a
+    salen- or porphyrin-type chain or ring): its backbone sets the donor
+    arrangement.  A tripodal tetradentate (one branch atom carrying three donor
+    arms) enforces the opposite, so it stays judged.
+  * AN N2O2 SET OF CHELATED DONORS (every donor in a chelate ring, two N and two
+    O: salen and bis(salicylaldiminato) type): square planar and tetrahedral
+    both occur in crystals.
+
+Both read the SMILES graph of the metal only.  A d10 center with any
+monodentate donor -- the cases where the measured builder findings are
+confirmed by the crystal -- is never exempted.
 
 The shape-class AND tau4 together are the discriminator (tau4 alone is
 ambiguous under real crystal distortion: a distorted-but-square-planar d8 at
@@ -53,7 +81,7 @@ the only non-geometric input.
 """
 from __future__ import annotations
 
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 from rdkit import Chem
@@ -79,6 +107,9 @@ _TARGET = _D8_EXPECT_SP4 | _D10_EXPECT_TD
 # first-row d8, explicitly excluded from any flag (ligand-field-dependent).
 _EXCLUDED = frozenset(("Ni",))
 assert not (_EXCLUDED & _TARGET), "an excluded metal must never be a target"
+
+# The chelated donor set of the d10 exemption's second arm (salen / bis(salicylaldiminato) type).
+_D10_PLANAR_CHELATE_DONORS = ("N", "N", "O", "O")
 
 
 def _pair_metals(syms, mol) -> Dict[int, int]:
@@ -109,18 +140,95 @@ def _donor_idxs(syms, P, m: int) -> List[int]:
         return []
 
 
+def _n_hydrides(mol, s_idx: int) -> int:
+    """The H atoms bound to the SMILES metal: its H count (``[RhH2]``) plus any
+    H written as an atom of its own (``[Rh]([H])``)."""
+    a = mol.GetAtomWithIdx(int(s_idx))
+    return int(a.GetTotalNumHs()) + sum(1 for n in a.GetNeighbors() if n.GetSymbol() == "H")
+
+
+def dcount_state(mol, s_idx: int) -> Optional[Tuple[int, int]]:
+    """(oxidation state, d count) of the SMILES metal *s_idx*, hydrides counted.
+
+    The shared oxidation-state eye balances the heavy donors; each metal-bound H
+    is an X-type ligand (H-) on top of that, so it raises the oxidation state by
+    one and lowers the d count by one.  ``None`` whenever the eye returns None
+    or the corrected state leaves the physical range (OS 0..8, d 0..10)."""
+    od = OX.oxidation_state(mol, s_idx)
+    if od is None:
+        return None
+    os_, d = od
+    nh = _n_hydrides(mol, s_idx)
+    if nh:
+        os_, d = os_ + nh, d - nh
+        if os_ < 0 or os_ > 8 or d < 0 or d > 10:
+            return None
+    return os_, d
+
+
+def _ligand_pieces(mol, s_idx: int, donors: List[int], removed=()) -> List[set]:
+    """The ligand pieces (connected without the metal and without *removed*)
+    that carry at least one of *donors*."""
+    skip = set(removed) | {int(s_idx)}
+    seen, pieces = set(skip), []
+    for d in donors:
+        if d in seen:
+            continue
+        stack, comp = [d], set()
+        while stack:
+            x = stack.pop()
+            if x in seen:
+                continue
+            seen.add(x)
+            comp.add(x)
+            stack.extend(n.GetIdx() for n in mol.GetAtomWithIdx(x).GetNeighbors())
+        pieces.append(comp)
+    return pieces
+
+
+def d10_plane_imposed(mol, s_idx: int) -> Optional[str]:
+    """Why the ligands of a d10 SMILES metal impose its square plane, or None.
+
+    'tetradentate_nontripodal': four donors in ONE ligand that is not tripodal --
+    no single ligand atom whose removal leaves the other donors in three or more
+    separate pieces.  'chelated_N2O2': every donor in a chelate (its ligand
+    carries at least two of the donors) and the donor set is two N and two O.
+    Only the SMILES graph is read."""
+    m = mol.GetAtomWithIdx(int(s_idx))
+    donors = sorted(n.GetIdx() for n in m.GetNeighbors() if n.GetSymbol() != "H")
+    if len(donors) != 4:
+        return None
+    pieces = _ligand_pieces(mol, s_idx, donors)
+    if len(pieces) == 1:
+        tripodal = False
+        for x in sorted(pieces[0]):
+            rest = [d for d in donors if d != x]
+            if len(_ligand_pieces(mol, s_idx, rest, removed=(x,))) >= 3:
+                tripodal = True
+                break
+        if not tripodal:
+            return "tetradentate_nontripodal"
+    chelated = all(sum(1 for d in donors if d in p) >= 2 for p in pieces)
+    elems = tuple(sorted(mol.GetAtomWithIdx(d).GetSymbol() for d in donors))
+    if chelated and elems == _D10_PLANAR_CHELATE_DONORS:
+        return "chelated_N2O2"
+    return None
+
+
 def analyze_dcount_poly(syms, P, smiles: Optional[str],
                         tau4_td_min: float = _TAU4_TD_MIN,
                         tau4_sp_max: float = _TAU4_SP_MAX) -> Dict:
-    """Return ``{"flags": [...], "n_centers", "n_flagged", "note"}``.
+    """Return ``{"flags": [...], "n_centers", "n_flagged", "n_exempt", "note"}``.
 
     ``flags`` is a list of ``{metal_idx, metal_sym, os, d, expected, built,
     tau4, cn, atoms}`` -- one per four-coordinate center whose d-electron count
     demands the opposite CN4 polyhedron class from the one it was built as.  The
     detector is silent (no flags) on a missing/unparseable SMILES, an
     undeterminable d-count, an unmapped metal, or any metal outside the two
-    named sets -- it never guesses a state."""
-    result: Dict = {"flags": [], "n_centers": 0, "n_flagged": 0, "note": ""}
+    named sets -- it never guesses a state.  A d10 center built square planar
+    whose ligands impose the plane (:func:`d10_plane_imposed`) is counted in
+    ``n_exempt``, not flagged."""
+    result: Dict = {"flags": [], "n_centers": 0, "n_flagged": 0, "n_exempt": 0, "note": ""}
     syms = list(syms)
     P = np.asarray(P, float)
 
@@ -155,7 +263,7 @@ def analyze_dcount_poly(syms, P, smiles: Optional[str],
         s_idx = pair.get(m)
         if s_idx is None:
             continue                              # unmapped -> ambiguous -> silent
-        od = OX.oxidation_state(mol, s_idx)
+        od = dcount_state(mol, s_idx)
         if od is None:
             continue                              # d-count undeterminable -> silent
         os_, d = od
@@ -174,6 +282,9 @@ def analyze_dcount_poly(syms, P, smiles: Optional[str],
                 })
         elif sym in _D10_EXPECT_TD and d == 10:
             if shape.startswith("SP-4") and tau <= tau4_sp_max:
+                if d10_plane_imposed(mol, s_idx):
+                    result["n_exempt"] += 1       # the ligands impose the plane: not a defect
+                    continue
                 result["flags"].append({
                     "metal_idx": m, "metal_sym": sym, "os": os_, "d": d,
                     "expected": "tetrahedral", "built": shape,
