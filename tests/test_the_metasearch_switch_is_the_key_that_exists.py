@@ -58,18 +58,28 @@ def test_the_key_that_does_switch_it_on_is_named_and_works(monkeypatch):
     assert ss.metasearch_enabled() is True
 
 
-def test_there_really_is_no_settings_widget_for_it():
-    """Why the wording had to change: the dashboard has no control named after
-    it. A future control may add one, and then this test should be the thing
-    that is updated -- together with the wording it contradicts."""
+def test_the_one_control_writes_the_key_that_switches_it(monkeypatch, tmp_path):
+    """There was no control when the wording above was written; since
+    2026-12-16 there is one, Settings > Web search ("Keyless metasearch"),
+    and it is the only place outside ``search_sources`` that names the key.
+    It must write exactly the key ``metasearch_enabled`` reads -- a switch
+    that sets something else would be a control that does nothing."""
     hits = []
-    for path in ( _REPO / "delfin").rglob("*.py"):
+    for path in (_REPO / "delfin").rglob("*.py"):
         try:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
         if "web_metasearch" in text or "Web metasearch" in text:
             hits.append(path.relative_to(_REPO).as_posix())
-    assert hits == ["delfin/agent/search_sources.py"], (
-        "a settings control now mentions the metasearch -- update the wording "
-        f"test, it was written when there was none: {hits}")
+    assert sorted(hits) == ["delfin/agent/search_backends.py",
+                            "delfin/agent/search_sources.py"], hits
+
+    from delfin.agent import search_backends
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("DELFIN_WEB_METASEARCH", raising=False)
+    assert ss.metasearch_enabled() is False
+    search_backends.save(ddgs=True)
+    assert ss.metasearch_enabled() is True
+    search_backends.save(ddgs=False)
+    assert ss.metasearch_enabled() is False

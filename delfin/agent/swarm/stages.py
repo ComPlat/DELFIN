@@ -85,51 +85,11 @@ def _stage_wait_s() -> float:
 #: were marked FINAL with zero work; their packages landed empty).
 
 
-#: The furthest reset the stage will wait for on a quota error's own word:
-#: the quotas that state a reset are hourly or daily, so a reset further
-#: out than a day and an hour is a clock skew or a stale proxy answer and
-#: is not trusted -- the flat ``ERROR_RESUME_AFTER_S`` applies instead
-#: (the same clamp rule ``api_client._quota_429_reset`` uses for hourly).
-_QUOTA_RESET_WAIT_MAX_S = 25 * 3600.0
-
-_QUOTA_RESET_ABS_RE = re.compile(
-    r"quota.{0,80}?resets at\s+(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?)"
-    r"(?:\s*utc)?", re.IGNORECASE)
-_QUOTA_RESET_REL_RE = re.compile(r"quota.{0,80}?resets in\s+(\d+)\s*s",
-                                 re.IGNORECASE)
-
-
-def _quota_reset_wait_s(error: str, log_age_s: float) -> float | None:
-    """Seconds to stay quiet for a quota error that names its own reset
-    (``429 ... quota ... resets at 2026-12-03 08:00 UTC`` / ``resets in
-    1800 s``), or None when the error states none. The flat 15 min was the
-    field finding (2026-12-03 review, S2): a daily quota that resets in six
-    hours was retried every 15 minutes, burning all three error resumes
-    inside the outage and holding the member as endpoint-failed for a
-    capacity the endpoint had promised to return. Relative seconds count
-    from the member's ending (the error answered then); an absolute stamp
-    is read as UTC. A stated reset beyond a day and an hour is not trusted.
-    """
-    t = (error or "")
-    m = _QUOTA_RESET_ABS_RE.search(t)
-    if m:
-        import datetime
-        stamp = m.group(1)
-        fmt = ("%Y-%m-%d %H:%M" if len(stamp) == 16 else "%Y-%m-%d %H:%M:%S")
-        try:
-            dt = datetime.datetime.strptime(stamp, fmt).replace(
-                tzinfo=datetime.timezone.utc)
-        except ValueError:
-            return None
-        wait = dt.timestamp() - time.time()
-    else:
-        m = _QUOTA_RESET_REL_RE.search(t)
-        if not m:
-            return None
-        wait = int(m.group(1)) - log_age_s
-    if wait > _QUOTA_RESET_WAIT_MAX_S:
-        return None
-    return max(0.0, wait)
+# The quota-reset wait parser moved to :mod:`.quota_wait` unchanged (the size
+# ratchet: the stage module may not grow). The old name stays reachable for
+# the pinning test in test_holds_and_queued_resumes_recover_under_the_tick.py
+# and the error-resume path below; the definition is in ONE place.
+from .quota_wait import quota_reset_wait_s as _quota_reset_wait_s  # noqa: F401
 
 
 #: What a member owes as its deliverable, decided by its role mechanically
@@ -799,6 +759,18 @@ def _no_deliverable(run: str, tid: str, deliv: str) -> dict:
             "why": f"ended empty/max_tokens twice without {deliv}"}
 
 
+# The final-mark guard moved to :mod:`.final_guard` (the size ratchet: the
+# stage module may not grow). The names stay reachable here for the call in
+# ``_mark_final`` and for readers of the stage; the definitions live in ONE
+# place. ``stages._mark_final`` -- the ONE writer of a final marker -- asks
+# the guard before it marks, so no final path can forget the check.
+from .final_guard import (  # noqa: F401
+    ENDED_WITHOUT_ANSWER as _ENDED_WITHOUT_ANSWER,
+    branch_commits as _branch_commits,
+    undelivered as _undelivered,
+    final_guard as _final_guard)
+
+
 #: The note a member is resumed with when its worktree still carries work it
 #: never committed. Fixed text, one note: the field cases (w122, w140) were
 #: members that ended with the work on disk and the branch 0 commits ahead,
@@ -1035,6 +1007,19 @@ def _endpoint_failed(run: str, tid: str, why: str) -> dict:
     wave.record(run, "member_endpoint_failed", tid, error=why[:200])
     return {"id": tid, "did": "held as endpoint-failed", "why": why[:120]}
 
+
+def _held_row(run: str, tid: str, kind: str, why: str) -> dict:
+    """The tick's row for a member sitting under a hold marker: the hold is
+    said, and when a resume already waits on the caps that is said too --
+    the way out is asked for and a person reading the tick sees it (review
+    B2). One row shape for every hold (endpoint-failed, undelivered,
+    no-deliverable, dirty)."""
+    row = {"id": tid, "did": f"held as {kind}", "why": why}
+    if wave.resume_queued(run, tid):
+        row["why"] += "; a resume is queued for room"
+    return row
+
+
 _READ_YOUR_RUNS = """
 Your real runs are done: scratch/realrun/summary.md, and one log per probe
 and side in scratch/realrun/. They were made outside your cage, on your
@@ -1090,7 +1075,17 @@ def _mark_final(run: str, tid: str, text: str, wt: Path | None = None) -> dict |
 
     ``wt`` defaults to the member's worktree from the run's state (the
     real-run thread has none in hand).
+
+    Before the mark, ``_final_guard`` asks whether THIS ending may close the
+    member at all: a session the endpoint refused (``stop_reason`` 'error'),
+    or one whose budget/timeout ran out with no commit on its branch, is held
+    as undelivered instead (2026-12-11: two arms ended on HTTP 404 'Model
+    ... not found' with zero commits and were finalised by the ``no_realrun``
+    path; the integrator proceeded as if the arms delivered).
     """
+    held_end = _final_guard(run, tid)
+    if held_end:
+        return held_end
     if _is_lander(tid):
         if wt is None:
             try:
@@ -1273,34 +1268,32 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None,
         # its ending is said (see _endpoint_failed) and only a person's
         # clear (removing the marker, `wave resume`) goes on from it.
         if (d / f"{tid}.endpoint_failed").exists():
-            row = {"id": tid, "did": "held as endpoint-failed",
-                   "why": "ended on an endpoint error with its resumes spent"}
-            if wave.resume_queued(run, tid):
-                # Say it where a person reads: the way out is already asked
-                # for and waits on the caps (review B2).
-                row["why"] += "; a resume is queued for room"
+            row = _held_row(run, tid, "endpoint-failed",
+                            "ended on an endpoint error with its resumes spent")
             done.append(row)
+            continue
+        # A member held as undelivered (its session ended on the endpoint's
+        # refusal, or on budget/timeout with zero commits -- see
+        # _final_guard) waits on a person the same way; its event was
+        # recorded when the hold was written.
+        if (d / f"{tid}.undelivered").exists():
+            done.append(_held_row(run, tid, "undelivered",
+                                  "ended without an answer; resume it to go on"))
             continue
         # A member held as no-deliverable (ended empty/max_tokens twice
         # without its report, see below) is likewise not a stage matter
         # until a person resumes it -- and its event was recorded once.
         if (d / f"{tid}.no_deliverable").exists():
-            row = {"id": tid, "did": "held as no-deliverable",
-                   "why": "ended without its report twice; resume it to go on"}
-            if wave.resume_queued(run, tid):
-                row["why"] += "; a resume is queued for room"
-            done.append(row)
+            done.append(_held_row(run, tid, "no-deliverable",
+                                  "ended without its report twice; resume it to go on"))
             continue
         # A member held as dirty (ended twice with work its worktree still
         # carried and its branch did not) is not a stage matter either until
         # a person resumes it. The work is still there; only the hold says
         # nobody has taken it (package dty).
         if (d / f"{tid}.dirty").exists():
-            row = {"id": tid, "did": "held as dirty",
-                   "why": "ended twice with uncommitted work; resume it to go on"}
-            if wave.resume_queued(run, tid):
-                row["why"] += "; a resume is queued for room"
-            done.append(row)
+            done.append(_held_row(run, tid, "dirty",
+                                  "ended twice with uncommitted work; resume it to go on"))
             continue
         # A person stopped this member: hold it, and say so. Every step below
         # is a restart or a mark that a later stage's `after` reads as an
@@ -2001,6 +1994,10 @@ def _land_test_wanted(run: str, tid: str, wt: Path) -> bool:
     is measured again instead of inheriting the old verdict.
     """
     if not _is_lander(tid):
+        return False
+    if wave.land_closed(run):
+        # A person closed this run's land stage: never measure again
+        # (the 2026-12-17 field case spent 70 duty-minutes 14 min too late).
         return False
     head = _head_of(wt)
     if not head:

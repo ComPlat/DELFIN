@@ -46,20 +46,6 @@ _CONTROL_FILE_LOCATION_CACHE: Dict[str, Optional[Path]] = {}
 _CPHF_PATTERN = re.compile(r'ITERATION\s+(\d+):.*?\(\s*[\d.]+\s+sec\s+(\d+)/(\d+)\s+done\)')
 _FREQ_PATTERN = re.compile(r'(\d+)\s+\(of\s+(\d+)\)')
 
-ORCA_PLOT_INPUT_TEMPLATE = (
-    "1\n"
-    "1\n"
-    "4\n"
-    "70\n"
-    "5\n"
-    "7\n"
-    "2\n"
-    "{index}\n"
-    "10\n"
-    "11\n"
-)
-
-
 def _is_nmr_input_file(input_path: Path) -> bool:
     try:
         return "EPRNMR" in input_path.read_text(encoding="utf-8", errors="replace").upper()
@@ -1991,37 +1977,3 @@ def _parse_bool_config(value) -> bool:
     if isinstance(value, str):
         return value.lower() in ('yes', 'true', '1', 'on')
     return bool(value)
-
-
-def run_orca_plot(homo_index: int) -> None:
-    """Generate molecular orbital plots around HOMO using orca_plot.
-
-    Creates orbital plots for orbitals from HOMO-10 to HOMO+10
-    using ORCA's orca_plot utility with automated input.
-
-    Args:
-        homo_index: Index of the HOMO orbital
-    """
-    for index in range(homo_index - 10, homo_index + 11):
-        success, stderr_output = _run_orca_plot_for_index(index)
-        if success:
-            logger.info(f"orca_plot ran successfully for index {index}")
-        else:
-            logger.error(f"orca_plot encountered an error for index {index}: {stderr_output}")
-
-
-def _run_orca_plot_for_index(index: int) -> tuple[bool, str]:
-    """Run orca_plot for a single orbital index and return success flag and stderr."""
-    process = subprocess.Popen(
-        ["orca_plot", "input.gbw", "-i"],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    _, stderr = process.communicate(input=_prepare_orca_plot_input(index))
-    return process.returncode == 0, stderr.decode()
-
-
-def _prepare_orca_plot_input(index: int) -> bytes:
-    """Build the scripted user input for orca_plot."""
-    return ORCA_PLOT_INPUT_TEMPLATE.format(index=index).encode()

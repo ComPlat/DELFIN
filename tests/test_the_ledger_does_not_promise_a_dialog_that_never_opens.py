@@ -34,6 +34,7 @@ from __future__ import annotations
 import pytest
 
 import delfin.agent.api_client as A
+from delfin.agent import shell_sandbox
 from delfin.agent.api_client import KitToolPermissions, _doc_executor
 
 BASELINE = "tests/fixtures/unmounted_capabilities.txt"
@@ -70,12 +71,12 @@ def ws(tmp_path):
 
 def _gate(cmd: str, *, caged: bool, attended: bool, ws):
     """(verdict, dialogs, admissions) of the native bash gate, isolation pinned."""
-    orig = (A._bash_isolation_decision, A._process_cage_enabled,
-            A._landlock_functional)
+    orig = (A._bash_isolation_decision, shell_sandbox._process_cage_enabled,
+            shell_sandbox._landlock_functional)
     kind = "bwrap" if caged else "none"
     A._bash_isolation_decision = lambda perms, mode=None: (kind, "auto")
-    A._process_cage_enabled = lambda: caged
-    A._landlock_functional = lambda: caged
+    shell_sandbox._process_cage_enabled = lambda: caged
+    shell_sandbox._landlock_functional = lambda: caged
     asked: list[str] = []
     try:
         def _cb(tool, args, preview):
@@ -90,8 +91,8 @@ def _gate(cmd: str, *, caged: bool, attended: bool, ws):
             "bash", {"command": cmd}, perms, caged_admission=admitted)
         return verdict, asked, admitted
     finally:
-        (A._bash_isolation_decision, A._process_cage_enabled,
-         A._landlock_functional) = orig
+        (A._bash_isolation_decision, shell_sandbox._process_cage_enabled,
+         shell_sandbox._landlock_functional) = orig
 
 
 def test_the_flag_class_runs_unasked_where_a_cage_holds_it(ws):

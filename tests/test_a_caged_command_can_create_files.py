@@ -35,12 +35,13 @@ import pytest
 
 from conftest import requires_a_working_sandbox
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 from delfin.agent.api_client import KitToolPermissions, _doc_executor
 
 
 @pytest.fixture
 def landlock_host():
-    if not A._landlock_functional():
+    if not shell_sandbox._landlock_functional():
         pytest.skip("no Landlock ABI on this kernel: the caged rule does "
                     "not admit here")
 
@@ -248,7 +249,7 @@ def test_the_pins_are_the_directories_on_the_way(tmp_path):
 def test_an_unpinnable_path_keeps_the_landlock_carve_out(repo, monkeypatch):
     monkeypatch.setattr(A, "_bash_isolation_decision",
                         lambda perms, mode=None: ("bwrap", "auto"))
-    monkeypatch.setattr(A, "_landlock_functional", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: True)
     monkeypatch.setattr(A, "_BWRAP_RUNTIME_FAILURE", None)
     gone = str(repo / "vanished" / "settings.json")
     real_ro = A._caged_readonly_paths

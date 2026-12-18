@@ -494,7 +494,11 @@ class KitConfirmBroker:
         # applies to the live perms (so the next call doesn't re-prompt).
         # Persist only fires when the user APPROVED — a deny + persist
         # combination is meaningless for our supported kinds.
-        if persist_cb and persist_pat and req.decision:
+        if persist_kind == "session_allow" and persist_pat and req.decision:
+            from . import session_allow as _sa
+            ok, msg = _sa.allow(self._session_perms(), persist_pat)
+            self._set_toast(msg)
+        elif persist_cb and persist_pat and req.decision:
             if persist_kind in ("extra_dir", "read_dir"):
                 cb_kind = persist_kind
             else:
@@ -722,12 +726,22 @@ class KitConfirmBroker:
             # a saved pattern would only claim a grant that never holds.
             return "", "", ("This cannot be undone, so it is approved one "
                             "action at a time; no permanent rule covers it.")
+        from .write_dialog import SHELL_WRITE_MARKER
+        if tool == "bash" and SHELL_WRITE_MARKER in (req.preview or ""):
+            # The files a command writes: a command rule does not answer
+            # this dialog, the permission mode does.
+            return "", "", (
+                "A rule for the command does not stop questions about the "
+                "files it writes. To stop being asked before every write, "
+                "switch the Perms dropdown to 'Accept Edits'.")
         if tool == "bash":
-            persist_pat = _suggest_persist_pattern(cmd, self._session_perms())
+            from . import session_allow as _sa
+            persist_pat = _sa.offerable(
+                _suggest_persist_pattern(cmd, self._session_perms()))
             persist_kind = "allow_pattern"
             if not persist_pat:
                 persist_disabled_reason = (
-                    "No generalisable pattern can be derived from the bash "
+                    "No short pattern can be derived from the bash "
                     "command — you can write one yourself in chat via "
                     "remember_permission(...)."
                 )
@@ -953,13 +967,22 @@ class KitConfirmBroker:
             disabled=(not persist_pat or self._persist_callback is None),
         )
         deny = widgets.Button(description="Deny", button_style="danger")
+        # The default "remember": this session only (session_allow). The
+        # permanent rule stays the separate button beside it.
+        approve_session = widgets.Button(
+            description="Allow for session", button_style="info",
+            tooltip=f"Allow this action, and commands matching {persist_pat} "
+                    "until this session ends. Nothing is saved.")
 
-        def _decide(ok: bool, persist: bool = False):
+        def _decide(ok: bool, persist: bool = False, session: bool = False):
             self.resolve(req, ok,
-                         persist_pattern=persist_pat if persist else None,
-                         persist_kind=persist_kind if persist else None)
+                         persist_pattern=persist_pat if persist or session
+                         else None,
+                         persist_kind=("session_allow" if session else
+                                       persist_kind if persist else None))
 
         approve.on_click(lambda _b: _decide(True, persist=False))
+        approve_session.on_click(lambda _b: _decide(True, session=True))
         approve_persist.on_click(lambda _b: _decide(True, persist=True))
         deny.on_click(lambda _b: _decide(False, persist=False))
 
@@ -969,7 +992,10 @@ class KitConfirmBroker:
         # (reported as: the permanent option had no effect and the panel did
         # not close). Show only buttons that really act and dismiss the row.
         _can_persist = bool(persist_pat) and self._persist_callback is not None
-        _buttons = [approve] + ([approve_persist] if _can_persist else []) + [deny]
+        _session_ok = (persist_kind == "allow_pattern" and bool(persist_pat)
+                       and self._session_perms() is not None)
+        _buttons = ([approve] + ([approve_session] if _session_ok else [])
+                    + ([approve_persist] if _can_persist else []) + [deny])
         if said is not None and said.irreversible:
             # No first button that means yes: Deny leads, and the yes
             # names what it is.
@@ -1003,7 +1029,8 @@ class KitConfirmBroker:
         from . import terminal_confirm as _tc
         probe = _tc.ConfirmRequest(kind=_tc.CONFIRM, tool=req.tool_name,
                                    args=dict(req.args), preview=req.preview)
-        if not probe.is_shell or not probe.command or req.preview.startswith("\u26a0"):
+        if (not probe.is_shell or not probe.command or probe.is_shell_write
+                or req.preview.startswith("\u26a0")):
             return []
         change = widgets.Button(
             description="Change…",

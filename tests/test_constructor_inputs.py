@@ -71,6 +71,18 @@ def test_a_geometry_list_or_default_overrides_the_polyhedra_rule():
     assert input_for("molassembler", PT_AMMINE, "default")["options"] == {"shapes": "default"}
 
 
+def test_a_named_mode_is_said_in_words_not_spelled_out_letter_by_letter():
+    """'default' once came back as the polyhedra "d, e, f, a, u, l, t"."""
+    assert input_for("rxembed", PT_AMMINE, "default")["polyhedra"] == (
+        "rxembed's default polyhedron for the site count it reads (4 sites)")
+    assert input_for("rxembed", PT_AMMINE, "all")["polyhedra"] == input_for("rxembed", PT_AMMINE)["polyhedra"]
+    assert input_for("rxembed", PT_AMMINE, ["SPL"])["polyhedra"] == "SPL"
+    assert input_for("molassembler", PT_AMMINE, "default")["polyhedra"] == (
+        "the shape Molassembler infers per metal centre (4 sites)")
+    assert input_for("molassembler", PT_AMMINE, "all")["polyhedra"] == (
+        input_for("molassembler", PT_AMMINE)["polyhedra"])
+
+
 def test_hydride_ligand_dative():
     out = input_for("rxembed", HYDRIDE)
     assert out["form"] == DATIVE
