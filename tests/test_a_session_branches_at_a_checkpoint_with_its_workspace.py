@@ -232,3 +232,76 @@ def test_control_the_checkpoint_index_lists_this_session(session):
     assert rc == 0, f"stdout={out!r} stderr={err!r}"
     ids = [row["id"] for row in json.loads(out)]
     assert "T1.S1" in ids and "T2.end" in ids, ids
+
+
+def test_branch_at_an_early_step_keeps_the_prompt_and_no_later_answer(session):
+    """Branch at ``T1.S1`` (mid-turn): the conversation ends after the tool
+    result of turn 1's first step, with the turn's prompt kept, one user row
+    and no assistant reply; no dropped rows are carried in the new record."""
+    from delfin.agent import session_store as ss
+    rc = session.turn([
+        H.tool_round([_call("write_file", {"path": "a.txt", "content": "a1\n"})]),
+        H.answer("wrote a"),
+    ], "write a")
+    assert rc == 0, f"turn 1: rc={rc} err={session.stderr!r}"
+    sid = session.saved()["session_id"]
+
+    rc, out, err = session.cli(["sessions", "branch", sid, "--at", "T1.S1"])
+    assert rc == 0, f"stdout={out!r} stderr={err!r}"
+    rows = [r for r in ss.list_sessions(limit=50) if r["session_id"] != sid]
+    assert len(rows) == 1, rows
+    data = ss.load_session(rows[0]["session_id"]) or {}
+    chat = data.get("chat_messages") or []
+    assert [m.get("role") for m in chat] == ["user"], chat
+    assert chat[0].get("content") == "write a", chat
+    engine = data.get("engine_messages") or []
+    assert len(engine) == 3, [m.get("role") for m in engine]
+    assert engine[-1].get("role") == "tool", engine[-1]
+    assert not (data.get("rewind_dropped_chat") or []), data.get("rewind_dropped_chat")
+    assert not (data.get("rewind_dropped_engine") or []), data.get("rewind_dropped_engine")
+
+
+def test_branch_refuses_an_existing_destination_and_leaves_it_alone(session, tmp_path):
+    """``--workspace`` naming an existing directory is refused by name; the
+    directory keeps its contents and no new session is created."""
+    from tests.test_a_session_rewinds_to_a_step_with_its_files import _two_turns
+    from delfin.agent import session_store as ss
+    _two_turns(session, None)
+    sid = session.saved()["session_id"]
+    existing = tmp_path / "already"
+    existing.mkdir()
+    (existing / "keep.txt").write_text("keep\n")
+    before = sorted(p.name for p in Path(ss._SESSIONS_DIR).glob("*.json"))
+
+    rc, out, err = session.cli(
+        ["sessions", "branch", sid, "--at", "T1.end", "--workspace", str(existing)])
+    text = out + err
+    assert rc != 0, f"an existing destination must be refused: {text!r}"
+    assert "refused" in text.lower(), text
+    assert "already exists" in text, text
+    assert (existing / "keep.txt").read_text() == "keep\n"
+    assert sorted(p.name for p in existing.iterdir()) == ["keep.txt"]
+    assert sorted(p.name for p in Path(ss._SESSIONS_DIR).glob("*.json")) == before
+
+
+def test_branch_refuses_a_hand_edited_file_and_cleans_up_the_copy(session):
+    """A file the person edited after the agent wrote it is a conflict: the
+    branch is refused, the copy and the forked session are removed, and the
+    original (with the person's bytes) is untouched."""
+    from tests.test_a_session_rewinds_to_a_step_with_its_files import _two_turns
+    from delfin.agent import session_store as ss
+    _two_turns(session, None)
+    sid = session.saved()["session_id"]
+    hand = "edited by hand\n"
+    (session.workspace / "b.txt").write_text(hand)
+    before = sorted(p.name for p in Path(ss._SESSIONS_DIR).glob("*.json"))
+
+    rc, out, err = session.cli(["sessions", "branch", sid, "--at", "T1.end"])
+    text = out + err
+    assert rc != 0, f"a conflicting branch must be refused: {text!r}"
+    assert "refused" in text.lower(), text
+    assert "conflict" in text.lower(), text
+    assert "b.txt" in text, text
+    assert list(session.workspace.parent.glob("ws.branch-*")) == []
+    assert sorted(p.name for p in Path(ss._SESSIONS_DIR).glob("*.json")) == before
+    assert (session.workspace / "b.txt").read_text() == hand
