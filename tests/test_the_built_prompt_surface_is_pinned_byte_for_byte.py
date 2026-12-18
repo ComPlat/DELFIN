@@ -274,9 +274,21 @@ def test_every_surface_is_distinct_and_its_tools_match_its_role():
 # ---------------------------------------------------------------------------
 
 def test_the_snapshots_carry_no_home_path_user_name_or_key():
-    """Acceptance: no host path, account name, or key-looking text landed."""
+    """Acceptance: no host path, account name, or key-looking text landed.
+
+    Red on origin/main: the snapshot directory does not exist there, and
+    a scan over nothing is a vacuous pass — the file-existence assertion
+    below is what makes the scan mean something (and what keeps it
+    honest if the fixtures are ever deleted instead of cleaned).
+    """
     import getpass
     import os
+
+    files = [p for p in sorted(FIXTURES.rglob("*")) if p.is_file()]
+    assert len(files) == len(SURFACES) * 2, (
+        f"expected {len(SURFACES) * 2} snapshots under "
+        "tests/fixtures/prompt_surface/, found "
+        f"{len(files)} (red on origin/main: none are committed there)")
 
     needles = [str(Path.home()), os.path.expanduser("~"), getpass.getuser()]
     patterns = [
