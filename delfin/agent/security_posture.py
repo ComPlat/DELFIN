@@ -426,8 +426,14 @@ def _chain_layer(where: str, report: dict, *, bounded: bool) -> Layer:
                      f"byte {since} ({records} record(s) after it); the bytes "
                      "before it are covered by the checkpoint's signature, "
                      "not re-read -- `delfin-agent audit verify` checks all")
+    # A chain a person restarted holds, and says so: who, when and why
+    # (audit_restart's note), not a bare "intact" over a known break.
+    restarted = next((str(n).split(": ", 1)[-1].split("; closes")[0]
+                      for n in report.get("notes") or []
+                      if "audit chain restarted" in str(n)), "")
     return Layer("audit_log", "audit log", ACTIVE,
-                 f"{where} is writable, chain intact ({records} record(s))")
+                 f"{where} is writable, chain intact ({records} record(s))"
+                 + (f"; {restarted}" if restarted else ""))
 
 
 def _writable(path: Path) -> tuple[bool, str]:
