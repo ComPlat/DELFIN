@@ -31,6 +31,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import child_env
 from delfin.main import main as delfin_main
 
 REPO = Path(__file__).resolve().parents[1]
@@ -58,16 +59,16 @@ def _run_entry(tmp_path: Path, *argv: str, spy_code: str = "0"):
     shim.mkdir()
     (shim / "sitecustomize.py").write_text(_SITECUSTOMIZE, encoding="utf-8")
     spy = tmp_path / "spy.jsonl"
-    home = tmp_path / "home"
-    home.mkdir(exist_ok=True)
-    env = {
+    # conftest's child_env gives the child a private HOME and scratch state,
+    # so the child cannot touch any real ~/.delfin sink.
+    env = child_env(tmp_path)
+    env.update({
         "PATH": os.pathsep.join([str(Path(sys.executable).parent), "/usr/bin", "/bin"]),
-        "HOME": str(home),
         "PYTHONPATH": os.pathsep.join([str(REPO), str(shim)]),
         "DELFIN_TOOLS_SPY": str(spy),
         "DELFIN_TOOLS_SPY_RC": spy_code,
         "LANG": "C.UTF-8",
-    }
+    })
     done = subprocess.run(
         [sys.executable, "-m", "delfin.main", *argv],
         capture_output=True, text=True, timeout=180, env=env, cwd=str(REPO),
@@ -96,14 +97,15 @@ def test_tools_update_help_reaches_the_installer_unchanged(tmp_path):
 
 def test_tools_update_help_is_the_installers_help_without_a_fake(tmp_path):
     """With the real installer, `tools update --help` prints the installer's usage."""
-    home = tmp_path / "home"
-    home.mkdir()
+    env = child_env(tmp_path)
+    env.update({
+        "PATH": os.pathsep.join([str(Path(sys.executable).parent), "/usr/bin", "/bin"]),
+        "PYTHONPATH": str(REPO), "LANG": "C.UTF-8",
+    })
     done = subprocess.run(
         [sys.executable, "-m", "delfin.main", "tools", "update", "--help"],
         capture_output=True, text=True, timeout=180,
-        env={"PATH": os.pathsep.join([str(Path(sys.executable).parent), "/usr/bin", "/bin"]),
-             "HOME": str(home), "PYTHONPATH": str(REPO), "LANG": "C.UTF-8"},
-        cwd=str(REPO),
+        env=env, cwd=str(REPO),
     )
 
     assert done.returncode == 0, done.stderr
