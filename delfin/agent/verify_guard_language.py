@@ -137,6 +137,10 @@ def answer_language_mismatch(answer: str, want: str) -> str:
 # shared non-claim stripper.
 _URL_RE = re.compile(r"https?://\S+")
 
+# The share of the words each language must hold for the answer to be a
+# duplicated translation rather than one language with a quote in it.
+_DUPLICATE_SHARE_FLOOR = 0.30
+
 
 def _is_duplicated_translation(answer: str) -> bool:
     """Whether the answer is the same text twice, once per language.
@@ -155,12 +159,10 @@ def _is_duplicated_translation(answer: str) -> bool:
     try:
         text = _URL_RE.sub(" ", _strip_non_claim_regions(answer or ""))
         blocks = [b for b in re.split(r"\n\s*\n", text) if b.strip()]
-        if len(blocks) < 2:
-            return False
+        # No block-count or verdict-set check: one block, or blocks of a
+        # single language, leave the other language a share of zero, and
+        # the floor below already says no.
         verdicts = [detect_language(b) for b in blocks]
-        langs = {v for v in verdicts if v}
-        if langs != {"de", "en"}:
-            return False
         shares = {}
         total = 0
         for block, verdict in zip(blocks, verdicts):
@@ -172,7 +174,8 @@ def _is_duplicated_translation(answer: str) -> bool:
             return False
         # Both languages hold a substantial share: a translated duplicate,
         # not a quote or a stray sentence inside one language's answer.
-        return all(0.30 * total <= shares.get(lang, 0) <= 0.75 * total
+        # No upper cap: two floors of 30 % already bound each share at 70 %.
+        return all(shares.get(lang, 0) >= _DUPLICATE_SHARE_FLOOR * total
                    for lang in ("de", "en"))
     except Exception:  # best-effort: decides only whether a language correction may fire; '' means do not demand a language
         return False
