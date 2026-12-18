@@ -56,8 +56,10 @@ _PYTHON_DEPS: tuple[str, ...] = ("rdkit", "openbabel")
 #: ``dependencies`` grew out of what `delfin-agent` needs to start), so the
 #: doctor says which install brings the stack rather than leaving a person to
 #: install the five packages one at a time. ``[full]`` is the whole thing.
-CHEM_INSTALL_COMMAND = 'pip install "delfin-complat[chem]"'
-_CHEM_EXTRA_MODULES: tuple[str, ...] = ("rdkit", "openbabel", "numpy")
+#: The probe itself lives in ``chem_stack`` (extracted for the size ratchet).
+from . import chem_stack as _chem_stack
+
+CHEM_INSTALL_COMMAND = _chem_stack.CHEM_INSTALL_COMMAND
 
 _DISK_WARN_GB = 1.0
 
@@ -237,51 +239,14 @@ def _check_binaries(ctx: dict) -> list[dict]:
 
 
 def _check_python_deps(ctx: dict) -> list[dict]:
-    """The chemistry stack — one row, import probe, importorskip style.
+    """The chemistry stack — one row; probe in ``chem_stack`` (size ratchet).
 
-    The per-package rows this used to emit answered "is rdkit importable" and
-    left a person to work out that the answer is "install the ``[chem]``
-    extra". Since 1.5.0 a bare install is the agent only, so the row a
-    person meets first says which install brings the stack at all: absent is
-    reported as NOT INSTALLED with the one command that fixes it, not as a
-    list of five separate ``pip install`` hints. Anything else missing while
-    the stack is otherwise present (a broken wheel, a version conflict) keeps
-    its per-package row, because then the extra command would reinstall what
-    is already there.
+    The row reads the same as before the extraction: absent stack is NOT
+    INSTALLED carrying the single [chem] command, a partly broken stack
+    keeps its per-package rows. See ``chem_stack`` for why the per-package
+    rows of the old check no longer answer the question a person asks.
     """
-    out: list[dict] = []
-    missing: list[str] = []
-    broken: list[dict] = []
-    for mod in _PYTHON_DEPS + _CHEM_EXTRA_MODULES:
-        try:
-            importlib.import_module(mod)
-        except ModuleNotFoundError as exc:
-            if (exc.name or "").split(".")[0] == mod:
-                missing.append(mod)
-            else:
-                broken.append(_row(f"python: {mod}", WARN,
-                                   f"not importable ({type(exc).__name__}: "
-                                   f"{exc})", f"pip install {mod}  (or via conda)"))
-        except Exception as exc:
-            broken.append(_row(f"python: {mod}", WARN,
-                               f"not importable ({type(exc).__name__})",
-                               f"pip install {mod}  (or via conda)"))
-    if missing:
-        present = [m for m in _PYTHON_DEPS if m not in missing]
-        detail = ("not installed (missing: " + ", ".join(sorted(set(missing)))
-                  + ") — this is an agent-only install")
-        if present:
-            detail = ("partly installed (missing: "
-                      + ", ".join(sorted(set(missing))) + ")")
-        out.append(_row("chemistry stack", WARN, detail,
-                        f"{CHEM_INSTALL_COMMAND}  (or `pip install \"delfin-complat"
-                        f"[full]\"` for the office extras too)",
-                        command=CHEM_INSTALL_COMMAND))
-    else:
-        out.append(_row("chemistry stack", PASS,
-                        f"installed ({', '.join(_CHEM_EXTRA_MODULES)})"))
-    out.extend(broken)
-    return out
+    return _chem_stack.rows(_PYTHON_DEPS, _row)
 
 
 def _check_optional_tools(ctx: dict) -> list[dict]:
