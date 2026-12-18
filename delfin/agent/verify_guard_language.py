@@ -103,13 +103,31 @@ def scan_for_language_mismatch(answer: str, user_message: str) -> str:
     used to stay silent on a reply that forces the reader through two
     languages (bug archive P3). That shape has its own test below.
     """
-    want = detect_language(user_message)
-    got = detect_language(answer)
-    if want and not got and _is_duplicated_translation(answer):
-        return want
-    if not want or not got or want == got:
+    return answer_language_mismatch(answer, detect_language(user_message))
+
+
+def answer_language_mismatch(answer: str, want: str) -> str:
+    """``want`` when the answer is not in it, else ``""``.
+
+    The one verdict every language check shares, whatever decided
+    ``want`` -- an explicit request, the session pin, or the user's
+    message. The answer is wrong when its own verdict differs from
+    ``want``, or when it has no verdict and is a duplicated translation
+    (the same text once per language, see ``_is_duplicated_translation``).
+    An answer with no verdict and no such shape is not judged. Never
+    raises.
+    """
+    if not want:
         return ""
-    return want
+    try:
+        got = detect_language(answer)
+        if got and got != want:
+            return want
+        if not got and _is_duplicated_translation(answer):
+            return want
+    except Exception:  # best-effort: decides only whether a language correction may fire; '' means do not demand a language
+        pass
+    return ""
 
 
 # Fenced code, inline code spans, and URLs carry no language signal and
