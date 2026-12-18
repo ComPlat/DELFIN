@@ -78,6 +78,12 @@ The published checksums are:
   ranking/, and `delfin/weddell/calibration/CHECKSUMS` for weddell/;
 - DELFIN's shipped COD tables.
 
+The project's CSD ranking table was built from an export of 307 369 of the
+307 370 refcodes of the WEDDELL corpus (one file was taken out after an anomaly
+check). A fresh export of the same CSD release can therefore move single rows
+of a rebuilt ranking table, and its checksum then differs from the published
+one; the table is still a correct table of that export.
+
 With a `MANIFEST.json`, verify also checks that every file still has the bytes
 the build wrote.
 
