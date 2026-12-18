@@ -68,7 +68,7 @@ HARNESS_RESULT_TOOLS: frozenset[str] = frozenset({
 #: put a fence around a fence (and in front of a delegate's hint line).
 FENCED_AT_SOURCE: frozenset[str] = frozenset({
     "web_fetch", "web_search", "verify_source", "session_search",
-    "subagent", "subagent_result", "orchestrate",
+    "subagent",
     "cluster_status", "cluster_read", "cluster_run",
 })
 
@@ -95,6 +95,13 @@ def needs_fence(fn_name: str, text: str) -> bool:
     # both reached the model as bare JSON (measured on origin/main), and
     # the loop, reading only the list, skipped them. The check reads the
     # text, so a producer cannot lose its marking silently.
+    #
+    # subagent_result and orchestrate are NOT on the list: their results
+    # are JSON ENVELOPES built by the harness around marked prose. A fence
+    # anywhere in that text can sit inside a delegate's JSON string, so
+    # ``contains_fence`` would waive the whole envelope on a forged opener.
+    # Those envelopes are always fenced by the loop; the prose inside is
+    # marked at its producer (``mark_delegate_text``).
     from . import untrusted
     if base in FENCED_AT_SOURCE and untrusted.contains_fence(
             str(text or "")):
