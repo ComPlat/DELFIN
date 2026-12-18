@@ -498,6 +498,84 @@ def test_list_and_show_and_report_run_through_the_verb(waves_root, capsys,
     assert rc == 0 and rep["totals"]["found"] == 1
 
 
+# -- the findings series and the ledger's refusals --------------------------------------
+
+def test_findings_per_pr_verb_prints_the_review_series(waves_root, capsys,
+                                                       never_start):
+    """The ``findings-per-pr`` verb is its own branch of the dispatch: it must
+    answer with the series rather than fall through to the usage line."""
+    reviews = waves_root / "reviews"
+    reviews.mkdir()
+    (reviews / "7.json").write_text(json.dumps({
+        "pr": 7, "branch": "b", "verdicts": ["MERGE"],
+        "reviewed_at": TODAY,
+        "findings": [{"id": "f1", "severity": "note", "file": "d/x.py",
+                      "line": 1, "failure": "a", "fix": "b"}]}))
+    rc = cli.main(["swarm", "weakness", "findings-per-pr"])
+    got = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert len(got["rows"]) == 1 and got["rows"][0]["pr"] == 7
+
+
+def test_a_ledger_path_that_cannot_be_read_refuses_the_list_verb(
+        waves_root, capsys, never_start):
+    """An OSError on the ledger path (here: a directory in its place) is a
+    named refusal from the verb, never a traceback or a clean empty list."""
+    (waves_root / "weakness" / "ledger.jsonl").mkdir(parents=True)
+    rc = cli.main(["swarm", "weakness", "list"])
+    got = json.loads(capsys.readouterr().out)
+    assert rc == 1
+    assert "cannot be read" in got["error"]
+
+
+def test_a_ledger_row_of_another_shape_refuses_the_list_verb(
+        waves_root, capsys, never_start):
+    """JSON that is not a weakness row (its class is not one the ledger
+    knows) is refused by name, never shown as a clean list."""
+    ledger = waves_root / "weakness" / "ledger.jsonl"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.write_text(json.dumps({
+        "id": "abc", "class": "not-a-class", "location": "x", "count": 1,
+        "status": "open", "first_seen": TODAY, "last_seen": TODAY,
+        "evidence": []}) + "\n")
+    rc = cli.main(["swarm", "weakness", "list"])
+    got = json.loads(capsys.readouterr().out)
+    assert rc == 1
+    assert "is not a weakness row" in got["error"]
+
+
+def test_an_observation_with_a_bad_seen_date_is_refused(waves_root):
+    """The seen date is parsed as an ISO date before it reaches a row: a date
+    that cannot be read fails the call, it does not land as a None day."""
+    weakness = _weakness()
+    with pytest.raises(weakness.WeaknessError, match="ISO date"):
+        weakness.record([{"class": "flaky-test",
+                          "location": "tests/s.py::t",
+                          "seen": "not-a-date",
+                          "evidence": {"key": "ci:r1:tests/s.py::t"}}])
+
+
+def test_an_observation_of_an_unknown_class_is_refused(waves_root):
+    weakness = _weakness()
+    with pytest.raises(weakness.WeaknessError, match="not one of"):
+        weakness.record([{"class": "not-a-class", "location": "x",
+                          "evidence": {"key": "k"}}])
+
+
+def test_an_observation_without_a_location_is_refused(waves_root):
+    weakness = _weakness()
+    with pytest.raises(weakness.WeaknessError, match="needs a location"):
+        weakness.record([{"class": "flaky-test", "location": "  ",
+                          "evidence": {"key": "k"}}])
+
+
+def test_an_observation_without_an_evidence_key_is_refused(waves_root):
+    weakness = _weakness()
+    with pytest.raises(weakness.WeaknessError, match="needs an evidence key"):
+        weakness.record([{"class": "flaky-test",
+                          "location": "tests/s.py::t", "evidence": {}}])
+
+
 # The CONTROL (an unknown swarm verb is still refused; --help still works)
 # lives in tests/test_an_unknown_swarm_verb_is_still_refused.py: it must
 # pass on the base too, and on the base THIS file dies at collection --
