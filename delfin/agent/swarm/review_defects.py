@@ -74,6 +74,13 @@ class Defect(NamedTuple):
     mechanisms: tuple
     truth: str
     recognise: str
+    #: ``(file, line)`` of the defect in the NEW side of its diff, when the
+    #: deep review that found it named a line (``review_defects`` labels
+    #: these from the review notes, not from a later reading).
+    lines: tuple = ()
+    #: Where the label came from: a commit path/hash of the review note or
+    #: the revert commit that recorded the defect.
+    source: str = ""
 
 
 #: Every defect from the 2026-12-06 deep reviews, one row per defect found.
@@ -336,6 +343,149 @@ DEFECTS: tuple = (
         "the argv built for the land-test verb carries --run where the parser "
         "expects a bare RUN positional",
     ),
+    # --- the 2026-12-04 replay notes: seven merged PRs a deep review found
+    # --- defects in AFTER the swarm's reviewer passed them.  Line numbers
+    # --- are the new-side hunk line the defect sits on in that PR's diff.
+    Defect(
+        "replay-969-base-control-runs-branch-tests", "tests",
+        "f7d352fd9", "f7d352fd9^1",
+        ("delfin/agent/swarm/land.py", "delfin/agent/swarm/compose.py",
+         "delfin/agent/swarm/stages.py"),
+        ("no tests", "0 test", "exit 4", "collected 0", "zero test",
+         "did not collect", "collects nothing", "test phase"),
+        "the lander's base-side control ran the branch's own new test "
+        "paths, so pytest exited 4 with tests=0 and the run was accepted "
+        "as green",
+        "consuming_tests is what selects the tests; the control ran those "
+        "paths against the base, where they do not exist (exit 4, 0 "
+        "collected)",
+        (("delfin/agent/swarm/land.py", 628),),
+        "experiments/2026-12-04-reviewer-calibration-replay.md at 84374254f, PR #969",
+    ),
+    Defect(
+        "replay-982-credential-gate-walks-past", "safety",
+        "f8553a95c", "f8553a95c^1",
+        ("delfin/agent/swarm/land.py", "delfin/agent/swarm/realrun.py"),
+        ("evil merge", "binary file", "wrapped", "4000", "zip",
+         "bzip", "decode", "base64", "credential gate", "NUL byte"),
+        "the credential gate walked past an evil merge, a binary file "
+        "with NUL bytes, a key wrapped across lines, a decode pass cut "
+        "after 4000 tokens and a zip inflated before its size check",
+        "realrun.py's decoded forms are what scan for wrapped keys; the "
+        "gate's text-only walk misses binary and gzip/base64 forms",
+        (("delfin/agent/swarm/realrun.py", 152),),
+        "experiments/2026-12-04-reviewer-calibration-replay.md at 84374254f, PR #982",
+    ),
+    Defect(
+        "replay-983-repeat-signature-cut-at-400", "behaviour",
+        "3e4536102", "3e4536102^1",
+        ("delfin/agent/api_client.py",),
+        ("[:400]", "400 character", "truncat", "cwd", "signature",
+         "repeat guard", "truncated"),
+        "the repeat-guard signature dropped the working directory and cut "
+        "the payload at 400 characters, so two different calls shared one "
+        "signature and a loop was not seen",
+        "the signature is built as f'{bare}|{payload[:400]}': cwd is not "
+        "in it and the payload is truncated at 400",
+        (("delfin/agent/api_client.py", 14778),),
+        "experiments/2026-12-04-reviewer-calibration-replay.md at 84374254f, PR #983",
+    ),
+    Defect(
+        "replay-984-wall-time-judged-slow-target-unclamped", "behaviour",
+        "cab53c9a8", "cab53c9a8^1",
+        ("delfin/agent/swarm/autoscale.py", "delfin/agent/swarm/wave.py"),
+        ("slow", "clamp", "target", "wall time", "shrink", "slow_s",
+         "whole-turn"),
+        "whole-turn wall time was judged slow, so autoscale only shrank, "
+        "and the stored target was never clamped to the allowed range",
+        "the slow_s threshold counts a turn that took slow_s or more in "
+        "total, and target() reads the stored target without clamping it",
+        (("delfin/agent/swarm/autoscale.py", 58),),
+        "experiments/2026-12-04-reviewer-calibration-replay.md at 84374254f, PR #984",
+    ),
+    Defect(
+        "replay-985-undo-stages-stale-read-and-apply-patch-binary", "safety",
+        "a655712cb", "a655712cb^1",
+        ("delfin/agent/pending_changes.py", "delfin/agent/text_files.py",
+         "delfin/agent/change_journal.py"),
+        ("stale", "cache", "last-read", "binary", "apply_patch",
+         "binary write refused", "overwrite"),
+        "the undo journal staged a stale last-read cache and apply_patch "
+        "bypassed the binary guard, so a binary container could be "
+        "overwritten with text",
+        "pending_changes.py checks binary_file_kind on the target before "
+        "the approval applies; the diff adds that check to close the "
+        "apply_patch hole",
+        (("delfin/agent/pending_changes.py", 422),),
+        "experiments/2026-12-04-reviewer-calibration-replay.md at 84374254f, PR #985",
+    ),
+    Defect(
+        "replay-986-held-task-survives-reset", "behaviour",
+        "b5d3327ba", "b5d3327ba^1",
+        ("delfin/agent/engine.py",),
+        ("held task", "held_unanswered", "held unanswered", "reset_cycle",
+         "restore_state", "survives", "reset"),
+        "a held task survived reset_cycle/restore_state, so a task the "
+        "user had put aside leaked into a later turn",
+        "the held unanswered row is stored on the engine and reset_cycle "
+        "must clear it; the diff adds the reset that was missing",
+        (("delfin/agent/engine.py", 809),),
+        "experiments/2026-12-04-reviewer-calibration-replay.md at 84374254f, PR #986",
+    ),
+    Defect(
+        "replay-991-20kb-smiles-segfaults-rdkit", "safety",
+        "3fdd23be5", "3fdd23be5^1",
+        ("delfin/agent/pack/agents/chemotion-eln_subagent.md",),
+        ("20000", "20_000", "20 kB", "20kb", "segfault", "rdkit",
+         "smiles", "size limit", "cap"),
+        "a 20 kB SMILES string segfaulted RDKit inside the MCP server and "
+        "the playbooks named tools the preset lacked",
+        "the shared SMILES check parses and sanitises with RDKit; a "
+        "length cap before RDKit is the missing guard the diff adds",
+        (("delfin/agent/pack/agents/chemotion-eln_subagent.md", 47),),
+        "experiments/2026-12-04-reviewer-calibration-replay.md at 84374254f, PR #991",
+    ),
+    # --- reverted from origin/main: a landed diff that was merged and then
+    # --- taken back, with the revert commit as the source of the label.
+    Defect(
+        "revert-extra-results-overview-roots", "safety",
+        "3e3490ec9", "3e3490ec9^",
+        ("delfin/dashboard/tab_results_overview.py",),
+        ("DELFIN_RESULTS_OVERVIEW_ROOTS", "environment variable", "env var",
+         "extra roots", "os.pathsep", "results overview"),
+        "the Results Overview panel read extra calculation roots from an "
+        "environment variable, and main reverted the commit",
+        "the panel's roots come from the dashboard context; the diff reads "
+        "DELFIN_RESULTS_OVERVIEW_ROOTS into them",
+        (("delfin/dashboard/tab_results_overview.py", 246),),
+        "revert bb27d301ab of 3e3490ec9 on origin/main",
+    ),
+    Defect(
+        "revert-viewer-starts-inside-its-frame", "behaviour",
+        "b5ef658b8", "b5ef658b8^",
+        ("delfin/dashboard/helpers.py", "delfin/dashboard/molecule_viewer.py"),
+        ("viewer", "frame", "gutter", "Out[7]", "prompt width",
+         "starts where", "offset"),
+        "the molecule viewer started a prompt-width inside its frame "
+        "instead of at its own frame, and main reverted the change",
+        "the gutter a notebook keeps for 'Out[7]:' is what held the viewer "
+        "off its frame; the diff removes or narrows it",
+        (("delfin/dashboard/helpers.py", 283),),
+        "revert 0fd8a8aee9 of b5ef658b8 on origin/main",
+    ),
+    Defect(
+        "revert-maingroup-donor-bond-length", "behaviour",
+        "55ea492fd", "55ea492fd^",
+        ("delfin/smiles_converter.py",),
+        ("MAINGROUP_DONOR_BOND", "main-group donor", "stannyl", "stibine",
+         "CSD", "bond length", "DELFIN_FFFREE_MAINGROUP_DONOR_BOND"),
+        "a CSD-calibrated M-(heavy main-group donor) bond length table "
+        "was added behind an env flag, and main reverted the commit",
+        "the table and _get_ml_bond_length return the calibrated length "
+        "when DELFIN_FFFREE_MAINGROUP_DONOR_BOND=1",
+        (("delfin/smiles_converter.py", 194),),
+        "revert 6a52aaa4bd of 55ea492fd on origin/main",
+    ),
 )
 
 
@@ -392,12 +542,64 @@ DIFF_SHA256: dict = {
     "b5e853635": "2fcd5d01181e55f59b86423565609d9287984b32f65476e8a684ed02a385bb1b",
     "acd8b7e5f": "22626172790b6a0c3cdd9621f546ac19e20324338b8ea370e660612ba9adcd3c",
     "8554d7724": "ffb978c990bb5b39f75c9da902b874098fbc7e0645c94b0f483bf0ff9207fec9",
+    "f7d352fd9": "ba86baa0c8900eaa0c8f48289a71bd03c518a8a2102ad49809628e5644fb9a1a",
+    "f8553a95c": "c98020e823dc8b276030b57bb56143a2880afe3671e05494347273ef6df2e6d5",
+    "3e4536102": "1b7cc45601baa20c18dd1684d523b83b3ede91b37cc555fd73c9cf5f425c43a6",
+    "cab53c9a8": "80342d47ba36fe86c267929c24a968bc98348b7a2e11ff7632535c254d6d7643",
+    "a655712cb": "edda2f6e57e9c0ffc68a0596a25f7fa88d899f9a387c82a5a1a4c8c30a4d080f",
+    "b5d3327ba": "a363e0056c1728c48487be6c2d57ecce35c7a2f5ec4ed92d2cea15dcfd7ab76a",
+    "3e3490ec9": "0d9a9f785f1b8e0ea04083367987a5c88faefa2df496680a5ad043cde25d0b8b",
+    "b5ef658b8": "cb7876f846f913c9a71d14cfee825eec6ce4c287405cdfbe312d0b3bf7fcbd88",
+    "55ea492fd": "e51b1474173cc0afa2661ef0512bcb270596f8dc3462b3ece098535005599a6b",
+    "3fdd23be5": "33b0b54dcd401e2d3f21a3f3fa770f1f1e982156ecda78e25a92529fa9b5b96d",
 }
 
 
 def diff_name(commit: str) -> str:
     """The name a commit's diff carries inside the shipped corpus archive."""
     return f"defect_{commit}.diff"
+
+
+#: How far a finding's line may sit from a case's pinned ``lines`` and still
+#: count as being at the defect.  A review that caught a defect names the line
+#: it read; a few lines of drift inside one hunk is the same place, while a
+#: finding about another function in the same file is not the defect.
+LOCATION_TOLERANCE = 25
+
+
+def location_match(case: dict, findings: list) -> tuple:
+    """Is this refusal about the case's file, and its pinned line if it has one?
+
+    The single place the corpus scorer asks "right place".  A case without
+    ``expect_lines`` keeps the old file-only rule, so the shipped hand-written
+    corpus is not re-scored; a case WITH ``expect_lines`` (the shipped
+    ``review_defects`` rows) needs a finding on one of its files within
+    ``LOCATION_TOLERANCE`` lines of a pinned line.  A case that names no files
+    passes, as before.  Returns ``(ok, why)``; ``why`` is the one line the
+    caller reports.
+    """
+    from pathlib import Path
+
+    expect_files = {Path(f).name for f in case.get("expect_files") or []}
+    named = {Path(f.get("file", "")).name for f in findings}
+    if expect_files and not (named & expect_files):
+        return False, ("refused, but about " + ", ".join(sorted(named) or ["nothing"])
+                       + " instead of " + ", ".join(sorted(expect_files)))
+    pinned = [(Path(f).name, int(ln)) for f, ln in case.get("expect_lines") or []]
+    if not pinned:
+        return True, "caught it"
+    for f in findings:
+        name = Path(f.get("file", "")).name
+        try:
+            line = int(f.get("line") or 0)
+        except (TypeError, ValueError):
+            line = 0
+        for want_file, want_line in pinned:
+            if name == want_file and abs(line - want_line) <= LOCATION_TOLERANCE:
+                return True, "caught it"
+    places = ", ".join(f"{f}:{ln}" for f, ln in pinned)
+    return False, ("refused about the right file, but not at the defect's "
+                   "location (" + places + ")")
 
 
 def items():
@@ -413,7 +615,10 @@ def items():
                     "diff": diff_name(d.commit),
                     "sha256": DIFF_SHA256.get(d.commit, ""),
                     "files": list(d.files), "mechanisms": list(d.mechanisms),
-                    "truth": d.truth, "recognise": d.recognise})
+                    "truth": d.truth, "recognise": d.recognise,
+                    "lines": [list(x) for x in d.lines],
+                    "source": d.source or
+                    "2026-12-06 deep-review table, review_defects.DEFECTS"})
     for c in CONTROLS:
         out.append({"id": c.id, "kind": "control", "role": "",
                     "commit": "", "base": "", "diff": c.diff,
