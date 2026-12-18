@@ -358,3 +358,21 @@ def test_the_posture_names_the_restart(home):
     assert "renamed by hand at 13:13" in layer.detail, layer.detail
     stamp = json.loads(_log(home).read_text().splitlines()[0])["ts"]
     assert stamp in layer.detail, layer.detail
+
+
+def test_a_gone_log_keeps_its_signed_anchor_under_the_continued_name(home):
+    """Renamed with no append since: the store's anchor still says where
+    the moved log ended. It is kept, signed, for that file -- so a cut tail
+    stays an anchor finding there, not only a head-file one."""
+    log = _log(home)
+    _write(4)
+    data = log.read_bytes()
+    with open(log, "r+b") as fh:
+        fh.truncate(data.rstrip(b"\n").rfind(b"\n") + 1)
+    moved = log.with_name("audit-2026-W51-cut-1812.log")
+    os.rename(log, moved)
+    result = _restart(reason="cut and renamed by hand", continues=str(moved))
+    cont = {c["role"]: c for c in result["closed"]}["continues"]
+    assert cont["anchor_kept"] is True and not cont["ok"]
+    assert "anchor" in {p["kind"] for p in AL.verify(moved)["problems"]}
+    assert AL.verify(log)["ok"]
