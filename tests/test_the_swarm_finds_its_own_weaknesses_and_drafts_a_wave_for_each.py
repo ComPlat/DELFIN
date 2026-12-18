@@ -29,7 +29,27 @@ from pathlib import Path
 import pytest
 
 from delfin.agent import cli
-from delfin.agent.swarm import weakness, weakness_sources, wave
+from delfin.agent.swarm import wave
+
+
+def _weakness():
+    """The bundle-added module, imported when a test runs, not at collection.
+
+    On origin/main it does not exist; a module-level import makes this whole
+    file uncollectable there, and the land duty then records the base run as
+    NOT MEASURED instead of each case red on its own terms (same convention as
+    tests/test_a_bundle_names_what_main_already_has.py).
+    """
+    from delfin.agent.swarm import weakness
+
+    return weakness
+
+
+def _weakness_sources():
+    """The bundle-added sources module, imported per test for the same reason."""
+    from delfin.agent.swarm import weakness_sources
+
+    return weakness_sources
 
 # ---------------------------------------------------------------------------
 # Fixtures: a waves root with the operator's roster, at a fixed clock
@@ -61,6 +81,7 @@ def _config(root: Path, roster: dict | None) -> dict:
 
 @pytest.fixture
 def waves_root(tmp_path, monkeypatch) -> Path:
+    weakness = _weakness()
     root = tmp_path / "waves"
     (root / "weakness" / "ci").mkdir(parents=True)
     monkeypatch.setattr(wave, "settings", lambda: _config(root, _ROSTER))
@@ -105,6 +126,7 @@ def test_two_fake_ci_logs_of_one_untouched_failure_yield_one_row_count_two(
 
     The count comes from the two DISTINCT CI records; a third scan over the
     same two logs is a dup and must not move anything."""
+    weakness = _weakness()
     _ci_report(waves_root, "r7", TODAY,
                "FAILED tests/test_x.py::test_flaky - assert 0 == 1\n"
                "FAILED tests/test_x.py::test_flaky - assert 0 == 1\n",
@@ -140,6 +162,7 @@ def test_two_fake_ci_logs_of_one_untouched_failure_yield_one_row_count_two(
 def test_a_failure_in_a_file_the_run_touched_is_not_flaky(waves_root, capsys,
                                                           never_start):
     """The run changed the test's own file: its red is its own business."""
+    weakness = _weakness()
     _ci_report(waves_root, "r9", TODAY,
                "FAILED tests/test_x.py::test_new - assert 0 == 1\n",
                ["tests/test_x.py"])
@@ -151,6 +174,7 @@ def test_a_ci_report_without_changed_files_is_a_named_gap_not_a_flake(
         waves_root, capsys, never_start):
     """Claiming "the run did not touch that file" about a run whose changes
     were never read is an unfounded claim: the report lands in gaps."""
+    weakness = _weakness()
     _ci_report(waves_root, "r10", TODAY, "FAILED tests/test_y.py::t - x\n", None)
     out = _scan(waves_root, capsys)
     assert out["recorded"]["new"] == 0 and weakness.read_ledger() == []
@@ -161,6 +185,7 @@ def test_a_merged_final_verdict_records_escaped_findings(waves_root, capsys,
                                                          never_start):
     """(b) the review record the harness wrote: findings under the final
     MERGE verdict are escapes; a REWORK verdict is not."""
+    weakness = _weakness()
     reviews = waves_root / "reviews"
     reviews.mkdir()
     (reviews / "1042.json").write_text(json.dumps({
@@ -197,6 +222,7 @@ def test_landcheck_infra_errors_are_classified_and_bundle_findings_are_not(
     DUTY; a finding about the bundle is not. Every infra class in
     landcheck.blocking_findings' vocabulary must be classified -- the pin
     against a new land-check sentence reading as a bundle complaint."""
+    weakness = _weakness()
     run = waves_root / "runA"
     run.mkdir()
     result = {
@@ -224,6 +250,7 @@ def test_landcheck_infra_errors_are_classified_and_bundle_findings_are_not(
 def test_a_jammed_run_is_found_and_a_final_run_is_not(waves_root, capsys,
                                                       never_start):
     """(d) runs older than the jam limit whose members never reached final."""
+    weakness = _weakness()
     old = waves_root / "oldrun"
     old.mkdir()
     (old / "state.json").write_text(json.dumps(
@@ -251,6 +278,8 @@ def test_the_reachability_ratchet_feeds_the_ledger_and_a_failed_scan_refuses(
         waves_root, capsys, never_start, tmp_path):
     """(e) newly unmounted names enter the ledger; a scan that did not
     measure refuses the sweep instead of reporting clean (fail closed)."""
+    weakness = _weakness()
+    weakness_sources = _weakness_sources()
     row = {"newly_unreachable": ["delfin/agent/orphan.py::helper"],
            "commit": "deadbeef"}
     obs = weakness_sources.reachability_observations(row)
@@ -283,6 +312,7 @@ def test_an_unreadable_ci_inbox_is_named_not_silently_empty(waves_root, capsys,
 def test_a_single_security_finding_yields_a_proposal(waves_root, capsys,
                                                      never_start):
     """PROPOSE_AFTER_SECURITY == 1: one containment sighting drafts a wave."""
+    weakness = _weakness()
     reviews = waves_root / "reviews"
     reviews.mkdir()
     (reviews / "2000.json").write_text(json.dumps({
@@ -308,6 +338,7 @@ def test_a_single_security_finding_yields_a_proposal(waves_root, capsys,
 
 def test_a_refused_weakness_is_never_re_proposed_without_a_person(
         waves_root, capsys, never_start):
+    weakness = _weakness()
     _ci_report(waves_root, "r5", TODAY, "FAILED tests/test_z.py::t - x\n",
                ["delfin/agent/engine.py"])
     _scan(waves_root, capsys)
@@ -337,6 +368,7 @@ def test_a_refused_weakness_is_never_re_proposed_without_a_person(
 
 def test_the_lifecycle_moves_open_proposed_in_wave_fixed(waves_root, capsys,
                                                          never_start):
+    weakness = _weakness()
     _ci_report(waves_root, "r3", TODAY, "FAILED tests/test_l.py::t - x\n",
                ["delfin/agent/engine.py"])
     _ci_report(waves_root, "r4", TODAY, "FAILED tests/test_l.py::t - x\n",
@@ -354,6 +386,7 @@ def test_the_lifecycle_moves_open_proposed_in_wave_fixed(waves_root, capsys,
 
 
 def test_fix_before_propose_is_refused(waves_root, capsys, never_start):
+    weakness = _weakness()
     _ci_report(waves_root, "r2", TODAY, "FAILED tests/test_f.py::t - x\n",
                ["delfin/agent/engine.py"])
     _scan(waves_root, capsys)
@@ -374,6 +407,7 @@ def _row(rid, cls, loc, first, proposed="", fixed="", status="open"):
 
 
 def test_the_daily_report_counts_found_proposed_fixed_and_the_median_span():
+    weakness = _weakness()
     rows = [
         _row("a", "flaky-test", "x::a", "2026-12-01", "2026-12-02", "2026-12-11",
              "fixed"),                      # span 10
@@ -396,6 +430,7 @@ def test_the_daily_report_counts_found_proposed_fixed_and_the_median_span():
 
 def test_landed_pr_findings_lists_every_record_including_the_unreadable(
         waves_root):
+    weakness = _weakness()
     reviews = waves_root / "reviews"
     reviews.mkdir()
     (reviews / "5.json").write_text(json.dumps(
