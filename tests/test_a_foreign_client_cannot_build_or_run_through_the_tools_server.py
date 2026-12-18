@@ -341,6 +341,29 @@ def test_runner_keys_in_the_inputs_are_refused_by_name(
     assert "work_dir" in rec[0]["reason"]
 
 
+@pytest.mark.parametrize("tool", ["run_application", "submit_application"])
+def test_under_host_gated_the_same_keys_pass_and_are_recorded_by_value(
+        env, client_factory, tmp_path, tool):
+    """DELFIN's own gate showed the whole call to the person who approved
+    it, so the server does not take the runner keys away from the agent;
+    it names each one, with its value, in the record."""
+    pytest.importorskip("rdkit")
+    env["DELFIN_TOOLS_ALLOW_COMPUTE"] = "host-gated"
+    env["RUN_RECORD"] = str(tmp_path / "runs.jsonl")
+    out = client_factory(env, recording_runner=True).call(
+        tool, {"name": "opt_freq_energy", "inputs": _SMUGGLED})
+
+    assert not out.get("error"), out
+    run = json.loads(Path(env["RUN_RECORD"]).read_text().splitlines()[0])
+    for key in ("backend", "maxcore", "slurm_time", "work_dir"):
+        assert key in run["kw"], run
+    rec = [r for r in _audit(env) if r.get("tool") == tool]
+    assert [r["decision"] for r in rec] == ["auto"]
+    assert rec[0]["target"]["unjudged_inputs"] == {
+        "backend": "slurm", "maxcore": 1000000, "slurm_time": "999:00:00",
+        "validate": False, "work_dir": "/any/dir"}
+
+
 def test_cancel_run_needs_the_compute_grant_and_is_recorded(
         env, client_factory, tmp_path):
     env["RUN_RECORD"] = str(tmp_path / "runs.jsonl")

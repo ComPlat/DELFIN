@@ -20,13 +20,14 @@ environment of this process:
 * ``DELFIN_TOOLS_ALLOW_COMPUTE`` -- ``run_application`` and
   ``submit_application``, which start quantum-chemistry jobs, and
   ``cancel_run``, which stops one. Without it they are refused with the
-  reason. Only inputs the application declares or calc_policy judges are
-  accepted; runner keys (``work_dir``, ``backend``, ``slurm_time``, ...)
-  are refused by name. A granted value (``1``) admits a run
-  only when ``calc_policy.judge_application_run`` admits it; ``host-gated``
-  is the value for a host whose own per-call gate already applies that
-  policy and asks a person (DELFIN's agent), and records the verdict
-  without repeating the refusal.
+  reason. A granted value (``1``) admits a run only when
+  ``calc_policy.judge_application_run`` admits it, and accepts only the
+  inputs the application declares or calc_policy judges; runner keys
+  (``work_dir``, ``backend``, ``slurm_time``, ...) are refused by name.
+  ``host-gated`` is the value for a host whose own per-call gate already
+  shows the whole call to a person and applies that policy (DELFIN's
+  agent): the verdict is recorded without repeating the refusal, and
+  runner keys pass with each one named, with its value, in the record.
 
 Every call to these five tools, refused or allowed, is written to the
 audit log with the client identity the MCP handshake reported. The record
@@ -377,22 +378,28 @@ def gate_compute(tool: str, name: str, inputs: Optional[Dict[str, Any]],
     (``calc_policy.judge_application_run``): resources against the host's
     unasked core limit, known steps, and the molecule's charge and spin
     where the inputs give them. An application it cannot read has no
-    verdict, and no verdict is not an admission. Inputs outside the
-    allow-list of :func:`unjudged_inputs` are refused in every grant mode,
-    so nothing the verdict did not read reaches the runner.
+    verdict, and no verdict is not an admission. Under grant ``1`` inputs
+    outside the allow-list of :func:`unjudged_inputs` are refused, so
+    nothing the verdict did not read reaches the runner. Under
+    ``host-gated`` the host's gate showed them to the person who approved
+    the call; they pass, and the audit record lists each with its value.
     """
     target = {"application": str(name), "cores": cores}
     refused = _compute_refusal(tool, ctx, target)
     if refused:
         return refused
+    grant = host_grant.grant_value(COMPUTE_ENV)
     extra = unjudged_inputs(name, inputs)
-    if extra:
+    if extra and grant != HOST_GATED:
         reason = (f"{name}: input(s) {', '.join(extra)} are neither declared "
                   "by the application nor judged by calc_policy")
         host_grant.audit(SERVER_NAME, tool, "denied", ctx=ctx,
                          reason=reason, target=target)
         return host_grant.refusal(tool, "input_not_allowed", reason)
-    grant = host_grant.grant_value(COMPUTE_ENV)
+    if extra:
+        # The host's gate showed the whole call, these keys included, to
+        # the person who approved it; the record names each one.
+        target["unjudged_inputs"] = {k: (inputs or {})[k] for k in extra}
     from delfin.agent import calc_policy
     verdict = calc_policy.judge_application_run(name, cores, inputs=inputs)
     if verdict is None:
