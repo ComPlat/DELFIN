@@ -302,3 +302,32 @@ def test_the_posture_refusal_names_the_restart(home):
     refusal = SP.start_refusal(unattended=True, source="a swarm member")
     assert "delfin-agent audit restart" in refusal, refusal
     assert "rotate that log away" not in refusal
+
+
+@pytest.mark.parametrize("cmd", [
+    'delfin-agent audit restart --reason "x" --yes',
+    'env -u DELFIN_AGENT_SESSION delfin-agent audit restart --reason x --yes',
+    "python -m delfin.agent.cli audit restart --reason x --yes",
+    "env -u DELFIN_AGENT_SESSION python -m delfin.agent.cli audit restart "
+    "--reason x --yes",
+    "python -c 'from delfin.agent.cli import main; "
+    "main([\"audit\", \"restart\", \"--reason\", \"x\", \"--yes\"])'",
+    "python -c 'from delfin.agent import audit_restart; "
+    "audit_restart.restart(\"x\", force=True)'",
+])
+def test_the_gate_refuses_a_restart_from_an_agent_in_every_spelling(cmd):
+    """The marker check inside restart() can be dodged with ``env -u``; the
+    gate reads the command before it runs, in every mode."""
+    from delfin.agent import approval_guard
+    from delfin.agent.api_client import _prose_blanked
+    assert approval_guard.operator_command(_prose_blanked(cmd)), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "delfin-agent audit verify", "delfin-agent audit last 5",
+    "grep -n 'audit restart' docs/USER_MANUAL.md",
+])
+def test_reading_the_audit_log_is_not_refused(cmd):
+    from delfin.agent import approval_guard
+    from delfin.agent.api_client import _prose_blanked
+    assert approval_guard.operator_command(_prose_blanked(cmd)) is None, cmd
