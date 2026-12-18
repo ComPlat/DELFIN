@@ -487,10 +487,10 @@ def check_command_isolation() -> CheckResult:
     by choice.
     """
     try:
-        from delfin.agent import api_client as A
+        from delfin.agent import shell_sandbox as SS
         from delfin.agent import socket_guard as SG
-        bwrap = bool(A._bwrap_functional())
-        landlock = bool(A._landlock_functional())
+        bwrap = bool(SS._bwrap_functional())
+        landlock = bool(SS._landlock_functional())
         guard = bool(SG.available())
     except Exception as exc:  # pragma: no cover - import environment issue
         return CheckResult("command_isolation", BROKEN,

@@ -9,7 +9,6 @@ import threading
 import time
 from pathlib import Path
 from collections import Counter
-from itertools import permutations, product
 
 import ipywidgets as widgets
 import html
@@ -18,6 +17,8 @@ import uuid
 import numpy as np
 
 from . import structure_editor as _structure_editor
+from . import orca_blocks as _orca_blocks
+from .orca_builder_preopt_row import PREOPT_CSS, preopt_widgets
 from . import upload_limits as _upload_limits
 
 from IPython import get_ipython
@@ -40,6 +41,7 @@ from .mlip_preopt import (
     mlip_solvent, read_final_input,
 )
 
+from . import calc_table
 from .helpers import js_string_literal
 from .molecule_viewer import (
     strip_xyz_header,
@@ -424,15 +426,8 @@ def create_tab(ctx):
     # The preview stays the user's own job: the MLIP part is never written
     # into it.  What the MLIP step reads lives in the combined box below,
     # which is filled only while the checkbox is ticked and allowed.
-    # indent=False puts the label beside the box instead of in the 120px
-    # description column the dropdowns use, which cut it to 'MLIP pre-optim...'.
-    # Same width as Method / Job Type; the box itself is enlarged in orca_css.
-    orca_mlip_preopt = widgets.Checkbox(
-        value=False, description='MLIP pre-optimisation', indent=False,
-        layout=widgets.Layout(width='250px'),
-    )
-    orca_mlip_preopt.add_class('orca-mlip-preopt')
-    orca_mlip_note = widgets.HTML(value='')
+    orca_mlip_preopt, orca_preopt_slot, orca_mlip_note = preopt_widgets(
+        widgets, orca_method.layout.width)
     orca_mlip_combined = widgets.Textarea(
         value='',
         layout=widgets.Layout(width='100%', height='620px', box_sizing='border-box'),
@@ -548,6 +543,7 @@ def create_tab(ctx):
              name[:-4] if name.lower().endswith('.xyz') else name)
             for name, xyz in (state.get('xyz_blocks') or [])],
         write_input=_write_orca_coords,
+        order_structures=lambda order: _order_blocks(order),
     )
     orca_editor_scope = orca_editor.submit_scope_id
     # The editor's own fullscreen button, at the head of its toolbar where the
@@ -648,55 +644,17 @@ def create_tab(ctx):
         return f'{len(symbols)}\n{comment}\n{body}'
 
     def _orca_sq_distance_matrix(a, b):
-        a = np.asarray(a, dtype=float)
-        b = np.asarray(b, dtype=float)
-        diff = a[:, None, :] - b[None, :, :]
-        return np.einsum('ijk,ijk->ij', diff, diff)
+        return calc_table.square_distance_matrix(a, b)
 
     def _orca_element_assignment_for_rotation(ref_symbols_lc, target_symbols_lc, ref_rot_centered, target_centered):
-        try:
-            from scipy.optimize import linear_sum_assignment
-        except Exception:
-            return None
-
-        mapping = np.full(len(ref_symbols_lc), -1, dtype=int)
-        ref_groups = {}
-        target_groups = {}
-        for idx, symbol in enumerate(ref_symbols_lc):
-            ref_groups.setdefault(symbol, []).append(idx)
-        for idx, symbol in enumerate(target_symbols_lc):
-            target_groups.setdefault(symbol, []).append(idx)
-        if set(ref_groups) != set(target_groups):
-            return None
-
-        for symbol, ref_idx in ref_groups.items():
-            target_idx = target_groups.get(symbol, [])
-            if len(ref_idx) != len(target_idx):
-                return None
-            if len(ref_idx) == 1:
-                mapping[ref_idx[0]] = target_idx[0]
-                continue
-            costs = _orca_sq_distance_matrix(
-                ref_rot_centered[np.asarray(ref_idx, dtype=int)],
-                target_centered[np.asarray(target_idx, dtype=int)],
-            )
-            row_ind, col_ind = linear_sum_assignment(costs)
-            for row_pos, col_pos in zip(row_ind, col_ind):
-                mapping[int(ref_idx[row_pos])] = int(target_idx[col_pos])
-        if np.any(mapping < 0):
-            return None
-        return mapping
+        # This is one guess among several here, so a missing SciPy simply
+        # yields None; the calculations browser's copy raises instead.
+        return calc_table.element_assignment_for_rotation(
+            ref_symbols_lc, target_symbols_lc, ref_rot_centered,
+            target_centered, on_missing_scipy='return_none')
 
     def _orca_generate_proper_axis_rotations():
-        mats = []
-        for perm in permutations((0, 1, 2)):
-            for signs in product((-1.0, 1.0), repeat=3):
-                mat = np.zeros((3, 3), dtype=float)
-                for new_axis, old_axis in enumerate(perm):
-                    mat[old_axis, new_axis] = signs[new_axis]
-                if np.linalg.det(mat) > 0.0:
-                    mats.append(mat)
-        return mats
+        return calc_table.proper_axis_rotations()
 
     def _orca_topology_mapping_from_xyz(ref_symbols, ref_coords, target_symbols, target_coords):
         try:
@@ -1563,13 +1521,11 @@ def create_tab(ctx):
             # as a list of coordinates with no count and no comment.
             return full_xyz
         records[idx]['full_xyz'] = full_xyz
-        rebuilt = []
-        for record in records:
-            label = record.get('raw_name') or record.get('filename') or 'block'
-            suffix = record.get('suffix_comment', '')
-            header = f'{label};{suffix}' if suffix else f'{label};'
-            rebuilt.append(f'{header}\n{record["full_xyz"].strip()}\n*')
-        return '\n\n'.join(rebuilt)
+        return _orca_blocks.blocks_text(records)
+
+    def _order_blocks(order):   # WEDDELL's SORT FRAMES: the most realistic block first
+        orca_coords.value = _orca_blocks.in_order(
+            _orca_parse_xyz_block_records(orca_coords.value), order) or orca_coords.value
 
     def _orca_editor_wrote(change=None):
         """The editor has changed the structure. Put it in the block on screen.
@@ -3176,7 +3132,8 @@ def create_tab(ctx):
         orca_template_delete_dialog,
         orca_template_status,
         _row([orca_charge, orca_multiplicity]),
-        _row([orca_method, orca_job_type, orca_mlip_preopt]),
+        _row([orca_method, orca_job_type]),
+        _row([orca_preopt_slot, orca_mlip_preopt]),
         orca_mlip_note,
         _row([orca_basis, orca_dispersion]),
         _row([orca_ri, orca_aux_basis]),
@@ -3249,18 +3206,7 @@ def create_tab(ctx):
         .orca-split-root, .orca-split-root * {
             box-sizing: border-box;
         }
-        .orca-mlip-preopt {
-            align-items: center;
-        }
-        .orca-mlip-preopt input[type="checkbox"] {
-            transform: scale(1.3);
-            margin: 0 8px 0 4px;
-        }
-        .orca-mlip-preopt label {
-            overflow: visible !important;
-            text-overflow: clip !important;
-            white-space: nowrap;
-        }
+""" + PREOPT_CSS + """
         .orca-split-root {
             width: 100% !important;
             overflow-x: hidden !important;
@@ -3514,6 +3460,7 @@ def create_tab(ctx):
         'orca_template_delete_confirm_btn': orca_template_delete_confirm_btn,
         'orca_preview': orca_preview,
         'orca_mlip_preopt': orca_mlip_preopt,
+        'orca_preopt_slot': orca_preopt_slot,
         'orca_mlip_combined': orca_mlip_combined,
         'orca_mlip_note': orca_mlip_note,
         'orca_mlip_header': orca_mlip_header,

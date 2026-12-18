@@ -14,12 +14,14 @@ import subprocess
 import pytest
 
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 from delfin.agent import git_config_watch as W
 
 
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
     monkeypatch.setattr(A, "_record_security_event", lambda *a, **k: None)
+    monkeypatch.setattr(shell_sandbox, "_record_security_event", lambda *a, **k: None)
     A._GIT_ROOTS_CACHE.clear()
     r = tmp_path / "repo"
     r.mkdir()
