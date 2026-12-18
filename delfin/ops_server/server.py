@@ -2275,7 +2275,7 @@ def tool_geometry_diff(xyz: str, reference_xyz: str) -> str:
 
 
 def tool_weddell_judge(path: str = "", xyz: str = "", smiles: str = "",
-                       mode: str = "full", config: str = "default",
+                       mode: str = "full", config: str = "best",
                        max_findings: int = 20) -> str:
     """WEDDELL structure judge (delfin.weddell) of an .xyz file (``path``) or
     xyz text (``xyz``); read-only, writes nothing, reads no crystal data.
@@ -2285,8 +2285,9 @@ def tool_weddell_judge(path: str = "", xyz: str = "", smiles: str = "",
     atom_names}] (hard first, at most max_findings). mode=coverage: the whole
     file as an ensemble -> coordination isomers built vs the Polya count (gap,
     verdict). smiles optional: without it the graph-based checks are skipped
-    (notes say so) and coverage has no theoretical count. config: default |
-    paper_2026 (the judge switches of the MANTA/WEDDELL paper).
+    (notes say so) and coverage has no theoretical count. config: best (the
+    best judge configuration DELFIN ships; default) | default (the judge as
+    installed) | paper_2026 (the judge switches of the MANTA/WEDDELL paper).
     """
     return _dumps(delfin_api.weddell_judge(path=path, xyz=xyz, smiles=smiles,
                                            mode=mode, config=config,

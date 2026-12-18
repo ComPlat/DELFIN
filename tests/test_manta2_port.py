@@ -456,7 +456,6 @@ def test_the_cli_default_and_flags_reach_the_build_env(monkeypatch, tmp_path):
 
 def test_the_dashboard_default_and_setting_reach_the_build_env(monkeypatch):
     from delfin.dashboard import input_processing as ip
-    from delfin.dashboard import manta_toggles
     from delfin.dashboard import structure_editor as se
 
     seen = []
@@ -467,14 +466,18 @@ def test_the_dashboard_default_and_setting_reach_the_build_env(monkeypatch):
 
     monkeypatch.setattr(ip, "_isolation_wanted", lambda: True)
     monkeypatch.setattr(ip, "_build_isomers_isolated", fake)
+    # The button always builds with the rebuild (the best MANTA); the build itself
+    # still takes it off, as delfin-manta --no-manta2-rebuild does.
+    from delfin import cli_manta
+
     se._run_smiles_build("[Cu]", **se._manta_button_kwargs())
-    se._run_smiles_build("[Cu]", **se._manta_button_kwargs(manta2="Off"))
+    named = dict(se._manta_button_kwargs(), **cli_manta.best_construction("[Cu]"))
+    se._run_smiles_build("[Cu]", **dict(named, manta2_rebuild=False))
     assert seen[0].get("DELFIN_MANTA2") == "1"
     assert seen[1].get("DELFIN_MANTA2") == "0"
     assert {k: v for k, v in seen[0].items() if k != "DELFIN_MANTA2"} == \
         {k: v for k, v in seen[1].items() if k != "DELFIN_MANTA2"}
-    assert se._manta_button_kwargs()["manta2_rebuild"] is True
-    assert manta_toggles.manta2_rebuild_dropdown().value == "On"
+    assert cli_manta.best_construction("[Cu]")["manta2_rebuild"] is True
 
 
 @pytest.mark.slow
