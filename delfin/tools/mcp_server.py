@@ -18,15 +18,21 @@ environment of this process:
   and imports it) and ``save_application`` (persists a workflow). Without
   it neither tool is listed, and a call to either is refused.
 * ``DELFIN_TOOLS_ALLOW_COMPUTE`` -- ``run_application`` and
-  ``submit_application``, which start quantum-chemistry jobs. Without it
-  they are refused with the reason. A granted value (``1``) admits a run
+  ``submit_application``, which start quantum-chemistry jobs, and
+  ``cancel_run``, which stops one. Without it they are refused with the
+  reason. Only inputs the application declares or calc_policy judges are
+  accepted; runner keys (``work_dir``, ``backend``, ``slurm_time``, ...)
+  are refused by name. A granted value (``1``) admits a run
   only when ``calc_policy.judge_application_run`` admits it; ``host-gated``
   is the value for a host whose own per-call gate already applies that
   policy and asks a person (DELFIN's agent), and records the verdict
   without repeating the refusal.
 
-Every call to these four tools, refused or allowed, is written to the
-audit log with the client identity the MCP handshake reported. The
+Every call to these five tools, refused or allowed, is written to the
+audit log with the client identity the MCP handshake reported. The record
+is best-effort, as ``delfin.agent.audit_log.append`` is: a failed write
+does not block the call and raises an ``audit_write_failed`` security
+event instead. The
 handlers below stay ungated for in-process callers, which make their own
 decision.
 """
@@ -314,6 +320,55 @@ def gate_mutation(tool: str, target: Dict[str, Any], ctx: Any,
     return act()
 
 
+#: Input keys calc_policy.judge_application_run reads from a call.
+JUDGED_INPUTS = frozenset({"smiles", "charge", "mult"})
+
+
+def _runner_keywords() -> frozenset:
+    """Keyword parameters of the platform runners (placement, resources)."""
+    import inspect
+    names: set = set()
+    for fn in (platform.run_application, platform.submit_application):
+        names.update(n for n, p in inspect.signature(fn).parameters.items()
+                     if p.kind is p.KEYWORD_ONLY)
+    return frozenset(names)
+
+
+#: Runner arguments an ``inputs`` key would otherwise reach (``work_dir``,
+#: ``geometry``, ``backend``, ``slurm_time``, ``maxcore``, ``validate``,
+#: ...). Read once at import, from the runners' own signatures.
+RUNNER_KEYWORDS = _runner_keywords()
+
+
+def unjudged_inputs(name: str, inputs: Optional[Dict[str, Any]]) -> list:
+    """Keys of *inputs* outside the allow-list for application *name*.
+
+    Allowed: the inputs the application declares and the keys calc_policy
+    judges, never a runner keyword. ``inputs`` is splatted into the
+    runner's keyword arguments, so any other key would choose the run's
+    directory, backend, wall time or memory without calc_policy seeing it.
+    """
+    app = get_application(str(name))
+    declared = {p.name for p in app.inputs} if app is not None else set()
+    allowed = (declared | JUDGED_INPUTS) - RUNNER_KEYWORDS
+    return sorted(str(k) for k in (inputs or {}) if k not in allowed)
+
+
+def _compute_refusal(tool: str, ctx: Any, target: Dict[str, Any]) -> str:
+    """The audited refusal for *tool* when compute is not granted, else ""."""
+    grant = host_grant.grant_value(COMPUTE_ENV)
+    if grant == HOST_GATED or grant in host_grant.GRANTED_VALUES:
+        return ""
+    reason = (f"'{tool}' acts on calculations and the host did not grant "
+              "compute to this server")
+    host_grant.audit(SERVER_NAME, tool, "denied", ctx=ctx, reason=reason,
+                     target=target)
+    return host_grant.refusal(
+        tool, "compute_blocked",
+        reason + ". Ask the person who runs this server; there is no "
+        "argument that turns it on.")
+
+
 def gate_compute(tool: str, name: str, inputs: Optional[Dict[str, Any]],
                  cores: int, ctx: Any, act: Callable[[], str]) -> str:
     """Run *act* for a job-starting tool under the host grant and calc_policy.
@@ -322,19 +377,22 @@ def gate_compute(tool: str, name: str, inputs: Optional[Dict[str, Any]],
     (``calc_policy.judge_application_run``): resources against the host's
     unasked core limit, known steps, and the molecule's charge and spin
     where the inputs give them. An application it cannot read has no
-    verdict, and no verdict is not an admission.
+    verdict, and no verdict is not an admission. Inputs outside the
+    allow-list of :func:`unjudged_inputs` are refused in every grant mode,
+    so nothing the verdict did not read reaches the runner.
     """
     target = {"application": str(name), "cores": cores}
-    grant = host_grant.grant_value(COMPUTE_ENV)
-    if grant != HOST_GATED and grant not in host_grant.GRANTED_VALUES:
-        reason = (f"'{tool}' starts a calculation and the host did not "
-                  "grant compute to this server")
+    refused = _compute_refusal(tool, ctx, target)
+    if refused:
+        return refused
+    extra = unjudged_inputs(name, inputs)
+    if extra:
+        reason = (f"{name}: input(s) {', '.join(extra)} are neither declared "
+                  "by the application nor judged by calc_policy")
         host_grant.audit(SERVER_NAME, tool, "denied", ctx=ctx,
                          reason=reason, target=target)
-        return host_grant.refusal(
-            tool, "compute_blocked",
-            reason + ". Ask the person who runs this server; there is no "
-            "argument that turns it on.")
+        return host_grant.refusal(tool, "input_not_allowed", reason)
+    grant = host_grant.grant_value(COMPUTE_ENV)
     from delfin.agent import calc_policy
     verdict = calc_policy.judge_application_run(name, cores, inputs=inputs)
     if verdict is None:
@@ -350,6 +408,23 @@ def gate_compute(tool: str, name: str, inputs: Optional[Dict[str, Any]],
                      reason=f"host grant {COMPUTE_ENV}={grant}; {judged}",
                      target=target)
     return act()
+
+
+def gate_cancel(run_id: str, ctx: Any) -> str:
+    """Cancel a run only under the compute grant; audited either way.
+
+    A cancel stops a local run or cancels its SLURM job, so it needs the
+    same grant as starting one.
+    """
+    target = {"run_id": str(run_id)}
+    refused = _compute_refusal("cancel_run", ctx, target)
+    if refused:
+        return refused
+    host_grant.audit(SERVER_NAME, "cancel_run", "auto", ctx=ctx,
+                     reason=f"host grant {COMPUTE_ENV}="
+                            f"{host_grant.grant_value(COMPUTE_ENV)}",
+                     target=target)
+    return h_cancel_run(run_id)
 
 
 # --- server wiring --------------------------------------------------------
@@ -538,9 +613,9 @@ def run_server(argv: Optional[list[str]] = None) -> None:
         return h_list_runs()
 
     @mcp.tool()
-    def cancel_run(run_id: str) -> str:
+    def cancel_run(run_id: str, ctx: _McpContext = None) -> str:
         """Request cooperative cancellation of a running run."""
-        return h_cancel_run(run_id)
+        return gate_cancel(run_id, ctx)
 
     @mcp.tool()
     def run_metrics() -> str:

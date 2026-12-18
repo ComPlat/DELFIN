@@ -50,6 +50,9 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr("pathlib.Path.home", lambda: home)
     apps = home / ".delfin" / "applications"
     apps.mkdir(parents=True, exist_ok=True)
+    # A run without ``work_dir`` works in the server's current directory;
+    # the server inherits this one, so nothing lands in the checkout.
+    monkeypatch.chdir(home)
     (apps / "jc2_record_app.py").write_text(_APP_MODULE, encoding="utf-8")
     return home
 
@@ -77,36 +80,39 @@ def _index(home: Path) -> list[dict]:
             idx.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
-def test_two_sessions_on_one_server_each_get_their_own_id(home, server,
-                                                          tmp_path):
+def test_two_sessions_on_one_server_each_get_their_own_id(home, server):
     # The server is already up (started before any dispatch, as in a
     # session); two sessions then dispatch through the same server.
-    for sid, run in (("sess-1", "a"), ("sess-2", "b")):
+    # The runs take the default work directory: ``work_dir`` is a runner
+    # key and the server refuses it in ``inputs``. The index records the
+    # runs in the order they were made.
+    for sid in ("sess-1", "sess-2"):
         out = server.call_tool(
-            "run_application",
-            {"name": "jc2-record", "inputs": {"work_dir": str(tmp_path / run)}},
+            "run_application", {"name": "jc2-record", "inputs": {}},
             agent_session_id=sid)
         assert json.loads(out).get("ok"), out
-    by_dir = {Path(e["work_dir"]).name: e.get("agent_session_id")
-              for e in _index(home)}
-    assert by_dir == {"a": "sess-1", "b": "sess-2"}
+    entries = _index(home)
+    assert [e.get("agent_session_id") for e in entries] == ["sess-1", "sess-2"]
 
 
 def test_a_run_without_a_session_still_completes_and_records_none(
-        home, server, tmp_path):
+        home, server):
     out = server.call_tool(
-        "run_application",
-        {"name": "jc2-record", "inputs": {"work_dir": str(tmp_path / "plain")}})
+        "run_application", {"name": "jc2-record", "inputs": {}})
     assert json.loads(out).get("ok"), out
     assert [e.get("agent_session_id") for e in _index(home)] == [None]
 
 
-def test_a_model_supplied_id_does_not_count(home, server, tmp_path):
-    out = server.call_tool(
+def test_a_model_supplied_id_does_not_count(home, server):
+    forged = server.call_tool(
         "run_application",
-        {"name": "jc2-record",
-         "inputs": {"work_dir": str(tmp_path / "forged"),
-                    "agent_session_id": "forged"}},
+        {"name": "jc2-record", "inputs": {"agent_session_id": "forged"}},
+        agent_session_id="sess-real")
+    assert json.loads(forged)["error"] == "input_not_allowed", forged
+    assert "agent_session_id" in json.loads(forged)["message"]
+
+    out = server.call_tool(
+        "run_application", {"name": "jc2-record", "inputs": {}},
         agent_session_id="sess-real")
     assert json.loads(out).get("ok"), out
     assert [e.get("agent_session_id") for e in _index(home)] == ["sess-real"]

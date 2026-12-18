@@ -14,7 +14,8 @@ This module is the one implementation of that rule, shared by
   environment at call time;
 * :func:`refusal` builds the refusal payload a gated tool returns;
 * :func:`audit` writes one record per gated call, refused or allowed, to the
-  agent audit log, with the caller identity the transport reported;
+  agent audit log (best-effort, like the log itself), with the caller
+  identity the transport reported;
 * :func:`listing_without` hides tools from ``tools/list`` while keeping them
   callable, so a call to an ungranted tool still reaches the gate and is
   refused and recorded instead of disappearing as "unknown tool".
@@ -55,7 +56,7 @@ def caller_identity(ctx: Any) -> dict:
     the record says so.
     """
     from delfin.mcp_compat import client_name
-    return {"client": client_name(ctx) or "(none)",
+    return {"client": client_name(ctx)[:200] or "(none)",
             "source": "client-supplied: MCP initialize clientInfo"}
 
 
@@ -64,8 +65,9 @@ def audit(server: str, tool: str, decision: str, *, ctx: Any,
     """Record one gated call in the agent audit log.
 
     ``decision`` follows the audit log's vocabulary: ``auto`` for a call the
-    host grant admitted, ``denied`` for a refusal. Never raises; a failed
-    write is reported by the audit log itself.
+    host grant admitted, ``denied`` for a refusal. Best-effort: never
+    raises, and a failed write is reported by the audit log itself as an
+    ``audit_write_failed`` security event rather than blocking the call.
     """
     from delfin.agent import audit_log
     extra = {"server": server, "caller": caller_identity(ctx)}

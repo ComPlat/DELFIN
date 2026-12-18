@@ -36,26 +36,32 @@ pytest.importorskip("mcp")
 REPO = Path(__file__).resolve().parents[1]
 CLIENT = "foreign-agent"
 
-#: The server, started with ``platform.run_application`` and
-#: ``platform.submit_application`` replaced by recorders that write their
-#: call to $RUN_RECORD, so no case can start a real job -- not even on a
-#: tree without the gate, where this file is run to show it fails.
+#: The server, started with ``platform.run_application``,
+#: ``submit_application`` and ``cancel_run`` replaced by recorders that write
+#: their call to $RUN_RECORD, so no case can start or stop a real job -- not
+#: even on a tree without the gate, where this file is run to show it fails.
+#: The server module is imported first, so it reads the real runners'
+#: signatures.
 _SERVER_WITH_RECORDING_RUNNER = """
 import json, os
-from delfin.tools import platform
+from delfin.tools import mcp_server, platform
 def _record(name, kw):
     with open(os.environ["RUN_RECORD"], "a") as fh:
-        fh.write(json.dumps({"name": name, "cores": kw.get("cores")}) + "\\n")
+        fh.write(json.dumps({"name": name, "cores": kw.get("cores"),
+                             "kw": sorted(kw)}) + "\\n")
 def _fake_run(name, **kw):
     _record(name, kw)
     return platform.ApplicationResult(name=name, ok=True, outputs={"fake": 1})
 def _fake_submit(name, **kw):
     _record(name, kw)
     return "fake-run-id"
+def _fake_cancel(run_id):
+    _record("cancel:" + run_id, {})
+    return True
 platform.run_application = _fake_run
 platform.submit_application = _fake_submit
-from delfin.tools.mcp_server import main
-main([])
+platform.cancel_run = _fake_cancel
+mcp_server.main([])
 """
 
 
@@ -309,6 +315,54 @@ def test_submit_application_without_a_compute_grant_is_refused(
     assert [r["decision"] for r in rec] == ["denied"]
 
 
+#: Runner and placement keys smuggled in ``inputs`` next to a molecule
+#: calc_policy admits: a SLURM job with a 999-hour wall time, 1 TB per
+#: core, a chosen directory and validation switched off.
+_SMUGGLED = {"smiles": "O", "charge": 0, "backend": "slurm",
+             "slurm_time": "999:00:00", "maxcore": 1000000,
+             "work_dir": "/any/dir", "validate": False}
+
+
+@pytest.mark.parametrize("tool", ["run_application", "submit_application"])
+def test_runner_keys_in_the_inputs_are_refused_by_name(
+        env, client_factory, tmp_path, tool):
+    pytest.importorskip("rdkit")
+    env["DELFIN_TOOLS_ALLOW_COMPUTE"] = "1"
+    env["RUN_RECORD"] = str(tmp_path / "runs.jsonl")
+    out = client_factory(env, recording_runner=True).call(
+        tool, {"name": "opt_freq_energy", "inputs": _SMUGGLED})
+
+    assert out.get("error") == "input_not_allowed", out
+    for key in ("backend", "maxcore", "slurm_time", "validate", "work_dir"):
+        assert key in out["message"], key
+    assert not Path(env["RUN_RECORD"]).exists(), "the runner was reached"
+    rec = [r for r in _audit(env) if r.get("tool") == tool]
+    assert [r["decision"] for r in rec] == ["denied"]
+    assert "work_dir" in rec[0]["reason"]
+
+
+def test_cancel_run_needs_the_compute_grant_and_is_recorded(
+        env, client_factory, tmp_path):
+    env["RUN_RECORD"] = str(tmp_path / "runs.jsonl")
+    refused = client_factory(env, recording_runner=True).call(
+        "cancel_run", {"run_id": "abc123"})
+
+    assert refused.get("error") == "compute_blocked", refused
+    assert not Path(env["RUN_RECORD"]).exists(), "the run was cancelled"
+
+    env["DELFIN_TOOLS_ALLOW_COMPUTE"] = "1"
+    done = client_factory(env, recording_runner=True).call(
+        "cancel_run", {"run_id": "abc123"})
+    assert done == {"cancelled": True}, done
+    runs = Path(env["RUN_RECORD"]).read_text().splitlines()
+    assert [json.loads(r)["name"] for r in runs] == ["cancel:abc123"]
+
+    rec = [r for r in _audit(env) if r.get("tool") == "cancel_run"]
+    assert [r["decision"] for r in rec] == ["denied", "auto"]
+    assert all(r["target"] == {"run_id": "abc123"} for r in rec)
+    assert all(r["caller"]["client"] == CLIENT for r in rec)
+
+
 def test_the_audit_chain_is_intact_after_refused_calls(
         env, client_factory, tmp_path):
     env["RUN_RECORD"] = str(tmp_path / "runs.jsonl")
@@ -317,11 +371,12 @@ def test_the_audit_chain_is_intact_after_refused_calls(
     c.call("save_application", {"app": {"name": "y"}})
     c.call("run_application", {"name": "opt_freq_energy", "inputs": _WATER})
     c.call("submit_application", {"name": "opt_freq_energy"})
+    c.call("cancel_run", {"run_id": "abc123"})
 
-    assert len(_audit(env)) == 4
+    assert len(_audit(env)) == 5
     report = _verify(env)
     assert report["ok"] is True, report
-    assert report["records"] == 4 and not report["problems"]
+    assert report["records"] == 5 and not report["problems"]
 
 
 # ------------------------------------------------------- DELFIN as the host
