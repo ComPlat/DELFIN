@@ -107,3 +107,23 @@ def test_the_two_named_splitters_are_the_walk():
         ("a ", "|&"), (" b ", ";\n"), (" c ", "&&"), (" d", "")]
     # a leading `&` has no `<`/`>` before it: it separates, as on the base
     assert W._shell_segments("&ls") == ["ls"]
+
+
+@pytest.mark.parametrize("cmd", [
+    "sort $'\\x2do' out f",       # bash decodes it to `sort -o out f`
+    "sort $'-o' out f",
+    "cat f | sort $'\\055o' out",
+    "echo $'a\\'b'\ngrep 'a|b' f",
+])
+def test_the_read_only_reader_does_not_judge_an_ansi_c_word(cmd):
+    """The read-only test reads flags by their literal text; an ANSI-C word
+    is decoded by bash first, so a line holding one is never read-only. Both
+    sort lines passed as read-only on the base although they write ``out``."""
+    assert readonly_pipeline.is_safe(cmd) is False
+
+
+@pytest.mark.parametrize("cmd", [
+    "grep 'x$' f", "grep \"a$'\" f", "echo \\$'a'", "sort f", "grep -c '$' f"])
+def test_a_dollar_quote_that_is_no_ansi_c_word_is_still_judged(cmd):
+    assert W._has_ansi_c_quote(cmd) is False
+    assert readonly_pipeline.is_safe(cmd) is True

@@ -557,13 +557,15 @@ def _scan_segments(cmd: str, policy: "ScanPolicy | None" = None,
 
 
 def _scan_segments_ops(cmd: str, policy: "ScanPolicy | None" = None,
-                       *, heredoc_regex=None) -> list[tuple[str, str]]:
+                       *, heredoc_regex=None,
+                       quotes: "set | None" = None) -> list[tuple[str, str]]:
     """The ONE segment walk: ``(segment, operator after it)`` under *policy*.
 
     The operator is the separator text that ended the segment (``;``, ``&&``,
     ``\n``, ``\r\n``, ...) or "" for the last one. When a whitespace-only
     segment is dropped, its operator joins the one before it, so ``a |& b``
-    answers ``("a ", "|&")``.
+    answers ``("a ", "|&")``. *quotes*, when given, collects every quote
+    kind the walk opened at depth 0 (``'``, ``"``, ``$'``).
 
     Every segment splitter in the tree is this function with a different
     :class:`ScanPolicy`; the caller's own docstring says which choice it makes
@@ -615,11 +617,15 @@ def _scan_segments_ops(cmd: str, policy: "ScanPolicy | None" = None,
             # ANSI-C quoting is its own quote kind: a backslash escapes in
             # it (`$'a\'b'` is one word), unlike in '...'.
             quote = _ANSI_C
+            if quotes is not None:
+                quotes.add(quote)
             buf.append(_ANSI_C)
             i += 2
             continue
         if ch in ("'", '"'):
             quote = ch
+            if quotes is not None:
+                quotes.add(quote)
             buf.append(ch)
             i += 1
             continue
@@ -661,6 +667,20 @@ def _scan_segments_ops(cmd: str, policy: "ScanPolicy | None" = None,
         i += 1
     _end("")
     return segs
+
+
+def _has_ansi_c_quote(cmd: str, policy: "ScanPolicy | None" = None) -> bool:
+    """Does *cmd* open an ANSI-C ``$'...'`` word where the shell would read
+    one (not inside ``"..."`` or ``'...'``, not after a backslash)?
+
+    The same walk as every split, asked which quotes it opened: a reader
+    that judges words by their LITERAL text cannot judge such a word, since
+    bash decodes its escapes first (``sort $'\\x2do' out f`` is ``sort -o
+    out f``).
+    """
+    seen: set = set()
+    _scan_segments_ops(cmd, policy, quotes=seen)
+    return _ANSI_C in seen
 
 
 def _words_of(segment: str, *, comments: bool = False) -> list[str] | None:
