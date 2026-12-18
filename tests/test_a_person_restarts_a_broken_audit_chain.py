@@ -344,3 +344,17 @@ def test_a_restart_without_the_key_is_refused(home, monkeypatch):
         _restart(reason="no key here", force=True)
     assert sorted(p.name for p in (home / ".delfin").iterdir()) == before
     assert not AL.verify(_log(home))["ok"]
+
+
+def test_the_posture_names_the_restart(home):
+    from delfin.agent import security_posture as SP
+    _today_break(home)
+    _restart(reason="renamed by hand at 13:13")
+    layer = next(x for x in SP.posture(None, unattended=True,
+                                       source="swarm member")
+                 if x.key == "audit_log")
+    assert layer.state == SP.ACTIVE
+    assert "audit chain restarted" in layer.detail, layer.detail
+    assert "renamed by hand at 13:13" in layer.detail, layer.detail
+    stamp = json.loads(_log(home).read_text().splitlines()[0])["ts"]
+    assert stamp in layer.detail, layer.detail
