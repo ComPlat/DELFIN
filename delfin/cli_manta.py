@@ -544,6 +544,18 @@ def _to_xyz(block: str, comment: str) -> str:
     return f"{len(atoms)}\n{comment}\n" + "\n".join(atoms) + "\n"
 
 
+def _crystal_tables_used(build_env) -> dict:
+    """The crystal-derived tables the build subprocess could read (its environment is this
+    process's plus ``build_env``): shipped COD, the crystal-tables folder or a variable."""
+    try:
+        from delfin.crystaltables import tables_provenance
+        merged = dict(os.environ)
+        merged.update(build_env or {})
+        return tables_provenance(merged)
+    except Exception as exc:  # noqa: BLE001 - the record never stops a build
+        return {"error": f"{type(exc).__name__}: {exc}"}
+
+
 def _write_whole(path: Path, text: str) -> None:
     """Write ``text`` to ``path`` so that a reader sees the old file or the new one, never a
     truncated one: write a temporary file in the same directory, then rename it over the
@@ -734,6 +746,9 @@ def main(argv=None) -> int:
             "ranked": bool(args.rank),
             "method": args.method if args.rank else None,
             "isomers": manifest,
+            # which crystal-derived tables the build could read (shipped COD,
+            # the crystal-tables folder or a variable); docs/crystal_tables.md
+            "crystal_tables": _crystal_tables_used(env),
         },
         indent=2,
     ))
