@@ -831,16 +831,14 @@ def _cleanup_branch(new_id: str, dst_ws: Optional[Path]) -> None:
 
 
 def branch(session_id: str, target: str, *,
-           workspace: "str | Path | None" = None,
-           root: "str | Path | None" = None,
-           new_session_id: str | None = None) -> dict:
+           workspace: "str | Path | None" = None) -> dict:
     """Start a NEW session at checkpoint ``target`` with a copy of the
     workspace restored to that checkpoint.
 
     Returns a report dict:
     ``{"ok", "refused"("too_large"|"checkpoint"|"no_workspace"|...),
     "session_id", "source", "checkpoint", "workspace", "bytes", "cap",
-    "reason", "files", "conversation", "conflicts", "message"}``.
+    "files", "conversation", "conflicts", "message"}``.
 
     The source session, its journals and its workspace are never modified:
     the fork copies the session record, the side stores and the workspace,
@@ -851,7 +849,7 @@ def branch(session_id: str, target: str, *,
         return {"ok": False, "refused": "no_session", "source": session_id,
                 "message": f"no saved session {session_id}"}
     try:
-        cp = find(session_id, target, root=root)
+        cp = find(session_id, target)
     except ValueError as exc:
         return {"ok": False, "refused": "checkpoint", "source": session_id,
                 "message": str(exc)}
@@ -875,7 +873,7 @@ def branch(session_id: str, target: str, *,
                         "copy; nothing was copied and no session was created"),
         }
 
-    new_id = new_session_id or uuid.uuid4().hex
+    new_id = uuid.uuid4().hex
     try:
         dst_ws = _new_workspace_for(src_ws, new_id, workspace)
     except FileExistsError as exc:
@@ -901,8 +899,7 @@ def branch(session_id: str, target: str, *,
         rec["session_id"] = new_id
         _ss.save_session(new_id, **{k: v for k, v in rec.items()
                                     if k not in ("session_id", "schema_version")})
-        res = rewind(new_id, cp.id, root=root, workspace=dst_ws,
-                     keep_dropped=False)
+        res = rewind(new_id, cp.id, workspace=dst_ws, keep_dropped=False)
     except Exception as exc:
         _cleanup_branch(new_id, dst_ws if created_ws else None)
         return {"ok": False, "refused": "copy_failed", "source": session_id,
