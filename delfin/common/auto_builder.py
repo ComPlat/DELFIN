@@ -1,0 +1,162 @@
+"""smiles_converter=AUTO: which constructors build a SMILES, and what replaces a missing one.
+
+The measured rule (AUTO_BUILDER_1812, held-out, family-disjoint): no learned
+per-class router beats the best single constructor, but a fixed pair judged by
+WEDDELL does as well as the best single tool on the crystal isomer at a third
+of its time, and far better on the metal-ligand shell.  So AUTO is
+
+    MANTA2 + Molassembler build their full ensembles; WEDDELL picks;
+    among frames WEDDELL rates equal, MANTA2 comes first.
+
+With ``AUTO_THOROUGH=yes`` a coordination number of 7 or more, or a hapto
+ligand, adds rxembed when it is installed (CN7+ 20.0 -> 28.6 %, n = 54, at
+about 15x the time; not held-out validated, so it is opt-in).
+
+:func:`route_constructors` (also reachable as ``route``) is the one place that
+names the tools; :data:`RULE_TABLE_VERSION` changes with it.  It is not
+``delfin.ensemble_router.route``: that one picks a MANTA-internal class
+specialist and is off by default; this one picks whole constructors.  The
+fallback chain for a tool that is missing or fails on a molecule is
+:data:`FALLBACK_ORDER`; every substitution is logged by the caller
+(``delfin.workflows.constructor_funnel``) and recorded in the selection report.
+
+Imported only when ``smiles_converter=AUTO`` (or a test) asks for it.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+import sys
+from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence
+
+__all__ = [
+    "RULE_TABLE_VERSION", "PAIR", "TOOL_PREFERENCE", "FALLBACK_ORDER",
+    "route", "route_constructors", "smiles_features", "installed_tools", "substitute_for",
+]
+
+#: Version of the rule table in :func:`route_constructors`; bump it with any change there.
+RULE_TABLE_VERSION = "auto-2026-12-18"
+
+#: The measured pair, MANTA2 first: it is also the tie preference.
+PAIR = ("manta2", "molassembler")
+
+#: Among frames WEDDELL rates equal, the earlier tool here comes first.
+TOOL_PREFERENCE = ("manta2", "molassembler", "rxembed", "normal")
+
+#: What a tool that is missing or fails on a molecule hands over to, in order.
+FALLBACK_ORDER = ("molassembler", "manta2", "rxembed", "normal")
+
+#: Tools DELFIN always has: its own MANTA2 and the NORMAL converter.
+_ALWAYS = ("manta2", "normal")
+
+
+def smiles_features(smiles: str) -> Dict[str, object]:
+    """The SMILES-only features the rule reads: the largest coordination number
+    of any metal, and whether any metal binds two atoms that are bonded to each
+    other (a hapto ligand).  ``{'cn': None, 'hapto': False}`` when the SMILES
+    cannot be read or holds no metal."""
+    out: Dict[str, object] = {"cn": None, "hapto": False, "n_metals": 0}
+    try:
+        from rdkit import Chem
+        params = Chem.SmilesParserParams()
+        params.sanitize = False
+        params.removeHs = False
+        mol = Chem.MolFromSmiles(str(smiles or "").strip(), params)
+    except Exception:                               # noqa: BLE001
+        mol = None
+    if mol is None:
+        return out
+    from delfin.common.external_builders import _NON_METALS
+    metals = [a for a in mol.GetAtoms() if a.GetSymbol() not in _NON_METALS]
+    out["n_metals"] = len(metals)
+    best_cn = None
+    hapto = False
+    for metal in metals:
+        neighbours = [n.GetIdx() for n in metal.GetNeighbors()
+                      if n.GetSymbol() in _NON_METALS]
+        cn = len(neighbours)
+        best_cn = cn if best_cn is None else max(best_cn, cn)
+        for i, a in enumerate(neighbours):
+            for b in neighbours[i + 1:]:
+                if mol.GetBondBetweenAtoms(a, b) is not None:
+                    hapto = True
+    out["cn"] = best_cn
+    out["hapto"] = hapto
+    return out
+
+
+def _tool_is_installed(tool: str, environ: Optional[Mapping[str, str]] = None) -> bool:
+    if tool in _ALWAYS:
+        return True
+    try:
+        from delfin.common import external_builders as eb
+        info = eb.TOOLS[eb.tool_key(tool)]
+        python = eb.tool_python(tool, dict(environ) if environ is not None else None)
+    except Exception:                               # noqa: BLE001
+        return False
+    if python and python != sys.executable:
+        return os.access(python, os.X_OK)
+    return importlib.util.find_spec(info["module"]) is not None
+
+
+def installed_tools(tools: Iterable[str] = ("manta2", "molassembler", "rxembed", "normal"),
+                    environ: Optional[Mapping[str, str]] = None) -> List[str]:
+    """Which of *tools* this machine can build with."""
+    return [t for t in tools if _tool_is_installed(t, environ)]
+
+
+def route_constructors(smiles: str, installed: Sequence[str], thorough: bool = False,
+                       *, note: Optional[Callable[[str], None]] = None) -> List[str]:
+    """The constructors that build *smiles* under AUTO, MANTA2 first.
+
+    Every class: MANTA2 + Molassembler.  ``thorough`` and CN >= 7 or a hapto
+    ligand: rxembed as well, when installed.  A missing Molassembler is replaced
+    by rxembed when that is installed (MANTA2 alone otherwise); *note* receives
+    one sentence per substitution.
+    """
+    have = set(installed) | set(_ALWAYS)
+    tools: List[str] = []
+    for tool in PAIR:
+        if tool in have:
+            tools.append(tool)
+        elif note is not None:
+            note(f"{tool} is not installed")
+    if "molassembler" not in tools:
+        if "rxembed" in have:
+            tools.append("rxembed")
+            if note is not None:
+                note("molassembler is missing: rxembed builds in its place")
+        elif note is not None:
+            note("molassembler is missing and rxembed is not installed: MANTA2 builds alone")
+    if thorough and "rxembed" in have and "rxembed" not in tools:
+        feats = smiles_features(smiles)
+        cn = feats.get("cn")
+        if feats.get("hapto") or (isinstance(cn, int) and cn >= 7):
+            tools.append("rxembed")
+            if note is not None:
+                note(f"AUTO_THOROUGH: CN {cn}, hapto {bool(feats.get('hapto'))}: rxembed added")
+    return tools
+
+
+#: The name the design gives the entry ("auto" names
+#: ``delfin.common.auto_builder.route(smiles, installed, thorough=False)``).
+route = route_constructors
+
+
+def substitute_for(failed: str, planned: Sequence[str], installed: Sequence[str]) -> Optional[str]:
+    """The tool that takes over from *failed*, or ``None``.
+
+    The next tool after *failed* in :data:`FALLBACK_ORDER` that is installed
+    and not already planned.  NORMAL is not a substitute here: it is the last
+    resort only when no tool built anything (the caller decides that).
+    """
+    have = set(installed) | set(_ALWAYS)
+    order = list(FALLBACK_ORDER)
+    start = order.index(failed) + 1 if failed in order else 0
+    for tool in order[start:]:
+        if tool == "normal":
+            return None
+        if tool in have and tool not in planned:
+            return tool
+    return None

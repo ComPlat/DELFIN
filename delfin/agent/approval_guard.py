@@ -304,11 +304,14 @@ def answer_command(cmd: str) -> Optional[str]:
 _OPS_ACTS = frozenset({"send", "escalate", "pause"})
 #: The top-level subcommands that decide over another session.
 _TOP_ACTS = frozenset({"pause", "resume"})
-_OPERATOR_MODULE_RE = re.compile(r"\b(?:ops_interface|session_pause)\b")
-_OPERATOR_CALL_RE = re.compile(r"\b(?:send|escalate|pause|resume)\s*\(")
+_OPERATOR_MODULE_RE = re.compile(
+    r"\b(?:ops_interface|session_pause|audit_restart)\b")
+_OPERATOR_CALL_RE = re.compile(
+    r"\b(?:send|escalate|pause|resume|restart|cmd_restart)\s*\(")
 _CLI_MODULE_RE = re.compile(r"\bdelfin\.agent\.cli\b|\bdelfin\.agent\s+import\s+cli\b")
 _CLI_ACT_RE = re.compile(
-    r"\bops\b\W{0,8}(?:send|escalate|pause)\b|\bmain\s*\(\s*\[\W*(?:pause|resume)\b")
+    r"\bops\b\W{0,8}(?:send|escalate|pause)\b|\bmain\s*\(\s*\[\W*(?:pause|resume)\b"
+    r"|\baudit\b\W{0,8}restart\b")
 
 
 def _agent_args(words: list) -> Optional[list]:
@@ -359,6 +362,12 @@ def _acting_subcommand(args: list, xargs: bool) -> str:
             (len(rest) > 1 and rest[1] == "accept") or (len(rest) == 1
                                                         and xargs)):
         return "delfin-agent mcp-pins accept"
+    # Restarting the audit chain is the person's act (audit_restart): the
+    # agent-session marker can be unset on the command line, this cannot.
+    if rest[0] == "audit" and (
+            (len(rest) > 1 and rest[1] == "restart") or (len(rest) == 1
+                                                         and xargs)):
+        return "delfin-agent audit restart"
     return ""
 
 

@@ -59,7 +59,8 @@ def server(home):
     cfg = mcp_client._BUILTIN_SERVERS["delfin-tools"]
     srv = mcp_client.MCPServer(
         name="delfin-tools", command=cfg["command"], args=list(cfg["args"]),
-        env={"DELFIN_APPLICATIONS_DIR":
+        # The builtin entry's host grants, as the agent starts it.
+        env={**cfg["env"], "DELFIN_APPLICATIONS_DIR":
              str(home / ".delfin" / "applications")},
     )
     assert srv.initialize(), srv.last_error

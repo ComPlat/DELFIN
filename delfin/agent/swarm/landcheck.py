@@ -60,6 +60,15 @@ from .ui_proof import (PAGE_DRIVERS, UI_PATHS, UI_WORDS,  # noqa: F401
                        drives_a_page, findings as ui_findings, is_ui_path,
                        ui_claims)
 from .junit_cases import _file_of, cases, subtree_case  # noqa: F401  (re-exported)
+# The base-ref machinery (_operator_git, base_commit, refresh_base and the
+# new local_branch_tip / configured_remotes) lives in :mod:`.base_ref` --
+# extracted from this module, which sits at its size-budget ceiling.
+# Re-exported so every existing caller and test (``landcheck.refresh_base``,
+# ``landcheck.base_commit``, monkeypatching either name) keeps working
+# unchanged; ``landcheck.refresh_base IS base_ref.refresh_base``.
+from .base_ref import (  # noqa: F401  (re-exported for callers + tests)
+    _operator_git, base_commit, configured_remotes, local_branch_tip,
+    refresh_base)
 
 #: The request a member writes to ask the land stage for the duty. The whole
 #: content is one optional key: the selection is the stage's, not the member's.
@@ -672,93 +681,6 @@ def operator_repo(run: str, wt, *, strict: bool = False) -> Path:
         if repo:
             return Path(str(repo)).expanduser()
     return Path(wt)
-
-
-def _operator_git(args, repo, *, timeout: int = 120):
-    """git on the operator's repository, with no worktree's configuration.
-
-    ``GIT_DIR`` is the repository's COMMON directory, so git reads the
-    repository's own ``config`` (and the main worktree's ``config.worktree``)
-    and never a linked worktree's ``worktrees/<id>/config.worktree``. Measured
-    2026-12-06: a member that wrote ``url.<its own>.insteadOf <origin's url>``
-    into its ``config.worktree`` had the per-land fetch, run in its worktree,
-    fetch ITS "main" and fast-forward the shared ``refs/remotes/origin/main``
-    to the bundle's commit; the bundle then measured clean against itself.
-    """
-    from delfin.agent import safe_git
-    got = safe_git.run(["rev-parse", "--path-format=absolute", "--git-common-dir"],
-                       str(repo), timeout=timeout)
-    common = (got.stdout or "").strip() if got.returncode == 0 else ""
-    if not common:
-        said = " ".join((got.stderr or "").split())[:200]
-        return subprocess.CompletedProcess(
-            list(args), got.returncode or 1, "",
-            f"{repo} is not a git repository the harness can read ({said})")
-    return safe_git.run(list(args), common, timeout=timeout, env={"GIT_DIR": common})
-
-
-def refresh_base(repo, base: str = "origin/main", *, timeout: int = 120) -> dict:
-    """Bring ``base`` up to date with its remote, and say whether it worked.
-
-    Input: the OPERATOR's repository (:func:`operator_repo`, never a member's
-    worktree) and the ref to merge in (``origin/main``). Output: ``{"ok",
-    "ref", "remote", "before", "after", "sha", "why"}`` -- ``sha`` the commit
-    the base resolves to after the fetch (or as it stood, when the fetch
-    failed), which is what every later git call of the duty is handed.
-
-    ``origin/main`` is a remote-tracking ref: it names main as of the last
-    ``git fetch``, not as it is now. The wave fetches once when it starts
-    (``wave.refresh_harness``), so a lander that runs the next day compares
-    against an old base -- the stale-base comparison w62 was refused for, in
-    the very check meant to replace it. The ref is therefore fetched here,
-    per land, before it is merged: a ref copied by hand (a test, a bundle with
-    no remote) keeps its value and is reported as not refreshed, never as
-    current.
-
-    Only the remote's own refspec is fetched -- no ``--tags``, no refspec the
-    caller names -- and a failure to reach the remote is a RESULT, not an
-    exception: the merge still runs, on the ref as it stands, and
-    ``refreshed["ok"] is False`` says so. The fetch runs in the operator's
-    repository through :func:`_operator_git`, so no member's configuration
-    chooses where "main" comes from.
-    """
-    out = {"ok": False, "ref": base, "remote": "", "before": "", "after": "",
-           "sha": "", "why": ""}
-
-    def resolve() -> str:
-        return base_commit(repo, base)
-
-    out["before"] = resolve()
-    remote, _, branch = base.partition("/")
-    if not branch:
-        out["why"] = f"{base} names no remote-tracking branch to refresh"
-        out["sha"] = out["before"]
-        return out
-    out["remote"] = remote
-    r = _operator_git(["fetch", "--quiet", "--no-tags", remote,
-                       f"refs/heads/{branch}:refs/remotes/{base}"], repo, timeout=timeout)
-    if r.returncode != 0:
-        said = " ".join(((r.stderr or "") or (r.stdout or "")).split())[:200]
-        out["why"] = (f"the base could not be refreshed from {remote}"
-                      + (f" ({said})" if said else "")
-                      + "; it is the ref as of the last fetch")
-        out["after"] = out["sha"] = out["before"]
-        return out
-    out["after"] = out["sha"] = resolve()
-    out["ok"] = bool(out["after"])
-    if not out["ok"]:
-        out["why"] = f"{remote} answered but {base} still does not resolve"
-    return out
-
-
-def base_commit(repo, base: str) -> str:
-    """The commit ``base`` names in the operator's repository, or ``""``.
-
-    As of the last fetch -- nothing is fetched here. Through
-    :func:`_operator_git`, so no worktree's configuration decides it.
-    """
-    got = _operator_git(["rev-parse", "--verify", "-q", f"{base}^{{commit}}"], repo)
-    return (got.stdout or "").strip() if got.returncode == 0 else ""
 
 
 def merged_tree(wt, base: str = "origin/main", rev: str = "HEAD", *,
