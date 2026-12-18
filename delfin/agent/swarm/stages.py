@@ -51,7 +51,7 @@ import time
 from pathlib import Path
 from pathlib import PurePosixPath
 
-from . import landcheck, realrun, wave
+from . import gitrefs, landcheck, realrun, wave
 
 MAX_PARALLEL_RUNS = 6
 #: A member whose session ended on an endpoint error (a 503, a quota, a
@@ -1124,10 +1124,10 @@ def _arm_commits(run: str, task: dict, state: dict) -> list[dict]:
         a = (state.get("agents") or {}).get(otid)
         if not a:
             continue
-        base = str((a.get("task") or {}).get("base") or "origin/main")
+        base = str((a.get("task") or {}).get("base") or gitrefs.DEFAULT_BASE)
         try:
-            n = int(wave._git(repo, "rev-list", "--count", f"{base}..{a['branch']}") or 0)
-        except (subprocess.CalledProcessError, OSError, ValueError):
+            n = gitrefs.count_ahead(wave._git, repo, base, a["branch"])
+        except gitrefs.GIT_ERRORS:
             n = 0
         out.append({"id": otid, "branch": a["branch"], "commits": n})
     return out
@@ -1186,9 +1186,10 @@ def _integrator_empty(run: str, task: dict, a: dict, wt: Path) -> dict | None:
     state = wave.load_state(run)
     repo = Path(state.get("repo") or ".")
     try:
-        own = int(wave._git(repo, "rev-list", "--count",
-                            f"{task.get('base') or 'origin/main'}..{a['branch']}") or 0)
-    except (subprocess.CalledProcessError, OSError, ValueError):
+        own = gitrefs.count_ahead(wave._git, repo,
+                                  str(task.get("base") or gitrefs.DEFAULT_BASE),
+                                  a["branch"])
+    except gitrefs.GIT_ERRORS:
         own = 0
     arms = _arm_commits(run, task, state)
     ahead = [x for x in arms if x["commits"]]
