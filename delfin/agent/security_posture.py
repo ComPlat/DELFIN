@@ -67,6 +67,7 @@ chain is read only when the log is small (``_CHAIN_SCAN_LIMIT``).
 from __future__ import annotations
 
 import os
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Optional
@@ -156,6 +157,11 @@ _CHAIN_SCAN_LIMIT = 4_000_000
 
 #: At most this many chain problems are listed; the total is always printed.
 _PROBLEMS_SHOWN = 2
+
+#: Pause before the one retry of a verify whose lock was busy. The reader's
+#: own wait is ``audit_snapshot.READ_LOCK_TIMEOUT_S``; this only separates
+#: the two attempts.
+_BUSY_RETRY_S = 0.2
 
 
 @dataclass(frozen=True)
@@ -332,7 +338,7 @@ def _audit_log() -> Layer:
         # this is the import or the interpreter): fall through to the full
         # read, whose own failure is reported below.
     try:
-        report = audit_log.verify(path)
+        report = _verify(path, bounded=False)
     except Exception as exc:                     # noqa: BLE001
         # F9: an exception from verify() left the chain unread, and
         # reporting "active" here let an unattended start run with its
@@ -355,14 +361,29 @@ def _bounded_report(path: Path) -> Optional[dict]:
     same answer, but the reason would be lost.
     """
     try:
-        from . import audit_log
-        return audit_log.verify(path, bounded=True)
+        return _verify(path, bounded=True)
     except Exception:                            # noqa: BLE001
         # None (not {}) so the caller falls through to the full verify and
         # whatever it says, rather than reading this as "verified, no
         # problems" -- the full verify's own failure is UNAVAILABLE.
         # best-effort: a start is refused there, so this cannot let one through.
         return None
+
+
+def _verify(path: Path, *, bounded: bool) -> dict:
+    """``audit_log.verify``, retried ONCE when the log's lock was busy.
+
+    Busy means another process held the lock past the reader's deadline, so
+    nothing was read: one retry lets an append in flight finish. A second
+    busy stays busy, and ``_chain_layer`` refuses it with its own reason.
+    """
+    from . import audit_log
+    kw = {"bounded": True} if bounded else {}
+    report = audit_log.verify(path, **kw)
+    if report.get("busy"):
+        time.sleep(_BUSY_RETRY_S)
+        report = audit_log.verify(path, **kw)
+    return report
 
 
 def _chain_layer(where: str, report: dict, *, bounded: bool) -> Layer:
@@ -375,6 +396,15 @@ def _chain_layer(where: str, report: dict, *, bounded: bool) -> Layer:
     problems = list(report.get("problems") or [])
     records = int(report.get("records") or 0)
     since = int(report.get("verified_from") or 0)
+    if report.get("busy"):
+        # UNAVAILABLE, not TAMPERED: the lock was held on both attempts, so
+        # nothing was read and nothing was found. Still refused: an
+        # unattended start does not run on a chain nobody could check.
+        return Layer("audit_log", "audit log", UNAVAILABLE,
+                     f"{where} is writable; the chain is BUSY, not verified "
+                     "-- its lock was held by another process on both "
+                     "attempts. This is not evidence of an edit; "
+                     "`delfin-agent audit verify` reads it again")
     if problems:
         shown = "; ".join(
             f"line {p.get('line')}: {p.get('kind')}" for p in problems[:_PROBLEMS_SHOWN])
