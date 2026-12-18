@@ -168,6 +168,10 @@ FORBIDDEN_PATH_RE = re.compile(
     r"delfin/weddell/.*\.csd\.(tsv|json|py|txt)$|"
     r"delfin/weddell/calibration/(csd|local|private)/|"
     r"delfin/weddell/.*_csd_(prior|bands|floor|landscape|tables?)|"
+    # A crystal-tables folder (docs/crystal_tables.md) holds CSD-derived
+    # tables of a licence holder: never in the repository, wherever it lands
+    # (crystal_tables/, my_crystal_tables/, crystal_tables_v2/, .delfin/).
+    r"(^|/)([A-Za-z0-9_.-]*_)?crystal_tables(_[A-Za-z0-9_.-]*)?/|(^|/)\.delfin/|"
     r"\.(gbw|hess|engrad)$"          # ORCA binary/vector artifacts (EULA DATA)
     r")",
     re.IGNORECASE,
@@ -209,6 +213,10 @@ MARKER_SCAN_LINES = 60
 CALIBRATION_NON_TABLE_RE = re.compile(
     r"^delfin/weddell/calibration/(README\.md|CHECKSUMS(\.tsv)?|__init__\.py|cod/.*)$"
 )
+# The shipped tables of the crystal-tables package (the COD ranking table) are
+# read the same way: a provenance marker is required (fail closed) and it must
+# not name the CSD.
+CRYSTAL_TABLES_DATA_RE = re.compile(r"^delfin/crystaltables/data/.*\.(tsv|json|csv|py)$")
 
 ALLOW_COMMENT = "license-guard: allow"
 
@@ -351,8 +359,10 @@ def check_path(relpath: str) -> str | None:
 
 
 def is_calibration_table(relpath: str) -> bool:
-    """A Weddell data table whose provenance marker the guard reads."""
+    """A Weddell data table (or a shipped crystal table) whose provenance marker the guard reads."""
     rel = relpath.replace(os.sep, "/")
+    if CRYSTAL_TABLES_DATA_RE.match(rel):
+        return True
     if not rel.startswith("delfin/weddell/"):
         return False
     if CALIBRATION_NON_TABLE_RE.match(rel):
@@ -378,7 +388,7 @@ def check_calibration_table(relpath: str, text: str) -> str | None:
     src = read_marker(text)
     if src is not None and CSD_SOURCE_RE.search(src):
         return f"calibration table derived from the CSD (marker 'source: {src}'): '{relpath}'"
-    in_shipped = relpath.startswith(CALIBRATION_DIR)
+    in_shipped = relpath.startswith(CALIBRATION_DIR) or bool(CRYSTAL_TABLES_DATA_RE.match(relpath))
     if in_shipped or not relpath.endswith(".py"):
         head = "\n".join(text.splitlines()[:MARKER_SCAN_LINES])
         hit = LEGACY_CSD_HEADER_RE.search(head)
