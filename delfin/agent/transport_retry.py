@@ -253,13 +253,13 @@ _MODEL_UNAVAILABLE_PHRASES = (
     "is temporarily unavailable",
     "is currently unavailable",
     "is temporarily down",
-    "is not available",
+    "is not available"
 )
 
 _CONTEXT_LENGTH_HINTS = (
     "context_length_exceeded", "context length exceeded",
     "maximum context length", "reduce the length", "too many tokens",
-    "exceeds the maximum", "prompt is too long", "input is too long",
+    "exceeds the maximum", "prompt is too long", "input is too long"
 )
 
 def _is_context_length_error(exc: Exception) -> bool:

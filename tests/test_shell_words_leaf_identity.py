@@ -191,3 +191,111 @@ def test_the_moved_arithmetic_still_answers_when_now_is_not_given():
     assert got is not None, (
         "the quota reset answered None with the default now=None in the leaf")
     assert got[1:] == (1, 2), got
+
+
+def _retry_after_exc(headers=None):
+    class _E(Exception):
+        def __init__(self):
+            self.response = type("_Response", (), {"headers": headers})()
+    return _E()
+
+
+def test_the_stated_wait_is_capped_and_a_quota_is_not():
+    """The Retry-After ceiling and the quota 429 reset, boundary included.
+
+    Each line below is one decision of the moved arithmetic: a wait at the
+    ceiling is sleepable, one second over it is not, and an hour-quota reset
+    is clamped to the window's edge.
+    """
+    import delfin.agent.transport_retry as R
+
+    now = 1445400000.0
+    assert R._retry_after_stated_seconds(
+        _retry_after_exc({"retry-after": "10"}), now=now) == 10.0
+    assert R._retry_after_seconds(
+        _retry_after_exc({"retry-after": "300"}), now=now) == 300.0, (
+        "a wait exactly at the ceiling must stay sleepable")
+    assert R._retry_after_seconds(
+        _retry_after_exc({"retry-after": "301"}), now=now) is None
+    assert R._retry_after_outlasts_patience(
+        _retry_after_exc({"retry-after": "301"}), now=now) == 301.0
+    assert R._retry_after_outlasts_patience(
+        _retry_after_exc({"retry-after": "10"}), now=now) is None
+    assert R._retry_after_outlasts_patience(
+        _retry_after_exc({"retry-after": "300"}), now=now) is None, (
+        "a wait exactly at the ceiling is slept, not called outlasting")
+
+
+def test_an_http_date_is_shifted_by_its_own_zone_and_read_as_utc_when_naive():
+    """An aware HTTP-date carries its offset; a naive one is UTC.
+
+    RFC 9110 dates are UTC. Python's parsedate_to_datetime leaves a -0000
+    date naive, and the function gives that UTC rather than the box's zone.
+    """
+    import delfin.agent.transport_retry as R
+
+    now = 1445400000.0
+    aware = R._retry_after_stated_seconds(
+        _retry_after_exc({"retry-after": "Wed, 21 Oct 2015 07:28:00 +0200"}),
+        now=now)
+    assert aware == 5280.0, aware
+    naive = R._retry_after_stated_seconds(
+        _retry_after_exc({"retry-after": "Wed, 21 Oct 2015 07:28:00"}), now=now)
+    assert naive == 12480.0, naive
+
+
+def test_the_quota_reset_reads_both_spellings_and_clamps_to_the_window():
+    import delfin.agent.transport_retry as R
+
+    now = 1445400000.0
+    rel = R._quota_429_reset(
+        "hourly token quota exceeded: 1/2; resets in 30s", now=now)
+    assert rel == (now + 30, 1, 2), rel
+    par = R._quota_429_reset(
+        "hourly token quota exceeded: 1/2; Resets at 22:00 (in 30s)", now=now)
+    assert par == (now + 30, 1, 2), par
+    far = R._quota_429_reset(
+        "hourly token quota exceeded: 1/2; quota resets at 2099-01-01 00:00 UTC",
+        now=now)
+    assert far == (now + R._QUOTA_RESET_MAX_S, 1, 2), far
+    # The absolute instant wins over a relative one in the same body.
+    both = R._quota_429_reset(
+        "hourly token quota exceeded: 1/2; quota resets at 2099-01-01 00:00 "
+        "UTC (in 30s)", now=now)
+    assert both == (now + R._QUOTA_RESET_MAX_S, 1, 2), both
+    assert R._quota_429_reset("not a quota body", now=now) is None
+
+
+def test_the_transient_ladder_matches_its_documented_schedule(monkeypatch):
+    import random
+    import delfin.agent.transport_retry as R
+
+    monkeypatch.setenv("DELFIN_STREAM_RETRY_DELAY_SCALE", "1")
+    monkeypatch.setattr(random, "uniform", lambda a, b: 1.0)
+    assert R._transient_retry_delay(3) == 6.0
+    assert R._transient_retry_delay(7) == 240.0, (
+        "a long outage backs off to the 240 s ceiling")
+    # Jitter starts at attempt 4: the first three are fixed short waits.
+    monkeypatch.setattr(random, "uniform", lambda a, b: 0.5)
+    assert R._transient_retry_delay(3) == 6.0, (
+        "attempt 3 is not jittered")
+    assert R._transient_retry_delay(4) == 15.0
+
+
+def test_the_context_and_unavailable_predicates_read_every_phrase():
+    import delfin.agent.transport_retry as R
+    import delfin.agent.api_client as A
+
+    assert R._is_context_length_error(RuntimeError("prompt is too long"))
+    assert R._is_context_length_error(RuntimeError("input is too long")), (
+        "the last context-length hint is still in the tuple")
+    assert not R._is_context_length_error(RuntimeError("invalid api key"))
+    class _E(Exception):
+        status_code = 400
+        def __init__(self, phrase):
+            super().__init__(f"Model 'x' {phrase}")
+
+    for phrase in R._MODEL_UNAVAILABLE_PHRASES:
+        assert A._is_model_unavailable_error(_E(phrase)), phrase
+    assert A._is_model_unavailable_error(_E("is not available")), (
+        "the last unavailable phrase is still in the tuple")
