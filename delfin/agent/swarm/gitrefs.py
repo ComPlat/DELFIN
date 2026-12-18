@@ -36,9 +36,9 @@ self-paths. Their routing is the tracked fixture
 
 Prior art: ``dashboard.branch_list.ahead_of_base`` (same range, panel-owned),
 ``wave._git`` (the swarm's safe_git wrapper -- it keeps the ``cwd``/``env``
-handling its own callers read through, so it is passed IN by them rather than
-built here), ``launch._git`` and ``job._git`` (member-launch and job paths, not
-count readers).
+handling its own callers read through, so it is passed IN as the runner rather
+than built here), ``launch._git`` and ``job._git`` (member-launch and job
+paths, not count readers).
 """
 from __future__ import annotations
 
@@ -59,20 +59,7 @@ GitRunner = Callable[..., str]
 DEFAULT_BASE = "origin/main"
 
 
-def _safe_git() -> GitRunner:
-    """The module's own runner: ``safe_git.check_output`` in the runner shape.
-
-    ``safe_git.check_output(args, cwd)`` takes the argv as a list and the
-    repository as ``cwd``; a git runner here is ``(repo, *args) -> str``, the
-    ``wave._git`` shape. This adapter is what turns one into the other, with
-    the same ``cwd=repo`` the inline ``wave._git(repo, ...)`` spellings the
-    callers had -- so a count always asks the repository it was given.
-    """
-    from delfin.agent import safe_git
-    return lambda repo, *args: safe_git.check_output(list(args), str(repo)).strip()
-
-
-def count_ahead(git: GitRunner | None, repo: Union[Path, str], base: str,
+def count_ahead(git: GitRunner, repo: Union[Path, str], base: str,
                 ref: str) -> int:
     """How many commits *ref* carries that *base* does not.
 
@@ -81,16 +68,16 @@ def count_ahead(git: GitRunner | None, repo: Union[Path, str], base: str,
     commits and never the base's.
 
     *git* is the runner to use (``wave._git`` where the caller needs its
-    ``cwd``/``env`` handling); ``None`` means the module's own safe_git
-    adapter, which asks the repository passed as *repo* (``cwd=repo``, the
-    same as the inline spellings). It is a parameter rather than a module-level
-    import so a test can replace the reading once and watch every caller's
-    result move -- which is what proves a caller goes through here.
+    ``cwd``/``env`` handling). There is no default runner: ``wave._git`` is the
+    swarm's one safe_git wrapper, and a second adapter here was a second body
+    of the same read (removed in the final review). It is a parameter rather
+    than a module-level import so a test can replace the reading once and watch
+    every caller's result move -- which is what proves a caller goes through
+    here.
 
     A failure stays a failure: this returns no default. Empty output (a runner
     that answered ``""``) is read as ``0`` via the ``int(out or 0)`` pattern the
     inline spellings used, which maps only a FALSY answer to zero -- whitespace
     or non-integer text still raises ``ValueError``, exactly as it did inline.
     """
-    return int((git or _safe_git())(repo, "rev-list", "--count",
-                                    f"{base}..{ref}") or 0)
+    return int(git(repo, "rev-list", "--count", f"{base}..{ref}") or 0)

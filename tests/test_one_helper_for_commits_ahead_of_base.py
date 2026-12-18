@@ -138,21 +138,20 @@ def test_the_error_tuple_names_every_case_the_callers_caught():
     assert isinstance(exc.value, gitrefs.GIT_ERRORS)
 
 
-def test_the_default_runner_asks_the_repository_it_was_given(tmp_path):
-    """``git=None`` is the module's own safe_git adapter, against real git.
+def test_the_wave_runner_asks_the_repository_it_was_given(tmp_path):
+    """``wave._git`` is the runner every caller passes, against real git.
 
-    RED before the fix: the default runner passed four positionals to
-    ``safe_git.check_output(args, cwd)``, so every ``count_ahead(None, ...)``
-    call -- exactly how the shipped rvc patch routes ``stages._arm_commits``
-    and ``stages._integrator_empty`` -- raised a TypeError that is not in
-    GIT_ERRORS. No contract test drove the default runner, so the suite was
-    green while it shipped.
+    The helper takes its runner as a parameter and has no default: ``wave._git``
+    is the swarm's one safe_git wrapper (the module's own adapter was a second
+    body of the same read and was removed in the final review). Every caller --
+    ``final_guard.branch_commits`` and the patch's four ``wave.py`` /
+    ``stages.py`` sites -- passes ``wave._git``.
 
     The repository passed as ``repo`` is the repository the count is asked of:
-    the inline ``wave._git(repo, ...)`` spellings set ``cwd=repo``. A ref that
-    does not resolve raises CalledProcessError (in GIT_ERRORS), never a number.
+    ``wave._git`` sets ``cwd=repo``. A ref that does not resolve raises
+    CalledProcessError (in GIT_ERRORS), never a number.
     """
-    from delfin.agent.swarm import gitrefs
+    from delfin.agent.swarm import gitrefs, wave
 
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -172,9 +171,9 @@ def test_the_default_runner_asks_the_repository_it_was_given(tmp_path):
     git("commit", "-qam", "two")
     git("checkout", "-q", "main")
 
-    assert gitrefs.count_ahead(None, repo, "main", "wave/r/a1") == 1
+    assert gitrefs.count_ahead(wave._git, repo, "main", "wave/r/a1") == 1
     with pytest.raises(subprocess.CalledProcessError) as exc:
-        gitrefs.count_ahead(None, repo, "main", "no/such/ref")
+        gitrefs.count_ahead(wave._git, repo, "main", "no/such/ref")
     assert isinstance(exc.value, gitrefs.GIT_ERRORS)
 
 
