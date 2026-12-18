@@ -70,6 +70,12 @@ worktree and branch, started as soon as what it waits for has ended.
    member's PR.md, commits and real runs; `resume --note` steers it.
 4. `delfin-agent swarm wave emergency-stop "why"` stops every member and
    holds until a person runs `clear-stop`.
+   A model the tick held after a mass failure stays held an hour past its
+   LAST failure; once you have fixed the cause (a new key, verified) lift
+   it with `delfin-agent swarm wave release-hold MODEL --reason "..."` -
+   the only door that survives the running tick (a hand-edit of
+   `.guard.json` is overwritten by its next save). A model that fails
+   AGAIN after the release is held again on its own.
 5. `delfin-agent swarm wave mcp` serves all of it over MCP (`wave_start`,
    `wave_watch`, `wave_review`, ...), for an orchestrator that is itself
    an agent.

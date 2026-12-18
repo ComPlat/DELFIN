@@ -170,6 +170,10 @@ def h_clear_stop() -> str:
     return _answer(guard.clear_stop)
 
 
+def h_release_hold(model: str, reason: str) -> str:
+    return _answer(guard.release_hold, model, reason)
+
+
 def h_review(run: str, member: str) -> str:
     """What a member produced: its write-up, its commits and diff size
     against its base, how its last session ended, its real runs."""
@@ -286,6 +290,8 @@ def h_land_test(run: str, member: str, base: str = "origin/main") -> str:
     the phase's wall-clock seconds recorded into the run's event log."""
     def duty():
         from . import land, wave
+        if wave.land_closed(run):
+            raise wave.WaveError(f"{run} is closed (zz-land.closed): never measured again")
         st = wave.load_state(run)
         a = (st.get("agents") or {}).get(member)
         if not a:
@@ -421,6 +427,11 @@ def run_server(argv: list[str] | None = None) -> None:
     def wave_clear_stop() -> str:
         """Lift an emergency stop; members the host guard stopped are queued to resume. A person's decision: do not call it on your own."""
         return h_clear_stop()
+
+    @mcp.tool()
+    def wave_release_hold(model: str, reason: str) -> str:
+        """Lift one model's hold after a person fixed its cause (a new key, verified). A person's decision: do not call it on your own."""
+        return h_release_hold(model, reason)
 
     @mcp.tool()
     def wave_friction(runs: list | None = None, top: int = 30) -> str:
