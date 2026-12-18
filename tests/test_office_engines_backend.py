@@ -83,10 +83,24 @@ def test_engine_binary_is_never_taken_from_path(tmp_path, monkeypatch):
 
 
 def test_pinned_engine_renders_a_page(env):
-    """Engine detected -> the render path is used, through the cage."""
+    """Engine detected -> the render path is used, through the cage.
+
+    The fake only answers a CORRECT call: the CLI counts pages from 1, so
+    page_index 0 must arrive as ``--page 1`` and the caller's dpi as
+    ``--dpi 150``. An off-by-one or dropped-flag mutant gets exit 1 and no
+    PNG, which this test reads as the fallback — so it fails, loudly.
+    """
     _fake_engine(env / "pdfcraft", "pdfcraft-cli", "pdfcraft-cli 0.23.2",
-                 'shift; out=page.png; while [ $# -gt 0 ]; do '
-                 '[ "$1" = "--out" ] && out="$2"; shift; done; '
+                 'out=page.png; [ "$1" = "render" ] || exit 1; shift; '
+                 'seen_page=0; seen_dpi=0; '
+                 'while [ $# -gt 0 ]; do '
+                 '[ "$1" = "--out" ] && out="$2"; '
+                 '[ "$1" = "--page" ] && { seen_page=1; '
+                 '[ "$2" = "1" ] || exit 1; }; '
+                 '[ "$1" = "--dpi" ] && { seen_dpi=1; '
+                 '[ "$2" = "150" ] || exit 1; }; '
+                 'shift; done; '
+                 '[ "$seen_page" = 1 ] && [ "$seen_dpi" = 1 ] || exit 1; '
                  'printf \'\\211PNG\\r\\n\\032\\n fake-page\' > "$out"')
     pdf = env.parent / "doc.pdf"
     pdf.write_bytes(b"%PDF-1.4 not really but the fake does not parse\n%%EOF")
