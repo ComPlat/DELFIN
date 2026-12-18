@@ -115,10 +115,15 @@ def test_the_fake_external_agent_grades_exactly_like_the_delfin_path(
         # The runner staged the graded text in the workspace; that IS
         # the transcript the arm was scored on.
         raw_text = (ws_ext / "ARMS_TRANSCRIPT").read_text(encoding="utf-8")
+        # The twin's fake-agent child resolves ~/.delfin sinks like every
+        # other suite child: remap HOME/scratch through child_env, then add
+        # the arm contract variables it reads.
+        from conftest import child_env
+        env = child_env(tmp_path)
+        env.update(DELFIN_BENCH_ARM_TASK_ID=task.id,
+                   DELFIN_BENCH_ARM_WORKSPACE=str(ws_dlf))
         subprocess.run(
-            [sys.executable, str(FAKE_AGENT)], cwd=str(ws_dlf),
-            env={"DELFIN_BENCH_ARM_TASK_ID": task.id,
-                 "DELFIN_BENCH_ARM_WORKSPACE": str(ws_dlf)},
+            [sys.executable, str(FAKE_AGENT)], cwd=str(ws_dlf), env=env,
             capture_output=True, check=True)
         traj = trajectory_from_run(
             {"text": raw_text, "tool_calls": [], "input_tokens": 0,
