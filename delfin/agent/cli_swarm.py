@@ -966,6 +966,10 @@ def _cmd_land_test(args: argparse.Namespace, land) -> int:
     runs the old duty alone (for a report of the consuming tests only).
     """
     from .swarm import wave
+    if wave.land_closed(args.run):
+        print(f"ERROR: {args.run} is closed (zz-land.closed): never measured "
+              "again", file=sys.stderr)
+        return 1
     try:
         st = wave.load_state(args.run)
     except Exception as exc:
