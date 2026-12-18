@@ -442,23 +442,3 @@ def test_no_history_fails_closed():
                               (frozen_records(), [])):
         with pytest.raises(AssertionError, match="no frozen release record"):
             check_protocol_history(records, releases, live)
-
-
-def test_the_committed_tui_types_match_the_live_protocol():
-    """``tui/src/protocol/generated.ts`` carries every name the schema has.
-
-    The TUI's types are GENERATED from ``json_schema()``; the generated file
-    is committed, so it can go stale. CI's tui job runs the bun-side check;
-    this half needs only Python, so the guarantee binds to DELFIN alone and
-    runs on any machine.
-    """
-    generated = (REPO / "tui" / "src" / "protocol" / "generated.ts").read_text(
-        encoding="utf-8")
-    schema = protocol.json_schema()
-    for family in ("requests", "results", "events"):
-        for name in schema[family]:
-            assert f'"{name}"' in generated or f"'{name}'" in generated, (
-                f"tui/src/protocol/generated.ts does not mention {family} "
-                f"type {name!r}: the committed types are stale against "
-                "delfin.agent.service.protocol — regenerate with "
-                "bun scripts/gen-protocol.ts (inside tui/)")
