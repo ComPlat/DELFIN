@@ -10,8 +10,9 @@ produced by a script this file writes.
 
 RED ON THE BASE: this file is new — on ``origin/main`` the import of
 ``delfin.dashboard.office_engines`` fails (there is nothing to import),
-which is the failure it names. ``test_control_formula_results_shape`` is
-the control: it passes on both trees.
+which is the failure it names. The control that passes on BOTH trees is
+in ``tests/test_office_engines_control.py`` (it must not import this
+module, so it lives apart from it).
 """
 
 from __future__ import annotations
@@ -24,13 +25,6 @@ from pathlib import Path
 import pytest
 
 from delfin.dashboard import office_engines as oe
-from delfin.dashboard import spreadsheet_view as _sheet
-
-
-def test_control_formula_results_shape():
-    """Control (green on the base and the branch): FormulaResults defaults."""
-    empty = _sheet.FormulaResults()
-    assert empty.values == {} and empty.note == ""
 
 
 @pytest.fixture
