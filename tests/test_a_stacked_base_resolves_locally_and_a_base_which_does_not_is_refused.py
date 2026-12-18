@@ -219,6 +219,7 @@ def test_origin_main_still_resolves_and_fetches(repo):
     assert refreshed["remote"] == "origin", refreshed
     assert refreshed["before"] == stale, refreshed
     assert refreshed["sha"] == new_tip, refreshed
+    assert refreshed["why"] == "", refreshed
 
 
 def test_an_unknown_base_is_refused_in_plain_words_not_gits_error(repo):
