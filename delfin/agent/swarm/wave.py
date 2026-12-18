@@ -204,6 +204,19 @@ def _state_path(run: str) -> Path:
     return run_dir(run) / "state.json"
 
 
+def land_closed(run: str) -> bool:
+    """Whether a person closed the run's land stage (``zz-land.closed``).
+
+    Measured 2026-12-17: a run whose marker was written got a NEW land duty
+    14 minutes later -- 70 min of CPU spent measuring a run nobody will
+    land. One predicate for every measure route: the stage gate
+    (``stages._land_test_wanted``) and both re-measure verbs
+    (``swarm wave land-test``, MCP ``wave_land_test``) ask it, so a closed
+    run is never measured again. A run name that cannot name a directory
+    has no marker; the callers' own state load raises for it."""
+    return (run_dir(run) / "zz-land.closed").exists()
+
+
 def load_state(run: str) -> dict:
     try:
         return json.loads(_state_path(run).read_text())

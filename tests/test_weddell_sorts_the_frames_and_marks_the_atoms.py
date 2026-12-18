@@ -74,10 +74,10 @@ def test_the_row_appears_with_a_structure_and_the_ensemble_part_with_an_ensemble
     assert part.weddell_check_row.layout.display == "none"
     coords.value = WATER
     assert part.weddell_check_row.layout.display == ""
-    assert part.weddell_ensemble_part.layout.display == "none"
+    assert part.weddell_sort_button.layout.display == "none"
     state["isomers"] = [(_rows(0.0), 3, "a"), (_rows(1.0), 3, "b")]
     coords.value = WATER + "\n"
-    assert part.weddell_ensemble_part.layout.display == ""
+    assert part.weddell_sort_button.layout.display == ""
 
 
 def test_sort_frames_puts_the_most_realistic_first(monkeypatch):
