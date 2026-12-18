@@ -734,6 +734,11 @@ install_packmol() {
     warn "  Install manually: conda install -c conda-forge packmol"
     if [ -x "${env_dir}/bin/packmol" ]; then
       warn "the installed environment ${env_dir} is kept as it was"
+      # An update (FORCE_REINSTALL=1) that could not run installed nothing;
+      # the kept environment is not a successful update.
+      if [ "${FORCE_REINSTALL}" = "1" ]; then
+        PACKMOL_FAILED=1
+      fi
       return 0
     fi
     PACKMOL_FAILED=1

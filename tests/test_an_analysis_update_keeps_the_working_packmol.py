@@ -106,6 +106,44 @@ def test_an_offline_update_keeps_the_working_packmol_environment(tmp_path):
     assert "kept as it was" in said, said
 
 
+def test_an_update_with_no_micromamba_keeps_the_env_and_fails(tmp_path):
+    """An update that cannot find micromamba installed nothing: exit non-zero.
+
+    The script is copied into a directory of its own so no fetcher sits
+    beside it: ``find_micromamba`` gives up at once and no download is tried.
+    """
+    isolated = tmp_path / "isolated"
+    isolated.mkdir()
+    script = isolated / "install_analysis_tools.sh"
+    script.write_text(SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
+    root = tmp_path / "analysis_tools"
+    root.mkdir()
+    env_dir = _working_env(root)
+    fake = tmp_path / "fakebin"
+    fake.mkdir()
+    venv = tmp_path / "venv"
+    if not (venv / "bin" / "python").exists():
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+    env = {
+        "PATH": os.pathsep.join([str(fake), "/usr/bin", "/bin"]),
+        "HOME": str(tmp_path),
+        "DELFIN_PYTHON": str(venv / "bin" / "python"),
+        "DELFIN_ANALYSIS_TOOLS_ROOT": str(root),
+        "MAMBA_EXE": str(fake / "no-such-micromamba"),
+        "INSTALL_PACKMOL": "1",
+        "FORCE_REINSTALL": "1",
+        **SWITCHES,
+    }
+    done = subprocess.run(["bash", str(script)], capture_output=True, text=True,
+                          timeout=180, env=env, cwd=str(root))
+
+    said = done.stdout + done.stderr
+    assert "kept as it was" in said, said
+    assert (env_dir / "old-env").read_text() == "the working environment\n", said
+    assert done.returncode != 0, (
+        "an update that found no micromamba and installed nothing must not report success\n" + said)
+
+
 def test_a_successful_update_builds_beside_and_swaps_in(tmp_path):
     """Control: with a micromamba that works, the update succeeds and swaps in.
 
