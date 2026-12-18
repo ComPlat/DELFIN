@@ -27,6 +27,21 @@ import pytest
 from delfin.agent import workflow_builder as wb
 from delfin.config import parse_control_text, validate_control_text
 
+
+@pytest.fixture(autouse=True)
+def _no_dns_lookup(monkeypatch):
+    """Stop build_workflow's site-profile lookup from resolving a hostname.
+
+    ``cluster_efficiency.advise`` -> ``slurm_submit.detect_site_profile`` calls
+    the uncached ``socket.getfqdn()`` once per step; under a no-network run
+    that lookup blocks. The tests here assert the drafted CONTROL, not the
+    host's name, so the lookup is answered from the environment instead.
+    """
+    import socket
+
+    monkeypatch.setattr(socket, "getfqdn", lambda *a, **k: "")
+
+
 # ---------------------------------------------------------------------------
 # 1. The expert corpus.
 # ---------------------------------------------------------------------------
