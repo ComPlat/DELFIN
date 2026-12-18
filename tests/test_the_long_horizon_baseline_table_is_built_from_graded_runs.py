@@ -234,6 +234,23 @@ def test_a_missing_runs_directory_is_refused_with_exit_two(
     assert str(missing) in out.err
 
 
+def test_a_metric_with_no_value_renders_as_na(redirected_store, tmp_path,
+                                               capsys):
+    """A metric the run never attested (recall_late is derived from facts
+    the transcript does not carry) must render as 'n/a' in its cell, never
+    as the word 'None' or a zero."""
+    from delfin.agent.longhorizon import baseline
+    runs_root = _runs_dir(tmp_path, [(EASY, {})] * 3)
+    rc = baseline.main([str(runs_root)])
+    assert rc == 0
+    table = capsys.readouterr().out
+    lines = [ln for ln in table.splitlines() if ln.startswith("|")]
+    header = [c.strip() for c in lines[0].strip("|").split("|")]
+    cells = [c.strip() for c in lines[-1].strip("|").split("|")]
+    col = header.index("recall_late")
+    assert cells[col] == "n/a", f"a None metric rendered as {cells[col]!r}"
+
+
 def test_two_repeats_do_not_make_a_row(redirected_store, tmp_path, capsys):
     """The docs' adoption rule needs 3 repeats; 2 usable runs must NOT
     become a row — exit 1, the table stays _pending_, and the skip names
