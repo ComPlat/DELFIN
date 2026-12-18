@@ -40,10 +40,7 @@ from delfin.agent.memory_store import (
     _jaccard,
     _merge_similarity_threshold,
 )
-from delfin.agent.memory_contradiction import (
-    contradiction_pairs,
-    opposes,
-)
+from delfin.agent.memory_contradiction import contradiction_pairs
 from delfin.agent import safe_git
 
 #: safe_git codes for "git did not answer" (as opposed to git's own 1/128).
@@ -457,14 +454,10 @@ def propose(store: Path, *, now: Optional[int] = None,
             # store refuses to overwrite "always X" with "never X", then tidy
             # folded exactly that pair into one file: measured on 5ee7e3011,
             # similarity 0.80, one entry left holding both rules — a shape no
-            # pairwise scan can see any more. A fold is a rewrite, so it needs
-            # a test before it. `opposes` and not `_inverts_polarity`: the wide
-            # test is right for "may I overwrite?" and wrong here, where a false
-            # positive silently withholds a dedup the user relies on (it cost
-            # test_two_near_duplicates_are_proposed_for_merging on the first
-            # draft of this guard).
-            if opposes(first.body, second.body):
-                continue
+            # pairwise scan can see any more. Every opposing pair above this
+            # bar came out of the contradiction scan above (same threshold,
+            # same `opposes`, same type rule), so `opposing` is the whole
+            # guard: a note named there is never offered for a fold.
             if first.path in opposing or second.path in opposing:
                 continue
             older, newer = ((first, second)
