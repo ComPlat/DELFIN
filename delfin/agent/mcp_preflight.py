@@ -26,13 +26,15 @@ The verdict (``decide``):
   yet, and "latest" (a launch naming no version, or a range) can never
   be shown older than the floor, so it refuses too;
 * a clean answer spawns;
-* a network or API failure **fails closed**: an unpinned launch is
-  refused — an unreachable reputation service is not a way past the
-  check. A launch that pins an immutable digest (an exact version, or a
-  long git-style hash: bytes the person chose) is started with a
-  warning that names the outage instead: the warning is recorded as a
-  ``mcp_preflight_outage`` security event (``security_events.recent``,
-  session reports) so it is a fact the person can read, not a log line.
+* a network or API failure **fails closed**: a launch with no digest
+  pin is refused — an unreachable reputation service is not a way
+  past the check. "Pinned" here means DELFIN's own tool-digest pin
+  store (``mcp_client``: ``server_key`` → digests the person has
+  accepted) holds established bytes for this exact launch line; such
+  a server starts with a warning that names the outage instead, and
+  the warning is recorded as an ``mcp_preflight_outage`` audit record
+  and security event (``security_events.recent``, session reports) so
+  it is a fact the person can read, not a log line.
 
 A refusal is written to the audit log (``audit_log.append``, decision
 ``denied``) and recorded as a ``mcp_preflight`` security event, and the
@@ -48,7 +50,8 @@ workspace config and this module carry no route into it; every entry
 that lets a launch through is audited under decision
 ``allowed_by_person``.
 
-Settings (``agent`` section of ``~/.delfin/settings.json``):
+Settings (``agent`` section of the person's settings file,
+``.delfin_settings.json``):
 
 =========================== ==============================================
 ``mcp_preflight``            ``"off"`` disables the check (default on);
