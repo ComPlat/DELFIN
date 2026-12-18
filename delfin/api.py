@@ -3538,7 +3538,7 @@ _WEDDELL_MAX_BYTES = 20 * 1024 * 1024
 
 
 def weddell_judge(path: str = "", xyz: str = "", smiles: str = "",
-                  mode: str = "full", config: str = "default",
+                  mode: str = "full", config: str = "best",
                   max_findings: int = 20) -> dict:
     """Judge a structure with WEDDELL (delfin.weddell); read-only, writes nothing.
 
@@ -3550,8 +3550,10 @@ def weddell_judge(path: str = "", xyz: str = "", smiles: str = "",
     one ensemble -> the coordination isomers built vs. the Polya count
     (gap, verdict). ``smiles`` is optional: without it the checks that need
     the molecular graph are skipped and ``notes`` says so; coverage has no
-    theoretical count without it. ``config`` ``default`` (the judge as
-    installed) or ``paper_2026`` (the switches of the MANTA/WEDDELL paper).
+    theoretical count without it. ``config`` ``best`` (default: the best
+    judge configuration DELFIN ships, ``weddell_judge.best_config``),
+    ``default`` (the judge as installed) or ``paper_2026`` (the switches of the
+    MANTA/WEDDELL paper).
     Reference-free: no crystal folder is read.
     """
     from delfin.common import weddell_judge as _wj
