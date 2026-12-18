@@ -1660,6 +1660,13 @@ def main(argv: list[str] | None = None) -> int:
         from delfin.weddell.eye import main as _weddell_main
 
         return int(_weddell_main(arg_list[1:]) or 0)
+    if arg_list and arg_list[0] == "crystal-tables":
+        # The crystal-tables folder (docs/crystal_tables.md): status / verify /
+        # build / install of the crystal-derived tables of MANTA, WEDDELL and
+        # the ranking.
+        from delfin.crystaltables.cli import main as _crystal_tables_main
+
+        return int(_crystal_tables_main(arg_list[1:]) or 0)
     if arg_list and arg_list[0] == "doctor":
         return _run_doctor_subcommand(arg_list[1:])
     if arg_list and arg_list[0] == "qm_check":

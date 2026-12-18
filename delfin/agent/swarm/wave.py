@@ -54,6 +54,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from ..child_reap import reap as _reap_children, remember as _keep_child
+from . import gitrefs
 
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._-]{0,63}(\.final)?$")
@@ -202,6 +203,19 @@ def run_dir(run: str) -> Path:
 
 def _state_path(run: str) -> Path:
     return run_dir(run) / "state.json"
+
+
+def land_closed(run: str) -> bool:
+    """Whether a person closed the run's land stage (``zz-land.closed``).
+
+    Measured 2026-12-17: a run whose marker was written got a NEW land duty
+    14 minutes later -- 70 min of CPU spent measuring a run nobody will
+    land. One predicate for every measure route: the stage gate
+    (``stages._land_test_wanted``) and both re-measure verbs
+    (``swarm wave land-test``, MCP ``wave_land_test``) ask it, so a closed
+    run is never measured again. A run name that cannot name a directory
+    has no marker; the callers' own state load raises for it."""
+    return (run_dir(run) / "zz-land.closed").exists()
 
 
 def load_state(run: str) -> dict:
@@ -728,7 +742,9 @@ def _queue_resume(run: str, tid: str, *, note: str, fresh: bool,
             "queued": True}
 
 
-def _queue_drop(entry: dict, why: str) -> None:
+def _queue_drop(entry: dict, why: str, reason: str = "") -> None:
+    """Remove ``entry`` from the queue and record why it left: ``why`` for a
+    person, ``reason`` (one of ``resume_refusal.DROP_REASONS``) for a reader."""
     with _flock(_resume_queue_path().with_suffix(".lock"), wait=True):
         entries = json.loads(_resume_queue_path().read_text()) \
             if _resume_queue_path().exists() else []
@@ -739,7 +755,8 @@ def _queue_drop(entry: dict, why: str) -> None:
         tmp.write_text(json.dumps(entries, indent=1))
         os.replace(tmp, _resume_queue_path())
     record(str(entry.get("run") or ""), "resume_dequeued",
-           str(entry.get("id") or ""), why=why[:200])
+           str(entry.get("id") or ""), why=why[:200],
+           **({"reason": reason} if reason else {}))
 
 
 def drain_resumes() -> list[dict]:
@@ -754,6 +771,7 @@ def drain_resumes() -> list[dict]:
     head stopped every later resume forever (review S6). The tick runs this
     once per pass, so a resume that had to wait ends when a member ends --
     not when its own caller happens to retry."""
+    from . import resume_refusal as rr
     out = []
     for entry in resume_queue():
         run, tid = str(entry.get("run") or ""), str(entry.get("id") or "")
@@ -762,13 +780,13 @@ def drain_resumes() -> list[dict]:
         except WaveError:
             a = None
         if a is None:
-            _queue_drop(entry, "the member is gone")
+            _queue_drop(entry, "the member is gone", rr.RESUME_MEMBER_GONE)
             continue
         if member_alive(a):
-            _queue_drop(entry, "started meanwhile")
+            _queue_drop(entry, "started meanwhile", rr.RESUME_SUPERSEDED)
             continue
         if stopped_by_a_person(run, tid) and not entry.get("after_stop"):
-            _queue_drop(entry, "stopped by a person")
+            _queue_drop(entry, "stopped by a person", rr.RESUME_REFUSED)
             continue
         provider = str((a.get("task") or {}).get("provider") or "")
         model = str((a.get("task") or {}).get("model") or "")
@@ -780,23 +798,9 @@ def drain_resumes() -> list[dict]:
             # blocked every other provider's drain). max_live or the host's
             # room is a global place the next entry would jump the head for
             # -- those stop the drain, so the order behind the head holds.
-            cfg_now = settings()
-            cap = int((cfg_now.get("provider_caps") or {}).get(provider, 10 ** 6))
-            if sum(1 for m in live_members()
-                   if m["provider"] == provider) >= cap:
-                continue        # only this provider is full
-            # A MODEL at its cap is the same kind of fact one level down: the
-            # next entry, on another model, has its own cap (2026-12-04: one
-            # model's deployment refused every other call while its siblings
-            # answered, and its queue held every other model's resumes).
-            if model:
-                from . import capacity
-                mcap = capacity.cap_of(model, cfg_now, provider)
-                if (mcap is not None
-                        and sum(1 for m in live_members()
-                                if m.get("model") == model
-                                and m.get("provider") == provider) >= mcap):
-                    continue
+            from .autoscale import own_cap_full
+            if own_cap_full(provider, model, settings(), live_members()):
+                continue        # only this provider or model is full
             break               # max_live or the host: a global place
         try:
             from ..daily_quota import can_start as _qs
@@ -821,10 +825,12 @@ def drain_resumes() -> list[dict]:
             # A launch that cannot run (its worktree is gone, its state is
             # broken) is not fixed by the next tick: drop the entry with the
             # reason so it says where it went and stops holding the head.
-            _queue_drop(entry, f"launch failed: {type(exc).__name__}: {str(exc)[:160]}")
+            _queue_drop(entry, f"launch failed: {type(exc).__name__}: {str(exc)[:160]}",
+                        rr.RESUME_LAUNCH_FAILED)
             record(run, "resume_launch_failed", tid, error=str(exc)[:200])
             continue
-        _queue_drop(entry, "launched")
+        # The launch can REFUSE (a stop it may not lift, a retired model).
+        _queue_drop(entry, *rr.drop_verdict(res))
         out.append(res)
     return out
 
@@ -879,6 +885,8 @@ def _launch_resume(run: str, tid: str, *, note: str = "", fresh: bool = False,
                                   str(_task.get("model") or ""))
     if _why:
         record(run, "start_refused", tid, why=_why[:200])
+        from . import resume_refusal as _r     # a roster refusal refuses this resume too
+        _r.note_refusal(run, tid, {"resumed": False, "why": _why})
         return {"run": run, "id": tid, "resumed": False, "why": _why}
     res = _last_result(Path(a["log"]))
     sid = "" if fresh else str(res.get("session_id") or "")
@@ -2103,9 +2111,10 @@ def status(run: str) -> dict:
             continue
         wt = Path(a["worktree"])
         try:
-            commits = int(_git(repo, "rev-list", "--count",
-                               f"{t.get('base') or 'origin/main'}..{a['branch']}") or 0)
-        except (subprocess.CalledProcessError, OSError, ValueError):
+            commits = gitrefs.count_ahead(_git, repo,
+                                          t.get("base") or gitrefs.DEFAULT_BASE,
+                                          a["branch"])
+        except gitrefs.GIT_ERRORS:
             commits = None
         try:
             dirty = len([x for x in _git(repo, "status", "--porcelain", cwd=wt).splitlines() if x])
@@ -2219,8 +2228,8 @@ def packages(run: str) -> list[dict]:
         if a is None:
             continue
         try:
-            n = int(_git(repo, "rev-list", "--count", f"{base}..{a['branch']}") or 0)
-        except (subprocess.CalledProcessError, OSError, ValueError):
+            n = gitrefs.count_ahead(_git, repo, base, a["branch"])
+        except gitrefs.GIT_ERRORS:
             n = None
         pkg, sep, _ = tid.rpartition("-int")
         if sep and pkg:
