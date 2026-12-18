@@ -241,12 +241,6 @@ def _targets_for_segment(segment: str, base: Path) -> object:
     return []
 
 
-#: A redirection word as shlex leaves it: ``2>&1``, ``2>/dev/null``, ``>``,
-#: ``<a.diff``, ``<<EOF``. Group 1 is the operator, group 2 an attached
-#: operand.
-_REDIRECTION = re.compile(r"^(?:\d*|&)(<<<|<<-?|>>|>&|>\||<&|<>|>|<)(.*)$")
-
-
 def _drop_redirections(argv: list[str]) -> tuple[list[str], object]:
     """*argv* without its redirection words, and what stdin is.
 
@@ -255,12 +249,11 @@ def _drop_redirections(argv: list[str]) -> tuple[list[str], object]:
     that this module does not read), else None. Without this ``git apply
     a.diff 2>&1`` read ``2>`` as a second patch file and was refused.
 
-    The walk is ``shell_words._strip_redirections``; this module's redirection
-    pattern is passed in, so the two readers cannot drift apart. It was a
-    second copy of that function, and the duplication census measured it as a
-    144-node clone cluster.
+    The walk and the redirection pattern (``shell_words._REDIRECTION``, the
+    same pattern this module had) are ``shell_words._strip_redirections``;
+    this function was a second copy of that walk.
     """
-    return _strip_redirections(argv, pattern=_REDIRECTION)
+    return _strip_redirections(argv)
 
 
 #: Commands that run the rest of their argument list as a command, with the
