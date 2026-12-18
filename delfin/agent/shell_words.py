@@ -482,6 +482,10 @@ def _lines_from(text: str, start: int):
 # nothing but ``re``; api_client re-exports every new name like the rest.
 
 
+#: The opening of ANSI-C quoting, tracked as a quote kind of its own.
+_ANSI_C = "$'"
+
+
 @dataclass(frozen=True)
 class ScanPolicy:
     """How ONE reader reads a shell line: the walk's parameters as data.
@@ -561,7 +565,15 @@ class ScanPolicy:
     heredoc_start: str = "word"
 
     def splits_backslash(self, quote: str) -> bool:
-        """Is ``\\`` an escape in *quote* (``""``, ``"'"`` or ``'"'``)?"""
+        """Is ``\\`` an escape in *quote* (``""``, ``"'"``, ``'"'``, ``"$'"``)?
+
+        Inside ANSI-C ``$'...'`` a backslash ALWAYS escapes, whatever the
+        policy: that is bash's grammar, not a reader's choice, and reading
+        ``$'a\\'b'`` as ``'a\\'`` + an open quote hid the command after it
+        (the batch gate allowed ``echo $'a\\'b' ; sbatch <<EOF``).
+        """
+        if quote == _ANSI_C:
+            return True
         if quote == "'":
             return False               # bash keeps the backslash verbatim here
         if quote == '"':
@@ -665,9 +677,16 @@ def _scan_segments(cmd: str, policy: "ScanPolicy | None" = None,
             continue
         if quote is not None:
             buf.append(ch)
-            if ch == quote:
+            if ch == quote[-1]:        # `$'` closes at a plain `'`
                 quote = None
             i += 1
+            continue
+        if ch == "$" and text[i:i + 2] == _ANSI_C:
+            # ANSI-C quoting is its own quote kind: a backslash escapes in
+            # it (`$'a\'b'` is one word), unlike in '...'.
+            quote = _ANSI_C
+            buf.append(_ANSI_C)
+            i += 2
             continue
         if ch in ("'", '"'):
             quote = ch
