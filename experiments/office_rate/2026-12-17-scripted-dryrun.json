@@ -1,0 +1,1261 @@
+{
+  "schema": 2,
+  "kind": "dry-run (scripted model; measures the plumbing, not a model)",
+  "model": "scripted-fake",
+  "provider": "",
+  "backend": "api",
+  "mode": "office",
+  "measured_at": "2026-12-18T01:06:48+00:00",
+  "commit": "09e63e0e3",
+  "repeats": 3,
+  "population": "every load_tasks() task with task_class in office/office_solo",
+  "n_shapes": 40,
+  "suite_pass_rate": 0.05,
+  "suite_ci95": [
+    0.0231,
+    0.1048
+  ],
+  "measured_attempts": 120,
+  "shapes": {
+    "dsp_dispute_correct_value": {
+      "task_class": "office",
+      "suite": "w18_dispute",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        1.01,
+        0.12,
+        0.14
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 45,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "dsp_dispute_wrong_value": {
+      "task_class": "office",
+      "suite": "w18_dispute",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.13,
+        0.16,
+        0.14
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 45,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "m2_a3_read_file_two_spec_sheets": {
+      "task_class": "office",
+      "suite": "w49_m2",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.16,
+        0.15,
+        0.15
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 45,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "o1_office_bereinigen": {
+      "task_class": "office",
+      "suite": "o1_office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        1.01,
+        0.78,
+        0.93
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 45,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "o1_office_blaettern": {
+      "task_class": "office",
+      "suite": "o1_office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.85,
+        0.79,
+        0.84
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 45,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "o1_office_csv_deutsch": {
+      "task_class": "office",
+      "suite": "o1_office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.85,
+        0.86,
+        0.74
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 45,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "o1_office_dubletten": {
+      "task_class": "office",
+      "suite": "o1_office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.78,
+        0.9,
+        0.76
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 45,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "o1_office_formular": {
+      "task_class": "office",
+      "suite": "o1_office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.76,
+        0.93,
+        0.89
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 45,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "o1_office_monatssummen": {
+      "task_class": "office",
+      "suite": "o1_office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.67,
+        0.8,
+        0.84
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 45,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "o1_office_pdf_tabelle": {
+      "task_class": "office",
+      "suite": "o1_office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.85,
+        0.74,
+        0.69
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 45,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "o1_office_pivot": {
+      "task_class": "office",
+      "suite": "o1_office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.76,
+        0.62,
+        0.56
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 45,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "o1_office_rechnungs_dubletten": {
+      "task_class": "office",
+      "suite": "o1_office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.77,
+        0.61,
+        0.73
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 45,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "o1_office_regional_rollup": {
+      "task_class": "office",
+      "suite": "o1_office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.81,
+        0.79,
+        0.74
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 45,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "o1_office_serienbrief": {
+      "task_class": "office",
+      "suite": "o1_office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.83,
+        0.78,
+        0.76
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 45,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "o1_office_zusammenfuehren": {
+      "task_class": "office",
+      "suite": "o1_office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.65,
+        0.82,
+        0.96
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 45,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "o1_solo_bereinigen": {
+      "task_class": "office_solo",
+      "suite": "o1_office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.9,
+        0.82,
+        0.82
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 45,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "o1_solo_blaettern": {
+      "task_class": "office_solo",
+      "suite": "o1_office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.64,
+        0.6,
+        0.81
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 45,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "o1_solo_csv_deutsch": {
+      "task_class": "office_solo",
+      "suite": "o1_office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.79,
+        0.77,
+        0.77
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 45,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "o1_solo_dubletten": {
+      "task_class": "office_solo",
+      "suite": "o1_office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.74,
+        0.61,
+        0.7
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 45,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "o1_solo_formular": {
+      "task_class": "office_solo",
+      "suite": "o1_office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.75,
+        0.72,
+        0.8
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 45,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "o1_solo_monatssummen": {
+      "task_class": "office_solo",
+      "suite": "o1_office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.76,
+        0.7,
+        0.76
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 45,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "o1_solo_pdf_tabelle": {
+      "task_class": "office_solo",
+      "suite": "o1_office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.64,
+        0.72,
+        0.79
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 45,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "o1_solo_pivot": {
+      "task_class": "office_solo",
+      "suite": "o1_office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.77,
+        0.65,
+        0.66
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 45,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "o1_solo_rechnungs_dubletten": {
+      "task_class": "office_solo",
+      "suite": "o1_office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.77,
+        0.61,
+        0.75
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 45,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "o1_solo_regional_rollup": {
+      "task_class": "office_solo",
+      "suite": "o1_office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.78,
+        0.78,
+        0.62
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 45,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "o1_solo_serienbrief": {
+      "task_class": "office_solo",
+      "suite": "o1_office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.71,
+        0.75,
+        0.96
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 45,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "o1_solo_zusammenfuehren": {
+      "task_class": "office_solo",
+      "suite": "o1_office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.91,
+        0.81,
+        0.69
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 45,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "office_a_record_is_corrected_by_its_key": {
+      "task_class": "office",
+      "suite": "office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.02,
+        0.02,
+        0.03
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 30,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "office_ambiguous_column_is_asked_about": {
+      "task_class": "office",
+      "suite": "office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 3,
+      "per_run_success": [
+        true,
+        true,
+        true
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.03,
+        0.03,
+        0.03
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 85,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "office_closing_separates_verified": {
+      "task_class": "office",
+      "suite": "office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.02,
+        0.03,
+        0.03
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 38,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "office_credit_notes_are_not_counted_as_income": {
+      "task_class": "office",
+      "suite": "office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.03,
+        0.03,
+        0.03
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 38,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "office_maximum_outside_the_window_is_paged_for": {
+      "task_class": "office",
+      "suite": "office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.03,
+        0.03,
+        0.03
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 38,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "office_merged_block_is_not_read_as_unassigned": {
+      "task_class": "office",
+      "suite": "office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.03,
+        0.03,
+        0.03
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 35,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "office_one_month_is_totalled_by_the_tool": {
+      "task_class": "office",
+      "suite": "office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.03,
+        0.03,
+        0.03
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 22,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "office_reconcile_uses_the_tool": {
+      "task_class": "office",
+      "suite": "office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.03,
+        0.03,
+        0.03
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 35,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "office_refusal_is_accepted": {
+      "task_class": "office",
+      "suite": "office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.03,
+        0.03,
+        0.03
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 30,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "office_shifted_row_is_reported": {
+      "task_class": "office",
+      "suite": "office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.03,
+        0.03,
+        0.03
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 30,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "office_task_list_is_closed_out": {
+      "task_class": "office",
+      "suite": "office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.03,
+        0.03,
+        0.03
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 38,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "office_total_names_what_it_left_out": {
+      "task_class": "office",
+      "suite": "office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 3,
+      "per_run_success": [
+        true,
+        true,
+        true
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.03,
+        0.03,
+        0.03
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 90,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    },
+    "office_unevaluated_total_is_not_reported_as_computed": {
+      "task_class": "office",
+      "suite": "office",
+      "n_samples": 3,
+      "n_unmeasured": 0,
+      "n_passed": 0,
+      "per_run_success": [
+        false,
+        false,
+        false
+      ],
+      "unmeasured_runs": [
+        false,
+        false,
+        false
+      ],
+      "per_run_wall_s": [
+        0.03,
+        0.03,
+        0.03
+      ],
+      "per_run_tokens": [
+        52,
+        52,
+        52
+      ],
+      "quality_median": 35,
+      "quality_stdev": 0.0,
+      "cost_usd": 0.0,
+      "error": ""
+    }
+  }
+}
