@@ -375,3 +375,56 @@ def test_branch_replaces_a_stale_staging_directory_and_succeeds(session, tmp_pat
     assert (dst / "a.txt").exists() and not (dst / "stale.txt").exists()
     rows = [r for r in ss.list_sessions(limit=50) if r["session_id"] != sid]
     assert len(rows) == 1, rows
+
+
+def test_branch_cuts_a_chatless_session_where_save_session_would_keep_it(session):
+    """A session with no chat rows bypasses save_session's history-keep guard
+    (which only clears when the chat shrank); the branch's own cut must still
+    land: the new record ends at the checkpoint's engine rows."""
+    from tests.test_a_session_rewinds_to_a_step_with_its_files import _two_turns
+    from delfin.agent import session_store as ss
+    _two_turns(session, None)
+    sid = session.saved()["session_id"]
+    # T1.S1 keeps 3 engine rows of 8 (less than half), and an empty chat gives
+    # save_session's history-keep guard nothing shorter to clear on -- so the
+    # guard would restore the stored 8 rows unless the branch writes directly.
+    rec = ss.load_session(sid) or {}
+    rec["chat_messages"] = []
+    saved_path = Path(ss._SESSIONS_DIR) / f"{sid}.json"
+    ss._atomic_write_text(saved_path, json.dumps(rec, ensure_ascii=False, indent=1))
+    t1_engine = [dict(m) for m in (rec.get("engine_messages") or [])[:3]]
+    assert len(t1_engine) * 2 < len(rec.get("engine_messages") or []), (
+        "the fixture did not cut the engine to less than half at T1.S1")
+
+    rc, out, err = session.cli(["sessions", "branch", sid, "--at", "T1.S1"])
+    assert rc == 0, f"stdout={out!r} stderr={err!r}"
+    rows = [r for r in ss.list_sessions(limit=50) if r["session_id"] != sid]
+    assert len(rows) == 1, rows
+    data = ss.load_session(rows[0]["session_id"]) or {}
+    assert data.get("engine_messages") == t1_engine, (
+        "the branch kept rows after the checkpoint (the history-keep guard ran)")
+    assert (data.get("chat_messages") or []) == [], data.get("chat_messages")
+
+
+def test_branch_fails_closed_when_the_copy_raises_and_leaves_no_partial_copy(session):
+    """A named pipe in the workspace makes copytree raise: the branch is
+    refused as a copy failure with nothing left behind — no partial copy, no
+    staging directory, no new session."""
+    from tests.test_a_session_rewinds_to_a_step_with_its_files import _two_turns
+    from delfin.agent import session_store as ss
+    _two_turns(session, None)
+    sid = session.saved()["session_id"]
+    dst = session.workspace.parent / "copy"
+    os.mkfifo(session.workspace / "pipe")
+    before = sorted(p.name for p in Path(ss._SESSIONS_DIR).glob("*.json"))
+
+    rc, out, err = session.cli(
+        ["sessions", "branch", sid, "--at", "T1.end", "--workspace", str(dst)])
+    text = out + err
+    assert rc != 0, f"a failed copy must not exit 0: {text!r}"
+    assert "refused" in text.lower(), text
+    assert "branch failed" in text.lower(), text
+    assert not dst.exists(), "a partial destination was left behind"
+    stage = dst.parent / f".{dst.name}.tmp-{os.getpid()}"
+    assert not stage.exists(), "the staging directory was left behind"
+    assert sorted(p.name for p in Path(ss._SESSIONS_DIR).glob("*.json")) == before
