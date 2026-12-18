@@ -26,7 +26,6 @@ import json
 import logging
 import math
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -259,11 +258,11 @@ def test_the_xtb_input_carries_one_cartesian_constraint_per_held_atom(tmp_path):
     assert "%geom" not in plain.read_text()
 
 
-def _orca_binary():
-    for candidate in (os.environ.get("ORCA_PATH"), shutil.which("orca"), "/opt/orca/orca"):
-        if candidate and Path(candidate).is_file() and os.access(candidate, os.X_OK):
-            return candidate
-    return None
+#: A real ORCA GFN2-xTB run of each, recorded once by
+#: scripts/funnel_identity/record_held_shell_fixture.py: the input DELFIN wrote
+#: and the geometry ORCA returned.  Physics measured once and checked on every
+#: machine, ORCA or not.
+HELD_SHELL_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "held_shell_xtb"
 
 
 def _distances(rows, pairs):
@@ -271,12 +270,14 @@ def _distances(rows, pairs):
     return [math.dist(atoms[a], atoms[b]) for a, b in pairs]
 
 
-@pytest.mark.skipif(_orca_binary() is None or shutil.which("otool_xtb") is None
-                    and shutil.which("xtb") is None, reason="needs ORCA with xTB")
 def test_a_real_held_shell_optimisation_keeps_every_metal_donor_distance(tmp_path):
-    """Pt-N stretched to 2.30 A: the held shell keeps it, a free optimisation does not."""
+    """Pt-N stretched to 2.30 A: the held shell keeps it, a free optimisation does not.
+
+    The recorded inputs must still be what DELFIN writes today -- otherwise
+    the recorded physics belongs to an input DELFIN no longer produces, and the
+    fixture has to be recorded again with the script named above.
+    """
     from delfin.guppy_sampling import _write_xtb_input, held_shell_atoms
-    from delfin.orca import run_orca
 
     stretched = _rows_with(r3="N -2.300000 0.000000 0.000000",
                            r5="H -2.640000 0.950000 0.000000",
@@ -286,12 +287,12 @@ def test_a_real_held_shell_optimisation_keeps_every_metal_donor_distance(tmp_pat
     before = _distances(stretched, pairs)
     moved = {}
     for name, fixed in (("held", held_shell_atoms(stretched)), ("free", None)):
-        work = tmp_path / name
-        work.mkdir()
-        _write_xtb_input(work / "XTB.inp", stretched, charge=0, multiplicity=1, pal=1,
+        written = tmp_path / f"{name}.inp"
+        _write_xtb_input(written, stretched, charge=0, multiplicity=1, pal=1,
                          maxcore=500, method="XTB2", fixed_atoms=fixed)
-        assert run_orca(str(work / "XTB.inp"), str(work / "XTB.out"), working_dir=work)
-        rows = (work / "XTB.xyz").read_text().splitlines()[2:]
+        recorded = HELD_SHELL_FIXTURE / name
+        assert written.read_text() == (recorded / "XTB.inp").read_text(), name
+        rows = (recorded / "XTB.xyz").read_text().splitlines()[2:]
         after = _distances([r for r in rows if r.strip()], pairs)
         moved[name] = max(abs(a - b) for a, b in zip(before, after))
     assert moved["held"] < 1e-3
