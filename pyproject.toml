@@ -492,6 +492,9 @@ include = ["delfin*"]
 # known, the instrument a reviewer is measured with before it is trusted.
 "delfin.agent.swarm" = ["review_corpus.tar.gz"]
 "delfin.manta" = ["*.md", "data/*.tsv", "data/*.json"]
+# The shipped COD ranking table and the published checksums of the
+# crystal-tables folder (docs/crystal_tables.md).
+"delfin.crystaltables" = ["data/*.tsv", "CHECKSUMS"]
 "delfin.voila_assets" = ["login_templates/*.html", "jupyter_data/nbconvert/templates/delfin/*"]
 
 # Whatever an installer left in the source tree stays out of the wheel even
