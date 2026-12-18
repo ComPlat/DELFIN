@@ -1657,7 +1657,8 @@ inbox. The kinds most relevant to this model:
 - the classifier: `classifier_ask`, `classifier_refuse`, `classifier_error`,
   `classifier_held`, `classifier_down`, `classifier_up`
 - credentials: `key_exported`, `trust_store_refused`
-- the audit log: `audit_write_failed`, `audit_chain_broken`
+- the audit log: `audit_write_failed`, `audit_chain_broken`,
+  `audit_chain_restarted` (a person restarted the chain; not a refusal)
 
 Code-modifying tool calls are also appended to the audit log (`audit_log`,
 `~/.delfin/audit.log`): 0600 in a 0700 directory, opened with `O_APPEND`
@@ -1670,7 +1671,38 @@ tail and a torn line, for the active log and every rotated week; records
 from before the chain are counted as legacy. A write that fails records one
 blocked `audit_write_failed` event per process; a write that finds the log
 changed since the last one marks its record (field chain_break) and records
-`audit_chain_broken`.
+`audit_chain_broken`. A log that is gone while its head file is still there
+(renamed or moved by hand) is not written at all: the append is refused, an
+`audit_write_failed` event names `delfin-agent audit restart`, and verify
+reports the missing log (kind head) until a person restarts the chain.
+
+**Restarting the chain after a known break** (`delfin-agent audit restart
+--reason TEXT [--continues PATH] [--force] [--yes]`, `audit_restart`). When
+to use it: verify names a break a person can explain -- a log renamed, moved
+or cut by hand, a head file out of step (kind head_at_write) -- and an
+unattended start is refused because of it. It is refused inside an agent
+session and in a process a person did not start (the agent-session marker
+and `security_posture.source_of_this_process`, the checks used elsewhere),
+without a reason, without a terminal confirmation unless the person passes
+`--yes`, and on an intact log unless `--force`. Under the append lock it
+verifies the active log and the `--continues` log, moves the active log
+aside to `audit-YYYY-Www-closed-<UTC stamp>.log` with its head file (and
+re-signs the store's anchor for it under the new name, when that anchor's
+signature checks), never deleting anything, and writes the first record of
+a new log through the one append path (same signature, head file, anchor and
+checkpoint). That record, `audit_chain_restarted`, carries the reason, the
+account and pid, and for each closed log its path, size, last-line hash and
+verify report; its prev is the closed log's last line, so verify follows the
+link. Where the old head (from the head file left behind, or the
+chain_break of the closed log's first line) says the `--continues` log ended
+later than it does, the record names the cut bytes and that head file is
+written beside the moved log, so verify keeps reporting the cut for it.
+What it proves: from the restart record on, the chain is intact again, and
+a signed record says who closed which logs, in which state, and why. What
+it does not prove: that the closed logs are intact -- they keep every
+problem in their own verify reports, and the restart record repeats them.
+Verify notes the restart record and its reason on the new log. A restart by
+a process without the key is unsigned, and the report counts it unkeyed.
 
 The chain is keyed. A record written by a process that holds the account
 key ends with a field mac: HMAC-SHA256 under the audit key

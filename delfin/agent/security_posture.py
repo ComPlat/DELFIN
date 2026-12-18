@@ -741,8 +741,10 @@ _FIXES = {
 def _fix_for(layer: Layer) -> str:
     if layer.key == "audit_log" and layer.state == TAMPERED:
         return ("run `delfin-agent audit verify` to see the line it names; "
-                "if you can explain the change, rotate that log away (the "
-                "writer starts a fresh chain) -- do not edit it back")
+                "if you can explain the break, run `delfin-agent audit "
+                "restart --reason \"<why>\" [--continues <the log moved "
+                "away>]` yourself -- do not edit it back, and do not rename or "
+                "move it by hand")
     return _FIXES.get(layer.key, "see `delfin-agent security posture`")
 
 
