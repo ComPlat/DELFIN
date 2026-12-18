@@ -80,7 +80,6 @@ _EXPECTED_TOOL_ADAPTER_MODULES = [
     "delfin.tools.adapters.censo",
     "delfin.tools.adapters.crest",
     "delfin.tools.adapters.genarris",
-    "delfin.tools.adapters.guppy",
     "delfin.tools.adapters.imag",
     "delfin.tools.adapters.mlp",
     "delfin.tools.adapters.morfeus",
@@ -150,7 +149,6 @@ _CLI_ENTRY_POINTS = [
     ("delfin_NMR", "delfin.cli_nmr_report", "main"),
     ("delfin-json", "delfin.cli_delfin_collect", "main"),
     ("delfin-build", "delfin.build_up_complex", "main"),
-    ("delfin-guppy", "delfin.guppy_sampling", "main"),
     ("delfin-voila", "delfin.cli_voila", "main"),
     ("delfin-step", "delfin.cli_step", "main"),
     ("delfin-pipeline", "delfin.cli_pipeline", "main"),
@@ -186,11 +184,11 @@ def test_smiles_to_xyz_public_api():
     )
 
 
-def test_guppy_sampling_main_entry():
-    """GUPPY is triggered by CONTROL.txt smiles_converter=GUPPY. Its
-    main() is the script entry point `delfin-guppy` resolves to."""
-    from delfin.guppy_sampling import main
-    assert callable(main)
+def test_manta_sampling_entry():
+    """smiles_converter=MANTA in CONTROL.txt samples through
+    guppy_sampling.run_sampling (the GUPPY name is internal only)."""
+    from delfin.guppy_sampling import run_sampling
+    assert callable(run_sampling)
 
 
 # ---------------------------------------------------------------------------

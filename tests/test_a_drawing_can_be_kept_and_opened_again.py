@@ -294,7 +294,8 @@ def test_the_drawing_is_written_where_control_and_input_are():
     """Beside them, in the same folder, by the same press."""
     from editor_source import TAB_SOURCE
 
-    handler = TAB_SOURCE.split("def handle_submit(button)")[1]
+    # SUBMIT checks in handle_submit and writes the job in _submit_single.
+    handler = TAB_SOURCE.split("def _submit_single(")[1]
     handler = handler.split("\n    def ")[0]
     order = [handler.index("CONTROL.txt"), handler.index("input.txt"),
              handler.index("_keep_the_drawing(")]
