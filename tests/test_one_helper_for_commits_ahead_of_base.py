@@ -25,12 +25,10 @@ This file proves three things.
 
 2. **Every caller routes through it.** Replacing ``gitrefs.count_ahead`` and
    re-running each CALLER must change every result. A caller whose result does
-   not move is a caller that still computes the count itself. The two protected
-   callers are measured in a copy of this tree with
-   ``tests/fixtures/rvc-protected-files.patch`` applied, because ``wave.py``
-   and ``stages.py`` may not be edited on this branch.
+   not move is a caller that still computes the count itself. The callers in
+   ``wave.py`` and ``stages.py`` are measured in a copy of this tree.
 
-3. **The routes are real.** With the patch applied, no ``rev-list ... --count``
+3. **The routes are real.** No ``rev-list ... --count``
    remains anywhere under ``delfin/agent/swarm/`` except the helper's own body,
    and the two protected callers reach the helper through the entries the
    product calls (``wave.status`` / ``wave.packages``), not by a private alias.
@@ -52,19 +50,10 @@ import pytest
 from conftest import child_env
 
 ROOT = Path(__file__).resolve().parents[1]
-#: The patch is committed under ``tests/fixtures/`` on purpose: ``scratch/`` is
-#: gitignored (``.gitignore:178``), so a test reading it from there passes in the
-#: author's tree and errors in every clean checkout -- it would prove nothing
-#: about the branch. This fixture is the tracked copy a person applies and the
-#: one this test reads; ``test_the_shipped_patch_and_the_fixture_agree`` holds
-#: any copy left at the old scratch path identical to it.
-PATCH = Path(__file__).resolve().parent / "fixtures" / "rvc-protected-files.patch"
 
-#: The helper itself and the two files this branch may not edit. Everything
-#: else under ``swarm/`` must ask the helper.
+#: The helper itself. Everything else under ``swarm/`` must ask it.
 _HELPER = "delfin/agent/swarm/gitrefs.py"
-_PROTECTED = ("delfin/agent/swarm/wave.py", "delfin/agent/swarm/stages.py")
-_ALLOWED = (_HELPER, *_PROTECTED)
+_ALLOWED = (_HELPER,)
 
 
 # ---------------------------------------------------------------------------
@@ -230,44 +219,18 @@ def _patched_state(tree: Path) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# 4. The protected callers, in a copy with the patch applied
+# 4. The callers in wave.py and stages.py, in a copy of this tree
 # ---------------------------------------------------------------------------
-
-def test_the_shipped_patch_and_the_fixture_agree():
-    """The fixture this suite reads is the patch the operator is given.
-
-    ``scratch/`` is gitignored, so the shipped copy is absent from every clean
-    checkout and cannot be the one a test depends on. It is still the file a
-    person applies, so the two must not drift: when the shipped copy is present
-    (the author's tree, or an operator's after ``git apply``) it must be
-    byte-identical to the fixture. When it is absent -- every CI checkout and
-    every real run -- the fixture alone is the record, and the other four tests
-    in this section still prove the routing end to end.
-    """
-    shipped = ROOT / "scratch" / "rvc-protected-files.patch"
-    assert PATCH.is_file(), f"the fixture is missing: {PATCH}"
-    if shipped.is_file():
-        assert shipped.read_bytes() == PATCH.read_bytes(), (
-            f"{shipped} and {PATCH} have drifted apart; copy the shipped patch "
-            "over the fixture (or the reverse) and commit both")
-
 
 @pytest.fixture
 def patched(tmp_path):
-    """A copy of THIS tree's ``delfin/`` with the shipped patch applied."""
+    """A copy of THIS tree\'s ``delfin/`` (the protected callers now route
+    through the helper in the tree itself)."""
     import shutil
 
     tree = tmp_path / "tree"
     shutil.copytree(ROOT / "delfin", tree / "delfin",
                     ignore=shutil.ignore_patterns("__pycache__"))
-    # ``patch``, not ``git apply``: inside a git checkout ``git apply`` resolves
-    # paths against the ENCLOSING repository and skips files that are not
-    # tracked there (measured: "Skipped patch ..." with exit 0 -- a silent
-    # no-op that would have let this suite pass while measuring nothing).
-    r = subprocess.run(["patch", "-p1", "-i", str(PATCH), "--batch",
-                        "--forward"], cwd=tree, capture_output=True, text=True)
-    if r.returncode != 0:
-        pytest.fail(f"the shipped patch no longer applies: {r.stdout}{r.stderr}")
     return tree
 
 
@@ -354,8 +317,7 @@ def json_loads(text: str):
 
 
 def test_no_swarm_module_spells_the_count_itself():
-    """On the branch as committed the two protected files still spell the
-    count (they may not be edited here); every OTHER swarm module must not.
+    """No swarm module spells the count itself; only the helper does.
 
     This is the half that is red on the base, where ``final_guard`` spelled it.
     """
@@ -366,5 +328,4 @@ def test_no_swarm_module_spells_the_count_itself():
     stray = [p for p in spellers if p not in _ALLOWED]
     assert not stray, (
         f"the commit count is spelled outside the ONE helper ({_HELPER}) by "
-        f"{stray} -- only the protected {list(_PROTECTED)} may still do so, "
-        "and their routing is tests/fixtures/rvc-protected-files.patch")
+        f"{stray}")
