@@ -52,9 +52,26 @@ def _is_chemistry_missing(exc: BaseException) -> bool:
     if isinstance(exc, ImportError) and str(exc).startswith("cannot import name"):
         if "delfin" not in str(exc):
             return False
-        import importlib.util
-        return any(importlib.util.find_spec(top) is None
-                   for top in ("rdkit", "openbabel", "stk"))
+        return _stack_member_absent()
+    return False
+
+
+def _stack_member_absent() -> bool:
+    """Is one member of the chemistry stack genuinely not installed?
+
+    A real venv answers with ``find_spec(...) is None``; a test that
+    simulates an agent-only install installs a meta_path finder whose
+    ``find_spec`` RAISES ModuleNotFoundError (the shape of a plain
+    ``import rdkit`` there). Both spellings mean absent, so both are
+    read as absent; a finder that answers a spec means present.
+    """
+    import importlib.util
+    for top in ("rdkit", "openbabel", "stk"):
+        try:
+            if importlib.util.find_spec(top) is None:
+                return True
+        except ModuleNotFoundError:
+            return True
     return False
 
 
