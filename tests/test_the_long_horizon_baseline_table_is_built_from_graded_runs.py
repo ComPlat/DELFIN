@@ -169,6 +169,22 @@ def test_three_repeats_fill_one_named_row(redirected_store, tmp_path, capsys,
     assert filled.startswith("# Bench")
 
 
+def test_an_accept_script_that_cannot_be_loaded_is_refused(
+        redirected_store, tmp_path, capsys, monkeypatch):
+    """The accept script is the ONLY verdict source: when it cannot be
+    loaded the operator's command refuses with exit 2 and the named reason
+    instead of running on with no grader."""
+    from delfin.agent.longhorizon import baseline
+    runs_root = _runs_dir(tmp_path, [(EASY, {})] * 3)
+    bogus = tmp_path / "accept_not_a_module.txt"
+    bogus.write_text("not python\n", "utf-8")
+    monkeypatch.setattr(baseline, "_ACCEPT_SCRIPT", bogus)
+    rc = baseline.main([str(runs_root)])
+    err = capsys.readouterr().err
+    assert rc == 2
+    assert "cannot load accept script" in err
+
+
 def test_two_repeats_do_not_make_a_row(redirected_store, tmp_path, capsys):
     """The docs' adoption rule needs 3 repeats; 2 usable runs must NOT
     become a row — exit 1, the table stays _pending_, and the skip names
