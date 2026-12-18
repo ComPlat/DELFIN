@@ -661,7 +661,7 @@ The gates are the one deliberate difference between a CONTROL run and `delfin-ma
 | `MANTA_SCREEN` | (empty) | Single-point method: `none`, `clash`, `gfnff`, `gfn0`, `gfn1`, `gfn2`, `gxtb` |
 | `MANTA_SCREEN_ABOVE` | `30` | Screen first only above this many frames |
 | `MANTA_SCREEN_KEEP` | `all` | How many survivors go on to the optimisation |
-| `MANTA_OPT` | `xtb` | Optimise the survivors: `none` or `xtb` |
+| `MANTA_OPT` | `xtb` | Optimise the survivors: `none`, `xtb`, or `xtb_held_shell` (metal and donor atoms held in place) |
 | `MANTA_OPT_METHOD` | (empty) | Override the xTB method used there |
 | `MANTA_MULTIPLICITIES` | `auto` | Which multiplicities are ranked; the ranked unit is a (frame, multiplicity) pair |
 | `MANTA_REFINE` | `goat` | Refine the best: `none`, `goat`, `crest` |
@@ -676,6 +676,12 @@ written before the rename keeps working and means the same thing. Still read:
 `GUPPY_RUNS` (`20`), `GUPPY_SEED` (`31`), `GUPPY_GOAT` (the refinement top-k, not a
 number of runs), `GUPPY_PARALLEL_JOBS`, and the bare `GUPPY=yes`, which means
 `smiles_converter=MANTA`.
+
+The same funnel, with a WEDDELL selection in front, runs behind every
+constructor and behind `smiles_converter=AUTO` / `BEST` when a CONTROL file asks
+for it (`SELECTION`, `PRESET`, `MANTA_SCREEN_ORDER`, `MANTA_SPIN_CARRY`,
+`MANTA_SPIN_WINDOW`, `MANTA_BRANCHES`, `AUTO_THOROUGH`): see
+[CONSTRUCTOR_FUNNEL.md](CONSTRUCTOR_FUNNEL.md).
 
 ### Error Recovery
 
