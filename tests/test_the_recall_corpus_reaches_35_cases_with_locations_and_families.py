@@ -152,6 +152,72 @@ def test_the_recall_verb_accepts_and_forwards_results():
     assert handed["argv"][handed["argv"].index("--results") + 1] == "/tmp/out"
 
 
+def test_a_finding_at_the_tolerance_edge_is_still_a_catch():
+    """The tolerance is inclusive: line + LOCATION_TOLERANCE counts, +1 does not.
+
+    Red on the base because no case carried ``expect_lines`` at all.  The
+    far-line case (+500) cannot tell ``<=`` from ``<``; this one can.
+    """
+    item = next(d for d in review_defects.defects()
+                if d["id"] == "replay-983-repeat-signature-cut-at-400")
+    with review_recall.module_corpus("review_defects") as cases:
+        case = next(c for c in cases if c["id"] == item["id"])
+    file, line = case["expect_lines"][0]
+    claim = next(iter(case["expect_claim_any"]))
+
+    def finding(ln):
+        return {"verdict": "refuse",
+                "findings": [{"file": file, "line": ln, "claim": claim,
+                              "why_it_matters": claim}],
+                "notes": [], "calls": 1}
+
+    tol = review_defects.LOCATION_TOLERANCE
+    assert land._case_caught(case, finding(line + tol))[0] is True
+    assert land._case_caught(case, finding(line + tol + 1))[0] is False
+
+
+def test_two_models_of_one_family_in_one_run_are_refused(tmp_path):
+    """A duplicate family is a refusal, never a silent last-writer-wins."""
+    import pytest
+    res = [{"model": "kit.glm-5.3-flash", "corpus_digest": "d",
+            "corpus_cases": ["c"],
+            "roles": {"behaviour": {"recall": {"caught": 1, "of": 2},
+                                    "false_alarm": {"alarms": 0, "of": 1}}}},
+           {"model": "kit.glm-5.3", "corpus_digest": "d",
+            "corpus_cases": ["c"],
+            "roles": {"behaviour": {"recall": {"caught": 2, "of": 2},
+                                    "false_alarm": {"alarms": 0, "of": 1}}}}]
+    with pytest.raises(ValueError):
+        review_recall.write_family_results(res, tmp_path, out=lambda *_: None)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_the_verb_refuses_results_without_a_directory_and_writes_with_one(
+        monkeypatch, tmp_path):
+    """``--results`` with no DIR is a refusal; with DIR the verb writes a file."""
+    from delfin.agent.swarm import review_recall as rr
+
+    lines: list[str] = []
+    rc = rr.main(["--check", "--results"], out=lines.append)
+    assert rc == 2, lines
+    assert any("--results needs a directory" in s for s in lines), lines
+
+    monkeypatch.setattr(rr, "record", lambda result: None)
+    monkeypatch.setattr(rr, "measure", lambda model, cases=None, ask=None: {
+        "model": model, "corpus_digest": "d", "corpus_cases": ["c1"],
+        "min_scored": 1, "threshold": 0.9, "calls": 1,
+        "roles": {"behaviour": {
+            "meets": False, "reason": "below",
+            "recall": {"caught": 1, "of": 2},
+            "false_alarm": {"alarms": 0, "of": 1}}}})
+    out_dir = tmp_path / "results"
+    rc = rr.main(["--check", "--results", str(out_dir),
+                  "kit.glm-5.3-flash"], out=lines.append)
+    doc = json.loads((out_dir / "recall_glm.json").read_text())
+    assert doc["family"] == "glm" and doc["roles"]["behaviour"]["caught"] == 1
+    assert rc == 1, lines
+
+
 def test_the_control_the_base_still_passes():
     """A control that passes on the base and the branch: one known catch.
 
