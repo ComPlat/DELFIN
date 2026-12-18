@@ -186,6 +186,29 @@ def test_the_acceptance_fixture_exports_with_zero_leaks(tmp_path):
     assert "[PATH]" in whole and "[EMAIL]" in whole and "[NAME]" in whole
 
 
+def test_a_home_path_of_another_account_is_redacted_too(tmp_path):
+    """A home path inside the text that is NOT this account's own still
+    leaves the export as a placeholder: the generic home-path pattern is
+    what removes a colleague's directory, and the re-scan refuses the row
+    if any such path survives. Without the pattern the row is withheld
+    (the re-scan sees the path), which is the fail-closed answer either
+    way — the test pins both halves."""
+    other_home = "/home/" + "someone" + "/proj"
+    store, paths = _fixture_store(tmp_path)
+    _write_session(store, "s-other")
+    _write_trace(paths, "s-other", [
+        {"tool": "bash", "input": json.dumps({"command": "ls"}),
+         "output": f"see {other_home}/notes.txt", "ok": True,
+         "duration_ms": 1, "error": "", "round": 1},
+    ])
+    _measured_failure(paths, "s-other")
+    rc, rows, card, _ = _run_cli(tmp_path, store, paths)
+    assert rc == 0
+    assert len(rows) == 1, card
+    assert other_home not in json.dumps(rows[0])
+    assert "[PATH]" in json.dumps(rows[0])
+
+
 def test_a_measured_failure_is_labelled_failure_not_the_models_claim(tmp_path):
     """turn_metrics says the turn died on an error: the row is labelled
     failure with that source. A session whose metrics show no error and
