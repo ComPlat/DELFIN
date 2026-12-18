@@ -1490,6 +1490,40 @@ def adapt_too_short_bond_w1(syms, P, smiles=None):
     return out
 
 
+def adapt_dcount_polyhedron(syms, P, smiles=None):
+    """dcount_polyhedron — the d-electron count vs polyhedron-CLASS term (WEDDELL2 W2).
+    A four-coordinate center whose d-count demands the OPPOSITE CN4 class from the one it was
+    built as: d8 (Pd/Pt/Au/Rh/Ir, 4d/5d) built TETRAHEDRAL where square planar is expected, or
+    d10 (Zn/Cd/Hg/Cu/Ag) built SQUARE PLANAR where tetrahedral is expected.  d-count from the
+    SMILES via the oxidation-state eye (ionic balance; None on any ambiguity -> silent), shape +
+    tau4 from metric_coord_shape.  First-row Ni(II) and every undeterminable state are NOT
+    flagged.  Registered only when WEDDELL2_DCOUNT_POLY=1: off = the registry is unchanged."""
+    out = []
+    try:
+        if not smiles:
+            return []
+        from delfin.weddell.detectors import dcount_polyhedron as _m
+        r = _m.analyze_dcount_poly(list(syms), np.asarray(P, float), smiles)
+        for f in r.get("flags", []):
+            m = f["metal_sym"]
+            os_ = f["os"]
+            d = f["d"]
+            if f["expected"] == "square_planar":
+                detail = (f"d{d} {m}({os_}) CN4 center built TETRAHEDRAL (tau4 {f['tau4']:.2f}, "
+                          f"{f['built']}) where square planar is expected from its d-electron count")
+            else:
+                detail = (f"d{d} {m}({os_}) CN4 center built SQUARE PLANAR (tau4 {f['tau4']:.2f}, "
+                          f"{f['built']}) where tetrahedral is expected from its d-electron count")
+            out.append({"type": "dcount_polyhedron",
+                        "where": _lab(syms, f["atoms"]),
+                        "detail": detail,
+                        "severity": 3.0,
+                        "atoms": list(f["atoms"])})
+        return out
+    except Exception:
+        return []
+
+
 def adapt_mm_distance(syms, P, smiles=None):
     """mm_distance — a metal-metal separation outside its SMILES-implied window: a written M-M
     bond torn apart, a mu-bridge whose metals drifted, or two non-bonded metals crushed
@@ -1876,6 +1910,18 @@ _W1_ENTRY = ("too_short_bond_w1", adapt_too_short_bond_w1, "hard",
              "Switch WEDDELL2_SHORT_BOND (default off)")
 if os.environ.get("WEDDELL2_SHORT_BOND", "0") == "1":
     _REGISTRY.append(_W1_ENTRY)
+
+# WEDDELL2 W2: the d-electron count vs polyhedron-CLASS term.  Registered only when
+# WEDDELL2_DCOUNT_POLY=1, so an off run is byte-identical to the pre-change verdict
+# (the detector is never even imported by run_full when off).
+_DCOUNT_POLY_ENTRY = ("dcount_polyhedron", adapt_dcount_polyhedron, "hard",
+                      "dcount_polyhedron",
+                      "WEDDELL2 W2: d8 (Pd/Pt/Au/Rh/Ir) built tetrahedral / d10 (Zn/Cd/Hg/Cu/Ag) "
+                      "built square planar at CN4, from the SMILES d-electron count; Ni(II) and "
+                      "undeterminable states never flagged; thresholds TAU4_TD_MIN/TAU4_SP_MAX "
+                      "measured on crystal structures. Switch WEDDELL2_DCOUNT_POLY (default off)")
+if os.environ.get("WEDDELL2_DCOUNT_POLY", "0").strip() == "1":
+    _REGISTRY.append(_DCOUNT_POLY_ENTRY)    # registered only when switched on: off = the registry is unchanged
 
 # detectors deliberately LEFT OUT of the verdict (documented, not silently dropped)
 _LEFT_OUT = {
