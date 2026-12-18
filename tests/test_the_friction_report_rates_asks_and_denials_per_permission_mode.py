@@ -22,7 +22,7 @@ import time
 
 import pytest
 
-from delfin.agent import audit_log, cli
+from delfin.agent import audit_log, cli, friction_report
 
 SECRET = "the person's private message 4711"
 PATHLIKE = "/tmp/c4fricti-private/notes.txt"
@@ -208,5 +208,8 @@ def test_the_window_reports_the_log_files_it_read(synthetic_home, capsys):
     printed -- the two verdicts stay tellable apart."""
     data = _cli_json(capsys, "--json")
     assert data["log_files"] == 1
+    # The CLI prints collect()'s dict: same keys, so a field added or dropped
+    # in the report is seen here and not only in the JSON text.
+    assert set(data) == set(friction_report.collect(since_s=7 * 86400))
     text = _cli_json(capsys, parse=False)
     assert "store is absent" not in text
