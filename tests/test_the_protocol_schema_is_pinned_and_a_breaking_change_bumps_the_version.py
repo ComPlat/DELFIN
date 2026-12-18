@@ -262,8 +262,14 @@ def test_the_live_schema_honours_every_frozen_release():
 # the classifier on single mutations
 # --------------------------------------------------------------------------
 
-def _v1() -> dict:
-    return frozen_records()[1]
+def _current() -> dict:
+    """The frozen record of the version the live schema speaks."""
+    return frozen_records()[protocol.PROTOCOL_VERSION]
+
+
+def _cur() -> str:
+    """The current version as the release history keys it."""
+    return str(protocol.PROTOCOL_VERSION)
 
 
 def test_a_removed_field_is_breaking():
@@ -272,7 +278,7 @@ def test_a_removed_field_is_breaking():
     spec = mutated["requests"]["session.prompt"]
     del spec["properties"]["text"]
     spec["required"] = [f for f in spec["required"] if f != "text"]
-    breaking, _allowed = classify_changes(_v1(), mutated)
+    breaking, _allowed = classify_changes(_current(), mutated)
     assert any("session.prompt: field removed: text" in line
                for line in breaking), breaking
 
@@ -283,7 +289,7 @@ def test_a_renamed_field_is_breaking():
                for field, kind in protocol.REQUESTS["session.prompt"].items()}
     mutated = copy.deepcopy(protocol.json_schema())
     mutated["requests"]["session.prompt"] = protocol._object_schema(renamed)
-    breaking, _allowed = classify_changes(_v1(), mutated)
+    breaking, _allowed = classify_changes(_current(), mutated)
     assert "requests.session.prompt: field removed: text" in breaking, breaking
     assert ("requests.session.prompt: new required field: body"
             in breaking), breaking
@@ -293,7 +299,7 @@ def test_a_changed_error_code_is_breaking():
     """Clients branch on the numeric codes; renumbering one breaks them."""
     mutated = copy.deepcopy(protocol.json_schema())
     mutated["errors"]["NOT_ALLOWED"] = mutated["errors"]["NOT_ALLOWED"] + 1
-    breaking, _allowed = classify_changes(_v1(), mutated)
+    breaking, _allowed = classify_changes(_current(), mutated)
     assert any("errors.NOT_ALLOWED: code changed" in line
                for line in breaking), breaking
 
@@ -304,7 +310,7 @@ def test_a_new_required_field_is_breaking():
     spec = mutated["requests"]["session.prompt"]
     spec["properties"]["requiredNew"] = {"type": "string"}
     spec["required"] = list(spec["required"]) + ["requiredNew"]
-    breaking, _allowed = classify_changes(_v1(), mutated)
+    breaking, _allowed = classify_changes(_current(), mutated)
     assert any("new required field: requiredNew" in line
                for line in breaking), breaking
 
@@ -313,7 +319,7 @@ def test_a_new_event_type_is_additive():
     """A new event kind is additive: a client that ignores it is unharmed."""
     drifted = copy.deepcopy(protocol.json_schema())
     drifted["events"]["worker.newKind"] = drifted["events"]["worker.ready"]
-    breaking, allowed = classify_changes(_v1(), drifted)
+    breaking, allowed = classify_changes(_current(), drifted)
     assert not breaking, breaking
     assert "events: type added: worker.newKind" in allowed, allowed
 
@@ -334,7 +340,7 @@ def _drop_replay_turns(schema: dict) -> None:
 
 def test_a_dropped_field_without_a_bump_is_red(monkeypatch):
     """``turns`` leaves ``session.replay``: red, however the files are
-    regenerated, because protocol_v1 is not one of them."""
+    regenerated, because the current frozen record is not one of them."""
     _live_with(monkeypatch, _drop_replay_turns)
     with pytest.raises(AssertionError,
                        match="session.replay: field removed: turns"):
@@ -367,7 +373,7 @@ def test_a_recorded_addition_without_a_bump_is_green(monkeypatch, tmp_path):
     """The other side of the rule: an optional field, recorded, passes."""
     _live_with(monkeypatch, _add_note)
     shipped = release_history()
-    shipped["1"]["additions"].append(NOTE)
+    shipped[_cur()]["additions"].append(NOTE)
     _releases_file(monkeypatch, tmp_path, shipped)
     test_the_live_schema_honours_every_frozen_release()
 
@@ -380,40 +386,51 @@ def test_an_unrecorded_addition_is_red(monkeypatch):
 
 def test_a_recorded_addition_that_is_gone_again_is_red(monkeypatch,
                                                        tmp_path):
-    """Taking back what shipped under v1 is a removal like any other."""
+    """Taking back what shipped under the current version is a removal
+    like any other."""
     shipped = release_history()
-    shipped["1"]["additions"].append(NOTE)
+    shipped[_cur()]["additions"].append(NOTE)
     _releases_file(monkeypatch, tmp_path, shipped)
     with pytest.raises(AssertionError, match="recorded addition .* is gone"):
         test_the_live_schema_honours_every_frozen_release()
 
 
+def _copy_records(dest: Path) -> Path:
+    """Every committed frozen record, copied unchanged into ``dest``."""
+    dest.mkdir()
+    for version, record in frozen_records().items():
+        (dest / f"protocol_v{version}.schema.json").write_text(
+            json.dumps(record), encoding="utf-8")
+    return dest
+
+
 def test_a_bump_with_a_new_frozen_record_makes_the_break_green(monkeypatch,
                                                                tmp_path):
-    """Drop ``turns`` and raise the version to 2: v1 stays frozen, v2 is
-    frozen beside it, and the guard is green."""
+    """Drop ``turns`` and raise the version by one: the old records stay
+    frozen, the new one is frozen beside them, and the guard is green."""
+    nxt = protocol.PROTOCOL_VERSION + 1
+
     def bump(schema: dict) -> None:
         _drop_replay_turns(schema)
-        schema["protocolVersion"] = 2
+        schema["protocolVersion"] = nxt
 
     _live_with(monkeypatch, bump)
-    records = tmp_path / "records"
-    records.mkdir()
-    (records / "protocol_v1.schema.json").write_text(
-        json.dumps(_v1()), encoding="utf-8")
-    (records / "protocol_v2.schema.json").write_text(
+    records = _copy_records(tmp_path / "records")
+    (records / f"protocol_v{nxt}.schema.json").write_text(
         json.dumps(protocol.json_schema()), encoding="utf-8")
-    monkeypatch.setattr(sys.modules[__name__], "RECORDS", records)
     releases = release_history()
-    releases["2"] = {"sha256": record_hash(protocol.json_schema()),
-                     "additions": []}
+    monkeypatch.setattr(sys.modules[__name__], "RECORDS", records)
+    releases[str(nxt)] = {"sha256": record_hash(protocol.json_schema()),
+                          "additions": []}
     _releases_file(monkeypatch, tmp_path, releases)
     test_the_live_schema_honours_every_frozen_release()
 
 
 def test_a_bump_without_its_frozen_record_is_red(monkeypatch):
+    nxt = protocol.PROTOCOL_VERSION + 1
+
     def bump(schema: dict) -> None:
-        schema["protocolVersion"] = 2
+        schema["protocolVersion"] = nxt
 
     _live_with(monkeypatch, bump)
     with pytest.raises(AssertionError, match="has no frozen record"):
@@ -422,14 +439,14 @@ def test_a_bump_without_its_frozen_record_is_red(monkeypatch):
 
 def test_regenerating_a_frozen_record_in_place_is_red(monkeypatch,
                                                      tmp_path):
-    """The reported hole: drop ``turns`` and regenerate protocol_v1 with no
-    bump. The live schema then equals the record, and the release history
-    still refuses it, because v1 no longer hashes to what v1 shipped as."""
+    """The reported hole: drop ``turns`` and regenerate the current record
+    with no bump. The live schema then equals the record, and the release
+    history still refuses it, because the record no longer hashes to what
+    that version shipped as."""
     _live_with(monkeypatch, _drop_replay_turns)
-    records = tmp_path / "records"
-    records.mkdir()
-    (records / "protocol_v1.schema.json").write_text(
-        json.dumps(protocol.json_schema()), encoding="utf-8")
+    records = _copy_records(tmp_path / "records")
+    (records / f"protocol_v{protocol.PROTOCOL_VERSION}.schema.json"
+     ).write_text(json.dumps(protocol.json_schema()), encoding="utf-8")
     monkeypatch.setattr(sys.modules[__name__], "RECORDS", records)
     with pytest.raises(AssertionError, match="release record is frozen"):
         test_the_live_schema_honours_every_frozen_release()
@@ -442,3 +459,47 @@ def test_no_history_fails_closed():
                               (frozen_records(), [])):
         with pytest.raises(AssertionError, match="no frozen release record"):
             check_protocol_history(records, releases, live)
+
+
+#: Every check above that reads the current version, run again after a
+#: simulated clean bump: none of them may be pinned to one release.
+_VERSION_KEYED = (
+    test_a_removed_field_is_breaking, test_a_renamed_field_is_breaking,
+    test_a_changed_error_code_is_breaking,
+    test_a_new_required_field_is_breaking, test_a_new_event_type_is_additive,
+    test_a_dropped_field_without_a_bump_is_red,
+    test_a_dropped_method_without_a_bump_is_red,
+    test_a_recorded_addition_without_a_bump_is_green,
+    test_an_unrecorded_addition_is_red,
+    test_a_recorded_addition_that_is_gone_again_is_red,
+    test_a_bump_with_a_new_frozen_record_makes_the_break_green,
+    test_a_bump_without_its_frozen_record_is_red,
+    test_regenerating_a_frozen_record_in_place_is_red,
+    test_no_history_fails_closed,
+)
+
+
+def test_a_clean_bump_leaves_every_check_green(monkeypatch, tmp_path):
+    """Raise PROTOCOL_VERSION by one with no break, freeze the new record
+    and add its release entry, as a real bump would: the guard is green and
+    every version-keyed check above still holds."""
+    nxt = protocol.PROTOCOL_VERSION + 1
+    old_releases = release_history()
+    records = _copy_records(tmp_path / "records")
+    monkeypatch.setattr(protocol, "PROTOCOL_VERSION", nxt)
+    live = protocol.json_schema()
+    assert live["protocolVersion"] == nxt
+    (records / f"protocol_v{nxt}.schema.json").write_text(
+        json.dumps(live), encoding="utf-8")
+    monkeypatch.setattr(sys.modules[__name__], "RECORDS", records)
+    old_releases[str(nxt)] = {"sha256": record_hash(live), "additions": []}
+    _releases_file(monkeypatch, tmp_path, old_releases)
+
+    test_the_live_schema_honours_every_frozen_release()
+    for index, check in enumerate(_VERSION_KEYED):
+        inner = tmp_path / f"check{index}"
+        inner.mkdir()
+        with pytest.MonkeyPatch.context() as mp:
+            params = check.__code__.co_varnames[:check.__code__.co_argcount]
+            kwargs = {"monkeypatch": mp, "tmp_path": inner}
+            check(**{name: kwargs[name] for name in params})
