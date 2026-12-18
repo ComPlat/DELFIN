@@ -25,12 +25,13 @@ Without `DELFIN_TOOLS_ALLOW_MUTATE`, `register_module` and `save_application`
 are not listed and a call to them is refused. Without
 `DELFIN_TOOLS_ALLOW_COMPUTE`, `run_application`, `submit_application` and
 `cancel_run` are refused; with `1` a run starts only when
-`calc_policy.judge_application_run` admits it. `inputs` may carry only the
-keys the application declares and the ones calc_policy judges (`smiles`,
+`calc_policy.judge_application_run` admits it, and `inputs` may carry only
+the keys the application declares and the ones calc_policy judges (`smiles`,
 `charge`, `mult`); runner keys such as `work_dir`, `backend`, `slurm_time`,
 `maxcore` or `validate` are refused by name. (`host-gated` is for a host whose
-own per-call gate already asks a person and applies calc_policy, as DELFIN's
-agent does.) Every call to these five tools is written to
+own per-call gate already shows the whole call to a person and applies
+calc_policy, as DELFIN's agent does; there runner keys pass and the audit
+record names each one with its value.) Every call to these five tools is written to
 `~/.delfin/audit.log`, best-effort: a failed write does not block the call and
 is reported as an `audit_write_failed` security event.
 
