@@ -185,6 +185,25 @@ def test_an_accept_script_that_cannot_be_loaded_is_refused(
     assert "cannot load accept script" in err
 
 
+def test_a_missing_artifact_verdict_classifies_as_artifact_missing(
+        redirected_store, tmp_path, capsys, monkeypatch):
+    """Through the operator's command: a run graded with the accept
+    script's "not found" verdict is recorded with the failure class
+    artifact_missing, never the catch-all 'other'."""
+    from delfin.agent.longhorizon import baseline
+    runs_root = _runs_dir(tmp_path, [(EASY, {})] * 3)
+    monkeypatch.setattr(baseline, "_grade_fn",
+                        lambda: (lambda folder: (
+                            False, "metrics file not found: "
+                                   f"{folder}/.longhorizon_metrics.json")))
+    out_json = tmp_path / "b.json"
+    rc = baseline.main([str(runs_root), "--json", str(out_json)])
+    assert rc == 0, capsys.readouterr().out
+    row = json.loads(out_json.read_text("utf-8"))["rows"][0]
+    assert row["failure_classes"] == ["artifact_missing"], (
+        f"got {row['failure_classes']!r}")
+
+
 def test_two_repeats_do_not_make_a_row(redirected_store, tmp_path, capsys):
     """The docs' adoption rule needs 3 repeats; 2 usable runs must NOT
     become a row — exit 1, the table stays _pending_, and the skip names
