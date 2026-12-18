@@ -61,7 +61,6 @@ verb is one ``configure_parser`` call away — :func:`add_arguments` and
 from __future__ import annotations
 
 import argparse
-import fnmatch
 import json
 import sys
 import time
@@ -69,10 +68,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+#: The floor the landing gate uses, read from its one definition
+#: (``bench_gate.MIN_REPEATS``) so a raised floor is not missed here;
+#: below it the run warns and the record carries its repeat count openly.
+from .bench_gate import MIN_REPEATS
+
 OFFICE_CLASSES = ("office", "office_solo")
-#: The floor the landing gate uses (bench_gate.MIN_REPEATS); below it the
-#: run warns and the record carries its repeat count openly.
-MIN_REPEATS = 3
 SCHEMA = 2
 
 
@@ -108,18 +109,14 @@ def select_shapes(tasks: list, requested: list[str]) -> list:
     repeatable — the spelling ``bench run --task`` established. An empty
     request means every office shape; a pattern that matches nothing is
     a refusal naming it, not a silently smaller population.
+
+    The matching is ``benchmark.select_tasks``' own (the loader and the
+    glob spelling ``bench run --task`` uses); this function only turns its
+    unmatched list into the refusal.
     """
-    asked: list[str] = []
-    for chunk in requested or []:
-        asked.extend(p.strip() for p in str(chunk).split(",") if p.strip())
-    if not asked:
-        return list(tasks)
+    from . import benchmark as bm
 
-    def hit(t, p: str) -> bool:
-        return fnmatch.fnmatchcase(t.id, p) or t.id == p
-
-    out = [t for t in tasks if any(hit(t, p) for p in asked)]
-    missing = [p for p in asked if not any(hit(t, p) for t in tasks)]
+    out, missing = bm.select_tasks(list(tasks), requested or [])
     if missing:
         raise SystemExit(
             "office-rate: no office shape matches "
