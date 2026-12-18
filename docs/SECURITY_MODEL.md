@@ -1702,8 +1702,10 @@ What it proves: from the restart record on, the chain is intact again, and
 a signed record says who closed which logs, in which state, and why. What
 it does not prove: that the closed logs are intact -- they keep every
 problem in their own verify reports, and the restart record repeats them.
-Verify notes the restart record and its reason on the new log. A restart by
-a process without the key is unsigned, and the report counts it unkeyed.
+Verify notes the restart record and its reason on the new log. A restart is
+refused without the account key: an unsigned restart record is one any
+process of the account could write after editing the log and deleting the
+closed one.
 
 The chain is keyed. A record written by a process that holds the account
 key ends with a field mac: HMAC-SHA256 under the audit key
