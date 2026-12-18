@@ -15,8 +15,9 @@ Under the same thread lock and ``flock`` an append takes
 2. moves the active log aside to ``audit-YYYY-Www-closed-<UTC stamp>.log``
    with its head file, and re-signs the trust-store anchor it had under the
    new name, so the moved log still shows where the store last saw it end.
-   A head file whose log is gone is moved aside the same way. Nothing is
-   deleted;
+   A head file whose log is gone is moved aside the same way, and the
+   anchor of the gone log is kept under the ``--continues`` name. Nothing
+   is deleted;
 3. where the closed log says where the previous log ended (``chain_break``
    of its first line, or the head file left behind) and the ``--continues``
    log has no head file, writes that head beside it: verify then keeps
@@ -192,8 +193,12 @@ def restart(reason: str, *, continues: Optional[str] = None,
             restored = bool(evidence) and not os.path.lexists(_al.head_path(cont))
             if restored:
                 _al._write_head(cont, str(evidence["last"]), int(evidence["size"]))
+            # The log is gone, so the store's anchor for this path still
+            # describes the log moved away: keep it, signed, under its name.
+            anchored = (not exists and _al._read_anchor(cont) == (None, "")
+                        and _keep_anchor(path, cont))
             entry = _describe(cont, _al.verify(cont), "continues",
-                              head_restored=restored)
+                              head_restored=restored, anchor_kept=anchored)
             if evidence and entry["size"] is not None:
                 entry["cut_bytes"] = max(0, int(evidence["size"]) - entry["size"])
                 entry["ends_where_head_said"] = entry["last"] == evidence["last"]
