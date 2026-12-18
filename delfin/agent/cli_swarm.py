@@ -451,6 +451,15 @@ def _cmd_wave(args: argparse.Namespace) -> int:
         return land.main([*args.runs, *(["--push"] if args.push else [])])
     if verb == "recall":
         if args.repeats is not None:
+            # --results has no meaning on this route: review_repeats.main
+            # writes no per-family file, so accepting the flag and dropping
+            # the directory would be a no-op that looks like a write. Fail
+            # closed and name the way out.
+            if args.results:
+                print("--results with --repeats is refused: the repeated "
+                      "measurement writes no per-family result file; drop "
+                      "--repeats for one measurement per family")
+                return 2
             # --repeats was asked for BY NAME, so the repeated measurement is
             # what runs; without the flag the verb stays exactly what it was,
             # and every existing caller sees the one-shot scorer it did before.

@@ -152,6 +152,55 @@ def test_the_recall_verb_accepts_and_forwards_results():
     assert handed["argv"][handed["argv"].index("--results") + 1] == "/tmp/out"
 
 
+def test_results_with_repeats_is_refused_not_silently_dropped():
+    """``--results`` with ``--repeats`` is refused, never accepted and dropped.
+
+    The repeats route runs ``review_repeats.main``, which writes no per-family
+    result file; forwarding neither the directory nor a refusal would accept
+    a flag and do nothing with it.  Red on the base: no ``--results`` flag at
+    all.  Red before the fix: the repeat route accepted it and exited 0.
+    """
+    import pytest
+    from delfin.agent.swarm import review_repeats
+
+    parser = cli_swarm.configure_parser(argparse.ArgumentParser())
+    args = parser.parse_args(["wave", "recall", "--check", "--repeats", "2",
+                              "--results", "/tmp/out", "kit.glm-5.3-flash"])
+    assert args.results == "/tmp/out"
+
+    called = {}
+
+    def fake_repeats_main(argv, out=print):
+        called["argv"] = argv
+        return 0
+
+    mp = pytest.MonkeyPatch()
+    try:
+        mp.setattr(review_repeats, "main", fake_repeats_main)
+        rc = cli_swarm.main(["wave", "recall", "--check", "--repeats", "2",
+                             "--results", "/tmp/out", "kit.glm-5.3-flash"])
+    finally:
+        mp.undo()
+    assert rc == 2, (rc, called)
+    assert "argv" not in called, (
+        "the repeats route ran with --results set and dropped the directory",
+        called)
+
+
+def test_the_repeats_refusal_says_why(monkeypatch, capsys):
+    """The refusal names both flags and the way out, on stdout."""
+    from delfin.agent.swarm import review_repeats
+
+    monkeypatch.setattr(review_repeats, "main",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            AssertionError("repeats route was called")))
+    rc = cli_swarm.main(["wave", "recall", "--check", "--repeats", "2",
+                         "--results", "/tmp/out", "kit.glm-5.3-flash"])
+    out = capsys.readouterr().out
+    assert rc == 2, out
+    assert "--results" in out and "--repeats" in out, out
+
+
 def test_a_finding_at_the_tolerance_edge_is_still_a_catch():
     """The tolerance is inclusive: line + LOCATION_TOLERANCE counts, +1 does not.
 
