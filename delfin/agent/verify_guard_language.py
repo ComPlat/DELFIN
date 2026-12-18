@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import re
 
+from .verify_guard_quantities import _strip_non_claim_regions
+
 
 # ---------------------------------------------------------------------------
 # Which language the answer came back in
@@ -130,10 +132,9 @@ def answer_language_mismatch(answer: str, want: str) -> str:
     return ""
 
 
-# Fenced code, inline code spans, and URLs carry no language signal and
-# must not dilute the block verdicts of the duplicated-translation test.
-_FENCED_CODE_RE = re.compile(r"```.*?```|~~~.*?~~~", re.S)
-_INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
+# URLs carry no language signal and must not dilute the block verdicts
+# of the duplicated-translation test. Code and quotes are removed by the
+# shared non-claim stripper.
 _URL_RE = re.compile(r"https?://\S+")
 
 
@@ -143,16 +144,16 @@ def _is_duplicated_translation(answer: str) -> bool:
     The shape is the model hedging its language: a German paragraph and
     its English duplicate, each long enough to say something. Blocks
     (blank-line separated) are classified individually — code fences,
-    inline code spans and URLs are removed first, they are the same in
-    every language. It is only this shape when BOTH languages carry a
+    inline code spans, blockquotes and URLs are removed first: code and
+    URLs are the same in every language, and a quoted line (an English
+    ORCA error inside a German answer) is not the answer's own text. It
+    is only this shape when BOTH languages carry a
     substantial share of the words: an English answer that quotes one
     German sentence, names a German institution, or embeds a code block
     keeps a single dominant language and is left alone. Never raises.
     """
     try:
-        text = _FENCED_CODE_RE.sub(" ", answer or "")
-        text = _INLINE_CODE_RE.sub(" ", text)
-        text = _URL_RE.sub(" ", text)
+        text = _URL_RE.sub(" ", _strip_non_claim_regions(answer or ""))
         blocks = [b for b in re.split(r"\n\s*\n", text) if b.strip()]
         if len(blocks) < 2:
             return False
