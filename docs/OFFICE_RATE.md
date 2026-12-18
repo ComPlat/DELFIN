@@ -17,8 +17,9 @@ python -m delfin.agent.bench_office_rate --repeats 3 \
 ```
 
 `--dry-run` replaces the model with one scripted answer and drives the
-same pipeline; the record then says `"kind": "dry-run"`, so a plumbing
-number can never be read as a model result. Attempts the harness could
+same pipeline; the record's `kind` is `"dry-run (scripted model; measures
+the plumbing, not a model)"`, so a plumbing number can never be read as a
+model result. Attempts the harness could
 not run (no endpoint, setup could not run) are recorded `unmeasured` and
 never counted in the rate; a shape left with zero measured attempts
 makes the run exit non-zero.

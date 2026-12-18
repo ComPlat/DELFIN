@@ -36,8 +36,9 @@ than refusing — the operator may be checking plumbing.
 
 DRY RUN (--dry-run): the whole pipeline on a SCRIPTED model
 (:class:`ScriptedModel`), no API call, no spend. It measures the
-plumbing — loader, runner, graders, record writer — and the record says
-``"kind": "dry-run"`` and names the scripted model, so a dry-run number
+plumbing — loader, runner, graders, record writer — and the record's
+``kind`` says ``dry-run (scripted model; measures the plumbing, not a
+model)`` and names the scripted model, so a dry-run number
 can never be read as a model result. The CI test and the committed
 example record use it; the swarm's realrun stage (or an operator at a
 terminal) runs the same command without it to measure the model.
