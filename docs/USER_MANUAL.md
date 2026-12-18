@@ -1132,8 +1132,12 @@ If MANTA's refinement already produced a GOAT-optimised winner, the separate
 ### In the dashboard
 
 The Submit tab builds the 3D structure in its step ② with one **Method** dropdown and one
-**BUILD** button; only the settings of the chosen method are shown (MANTA's Quality and Max
-isomers, the rest folded under *More MANTA settings*).
+**BUILD** button; only the settings of the chosen method are shown. MANTA always builds the
+best MANTA DELFIN ships (today MANTA2: every isomer and conformer, deterministic; the same as
+`delfin-manta SMILES` with no option) and asks only three things: *Sort by energy* (GFN2-xTB
+single point, the structures unchanged), *Optimise* (No, Best 5 or All, with GFN2-xTB) and,
+when either is on, the *Spin*. Quality, seeds, isomer cap, construction and determinism stay
+on the command line (`delfin-manta --help`).
 
 | Method | What it does | Best for |
 |--------|--------------|----------|
@@ -1150,14 +1154,18 @@ On a login node the metal-complex constructors offer **Build it in the job**: it
 `smiles_converter` in the CONTROL to the chosen method, and the submitted job builds the
 SMILES itself on the cluster.
 
-**WEDDELL** appears under the build as soon as a structure is on screen. `WEDDELL CHECK`
-judges it (read-only; [delfin/weddell/README.md](../delfin/weddell/README.md#in-the-dashboard-and-for-the-agent)):
-the verdict in words (no problems, advisories, hard problems), the score (lower is better)
-and the findings -- pointing at a finding marks its atoms in the viewer. With a built
-ensemble, *Frames: All frames* judges every frame and **SORT FRAMES** puts them in order,
-most realistic first (fewest hard findings, then the lowest score), so the isomer stepper
-starts on the best one. The judge configuration and a SMILES of your own are under *Judge
-options*.
+**WEDDELL** appears under the build as soon as a structure is on screen -- built by any
+method, pasted or uploaded as XYZ (one frame or many), edited, or handed over from a
+calculation. `WEDDELL CHECK` judges it with the best judge configuration DELFIN ships
+(read-only; [delfin/weddell/README.md](../delfin/weddell/README.md#in-the-dashboard-and-for-the-agent)):
+the verdict in words (looks realistic, points to check, problems to fix), the score (lower
+is better) and the findings in plain words -- pointing at a finding marks its atoms in the
+viewer. Every frame of a multi-frame XYZ is judged. With a built ensemble **SORT FRAMES**
+judges every frame and puts them in order, most realistic first (fewest hard findings, then
+the lowest score), so the isomer stepper -- in the ORCA Builder, the first named block, the
+one the input reads -- starts on the best one. A SMILES field appears beside the button only
+when no SMILES of the structure is known; without one the geometry is judged alone and the
+panel says what a SMILES would add.
 
 The methods live in the structure editor, which the Submit and ORCA Builder tabs both embed
 (in the ORCA Builder every frame becomes a named block).
