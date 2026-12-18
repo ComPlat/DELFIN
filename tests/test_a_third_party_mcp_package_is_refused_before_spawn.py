@@ -30,211 +30,43 @@ names):
   lets a known-bad package start, and that too is audited;
 * the only bytes that leave DELFIN are the package coordinates.
 
-The control at the end — a ``python -m`` server with no registry
-package — spawns on both trees, so a refusal here is the preflight and
-not a test harness that cannot spawn anything.
+The control — a ``python -c`` server with no registry package, which
+spawns on both trees — lives in
+``tests/test_a_registry_free_mcp_server_still_spawns.py``, in a file
+that imports only ``mcp_client``, so it runs unchanged on a base tree
+with no preflight.
 """
 from __future__ import annotations
 
-import datetime as _dt
-import http.server
 import json
-import os
-import sys
-import threading
-from pathlib import Path
 
 import pytest
 
+from _mcp_preflight_support import (
+    PKG_MAL, PKG_OLD, PKG_YOUNG, audit_lines, make_npx, private_home,
+    serve_registries,
+)
 from delfin.agent import mcp_client as M
 from delfin.agent import mcp_preflight as PF
-
-PKG_MAL = "delfin-preflight-fixture-mal"
-PKG_OLD = "delfin-preflight-fixture-old"
-PKG_YOUNG = "delfin-preflight-fixture-young"
-
-#: The stand-in MCP server. It answers JSON-RPC over stdio and, on
-#: start, appends one line to ``__MARKER__`` so a test can tell "never
-#: spawned" from "spawned and answered". The path is baked into the
-#: script at write time — the agent child env is allow-listed and would
-#: not carry an environment variable through the real spawn.
-_FAKE_SERVER = """
-import json, sys
-marker = r__MARKER__
-if marker:
-    with open(marker, "a", encoding="utf-8") as fh:
-        fh.write("spawned\\n")
-while True:
-    line = sys.stdin.readline()
-    if not line:
-        break
-    line = line.strip()
-    if not line:
-        continue
-    try:
-        req = json.loads(line)
-    except Exception:
-        continue
-    rid = req.get("id")
-    method = req.get("method")
-    if method == "initialize":
-        reply = {"protocolVersion": "2025-06-18", "capabilities": {},
-                 "serverInfo": {"name": "standin", "version": "0.1"}}
-    elif method == "tools/list":
-        reply = {"tools": [{"name": "echo", "description": "Echo",
-                            "inputSchema": {"type": "object"}}]}
-    else:
-        continue
-    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": rid,
-                                 "result": reply}) + "\\n")
-    sys.stdout.flush()
-"""
-
-
-def _iso(ts: float) -> str:
-    return _dt.datetime.fromtimestamp(ts, _dt.timezone.utc).isoformat()
-
-
-class _Answers:
-    """What the fake registries answer, per fixture package."""
-
-    def __init__(self) -> None:
-        self.vulns: dict[str, list] = {}
-        #: hours since release, per package; absent means "no date"
-        self.ages: dict[str, float] = {}
-        self.osv_dead = False
-        self.npm_dead = False
-        #: every request the fake services saw: (kind, body text)
-        self.seen: list[tuple[str, str]] = []
 
 
 @pytest.fixture
 def fake_registries():
-    answers = _Answers()
-
-    class Handler(http.server.BaseHTTPRequestHandler):
-        protocol_version = "HTTP/1.0"
-
-        def _send(self, code: int, payload) -> None:
-            body = json.dumps(payload).encode("utf-8")
-            self.send_response(code)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        def do_POST(self) -> None:  # noqa: N802
-            n = int(self.headers.get("Content-Length") or 0)
-            raw = self.rfile.read(n).decode("utf-8", "replace")
-            answers.seen.append(("osv", raw))
-            if answers.osv_dead:
-                self._send(500, {"error": "unavailable"})
-                return
-            try:
-                name = json.loads(raw)["package"]["name"]
-            except Exception:
-                self._send(400, {"error": "bad query"})
-                return
-            self._send(200, {"vulnerabilities": answers.vulns.get(name, [])})
-
-        def do_GET(self) -> None:  # noqa: N802
-            answers.seen.append(("age", self.path))
-            parts = [p for p in self.path.split("?")[0].split("/") if p]
-            if answers.npm_dead:
-                self._send(503, {"error": "unavailable"})
-                return
-            name = parts[-1] if parts else ""
-            if name == "json":                 # pypi/<name>/<ver>/json
-                name = parts[-3] if len(parts) >= 3 else ""
-            if name not in answers.ages:
-                self._send(404, {"error": "no date"})
-                return
-            stamp = _iso(_dt.datetime.now(_dt.timezone.utc).timestamp()
-                         - answers.ages[name] * 3600.0)
-            if self.path.startswith("/npm"):
-                self._send(200, {"name": name, "time": {"1.0.0": stamp}})
-            else:
-                self._send(200, {"info": {"version": "1.0.0"},
-                                 "urls": [{"upload_time_iso_8601": stamp}]})
-
-        def log_message(self, *args) -> None:    # silence the handler
-            pass
-
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    answers.base = f"http://127.0.0.1:{server.server_port}"
-    try:
-        yield answers
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
+    yield from serve_registries()
 
 
 @pytest.fixture
 def home(tmp_path, monkeypatch, fake_registries):
-    """A private HOME + state dir with settings pointing at the fakes.
-
-    Everything the preflight reads or writes (settings, cache, audit
-    log, trust store, pin store) resolves under this HOME, so the test
-    neither reads nor writes a real account's state.
-    """
-    home = tmp_path / "home"
-    (home / ".delfin").mkdir(parents=True)
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("USERPROFILE", str(home))
-    monkeypatch.setenv("DELFIN_STATE", str(home / ".delfin"))
-    monkeypatch.delenv("DELFIN_MCP_PREFLIGHT", raising=False)
-    marker = tmp_path / "spawned.marker"
-    ctx = type("Ctx", (), {})()
-    ctx.home = home
-    ctx.answers = fake_registries
-    ctx.marker = marker
-    ctx.settings_path = home / ".delfin_settings.json"
-
-    def configure(**agent) -> None:
-        section = {
-            "mcp_preflight_osv_url": f"{fake_registries.base}/v1/query",
-            "mcp_preflight_npm_url": f"{fake_registries.base}/npm",
-            "mcp_preflight_pypi_url": f"{fake_registries.base}/pypi",
-        }
-        section.update(agent)
-        ctx.settings_path.write_text(
-            json.dumps({"agent": section}), encoding="utf-8")
-
-    ctx.configure = configure
-    configure()
-    return ctx
+    return private_home(tmp_path, monkeypatch, fake_registries)
 
 
 @pytest.fixture
 def npx(tmp_path, home):
-    """An executable named ``npx``: the runner spelling, runnable here."""
-    path = tmp_path / "bin" / "npx"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    script = _FAKE_SERVER.replace("__MARKER__", repr(str(home.marker)))
-    path.write_text(f"#!{sys.executable}\n{script}", encoding="utf-8")
-    path.chmod(0o755)
-    return str(path)
+    return make_npx(tmp_path, home.marker)
 
 
-def _server(npx: str, args: list[str], name: str = "fixture") -> M.MCPServer:
-    return M.MCPServer(name=name, command=npx, args=args)
-
-def _audit_lines(home: Path) -> list[dict]:
-    path = home / ".delfin" / "audit.log"
-    if not path.exists():
-        return []
-    out = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        try:
-            rec = json.loads(line)
-        except Exception:
-            continue
-        if rec.get("tool") == "mcp_preflight":
-            out.append(rec)
-    return out
+def _server(npx_cmd: str, args: list[str], name: str = "fixture"):
+    return M.MCPServer(name=name, command=npx_cmd, args=args)
 
 
 def test_a_malicious_release_is_refused_and_never_spawns(home, npx):
@@ -250,7 +82,7 @@ def test_a_malicious_release_is_refused_and_never_spawns(home, npx):
     assert not home.marker.exists(), "the package was spawned anyway"
     assert "MAL-2025-0001" in srv.last_error
     assert "delfin-preflight-fixture-mal" in srv.last_error
-    records = _audit_lines(home.home)
+    records = audit_lines(home.home)
     assert records, "no audit record was written"
     assert records[-1]["decision"] == "denied"
     assert "MAL-2025-0001" in json.dumps(records[-1])
@@ -265,7 +97,7 @@ def test_a_clean_answer_spawns_and_lists_its_tools(home, npx):
     assert [t.name for t in tools] == ["echo"], srv.last_error
     assert home.marker.exists(), "the clean package never started"
     assert srv.last_error == ""
-    assert _audit_lines(home.home) == [], "a clean spawn wrote a refusal"
+    assert audit_lines(home.home) == [], "a clean spawn wrote a refusal"
 
 
 def test_an_osv_outage_refuses_an_unpinned_launch(home, npx):
@@ -278,8 +110,8 @@ def test_an_osv_outage_refuses_an_unpinned_launch(home, npx):
 
     assert tools == []
     assert not home.marker.exists()
-    assert "outage" in srv.last_error.lower() or "refused" in srv.last_error
-    assert _audit_lines(home.home)[-1]["decision"] == "denied"
+    assert "refus" in srv.last_error.lower()
+    assert audit_lines(home.home)[-1]["decision"] == "denied"
 
 
 def test_an_osv_outage_warns_for_a_digest_pinned_server(home, npx):
@@ -297,10 +129,10 @@ def test_an_osv_outage_warns_for_a_digest_pinned_server(home, npx):
 
     assert [t.name for t in tools] == ["echo"], srv.last_error
     assert home.marker.exists(), "a pinned server was withheld by the outage"
-    records = _audit_lines(home.home)
-    assert records and "outage" in json.dumps(records[-1])
-    assert "unreachable" in records[-1]["reason"].lower() \
-        or "could not" in records[-1]["reason"].lower()
+    records = audit_lines(home.home)
+    assert records and records[-1]["kind"] == "outage", json.dumps(records)
+    reason = records[-1]["reason"].lower()
+    assert "could not reach" in reason or "unreachable" in reason, reason
 
 
 def test_a_release_younger_than_the_floor_is_refused(home, npx):
@@ -363,7 +195,7 @@ def test_only_a_person_written_allow_entry_lets_it_through(home, npx):
     tools = srv.list_tools()
 
     assert [t.name for t in tools] == ["echo"], srv.last_error
-    records = _audit_lines(home.home)
+    records = audit_lines(home.home)
     assert records and records[-1]["decision"] == "allowed_by_person"
 
     home.configure(**{"mcp_preflight_allow": ["npm:some-other-package"]})
@@ -417,7 +249,7 @@ def test_the_off_switch_is_the_persons(home, npx, monkeypatch):
     srv = _server(npx, ["-y", f"{PKG_MAL}@1.0.0"])
 
     assert [t.name for t in srv.list_tools()] == ["echo"]
-    assert not _audit_lines(home.home), "a disabled check wrote a refusal"
+    assert not audit_lines(home.home), "a disabled check wrote a refusal"
 
 
 @pytest.mark.parametrize("command,args,eco,name,version", [
@@ -443,22 +275,3 @@ def test_the_package_the_launch_names_is_the_package_checked(
 ])
 def test_a_runner_naming_no_package_is_no_package(command, args):
     assert PF.package_ref(command, args) is None
-
-
-# ---------------------------------------------------------------------------
-# control: passes on origin/main AND here — a server that names no
-# registry package spawns exactly as it always did.
-
-def test_a_python_dash_m_server_still_spawns(home, tmp_path):
-    script = tmp_path / "stdio_server.py"
-    script.write_text(
-        _FAKE_SERVER.replace("__MARKER__", repr(str(home.marker))),
-        encoding="utf-8")
-    srv = M.MCPServer(name="builtin-shape", command=sys.executable,
-                      args=["-c", script.read_text(encoding="utf-8")])
-
-    tools = srv.list_tools()
-
-    assert [t.name for t in tools] == ["echo"], srv.last_error
-    assert home.marker.exists()
-    assert _audit_lines(home.home) == []
