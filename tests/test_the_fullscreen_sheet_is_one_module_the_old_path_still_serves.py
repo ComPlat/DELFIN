@@ -38,6 +38,8 @@ import ast
 import py_compile
 from pathlib import Path
 
+import pytest
+
 _ROOT = Path(__file__).resolve().parents[1]
 _DASHBOARD = _ROOT / "delfin" / "dashboard"
 _VIEWER_PATH = _DASHBOARD / "molecule_viewer.py"
@@ -201,3 +203,23 @@ def test_the_declaration_a_tab_writes_is_unchanged():
     assert '"turbomole"' in js
     assert '"turbomole-scope-"' in js
     assert '["_turbomoleViewerByScope"]' in js
+
+
+def test_the_old_path_still_raises_for_a_name_it_never_served():
+    """A name outside the moved set is still an AttributeError, not a lookup.
+
+    The forwarder answers five names and must refuse every other one: the
+    PEP 562 hook sits on the module the whole dashboard imports, so a hook that
+    fell through to the next name would hand ``import_module`` a None it never
+    had before the move. Before the move a missing attribute raised; that
+    contract is what the ``raise AttributeError`` line keeps.
+    """
+    from delfin.dashboard import molecule_viewer as old
+
+    with pytest.raises(AttributeError):
+        getattr(old, "structure_viewer_fullscreen_not_a_moved_name")
+    # And the refusal is the module's own message, not an unrelated failure
+    # raised from inside the lookup.
+    with pytest.raises(AttributeError) as caught:
+        old.no_such_fullscreen_attribute
+    assert "has no attribute" in str(caught.value)
