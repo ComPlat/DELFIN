@@ -74,6 +74,10 @@ class DriverCapabilities:
 class Driver(ABC):
     name: str = ""
     capabilities = DriverCapabilities()
+    #: One-line note for the watchdog-support table: what device-side timer
+    #: this driver can arm (or why it cannot). A registered driver must set
+    #: it; the table in ``drivers/__init__.py`` is built from these notes.
+    watchdog_support: str = ""
 
     @abstractmethod
     def read(self, device) -> dict:
@@ -100,3 +104,26 @@ class Driver(ABC):
 
     def health(self, device) -> Health:
         return Health(True, "")
+
+    def close(self) -> None:
+        """Release anything held between operations; never raises.
+
+        Drivers that keep a connection override this (MQTT, OPC UA); the
+        others hold nothing and answer None. Callers may always call it.
+        """
+        return None
+
+
+def register(cls: type[Driver]) -> type[Driver]:
+    """Declare a driver once: name, watchdog note, class.
+
+    Decorate the class; the class itself is the single declaration. The
+    registry, the manifest's ``DRIVERS_IMPLEMENTED`` and the device
+    watchdog table are all derived from what is registered here -- see
+    ``drivers/__init__.py``. Raises ``RuntimeError`` on a missing name or
+    a conflicting re-declaration (fail closed: two drivers must not
+    answer to one name).
+    """
+    from . import _declare
+    _declare(cls)
+    return cls

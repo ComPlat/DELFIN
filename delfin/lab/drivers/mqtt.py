@@ -86,7 +86,8 @@ import os
 import time
 from typing import Any, Callable, Optional
 
-from .base import Driver, DriverCapabilities, DriverError, Health, Reading
+from .base import Driver, DriverCapabilities, DriverError, Health, Reading, \
+    register
 
 
 def _credential(name: str) -> str:
@@ -305,6 +306,7 @@ def _wait(pred, *, timeout_s: float):
     return False
 
 
+@register
 class MqttDriver(Driver):
     name = "mqtt"
     capabilities = DriverCapabilities(
@@ -312,6 +314,10 @@ class MqttDriver(Driver):
         readback=True,
         observable_commands=False,
         device_lock=False)
+    watchdog_support = ("yes when the firmware has a timer (Tasmota PulseTime "
+                        "reached via address.arm_topic); generic Zigbee plugs "
+                        "mostly no (use the kernel dead-man and a hardware "
+                        "watchdog relay)")
 
     def __init__(self, clock=time.time, transport: Optional[Any] = None,
                  transport_factory: Optional[Callable[..., Any]] = None):

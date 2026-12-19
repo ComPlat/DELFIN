@@ -62,7 +62,8 @@ import urllib.parse
 import urllib.request
 from typing import Any, Optional
 
-from .base import Driver, DriverCapabilities, DriverError, Health, Reading
+from .base import Driver, DriverCapabilities, DriverError, Health, Reading, \
+    register
 
 DEFAULT_TIMEOUT_S = 5.0
 
@@ -314,9 +315,11 @@ def _out_state(flag: Any, spec) -> str:
     return on
 
 
+@register
 class ShellyDriver(Driver):
     name = "shelly_rpc"
     capabilities = DriverCapabilities(device_watchdog=True, readback=True)
+    watchdog_support = "yes: Switch.Set toggle_after"
 
     def __init__(self, clock=time.time):
         self.clock = clock
@@ -387,9 +390,11 @@ class ShellyDriver(Driver):
             return Health(False, str(exc))
 
 
+@register
 class TasmotaDriver(Driver):
     name = "tasmota"
     capabilities = DriverCapabilities(device_watchdog=True, readback=True)
+    watchdog_support = "yes: PulseTime"
 
     def __init__(self, clock=time.time):
         self.clock = clock
