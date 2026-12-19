@@ -832,7 +832,7 @@ def is_congested(base_url: str, model: str = "") -> bool:
             limit = int(state.get("limit", config))
         except (TypeError, ValueError):
             limit = config
-        if config > 0 and 0 < limit < config:
+        if 0 < limit < config:
             return True
         try:
             last = float(state.get("last_congestion_ts", 0.0) or 0.0)
