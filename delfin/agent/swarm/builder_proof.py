@@ -18,9 +18,12 @@ writer of a final mark) asks :func:`gate` for every arm and integrator:
    base, a mutant of its changed lines no added test kills) resumes the
    member with those lines and writes NO final;
 4. after :data:`ROUNDS` such resumes -- the lander's own cap,
-   ``landcheck.MAX_RESUMES`` -- the final IS written, marked held with the
-   reason (``<tid>.proof_held``, event ``builder_proof_held``), so nothing
-   loops for ever and the lander sees why.
+   ``landcheck.MAX_RESUMES`` -- or when the member writes
+   ``scratch/BLOCKED.md``, it is HELD FOR A PERSON, never final: the marker
+   ``<tid>.proof_held`` (a ``wave.HOLD_MARKERS`` name, lifted by a person's
+   resume) and the event ``builder_proof_held``/``builder_proof_blocked`` (a
+   ``stall_reader`` hold, so the tick names it). Nothing loops, and nothing
+   waiting on the run starts meanwhile (``person_holds``).
 
 A proof that could not be MADE (no cage, a base that did not resolve, a run
 out of budget) is not the builder's to fix: it is said in the final mark and
@@ -35,6 +38,7 @@ from pathlib import Path
 
 from . import landcheck, wave
 from .inspect import role_of
+from .person_holds import PROOF_HELD
 from .proof_steps import RECORD_SUFFIX
 
 #: Resumes on a failing proof before the final is written held. The lander's
@@ -148,6 +152,10 @@ def gate(run: str, tid: str, wt: Path | None, text: str, *,
     if not is_builder(tid) or wt is None:
         return None, text
     d = wave.run_dir(run)
+    held = d / f"{tid}.{PROOF_HELD}"
+    if held.exists():               # a person's to lift (a resume clears it)
+        return {"id": tid, "did": "held for a person",
+                "why": held.read_text(errors="replace").strip()[:300]}, text
     running = d / f"{tid}.proof_running"
     if running.exists():
         if in_flight_pid(running):
@@ -189,20 +197,16 @@ def _serve(run: str, tid: str, wt: Path, got: dict,
     if not fixable:
         gaps = [str(f) for f in got.get("unmeasured") or []]
         return None, text + (f"proof not measured: {gaps[0][:300]}\n" if gaps else "")
+    rounds = d / f"{tid}.proof_rounds"
+    n = _count(rounds)
     if wave._member_file(wt, BLOCKED_REL):
         from . import member_files
         said = " ".join(member_files.read_text(wt, BLOCKED_REL, limit=4096).split())
-        (d / f"{tid}.proof_held").write_text("\n".join(fixable) + "\n")
-        wave.record(run, "builder_proof_blocked", tid, findings=len(fixable))
-        return None, text + (f"held: BLOCKED by the member ({said[:300] or 'no reason'}); "
-                             f"proof: {fixable[0][:200]}\n")
-    rounds = d / f"{tid}.proof_rounds"
-    n = _count(rounds)
+        return _hold(run, tid, "builder_proof_blocked", fixable,
+                     f"BLOCKED by the member ({said[:300] or 'no reason'})"), text
     if n >= ROUNDS:
-        why = f"{len(fixable)} proof finding(s) after {n} round(s): {fixable[0][:200]}"
-        (d / f"{tid}.proof_held").write_text("\n".join(fixable) + "\n")
-        wave.record(run, "builder_proof_held", tid, rounds=n, findings=len(fixable))
-        return None, text + f"held: {why}\n"
+        return _hold(run, tid, "builder_proof_held", fixable,
+                     f"{len(fixable)} proof finding(s) after {n} round(s)"), text
     note = NOTE.format(findings="\n".join(f"- {f}" for f in fixable[:20]),
                        n=n + 1, cap=ROUNDS, blocked=BLOCKED_REL)
     try:
@@ -217,6 +221,22 @@ def _serve(run: str, tid: str, wt: Path, got: dict,
     wave.record(run, "builder_proof_resume", tid, round=n + 1, findings=len(fixable))
     return {"id": tid, "did": "builder proof findings",
             "why": f"{len(fixable)} finding(s); resumed, round {n + 1} of {ROUNDS}"}, text
+
+
+def _hold(run: str, tid: str, kind: str, fixable: list[str], why: str) -> dict:
+    """Hold the builder for a person: no final, the marker, one event.
+
+    ``<tid>.proof_held`` is one of ``wave.HOLD_MARKERS`` (a person's resume
+    lifts it) and the event one of ``stall_reader._STAGE_HOLD_EVENTS`` (the
+    tick names the member as held for a person); while it stands nothing that
+    waits on this run starts (``person_holds.proof_held_in``). The rounds start
+    again after a person lifted it.
+    """
+    d = wave.run_dir(run)
+    (d / f"{tid}.{PROOF_HELD}").write_text(why + "\n" + "\n".join(fixable) + "\n")
+    (d / f"{tid}.proof_rounds").unlink(missing_ok=True)
+    wave.record(run, kind, tid, findings=len(fixable), why=why[:300])
+    return {"id": tid, "did": "held for a person", "why": f"{why}: {fixable[0][:200]}"}
 
 
 def _wait_s() -> float:
