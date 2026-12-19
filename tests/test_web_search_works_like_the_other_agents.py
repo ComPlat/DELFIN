@@ -405,21 +405,26 @@ def test_a_hostile_pdf_is_stopped_by_its_limits_and_keeps_the_pages_read(monkeyp
 
 def test_the_pdf_child_gets_the_cpu_and_memory_limits(monkeypatch):
     """The limits reach the child as stated, through a stand-in for
-    ``resource`` -- so the check runs on every machine, prlimit or not."""
+    ``resource`` -- so the check runs on every machine, prlimit or not.
+
+    Re-pinned for wsearch2: the setter reports whether the limits went on,
+    because a parser child that cannot be limited is now REFUSED instead of
+    run unbounded (the old contract, "the wall time is the only limit", is
+    what this package replaced; the refusal is pinned by
+    tests/test_the_parser_child_fails_closed_without_limits.py)."""
     import types
     calls = []
     fake = types.SimpleNamespace(
         RLIMIT_CPU="cpu", RLIMIT_AS="as",
         prlimit=lambda pid, which, limits: calls.append((pid, which, limits)))
     monkeypatch.setitem(sys.modules, "resource", fake)
-    monkeypatch.setattr(page_text, "PDF_MAX_CPU_S", 7)
-    monkeypatch.setattr(page_text, "PDF_MAX_MEMORY_MB", 200)
-    page_text._limit(4242)
+    assert page_text._limits_set(4242, 7, 200) is True
     memory = 200 * 1024 * 1024
     assert calls == [(4242, "cpu", (7, 7)), (4242, "as", (memory, memory))]
-    # Without prlimit the wall time is the only limit, and _limit says nothing.
+    # Without prlimit the setter says so -- the caller's signal to refuse the
+    # parse, not to start the child unbounded.
     monkeypatch.setitem(sys.modules, "resource", types.SimpleNamespace())
-    page_text._limit(4242)
+    assert page_text._limits_set(4242, 7, 200) is False
 
 
 def test_a_pdf_too_expensive_from_its_first_page_says_so(monkeypatch):

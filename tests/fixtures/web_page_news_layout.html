@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>A Practical Guide to NEVPT2 — Computational Chemistry Weekly</title>
+<script>window.LEAK="SCRIPT-LEAK-9f2c"; tracking.pixel();</script>
+<style>.LEAK{content:"STYLE-LEAK-77aa"} .ad{background:url(track.png)}</style>
+</head>
+<body>
+<div id="cookie-banner" role="dialog">
+  <p>We use cookies to improve your experience. By using this site you accept them.</p>
+  <button>Accept all</button><button>Manage settings</button>
+</div>
+<nav id="top-nav">
+  <a href="/">Home</a> <a href="/news">News</a> <a href="/methods">Methods</a>
+  <a href="/community">Community</a> <a href="/jobs">Jobs</a>
+  <span class="user">Sign in</span> <span class="user">Subscribe to the newsletter</span>
+</nav>
+<header class="masthead"><h1>Computational Chemistry Weekly</h1>
+<p class="tagline">News, methods and tools for people who run electronic-structure codes.</p></header>
+<div class="advert-slot"><a href="/promo">40% off compute credits this week only — join the Discord!</a></div>
+<main>
+<article>
+<h2>A Practical Guide to NEVPT2</h2>
+<p>CASPT2 is the workhorse multireference perturbation theory, but its intruder
+states can distort a potential energy surface near an avoided crossing. NEVPT2
+replaces the zeroth-order Hamiltonian with a Dyall-contracted one, and the
+imaginary shift variant adds a level-shift term whenever the reference spaces
+become ill-conditioned, which removes the need for any empirical damping.</p>
+<p>In practice, the IPEA shift controls the dynamic correlation split: the
+default value of 0.25 hartree often needs to be switched off for
+transition-metal spin-state splittings, where it over-stabilises the high-spin
+state by roughly two kcal per mole. Benchmark sets from the Truhlar group show
+the same trend for main-group diradicals.</p>
+<p>A typical protocol starts from a CASSCF(10,12) reference built on localized
+active orbitals, then runs state-averaged NEVPT2 with a def2-TZVPP basis; the
+vertical excitation energies of the first three singlets land within a few
+tenths of an electronvolt of the multireference configuration interaction
+benchmark. For larger systems the DLPNO step before the perturbation recovers
+most of the pair correlation at a fraction of the cost.</p>
+</article>
+</main>
+<aside class="read-next">
+<h3>Read next</h3>
+<ul>
+<li><a href="/a">Why DLPNO local correlation works</a></li>
+<li><a href="/b">SCF that diverges and what to do</a></li>
+<li><a href="/c">Basis sets explained in ten minutes</a></li>
+</ul>
+</aside>
+<footer id="site-footer">
+<ul>
+<li><a href="/privacy">Privacy policy</a></li>
+<li><a href="/terms">Terms of use</a></li>
+<li><a href="/ads">Advertise with us</a></li>
+<li><a href="/contact">Contact the editors</a></li>
+</ul>
+<p>Sign in to comment. Sign up for our weekly digest. Advertise with us.</p>
+</footer>
+</body>
+</html>

@@ -43,6 +43,7 @@ import urllib.request
 
 from . import page_text as _page_text
 from . import search_backends as _backends
+from . import web_passages as _web_passages
 from dataclasses import dataclass
 
 # Browser-shaped, and still says who is calling. The shape is the part that
@@ -727,7 +728,17 @@ def web_fetch(url: str, *, timeout_s: int = _DEFAULT_TIMEOUT_S) -> dict:
         fragment = urllib.parse.urlparse(url).fragment
         if fragment:
             body, section = _from_section(body, fragment)
-        text = _html_to_text(body)
+            # The caller already pinpointed a section; extracting it again
+            # would drop its own heading and tables (the section anchor is
+            # what the plain extractor is for, and it is kept verbatim).
+            text = _html_to_text(body)
+        else:
+            # A whole page arrives as its main text, not as menu, cookie
+            # banner and footer (trafilatura in the limited child, the
+            # built-in density reader under it); when neither finds an
+            # article, the page reads exactly as it read before.
+            main = _page_text.main_text(body)
+            text = main if main.strip() else _html_to_text(body)
     elif ctype_lower.startswith("text/") or _STRUCTURED_TEXT.search(ctype_lower):
         fragment = urllib.parse.urlparse(url).fragment
         if fragment:
@@ -1494,6 +1505,7 @@ def _merged_manuals(query: str, hits: list[dict], timeout_s: int,
 
 @_within_one_time_limit
 @_backends.with_options
+@_web_passages.deepen
 def web_search(query: str, *, max_results: int = 8,
                timeout_s: int = _DEFAULT_TIMEOUT_S) -> dict:
     """DuckDuckGo search: HTML result list, with an Instant-Answer fallback

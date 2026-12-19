@@ -328,6 +328,13 @@ agent = [
     # testing it.
     "openpyxl>=3.1",
     "pypdf>=4.0",
+    # What web_fetch makes of an HTML page: the article, not the menu.
+    # Optional at runtime -- without it the built-in density reader and the
+    # plain extractor answer exactly as before (delfin/agent/page_text.py).
+    # Apache-2.0 (the wheel's dist-info/licenses/LICENSE, read 2026-12-19):
+    # a permissive licence under the scripts/check_dependency_licences.py
+    # policy, no allow-list entry needed.
+    "trafilatura>=2.0",
     "python-docx>=0.8.11",
     "reportlab>=4.0",
     "formulas>=1.2",
@@ -403,6 +410,10 @@ dev = [
     # The [pdf] extra, written out for the same reason, so the PDF tests
     # run in CI (which installs dev) instead of skipping.
     "pymupdf>=1.24,<2",
+    # The [agent] article reader, written out rather than pulled in as a
+    # self-referential extra (see tests/test_packaging_selfreference.py):
+    # the CI jobs that install [agent,docs,dev] run the extraction tests.
+    "trafilatura>=2.0",
     "black",
     "flake8",
     "ruff",
