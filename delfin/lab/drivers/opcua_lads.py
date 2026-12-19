@@ -53,7 +53,6 @@ from delfin.lab.drivers.base import (
     DriverError,
     Health,
     Reading,
-    register,
 )
 
 
@@ -108,7 +107,6 @@ class OpcUaLadsTransport(Protocol):
 _DEFAULT_TIMEOUT_S = 3.0
 
 
-@register
 class OpcUaLadsDriver(Driver):
     """OPC UA LADS driver: reads variables, calls FunctionalUnit methods.
 
@@ -121,8 +119,6 @@ class OpcUaLadsDriver(Driver):
 
     name = "opcua_lads"
     capabilities = DriverCapabilities(device_watchdog=True, readback=True)
-    watchdog_support = ("yes when the FunctionalUnit has a WatchdogTimeout "
-                        "variable (a server-side deadline)")
 
     def __init__(self, transport: Optional[OpcUaLadsTransport] = None,
                  clock=time.time):

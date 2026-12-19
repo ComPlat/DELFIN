@@ -48,8 +48,7 @@ from typing import Any
 
 from .. import store as _store
 from .. import surface as _surface
-from .base import Driver, DriverCapabilities, DriverError, Health, Reading, \
-    register
+from .base import Driver, DriverCapabilities, DriverError, Health, Reading
 
 AMBIENT_C = 20.0
 TAU_S = 60.0
@@ -154,13 +153,11 @@ def _reactor_reading(e: dict, out: dict, ts: float) -> None:
     out["mean_temperature"] = Reading(round(float(mean), 6), "degC", ts)
 
 
-@register
 class SimulatorDriver(Driver):
     name = "simulator"
     capabilities = DriverCapabilities(device_watchdog=True, readback=True,
                                       observable_commands=False,
                                       device_lock=False)
-    watchdog_support = "yes (deadline in the simulated device)"
 
     def __init__(self, clock=time.time):
         self.clock = clock

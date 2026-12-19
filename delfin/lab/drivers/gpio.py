@@ -59,7 +59,7 @@ from glob import iglob
 from typing import Any, Optional
 
 from .base import (Driver, DriverCapabilities, DriverError, Health,  # noqa: F401
-                   Reading, register)
+                   Reading)
 
 DEFAULT_CHIP_LABEL = "pinctrl-rp1"
 DEFAULT_TIMEOUT_S = 2.0
@@ -90,14 +90,11 @@ def _logical_value(state: Any) -> bool:
                       f"{state!r} to a line level")
 
 
-@register
 class GpioDriver(Driver):
     name = "gpiod"
     capabilities = DriverCapabilities(device_watchdog=False, readback=True,
                                       observable_commands=False,
                                       device_lock=False)
-    watchdog_support = ("no: a line keeps its value while the chip is "
-                        "powered; use a hardware watchdog relay")
 
     def __init__(self, *, chip_label: str = DEFAULT_CHIP_LABEL,
                  device_dir: str = "/dev", timeout_s: float = DEFAULT_TIMEOUT_S,
