@@ -349,3 +349,8 @@ def test_pipx_with_no_tokens_names_no_package():
     """A bare ``pipx`` names no registry package and does not raise."""
     from delfin.agent import mcp_preflight as PF
     assert PF.package_ref("pipx", []) is None
+
+def test_pipx_with_only_a_flag_names_no_package():
+    """``pipx -v`` has no subcommand and no package; it must not raise."""
+    from delfin.agent import mcp_preflight as PF
+    assert PF.package_ref("pipx", ["-v"]) is None
