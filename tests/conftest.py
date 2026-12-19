@@ -1366,8 +1366,21 @@ _USER_STATE_RESOLVERS: tuple[tuple[str, str, str], ...] = tuple(
 
 @pytest.fixture(scope="session")
 def _user_state_targets():
-    """Resolve the sink table once. A module that cannot be imported (an
-    optional dependency is missing) simply drops out."""
+    """The sink table's module NAMES, checked once. A module that cannot be
+    imported (an optional dependency is missing) simply drops out.
+
+    Names, not module objects: ``_run_pipeline`` in
+    ``test_welle5l_t3b_daqiwaz_pyridine_coverage.py`` deletes every
+    ``delfin*`` module from ``sys.modules`` and imports again, so a cached
+    module OBJECT is stale from then on -- the redirect went on patching
+    objects nobody used any more and the product wrote into the operator's
+    real home (measured on this base: 6 audit records from one later test
+    file when that helper ran first, none without it). Looking the name up
+    per test is a ``sys.modules`` dict lookup for a module that is already
+    imported; resolving the whole table PER TEST was measured to import 52
+    modules each time and break the allowlist tests, so the importability
+    check still happens once here.
+    """
     import importlib
     out = []
     for mod_name, attr, rel in _USER_STATE_SINKS:
@@ -1376,7 +1389,7 @@ def _user_state_targets():
         except Exception:
             continue
         if hasattr(mod, attr):
-            out.append((mod, attr, rel))
+            out.append((mod_name, attr, rel))
     return tuple(out)
 
 
@@ -1394,6 +1407,8 @@ def _user_state_targets():
 
 @pytest.fixture(scope="session")
 def _user_state_resolvers():
+    """The per-call table's module NAMES, for the reason the sink table
+    gives: a reimported module makes a cached object stale."""
     import importlib
     out = []
     for mod_name, attr, rel in _USER_STATE_RESOLVERS:
@@ -1402,7 +1417,7 @@ def _user_state_resolvers():
         except Exception:
             continue
         if callable(getattr(mod, attr, None)):
-            out.append((mod, attr, rel))
+            out.append((mod_name, attr, rel))
     return tuple(out)
 
 
@@ -1541,10 +1556,24 @@ def _isolate_user_state(tmp_path, monkeypatch, _user_state_targets,
         """
         return pathlib.Path.home() != real_home
 
-    for mod, attr, rel in _user_state_targets:
+    # Each name is looked up AT PATCH TIME, not cached: a test that
+    # reimports delfin mid-session (the cause named in _user_state_targets)
+    # swaps the live module object, and patching the old one would leave
+    # the product -- and every later test -- writing the real home.
+    import importlib
+
+    for mod_name, attr, rel in _user_state_targets:
+        try:
+            mod = importlib.import_module(mod_name)
+        except Exception:
+            continue
         monkeypatch.setattr(mod, attr, fallback / ".delfin" / rel)
 
-    for mod, attr, rel in _user_state_resolvers:
+    for mod_name, attr, rel in _user_state_resolvers:
+        try:
+            mod = importlib.import_module(mod_name)
+        except Exception:
+            continue
         original = getattr(mod, attr)
         leaf = _PROJECT_LEAF.get(attr)
         if leaf is not None:
@@ -1727,6 +1756,61 @@ def sandbox_is_functional() -> bool:
     return _a_caged_command_can_run()
 
 
+def _probe_user_state():
+    """A throwaway user state for a probe that runs OUTSIDE any test.
+
+    ``sandbox_is_functional`` answers a decorator and
+    ``sandbox_refusal_reason`` a ``skipif``, both evaluated when a test
+    module is IMPORTED -- during collection, before the autouse
+    ``_isolate_user_state`` fixture exists. Driving the product's executor
+    there recorded the probe call into the operator's real
+    ``~/.delfin/audit.log``: measured on this base, one collection of two
+    such modules left a 3928-byte audit log plus its lock, ``.head`` and
+    two ``trust_store`` files in the home.
+
+    The redirect is the product's own, not a second one:
+    ``state_paths.RedirectedUserState`` over the same sink table the
+    fixture and the benchmark runner read. Nothing on disk is touched; the
+    probe's ANSWER cannot change -- same command, same executor, same
+    stderr -- only where its record lands.
+    """
+    import contextlib
+    import tempfile
+    from delfin.agent.state_paths import RedirectedUserState
+
+    @contextlib.contextmanager
+    def _redirected():
+        with tempfile.TemporaryDirectory(prefix="dx-probe-home-") as home:
+            with RedirectedUserState(home):
+                yield
+
+    return _redirected()
+
+
+def _drive_a_probe_command() -> "str | None":
+    """Run ``bash true`` through the product's executor; return its stderr,
+    or ``None`` when the probe itself could not run.
+
+    ``None`` is a different answer from a refusal BY THE CAGE, and the two
+    callers keep them apart (one skips with a reason, one reports the
+    refusing layer). Inside ``_probe_user_state``, so the audit record of
+    the probe call lands in a directory this measurement throws away.
+    """
+    import json
+    import tempfile
+    try:
+        from delfin.agent.api_client import KitToolPermissions, _doc_executor
+        with tempfile.TemporaryDirectory(prefix="dx-probe-") as tmp:
+            with _probe_user_state():
+                perms = KitToolPermissions(mode="default", workspace=tmp)
+                out = json.loads(_doc_executor.execute(
+                    "bash", {"command": "true", "description": "probe"},
+                    perms))
+    except Exception:
+        return None
+    return str(out.get("stderr", ""))
+
+
 def _a_caged_command_can_run() -> bool:
     """Drive ``true`` through the executor; False when the cage refused it.
 
@@ -1736,18 +1820,10 @@ def _a_caged_command_can_run() -> bool:
     whether or not a cage was involved: those are the tests' own
     preconditions, and they assert the confinement separately.
     """
-    import json
-    import tempfile
-    try:
-        from delfin.agent.api_client import KitToolPermissions, _doc_executor
-        with tempfile.TemporaryDirectory(prefix="dx-probe-") as tmp:
-            perms = KitToolPermissions(mode="default", workspace=tmp)
-            out = json.loads(_doc_executor.execute(
-                "bash", {"command": "true", "description": "probe"}, perms))
-    except Exception:
+    stderr = _drive_a_probe_command()
+    if stderr is None:
         return False
-    return "refused: sandbox could not be applied" not in str(
-        out.get("stderr", ""))
+    return "refused: sandbox could not be applied" not in stderr
 
 
 def requires_a_working_sandbox(fn):
@@ -1781,20 +1857,15 @@ def sandbox_refusal_reason() -> str:
     ``bwrap --unshare-net`` could not bring its loopback up), so a fixed
     "no functional bwrap" message sent the reader after the wrong thing.
     """
-    import json
-    import tempfile
     try:
-        from delfin.agent.api_client import (
-            KitToolPermissions, _bwrap_functional, _doc_executor)
+        from delfin.agent.api_client import _bwrap_functional
         if not bool(_bwrap_functional()):
             return "bwrap cannot build the wrap the agent uses"
-        with tempfile.TemporaryDirectory(prefix="dx-probe-") as tmp:
-            perms = KitToolPermissions(mode="default", workspace=tmp)
-            out = json.loads(_doc_executor.execute(
-                "bash", {"command": "true", "description": "probe"}, perms))
-        stderr = str(out.get("stderr", ""))
     except Exception as exc:                          # noqa: BLE001 - report it
         return f"the probe could not run ({exc})"
+    stderr = _drive_a_probe_command()
+    if stderr is None:
+        return "the probe could not run"
     if "refused: sandbox could not be applied" in stderr:
         first = stderr.strip().splitlines()[0] if stderr.strip() else ""
         return first.replace("refused: sandbox could not be applied ", "")[:200]
