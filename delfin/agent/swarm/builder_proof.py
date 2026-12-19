@@ -93,6 +93,27 @@ def in_flight_pid(path: Path) -> bool:
         return False
 
 
+#: Every duty the stage runs detached, in every run of the swarm: the lander's
+#: land check and a builder's proof share ONE cap (``land_check_max_parallel``).
+DUTY_MARKERS = ("landtest_running", "proof_running")
+
+
+def duties_in_flight(run: str) -> int:
+    """Land checks and builder proofs running now, in every run of this swarm."""
+    root = wave.run_dir(run).parent
+    return sum(1 for kind in DUTY_MARKERS for f in root.glob(f"*/*.{kind}")
+               if in_flight_pid(f))
+
+
+def duty_cap() -> int:
+    """``agent.swarm.land_check_max_parallel`` (8), at least 1."""
+    from . import land
+    try:
+        return max(1, int(land._swarm_settings().get("land_check_max_parallel") or 8))
+    except (TypeError, ValueError):
+        return 8
+
+
 def start(run: str, tid: str, wt: Path, base: str) -> dict:
     """Start the builder's proof detached; the next tick polls its record."""
     d = wave.run_dir(run)
@@ -144,6 +165,9 @@ def gate(run: str, tid: str, wt: Path | None, text: str, *,
                 return None, text                       # nothing to prove here
         except (ValueError, RuntimeError, OSError):
             return None, text
+        if duties_in_flight(run) >= duty_cap():
+            return {"id": tid, "did": "builder proof waiting for a slot",
+                    "why": f"{duty_cap()} land duties already run in the swarm"}, text
         starts = d / f"{tid}.proof_starts"
         seen = starts.read_text().split() if starts.exists() else []
         if seen.count(head) >= ROUNDS:
