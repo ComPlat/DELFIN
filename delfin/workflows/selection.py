@@ -9,10 +9,13 @@ are K different isomers before any isomer gets a second conformer.  Its output
 is the ensemble MANTA_SCREEN sees.
 
 Why the ranking and not the routing: WEDDELL's crystal-frequency order (R2)
-lifts every constructor by about 15 points on "first frame = crystal isomer";
-choosing the constructor per class adds at most about 2.  Stratification by
-isomer adds 7 points at K = 10 (85.7 % recall for the MANTA2 + Molassembler
-pair).  Numbers: AUTO_BUILDER_1812 (aggregates only).
+lifts every constructor on "first frame = crystal isomer" -- by about 10
+points with the shipped COD table (this selection, run on the held-out
+frames of the evaluation: MANTA2 + Molassembler 45.7 -> 55.8 %), by about 15
+with a CSD table; choosing the constructor per class adds at most about 2.
+Stratification by isomer adds 7 points at K = 10 (85.7 % recall for the
+MANTA2 + Molassembler pair).  Numbers: AUTO_BUILDER_1812, CRYSTAL_TABLES_1812
+and CODRANK_1812 (aggregates only).
 
 Two parts are pluggable because better versions are coming:
 
@@ -21,9 +24,19 @@ Two parts are pluggable because better versions are coming:
   pairs sit trans), which merges mirror images; WEDDELL2 will give a finer
   per-frame fingerprint;
 * **the crystal table** (:func:`register_crystal_table_loader`): the R2 order
-  needs the crystal-frequency table, which a separate PR ships.  Until a loader
-  answers, ``SELECTION_RANKING=CRYSTAL`` runs the CLEAN order and the report
-  says so.
+  reads the crystal-frequency table of :mod:`delfin.crystaltables.ranking` --
+  the crystal-tables folder's ``ranking/crystal_frequency.tsv`` when there is
+  one, else the shipped COD table.  Only when no loader answers does
+  ``SELECTION_RANKING=CRYSTAL`` run the CLEAN order, and the report says so.
+
+The R2 order of one frame (:func:`delfin.crystaltables.ranking.order_key`, the
+one definition the offline evaluation shares): no hard finding first, then the
+crystal frequency of the frame's arrangement under the system's coordination
+pattern, then clean before not judged, then the tool preference and the
+emitted order.  A pattern without a table row gives every frame frequency 0:
+that system falls back to the CLEAN order (R1) by itself.  A frame WEDDELL
+reads as broken (gate score >= 3) realises no arrangement, as in the eye's
+isomer reading.
 
 Every decision is written to ``SELECT/selection_report.json``: the frames, their
 judge readings, the order, every frame the hard gate dropped and why, the
@@ -47,7 +60,8 @@ __all__ = [
     "SELECTION_MODES", "RANKINGS", "SCOPES", "SelectionSettings", "Candidate",
     "CrystalTable", "selection_settings", "set_isomer_identity", "isomer_identity",
     "weddell_isomer_key", "register_crystal_table_loader", "load_crystal_table",
-    "judge_candidates", "rank_candidates", "hard_gate", "apply_scope", "run_selection",
+    "judge_candidates", "read_arrangements", "rank_candidates", "hard_gate", "apply_scope",
+    "run_selection", "BROKEN_GATE",
 ]
 
 SELECTION_MODES: Tuple[str, ...] = ("NONE", "WEDDELL")
@@ -58,6 +72,8 @@ SCOPES: Tuple[str, ...] = ("ONE", "BEST_ISOMER", "ALL_ISOMERS", "ISOMERS_CONFORM
 JUDGE_CHUNK = 12
 #: Seconds one judge child may take per frame it holds.
 JUDGE_SECONDS_PER_FRAME = 120.0
+#: WEDDELL's broken cut (eye.validate, inclusive under the paper configuration).
+BROKEN_GATE = 3.0
 
 
 @dataclass
@@ -89,6 +105,8 @@ class Candidate:
     judge: Dict[str, Any] = field(default_factory=dict)
     isomer_key: Optional[Hashable] = None
     crystal_frequency: float = 0.0
+    arrangement: Optional[str] = None   # the R2 key of the frame (crystal table)
+    arrangement_read: bool = False
     isomer_rank: Optional[int] = None
     conformer_rank: Optional[int] = None
 
@@ -99,6 +117,17 @@ class Candidate:
     @property
     def has_reading(self) -> bool:
         return "n_hard" in self.judge and not self.judge.get("error")
+
+    @property
+    def broken(self) -> bool:
+        """WEDDELL reads the frame as broken (gate score >= 3): it realises no isomer."""
+        gate = self.judge.get("gate_score")
+        if gate is None or self.judge.get("error"):
+            return False
+        try:
+            return float(gate) >= BROKEN_GATE
+        except (TypeError, ValueError):
+            return False
 
     def cleanliness(self) -> int:
         """0 clean, 1 not judged (unknown), 2 a hard finding."""
@@ -209,14 +238,26 @@ def isomer_identity() -> Tuple[IsomerIdentity, str]:
 class CrystalTable(Protocol):
     """What the R2 order needs from a crystal-frequency table.
 
-    ``frequency`` answers how often an isomer (by the identity in use) is seen
-    in crystals of complexes like *smiles*; ``None`` or 0 for never or unknown.
-    ``name`` and ``version`` go into the report.
+    ``frame_keys(frames, smiles, workers)`` gives ``(pattern, arrangement key per
+    frame, errors)``; ``frequency(pattern, arrangement)`` how many crystals of that
+    pattern show that arrangement (0: never or unknown); ``support(pattern)`` the
+    crystals of the pattern (0: no row).  ``name``, ``version`` and
+    ``provenance()`` go into the report.
     """
     name: str
     version: str
 
-    def frequency(self, isomer_key: Hashable, smiles: str) -> Optional[float]:
+    def frame_keys(self, frames: Sequence[Sequence[str]], smiles: str,
+                   workers: int = 1) -> Tuple[Optional[str], List[Optional[str]], List[str]]:
+        ...
+
+    def frequency(self, pattern: Optional[str], arrangement: Optional[str]) -> int:
+        ...
+
+    def support(self, pattern: Optional[str]) -> int:
+        ...
+
+    def provenance(self) -> Dict[str, Any]:
         ...
 
 
@@ -230,18 +271,11 @@ def register_crystal_table_loader(loader: Callable[[], Optional[CrystalTable]]) 
 
 
 def _default_table_loader() -> Optional[CrystalTable]:
-    """The crystal-tables PR's loader, when that PR is in this DELFIN.
-
-    Expected entry point: ``delfin.crystal_tables.load_r2_table()`` returning
-    an object with the :class:`CrystalTable` interface (or ``None``).
-    """
-    try:
-        import importlib
-        module = importlib.import_module("delfin.crystal_tables")
-    except Exception:                               # noqa: BLE001
-        return None
-    loader = getattr(module, "load_r2_table", None)
-    return loader() if callable(loader) else None
+    """The crystal-frequency table of :mod:`delfin.crystaltables.ranking`: the
+    crystal-tables folder's table, else the shipped COD table (``None`` when
+    neither is there)."""
+    from delfin.crystaltables.ranking import selection_table
+    return selection_table()
 
 
 def load_crystal_table() -> Tuple[Optional[CrystalTable], str]:
@@ -307,21 +341,45 @@ def judge_candidates(candidates: List[Candidate], smiles: str, *, config_name: s
         list(pool.map(_judge_chunk, chunks))
 
 
+def read_arrangements(candidates: List[Candidate], table: CrystalTable, smiles: str,
+                      workers: int = 1) -> Tuple[Optional[str], List[str]]:
+    """Fill ``candidate.arrangement`` (the R2 key) of every frame not read yet;
+    ``(pattern of the SMILES, errors)``."""
+    todo = [c for c in candidates if not c.arrangement_read]
+    if not todo:
+        return None, []
+    pattern, keys, errors = table.frame_keys([c.coords for c in todo], smiles, workers=workers)
+    for cand, key in zip(todo, keys):
+        cand.arrangement, cand.arrangement_read = key, True
+    return pattern, list(errors)
+
+
 def rank_candidates(candidates: List[Candidate], *, table: Optional[CrystalTable],
-                    smiles: str) -> List[Candidate]:
-    """WEDDELL's order: crystal frequency of the isomer (R2, when a table is
-    given), then clean before unknown before hard, then the tool preference
-    (MANTA2 first among equals), then the tool's own emitted order."""
-    for cand in candidates:
-        freq = 0.0
-        if table is not None and cand.isomer_key is not None:
+                    pattern: Optional[str]) -> List[Candidate]:
+    """WEDDELL's order (:func:`delfin.crystaltables.ranking.order_key`): no hard
+    finding first, then the crystal frequency of the frame's arrangement under
+    *pattern* (R2, when a table is given), then clean before not judged, then
+    the tool preference (MANTA2 first among equals), then the tool's own
+    emitted order.  A broken frame has no arrangement."""
+    from delfin.crystaltables.ranking import RankingTable, order_key
+
+    class _Freq:
+        def frequency(self, pat: Optional[str], arrangement: Optional[str]) -> int:
+            if table is None or not arrangement:
+                return 0
             try:
-                freq = float(table.frequency(cand.isomer_key, smiles) or 0.0)
+                return int(table.frequency(pat, arrangement) or 0)
             except Exception:                       # noqa: BLE001
-                freq = 0.0
-        cand.crystal_frequency = freq
-    return sorted(candidates, key=lambda c: (-c.crystal_frequency, c.cleanliness(),
-                                             c.tool_rank, c.emitted, c.index))
+                return 0
+
+    freq = _Freq() if table is not None else RankingTable()
+    keys = {}
+    for cand in candidates:
+        arrangement = None if cand.broken else cand.arrangement
+        keys[cand.index] = order_key(freq, pattern or "", arrangement, cand.cleanliness() == 0,
+                                     (cand.tool_rank, cand.emitted, cand.index), hard=cand.hard)
+        cand.crystal_frequency = float(-keys[cand.index][1])
+    return sorted(candidates, key=lambda c: keys[c.index])
 
 
 def hard_gate(ordered: List[Candidate], keep_hard: bool
@@ -383,6 +441,24 @@ def apply_scope(ordered: List[Candidate], settings: SelectionSettings) -> List[C
     return picked[:settings.max_frames]
 
 
+def _table_provenance(table: CrystalTable) -> Dict[str, Any]:
+    out: Dict[str, Any] = {"name": getattr(table, "name", "?"),
+                           "version": getattr(table, "version", "?")}
+    try:
+        out.update(table.provenance() or {})
+    except Exception as exc:                        # noqa: BLE001
+        out["provenance_error"] = f"{type(exc).__name__}: {exc}"
+    return out
+
+
+def _n_arrangements(table: CrystalTable, pattern: Optional[str]) -> Optional[int]:
+    fn = getattr(table, "n_arrangements", None)
+    try:
+        return int(fn(pattern)) if callable(fn) else None
+    except Exception:                               # noqa: BLE001
+        return None
+
+
 @dataclass
 class SelectionResult:
     selected: List[Candidate]
@@ -409,14 +485,31 @@ def run_selection(candidates: List[Candidate], *, smiles: str, settings: Selecti
 
     table, table_note = (None, "SELECTION_RANKING=CLEAN")
     ranking_used = "CLEAN"
+    pattern: Optional[str] = None
+    crystal: Dict[str, Any] = {}
     if settings.ranking == "CRYSTAL":
         table, table_note = load_crystal_table()
         ranking_used = "CRYSTAL" if table is not None else "CLEAN"
         if table is None:
             logger.warning("WEDDELL selection: %s.", table_note)
     report_notes.append(table_note)
+    if table is not None:
+        pattern, key_errors = read_arrangements(candidates, table, smiles,
+                                                workers=settings.judge_workers)
+        try:
+            support = int(table.support(pattern) or 0)
+        except Exception:                           # noqa: BLE001
+            support = 0
+        crystal = {"table": _table_provenance(table), "pattern": pattern,
+                   "pattern_support": support,
+                   "pattern_arrangements": _n_arrangements(table, pattern),
+                   "frames_with_arrangement": sum(1 for c in candidates if c.arrangement),
+                   "key_errors": key_errors}
+        if support == 0:
+            report_notes.append("no crystal-table row for this coordination pattern: the "
+                                "frames keep the CLEAN order (R1)")
 
-    ordered = rank_candidates(candidates, table=table, smiles=smiles)
+    ordered = rank_candidates(candidates, table=table, pattern=pattern)
     kept, drops, gate_note = hard_gate(ordered, settings.keep_hard)
     report_notes.append(gate_note)
     selected = apply_scope(kept, settings)
@@ -439,6 +532,7 @@ def run_selection(candidates: List[Candidate], *, smiles: str, settings: Selecti
         "keep_hard": settings.keep_hard,
         "max_frames": settings.max_frames,
         "isomer_identity": identity_name,
+        "crystal_ranking": crystal or None,
         "weddell_config": weddell_config,
         "resolved_versions": dict(versions or {}),
         "notes": report_notes,
@@ -450,6 +544,7 @@ def run_selection(candidates: List[Candidate], *, smiles: str, settings: Selecti
             {"index": c.index, "tool": c.tool, "label": c.label, "emitted": c.emitted,
              "judge": c.judge,
              "isomer_key": None if c.isomer_key is None else repr(c.isomer_key),
+             "arrangement": c.arrangement, "broken": c.broken,
              "crystal_frequency": c.crystal_frequency, "isomer_rank": c.isomer_rank,
              "conformer_rank": c.conformer_rank, "selected": c.index in chosen,
              "order": pos}
