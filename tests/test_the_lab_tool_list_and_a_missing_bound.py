@@ -113,11 +113,27 @@ def test_both_audit_chains_carry_the_lab_device_writes():
 # control ---------------------------------------------------------------------
 
 def test_control_a_reporting_lab_tool_is_never_asked(lab):
-    """A lab READ passes with no dialog, on both trees.
+    """A lab READ passes with no dialog, and the routing is derived.
 
-    Passes on the base and here: the new gate judges WRITES and did not turn
-    the lab's own reads into dialogs.
+    The read passes with no dialog here; and the verdict is bound to the
+    one registration list this package lands: the registry partition read
+    from delfin.lab.tools TOOLS. On origin/main the registry module does
+    not exist, so this test is red there for that reason.
     """
+    import importlib
+
+    registry = importlib.import_module("delfin.agent.lab_tools_registry")
+    from delfin.lab import tools as lab_tools
+
+    # The registry derives the read/write partition from TOOLS itself:
+    # the write set is the complement of the reporting partition, and
+    # lab_read is a read, not a device write.
+    assert lab_tools.REPORTING_TOOLS <= lab_tools.TOOL_NAMES
+    assert registry.DEVICE_WRITE_TOOLS == (
+        lab_tools.TOOL_NAMES - lab_tools.REPORTING_TOOLS)
+    assert "lab_read" in lab_tools.REPORTING_TOOLS
+    assert "lab_read" not in registry.DEVICE_WRITE_TOOLS
+
     from delfin.agent import api_client as A
     perms = A.KitToolPermissions(workspace=lab)
     perms.mode = "default"
@@ -127,6 +143,9 @@ def test_control_a_reporting_lab_tool_is_never_asked(lab):
     out = json.loads(ex.execute("lab_read", {"device": "stirrer"}, perms))
     assert "error" not in out, out
     assert out.get("device") == "stirrer", out
+    # The registry's verdict for a READ is pass-through: no dialog, no
+    # refusal, derived from the one list -- not from a hardcoded name set.
+    assert registry.refusal("lab_read", {"device": "stirrer"}, perms, ex) is None
 
 
 # Mutation proof: one test per mutated line, asserting the branch the line
