@@ -13,8 +13,11 @@ Which table is read (``delfin crystal-tables status`` shows it):
 2. ``<crystal-tables folder>/ranking/crystal_frequency.tsv`` when present;
 3. the shipped COD table ``delfin/crystaltables/data/crystal_frequency_cod.tsv``.
 
-Nothing in MANTA or WEDDELL reads this module; a selection stage that wants
-the R2 order calls :func:`load_ranking_table` and :func:`order_key`.
+Nothing in MANTA or WEDDELL reads this module. The WEDDELL selection
+(``SELECTION_RANKING=CRYSTAL``, :mod:`delfin.workflows.selection`) reads it
+through :func:`selection_table`: the frames' keys come from
+:func:`frame_keys` (in child processes, under the judge configuration the keys
+are defined in), the order from :func:`order_key`.
 
 Measured (dev2k, family-disjoint held-out n = 748, first frame = crystal
 isomer; frozen WEDDELL labels): rxembed 44.9 % (R1) -> 55.4 % (COD table)
@@ -27,11 +30,12 @@ from __future__ import annotations
 import os
 import threading
 from dataclasses import dataclass, field
-from typing import Dict, Mapping, MutableMapping, Optional, Tuple
+from typing import Dict, List, Mapping, MutableMapping, Optional, Tuple
 
 from delfin.crystaltables import SLOTS, resolve_table, table_marker
 
-__all__ = ["RankingTable", "RANKING_SLOT", "ranking_table_path", "load_ranking_table", "order_key"]
+__all__ = ["RankingTable", "RANKING_SLOT", "ranking_table_path", "load_ranking_table", "order_key",
+           "SelectionTable", "selection_table", "frame_keys"]
 
 RANKING_SLOT = next(s for s in SLOTS if s.area == "ranking")
 _LOCK = threading.Lock()
@@ -119,10 +123,172 @@ def load_ranking_table(path: Optional[str] = None,
 
 
 def order_key(table: RankingTable, pattern: str, arrangement: Optional[str], clean: bool,
-              index: int) -> Tuple[int, int, int]:
-    """The R2 sort key of one frame: (-crystal frequency, not clean, emitted index).
+              index, hard: bool = False) -> Tuple:
+    """The R2 sort key of one frame: (hard finding, -crystal frequency, not clean, index...).
 
-    Sorting the frames of one system by this key gives the R2 order; with an
-    empty table (or a pattern without a row) it is the R1 order.
+    Sorting the frames of one system by this key gives the R2 order of the evaluation
+    (frequency first, then clean, then the emitted order); with an empty table (or a
+    pattern without a row) it is the R1 order. A frame with a hard WEDDELL finding goes
+    behind every frame without one, whatever its frequency (``hard`` defaults to False,
+    which is the evaluation's order). ``index`` is one number or a tuple of tie-breaks.
     """
-    return (-table.frequency(pattern, arrangement), 0 if clean else 1, int(index))
+    tail = tuple(int(x) for x in index) if isinstance(index, (tuple, list)) else (int(index),)
+    return (1 if hard else 0, -table.frequency(pattern, arrangement), 0 if clean else 1) + tail
+
+
+# ------------------------------------------------------------------------------- the selection's table
+#: Frames per key child; the children run side by side.
+KEY_CHUNK = 250
+#: Seconds one key child may take per frame it holds.
+KEY_SECONDS_PER_FRAME = 20.0
+_KEY_MARKER = "__DELFIN_R2_KEYS__"
+#: The judge configuration the keys are defined under (the table's ``key_version``).
+KEY_CONFIG = "paper_2026"
+
+
+def _rows_to_atoms(rows) -> list:
+    atoms = []
+    for row in rows:
+        p = str(row).split()
+        if len(p) < 4:
+            continue
+        try:
+            atoms.append((p[0], float(p[1]), float(p[2]), float(p[3])))
+        except ValueError:
+            continue
+    return atoms
+
+
+def _run_key_child(smiles: str, frames, timeout: float) -> Tuple[Optional[str], list, Optional[str]]:
+    """One child: ``(pattern, keys, error)`` for ``frames`` (lists of coordinate rows)."""
+    import json
+    import subprocess
+    import sys
+    from delfin.common.manta_build import kill_process_group
+    from delfin.common.weddell_judge import _judge_child_env
+    env = _judge_child_env(KEY_CONFIG)
+    proc = subprocess.Popen([sys.executable, "-m", "delfin.crystaltables.ranking"],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True, env=env, start_new_session=True)
+    try:
+        out, err = proc.communicate(input=json.dumps({"smiles": smiles, "frames": frames}),
+                                    timeout=timeout)
+    except subprocess.TimeoutExpired:
+        kill_process_group(proc)
+        return None, [None] * len(frames), f"the key child was stopped after {timeout:g} s"
+    for line in (out or "").splitlines():
+        idx = line.find(_KEY_MARKER)
+        if idx >= 0:
+            ans = json.loads(line[idx + len(_KEY_MARKER):])
+            return ans.get("pattern"), list(ans.get("keys") or []), ans.get("error")
+    tail = " | ".join((err or "").strip().splitlines()[-3:])
+    return None, [None] * len(frames), f"the key child ended without an answer (exit {proc.returncode}): {tail}"
+
+
+def frame_keys(frames, smiles: str, *, workers: int = 1
+               ) -> Tuple[Optional[str], List[Optional[str]], List[str]]:
+    """``(pattern, arrangement key per frame, errors)`` of built frames (coordinate rows).
+
+    Read by :func:`delfin.crystaltables.ranking_build.rk_frame_keys` -- the one definition
+    the table build and the evaluation share -- in child processes under the judge
+    configuration the keys are defined in (this process's environment is not touched).
+    A frame without a key, or of a chunk whose child failed, has ``None``.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    frames = [list(f) for f in frames]
+    if not frames or not smiles:
+        return None, [None] * len(frames), []
+    chunks = [frames[i:i + KEY_CHUNK] for i in range(0, len(frames), KEY_CHUNK)]
+    with ThreadPoolExecutor(max_workers=max(1, min(int(workers), len(chunks)))) as pool:
+        answers = list(pool.map(lambda c: _run_key_child(smiles, c, KEY_SECONDS_PER_FRAME * len(c) + 60),
+                                chunks))
+    pattern = next((p for p, _k, _e in answers if p), None)
+    keys: List[Optional[str]] = []
+    errors: List[str] = []
+    for (_p, ks, err), chunk in zip(answers, chunks):
+        ks = (list(ks) + [None] * len(chunk))[:len(chunk)]
+        keys.extend(ks)
+        if err:
+            errors.append(err)
+    return pattern, keys, errors
+
+
+@dataclass
+class SelectionTable:
+    """The crystal-frequency table as the WEDDELL selection reads it (R2)."""
+
+    table: RankingTable
+    shipped_content_sha256: Optional[str] = None
+
+    @property
+    def name(self) -> str:
+        return f"crystal_frequency ({self.table.origin})"
+
+    @property
+    def version(self) -> str:
+        return f"key version {self.table.key_version or '?'}, content {self.content_sha256[:16]}"
+
+    @property
+    def content_sha256(self) -> str:
+        from delfin.crystaltables import table_content_sha256
+        return table_content_sha256(self.table.path) if self.table.path else ""
+
+    def frequency(self, pattern: Optional[str], arrangement: Optional[str]) -> int:
+        return self.table.frequency(pattern or "", arrangement)
+
+    def support(self, pattern: Optional[str]) -> int:
+        return self.table.support(pattern or "")
+
+    def n_arrangements(self, pattern: Optional[str]) -> int:
+        return len(self.table.rows.get(pattern or "", {}))
+
+    def frame_keys(self, frames, smiles: str, workers: int = 1):
+        return frame_keys(frames, smiles, workers=workers)
+
+    def provenance(self) -> Dict[str, object]:
+        """Which table ran: origin (folder, env, shipped), path, source marker, key version,
+        its content checksum and the shipped table's (``same_as_shipped``)."""
+        from delfin.crystaltables import _ct_home_relative
+        mine = self.content_sha256
+        return {"origin": self.table.origin, "path": _ct_home_relative(self.table.path),
+                "source": self.table.source, "key_version": self.table.key_version,
+                "key_config": KEY_CONFIG, "patterns": len(self.table.rows),
+                "rows": sum(len(v) for v in self.table.rows.values()),
+                "content_sha256": mine, "shipped_content_sha256": self.shipped_content_sha256,
+                "same_as_shipped": bool(mine) and mine == self.shipped_content_sha256}
+
+
+def selection_table(environ: Optional[MutableMapping[str, str]] = None) -> Optional[SelectionTable]:
+    """The table ``SELECTION_RANKING=CRYSTAL`` reads, or None (the selection then runs CLEAN).
+
+    ``DELFIN_RANKING_TABLE``, else the crystal-tables folder (``ranking/crystal_frequency.tsv``),
+    else the shipped COD table; a missing or empty file counts as none.
+    """
+    tab = load_ranking_table(environ=environ)
+    if not tab.rows:
+        return None
+    shipped = RANKING_SLOT.shipped
+    from delfin.crystaltables import table_content_sha256
+    ship_sha = table_content_sha256(shipped) if shipped and os.path.isfile(shipped) else None
+    return SelectionTable(table=tab, shipped_content_sha256=ship_sha)
+
+
+def _child_main() -> int:
+    """The key child: ``{smiles, frames}`` on stdin, one marked JSON line out."""
+    import json
+    import sys
+    from delfin.crystaltables import ranking_build as RB
+    req = json.loads(sys.stdin.read())
+    frames = [_rows_to_atoms(rows) for rows in req.get("frames") or []]
+    try:
+        pattern, keys = RB.rk_frame_keys(frames, str(req.get("smiles") or ""))
+    except Exception as exc:  # noqa: BLE001 - reported to the parent
+        sys.stdout.write("\n" + _KEY_MARKER + json.dumps({"pattern": None, "keys": [None] * len(frames),
+                                                          "error": f"{type(exc).__name__}: {exc}"}) + "\n")
+        return 0
+    sys.stdout.write("\n" + _KEY_MARKER + json.dumps({"pattern": pattern, "keys": keys}) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_child_main())
