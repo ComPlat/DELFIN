@@ -30,9 +30,8 @@ raises whatever ``safe_git`` raises. :data:`GIT_ERRORS` names the tuple every
 caller catches, so no future caller can catch a narrower one and lose a case.
 
 Only ``final_guard.branch_commits`` reads through it in the landed tree: the
-other four callers live in ``wave.py`` and ``stages.py``, which are land-gate
-self-paths. Their routing is the tracked fixture
-``tests/fixtures/rvc-protected-files.patch``, which a person applies.
+other four callers live in ``wave.py`` and ``stages.py``; they route through it
+too.
 
 Prior art: ``dashboard.branch_list.ahead_of_base`` (same range, panel-owned),
 ``wave._git`` (the swarm's safe_git wrapper -- it keeps the ``cwd``/``env``
