@@ -733,10 +733,9 @@ def format_report(by_file: dict) -> str:
                 "ok": "✅ looks sound"}.get(wl, "•")
         lines.append(f"\n{fname} — {head}")
         for c in crits:
-            lines.append(f"  {_icon(c.severity)} {c.reason}")
+            lines.append(f"  {finding_text(c)}")
     lines.append(
         "\nThe critic only reports — it never edits results or weakens "
         "convergence. Act on ❌/⚠️ by reviewing the method or re-running "
         "tighter (with your confirmation).")
     return "\n".join(lines)
-
