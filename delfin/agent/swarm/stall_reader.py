@@ -42,6 +42,7 @@ _STAGE_MARKS = ("asked", "realrun", "realrun_read_pending", "realrun_refused",
                 "dirty", "dirty_resumed", "deliverable_asked", "no_deliverable",
                 "empty_resumed", "integrator_empty", "error_resumes",
                 "start_retried", "start_failed", "endpoint_failed", "undelivered",
+                                "rework_not_done",
                 "landtest_asked", "landtest_running", "landtest_done",
                 "landtest_failed", "landtest_seen")
 
@@ -196,6 +197,14 @@ def _has_next_step(tid: str, d: Path, marks: set, res: dict) -> str:
     return ""
 
 
+def _rework_hold(tid: str, d: Path) -> "str | None":
+    """The rework-not-done hold's reason, or None when it is not standing."""
+    marker = d / f"{tid}.rework_not_done"
+    if not marker.exists():
+                                return None
+    return "rework not done: " + marker.read_text().strip()
+
+
 def _stall_kind(tid: str, d: Path,
                 stream: list[tuple[str, str]], res: dict) -> tuple[str, str]:
     """The KIND and why of an ENDED member, or ``("", "")``.
@@ -218,6 +227,12 @@ def _stall_kind(tid: str, d: Path,
     held = _held_by_its_stage(stream, tid)
     if held:
         return "held", held
+    # The rework-not-done hold (a resumed final lander that delivered
+    # nothing): the jam report names it as its own kind, read from the
+    # marker the hold wrote -- the stage's own words, not a re-derivation.
+    rework = _rework_hold(tid, d)
+    if rework:
+        return "rework", rework
     marks = {m for m in _STAGE_MARKS if (d / f"{tid}.{m}").exists()}
     if not marks:
         return "ended", "ended and the stage did nothing with it"

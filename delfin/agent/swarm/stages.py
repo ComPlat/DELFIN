@@ -768,7 +768,8 @@ from .final_guard import (  # noqa: F401
     ENDED_WITHOUT_ANSWER as _ENDED_WITHOUT_ANSWER,
     branch_commits as _branch_commits,
     undelivered as _undelivered,
-    final_guard as _final_guard)
+    final_guard as _final_guard,
+    rework_step as _rework_step)
 
 
 #: The note a member is resumed with when its worktree still carries work it
@@ -1294,6 +1295,15 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None,
         if (d / f"{tid}.dirty").exists():
             done.append(_held_row(run, tid, "dirty",
                                   "ended twice with uncommitted work; resume it to go on"))
+            continue
+        # A member whose final was REOPENED by a resume (the rework case,
+        # see final_guard.reopen_final): the tick asks the ONE predicate
+        # whether the resume produced work. Nothing delivered -> ONE prefixed
+        # fresh retry, then the hold -- never a second final until the duty
+        # has measured a head the resume produced (the jam, 2026-12-18).
+        reworked = _rework_step(run, tid)
+        if reworked:
+            done.append(reworked)
             continue
         # A person stopped this member: hold it, and say so. Every step below
         # is a restart or a mark that a later stage's `after` reads as an

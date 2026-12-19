@@ -14,7 +14,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from . import wave
+from . import landcheck, wave
 
 #: The endings that deliver nothing: the endpoint or model refused the
 #: session (``error``), or the run's own allowance ran out (``budget``,
@@ -92,6 +92,164 @@ def final_guard(run: str, tid: str) -> dict | None:
         return None                      # the start's hold owns that ending
     err = str(res.get("error") or "")[:160]
     why = (f"ended {stop}" + (f" ({err})" if err else "")
-           + (" with no commit on its branch" if stop != "error" else "")
-           + ": not final until a person or the mass-failure alarm decides")
+            + (" with no commit on its branch" if stop != "error" else "")
+            + ": not final until a person or the mass-failure alarm decides")
     return undelivered(run, tid, why)
+
+
+# ---------------------------------------------------------------------------
+# The rework-not-done hold.
+#
+# The jam root cause, measured 2026-12-18: a lander that already carries a
+# ``final`` is resumed with review findings (a rework note); its resumed
+# session ends WITHOUT a new commit, and the stage never looks at the ending
+# again -- ``stages.advance`` skips a member whose final stands and no resume
+# reopens it, so the unchanged PR was pushed as a "rework" (q-r1092-branch-
+# prefix, f-incremental-land-check, q-reviewers-learn). ONE predicate answers
+# "the resume produced work"; the hold is the state machine around it.
+# ---------------------------------------------------------------------------
+
+#: The retry prefix the ONE automatic retry carries: the field case was 222
+#: tool calls of exploration and nothing committed, so the retry is told to
+#: commit after each step.
+RETRY_PREFIX = "Do not explore; commit after each step"
+
+
+def reopen_final(run: str, tid: str, note: str) -> None:
+    """REOPEN a member whose ``final`` stands: take the final away, keep the
+    resume note, and record the branch head the resume started from.
+
+    Called from ``wave.resume``, so every resume path (a person's verb, the
+    stage, the queue drain) reopens the same way. The final is REMOVED, not
+    kept: ``stages.advance`` skips a final member, ``guard.find_stalls``
+    skips it too, and ``after: [run/tid.final]`` waits on it -- a stale
+    final that satisfies any of them is the jam itself.
+    """
+    d = wave.run_dir(run)
+    (d / f"{tid}.final").unlink(missing_ok=True)
+    (d / f"{tid}.resume_note").write_text(note)
+    (d / f"{tid}.resume_head").write_text(_branch_head(run, tid))
+    wave.record(run, "final_reopened", tid, note=note[:400])
+
+
+def _branch_head(run: str, tid: str) -> str:
+    """The member worktree's current HEAD, or '' when git cannot answer."""
+    try:
+        state = wave.load_state(run)
+        wt = Path((state["agents"].get(tid) or {}).get("worktree") or ".")
+        return wave._git(wt, "rev-parse", "HEAD")
+    except (wave.WaveError, subprocess.CalledProcessError, OSError, KeyError):
+        return ""
+
+
+def resume_produced_work(run: str, tid: str) -> tuple[bool, str]:
+    """Did the resume produce work? ``(ok, why)`` -- ONE predicate for every
+    caller: the hold in ``stages.advance``, the ONE retry, and the
+    security-posture resume case (wave q-audit-verify-lock-r2 builds on the
+    same question, so there is no second copy).
+
+    * no ``<tid>.resume_note`` -- not a resume case: ``(True, ...)``, since a
+      member nobody resumed is not held and nothing waits on it;
+    * no commit on the branch since the note -- nothing was delivered:
+      ``False``, naming ``0 commits since the resume note``;
+    * commits, but the land duty's record still names the PRE-resume head --
+      the duty has not measured the new work: ``False``, naming
+      ``the land duty measured``;
+    * commits AND a record of the current head -- delivered and measured:
+      ``True``, naming the commit count.
+    """
+    d = wave.run_dir(run)
+    note = d / f"{tid}.resume_note"
+    if not note.exists():
+        return True, "no resume note: not a resumed member, nothing held"
+    # Commits SINCE the note: the reopen recorded the head the resume
+    # started from (<tid>.resume_head), so the count is that range in the
+    # member's worktree -- commits made AFTER the reopen, not commits
+    # ahead of the base (which would count pre-resume work as the
+    # rework's deliverable).
+    start = (d / f"{tid}.resume_head").read_text().strip()
+    n = _commits_since(run, tid, start)
+    if n == 0:
+        return False, "rework not done: 0 commits since the resume note"
+    rec = landcheck.read_record(run, tid) or {}
+    head = _branch_head(run, tid)
+    if str(rec.get("head") or "") != head:
+        return False, "the land duty measured the old head, not the new one"
+    return True, f"{n} commit since the resume note, and the land duty measured it"
+
+
+def _commits_since(run: str, tid: str, start: str) -> int | None:
+    """Commits HEAD carries that the recorded resume head does not; None
+    when git cannot answer (UNKNOWN -- the caller reads it as "may have
+    delivered", the same rule ``branch_commits`` keeps)."""
+    if not start:
+        return None
+    try:
+        state = wave.load_state(run)
+        wt = Path((state["agents"].get(tid) or {}).get("worktree") or ".")
+        return int(wave._git(wt, "rev-list", "--count", f"{start}..HEAD") or 0)
+    except (wave.WaveError, subprocess.CalledProcessError, OSError, KeyError):
+        return None
+
+
+def rework_step(run: str, tid: str) -> dict | None:
+    """The stage's step for a member whose final was reopened and whose
+    resume produced nothing: ONE retry, then the hold.
+
+    Called from ``stages.advance`` in the tick, after the ending is known.
+    ``<tid>.rework_retry`` carries ``1`` when the retry was spent, so the
+    second failure is held instead of being retried again; the hold marker
+    ``<tid>.rework_not_done`` carries the reason, ``wave.status`` shows it,
+    and ``stall_reader`` reads it as the jam report's ``rework`` row. None
+    when the member is not a rework case, so ``advance`` goes on as before.
+    """
+    d = wave.run_dir(run)
+    if not (d / f"{tid}.resume_note").exists():
+        return None
+    ok, why = resume_produced_work(run, tid)
+    if ok:
+        return None                      # work delivered: the normal paths own it
+    if "0 commits" not in why:
+        # Commits, but the duty's record still names the pre-resume head:
+        # the resume DID produce work, so the hold's predicate does not
+        # fire -- no retry, no hold. The land self-check refuses the final
+        # until the duty re-measures, and that is the path that owns it.
+        return None
+    if (d / f"{tid}.rework_retry").exists():
+        # The retry was spent and the resume STILL delivered nothing: held
+        # for a person, once recorded -- later ticks say the hold and do
+        # nothing else -- visible in wave status and in the jam report,
+        # never final, so every ``after: [run/tid.final]`` wait keeps
+        # waiting and no consumer sees the stale final.
+        if not (d / f"{tid}.rework_not_done").exists():
+            a = wave.load_state(run)["agents"].get(tid) or {}
+            res = wave._last_result(Path(a.get("log") or ""))
+            stop = str(res.get("stop_reason") or "no answer")
+            (d / f"{tid}.rework_not_done").write_text(
+                f"rework not done: {stop}, 0 commits since the resume note\n")
+            wave.record(run, "member_rework_held", tid, why=stop[:200])
+        return {"id": tid, "did": "held as rework-not-done",
+                "why": (d / f"{tid}.rework_not_done").read_text().strip()[:120]}
+    (d / f"{tid}.rework_retry").write_text("1")
+    wave.record(run, "rework_retry", tid)
+    a = wave.load_state(run)["agents"].get(tid) or {}
+    res = wave._last_result(Path(a.get("log") or ""))
+    stop = str(res.get("stop_reason") or "no answer")
+    from . import stages                # late: stages imports this module
+    got = wave.resume(run, tid, f"{RETRY_PREFIX}. mode:{stop}", fresh=True,
+                      wait_max_s=stages._stage_wait_s())
+    if isinstance(got, dict) and not got.get("resumed"):
+        return {"id": tid, "did": "rework retry queued",
+                "why": str(got.get("why") or "")}
+    return {"id": tid, "did": "rework retry", "why": stop[:120]}
+
+
+def stall_row(run: str, tid: str) -> tuple[str, str] | None:
+    """The jam report's ``rework`` row for a member the hold keeps: the kind
+    and why ``stall_reader._stall_kind`` reports, or None when the hold is
+    not standing. Read from the marker the hold wrote, the way ``wave.status``
+    reads it -- the jam report is the stage's own words, not a re-derivation."""
+    why = (wave.run_dir(run) / f"{tid}.rework_not_done")
+    if not why.exists():
+        return None
+    return "rework", f"rework not done: {why.read_text().strip()}"
