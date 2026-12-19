@@ -1560,6 +1560,8 @@ def cmd_run(args: argparse.Namespace, *, prepare: Any = None) -> int:
     out = _run_once(engine, prompt_sent,
                     max_tokens=int(getattr(args, "max_tokens", 0) or 0),
                     **_emit)
+    from .silent_turn import continue_silent_turn
+    out = continue_silent_turn(engine, prompt_sent, out, run_once=lambda p, **k: _run_once(engine, p, **{**_emit, **k}), max_tokens=int(getattr(args, "max_tokens", 0) or 0), emit=_emit.get("emit"))
     # A one-shot run stops for good after this answer; one that ends by
     # announcing work it did not do must keep going here, bounded (see
     # _continue_announced). Attended sessions are unaffected: they never
