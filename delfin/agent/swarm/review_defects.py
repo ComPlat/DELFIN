@@ -762,6 +762,7 @@ def rebuild_archive(repo, archive=None) -> dict:
     import tarfile
     from pathlib import Path
 
+    from delfin.agent import safe_git
     from delfin.agent.swarm import land
 
     archive = Path(archive) if archive is not None else land._SHIPPED_CORPUS
@@ -771,6 +772,7 @@ def rebuild_archive(repo, archive=None) -> dict:
                          f"the shipped diffs are left as they are")
     base_of = {d.commit: d.base for d in DEFECTS}
     written: dict = {}
+    skipped: dict = {}
     for c in commits():
         done = land.git(["diff", base_of[c], c], repo, text=False)
         if done.returncode != 0:
@@ -791,11 +793,19 @@ def rebuild_archive(repo, archive=None) -> dict:
         if not name.startswith("control_"):
             continue
         commit = name[len("control_"):].split(".")[0]
+        # A checkout that cannot show a control commit leaves its shipped
+        # member as it is, named in the return -- a control carries no pinned
+        # digest, so a missing commit is a shortfall to report, never a
+        # refusal: the defect diffs above are the instrument, and a control
+        # the checkout cannot replay is not one of them.
+        r = safe_git.run(["cat-file", "-e", f"{commit}^{{commit}}"], str(repo))
+        if r.returncode != 0:
+            skipped[ctrl.id] = commit
+            continue
         done = land.git(["diff", f"{commit}^", commit], repo, text=False)
         if done.returncode != 0:
-            raise ValueError(f"git diff {commit}^ {commit} for control "
-                             f"{ctrl.id} failed: "
-                             f"{done.stderr.decode('utf-8', 'replace')[:200].strip()}")
+            skipped[ctrl.id] = commit
+            continue
         written[commit] = done.stdout
     with tarfile.open(archive, "r:gz") as tar:
         kept = [(m, tar.extractfile(m).read() if m.isfile() else None)
@@ -820,7 +830,13 @@ def rebuild_archive(repo, archive=None) -> dict:
         gz.write(raw.getvalue())
     archive.write_bytes(packed.getvalue())
     land._corpus_cache.clear()
-    return {c: hashlib.sha256(data).hexdigest() for c, data in written.items()}
+    out = {c: hashlib.sha256(data).hexdigest() for c, data in written.items()}
+    if skipped:
+        # Name the shortfall beside the digests: a control whose commit this
+        # checkout cannot show kept its shipped member, and the person running
+        # the rebuild reads that instead of finding the member quietly stale.
+        out["skipped"] = skipped
+    return out
 
 
 def main(argv=None, out=print) -> int:

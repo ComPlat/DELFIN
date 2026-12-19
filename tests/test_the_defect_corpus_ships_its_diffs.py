@@ -29,10 +29,13 @@ def test_every_defect_reads_a_shipped_diff_whose_digest_matches():
 
 
 def test_the_shipped_diff_is_used_with_no_git_at_all(monkeypatch):
-    """module_corpus reaches the 26 cases without one git call.
+    """module_corpus reaches the 51 cases without one git call.
 
     Fails on the base: every defect was materialised with ``git diff`` and a
-    clone missing a commit refused the whole corpus.
+    clone missing a commit refused the whole corpus. Re-pinned from 26 (the
+    2026-12-06 corpus) to 51 -- 36 defects and 15 controls -- when the corpus
+    grew past the 29 positives a 90 % recall claim needs; the re-pin is
+    intentional and recorded in scratch/PR.md.
     """
     def no_git(*a, **k):
         raise AssertionError("git was run for a shipped diff")
@@ -41,9 +44,9 @@ def test_the_shipped_diff_is_used_with_no_git_at_all(monkeypatch):
     from delfin.agent import safe_git
     monkeypatch.setattr(safe_git, "run", no_git)
     with review_recall.module_corpus("review_defects") as cases:
-        assert len(cases) == 26
+        assert len(cases) == 51
         defects = [c for c in cases if c["expect"] == "refuse"]
-        assert len(defects) == 20
+        assert len(defects) == 36
         for c in defects:
             assert land.case_diff(c).startswith("diff --git"), c["id"]
 
