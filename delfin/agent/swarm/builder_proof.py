@@ -52,8 +52,14 @@ you can fix it -- the lander only bundles:
 A test you add must FAIL on the base (it measured nothing otherwise), or every
 mutant of the lines you changed must make one of your tests fail. Strengthen
 or rewrite the tests named above (assert the exact value or branch the mutant
-flips), commit, and end your turn. Proof round {n} of {cap}.
+flips), commit, and end your turn. A reason line in your own report does not
+clear this proof. If it truly cannot be met, write the reason into
+{blocked} and end your turn: a person then decides. Proof round {n} of {cap}.
 """
+
+#: The member's way out of a proof it cannot meet: never a pass, a held final
+#: with its own sentence for a person (a builder cannot excuse itself).
+BLOCKED_REL = "scratch/BLOCKED.md"
 
 
 def is_builder(tid: str) -> bool:
@@ -148,16 +154,24 @@ def gate(run: str, tid: str, wt: Path | None, text: str, *,
         got = landcheck.read_record(run, tid + RECORD_SUFFIX)
         if got is None or str(got.get("head") or "") != head:
             return row, text
-    return _serve(run, tid, got, text)
+    return _serve(run, tid, wt, got, text)
 
 
-def _serve(run: str, tid: str, got: dict, text: str) -> tuple[dict | None, str]:
+def _serve(run: str, tid: str, wt: Path, got: dict,
+           text: str) -> tuple[dict | None, str]:
     """Resume the builder with the fixable lines, or let the final through."""
     d = wave.run_dir(run)
     fixable = [str(f) for f in got.get("fixable") or []]
     if not fixable:
         gaps = [str(f) for f in got.get("unmeasured") or []]
         return None, text + (f"proof not measured: {gaps[0][:300]}\n" if gaps else "")
+    if wave._member_file(wt, BLOCKED_REL):
+        from . import member_files
+        said = " ".join(member_files.read_text(wt, BLOCKED_REL, limit=4096).split())
+        (d / f"{tid}.proof_held").write_text("\n".join(fixable) + "\n")
+        wave.record(run, "builder_proof_blocked", tid, findings=len(fixable))
+        return None, text + (f"held: BLOCKED by the member ({said[:300] or 'no reason'}); "
+                             f"proof: {fixable[0][:200]}\n")
     rounds = d / f"{tid}.proof_rounds"
     n = _count(rounds)
     if n >= ROUNDS:
@@ -166,7 +180,7 @@ def _serve(run: str, tid: str, got: dict, text: str) -> tuple[dict | None, str]:
         wave.record(run, "builder_proof_held", tid, rounds=n, findings=len(fixable))
         return None, text + f"held: {why}\n"
     note = NOTE.format(findings="\n".join(f"- {f}" for f in fixable[:20]),
-                       n=n + 1, cap=ROUNDS)
+                       n=n + 1, cap=ROUNDS, blocked=BLOCKED_REL)
     try:
         res = wave.resume(run, tid, note, wait_max_s=_wait_s())
     except wave.WaitTimeout:
