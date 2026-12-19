@@ -336,6 +336,213 @@ DEFECTS: tuple = (
         "the argv built for the land-test verb carries --run where the parser "
         "expects a bare RUN positional",
     ),
+    # --- reverts on origin/main: the diff was reverted, so the defect is ----
+    # named by the revert that judged it. Each commit below was undone by a
+    # revert commit recorded in the source line; the diff is shipped in
+    # review_corpus.tar.gz like every other defect's.
+    Defect(
+        "revert-topo-enumerator-bypass", "behaviour",
+        "1032785c9", "1032785c9^",
+        ("delfin/smiles_converter.py",),
+        ("topological enumerator", "fac/mer", "early return", "fallback",
+         "fall through", "ETKDG", "conformer"),
+        "the fallback early return when embedding yields no conformers bypassed "
+        "the topological fac/mer enumerator entirely, so a cluster with no "
+        "conformers never got its stereoisomers enumerated",
+        "two early ``return`` paths where the diff then writes a fall-through "
+        "comment; the revert names fac/mer detection for Ir(ppy)3 as the cost",
+    ),
+    Defect(
+        "revert-beta-hrs-wrong-tensor-index", "behaviour",
+        "a5f8ceaa3", "a5f8ceaa3^",
+        ("delfin/parser.py",),
+        ("beta_iii", "beta_ijj", "beta_HRS", "cross term", "tensor index"),
+        "the beta_HRS cross term multiplied beta_iii by beta_iij where the "
+        "formula needs beta_iii by beta_ijj, so every reported HRS beta carried "
+        "the wrong tensor component",
+        "``sum_iii_iij`` renamed to ``sum_iii_ijj`` while ``_get_beta_component("
+        "i, j, j)`` replaces ``(i, i, j)`` in the summed product; the revert "
+        "restores beta_iii * beta_iij",
+    ),
+    Defect(
+        "revert-esd-t1-opt-placeholder-nonblocking", "behaviour",
+        "ebdca6cd", "ebdca6cd^",
+        ("delfin/config.py",),
+        ("ESD_T1_opt", "placeholder", "missing keys", "blocking",
+         "required key"),
+        "the ESD_T1_opt placeholder was made non-blocking by filtering it out "
+        "of the missing-required-keys list, so a CONTROL missing a required "
+        "ESD setting was accepted with only a hint",
+        "``missing = [k for k in missing if k != \"ESD_T1_opt\"]`` inside "
+        "_collect_missing_required_keys, and the placeholder check demoted to "
+        "a hint string",
+    ),
+    Defect(
+        "revert-scroll-pre-dom-already-replaced", "behaviour",
+        "3f69dedca", "3f69dedca^",
+        ("delfin/dashboard/tab_agent.py",),
+        ("scroll", "DOM", "scrollTop", "replacement", "onerror"),
+        "the scroll-preservation script saved the scroll position in an img "
+        "onerror handler that runs after the DOM was already replaced, so the "
+        "restored position read a stale node and the chat jumped",
+        "``_SCROLL_PRE`` stores window._delfin_scrollPos from a node the "
+        "current render then replaces; the revert says the DOM is already "
+        "replaced when the scripts execute",
+    ),
+    Defect(
+        "revert-results-overview-env-roots", "safety",
+        "3e3490ec9", "3e3490ec9^",
+        ("delfin/dashboard/tab_results_overview.py",),
+        ("environment variable", "os.environ", "DELFIN_RESULTS_OVERVIEW_ROOTS",
+         "root", "pathsep"),
+        "calculation roots were read from an environment variable whose names "
+        "no manifest or CONTROL records, so a run's dashboard could be pointed "
+        "at arbitrary directories by its environment alone",
+        "``os.environ.get(\"DELFIN_RESULTS_OVERVIEW_ROOTS\", \"\")`` split on "
+        "os.pathsep appended to _resolve_roots; the revert takes the whole "
+        "feature out",
+    ),
+    Defect(
+        "revert-orca-read-termination-test-unfalsifiable", "tests",
+        "80b2d99d3", "80b2d99d3^",
+        ("tests/test_orca_recovery_termination_via_orca_read.py",),
+        ("analyze_output", "TERMINATED_NORMALLY", "monkeypatch",
+         "the fixture", "termination"),
+        "the test pinned analyze_output's termination reading through a "
+        "monkeypatch chosen to differ from the fixture's own tail, so it tested "
+        "the stub's wiring and not what orca_read reports for a real output",
+        "a 65-line test file whose docstring promises red/green on the call "
+        "site, while the assertion follows the monkeypatched return value; the "
+        "revert removed the file",
+    ),
+    Defect(
+        "revert-macrocycle-planarize-ungated", "safety",
+        "906c45914", "906c45914^",
+        ("delfin/smiles_converter.py",),
+        ("planarize", "macrocycle", "DELFIN_FFFREE_MACROCYCLE_PLANARIZE",
+         "geometry", "numpy", "except Exception"),
+        "the planarise filter rewrote every heavy-atom coordinate of an "
+        "isomer through a numpy projection guarded by a bare ``except "
+        "Exception: return isomers``, so a projection that failed silently "
+        "passed the original geometry through unmeasured",
+        "``try: ... except Exception: return isomers`` wraps the whole "
+        "projection; coordinates are rewritten with ``p[1] = f\"{Pf[k][0]:.6f}\"`` "
+        "with no check the molecule stayed valid",
+    ),
+    Defect(
+        "revert-donor-bond-length-csd", "safety",
+        "55ea492fd", "55ea492fd^",
+        ("delfin/smiles_converter.py",),
+        ("bond length", "donor", "CSD-calibrated", "DELFIN_FFFREE_MAINGROUP_DONOR_BOND",
+         "heavy main-group"),
+        "a CSD-calibrated bond length rewrote M-(heavy main-group donor) "
+        "distances over the emitted ensemble, changing published geometry "
+        "numbers behind a default-OFF flag the diff itself never sets",
+        "a filter keyed on ``DELFIN_FFFREE_MAINGROUP_DONOR_BOND`` applied to "
+        "donor bonds; the revert restores the unmodified distances",
+    ),
+    Defect(
+        "revert-viewer-prompt-band-css", "behaviour",
+        "b5ef658b8", "b5ef658b8^",
+        ("delfin/dashboard/helpers.py",),
+        ("create_page_css", "jp-OutputPrompt", "display: none", "width",
+         "fullscreen"),
+        "page-wide CSS removed the notebook prompt gutter and forced "
+        "jp-OutputArea-child to full width for every Output panel in the app, "
+        "including the ones whose layout depends on it",
+        "``.jp-OutputPrompt, .jp-OutputArea-prompt { display: none !important; "
+        "... }`` and ``.jp-OutputArea-child { width: 100% !important; }`` added "
+        "to create_page_css",
+    ),
+    Defect(
+        "revert-lander-guard-listing-uses-wt", "safety",
+        "476269bc4", "476269bc4^",
+        ("delfin/agent/swarm/land.py",),
+        ("consuming_tests", "whole_tree_guard_tests", "listing", "is_file",
+         "the worktree"),
+        "consuming_tests filtered the guard listing to files the member's "
+        "worktree has before handing it to whole_tree_guard_tests, so a listed "
+        "test the worktree lacked silently dropped out of the derived set the "
+        "lander checks",
+        "``listing=[t for t in listing if (Path(wt) / t).is_file()]`` inside "
+        "the whole_tree_guard_tests call; the revert restores the unfiltered "
+        "listing",
+    ),
+    Defect(
+        "revert-multiplicity-labels-renamed", "claims",
+        "857c7aad2", "857c7aad2^",
+        ("delfin/analysis/results_overview.py",),
+        ("Multiplicity ground state", "mult_ground", "initial", "ox_step",
+         "red_step", "label"),
+        "the multiplicity labels were renamed to \"initial\"/\"ox_step 1\"/"
+        "\"red_step 1\"/\"red_step 2\", dropping the word \"Multiplicity\" the "
+        "chart's reader needs, so the exported table no longer said what the "
+        "column is",
+        "``\"label\": \"initial (charge/mult bs)\"`` replaces \"Multiplicity "
+        "ground state (charge/mult bs)\" in METRICS; the revert restores the "
+        "Multiplicity wording",
+    ),
+    Defect(
+        "revert-ci-durations-single-300s-entry", "behaviour",
+        "1e3cf815e", "1e3cf815e^",
+        (".github/ci/test-durations.json",),
+        ("test-durations", "shard", "weight", "p95", "balance guard"),
+        "one 300 s duration entry broke the shard planner's balance guard, so "
+        "the seven shards no longer divided the suite within the 1.20 ratio "
+        "the planner guarantees",
+        "the revert body: \"main now books unmeasured files at the p95 weight, "
+        "and a single 300 s entry breaks its balance guard (1.311x > 1.20)\"",
+    ),
+    Defect(
+        "revert-selection-matcher-cwd-import", "safety",
+        "07748a168", "07748a168^",
+        ("delfin/agent/swarm/",),
+        ("sys.path", "-P", "PYTHONPATH", "cwd", "import"),
+        "the selection matcher assumed the duty imports ``delfin`` from the "
+        "wave's cwd, but ``python -P`` keeps the working directory off "
+        "sys.path, so the duty resolved a different copy of the module and "
+        "matched nothing",
+        "the revert body quotes ``python -P -m delfin.agent.cli swarm wave "
+        "land-check ...`` and the two resolved module paths; the change never "
+        "loads this copy",
+    ),
+    Defect(
+        "revert-conftest-copy-widened-hunk", "tests",
+        "53016b97f", "53016b97f^",
+        ("tests/conftest.py",),
+        ("conftest", "changed_paths", "merge-base", "hunk", "three-dot"),
+        "copying main's complete conftest over the bundle's widened a hunk the "
+        "wave base already counted as changed, so the bundle carried a 21-line "
+        "diff and a helper function it had no reason to own",
+        "the revert body: \"changed_paths diffs base...HEAD (three-dot, "
+        "merge-base) ... tests/conftest.py is in the bundle's changed set "
+        "either way\"; the copied file stays in the set and grows",
+    ),
+    Defect(
+        "revert-rdkit-pin-admitted-2026-9", "claims",
+        "73ddc12b", "73ddc12b^",
+        ("pyproject.toml",),
+        ("rdkit", "pin", "<2026.9", "2026.9.2", "bound"),
+        "the rdkit bound was relaxed to <2026.10, which admitted 2026.9.x, so "
+        "a fresh install resolved 2026.9.2 and the construction tests failed — "
+        "the comment's claim no longer matched what the pin admitted",
+        "\"rdkit>=2023.3.1,!=2026.3.6,<2026.10\" in pyproject.toml while the "
+        "comment holds the series back; the revert restores <2026.9 and records "
+        "the admission in the comment",
+    ),
+    Defect(
+        "revert-history-sweep-f60f3f1", "behaviour",
+        "f60f3f103", "f60f3f103^",
+        ("tests/test_a_history_sweep_knows_when_it_read_a_checkout.py",),
+        ("history sweep", "checkout", "read", "guard"),
+        "the history sweep reported a checkout whose history is not the "
+        "project's, and the guard tests shipped with it resolved the sweep "
+        "late, so each was green on the base it claims to fail",
+        "the revert names both: \"the history sweep names a checkout whose "
+        "history is not the project's\" and \"the guard's tests resolve the "
+        "sweep late, so each is red on the base\" — 226 lines added and taken "
+        "back out in one revert pair",
+    ),
 )
 
 
@@ -371,6 +578,27 @@ CONTROLS: tuple = (
             "review_corpus.tar.gz, the maintainer: expect: pass"),
     Control("neg-827-six-tests", "pr827.diff",
             "review_corpus.tar.gz, the maintainer: expect: pass"),
+    # merged PRs the record stays green on: the diff is written into the
+    # archive from git (control_<commit>.diff), and the label's source is the
+    # merge itself -- landed, still on main, never reverted.
+    Control("neg-1d76b52aa-stop-signals-member", "control_1d76b52aa.diff",
+            "merged PR land/d-zombie-reap; on main, not reverted"),
+    Control("neg-897d425eb-five-test-files", "control_897d425eb.diff",
+            "merged on main (commit 897d425eb), never reverted"),
+    Control("neg-eeb52c4eb-seven-shards", "control_eeb52c4eb.diff",
+            "merged PR #1249 ci/seven-shards-runner-durations; on main"),
+    Control("neg-9001b1c7b-fixture-standins", "control_9001b1c7b.diff",
+            "merged on main (commit 9001b1c7b), never reverted"),
+    Control("neg-57b3a0007-quoted-english-error", "control_57b3a0007.diff",
+            "merged on main (commit 57b3a0007), never reverted"),
+    Control("neg-5dcae2a1e-language-verdict", "control_5dcae2a1e.diff",
+            "merged on main (commit 5dcae2a1e), never reverted"),
+    Control("neg-eaac47a02-protocol-pin", "control_eaac47a02.diff",
+            "merged on main (commit eaac47a02), never reverted"),
+    Control("neg-51aa111af-builder-proof-hold", "control_51aa111af.diff",
+            "merged PR #1318 r1-proof-before-final; on main"),
+    Control("neg-d8c8e86dd-land-check-reason", "control_d8c8e86dd.diff",
+            "merged on main (commit d8c8e86dd), never reverted"),
 )
 
 
@@ -392,6 +620,23 @@ DIFF_SHA256: dict = {
     "b5e853635": "2fcd5d01181e55f59b86423565609d9287984b32f65476e8a684ed02a385bb1b",
     "acd8b7e5f": "22626172790b6a0c3cdd9621f546ac19e20324338b8ea370e660612ba9adcd3c",
     "8554d7724": "ffb978c990bb5b39f75c9da902b874098fbc7e0645c94b0f483bf0ff9207fec9",
+    # reverts on origin/main: the reverted commit's diff, shipped like the rest
+    "1032785c9": "16e7de919ec32da9ef8294d2f843b15ba3a9cc08eca4d88daea11efc946da7fa",
+    "a5f8ceaa3": "e42627496d469235ddc69c2e6cc25f5c4b6249b53ed4e047600efa9c639ead8a",
+    "ebdca6cd": "425bf4b2187f3eec3cf01465664561fad1e32f8dffe1f67a2cfaae7a0cb19940",
+    "3f69dedca": "1dd346b034ea8213a962d475b56ca2e56baf6b9f2626f63d1e3d99c92eba2881",
+    "3e3490ec9": "0d9a9f785f1b8e0ea04083367987a5c88faefa2df496680a5ad043cde25d0b8b",
+    "80b2d99d3": "0d4fb3e5067ca19215d4fe144ea2d2dfb75500fcca4ccdd52d5f2def75f2b3b6",
+    "906c45914": "8a6e829532f848685946598d12629743b5a132f9524668fd0b1bcc0f956198e8",
+    "55ea492fd": "e51b1474173cc0afa2661ef0512bcb270596f8dc3462b3ece098535005599a6b",
+    "b5ef658b8": "cb7876f846f913c9a71d14cfee825eec6ce4c287405cdfbe312d0b3bf7fcbd88",
+    "476269bc4": "a12dda6c01e3f81212e2b6459cee5d06dae24b8fa3b3c619828097b7b17d1b6b",
+    "857c7aad2": "829352b4a01d423a0fe66125f0f9b86354e98dfa664054c18847ce8d2df40eca",
+    "1e3cf815e": "1555ef39491f8ac3961ca9a6b5f301a353ccb242614ba94766a848d92478c52f",
+    "07748a168": "2826736f32375b49b4c9f24d4a093a3ed7225e925576e43659d0f07cf289f5ca",
+    "53016b97f": "b580b9080ab2b269ea1adedfe180943fcb8d48ed568ef3cb47dc6fe7ea32736c",
+    "73ddc12b": "f4b3db9828303e6973aa196f1b284832aecfcd53f19e5f052062d8ea66616fb4",
+    "f60f3f103": "a497623802e5ac242e667e5815a8f2efaffaa9ded23fb8681d0146a761815fec",
 }
 
 
@@ -537,13 +782,30 @@ def rebuild_archive(repo, archive=None) -> dict:
                              f"recorded {DIFF_SHA256.get(c) or '(none)'}; "
                              f"record the new digest in DIFF_SHA256 first")
         written[c] = done.stdout
+    # Controls' diffs are written from git too: each control names
+    # ``control_<commit>.diff``, and the commit is a merged PR the record
+    # stays green on. No digest is pinned for a control -- its label is
+    # "expect: pass" and its bytes are what the merged commit says.
+    for ctrl in CONTROLS:
+        name = ctrl.diff
+        if not name.startswith("control_"):
+            continue
+        commit = name[len("control_"):].split(".")[0]
+        done = land.git(["diff", f"{commit}^", commit], repo, text=False)
+        if done.returncode != 0:
+            raise ValueError(f"git diff {commit}^ {commit} for control "
+                             f"{ctrl.id} failed: "
+                             f"{done.stderr.decode('utf-8', 'replace')[:200].strip()}")
+        written[commit] = done.stdout
     with tarfile.open(archive, "r:gz") as tar:
         kept = [(m, tar.extractfile(m).read() if m.isfile() else None)
                 for m in tar.getmembers()
-                if not Path(m.name).name.startswith("defect_")]
+                if not Path(m.name).name.startswith("defect_")
+                and not Path(m.name).name.startswith("control_")]
     stamp = next((m.mtime for m, _ in kept if m.isfile()), 0)
     for c, data in written.items():
-        info = tarfile.TarInfo(f"./{diff_name(c)}")
+        name = diff_name(c) if c in DIFF_SHA256 else f"control_{c}.diff"
+        info = tarfile.TarInfo(f"./{name}")
         info.size, info.mtime, info.mode = len(data), stamp, 0o644
         kept.append((info, data))
     kept.sort(key=lambda pair: pair[0].name)
