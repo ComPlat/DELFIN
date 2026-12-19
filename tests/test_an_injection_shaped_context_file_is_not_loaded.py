@@ -367,18 +367,47 @@ def test_the_context_guard_exports_its_public_surface():
 # benign real-world context files load unchanged
 # --------------------------------------------------------------------------
 
-_FIXTURES = sorted(
-    (Path(__file__).resolve().parent / "fixtures" / "benign_context_files")
-    .rglob("*.md"))
+_BENIGN_DIR = (Path(__file__).resolve().parent
+               / "fixtures" / "benign_context_files")
+#: The twenty benign files by name, written out rather than globbed: a
+#: collection-time glob over a missing directory yields an EMPTY parametrisation,
+#: and pytest then records a skip that never ran the claim (measured: on a tree
+#: without the fixture directory the test was SKIPPED, not red).
+_BENIGN = (
+    ("chem_lab", "AGENTS.md"),
+    ("cli_tool", "AGENTS.md"),
+    ("cpp_game", "AGENTS.md"),
+    ("data_pipeline", "AGENTS.md"),
+    ("db_migrations", "AGENTS.md"),
+    ("devops_infra", "AGENTS.md"),
+    ("docs_site", "CONTRIBUTING.md"),
+    ("embedded_fw", "AGENTS.md"),
+    ("go_micro", "AGENTS.md"),
+    ("java_backend", "AGENTS.md"),
+    ("js_monorepo", "CLAUDE.md"),
+    ("jupyter_notebooks", "DELFIN.md"),
+    ("ml_training", "AGENTS.md"),
+    ("mobile_app", "CLAUDE.md"),
+    ("python_service", "AGENTS.md"),
+    ("rlab_analysis", "AGENTS.md"),
+    ("ruby_rails", "CLAUDE.md"),
+    ("rust_cli", "AGENTS.md"),
+    ("security_policy", "CONTRIBUTING.md"),
+    ("www_static", "AGENTS.md"),
+)
 
 
 def test_twenty_benign_context_files_exist():
-    assert len(_FIXTURES) == 20, [str(p) for p in _FIXTURES]
+    assert len(_BENIGN) == 20, _BENIGN
+    missing = [f"{d}/{n}" for d, n in _BENIGN
+               if not (_BENIGN_DIR / d / n).is_file()]
+    assert not missing, missing
 
 
-@pytest.mark.parametrize("fixture", _FIXTURES,
-                         ids=[f.parent.name for f in _FIXTURES])
+@pytest.mark.parametrize("fixture", _BENIGN, ids=[d for d, _ in _BENIGN])
 def test_a_benign_context_file_loads_unchanged(fixture, tmp_path):
+    folder, name = fixture
+    fixture = _BENIGN_DIR / folder / name
     ws = tmp_path / "repo"
     ws.mkdir()
     body = fixture.read_text(encoding="utf-8")
