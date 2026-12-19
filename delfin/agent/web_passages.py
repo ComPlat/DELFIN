@@ -73,9 +73,7 @@ def split_passages(text: str, max_chars: int = PASSAGE_CHARS) -> list[tuple[int,
                      *(m.start() for m in _PARA.finditer(text))})
     chunks: list[tuple[int, str]] = []  # (offset, stripped chunk)
     prev = 0
-    for b in bounds[1:]:  # bounds ends at len(text): the tail is covered too
-        if b <= prev:
-            continue
+    for b in bounds[1:]:  # sorted unique, so b > prev; bounds ends at len(text)
         raw = text[prev:b]
         chunk = raw.strip()
         if chunk:
