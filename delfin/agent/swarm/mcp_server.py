@@ -170,8 +170,12 @@ def h_clear_stop() -> str:
     return _answer(guard.clear_stop)
 
 
-def h_release_hold(model: str, reason: str) -> str:
-    return _answer(guard.release_hold, model, reason)
+# No h_release_hold here on purpose (2026-12-19, package
+# q-model-hold-release-r1219): releasing a model hold declares its cause
+# FIXED, which is an operator's judgement. The verb stays terminal-only
+# (``delfin-agent swarm wave release-hold``, cli_swarm -> guard.release_hold
+# directly); serving it over MCP would hand the act to the very session the
+# release refuses. ``guard.held`` and the tick keep working unchanged.
 
 
 def h_review(run: str, member: str) -> str:
@@ -427,11 +431,6 @@ def run_server(argv: list[str] | None = None) -> None:
     def wave_clear_stop() -> str:
         """Lift an emergency stop; members the host guard stopped are queued to resume. A person's decision: do not call it on your own."""
         return h_clear_stop()
-
-    @mcp.tool()
-    def wave_release_hold(model: str, reason: str) -> str:
-        """Lift one model's hold after a person fixed its cause (a new key, verified). A person's decision: do not call it on your own."""
-        return h_release_hold(model, reason)
 
     @mcp.tool()
     def wave_friction(runs: list | None = None, top: int = 30) -> str:

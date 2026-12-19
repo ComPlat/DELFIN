@@ -292,7 +292,15 @@ def configure_parser(
     w = wsub.add_parser("emergency-stop", help="Stop every member of every run and hold")
     w.add_argument("why")
     wsub.add_parser("clear-stop", help="Lift an emergency stop (a person's decision); members the host guard stopped are queued to resume")
-    w = wsub.add_parser("release-hold", help="Lift one model's hold after you fixed its cause (a person's decision)")
+    w = wsub.add_parser(
+        "release-hold",
+        help="Lift one model's hold after you fixed its cause (an operator's "
+             "act; refused inside an agent session, and not served over MCP)",
+        description=("Clear the mass-failure hold on MODEL so its members start "
+                     "again, and record who released it, when and why in the "
+                     "run's audit log. If the cause was not fixed, the next "
+                     "members that die on the endpoint error re-earn the hold "
+                     "by themselves; the release never opens a silent loop."))
     w.add_argument("model")
     w.add_argument("--reason", required=True)
     w = wsub.add_parser("friction", help="What the members ran into, counted")
@@ -577,7 +585,12 @@ def _cmd_wave(args: argparse.Namespace) -> int:
     elif verb == "clear-stop":
         out = M.h_clear_stop()
     elif verb == "release-hold":
-        out = M.h_release_hold(args.model, args.reason)
+        # Not an M.h_* handler: those are the MCP-served verbs, and a hold
+        # release is deliberately NOT served over MCP -- only a person at a
+        # terminal, through this command, lifts a hold (hold_release.py).
+        from .swarm import guard
+        out = json.dumps(guard.release_hold(args.model, args.reason),
+                         indent=1, default=str)
     elif verb == "friction":
         out = M.h_friction(args.runs or None)
     elif verb == "capacity":

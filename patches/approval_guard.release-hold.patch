@@ -1,0 +1,35 @@
+diff --git a/delfin/agent/approval_guard.py b/delfin/agent/approval_guard.py
+index abb5a8222..bca7697b1 100644
+--- a/delfin/agent/approval_guard.py
++++ b/delfin/agent/approval_guard.py
+@@ -305,13 +305,14 @@ _OPS_ACTS = frozenset({"send", "escalate", "pause"})
+ #: The top-level subcommands that decide over another session.
+ _TOP_ACTS = frozenset({"pause", "resume"})
+ _OPERATOR_MODULE_RE = re.compile(
+-    r"\b(?:ops_interface|session_pause|audit_restart)\b")
++    r"\b(?:ops_interface|session_pause|audit_restart|hold_release)\b")
+ _OPERATOR_CALL_RE = re.compile(
+-    r"\b(?:send|escalate|pause|resume|restart|cmd_restart)\s*\(")
++    r"\b(?:send|escalate|pause|resume|restart|cmd_restart|release_hold)\s*\(")
+ _CLI_MODULE_RE = re.compile(r"\bdelfin\.agent\.cli\b|\bdelfin\.agent\s+import\s+cli\b")
+ _CLI_ACT_RE = re.compile(
+     r"\bops\b\W{0,8}(?:send|escalate|pause)\b|\bmain\s*\(\s*\[\W*(?:pause|resume)\b"
+-    r"|\baudit\b\W{0,8}restart\b")
++    r"|\baudit\b\W{0,8}restart\b"
++    r"|\bmain\s*\(\s*\[[^\]]*\bswarm\b[^\]]*\bwave\b[^\]]*\brelease-hold\b")
+ 
+ 
+ def _agent_args(words: list) -> Optional[list]:
+@@ -368,6 +369,12 @@ def _acting_subcommand(args: list, xargs: bool) -> str:
+             (len(rest) > 1 and rest[1] == "restart") or (len(rest) == 1
+                                                          and xargs)):
+         return "delfin-agent audit restart"
++    # Lifting a swarm model hold (swarm wave release-hold) declares its
++    # cause FIXED, which is the operator's judgement (swarm/hold_release.py
++    # refuses an agent session, which a stripped marker can dodge; the
++    # shape is refused as well). Reading the holds (wave status) stays free.
++    if rest[0] == "swarm" and "wave" in rest and "release-hold" in rest:
++        return "delfin-agent swarm wave release-hold"
+     return ""
+ 
+ 

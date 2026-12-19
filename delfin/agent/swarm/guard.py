@@ -68,7 +68,7 @@ import time
 from pathlib import Path
 
 from .. import state_file as sf
-from . import friction, holdscan, stages, stall_reader, startable, wave
+from . import friction, hold_release, holdscan, stages, stall_reader, startable, wave
 from ..state_file import StateFileUnreadable, read_json
 
 PROMPT_MARKER = "[swarm-guard]"
@@ -799,86 +799,14 @@ def _resume_after_a_reboot(st: dict) -> list[dict]:
     return out
 
 
-def _release_lost_holds() -> None:
-    """Lift the lost-holds mark (``_lost_holds``) on a person's decision.
-
-    The mark refuses every start until the holds it stood for would have
-    expired; the notice names ``clear-stop`` as the way to end it sooner, once
-    a person has looked at the kept bytes. It goes through the tick's own
-    reader and writer (``_load`` quarantines a store that does not parse, and
-    ``_save`` is atomic) and leaves ``model_holds`` alone: the holds the store
-    does know still stand. A release that cannot be written says nothing.
-    """
-    try:
-        st = _load()
-    except _CannotRecord:
-        return
-    if not st.get(_HOLDS_UNKNOWN):
-        return
-    st.pop(_HOLDS_UNKNOWN, None)
-    st.pop(_HOLDS_UNKNOWN_SINCE, None)
-    try:
-        _save(st)
-    except _CannotRecord:
-        return
-    _attention("session_state", "Swarm hold store: lost holds released by a person",
-               "the mark that refused every start after the hold store was "
-               "damaged was lifted by clear-stop; a model that still fails "
-               "re-earns its hold from its members' own endings")
-
-
-#: Releases a person made, per model: ``{model: epoch}``. They live IN the
-#: tick's own store so ``_holds`` cannot resurrect a lifted hold from the old
-#: failures (``release_hold``); a restarted tick inherits them like the holds.
-_HOLD_RELEASES = "hold_releases"
-
-
-def release_hold(model: str, reason: str) -> dict:
-    """Lift a model's hold on a person's decision, once its cause is fixed.
-
-    A mass-failure hold stands ``MASS_FAILURE_WINDOW_S`` after the LAST
-    failure, so when an operator has fixed the cause (a new key, verified)
-    the only ways out were waiting an hour or hand-editing ``.guard.json``
-    under the running tick -- an edit the tick's next ``_save`` silently
-    overwrote (measured 2026-12-17, the key outage). This is the door: it
-    takes the TICK's own lock for its whole load-change-save, so a tick pass
-    can neither lose the release (it saves over it) nor resurrect the hold
-    (its scan sees the release recorded), and it refuses a model that is not
-    held -- a release of nothing must not suppress a future real hold. The
-    failures the release covers are then deaf to ``_holds``: only a failure
-    NEWER than the release re-earns the hold, so a model that still fails is
-    held again from its members' own new endings.
-    """
-    if not model:
-        return {"released": False, "error": "no model named"}
-    if not (reason or "").strip():
-        return {"released": False, "error": "a release names its reason"}
-    try:
-        with wave._flock(wave.root() / ".tick.lock"):
-            st = _load()
-            holds = st.get("model_holds") or {}
-            row = holds.get(model)
-            if not isinstance(row, dict):
-                return {"released": False,
-                        "error": f"{model} is not held (nothing to release)"}
-            holds.pop(model)
-            st.setdefault(_HOLD_RELEASES, {})[model] = round(_now(), 1)
-            _save(st)
-    except _CannotRecord as exc:
-        return {"released": False,
-                "error": f"the release could not be recorded: {exc}"}
-    members = [str(m) for m in (row.get("members") or [])]
-    if members:                                  # the run that saw the outage
-        wave.record(members[0].split("/")[0], "hold_released", model,
-                    model=model, hold_kind=row.get("kind"),
-                    reason=str(reason)[:200], members=members)
-    _attention("session_state", f"Swarm hold on {model} released by a person",
-               f"released ({row.get('kind')}, {len(members)} members) by a "
-               f"person's decision: {str(reason)[:160]}. The failures before "
-               "the release no longer hold the model; a NEW failure re-earns "
-               "the hold from the members' own endings.")
-    return {"released": True, "model": model, "kind": row.get("kind"),
-            "members": members}
+# The release door lives in ``hold_release`` since 2026-12-19 (package
+# q-model-hold-release-r1219): this module stood two lines under its size
+# budget, and the release grew the who/why audit record and the agent-session
+# refusal that make it an operator's act. The names stay here: this is where
+# the tick and the tests reach them from, and the move changed no behaviour
+# except the two additions named above.
+_release_lost_holds = hold_release.release_lost_holds
+release_hold = hold_release.release_hold
 
 
 def clear_stop() -> dict:
@@ -1563,7 +1491,7 @@ def _holds(state: dict, now: float, lim: dict | None = None,
     lim = lim or _limits()
     holds: dict = state.setdefault("model_holds", {})
     scan = rows if rows is not None else _member_scan(now)   # ONE parse per member
-    fails = _endpoint_failures(now, scan, state.get(_HOLD_RELEASES))
+    fails = _endpoint_failures(now, scan, state.get(hold_release.HOLD_RELEASES))
     # -- mass failures ---------------------------------------------------
     groups: dict = {}
     for f in fails:
