@@ -52,20 +52,19 @@ TOOL_NAMES = frozenset({"lab_devices", "lab_read", "lab_set",
 REPORTING_TOOLS = frozenset({"lab_devices", "lab_read", "lab_plan_check",
                              "lab_estop"})
 
-#: Tools that change the lab state without naming one device/channel: the
-#: gate treats them like a write, the audit chain does not record them as a
-#: device change. ``lab_run`` is here because a real run moves devices, in
-#: whole workflow steps the kernel judges on their own.
-SAFE_STATE_TOOLS = frozenset({"lab_run"})
+#: The reports a read-only role may still call. The emergency stop is not
+#: here: a literature-reading role never operates the lab, and the role
+#: tests pin ``lab_estop`` as denied to it.
+ROLE_REPORTING_TOOLS = REPORTING_TOOLS - {"lab_estop"}
 
-#: The lab tools that write to one named device and channel: every name in
-#: ``TOOL_NAMES`` that is neither a report nor a whole-lab run. These are
-#: the names the side-effect gate asks about, both audit chains record, and
-#: a read-only role is denied -- derived here once so the lists cannot
-#: disagree about what a lab write is. A lab tool added to ``TOOL_NAMES``
-#: next month lands in this set (and so is gated) from the moment it
-#: exists, until somebody deliberately names it a report above.
-DEVICE_WRITE_TOOLS = TOOL_NAMES - REPORTING_TOOLS - SAFE_STATE_TOOLS
+#: The lab tools that write (a device setpoint or a whole-lab run): every
+#: name in ``TOOL_NAMES`` that is not a report. These are the names the
+#: side-effect gate asks about, both audit chains record, and a read-only
+#: role is denied -- derived here once so the lists cannot disagree about
+#: what a lab write is. A lab tool added to ``TOOL_NAMES`` next month lands
+#: in this set (and so is gated) from the moment it exists, until somebody
+#: deliberately names it a report above.
+DEVICE_WRITE_TOOLS = TOOL_NAMES - REPORTING_TOOLS
 
 
 def _actor(permissions):
