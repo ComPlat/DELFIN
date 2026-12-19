@@ -106,9 +106,12 @@ def host_guard_stopped() -> list[str]:
             agents = wave.load_state(run)["agents"]
         except wave.WaveError:
             continue
-        pairs += [f"{run}/{t}" for t, a in agents.items()
-                  if (a.get("stopped") or {}).get("by") == wave.STOPPED_BY_THE_HOST_GUARD
-                  and wave.stopped_by_a_person(run, t)]
+        for tid, a in agents.items():
+            if (a.get("stopped") or {}).get("by") != wave.STOPPED_BY_THE_HOST_GUARD:
+                continue
+            if not wave.stopped_by_a_person(run, tid):
+                continue
+            pairs.append(f"{run}/{tid}")
     return pairs
 
 
@@ -127,9 +130,12 @@ def endpoint_failed_members(model: str) -> list[str]:
         except wave.WaveError:
             continue
         d = wave.run_dir(run)
-        pairs += [f"{run}/{t}" for t, a in agents.items()
-                  if str(((a.get("task") or {}).get("model")) or "") == model
-                  and (d / f"{t}.endpoint_failed").exists()]
+        for tid, a in agents.items():
+            if str(((a.get("task") or {}).get("model")) or "") != model:
+                continue
+            if not (d / f"{tid}.endpoint_failed").exists():
+                continue
+            pairs.append(f"{run}/{tid}")
     return pairs
 
 
