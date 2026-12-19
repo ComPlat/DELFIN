@@ -966,11 +966,16 @@ def _cmd_land_test(args: argparse.Namespace, land) -> int:
     runs the old duty alone (for a report of the consuming tests only).
     """
     from .swarm import wave
-    if wave.land_closed(args.run):
-        print(f"ERROR: {args.run} is closed (zz-land.closed): never measured "
-              "again", file=sys.stderr)
-        return 1
     try:
+        # INSIDE the try, not above it: land_closed builds the marker path
+        # through wave.run_dir, which raises WaveError for a name that
+        # cannot name a directory -- an operator's typo ("../x") answered
+        # as a raw traceback when the check stood outside (follow-up to
+        # #1293; the refusal below is unchanged).
+        if wave.land_closed(args.run):
+            print(f"ERROR: {args.run} is closed (zz-land.closed): never "
+                  "measured again", file=sys.stderr)
+            return 1
         st = wave.load_state(args.run)
     except Exception as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
