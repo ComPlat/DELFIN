@@ -149,6 +149,43 @@ def test_the_core_dependencies_carry_the_agent_ceiling_rule():
     assert not unbounded, f"core entries without a ceiling: {unbounded}"
 
 
+def test_check_distribution_core_requires_match_pyproject_exactly():
+    """``CORE_REQUIRES`` in scripts/check_distribution.py is the same list
+    as pyproject's ``dependencies`` -- one name per entry, none missing.
+
+    The wheel-side guard (``scripts/check_distribution.py``) refuses a wheel
+    whose METADATA resolves a chemistry package as a plain requirement; its
+    ``CORE_REQUIRES`` is the list it checks against. It is hand-kept in step
+    with ``pyproject.toml`` (the comment above the constant says so), and
+    this test is the pin: each pyproject core name must appear in
+    ``CORE_REQUIRES`` and the two lists must have the same length, so
+    dropping any element of the constant (``cluster-tunnel`` is the one
+    that ends it) or adding one pyproject never asked for fails here.
+    """
+    import ast
+
+    tree = ast.parse((REPO / "scripts" / "check_distribution.py").read_text(
+        encoding="utf-8"))
+    core_requires = next(
+        node for node in tree.body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "CORE_REQUIRES"
+                for t in node.targets))
+    declared = ast.literal_eval(core_requires.value)
+    pyproject_core = {_name(r) for r in _PROJECT["dependencies"]}
+    missing = sorted(pyproject_core - set(declared))
+    assert not missing, (
+        f"check_distribution.CORE_REQUIRES lacks {missing}; the wheel guard "
+        "would let a wheel ship without them as plain requirements")
+    assert len(declared) == len(pyproject_core), (
+        f"check_distribution.CORE_REQUIRES carries {len(declared)} entries "
+        f"but pyproject core has {len(pyproject_core)}: "
+        f"{sorted(set(declared) - pyproject_core)} extra?")
+    assert sorted(declared) == sorted(pyproject_core), (
+        f"check_distribution.CORE_REQUIRES {sorted(declared)} != pyproject "
+        f"core {sorted(pyproject_core)}")
+
+
 def test_full_is_chem_plus_the_agent_and_docs_extras():
     """`[full]` restores what a plain install gave before 1.5.0."""
     extras = _PROJECT["optional-dependencies"]
@@ -362,6 +399,36 @@ def test_the_delfin_build_script_names_the_chem_extra_not_a_bad_smiles(tmp_path)
     assert 'delfin-complat[chem]' in err, err
     assert "does not appear to contain a metal" not in err, err
     assert "RC 3" in payload["stdout"], payload["stdout"]
+
+
+def test_the_fallback_contains_metal_answers_false_without_the_stack(tmp_path):
+    """The stub `contains_metal` answers False -- not True, not "maybe".
+
+    The import fallback in ``delfin/build_up_complex.py`` binds a stub
+    ``contains_metal`` when rdkit is absent (an agent-only install). The
+    stub's contract is "False for every SMILES" -- main() answers the
+    ``[chem]`` hint before any SMILES is read. A mutant that flips the
+    stub's ``return False`` makes the builder claim a metal was found and
+    proceed into a build it cannot run; this test drives the real fallback
+    binding in the same child-without-the-stack state the guard runs in,
+    and asserts the exact answer for a metal SMILES and a non-metal one.
+    Red on the baseline: the module does not import there at all.
+    """
+    payload = _run(tmp_path, step="fallback_contains_metal", body=textwrap.dedent('''\
+        from delfin.build_up_complex import contains_metal, RDKIT_AVAILABLE
+        print("RDKIT", RDKIT_AVAILABLE)
+        print("METAL", contains_metal("[Fe]123456(CO)(CO)(CO)(CO)(CO)123"))
+        print("NOMETAL", contains_metal("CCO"))
+    '''))
+    assert "raised" not in payload, payload
+    out = payload["stdout"]
+    assert "Traceback" not in payload["stderr"], payload["stderr"]
+    assert "RDKIT False" in out, out
+    assert "METAL False" in out, (
+        "the fallback stub must answer False for a metal SMILES -- "
+        f"it answered otherwise: {out}")
+    assert "NOMETAL False" in out, out
+    assert "METAL True" not in out, out
 
 
 def test_an_unrelated_missing_module_keeps_its_traceback(tmp_path):
