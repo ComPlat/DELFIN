@@ -44,8 +44,10 @@ MODES: Tuple[str, ...] = ("full", "coverage")
 #: ``default`` is the judge as installed -- the same as ``delfin weddell`` on
 #: the command line in this environment. ``paper_2026`` adds the judge
 #: switches of the MANTA/WEDDELL paper (delfin/weddell/configs/paper_2026.env).
+#: ``best_2026_12`` is ``paper_2026`` plus the checks after the paper measured
+#: better than it (delfin/weddell/configs/best_2026_12.env).
 #: ``best`` is whichever of them :func:`best_config` names.
-CONFIGS: Tuple[str, ...] = ("best", "default", "paper_2026")
+CONFIGS: Tuple[str, ...] = ("best", "default", "paper_2026", "best_2026_12")
 #: Seconds one child run may take before it is stopped.
 DEFAULT_TIMEOUT = 600
 
@@ -65,9 +67,10 @@ _NO_SMILES_COVERAGE = ("no SMILES given: without the SMILES there is no "
                        "isomers are counted")
 
 
-def _paper_env_file() -> Path:
+def _config_env_file(name: str) -> Path:
+    """The shipped ``configs/<name>.env`` of a named judge configuration."""
     import delfin.weddell as _weddell
-    return Path(_weddell.__file__).resolve().parent / "configs" / "paper_2026.env"
+    return Path(_weddell.__file__).resolve().parent / "configs" / f"{name}.env"
 
 
 def best_config() -> str:
@@ -78,12 +81,15 @@ def best_config() -> str:
     tool by default (``config="best"``). ``delfin weddell`` on the command line
     keeps the judge as installed.
 
-    Today it is ``paper_2026``: the judge the MANTA/WEDDELL paper validated, the
-    base every WEDDELL measurement since starts from. ``default`` leaves most of
-    its checks off, only so that an unconfigured run stays byte-identical to the
-    historical defaults; on the shipped examples ``paper_2026`` finds defects
-    ``default`` misses (a thiolate linear at the metal, H atoms 1.97 A from a
-    non-bonded Se).
+    Today it is ``best_2026_12``: the judge the MANTA/WEDDELL paper validated
+    (``paper_2026``) plus the two checks after the paper that were measured
+    better than it on crystal structures and built frames -- the polyhedron of a
+    four-coordinate d8/d10 centre against its d-electron count
+    (``WEDDELL2_DCOUNT_POLY``) and methyl groups read from the SMILES graph
+    (``WEDDELL_METHYL_BY_GRAPH``). ``default`` leaves most of its checks off,
+    only so that an unconfigured run stays byte-identical to the historical
+    defaults; on the shipped examples ``paper_2026`` finds defects ``default``
+    misses (a thiolate linear at the metal, H atoms 1.97 A from a non-bonded Se).
 
     RULE: a configuration -- including an optional check added after the paper
     (``WEDDELL2_*``, off by default) -- enters here only after it has been
@@ -92,7 +98,7 @@ def best_config() -> str:
     alone: no widget, no tool default and no test of an entry point has to
     follow. tests/test_weddell_judges_any_structure.py pins that.
     """
-    return "paper_2026"
+    return "best_2026_12"
 
 
 def resolve_config(config: Optional[str] = "default") -> str:
@@ -110,8 +116,8 @@ def resolve_config(config: Optional[str] = "default") -> str:
 def config_env(config: str = "default") -> Dict[str, str]:
     """The environment a judge configuration adds to the child, as a dict.
 
-    ``default`` adds nothing. ``paper_2026`` reads the shipped
-    ``configs/paper_2026.env`` (``NAME=VALUE`` lines; comments and empty
+    ``default`` adds nothing. Every other name reads the shipped
+    ``configs/<name>.env`` (``NAME=VALUE`` lines; comments and empty
     values are skipped). ``best`` is the one :func:`best_config` names. An
     unknown name raises ``ValueError``.
     """
@@ -119,7 +125,7 @@ def config_env(config: str = "default") -> Dict[str, str]:
     if name == "default":
         return {}
     out: Dict[str, str] = {}
-    for raw in _paper_env_file().read_text(encoding="utf-8").splitlines():
+    for raw in _config_env_file(name).read_text(encoding="utf-8").splitlines():
         line = raw.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
