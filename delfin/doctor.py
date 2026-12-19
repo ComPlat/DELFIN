@@ -368,8 +368,28 @@ def _key_live(check: str, models_url: str, key_name: str,
                         check, OK,
                         f"accepted after re-reading the store "
                         f"({count} models offered)")
-                except Exception:
-                    pass
+                except urllib.error.HTTPError as retry_exc:
+                    # The retry got its own answer: report THAT status,
+                    # not the original refusal -- a fresh-key 500 is the
+                    # server failing, not the stored key refused (the
+                    # model-answer probe answers the same way).
+                    if retry_exc.code in (401, 403):
+                        return CheckResult(
+                            check, MISSING,
+                            f"the stored key is refused by the server "
+                            f"(HTTP {retry_exc.code})",
+                            f"delfin-agent credentials set {key_name}")
+                    return CheckResult(
+                        check, MISSING,
+                        f"the server answered HTTP {retry_exc.code}")
+                except Exception as retry_exc:
+                    # No HTTP answer (timeout, DNS, reset): this says
+                    # nothing about the key, so do not word it as refused.
+                    return CheckResult(
+                        check, MISSING,
+                        f"could not be checked: {type(retry_exc).__name__}",
+                        "this says nothing about the key; check the "
+                        "connection first")
             return CheckResult(
                 check, MISSING,
                 f"the stored key is refused by the server (HTTP {exc.code})",

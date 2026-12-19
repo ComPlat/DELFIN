@@ -295,3 +295,35 @@ def test_a_rotated_key_that_then_answers_500_is_not_reported_as_refused(monkeypa
     assert "the server answered HTTP 500" in out.detail
     assert "refused" not in out.detail
     assert sent == [f"Bearer {KEY_A}", f"Bearer {KEY_B}"]
+
+
+def test_a_retry_that_hits_500_reports_the_servers_status(monkeypatch):
+    """The retry's own HTTP status is what the answer reports.
+
+    Review item 2: the fresh-key retry in ``_key_live`` raised into a bare
+    ``except Exception: pass``, and the answer fell through to the ORIGINAL
+    401 wording -- a fresh-key HTTP 500 was reported as "the stored key is
+    refused by the server (HTTP 401)". A 500 on the rotated key says the
+    server is failing, not that the stored key is refused; the answer must
+    carry the status the server sent. Driven through the public check
+    ``check_kit_toolbox_key_live`` (the wrapper ``delfin-agent doctor
+    --live`` calls). On the pre-fix tree this is red: the answer names the
+    stored key refused with the original 401 instead of the server's 500.
+    """
+    _store_stub(monkeypatch, rotate=True)
+    sent = []
+
+    def urlopen(request, timeout=None):
+        auth = request.get_header("Authorization")
+        sent.append(auth)
+        if auth == f"Bearer {KEY_A}":
+            raise urllib.error.HTTPError("u", 401, "Unauthorized", {}, None)
+        raise urllib.error.HTTPError("u", 500, "Server Error", {}, None)
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    out = doctor.check_kit_toolbox_key_live()
+    assert out.status == doctor.MISSING
+    assert "the server answered HTTP 500" in out.detail, out.detail
+    assert "refused" not in out.detail
+    assert sent == [f"Bearer {KEY_A}", f"Bearer {KEY_B}"], (
+        "expected the stale send then the fresh one")
