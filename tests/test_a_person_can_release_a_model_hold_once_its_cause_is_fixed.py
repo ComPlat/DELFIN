@@ -136,6 +136,13 @@ def _release(*argv, capsys=None):
     return code, json.loads(out) if out.startswith("{") else out
 
 
+def _release_clear_stop(capsys=None):
+    """The ``clear-stop`` verb, through the real CLI entry point."""
+    code = cli_swarm.main(["wave", "clear-stop"])
+    out = capsys.readouterr().out.strip()
+    return code, json.loads(out) if out.startswith("{") else out
+
+
 def _held():
     return guard.model_holds()
 
@@ -385,6 +392,39 @@ def test_a_person_at_a_terminal_lifts_the_hold_and_members_start(waves, capsys):
     _plant(waves, "r-c", ["m3"], brief="quiet work")
     a = wave.load_state("r-c")["agents"]["m3"]
     assert a["pid"], "the released model took no new member"
+
+
+def test_clear_stop_lifts_a_lost_holds_mark_a_person_has_read(waves, capsys):
+    """CONTROL (passes on main AND on the branch; it pins the extracted
+    ``hold_release.release_lost_holds`` at the line the mutation proof
+    negates): a damaged hold store marks ``holds_unknown`` and refuses every
+    start (fail closed). ``clear-stop`` is the person's door for it -- but the
+    early-return there is a real branch: with no mark the release must NOT
+    write or claim anything (a person clearing an unrelated stop must not
+    fabricate a hold-store notice), and with a mark it must actually lift it.
+    Both halves are asserted through the real ``clear-stop`` CLI verb, so the
+    line cannot be inverted without a test failing."""
+    path = guard._state_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # half 1, no mark: nothing to release -> no notice, no write
+    path.write_text('{"model_holds": {}}')
+    code, res = _release_clear_stop(capsys=capsys)
+    assert res.get("cleared") is False and code == 0, res
+    assert "holds_unknown" not in json.loads(path.read_text())
+    items = attention.list_pending() or []
+    assert not [i for i in items if "lost holds" in str(i).lower()], items
+    # half 2, mark planted by a damaged store: clear-stop lifts it
+    path.write_text("{broken")
+    guard.tick()
+    assert wave.held_by_mass_failure(MODEL) == "hold-store-unreadable"
+    assert "holds_unknown" in json.loads(path.read_text())
+    code, res = _release_clear_stop(capsys=capsys)
+    assert code == 0, res
+    st = json.loads(path.read_text())
+    assert "holds_unknown" not in st and "holds_unknown_since" not in st, st
+    assert wave.held_by_mass_failure(MODEL) is None
+    items = attention.list_pending() or []
+    assert [i for i in items if "lost holds" in str(i).lower()], items
 
 
 def test_a_failing_model_re_earns_its_hold_after_a_release(waves, capsys):
