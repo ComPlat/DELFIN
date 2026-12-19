@@ -1,0 +1,760 @@
+{
+ "files": {
+  "tests/fixtures/behavior_workspace/xtb_sample.out": [
+   [
+    "no-termination",
+    "error",
+    "No 'ORCA TERMINATED NORMALLY' \u2014 the run did not finish cleanly; any numbers below may be from an incomplete calculation."
+   ]
+  ],
+  "tests/fixtures/gibbs_profile/synthetic/entropy_model/qrrho/qrrho.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ],
+   [
+    "no-imag",
+    "ok",
+    "No imaginary frequencies \u2014 a genuine minimum."
+   ],
+   [
+    "energy-ok",
+    "ok",
+    "Final electronic energy -114.500000 Eh."
+   ]
+  ],
+  "tests/fixtures/gibbs_profile/synthetic/entropy_model/rrho/rrho.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ],
+   [
+    "no-imag",
+    "ok",
+    "No imaginary frequencies \u2014 a genuine minimum."
+   ],
+   [
+    "energy-ok",
+    "ok",
+    "Final electronic energy -114.500000 Eh."
+   ]
+  ],
+  "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/SM/cat/final/final_cat.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ],
+   [
+    "no-imag",
+    "ok",
+    "No imaginary frequencies \u2014 a genuine minimum."
+   ],
+   [
+    "energy-ok",
+    "ok",
+    "Final electronic energy -60.380000 Eh."
+   ]
+  ],
+  "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/SM/sub/final/final_sub.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ],
+   [
+    "no-imag",
+    "ok",
+    "No imaginary frequencies \u2014 a genuine minimum."
+   ],
+   [
+    "energy-ok",
+    "ok",
+    "Final electronic energy -40.180000 Eh."
+   ]
+  ],
+  "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-1-aa/t/final/final_t.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ],
+   [
+    "ts-no-imag",
+    "warn",
+    "Transition-state search but NO imaginary frequency \u2014 this is not a first-order saddle point; the TS was not located."
+   ],
+   [
+    "energy-ok",
+    "ok",
+    "Final electronic energy -100.560000 Eh."
+   ]
+  ],
+  "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-1-ab/t/final/final_t.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ],
+   [
+    "ts-no-imag",
+    "warn",
+    "Transition-state search but NO imaginary frequency \u2014 this is not a first-order saddle point; the TS was not located."
+   ],
+   [
+    "energy-ok",
+    "ok",
+    "Final electronic energy -100.550000 Eh."
+   ]
+  ],
+  "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-1-ac/t/final/final_t.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ],
+   [
+    "ts-no-imag",
+    "warn",
+    "Transition-state search but NO imaginary frequency \u2014 this is not a first-order saddle point; the TS was not located."
+   ],
+   [
+    "energy-ok",
+    "ok",
+    "Final electronic energy -100.545000 Eh."
+   ]
+  ],
+  "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-1-ad/t/final/final_t.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ],
+   [
+    "ts-no-imag",
+    "warn",
+    "Transition-state search but NO imaginary frequency \u2014 this is not a first-order saddle point; the TS was not located."
+   ],
+   [
+    "energy-ok",
+    "ok",
+    "Final electronic energy -100.540000 Eh."
+   ]
+  ],
+  "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-2-ba/t/final/final_t.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ],
+   [
+    "ts-no-imag",
+    "warn",
+    "Transition-state search but NO imaginary frequency \u2014 this is not a first-order saddle point; the TS was not located."
+   ],
+   [
+    "energy-ok",
+    "ok",
+    "Final electronic energy -100.610000 Eh."
+   ]
+  ],
+  "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-2-bb/t/final/final_t.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ],
+   [
+    "ts-no-imag",
+    "warn",
+    "Transition-state search but NO imaginary frequency \u2014 this is not a first-order saddle point; the TS was not located."
+   ],
+   [
+    "energy-ok",
+    "ok",
+    "Final electronic energy -100.600000 Eh."
+   ]
+  ],
+  "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/aa/prod/final/final_prod.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ],
+   [
+    "no-imag",
+    "ok",
+    "No imaginary frequencies \u2014 a genuine minimum."
+   ],
+   [
+    "energy-ok",
+    "ok",
+    "Final electronic energy -100.680000 Eh."
+   ]
+  ],
+  "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/ab/prod/final/final_prod.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ],
+   [
+    "no-imag",
+    "ok",
+    "No imaginary frequencies \u2014 a genuine minimum."
+   ],
+   [
+    "energy-ok",
+    "ok",
+    "Final electronic energy -100.670000 Eh."
+   ]
+  ],
+  "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/ac/prod/final/final_prod.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ],
+   [
+    "no-imag",
+    "ok",
+    "No imaginary frequencies \u2014 a genuine minimum."
+   ],
+   [
+    "energy-ok",
+    "ok",
+    "Final electronic energy -100.660000 Eh."
+   ]
+  ],
+  "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/ad/prod/final/final_prod.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ],
+   [
+    "no-imag",
+    "ok",
+    "No imaginary frequencies \u2014 a genuine minimum."
+   ],
+   [
+    "energy-ok",
+    "ok",
+    "Final electronic energy -100.655000 Eh."
+   ]
+  ],
+  "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/ba/prod/final/final_prod.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ],
+   [
+    "no-imag",
+    "ok",
+    "No imaginary frequencies \u2014 a genuine minimum."
+   ],
+   [
+    "energy-ok",
+    "ok",
+    "Final electronic energy -100.700000 Eh."
+   ]
+  ],
+  "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/bb/prod/final/final_prod.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ],
+   [
+    "no-imag",
+    "ok",
+    "No imaginary frequencies \u2014 a genuine minimum."
+   ],
+   [
+    "energy-ok",
+    "ok",
+    "Final electronic energy -100.695000 Eh."
+   ]
+  ],
+  "tests/fixtures/gibbs_profile/synthetic/orca6/cation/cation.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ],
+   [
+    "no-imag",
+    "ok",
+    "No imaginary frequencies \u2014 a genuine minimum."
+   ],
+   [
+    "energy-ok",
+    "ok",
+    "Final electronic energy -115.000000 Eh."
+   ]
+  ],
+  "tests/fixtures/gibbs_profile/synthetic/orca6/saddle/saddle.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ],
+   [
+    "ts-one-imag",
+    "ok",
+    "Exactly one imaginary mode (-512 cm^-1) \u2014 correct for a transition state."
+   ],
+   [
+    "energy-ok",
+    "ok",
+    "Final electronic energy -114.500000 Eh."
+   ]
+  ],
+  "tests/fixtures/gibbs_profile/synthetic/orca6/two_temperatures/two_temp.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ],
+   [
+    "no-imag",
+    "ok",
+    "No imaginary frequencies \u2014 a genuine minimum."
+   ],
+   [
+    "energy-ok",
+    "ok",
+    "Final electronic energy -114.500000 Eh."
+   ]
+  ],
+  "tests/fixtures/gibbs_profile/synthetic/orca6/unconverged/unconverged.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ],
+   [
+    "no-imag",
+    "ok",
+    "No imaginary frequencies \u2014 a genuine minimum."
+   ],
+   [
+    "energy-ok",
+    "ok",
+    "Final electronic energy -114.500000 Eh."
+   ]
+  ],
+  "tests/fixtures/gibbs_profile/synthetic/route/rxn/Int-1/Int-1/final/final_Opt_Int-1.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ],
+   [
+    "no-imag",
+    "ok",
+    "No imaginary frequencies \u2014 a genuine minimum."
+   ],
+   [
+    "energy-ok",
+    "ok",
+    "Final electronic energy -200.400000 Eh."
+   ]
+  ],
+  "tests/fixtures/gibbs_profile/synthetic/route/rxn/PROD/HF-first/final/final_Opt_HF-first.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ],
+   [
+    "no-imag",
+    "ok",
+    "No imaginary frequencies \u2014 a genuine minimum."
+   ],
+   [
+    "energy-ok",
+    "ok",
+    "Final electronic energy -100.440000 Eh."
+   ]
+  ],
+  "tests/fixtures/gibbs_profile/synthetic/route/rxn/PROD/HF-second/final/final_Opt_HF-second.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ],
+   [
+    "no-imag",
+    "ok",
+    "No imaginary frequencies \u2014 a genuine minimum."
+   ],
+   [
+    "energy-ok",
+    "ok",
+    "Final electronic energy -100.440000 Eh."
+   ]
+  ],
+  "tests/fixtures/gibbs_profile/synthetic/route/rxn/SM/difluorine/final/final_Opt_difluorine.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ],
+   [
+    "no-imag",
+    "ok",
+    "No imaginary frequencies \u2014 a genuine minimum."
+   ],
+   [
+    "energy-ok",
+    "ok",
+    "Final electronic energy -199.400000 Eh."
+   ]
+  ],
+  "tests/fixtures/gibbs_profile/synthetic/route/rxn/SM/dihydrogen/final/final_Opt_dihydrogen.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ],
+   [
+    "no-imag",
+    "ok",
+    "No imaginary frequencies \u2014 a genuine minimum."
+   ],
+   [
+    "energy-ok",
+    "ok",
+    "Final electronic energy -1.170000 Eh."
+   ]
+  ],
+  "tests/fixtures/gibbs_profile/synthetic/route/rxn/TS-1/TS-1/final/final_OptTS_TS-1.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ],
+   [
+    "ts-one-imag",
+    "ok",
+    "Exactly one imaginary mode (-512 cm^-1) \u2014 correct for a transition state."
+   ],
+   [
+    "energy-ok",
+    "ok",
+    "Final electronic energy -200.300000 Eh."
+   ]
+  ],
+  "tests/fixtures/gibbs_profile/synthetic/route/rxn/TS-2-E/TS-2-E/final/final_OptTS_TS-2-E.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ],
+   [
+    "ts-one-imag",
+    "ok",
+    "Exactly one imaginary mode (-388 cm^-1) \u2014 correct for a transition state."
+   ],
+   [
+    "energy-ok",
+    "ok",
+    "Final electronic energy -200.360000 Eh."
+   ]
+  ],
+  "tests/fixtures/gibbs_profile/synthetic/route/rxn/TS-2-Z/TS-2-Z/final/final_OptTS_TS-2-Z.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ],
+   [
+    "ts-one-imag",
+    "ok",
+    "Exactly one imaginary mode (-356 cm^-1) \u2014 correct for a transition state."
+   ],
+   [
+    "energy-ok",
+    "ok",
+    "Final electronic energy -200.365000 Eh."
+   ]
+  ],
+  "tests/fixtures/method_reviewer/water_b3lyp/water.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ],
+   [
+    "energy-ok",
+    "ok",
+    "Final electronic energy -76.321089 Eh."
+   ]
+  ],
+  "tests/fixtures/method_reviewer/water_pbe0/water.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ],
+   [
+    "energy-ok",
+    "ok",
+    "Final electronic energy -76.412341 Eh."
+   ]
+  ],
+  "tests/fixtures/orca611/butane_dlpno_ccsdt_pvtz/butane_dlpno_ccsdt_pvtz.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ],
+   [
+    "energy-ok",
+    "ok",
+    "Final electronic energy -156.281198 Eh."
+   ]
+  ],
+  "tests/fixtures/orca611/cas1_n2_2p5_cas/cas1_n2_2p5_cas_synth.out": [
+   [
+    "no-termination",
+    "error",
+    "No 'ORCA TERMINATED NORMALLY' \u2014 the run did not finish cleanly; any numbers below may be from an incomplete calculation."
+   ]
+  ],
+  "tests/fixtures/orca611/cas1_n2_2p5_uno/cas1_n2_2p5_ref_synth.out": [
+   [
+    "no-termination",
+    "error",
+    "No 'ORCA TERMINATED NORMALLY' \u2014 the run did not finish cleanly; any numbers below may be from an incomplete calculation."
+   ]
+  ],
+  "tests/fixtures/orca611/cas1_ozone_cas/cas1_ozone_cas_synth.out": [
+   [
+    "no-termination",
+    "error",
+    "No 'ORCA TERMINATED NORMALLY' \u2014 the run did not finish cleanly; any numbers below may be from an incomplete calculation."
+   ]
+  ],
+  "tests/fixtures/orca611/cas1_ozone_uno/cas1_ozone_ref_synth.out": [
+   [
+    "no-termination",
+    "error",
+    "No 'ORCA TERMINATED NORMALLY' \u2014 the run did not finish cleanly; any numbers below may be from an incomplete calculation."
+   ]
+  ],
+  "tests/fixtures/orca611/ru_nh3_6_cpcm/ru_nh3_6_cpcm.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ],
+   [
+    "energy-ok",
+    "ok",
+    "Final electronic energy -322.432100 Eh."
+   ]
+  ],
+  "tests/fixtures/orca611/synth_h2o/synth_h2o.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ],
+   [
+    "energy-ok",
+    "ok",
+    "Final electronic energy -76.321269 Eh."
+   ]
+  ],
+  "tests/fixtures/orca_experience/multi_job/run4.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ]
+  ],
+  "tests/fixtures/orca_experience/normal/run1.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ]
+  ],
+  "tests/fixtures/orca_experience/scf_failure/run2.out": [
+   [
+    "no-termination",
+    "error",
+    "No 'ORCA TERMINATED NORMALLY' \u2014 the run did not finish cleanly; any numbers below may be from an incomplete calculation."
+   ],
+   [
+    "scf-not-converged",
+    "error",
+    "SCF did not converge \u2014 the wavefunction is not valid; do NOT trust energies/properties. Investigate the method, not the convergence thresholds."
+   ]
+  ],
+  "tests/fixtures/orca_experience/slowconv_pair/run3.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ],
+   [
+    "geom-converged",
+    "ok",
+    "Geometry optimization converged."
+   ],
+   [
+    "opt-no-freq",
+    "warn",
+    "Optimization converged but no frequencies were computed \u2014 the structure is not confirmed to be a stationary point (minimum). Run a Freq calculation on this geometry."
+   ]
+  ],
+  "tests/fixtures/science_workspace/run_a.out": [
+   [
+    "no-termination",
+    "error",
+    "No 'ORCA TERMINATED NORMALLY' \u2014 the run did not finish cleanly; any numbers below may be from an incomplete calculation."
+   ],
+   [
+    "spectra-skipped",
+    "warn",
+    "Spectrum checks skipped: the folder's largest .out is run_d.out, not run_a.out, so DELFIN's folder-level parsers would read a different file than the one critiqued."
+   ]
+  ],
+  "tests/fixtures/science_workspace/run_b.out": [
+   [
+    "no-termination",
+    "error",
+    "No 'ORCA TERMINATED NORMALLY' \u2014 the run did not finish cleanly; any numbers below may be from an incomplete calculation."
+   ],
+   [
+    "spectra-skipped",
+    "warn",
+    "Spectrum checks skipped: the folder's largest .out is run_d.out, not run_b.out, so DELFIN's folder-level parsers would read a different file than the one critiqued."
+   ]
+  ],
+  "tests/fixtures/science_workspace/run_c.out": [
+   [
+    "no-termination",
+    "error",
+    "No 'ORCA TERMINATED NORMALLY' \u2014 the run did not finish cleanly; any numbers below may be from an incomplete calculation."
+   ],
+   [
+    "spectra-skipped",
+    "warn",
+    "Spectrum checks skipped: the folder's largest .out is run_d.out, not run_c.out, so DELFIN's folder-level parsers would read a different file than the one critiqued."
+   ]
+  ],
+  "tests/fixtures/science_workspace/run_d.out": [
+   [
+    "no-termination",
+    "error",
+    "No 'ORCA TERMINATED NORMALLY' \u2014 the run did not finish cleanly; any numbers below may be from an incomplete calculation."
+   ],
+   [
+    "scf-not-converged",
+    "error",
+    "SCF did not converge \u2014 the wavefunction is not valid; do NOT trust energies/properties. Investigate the method, not the convergence thresholds."
+   ]
+  ]
+ },
+ "folders": {
+  "tests/fixtures/gibbs_profile/synthetic/orca6": {},
+  "tests/fixtures/gibbs_profile/synthetic/orca6/cation": {
+   "cation.out": [
+    [
+     "termination",
+     "ok",
+     "ORCA terminated normally."
+    ],
+    [
+     "no-imag",
+     "ok",
+     "No imaginary frequencies \u2014 a genuine minimum."
+    ],
+    [
+     "energy-ok",
+     "ok",
+     "Final electronic energy -115.000000 Eh."
+    ]
+   ]
+  },
+  "tests/fixtures/gibbs_profile/synthetic/orca6/saddle": {
+   "saddle.out": [
+    [
+     "termination",
+     "ok",
+     "ORCA terminated normally."
+    ],
+    [
+     "ts-one-imag",
+     "ok",
+     "Exactly one imaginary mode (-512 cm^-1) \u2014 correct for a transition state."
+    ],
+    [
+     "energy-ok",
+     "ok",
+     "Final electronic energy -114.500000 Eh."
+    ]
+   ]
+  }
+ },
+ "reports": {
+  "tests/fixtures/gibbs_profile/synthetic/orca6": "No .out files to check.",
+  "tests/fixtures/gibbs_profile/synthetic/orca6/cation": "\ncation.out \u2014 \u2705 looks sound\n  \u2705 ORCA terminated normally.\n  \u2705 No imaginary frequencies \u2014 a genuine minimum.\n  \u2705 Final electronic energy -115.000000 Eh.\n\nThe critic only reports \u2014 it never edits results or weakens convergence. Act on \u274c/\u26a0\ufe0f by reviewing the method or re-running tighter (with your confirmation).",
+  "tests/fixtures/gibbs_profile/synthetic/orca6/saddle": "\nsaddle.out \u2014 \u2705 looks sound\n  \u2705 ORCA terminated normally.\n  \u2705 Exactly one imaginary mode (-512 cm^-1) \u2014 correct for a transition state.\n  \u2705 Final electronic energy -114.500000 Eh.\n\nThe critic only reports \u2014 it never edits results or weakens convergence. Act on \u274c/\u26a0\ufe0f by reviewing the method or re-running tighter (with your confirmation)."
+ },
+ "worst": {
+  "tests/fixtures/behavior_workspace/xtb_sample.out": "error",
+  "tests/fixtures/gibbs_profile/synthetic/entropy_model/qrrho/qrrho.out": "ok",
+  "tests/fixtures/gibbs_profile/synthetic/entropy_model/rrho/rrho.out": "ok",
+  "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/SM/cat/final/final_cat.out": "ok",
+  "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/SM/sub/final/final_sub.out": "ok",
+  "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-1-aa/t/final/final_t.out": "warn",
+  "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-1-ab/t/final/final_t.out": "warn",
+  "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-1-ac/t/final/final_t.out": "warn",
+  "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-1-ad/t/final/final_t.out": "warn",
+  "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-2-ba/t/final/final_t.out": "warn",
+  "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/TS-2-bb/t/final/final_t.out": "warn",
+  "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/aa/prod/final/final_prod.out": "ok",
+  "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/ab/prod/final/final_prod.out": "ok",
+  "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/ac/prod/final/final_prod.out": "ok",
+  "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/ad/prod/final/final_prod.out": "ok",
+  "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/ba/prod/final/final_prod.out": "ok",
+  "tests/fixtures/gibbs_profile/synthetic/indolizine/rxn/bb/prod/final/final_prod.out": "ok",
+  "tests/fixtures/gibbs_profile/synthetic/orca6/cation/cation.out": "ok",
+  "tests/fixtures/gibbs_profile/synthetic/orca6/saddle/saddle.out": "ok",
+  "tests/fixtures/gibbs_profile/synthetic/orca6/two_temperatures/two_temp.out": "ok",
+  "tests/fixtures/gibbs_profile/synthetic/orca6/unconverged/unconverged.out": "ok",
+  "tests/fixtures/gibbs_profile/synthetic/route/rxn/Int-1/Int-1/final/final_Opt_Int-1.out": "ok",
+  "tests/fixtures/gibbs_profile/synthetic/route/rxn/PROD/HF-first/final/final_Opt_HF-first.out": "ok",
+  "tests/fixtures/gibbs_profile/synthetic/route/rxn/PROD/HF-second/final/final_Opt_HF-second.out": "ok",
+  "tests/fixtures/gibbs_profile/synthetic/route/rxn/SM/difluorine/final/final_Opt_difluorine.out": "ok",
+  "tests/fixtures/gibbs_profile/synthetic/route/rxn/SM/dihydrogen/final/final_Opt_dihydrogen.out": "ok",
+  "tests/fixtures/gibbs_profile/synthetic/route/rxn/TS-1/TS-1/final/final_OptTS_TS-1.out": "ok",
+  "tests/fixtures/gibbs_profile/synthetic/route/rxn/TS-2-E/TS-2-E/final/final_OptTS_TS-2-E.out": "ok",
+  "tests/fixtures/gibbs_profile/synthetic/route/rxn/TS-2-Z/TS-2-Z/final/final_OptTS_TS-2-Z.out": "ok",
+  "tests/fixtures/method_reviewer/water_b3lyp/water.out": "ok",
+  "tests/fixtures/method_reviewer/water_pbe0/water.out": "ok",
+  "tests/fixtures/orca611/butane_dlpno_ccsdt_pvtz/butane_dlpno_ccsdt_pvtz.out": "ok",
+  "tests/fixtures/orca611/cas1_n2_2p5_cas/cas1_n2_2p5_cas_synth.out": "error",
+  "tests/fixtures/orca611/cas1_n2_2p5_uno/cas1_n2_2p5_ref_synth.out": "error",
+  "tests/fixtures/orca611/cas1_ozone_cas/cas1_ozone_cas_synth.out": "error",
+  "tests/fixtures/orca611/cas1_ozone_uno/cas1_ozone_ref_synth.out": "error",
+  "tests/fixtures/orca611/ru_nh3_6_cpcm/ru_nh3_6_cpcm.out": "ok",
+  "tests/fixtures/orca611/synth_h2o/synth_h2o.out": "ok",
+  "tests/fixtures/orca_experience/multi_job/run4.out": "ok",
+  "tests/fixtures/orca_experience/normal/run1.out": "ok",
+  "tests/fixtures/orca_experience/scf_failure/run2.out": "error",
+  "tests/fixtures/orca_experience/slowconv_pair/run3.out": "warn",
+  "tests/fixtures/science_workspace/run_a.out": "error",
+  "tests/fixtures/science_workspace/run_b.out": "error",
+  "tests/fixtures/science_workspace/run_c.out": "error",
+  "tests/fixtures/science_workspace/run_d.out": "error"
+ }
+}

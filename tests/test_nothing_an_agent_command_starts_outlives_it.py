@@ -26,10 +26,11 @@ from pathlib import Path
 import pytest
 
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 from delfin.agent import lifeline
 
 requires_the_cage = pytest.mark.skipif(
-    not A._process_cage_functional(),
+    not shell_sandbox._process_cage_functional(),
     reason="bwrap cannot build the process cage here")
 
 
@@ -191,7 +192,7 @@ def test_the_doors_to_servers_outside_are_closed(tmp_path, monkeypatch):
 
 
 def test_filesystem_isolation_off_does_not_turn_the_cage_off(tmp_path, monkeypatch):
-    monkeypatch.setattr(A, "_process_cage_functional", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_process_cage_functional", lambda: True)
     monkeypatch.delenv(A._PROCESS_CAGE_ENV, raising=False)
     for mode in ("off", "auto"):
         argv = A._bash_isolation_argv("echo hi", tmp_path,
@@ -201,15 +202,15 @@ def test_filesystem_isolation_off_does_not_turn_the_cage_off(tmp_path, monkeypat
 
 
 def test_only_the_environment_of_the_terminal_turns_the_cage_off(tmp_path, monkeypatch):
-    monkeypatch.setattr(A, "_process_cage_functional", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_process_cage_functional", lambda: True)
     monkeypatch.setenv(A._PROCESS_CAGE_ENV, "off")
     assert A._bash_isolation_argv("echo hi", tmp_path, _perms(tmp_path),
                                   mode="off") == ["/bin/bash", "-c", "echo hi"]
 
 
 def test_filesystem_isolation_and_the_cage_combine(tmp_path, monkeypatch):
-    monkeypatch.setattr(A, "_process_cage_functional", lambda: True)
-    monkeypatch.setattr(A, "_bwrap_functional", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_process_cage_functional", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: True)
     # The host is supplied, not measured: the forced mode also asks
     # shutil.which, and the CI runner has no bubblewrap installed.
     monkeypatch.setattr(A.shutil, "which", lambda _x: "/usr/bin/bwrap")
@@ -223,11 +224,13 @@ def test_filesystem_isolation_and_the_cage_combine(tmp_path, monkeypatch):
 
 def test_where_the_cage_cannot_be_built_it_is_said(tmp_path, monkeypatch):
     events = []
-    monkeypatch.setattr(A, "_process_cage_functional", lambda: False)
-    monkeypatch.setattr(A, "_PROCESS_CAGE_GAP_ANNOUNCED", False)
+    monkeypatch.setattr(shell_sandbox, "_process_cage_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_PROCESS_CAGE_GAP_ANNOUNCED", False)
     monkeypatch.delenv(A._PROCESS_CAGE_ENV, raising=False)
     monkeypatch.setattr(A, "_record_security_event",
                         lambda *a, **k: events.append(a))
+    monkeypatch.setattr(shell_sandbox, "_record_security_event",
+                                    lambda *a, **k: events.append(a))
     argv = A._bash_isolation_argv("echo hi", tmp_path, _perms(tmp_path), mode="off")
     # The command still runs as written; where the kernel has seccomp user
     # notification the socket guard stands in for the cage's door masks.

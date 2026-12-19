@@ -10,6 +10,7 @@ import json
 import pytest
 
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 from delfin.agent import test_runner as TR
 from delfin.agent.api_client import KitToolPermissions
 
@@ -45,7 +46,7 @@ def test_the_report_directory_stays_writable_inside_the_cage(tmp_path, monkeypat
 
 
 def test_a_bwrap_wrap_binds_the_extra_directory_after_the_fresh_tmp(tmp_path, monkeypatch):
-    monkeypatch.setattr(A, "_bwrap_functional", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: True)
     monkeypatch.setattr(A.shutil, "which", lambda _x: "/usr/bin/bwrap")
     perms = KitToolPermissions(workspace=str(tmp_path), lock_workspace=True)
     report = tmp_path / "report"
@@ -55,7 +56,7 @@ def test_a_bwrap_wrap_binds_the_extra_directory_after_the_fresh_tmp(tmp_path, mo
     assert out[i - 1] in ("--bind", "--bind-try") and i > out.index("--tmpfs")
 
 
-@pytest.mark.skipif(not A._bwrap_functional(), reason="bubblewrap does not work here")
+@pytest.mark.skipif(not shell_sandbox._bwrap_functional(), reason="bubblewrap does not work here")
 @pytest.mark.parametrize("locked", [False, True])
 def test_a_real_run_in_the_cage_still_reports_its_result(tmp_path, monkeypatch, locked):
     monkeypatch.setenv("KIT_TOOLBOX_API_KEY", "kit-secret-value")

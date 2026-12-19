@@ -196,7 +196,10 @@ def test_the_optimisation_is_parallelised_over_the_given_pal():
 
     import delfin.guppy_sampling as sampling
 
-    source = inspect.getsource(sampling.run_sampling)
+    # The funnel stages moved out of run_sampling into run_funnel, which every
+    # constructor reaches; run_sampling hands its frames there.
+    source = inspect.getsource(sampling.run_funnel)
+    assert "return run_funnel(" in inspect.getsource(sampling.run_sampling)
     assert "resolved_parallel_jobs = max(1, min(parallel_jobs, total_jobs, pal))" in source
     assert "per_job_pal = max(1, pal // resolved_parallel_jobs)" in source
     assert "ThreadPoolExecutor(max_workers=resolved_parallel_jobs)" in source

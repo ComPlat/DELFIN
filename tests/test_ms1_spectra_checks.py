@@ -32,11 +32,11 @@ _FREQ_HDR = "VIBRATIONAL FREQUENCIES\n-----------------------\n"
 
 
 def _codes(crits):
-    return {c.code for c in crits}
+    return {c.rule for c in crits}
 
 
 def _flag(crits, code):
-    return next(c for c in crits if c.code == code)
+    return next(c for c in crits if c.rule == code)
 
 
 def _write(tmp_path, name, content) -> Path:
@@ -91,8 +91,8 @@ def test_nonlinear_minimum_with_wrong_real_mode_count_fires(tmp_path):
     out = _write(tmp_path, "bad.out", bad)
     crits = rc.critique_output(out)
     flag = _flag(crits, "freq-count-mismatch")
-    assert flag.level == "error"
-    assert "3N-6" in flag.message or "3N" in flag.message
+    assert rc.finding_level(flag) == "error"
+    assert "3N-6" in flag.reason or "3N" in flag.reason
 
 
 def test_linear_molecule_marker_switches_to_3n_minus_5(tmp_path):
@@ -130,7 +130,7 @@ def test_negative_ir_intensity_is_an_error(tmp_path):
     out = _write(tmp_path, "negir.out", bad)
     crits = rc.critique_output(out)
     assert "ir-neg-intensity" in _codes(crits)
-    assert _flag(crits, "ir-neg-intensity").level == "error"
+    assert rc.finding_level(_flag(crits, "ir-neg-intensity")) == "error"
 
 
 def test_positive_ir_intensities_do_not_fire(tmp_path):
@@ -185,8 +185,8 @@ def test_spectra_skipped_when_critiqued_file_is_not_largest(tmp_path):
     small = _write(tmp_path, "small.out", _WATER_MIN)
     crits = rc.critique_output(small)
     flag = _flag(crits, "spectra-skipped")
-    assert "big.out" in flag.message
-    assert not any(c.code.startswith(("ir-", "freq-count", "uv-"))
+    assert "big.out" in flag.reason
+    assert not any(c.rule.startswith(("ir-", "freq-count", "uv-"))
                    for c in crits)
     # The larger file still gets its own critique when scanned directly.
     assert "spectra-skipped" not in _codes(rc.critique_output(big))

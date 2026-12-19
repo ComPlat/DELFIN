@@ -18,6 +18,7 @@ on:
       # an attended session gets, and the break surfaced only when an
       # unrelated commit happened to touch a file on this list.
       - "delfin/agent/api_client.py"
+      - "delfin/agent/shell_sandbox.py"
       # _scrubbed_bash_env's body (the env the tests run commands with)
       # moved here in the core split, step 1.
       - "delfin/agent/scrub.py"

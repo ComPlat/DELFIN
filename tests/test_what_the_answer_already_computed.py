@@ -194,9 +194,13 @@ def test_nothing_in_the_editor_decides_anything_on_a_bond_order():
         body = body[:body.index("\ndef ", 1)]
         assert "wbo" not in body and "bond_order" not in body, name
     # And the editor reads an order in exactly the two places that only write
-    # a sentence: the drag line and the "What is it?" press.
-    assert EDITOR_SOURCE.count("_gfn.bond_order_between(") == 1
-    assert EDITOR_SOURCE.count("_gfn.bond_order_note(") == 2
+    # a sentence: the drag line and the "What is it?" press (the sentence of
+    # the press is written by editor_readings, the editor's pure helpers).
+    from delfin.dashboard import editor_readings
+    readings = open(editor_readings.__file__, encoding="utf-8").read()
+    both = EDITOR_SOURCE + readings
+    assert both.count("_gfn.bond_order_between(") == 1
+    assert both.count("_gfn.bond_order_note(") == 2
 # Real chemistry, and un-skipped by PR #70: it runs xtb and reads the
 # result, so it belongs in slow-tests.yml rather than the fast gate.
 # #70 moved it into the gate on the claim that it never consumed xtb

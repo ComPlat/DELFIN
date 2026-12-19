@@ -25,6 +25,7 @@ import json
 from typing import Any
 
 from .harness_rows import history_mark
+from .compaction_policy import PIN_KEY, is_pinned
 
 #: The fields of one chat-API message that the history keeps (dictionary
 #: keys of a message row; no credential is involved).
@@ -54,7 +55,17 @@ def _api_row(row: dict) -> dict:
     out = {k: row[k] for k in _MESSAGE_FIELDS if k in row and row[k] is not None}
     out["content"] = _as_text(out.get("content"))
     # A row the harness wrote stays marked in the history (harness_rows).
-    return history_mark(out, row)
+    out = history_mark(out, row)
+    # A pinned row keeps its pin here (compaction_policy.PIN_KEY). The key is
+    # not in _MESSAGE_FIELDS because that tuple is the API's fields, and the
+    # pin must never be one of them; it is carried separately, and
+    # ``engine._wire_messages`` strips every private key before a request, so
+    # it reaches the history and the compaction stages but never a provider.
+    # Dropping it here is how a pin set inside a turn died at the turn
+    # boundary and the next compaction cut the row the person had kept.
+    if is_pinned(row):
+        out[PIN_KEY] = True
+    return out
 
 
 def _call_ids(row: dict) -> list[str]:

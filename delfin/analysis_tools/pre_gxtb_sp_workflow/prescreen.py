@@ -3,6 +3,15 @@
 
 No DELFIN source files or existing clustering methods are modified.
 Python stdlib only; assumes UC3 Slurm, an xTB binary with --gxtb, and ORCA 6.1.1.
+
+The ORCA single points take their implicit solvent from the GOAT input that
+produced the ensemble (CPCM(<name>) in the `!` line), read with
+DELFIN's delfin.analysis_tools.goat_solvent. A gas-phase GOAT run gives gas
+phase single points. g-xTB stays in the gas phase (--gxtb --opt): its --alpb
+and --gbsa fail for the solvents tested, --cpcmx is ignored, and --cosmo
+lifts neutral molecules while lowering acetonitrile (measured with g-xTB
+v2.0.1), so solvent in the g-xTB step would distort the ranking.
+Only `prepare` imports DELFIN; submit/report/_validate-* stay stdlib-only.
 """
 from __future__ import annotations
 
@@ -17,11 +26,14 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 
 EH_TO_KCAL = 627.509474
 DEFAULT_GXTB = Path.home() / "software/gxtb-v2.0.1/xtb-6.7.1/bin/xtb"
 DEFAULT_ORCA = Path.home() / "software/orca_6_1_1_linux_x86-64_shared_openmpi418_avx2/orca"
-METHOD = "! wB97X-D4 def2-TZVP RIJCOSX def2/J CPCM(dichloromethane) TightSCF"
+METHOD_BASE = "! wB97X-D4 def2-TZVP RIJCOSX def2/J {solvent}TightSCF"
+GXTB_MODEL = "--gxtb --opt (gas phase; g-xTB v2.0.1 ALPB/GBSA fail for these " \
+    "solvents, CPCMX is ignored, COSMO shifts neutral molecules up)"
 G_CONVERGED = re.compile(r"GEOMETRY OPTIMIZATION CONVERGED", re.I)
 G_TERMINATED = re.compile(r"normal termination of xtb", re.I)
 SP_ENERGY = re.compile(r"FINAL SINGLE POINT ENERGY\s+(-?\d+\.\d+(?:[Ee][+-]?\d+)?)")
@@ -129,10 +141,57 @@ def gxtb_capable(path: str):
         die(f"{path} does not support --gxtb")
 
 
+def _solvent_module():
+    """Import delfin.analysis_tools.goat_solvent from THIS checkout first.
+
+    The script is copied into run folders and run with plain python3, and the
+    installed delfin may be another checkout, so the checkout of this file is
+    put in front of sys.path before the first delfin import."""
+    root = _repo_root()
+    if (root / "delfin" / "analysis_tools" / "goat_solvent.py").is_file():
+        root_s = str(root)
+        if sys.path[:1] != [root_s]:
+            sys.path.insert(0, root_s)
+    try:
+        from delfin.analysis_tools import goat_solvent as gs
+    except Exception as e:
+        die("prepare needs the DELFIN Python (delfin.analysis_tools.goat_solvent "
+            f"not importable: {e}). submit/report/_validate-* work without it.")
+    return gs
+
+
+def _sp_method(goat_solvent: str | None) -> tuple[str, str]:
+    """(sp_method `!` line, sp_solvent label) for the ORCA CPCM name.
+
+    goat_solvent is the ORCA solvent name already translated by
+    goat_solvent.py; None means gas phase."""
+    if goat_solvent is None:
+        return METHOD_BASE.format(solvent=""), "gas phase"
+    name = str(goat_solvent).strip()
+    return METHOD_BASE.format(solvent=f"CPCM({name}) "), f"CPCM({name})"
+
+
+def _solvent_line(sp_solvent: str, sol) -> str:
+    """One summary line for stdout and README.txt of the run."""
+    line = (f"Solvent: {sp_solvent} for the single points, "
+            f"from {Path(sol.source_file).name} "
+            f"(GOAT: {sol.goat_solvation}); g-xTB in the gas phase.")
+    if sol.note:
+        line += f" Note: {sol.note}"
+    return line
+
+
 def prepare(args):
     source = Path(args.ensemble).expanduser().resolve()
     if not source.is_file():
         die(f"No input file: {source}")
+    gs = _solvent_module()
+    try:
+        sol = gs.read_goat_solvent(source)
+    except gs.GoatSolventError as e:
+        die(f"Cannot read the GOAT solvent: {e}")
+    method, sp_solvent = _sp_method(sol.orca_solvent)
+    solvent_line = _solvent_line(sp_solvent, sol)
     frames = read_ensemble(source)
     gx = check_exe(args.gxtb, "g-xTB")
     gxtb_capable(gx)
@@ -148,6 +207,7 @@ def prepare(args):
     root.mkdir(parents=True)
     (root / "logs").mkdir()
     (root / "original.finalensemble.xyz").write_bytes(source.read_bytes())
+    shutil.copyfile(sol.input_path, root / "goat_input.inp")
     (root / "prescreen.py").write_bytes(Path(__file__).read_bytes())
     for name in ("run_gxtb.sbatch", "run_sp.sbatch", "collect.sbatch"):
         template = Path(__file__).with_name(name)
@@ -165,12 +225,20 @@ def prepare(args):
         "multiplicity": args.multiplicity,
         "gxtb_binary": gx,
         "orca_binary": orca,
-        "gxtb_model": "--gxtb --opt (gas phase)",
-        "sp_method": METHOD,
-        "sp_solvent": "CPCM(dichloromethane)",
+        "gxtb_model": GXTB_MODEL,
+        "sp_method": method,
+        "sp_solvent": sp_solvent,
+        "solvent_source": {
+            "goat_input": str(sol.input_path),
+            "goat_input_sha256": hashlib.sha256(sol.input_path.read_bytes()).hexdigest(),
+            "goat_solvation": sol.goat_solvation,
+            "source": sol.source,
+            "source_file": str(sol.source_file),
+            "note": sol.note,
+        },
         "sp_optimize": False,
         "sp_freq": False,
-        "partition": "cpu",
+        "partition": args.partition or "auto",
         # The Slurm account comes from --account or the environment
         # (SBATCH_ACCOUNT), never from the shipped scripts: it names the
         # submitting group and differs per site.
@@ -188,7 +256,7 @@ def prepare(args):
             s.mkdir(parents=True)
             (g / "start.xyz").write_text(xyz_string(frame))
             (s / "job.inp").write_text(
-                f"{METHOD}\n\n%pal\n  nprocs 8\nend\n\n"
+                f"{method}\n\n%pal\n  nprocs 8\nend\n\n"
                 "%maxcore 4000\n\n%scf\n  MaxIter 300\nend\n\n"
                 f"* xyzfile {args.charge} {args.multiplicity} start.xyz\n"
             )
@@ -203,12 +271,14 @@ def prepare(args):
         f"source={source}\n"
         "Submit: python3 prescreen.py submit --run-dir .\n"
         "Report: python3 prescreen.py report --run-dir .\n"
+        f"{solvent_line}\n"
         "No geometry clustering/selection is performed.\n"
     )
+    print(solvent_line)
     print(f"Prepared {n} conformers at {root}")
     print("No files in the source folder were modified.")
     if args.submit:
-        submit(argparse.Namespace(run_dir=str(root)))
+        submit(argparse.Namespace(run_dir=str(root), partition=args.partition))
 
 
 def run_capture(cmd, cwd: Path):
@@ -216,6 +286,92 @@ def run_capture(cmd, cwd: Path):
     if p.returncode:
         die(f"Command failed: {' '.join(cmd)}\n{p.stdout}{p.stderr}")
     return p.stdout.strip()
+
+
+FALLBACK_PARTITION = "cpu"
+
+
+def _repo_root() -> Path:
+    """The DELFIN checkout that holds delfin/slurm_submit.py: four levels
+    above this file (delfin/analysis_tools/pre_gxtb_sp_workflow/prescreen.py)."""
+    return Path(__file__).resolve().parents[3]
+
+
+def _probe_choice(stage_script: Path, job_dir: Path,
+                  account: str | None = None) -> tuple[str, str]:
+    """(choice, reason): choice '' means nothing could be probed, and the
+    reason says why ('delfin not importable: ...' / 'probe failed: ...').
+    The account travels with the probe so its answer matches the real
+    submit; None leaves the probe account-free."""
+    try:
+        try:
+            from delfin.slurm_submit import choose_partitions
+        except ImportError:
+            root = _repo_root()
+            if not (root / "delfin" / "slurm_submit.py").is_file():
+                return "", ("delfin not importable: "
+                            f"no delfin/slurm_submit.py next to {__file__}")
+            sys.path.insert(0, str(root))
+            from delfin.slurm_submit import choose_partitions
+    except Exception as e:
+        return "", f"delfin not importable: {e}"
+    try:
+        resource_args = [f"--account={account}"] if account else []
+        return choose_partitions(str(stage_script), job_dir, sbatch="sbatch",
+                                 resource_args=resource_args), ""
+    except SystemExit:
+        raise
+    except Exception as e:
+        return "", f"probe failed: {e}"
+
+
+def stage_partition(stage_script: Path, job_dir: Path, manual: str | None,
+                    account: str | None = None):
+    """The -p value for one stage, with where it came from.
+
+    Returns (partition, source, note): source is 'manual' (--partition),
+    'auto' (the same choice as normal DELFIN jobs) or 'fallback' ('cpu',
+    with the reason as the note). One WARNING per stage, naming the
+    stage and why the probe could not help.
+    """
+    if manual:
+        return manual, "manual", ""
+    chosen, reason = _probe_choice(stage_script, job_dir, account)
+    if chosen:
+        return chosen, "auto", ""
+    note = reason or _no_candidate_note()
+    print(f"WARNING: {stage_script.name}: partition "
+          f"'{FALLBACK_PARTITION}' used ({note})", file=sys.stderr)
+    return FALLBACK_PARTITION, "fallback", note
+
+
+def _no_candidate_note() -> str:
+    """Why no partition could be chosen when the probe came back empty:
+    either nothing is configured, or every candidate failed sbatch
+    --test-only."""
+    try:
+        from delfin.slurm_submit import configured_partitions
+    except Exception:
+        return "no partition candidate"
+    candidates = configured_partitions()
+    if not candidates:
+        return "no partition candidates configured"
+    return ("every candidate rejected by sbatch --test-only: "
+            + ", ".join(candidates))
+
+
+def write_submission(root: Path, ids: dict, parts: dict) -> None:
+    """submission.json: the job ids plus, per stage, which partition the
+    submit named and where that choice came from."""
+    stages = {
+        "gxtb_array": "gxtb", "sp_array": "sp", "collect_job": "collect",
+    }
+    out = dict(ids)
+    for key, stage in stages.items():
+        part, source, note = parts[stage]
+        out[stage] = {"partition": part, "partition_source": source,
+                      "partition_note": note}
+    (root / "submission.json").write_text(json.dumps(out, indent=2) + "\n")
 
 
 def submit(args):
@@ -243,26 +399,35 @@ def submit(args):
         run_capture(["bash", "-n", name], root)
     array = f"0-{n-1}"
     account = [f"--account={st['account']}"] if st.get("account") else []
-    g = run_capture(["sbatch", "--parsable", *account, f"--array={array}", "run_gxtb.sbatch"], root).split(";")[0]
+    manual = args.partition or st.get("partition") or None
+    if manual == "auto":
+        manual = None
+    pgxtb, src_g, note_g = stage_partition(root / "run_gxtb.sbatch", root, manual, st.get("account"))
+    psp, src_s, note_s = stage_partition(root / "run_sp.sbatch", root, manual, st.get("account"))
+    pcol, src_c, note_c = stage_partition(root / "collect.sbatch", root, manual, st.get("account"))
+    parts = {"gxtb": (pgxtb, src_g, note_g), "sp": (psp, src_s, note_s),
+             "collect": (pcol, src_c, note_c)}
+    g = run_capture(["sbatch", "--parsable", "-p", pgxtb, *account,
+                     f"--array={array}", "run_gxtb.sbatch"], root).split(";")[0]
     if not re.fullmatch(r"\d+", g):
         die(f"Unexpected sbatch ID: {g}")
     ids = {"gxtb_array": g, "sp_array": None, "collect_job": None}
-    subfile = root / "submission.json"
-    subfile.write_text(json.dumps(ids, indent=2) + "\n")
+    write_submission(root, ids, parts)
     print(f"Submitted g-xTB array {g} ({n} tasks, no concurrency limit)")
-    s = run_capture(["sbatch", "--parsable", *account, f"--array={array}",
+    s = run_capture(["sbatch", "--parsable", "-p", psp, *account, f"--array={array}",
                      f"--dependency=afterok:{g}", "run_sp.sbatch"], root).split(";")[0]
     if not re.fullmatch(r"\d+", s):
         die(f"Unexpected sbatch ID: {s}")
     ids["sp_array"] = s
-    subfile.write_text(json.dumps(ids, indent=2) + "\n")
+    write_submission(root, ids, parts)
     print(f"Submitted ORCA SP array {s} ({n} tasks, afterok:{g})")
-    c = run_capture(["sbatch", "--parsable", *account, f"--dependency=afterany:{s}",
+    c = run_capture(["sbatch", "--parsable", "-p", pcol, *account,
+                     f"--dependency=afterany:{s}",
                      "collect.sbatch"], root).split(";")[0]
     if not re.fullmatch(r"\d+", c):
         die(f"Unexpected sbatch ID: {c}")
     ids["collect_job"] = c
-    subfile.write_text(json.dumps(ids, indent=2) + "\n")
+    write_submission(root, ids, parts)
     print(f"Submitted automatic result collection {c} (afterany:{s})")
     print(f"Monitor: squeue -j {g},{s},{c}")
     print(f"Results: {root}/results/single_point_energies.csv")
@@ -357,6 +522,10 @@ def report(args):
     summary = {"frames": n, "gxtb_valid": sum(r["gxtb_valid"] for r in rows),
                "sp_valid": len(good), "sp_failed": n - len(good),
                "lowest_sp_index": good[0][0] if good else None,
+               "sp_method": st.get("sp_method"),
+               "sp_solvent": st.get("sp_solvent"),
+               "gxtb_model": st.get("gxtb_model"),
+               "solvent_source": st.get("solvent_source"),
                "result_files": ["single_point_energies.csv", "per_conformer_status.csv",
                                 "gxtb_geometries_sorted_by_dft_sp.xyz"]}
     (target / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
@@ -381,10 +550,14 @@ def parser():
     a.add_argument("--multiplicity", type=int, default=1)
     a.add_argument("--account", default="",
                    help="Slurm account for all three stages (default: $SBATCH_ACCOUNT, else the site default)")
+    a.add_argument("--partition", default="",
+                   help="Slurm partition for all three stages (default: probe the same choice as normal DELFIN jobs, else 'cpu')")
     a.add_argument("--submit", action="store_true", help="Submit after preparing (otherwise dry preparation)")
     a.set_defaults(func=prepare)
     a = subs.add_parser("submit", help="Submit both arrays and collector (only once)")
     a.add_argument("--run-dir", required=True)
+    a.add_argument("--partition", default="",
+                   help="Override the partition for all three stages (default: the settings.json value, else probe like normal DELFIN jobs)")
     a.set_defaults(func=submit)
     a = subs.add_parser("report", help="Verify outputs and write SP energy rankings")
     a.add_argument("--run-dir", required=True)
