@@ -302,12 +302,10 @@ def _stored_key(name: str) -> str:
 def _reread_after_refusal(name: str, sent: str) -> str:
     """Re-read *name* from the store after the endpoint refused *sent*.
 
-    A long-running process read its key at start; when the operator
-    rotates the key the store now holds the new one while this process
-    keeps sending the old (its store module answers from the copy it read
-    before the rotation). The 401 then says the OLD key is refused -- not
-    that the provider is down -- and a loop that counts such answers acts
-    on a healthy provider. Forget this process's copy through the store
+    The store module answers from the copy this process read; when the
+    key was rotated after that read the 401 says the OLD key is refused,
+    not that the stored key is. Only ``delfin-agent doctor --live``
+    reaches this. Forget this process's copy through the store
     module's own reset, read again, and hand back the value ONLY when it
     differs: the same refused key re-sent proves nothing. Never logged.
     """
@@ -356,7 +354,7 @@ def _key_live(check: str, models_url: str, key_name: str,
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403):
             # The key THIS call sent may be one the store rotated away
-            # while a long-running process kept its copy: re-read before
+            # after this process read it: re-read before
             # counting the stored key refused, and retry once only with a
             # value that actually differs.
             fresh = _reread_after_refusal(key_name, key)

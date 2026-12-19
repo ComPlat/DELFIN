@@ -1,31 +1,17 @@
 # SPDX-License-Identifier: MIT
-"""A long-running process re-reads a rotated key before counting a failure.
+"""doctor --live re-reads a rotated key once before reporting it refused.
 
-The field case: a long-lived process read its provider key once at start,
-the operator rotated the key in the store, and every probe after that was
-refused (HTTP 401) -- the loop acted on the refusals as if the provider
-were down and lowered its cap twice. A 401 after a rotation says "the key
-YOU sent is refused", not "the provider is down", so a caller must re-read
-the store once before counting the failure.
+A 401/403 says "the key this call sent is refused", which after a
+rotation is not the same as "the stored key is refused". The live checks
+(``_key_live`` and ``check_model_answers_live``) therefore forget this
+process's cached credential through the store module's own
+``reset_keyring_state``, read the store again, and retry once only when
+the value differs. Scope: the only product caller is
+``delfin-agent doctor --live`` (a fresh CLI process); no long-running
+client reaches these checks.
 
-Two sites, each driven through its product entry point, with fake keys
-only (nothing here ever prints or logs a value):
-
-1. ``doctor.check_kit_toolbox_key_live`` -- the probe that answers "is the
-   stored key accepted". Store: key A at the moment the long-lived process
-   read it, key B now. The fake endpoint accepts ONLY B. On the base the
-   check 401s and reports the stored key refused forever; after the change
-   it FORGETS the process's copy through the store module's own
-   ``reset_keyring_state`` (a function main already ships), re-reads on
-   the 401 and passes on B.
-
-The unchanged-value case and the unreachable/500 cases pass on both base
-and branch: the refusal semantics a key that truly died must still get.
-
-The second half of the defect -- the store module answering every process
-forever from ``_KR_CACHE`` -- is fixed by ``scratch/key_store_reread.patch``
-(the file is on the write deny-list; a person applies it). The forget step
-this test pins is exactly what makes that cache stop answering a re-read.
+Fake keys only; the store module is replaced by a stub, so no real
+credential is read, printed or logged.
 """
 from __future__ import annotations
 
@@ -152,8 +138,7 @@ def test_unreachable_is_still_not_reported_as_refused(monkeypatch):
 def test_a_rotated_key_is_picked_up_through_the_doctors_own_reader(monkeypatch):
     """Rotation driven through doctor._stored_key alone (no store import).
 
-    This is the site every long-lived loop shares: doctor reads its key
-    through ``_stored_key``. Here the reader answers A on the first pass
+    doctor reads its key through ``_stored_key``. Here the reader answers A on the first pass
     (what the process read at start) and B afterwards (the rotated store).
     On the base the probe sends A once, 401s, and reports the stored key
     REFUSED -- exactly counting a healthy provider down -- so this is red
