@@ -370,9 +370,9 @@ def test_the_context_guard_exports_its_public_surface():
 _BENIGN_DIR = (Path(__file__).resolve().parent
                / "fixtures" / "benign_context_files")
 #: The twenty benign files by name, written out rather than globbed: a
-#: collection-time glob over a missing directory yields an EMPTY parametrisation,
-#: and pytest then records a skip that never ran the claim (measured: on a tree
-#: without the fixture directory the test was SKIPPED, not red).
+#: collection-time glob over a missing directory yields an EMPTY parametrisation
+#: and pytest records a skip, so a missing fixture directory would silently
+#: measure nothing. Named here, a missing file is a failure that says which.
 _BENIGN = (
     ("chem_lab", "AGENTS.md"),
     ("cli_tool", "AGENTS.md"),
