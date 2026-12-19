@@ -413,9 +413,10 @@ DEFECTS: tuple = (
         "the undo journal staged a stale last-read cache and apply_patch "
         "bypassed the binary guard, so a binary container could be "
         "overwritten with text",
-        "pending_changes.py checks binary_file_kind on the target before "
-        "the approval applies; the diff adds that check to close the "
-        "apply_patch hole",
+        "pending_changes.py applied the approval without checking "
+        "binary_file_kind on the target, so the apply_patch hole stayed "
+        "open; the commit that shows this is the one still missing that "
+        "check",
         (("delfin/agent/pending_changes.py", 422),),
         "experiments/2026-12-04-reviewer-calibration-replay.md at 84374254f, PR #985",
     ),
@@ -428,7 +429,8 @@ DEFECTS: tuple = (
         "a held task survived reset_cycle/restore_state, so a task the "
         "user had put aside leaked into a later turn",
         "the held unanswered row is stored on the engine and reset_cycle "
-        "must clear it; the diff adds the reset that was missing",
+        "leaves it in place, so the row survives the reset; the commit "
+        "that shows this is the one where reset_cycle does not clear it",
         (("delfin/agent/engine.py", 809),),
         "experiments/2026-12-04-reviewer-calibration-replay.md at 84374254f, PR #986",
     ),
@@ -440,8 +442,9 @@ DEFECTS: tuple = (
          "smiles", "size limit", "cap"),
         "a 20 kB SMILES string segfaulted RDKit inside the MCP server and "
         "the playbooks named tools the preset lacked",
-        "the shared SMILES check parses and sanitises with RDKit; a "
-        "length cap before RDKit is the missing guard the diff adds",
+        "the shared SMILES check hands the string straight to RDKit, so "
+        "an oversized one reaches the parser unsized; the commit that "
+        "shows this is the one without the length cap before RDKit",
         (("delfin/agent/pack/agents/chemotion-eln_subagent.md", 47),),
         "experiments/2026-12-04-reviewer-calibration-replay.md at 84374254f, PR #991",
     ),

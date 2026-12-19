@@ -56,6 +56,7 @@ import sys
 import time
 
 from . import compose, land
+from ..state_file import write_json_atomic
 
 #: The gate's threshold: the catch rate the reviewers must reach before review
 #: depth may drop (foundation gate H3).
@@ -748,7 +749,6 @@ def write_family_results(results, directory, out=print) -> list:
     same family in one run is a ValueError rather than a silent last-writer
     wins, and a directory that cannot be created raises.
     """
-    import os
     from pathlib import Path
 
     root = Path(directory)
@@ -765,9 +765,7 @@ def write_family_results(results, directory, out=print) -> list:
     written = []
     for fam, doc in sorted(by_family.items()):
         path = root / f"recall_{fam}.json"
-        tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n")
-        os.replace(tmp, path)
+        write_json_atomic(path, doc, indent=1, sort_keys=True, newline=True)
         written.append(str(path))
         out(f"family {fam}: wrote {path}")
     return written
