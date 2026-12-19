@@ -49,7 +49,7 @@ def main(argv) -> int:
     apply_construction_env(config)
     pipeline.normalize_input_file(config, control)
     seconds = time.time() - start
-    keys = ("_preset_fills", "_manta_spin_candidates", "_guppy_goat_completed",
+    keys = ("_preset_fills", "_guppy_goat_completed",
             "smiles_converter", "SELECTION", "MANTA_OPT", "MANTA_SCREEN_ORDER")
     record = {"seconds": round(seconds, 1), **{k: config.get(k) for k in keys}}
     (job / "e2e_result.json").write_text(json.dumps(record, indent=2, default=str) + "\n",
