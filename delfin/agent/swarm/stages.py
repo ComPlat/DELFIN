@@ -51,7 +51,7 @@ import time
 from pathlib import Path
 from pathlib import PurePosixPath
 
-from . import gitrefs, landcheck, realrun, wave
+from . import builder_proof, gitrefs, landcheck, realrun, wave
 
 MAX_PARALLEL_RUNS = 6
 #: A member whose session ended on an endpoint error (a 503, a quota, a
@@ -1086,12 +1086,12 @@ def _mark_final(run: str, tid: str, text: str, wt: Path | None = None) -> dict |
     held_end = _final_guard(run, tid)
     if held_end:
         return held_end
+    if wt is None:
+        try:
+            wt = Path(wave.load_state(run)["agents"][tid]["worktree"])
+        except (KeyError, TypeError, wave.WaveError):
+            wt = None
     if _is_lander(tid):
-        if wt is None:
-            try:
-                wt = Path(wave.load_state(run)["agents"][tid]["worktree"])
-            except (KeyError, TypeError, wave.WaveError):
-                wt = None
         if wt is None:
             # No worktree to measure: no clean result can exist, so no final.
             return {"id": tid, "did": "held: no clean self-check result",
@@ -1099,6 +1099,9 @@ def _mark_final(run: str, tid: str, text: str, wt: Path | None = None) -> dict |
         held = _self_check_hold(run, tid, wt)
         if held:
             return held
+    held, text = builder_proof.gate(run, tid, wt, text)   # R1: proof before final
+    if held:
+        return held
     _mark(run, tid, "final", text)
     return None
 
@@ -1711,26 +1714,17 @@ def _start_land_test(run: str, tid: str, wt: Path, base: str) -> dict:
     Returns the row for this tick: the duty is STARTED, its verdict arrives as
     the record under the run's directory.
     """
-    import subprocess
     import sys
     d = wave.run_dir(run)
-    log = d / f"{tid}.landtest.log"
-    argv = [sys.executable, "-P", "-W", "ignore", "-m", "delfin.agent.cli",
-            "swarm", "wave", "land-check", run, "--tid", tid,
-            "--worktree", str(wt), "--base", base]
-    env = dict(os.environ)
-    harness = str(wave.settings().get("harness") or "")
-    if harness:
-        env["PYTHONPATH"] = str(Path(harness).expanduser())
-    with open(log, "ab") as fh:
-        proc = subprocess.Popen(argv, cwd=str(wave.root()), env=env,
-                                stdin=subprocess.DEVNULL, stdout=fh,
-                                stderr=subprocess.STDOUT, start_new_session=True)
-    (d / f"{tid}.landtest_running").write_text(str(proc.pid))
-    wave.record(run, "land_selfcheck_started", tid, pid=proc.pid, base=base,
+    pid = builder_proof.detached([sys.executable, "-P", "-W", "ignore", "-m",
+                                  "delfin.agent.cli", "swarm", "wave", "land-check",
+                                  run, "--tid", tid, "--worktree", str(wt),
+                                  "--base", base], d / f"{tid}.landtest.log")
+    (d / f"{tid}.landtest_running").write_text(str(pid))
+    wave.record(run, "land_selfcheck_started", tid, pid=pid, base=base,
                 head=_head_of(wt))
     return {"id": tid, "did": "land-test started",
-            "why": f"detached pid {proc.pid}, base {base}; the tick polls its result"}
+            "why": f"detached pid {pid}, base {base}; the tick polls its result"}
 
 
 def _land_test_step_due(run: str, tid: str, wt: Path) -> bool:
@@ -2207,12 +2201,7 @@ def _self_check_hold(run: str, tid: str, wt: Path) -> dict | None:
                    f"resumed (attempt {n} of {MAX_RESUMES + 1})"}
 
 
-def _in_flight_pid(path: Path) -> bool:
-    """Whether the process that wrote ``path`` is still alive."""
-    try:
-        return wave.alive(int(path.read_text().strip()))
-    except (OSError, ValueError):
-        return False
+_in_flight_pid = builder_proof.in_flight_pid
 
 
 def _real_run_then_resume(run: str, tid: str, busy: set) -> None:
