@@ -14,7 +14,7 @@ build (one or more constructors, each its full ensemble)
   -> screen      single point per (frame, multiplicity)          GUPPY/
   -> optimise    xTB, optionally with the metal shell held       GUPPY/run_NN/
   -> refine      GOAT or CREST on the best                       GUPPY/
-  -> start.txt   the winner; spin states carried on; branches    BRANCH_NN_*/
+  -> start.txt   the winner (geometry only); branches           BRANCH_NN_*/
 ```
 
 ## When it runs
@@ -69,20 +69,35 @@ Absent, every key below means what the run did before it existed.
 | `SELECTION_KEEP_HARD` | `no` | `yes`, `no` | Keep frames with a hard finding. With `no` they are dropped -- never all of them. |
 | `SELECTION_MAX_FRAMES` | `200` | positive integer | Upper bound for `ALL` and `ALL_ISOMERS`. |
 | `MANTA_OPT` | `xtb` | `none`, `xtb`, `xtb_held_shell` | `xtb_held_shell`: the metal and its donor atoms keep their positions, so every metal-donor distance stays as built. |
-| `MANTA_SCREEN_ORDER` | `ENERGY` | `ENERGY`, `WEDDELL` | `WEDDELL`: WEDDELL's isomer order stays; the energy orders only conformers and spin states inside an isomer, and pairs the screen could not score are dropped. Needs `SELECTION=WEDDELL`. |
-| `MANTA_SPIN_CARRY` | (nothing carried) | 1-6 | How many spin states of the winner go on (lowest first, within `MANTA_SPIN_WINDOW`); written to `GUPPY/spin_carry.json`. |
-| `MANTA_SPIN_WINDOW` | `25` | kcal/mol | Window for `MANTA_SPIN_CARRY`. Separate from `MANTA_ENERGY_WINDOW`. |
+| `MANTA_SCREEN_ORDER` | `ENERGY` | `ENERGY`, `WEDDELL` | `WEDDELL`: WEDDELL's isomer order stays; the energy orders only conformers inside an isomer and one multiplicity, and pairs the screen could not score are dropped. Needs `SELECTION=WEDDELL`. |
+| `MANTA_SPIN_CARRY` | (no report) | 1-6 | Advisory, OCCUPIER does not read it: how many spin states of the winner's frame the report lists (GFN2 order, within `MANTA_SPIN_WINDOW`), in `GUPPY/spin_carry.json`. Nothing is handed on. |
+| `MANTA_SPIN_WINDOW` | `25` | kcal/mol | Window for the advisory `MANTA_SPIN_CARRY` list. Separate from `MANTA_ENERGY_WINDOW`. |
 | `MANTA_BRANCHES` | `1` | 1-50 | Above 1, the best survivors each get a ready-to-run job folder `BRANCH_NN_isoX_cY[_HARD]/`. |
 
-Charge and spin:
+Charge and spin -- **GUPPY = geometry, OCCUPIER = spin**:
 
+* GUPPY (the screen, the optimisation, the refinement) hands on coordinates
+  and nothing else. No multiplicity list, order, pruning or broken-symmetry
+  hint crosses into OCCUPIER, which keeps its own parity-based sequences and
+  selection rules. The reason is measured: over 300 systems from the OCCUPIER
+  archive, plain GFN2 put a too-low multiplicity first in 53 % of them, with a
+  median spin-gap error of 34 kcal/mol.
 * The charge goes unchanged to every branch (each branch's `CONTROL.txt` is the
   job's own, with the geometry taken from its `input.txt`).
 * On the funnel, a multiplicity the CONTROL file names (`multiplicity_global_opt`,
   else `multiplicity_0`) overrides `MANTA_MULTIPLICITIES`.
-* `MANTA_SPIN_CARRY` hands the carried multiplicities on with the run; OCCUPIER
-  decides the spin. With `MANTA_MULTIPLICITIES=auto` only one state is tried,
-  so only one can be carried.
+* With several `MANTA_MULTIPLICITIES`, every frame is screened and optimised at
+  each of them, but frames are ranked only within one multiplicity, never
+  across. The job continues with the best frame at the `auto` multiplicity
+  (parity: even electron count 1, odd 2; or `MANTA_RANK_MULTIPLICITY`) when it
+  is listed, else at the lowest listed one. `GUPPY/best_coordniation_M<m>.xyz`
+  holds the best frame of every multiplicity. `MANTA_SCREEN_KEEP`, the energy
+  window, the deduplication, the refinement top-k and the branches take the
+  multiplicities in turns (best of each, then second best of each, ...).
+* `MANTA_SPIN_CARRY` is advisory: it writes a GFN2 spin-state order of the
+  winner's frame to `GUPPY/spin_carry.json` for the report. OCCUPIER does not
+  read it and nothing is handed on. With `MANTA_MULTIPLICITIES=auto` only one
+  state is tried, so only one can be listed.
 
 ## Presets
 
@@ -169,7 +184,8 @@ PRESET=THOROUGH
 | `SELECT/selection_report.json` | Every frame with its WEDDELL reading, isomer key and rank; every dropped frame with the reason; the ranking used (and why, when CRYSTAL fell back to CLEAN); the resolved versions (MANTA construction, WEDDELL configuration, AUTO rule table). |
 | `SELECT/selected.xyz` | The frames handed to the screen, in order. |
 | `GUPPY/` | The funnel, the same files as a MANTA run (`best_coordniation.xyz`, `guppy_run_summary.json`, ...). |
-| `GUPPY/spin_carry.json` | The carried spin states with their energies. |
+| `GUPPY/spin_carry.json` | With `MANTA_SPIN_CARRY`: an advisory GFN2 spin-state order of the winner's frame. OCCUPIER does not read it. |
+| `GUPPY/best_coordniation_M<m>.xyz` | With several `MANTA_MULTIPLICITIES`: the best frame of each multiplicity (ranked within it). |
 | `guppy_settings.json` | The plan: constructors, build log, notes, selection and funnel settings. |
 | `BRANCH_NN_isoX_cY[_HARD]/` | With `MANTA_BRANCHES` > 1: `CONTROL.txt`, `input.txt` (coordinates), `branch.json`. Branch 01 is the geometry the job folder continues with; run `delfin` in another branch folder to follow it. |
 
