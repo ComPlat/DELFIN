@@ -116,4 +116,18 @@ _REASONS = {
     "RateLimitError": (
         "The endpoint is rate-limiting this key (429): wait a minute or "
         "use another model."),
+    # A 400 is a refusal of the REQUEST, not a wait: nothing is queued and
+    # waiting cannot change the answer. Field report (bug archive, P4): the
+    # probe died on "BadRequestError (Model not found, Connection closed)"
+    # and the dashboard announced it as queueing -- the user waited a
+    # ten-minute budget out on a request the endpoint would never take.
+    # OpenAI-compatible gateways spell model-not-found as a 400 (litellm
+    # answers 400 "Model not found" for a name it does not route), so this
+    # says what a 400 is and points at the model menu first.
+    "BadRequestError": (
+        "The endpoint rejected the request (400): the model name is not "
+        "accepted as sent (gateways answer 400 \"Model not found\" for a "
+        "name they do not route) or the request itself was refused. "
+        "Waiting does not help: check the spelling in the model menu, or "
+        "pick another model."),
 }
