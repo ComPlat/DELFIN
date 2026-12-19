@@ -143,7 +143,7 @@ def create_dashboard(backend='auto', calc_dir=None, orca_base=None, *,
     from IPython.display import display
 
     from . import agent_window as _agent_window
-    from .constants import DEFAULT_CONTROL, ONLY_GOAT_TEMPLATE
+    from .constants import DEFAULT_CONTROL
     from .context import DashboardContext
     from .helpers import (
         DASHBOARD_TABS_CLASS,
@@ -333,7 +333,6 @@ def create_dashboard(backend='auto', calc_dir=None, orca_base=None, *,
         busy_indicator=busy_indicator,
         busy_css=busy_css,
         default_control=DEFAULT_CONTROL,
-        only_goat_template=ONLY_GOAT_TEMPLATE,
     )
 
     # -- a window of its own ------------------------------------------------

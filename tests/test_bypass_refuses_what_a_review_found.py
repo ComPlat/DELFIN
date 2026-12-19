@@ -25,6 +25,7 @@ from pathlib import Path
 import pytest
 
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 from delfin.agent import bypass_scope as B
 from delfin.agent import patch_targets as PT
 
@@ -783,7 +784,7 @@ def test_a_quoted_brace_word_is_judged_as_written(ws, out, cmd):
 def test_a_swapped_scratch_dir_is_no_root(ws, tmp_path, monkeypatch):
     scratch = tmp_path / "priv" / "scratch-x"
     scratch.mkdir(parents=True)
-    monkeypatch.setattr(A, "_SESSION_SCRATCH", str(scratch))
+    monkeypatch.setattr(shell_sandbox, "_SESSION_SCRATCH", str(scratch))
     assert B.scratch_root() is None             # never recorded
     B.note_scratch(str(scratch))
     assert B.in_scratch(scratch / "f") and not B.in_scratch(scratch)
@@ -900,7 +901,12 @@ def test_a_recursion_that_follows_links_is_not_a_plain_read(ws, tmp_path,
 def test_a_proc_link_climbed_out_of_is_not_exempt(ws, cmd):
     (Path.home() / "docs").mkdir()
     line = cmd.format(h=Path.home())
-    assert any("/proc/self/" in f for f in A._bash_outside_reads(line, ws)), line
+    # Reported either as written or where the link leads: /proc/self/cwd is
+    # the command's own directory (shell_reach.proc_word), so its `..` is
+    # the workspace's parent.
+    found = A._bash_outside_reads(line, ws)
+    assert any("/proc/self/" in f or os.path.realpath(f) == os.path.realpath(
+        ws.parent / "x") for f in found), (line, found)
 
 
 # --- fourth review: the bypass plain read -----------------------------------
@@ -950,7 +956,10 @@ def test_a_failed_cd_into_scratch_is_judged_from_the_start(gitconfig):
 def test_a_popd_that_may_not_move_makes_the_walk_blind(gitconfig, out, pop):
     (out / "d").mkdir()
     cmd = f"pushd {out}/d && pushd {gitconfig} && {pop} && cat ../.gitconfig"
-    assert "/" in A._bash_outside_reads(cmd, gitconfig), cmd
+    # The relative name after it is judged at a place no root contains
+    # (shell_reach.UNRESOLVED_DIR), refused or asked like "/".
+    assert any(f == "/" or A._reach.is_unknown(f)
+               for f in A._bash_outside_reads(cmd, gitconfig)), cmd
     for mode in ("bypassPermissions", "default", "acceptEdits"):
         assert _full(_perms(gitconfig, mode), cmd) is not None, (mode, cmd)
 

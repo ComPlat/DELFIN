@@ -139,9 +139,6 @@ def test_the_dashboard_shows_the_template_it_validates_against():
     from delfin.dashboard import constants
 
     assert constants.DEFAULT_CONTROL is define.TEMPLATE
-    assert "\nglobal_optimizer=GOAT\n" in constants.ONLY_GOAT_TEMPLATE
-    assert "\ncalc_initial=no\n" in constants.ONLY_GOAT_TEMPLATE
-    assert "\nmethod=classic\n" in constants.ONLY_GOAT_TEMPLATE
 
 
 def test_the_deliberate_resource_defaults_do_not_move_silently(tmp_path):

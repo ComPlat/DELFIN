@@ -10,6 +10,13 @@ field against `tests/fixtures/sdk_surface.json`. A change to the surface
 without a version bump fails that test, so a program can pin a version and
 mean it.
 
+The rule the version carries: **additions are allowed within a minor bump;
+a removal or a change to anything a caller could rely on needs the next
+major.** The fixture's `releases` history remembers what each published
+version exposed, so deleting a name and editing the fixture under a minor
+bump still fails — see `docs/EXTENSIONS.md` for this and the other
+versioned surfaces.
+
 ## A first program
 
 ```python
@@ -26,6 +33,20 @@ print(result.usage)
 `backend="fake"` runs on the scripted engine (`service/fake_engine.py`), the
 same stand-in the TUI is built and tested against, so this example needs no
 credential and touches nothing outside the workspace.
+
+## Runnable examples
+
+`examples/sdk/` holds three programs the test suite runs against the fake
+backend on every machine, so they cannot rot:
+
+| program | the shape it shows |
+|---|---|
+| `examples/sdk/one_shot.py` | one prompt, one `run()`, the `Result` read back |
+| `examples/sdk/streaming_with_approvals.py` | a `stream()` whose `permission.asked` is answered with an offered key while the turn waits |
+| `examples/sdk/resume_and_fork.py` | `Session.save` / `resume` / `fork` through the product's own session store |
+
+Each takes `--workspace` and runs with no key and no network; run one from
+the repository root, e.g. `python examples/sdk/one_shot.py`.
 
 ## The objects
 

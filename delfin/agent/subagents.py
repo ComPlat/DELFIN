@@ -72,6 +72,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from .state_paths import state_root
+from .stream_contract import checked_events
 from typing import Any, Optional, TYPE_CHECKING
 
 from . import german as _de
@@ -597,11 +598,11 @@ def _stream_text_only(sub_client, messages: list[dict], system_prompt: str,
     in_tok = out_tok = 0
     err = ""
     try:
-        for event in sub_client.stream_message(
+        for event in checked_events(sub_client.stream_message(
             messages=messages,
             system=system_prompt,
             max_tokens=max_output_tokens,
-        ):
+        )):
             if time.monotonic() > deadline:
                 err = "wall-clock budget exhausted during schema correction"
                 break
@@ -3330,7 +3331,7 @@ _EXTRA_PROTECTED_PREFIXES: tuple[str, ...] = (
 # Kept for the name check below and for callers that read it; the write
 # scope is decided by _protected_write_prefixes().
 _PROTECTED_GLOB_PREFIXES: tuple[str, ...] = (
-    "delfin/agent/api_client",
+    "delfin/agent/api_client", "delfin/agent/shell_sandbox",
     "delfin/agent/engine",
     "delfin/agent/sandbox",
     "delfin/agent/permission_rules",
@@ -5379,12 +5380,9 @@ def run_subagent(
             except (TypeError, ValueError):
                 pass
 
-        for event in sub_client.stream_message(
-            messages=messages,
-            system=system_prompt,
-            max_tokens=max_output_tokens,
-            **_sub_kwargs,
-        ):
+        for event in checked_events(sub_client.stream_message(
+            messages=messages, system=system_prompt,
+            max_tokens=max_output_tokens, **_sub_kwargs)):
             if time.monotonic() - t0 > max_wall_s:
                 truncated = True
                 error = f"wall-clock budget exhausted ({max_wall_s:.0f}s)"

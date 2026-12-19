@@ -19,6 +19,8 @@ from pathlib import Path
 from typing import Callable
 import datetime as dt
 
+from .stream_contract import checked_events
+
 
 _DISTILL_SYSTEM = (
     "You extract durable memories from an assistant work session. "
@@ -140,11 +142,11 @@ def _default_llm(prompt: str, system: str, settings: dict | None) -> str:
     """One cheap completion via the same credential path the agent uses."""
     client = _build_client(settings)
     chunks: list[str] = []
-    for ev in client.stream_message(
+    for ev in checked_events(client.stream_message(
         system=system,
         messages=[{"role": "user", "content": prompt}],
         max_tokens=400,
-    ):
+    )):
         if getattr(ev, "type", "") == "text_delta" and getattr(ev, "text", ""):
             chunks.append(ev.text)
     return "".join(chunks)

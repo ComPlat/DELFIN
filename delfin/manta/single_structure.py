@@ -18,6 +18,7 @@ from delfin.manta.conformer_io import (
     _openbabel_generate_conformer_xyz,
 )
 from delfin.manta.converter_flags import (
+    DELFIN_MAX_THREAD_WORKERS,
     _EMBED_TIMEOUT,
     _PIPELINE_SEEDS,
     _TOP_LEVEL_SEEDS,
@@ -344,6 +345,77 @@ def _uff_seat_aromatic_bonds(mol, max_iters: int = 200,
         ff.AddDistanceConstraint(a.GetIdx(), b.GetIdx(), tgt, tgt, force_constant)
     ff.Initialize()
     ff.Minimize(maxIts=max_iters)
+
+
+def _etkdg_conformers_for_seed(own, seed: int, num_confs: int):
+    """The conformers one seed of the single-structure ETKDG sweep gives, embedded
+    into ``own``, a private copy of the molecule without conformers.
+
+    Same parameters and the same de-aromatised retry as the sequential sweep in
+    :func:`smiles_to_xyz`.  Returns standalone ``Conformer`` copies in RDKit's
+    order, or ``None`` where the sequential sweep recorded nothing.  An RDKit
+    embedding depends only on the molecule and the parameters, not on the
+    conformers a molecule already carries, so a private copy gives the same
+    coordinates as embedding into the shared molecule.
+    """
+    params = AllChem.ETKDGv3()
+    params.randomSeed = seed
+    params.useRandomCoords = True
+    params.enforceChirality = False
+    try:
+        params.clearConfs = False
+    except Exception:
+        pass
+    try:
+        ids = list(AllChem.EmbedMultipleConfs(own, numConfs=num_confs, params=params))
+        return [Chem.Conformer(own.GetConformer(int(c))) for c in ids]
+    except Exception:
+        # Kekulize / embed failure on a charged aromatic metal complex: embed on a
+        # de-aromatised copy (same atom order), exactly as the sequential sweep does.
+        try:
+            dearomatized = _dearomatized_embedding_copy(own)
+            if dearomatized is None:
+                return None
+            ids = list(AllChem.EmbedMultipleConfs(dearomatized, numConfs=num_confs, params=params))
+            return [Chem.Conformer(dearomatized.GetConformer(int(c))) for c in ids]
+        except Exception:
+            return None
+
+
+def _etkdg_seed_sweep(mol, seeds, num_confs: int) -> List[int]:
+    """The deterministic single-structure ETKDG sweep: every seed embeds into its
+    own copy of ``mol`` at the same time, and the conformers are added to ``mol``
+    afterwards strictly in seed order, so ``mol`` ends up with the same
+    conformers under the same ids as when the seeds ran one after another.
+
+    The sweep has no time limit (deterministic mode); running the seeds side by
+    side only shortens the wall time.  That matters where every random-coordinate
+    attempt is rejected -- e.g. [Co(NH3)6]3+, whose ETKDG 1-4 bounds across the
+    metal fit no octahedron -- and each seed spends its whole attempt budget
+    for nothing: 20 seeds in a row took about four minutes there.
+    Returns the new conformer ids in order.
+    """
+    import concurrent.futures
+
+    seeds = list(seeds)
+    # The copies are made here, before any worker starts: the workers never read
+    # the shared molecule, whose lazily filled RDKit caches are not thread-safe.
+    jobs = []
+    for seed in seeds:
+        own = Chem.Mol(mol)
+        own.RemoveAllConformers()
+        jobs.append((own, seed))
+    workers = max(1, min(len(jobs), os.cpu_count() or 4, DELFIN_MAX_THREAD_WORKERS))
+    if workers > 1:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            per_seed = list(pool.map(lambda job: _etkdg_conformers_for_seed(job[0], job[1], num_confs), jobs))
+    else:
+        per_seed = [_etkdg_conformers_for_seed(own, seed, num_confs) for own, seed in jobs]
+    new_ids: List[int] = []
+    for confs in per_seed:
+        for conf in confs or ():
+            new_ids.append(mol.AddConformer(conf, assignId=True))
+    return new_ids
 
 
 def smiles_to_xyz(
@@ -1037,10 +1109,17 @@ def smiles_to_xyz(
             _etkdg_start = __import__('time').monotonic()
             # Determinism: the master switch disables the multi-seed wall-clock
             # budget (and the per-seed join timeout below) so the full seed sweep
-            # always runs and the result never depends on timing/CPU load.
+            # always runs and the result never depends on timing/CPU load.  The
+            # seeds then run side by side (_etkdg_seed_sweep: same conformers,
+            # same ids, same order as one after another), so a molecule whose
+            # every attempt is rejected costs one seed's time, not all of them.
             _det_multi = _deterministic_mode()
             try:
-                for seed in seeds:
+                if _det_multi:
+                    all_conf_ids.extend(_etkdg_seed_sweep(mol, seeds, per_seed))
+                # One seed after another, each with its wall-clock limit: the
+                # non-deterministic path only.
+                for seed in ([] if _det_multi else seeds):
                     if (
                         not _det_multi
                         and __import__('time').monotonic() - _etkdg_start > _etkdg_deadline

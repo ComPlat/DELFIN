@@ -53,6 +53,10 @@ import time
 from pathlib import Path
 from typing import Any, Iterable
 
+from ..child_reap import reap as _reap_children, remember as _keep_child
+from . import gitrefs
+from .person_holds import proof_held_in, waiting_on_a_stop  # noqa: F401
+
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._-]{0,63}(\.final)?$")
 _PUSH_NOWHERE = "file:///nonexistent/wave-members-commit-locally-only"
@@ -200,6 +204,19 @@ def run_dir(run: str) -> Path:
 
 def _state_path(run: str) -> Path:
     return run_dir(run) / "state.json"
+
+
+def land_closed(run: str) -> bool:
+    """Whether a person closed the run's land stage (``zz-land.closed``).
+
+    Measured 2026-12-17: a run whose marker was written got a NEW land duty
+    14 minutes later -- 70 min of CPU spent measuring a run nobody will
+    land. One predicate for every measure route: the stage gate
+    (``stages._land_test_wanted``) and both re-measure verbs
+    (``swarm wave land-test``, MCP ``wave_land_test``) ask it, so a closed
+    run is never measured again. A run name that cannot name a directory
+    has no marker; the callers' own state load raises for it."""
+    return (run_dir(run) / "zz-land.closed").exists()
 
 
 def load_state(run: str) -> dict:
@@ -352,37 +369,25 @@ def validate_tasks(tasks: Any) -> list[dict]:
 # -- processes ---------------------------------------------------------------------
 
 def alive(pid: int) -> bool:
-    """Running and not a zombie: a member whose launcher has not reaped it
-    yet has ended all the same (a stage stalled on one for an hour,
-    2026-11-24)."""
+    """The swarm's ONE liveness answer: running, and not a process that has
+    ended while its number still answers ``kill(pid, 0)``.
+    ``proc_identity.ended`` answers the two facts ``kill(0)`` does not."""
     try:
-        os.kill(int(pid), 0)
+        pid = int(pid)
+        os.kill(pid, 0)
     except (OSError, ValueError, TypeError):
         return False
-    try:
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
-    except OSError:
-        return True                              # no /proc (macOS): kill(0) answered
-
-
-#: How far a process may have begun after the moment written down beside its
-#: pid and still be the one written down: the launcher's ``Popen`` precedes
-#: its ``time.time()``, so the true gap is negative; ``btime`` is a whole
-#: second and the start a clock tick, so the slack covers the rounding.
-_BEGAN_SLACK_S = 5.0
+    from .. import proc_identity
+    return not proc_identity.ended(pid)
 
 
 def began_by(pid: int, at: float) -> bool:
     """Whether the process holding ``pid`` now began no later than ``at``
-    (seconds since the epoch, within :data:`_BEGAN_SLACK_S`).
-
-    A process that began after the moment a record was written cannot be
-    the process the record names: the number was handed out again. True
-    where the start cannot be read (no /proc), so a host that cannot answer
-    keeps the plain pid check."""
+    (seconds since the epoch). The one reader of the fact is
+    :func:`delfin.agent.proc_identity.began_by`; this name is kept because
+    the swarm's readers (``stages``, ``guard``) call it here."""
     from .. import proc_identity
-    began = proc_identity.start_epoch(pid)
-    return began is None or began <= float(at) + _BEGAN_SLACK_S
+    return proc_identity.began_by(pid, at)
 
 
 def member_alive(a: dict) -> bool:
@@ -568,25 +573,19 @@ def moved_dependencies(task: dict) -> list[str]:
     return out
 
 
-def waiting_on_a_stop(task: dict) -> list[str]:
-    """The refs in ``after`` that a person stopped, so the gate can say why
-    it is holding instead of leaving the stage looking forgotten."""
-    out = []
-    for ref in task.get("after") or []:
-        run, _, tid = ref.partition("/")
-        if not tid.endswith(".final") and stopped_by_a_person(run, tid):
-            out.append(ref)
-    return out
 
 
 def ready(task: dict, now: float | None = None) -> bool:
     """All of ``after`` ended -- or at least ``after_min`` of them, and the
     first of those ended ``after_wait_s`` ago. A ref a person stopped never
     counts towards either: ``after_min`` is a way to start before everything
-    ended, not a way to start on a stop."""
+    ended, not a way to start on a stop. A builder held on its proof in a run
+    ``after`` names holds the start until a person lifts it (person_holds)."""
     refs = task.get("after") or []
     if not refs:
         return True
+    if proof_held_in(refs):
+        return False
     done = [r for r in refs if ended(r)]
     if done:
         moved_dependencies({"after": done})
@@ -692,7 +691,7 @@ def caps_room(provider: str, cfg: dict | None = None,
 #: (``resume``'s and ``_launch_resume``'s unlink). One tuple, so the two
 #: places that clear them and ``wave.status`` cannot disagree about the set.
 HOLD_MARKERS = ("endpoint_failed", "no_deliverable", "dirty", "start_failed",
-                "undelivered")
+                "undelivered", "proof_held")
 
 
 def _resume_queue_path() -> Path:
@@ -738,7 +737,9 @@ def _queue_resume(run: str, tid: str, *, note: str, fresh: bool,
             "queued": True}
 
 
-def _queue_drop(entry: dict, why: str) -> None:
+def _queue_drop(entry: dict, why: str, reason: str = "") -> None:
+    """Remove ``entry`` from the queue and record why it left: ``why`` for a
+    person, ``reason`` (one of ``resume_refusal.DROP_REASONS``) for a reader."""
     with _flock(_resume_queue_path().with_suffix(".lock"), wait=True):
         entries = json.loads(_resume_queue_path().read_text()) \
             if _resume_queue_path().exists() else []
@@ -749,7 +750,8 @@ def _queue_drop(entry: dict, why: str) -> None:
         tmp.write_text(json.dumps(entries, indent=1))
         os.replace(tmp, _resume_queue_path())
     record(str(entry.get("run") or ""), "resume_dequeued",
-           str(entry.get("id") or ""), why=why[:200])
+           str(entry.get("id") or ""), why=why[:200],
+           **({"reason": reason} if reason else {}))
 
 
 def drain_resumes() -> list[dict]:
@@ -764,6 +766,7 @@ def drain_resumes() -> list[dict]:
     head stopped every later resume forever (review S6). The tick runs this
     once per pass, so a resume that had to wait ends when a member ends --
     not when its own caller happens to retry."""
+    from . import resume_refusal as rr
     out = []
     for entry in resume_queue():
         run, tid = str(entry.get("run") or ""), str(entry.get("id") or "")
@@ -772,13 +775,13 @@ def drain_resumes() -> list[dict]:
         except WaveError:
             a = None
         if a is None:
-            _queue_drop(entry, "the member is gone")
+            _queue_drop(entry, "the member is gone", rr.RESUME_MEMBER_GONE)
             continue
         if member_alive(a):
-            _queue_drop(entry, "started meanwhile")
+            _queue_drop(entry, "started meanwhile", rr.RESUME_SUPERSEDED)
             continue
         if stopped_by_a_person(run, tid) and not entry.get("after_stop"):
-            _queue_drop(entry, "stopped by a person")
+            _queue_drop(entry, "stopped by a person", rr.RESUME_REFUSED)
             continue
         provider = str((a.get("task") or {}).get("provider") or "")
         model = str((a.get("task") or {}).get("model") or "")
@@ -790,23 +793,9 @@ def drain_resumes() -> list[dict]:
             # blocked every other provider's drain). max_live or the host's
             # room is a global place the next entry would jump the head for
             # -- those stop the drain, so the order behind the head holds.
-            cfg_now = settings()
-            cap = int((cfg_now.get("provider_caps") or {}).get(provider, 10 ** 6))
-            if sum(1 for m in live_members()
-                   if m["provider"] == provider) >= cap:
-                continue        # only this provider is full
-            # A MODEL at its cap is the same kind of fact one level down: the
-            # next entry, on another model, has its own cap (2026-12-04: one
-            # model's deployment refused every other call while its siblings
-            # answered, and its queue held every other model's resumes).
-            if model:
-                from . import capacity
-                mcap = capacity.cap_of(model, cfg_now, provider)
-                if (mcap is not None
-                        and sum(1 for m in live_members()
-                                if m.get("model") == model
-                                and m.get("provider") == provider) >= mcap):
-                    continue
+            from .autoscale import own_cap_full
+            if own_cap_full(provider, model, settings(), live_members()):
+                continue        # only this provider or model is full
             break               # max_live or the host: a global place
         try:
             from ..daily_quota import can_start as _qs
@@ -831,10 +820,12 @@ def drain_resumes() -> list[dict]:
             # A launch that cannot run (its worktree is gone, its state is
             # broken) is not fixed by the next tick: drop the entry with the
             # reason so it says where it went and stops holding the head.
-            _queue_drop(entry, f"launch failed: {type(exc).__name__}: {str(exc)[:160]}")
+            _queue_drop(entry, f"launch failed: {type(exc).__name__}: {str(exc)[:160]}",
+                        rr.RESUME_LAUNCH_FAILED)
             record(run, "resume_launch_failed", tid, error=str(exc)[:200])
             continue
-        _queue_drop(entry, "launched")
+        # The launch can REFUSE (a stop it may not lift, a retired model).
+        _queue_drop(entry, *rr.drop_verdict(res))
         out.append(res)
     return out
 
@@ -889,6 +880,8 @@ def _launch_resume(run: str, tid: str, *, note: str = "", fresh: bool = False,
                                   str(_task.get("model") or ""))
     if _why:
         record(run, "start_refused", tid, why=_why[:200])
+        from . import resume_refusal as _r     # a roster refusal refuses this resume too
+        _r.note_refusal(run, tid, {"resumed": False, "why": _why})
         return {"run": run, "id": tid, "resumed": False, "why": _why}
     res = _last_result(Path(a["log"]))
     sid = "" if fresh else str(res.get("session_id") or "")
@@ -1315,6 +1308,7 @@ def _worktree_back(repo: Path, wt: Path, branch: str, base: str) -> None:
 
 
 def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
+    _reap_children()                             # a member of OURS that ended
     cfg = settings()
     tid = task["id"]
     d = run_dir(run)
@@ -1388,6 +1382,7 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
         proc = subprocess.Popen(_scoped(member_argv(run, task, session=session, cfg=cfg), cfg),
                                 cwd=str(root()), env=env, stdin=subprocess.DEVNULL,
                                 stdout=fh, stderr=subprocess.STDOUT, start_new_session=True)
+        _keep_child(proc)
     from .. import proc_identity
     # The process fingerprint is the member's identity (``member_alive``):
     # its pid alone is handed out again once it ends.
@@ -1559,6 +1554,7 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
     tasks = validate_tasks(tasks)
     repo = Path(repo).resolve()
     _git(repo, "rev-parse", "--git-dir")
+    _reap_children()                             # a member of OURS that ended
     cfg = settings()
     denied = denied_tracked_files(repo, [str(t.get("base") or "origin/main") for t in tasks], cfg)
     if denied:
@@ -1871,6 +1867,7 @@ def resume(run: str, tid: str, note: str = "", *, fresh: bool = False,
     for a caller that resumes many members at once and must neither wait
     for room nor launch them all past the start gate together: clearing a
     host emergency stop (``guard.clear_stop``)."""
+    _reap_children()                             # a member of OURS that ended
     with _state_lock(run):
         a = load_state(run)["agents"].get(tid)
     if a is None:
@@ -1958,6 +1955,10 @@ def resume(run: str, tid: str, note: str = "", *, fresh: bool = False,
 STOPPED_BY_A_PERSON = "a person"
 STOPPED_BY_THE_HOST_GUARD = "the host guard"
 
+#: How many 0.1 s polls ``stop`` waits after each signal for the processes to
+#: go. A name, so a test that answers ``alive`` itself can shorten the wait.
+STOP_POLLS = 50
+
 
 def stop(run: str, tid: str = "", *, by: str = STOPPED_BY_A_PERSON,
          only_running: bool = False) -> dict:
@@ -1995,7 +1996,16 @@ def stop(run: str, tid: str = "", *, by: str = STOPPED_BY_A_PERSON,
         # killed five unrelated processes on 2026-12-06 (``member_alive``).
         holders = _worktree_pids(a)
         running = member_alive(a)
-        ours = ([pid] if running else []) + [p for p in holders if p != pid]
+        # A signal cannot be taken back, so the recorded pid gets one only
+        # when it is shown to be the member (``proc_identity.not_the_process``:
+        # ``member_alive`` says yes where the start cannot be read). Otherwise
+        # the run's events say why nothing was sent.
+        from .. import proc_identity
+        doubt = running and proc_identity.not_the_process(
+            pid, a.get("proc_start"), a.get("started"))
+        if doubt:
+            record(run, "not_signalled", t, pid=pid, why=doubt)
+        ours = ([pid] if running and not doubt else []) + [p for p in holders if p != pid]
         # ``only_running`` asks about the MEMBER's own process. A holder of
         # its worktree (a stage's git, a person's shell, a leftover job) is
         # still ended below, but it does not make the member "running": it
@@ -2023,7 +2033,7 @@ def stop(run: str, tid: str = "", *, by: str = STOPPED_BY_A_PERSON,
                             os.kill(p, sig)
                         except OSError:
                             pass
-                for _ in range(50):
+                for _ in range(STOP_POLLS):
                     if not any(alive(p) for p in ours):
                         break
                     time.sleep(0.1)
@@ -2069,7 +2079,8 @@ def status(run: str) -> dict:
         tid = t["id"]
         a = st["agents"].get(tid)
         d = run_dir(run)
-        marks = [m for m in ("asked", "realrun", "final") if (d / f"{tid}.{m}").exists()]
+        marks = [m for m in ("asked", "realrun", "final", "proof_held")
+                 if (d / f"{tid}.{m}").exists()]
         # A held-dirty member is shown as one: its row carries the marker that
         # says why it is not final (state ``dirty``, below), so a person
         # reading ``wave status`` sees the member the stage held rather than
@@ -2096,9 +2107,10 @@ def status(run: str) -> dict:
             continue
         wt = Path(a["worktree"])
         try:
-            commits = int(_git(repo, "rev-list", "--count",
-                               f"{t.get('base') or 'origin/main'}..{a['branch']}") or 0)
-        except (subprocess.CalledProcessError, OSError, ValueError):
+            commits = gitrefs.count_ahead(_git, repo,
+                                          t.get("base") or gitrefs.DEFAULT_BASE,
+                                          a["branch"])
+        except gitrefs.GIT_ERRORS:
             commits = None
         try:
             dirty = len([x for x in _git(repo, "status", "--porcelain", cwd=wt).splitlines() if x])
@@ -2212,8 +2224,8 @@ def packages(run: str) -> list[dict]:
         if a is None:
             continue
         try:
-            n = int(_git(repo, "rev-list", "--count", f"{base}..{a['branch']}") or 0)
-        except (subprocess.CalledProcessError, OSError, ValueError):
+            n = gitrefs.count_ahead(_git, repo, base, a["branch"])
+        except gitrefs.GIT_ERRORS:
             n = None
         pkg, sep, _ = tid.rpartition("-int")
         if sep and pkg:
@@ -2279,6 +2291,7 @@ def observe(run: str, *, silent_min: float = 60.0) -> list[dict]:
     One look at a time per run: the tick (a service), ``watch`` and a tick
     run by hand all call it, and two looks at once recorded each event
     twice and collided on the cursor file (seen 2026-11-24)."""
+    _reap_children()                             # a member of OURS that ended
     with _flock(run_dir(run) / ".observe.lock"):
         return _observe(run, silent_min)
 

@@ -18,6 +18,7 @@ from __future__ import annotations
 import pytest
 
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 from delfin.agent import egress_proxy as EP
 from delfin.agent import socket_guard as SG
 from delfin.agent.api_client import KitToolPermissions
@@ -35,7 +36,7 @@ class _Proxy:
 
 @pytest.fixture
 def fakes(monkeypatch):
-    monkeypatch.setattr(A, "_SLURM_CONTROLLERS", None)
+    monkeypatch.setattr(shell_sandbox, "_SLURM_CONTROLLERS", None)
     monkeypatch.setattr(EP, "slurm_controllers", lambda: [SLURM])
     monkeypatch.setattr(EP, "direct_tcp_endpoints", lambda ws=None: [DIRECT])
     monkeypatch.setattr(EP, "get_proxy", lambda: _Proxy())
@@ -77,7 +78,7 @@ def test_the_bwrap_argv_of_a_caged_unasked_command(mode, guard, fakes,
     fakes(mode)
     monkeypatch.setattr(A, "_bash_isolation_decision",
                         lambda perms, mode=None: ("bwrap", "auto"))
-    monkeypatch.setattr(A, "_landlock_functional", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: True)
     monkeypatch.setattr(SG, "available", lambda: guard)
     ws = tmp_path / "ws"
     ws.mkdir()
