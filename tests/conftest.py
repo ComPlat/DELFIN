@@ -1374,8 +1374,9 @@ def _user_state_targets():
     ``delfin*`` module from ``sys.modules`` and imports again, so a cached
     module OBJECT is stale from then on -- the redirect went on patching
     objects nobody used any more and the product wrote into the operator's
-    real home (measured on this base: 6 audit records from one later test
-    file when that helper ran first, none without it). Looking the name up
+    real home (measured on this base: 5 audit records from the victim
+    file after that helper ran first; 6 including the mcp-shell test,
+    none with the victim file alone). Looking the name up
     per test is a ``sys.modules`` dict lookup for a module that is already
     imported; resolving the whole table PER TEST was measured to import 52
     modules each time and break the allowlist tests, so the importability
@@ -1765,7 +1766,7 @@ def _probe_user_state():
     ``_isolate_user_state`` fixture exists. Driving the product's executor
     there recorded the probe call into the operator's real
     ``~/.delfin/audit.log``: measured on this base, one collection of two
-    such modules left a 3928-byte audit log plus its lock, ``.head`` and
+    such modules left a 3936-byte audit log plus its lock, ``.head`` and
     two ``trust_store`` files in the home.
 
     The redirect is the product's own, not a second one:

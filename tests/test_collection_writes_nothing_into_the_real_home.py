@@ -11,17 +11,18 @@ the suite has a per-test redirect:
   call. Measured on this base: one ``pytest --collect-only`` over
   ``tests/test_agent_sandbox.py`` and
   ``tests/test_a_run_can_hide_paths_from_its_cage.py`` left
-  ``.delfin/audit.log`` (3928 bytes), its ``.head``, its lock and two
+  ``.delfin/audit.log`` (3936 bytes), its ``.head``, its lock and two
   ``trust_store`` files in the fake home; a full-suite collection left a
-  71686-byte audit log (68319 tests).
+  71686-byte audit log (68318 tests).
 * the session-scoped sink table. ``_user_state_targets`` resolved every
   sink's MODULE OBJECT once; ``_run_pipeline`` in
   ``test_welle5l_t3b_daqiwaz_pyridine_coverage.py`` deletes every
   ``delfin*`` module from ``sys.modules`` and imports again, so from then
   on the redirect patched objects nobody used and the product wrote to the
-  real home again. Measured on this base, that pair: 6 records in the fake
-  home's ``audit.log`` (5 ``write_file`` in ``chg-*`` dirs, 1 ``bash``),
-  none with the victim file alone.
+  real home again. Measured on this base, that pair: 5 records in the fake
+  home's ``audit.log`` (``write_file`` in ``chg-*`` dirs; 6 with the
+  mcp-shell test added, 5 ``write_file`` + 1 ``bash``), none with the
+  victim file alone.
 
 Both proofs drive the REAL component in a CHILD pytest with ``HOME`` at a
 fresh directory and snapshot every file under it: the claim is about what a
@@ -197,9 +198,10 @@ def test_a_reimported_delfin_does_not_send_a_later_test_to_the_real_home(
     ``_run_pipeline`` deletes every ``delfin*`` module from ``sys.modules``
     and imports again; the suite's redirect kept patching the discarded
     module objects, and the product wrote into the real home. Measured on
-    this base, this order leaves 6 records in the fake home's audit log
-    (5 ``write_file`` naming ``chg-*`` workspaces and 1 ``bash``); the same
-    victim file alone leaves none -- the control below.
+    this base, this order leaves records in the fake home's audit log
+    (5 ``write_file`` naming ``chg-*`` workspaces for this pair; one more
+    ``bash`` when the mcp-shell test is run after it); the same victim
+    file alone leaves none -- the control below.
 
     The count is the assertion, not the presence of a mechanism: what a
     reviewer needs is whether the operator's log grew.
