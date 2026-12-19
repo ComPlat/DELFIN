@@ -129,10 +129,13 @@ def _shipped():
 
 
 def test_the_shipped_default_names_environments_and_no_paths():
-    """``sqc`` -> environment ``sqc``, and no value is a path (table only --
-    no host involved)."""
-    table = _shipped().DEFAULT_ENV_BY_REPO
+    """``sqc`` -> environment ``sqc``, DELFIN -> ``delfin-ci``, and no value
+    is a path (table only -- no host involved)."""
+    rp = _shipped()
+    table = rp.DEFAULT_ENV_BY_REPO
     assert table["sqc"] == "sqc"
+    assert rp.env_name_for("DELFIN") == "delfin-ci"    # name, not path: host-free
+    assert rp.env_name_for("sqc") == "sqc"
     assert not any("/" in str(v) for v in table.values()), table
 
 
