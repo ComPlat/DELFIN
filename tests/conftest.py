@@ -1749,7 +1749,7 @@ def sandbox_is_functional() -> bool:
     them.
     """
     try:
-        from delfin.agent.api_client import _bwrap_functional
+        from delfin.agent.shell_sandbox import _bwrap_functional
         if not bool(_bwrap_functional()):
             return False
     except Exception:
@@ -1859,7 +1859,7 @@ def sandbox_refusal_reason() -> str:
     "no functional bwrap" message sent the reader after the wrong thing.
     """
     try:
-        from delfin.agent.api_client import _bwrap_functional
+        from delfin.agent.shell_sandbox import _bwrap_functional
         if not bool(_bwrap_functional()):
             return "bwrap cannot build the wrap the agent uses"
     except Exception as exc:                          # noqa: BLE001 - report it

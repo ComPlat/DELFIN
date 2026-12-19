@@ -267,11 +267,11 @@ def test_a_probe_that_could_not_run_is_not_read_as_a_working_sandbox(monkeypatch
     stubbed -- the claim is the callers' mapping, not the host's cage.
     """
     import conftest
-    from delfin.agent import api_client
+    from delfin.agent import shell_sandbox
 
     # The refusal-reason path asks bwrap first; the claim here is the
     # callers' mapping of the probe's answer, not this host's cage.
-    monkeypatch.setattr(api_client, "_bwrap_functional", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: True)
 
     monkeypatch.setattr(conftest, "_drive_a_probe_command", lambda: None)
     assert conftest._a_caged_command_can_run() is False
