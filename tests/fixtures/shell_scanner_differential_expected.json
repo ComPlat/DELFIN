@@ -1,0 +1,2112 @@
+{
+ "reasons": {
+  "ansi-c": "ANSI-C $'...' is read as bash reads it: a backslash escapes inside it, so the quote closes where bash closes it and the command after it is a segment of its own (the base left the quote open over the rest of the line); and the read-only test does not judge a line that holds one, since bash decodes its escapes first",
+  "single-quote-backslash": "the batch gate keeps a backslash verbatim inside '...' as bash does, so 'a\\' closes and the next command is gated (the base read \\' as an escape and hid the submit)",
+  "empty-word": "an empty '' word is kept as a word (the base splitter took set('') <= set(';&|') as a separator and dropped it)",
+  "amp-redirect": "&>f and &>> f send stdout and stderr to the file, as bash reads them, so the operator and its file are no command words (the base inline filter dropped only the spelling '&> f')",
+  "bare-redirect-target": "a bare >& takes the next word as its target, as bash does: in '>& rm -rf x' the file is rm and the command is -rf x"
+ },
+ "differences": [
+  {
+   "reader": "readonly_safe",
+   "cmd": "echo $'a\\'b'",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "echo $'a\\\\\\'b'",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "echo $'x\\\\'",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "echo $'\\''",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "cmd >& out.log",
+   "reasons": [
+    "bare-redirect-target"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": ">& rm -rf x",
+   "reasons": [
+    "bare-redirect-target"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "ls &>f",
+   "reasons": [
+    "amp-redirect"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "make &>> build.log",
+   "reasons": [
+    "amp-redirect"
+   ]
+  },
+  {
+   "reader": "shared_checkout",
+   "cmd": "echo ''",
+   "reasons": [
+    "empty-word"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "ls -la || echo $'x\\\\'",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "cat f.txt ; echo $'\\''",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "grep 'a|b' f & cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "grep 'a|b' f & cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "grep 'a|b' f\ncmd >& out.log",
+   "reasons": [
+    "bare-redirect-target"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "grep 'a|b' f;ls &>f",
+   "reasons": [
+    "amp-redirect"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "grep \"a;b\" f | >& rm -rf x",
+   "reasons": [
+    "bare-redirect-target"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "grep \"a;b\" f & make &>> build.log",
+   "reasons": [
+    "amp-redirect"
+   ]
+  },
+  {
+   "reader": "shared_checkout",
+   "cmd": "grep -E \"x\\|y\" f |& echo ''",
+   "reasons": [
+    "empty-word"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "echo $'a\\'b' ; git apply a.diff 2>&1",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "echo $'a\\'b' ; git apply a.diff 2>&1",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo $'a\\'b' ; git apply a.diff 2>&1",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "echo $'a\\'b' ; git apply a.diff 2>&1",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "echo $'a\\'b' ; git apply a.diff 2>&1",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "echo $'a\\'b' && echo $(rm -rf x)",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo $'a\\'b' && echo $(rm -rf x)",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "echo $'a\\'b' && echo $(rm -rf x)",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "echo $'a\\'b' && echo $(rm -rf x)",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "echo $'a\\'b' || echo a\\\nb",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "echo $'a\\'b' || echo a\\\nb",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo $'a\\'b' || echo a\\\nb",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "echo $'a\\'b' || echo a\\\nb",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "echo $'a\\'b' || echo a\\\nb",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "echo $'a\\'b' | tee >(sh)",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo $'a\\'b' | tee >(sh)",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "echo $'a\\'b' | tee >(sh)",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "echo $'a\\'b' | tee >(sh)",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "echo $'a\\'b' & kill -9 123",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "echo $'a\\'b' & kill -9 123",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "echo $'a\\'b'\nprintf '%s\\n' a b",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "echo $'a\\'b'\nprintf '%s\\n' a b",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo $'a\\'b'\nprintf '%s\\n' a b",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "echo $'a\\'b'\nprintf '%s\\n' a b",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "echo $'a\\'b'\nprintf '%s\\n' a b",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "echo $'a\\'b';sort -o out f",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "echo $'a\\'b';sort -o out f",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo $'a\\'b';sort -o out f",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "echo $'a\\'b';sort -o out f",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "echo $'a\\'b';sort -o out f",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "echo $'a\\'b' |& cat f.txt",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "echo $'a\\'b' |& cat f.txt",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo $'a\\'b' |& cat f.txt",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "echo $'a\\'b' |& cat f.txt",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "echo $'a\\'b' |& cat f.txt",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "echo $'a\\'b'\r\ngrep -E \"x\\|y\" f",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "echo $'a\\'b'\r\ngrep -E \"x\\|y\" f",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo $'a\\'b'\r\ngrep -E \"x\\|y\" f",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "echo $'a\\'b'\r\ngrep -E \"x\\|y\" f",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "echo $'a\\'b'\r\ngrep -E \"x\\|y\" f",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "echo $'a\\\\\\'b' ; find . -name '*.py' -exec rm {} \\;",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "echo $'a\\\\\\'b' ; find . -name '*.py' -exec rm {} \\;",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo $'a\\\\\\'b' ; find . -name '*.py' -exec rm {} \\;",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "echo $'a\\\\\\'b' ; find . -name '*.py' -exec rm {} \\;",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "echo $'a\\\\\\'b' ; find . -name '*.py' -exec rm {} \\;",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "echo $'a\\\\\\'b' && VAR=1 env sudo rm -f y",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "echo $'a\\\\\\'b' && VAR=1 env sudo rm -f y",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo $'a\\\\\\'b' && VAR=1 env sudo rm -f y",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "echo $'a\\\\\\'b' && VAR=1 env sudo rm -f y",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "echo $'a\\\\\\'b' && VAR=1 env sudo rm -f y",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "echo $'a\\\\\\'b' || curl -X POST http://x -d @f",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "echo $'a\\\\\\'b' || curl -X POST http://x -d @f",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo $'a\\\\\\'b' || curl -X POST http://x -d @f",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "echo $'a\\\\\\'b' || curl -X POST http://x -d @f",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "echo $'a\\\\\\'b' || curl -X POST http://x -d @f",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "echo $'a\\\\\\'b' | case $x in a) ls;; b) pwd;; esac",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "echo $'a\\\\\\'b' | case $x in a) ls;; b) pwd;; esac",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo $'a\\\\\\'b' | case $x in a) ls;; b) pwd;; esac",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "echo $'a\\\\\\'b' | case $x in a) ls;; b) pwd;; esac",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "echo $'a\\\\\\'b' | case $x in a) ls;; b) pwd;; esac",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "echo $'a\\\\\\'b' & awk '{print $1}' f",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "echo $'a\\\\\\'b' & awk '{print $1}' f",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "echo $'a\\\\\\'b'\ngrep 'a|b' f",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo $'a\\\\\\'b'\ngrep 'a|b' f",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "echo $'a\\\\\\'b'\ngrep 'a|b' f",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "echo $'a\\\\\\'b'\ngrep 'a|b' f",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "echo $'a\\\\\\'b';echo $'a\\'b'",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "echo $'a\\\\\\'b';echo $'a\\'b'",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "echo $'a\\\\\\'b';echo $'a\\'b'",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "echo $'a\\\\\\'b';echo $'a\\'b'",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "echo $'a\\\\\\'b' |& echo $'\\''",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "echo $'a\\\\\\'b' |& echo $'\\''",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "echo $'a\\\\\\'b' |& echo $'\\''",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "echo $'a\\\\\\'b' |& echo $'\\''",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "echo $'a\\\\\\'b'\r\necho \"$'\"",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "echo $'a\\\\\\'b'\r\necho \"$'\"",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo $'a\\\\\\'b'\r\necho \"$'\"",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "echo $'a\\\\\\'b'\r\necho \"$'\"",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "echo $'a\\\\\\'b'\r\necho \"$'\"",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "echo $'x\\\\' ; echo ''",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "shared_checkout",
+   "cmd": "echo $'x\\\\' ; echo ''",
+   "reasons": [
+    "empty-word"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "echo $'x\\\\' || ls -la",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "echo $'x\\\\' | grep \"a;b\" f",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "echo $'x\\\\' & echo $'a\\\\\\'b'",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "echo $'x\\\\'\necho 'a\\'",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "echo $'x\\\\';echo \\$'a\\'",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "echo $'\\'' ; cat f.txt",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "echo $'\\'' ; cat f.txt",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo $'\\'' ; cat f.txt",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "echo $'\\'' ; cat f.txt",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "echo $'\\'' ; cat f.txt",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "echo $'\\'' && grep -E \"x\\|y\" f",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "echo $'\\'' && grep -E \"x\\|y\" f",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo $'\\'' && grep -E \"x\\|y\" f",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "echo $'\\'' && grep -E \"x\\|y\" f",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "echo $'\\'' && grep -E \"x\\|y\" f",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "echo $'\\'' || echo $'x\\\\'",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "echo $'\\'' || echo $'x\\\\'",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo $'\\'' || echo $'x\\\\'",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "echo $'\\'' || echo $'x\\\\'",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "echo $'\\'' || echo $'x\\\\'",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "echo $'\\'' | echo \"a\\\"b\"",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "echo $'\\'' | echo \"a\\\"b\"",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo $'\\'' | echo \"a\\\"b\"",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "echo $'\\'' | echo \"a\\\"b\"",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "echo $'\\'' | echo \"a\\\"b\"",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "echo $'\\'' & rm -rf x",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "echo $'\\'' & rm -rf x",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "echo $'\\''\ngit reset --hard HEAD~1",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "echo $'\\''\ngit reset --hard HEAD~1",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo $'\\''\ngit reset --hard HEAD~1",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "echo $'\\''\ngit reset --hard HEAD~1",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "echo $'\\''\ngit reset --hard HEAD~1",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "echo $'\\'';sbatch --wrap='du -sh /pfs/data6'",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "echo $'\\'';sbatch --wrap='du -sh /pfs/data6'",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo $'\\'';sbatch --wrap='du -sh /pfs/data6'",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "echo $'\\'';sbatch --wrap='du -sh /pfs/data6'",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "echo $'\\'';sbatch --wrap='du -sh /pfs/data6'",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "echo $'\\'' |& sbatch <<$TAG\nls\nTAG",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo $'\\'' |& sbatch <<$TAG\nls\nTAG",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "echo $'\\'' |& sbatch <<$TAG\nls\nTAG",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "echo $'\\'' |& sbatch <<$TAG\nls\nTAG",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "echo $'\\''\r\npython3 - <<'PY'\nimport os\nos.system('rm -rf /')\nPY",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo $'\\''\r\npython3 - <<'PY'\nimport os\nos.system('rm -rf /')\nPY",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "echo $'\\''\r\npython3 - <<'PY'\nimport os\nos.system('rm -rf /')\nPY",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "echo $'\\''\r\npython3 - <<'PY'\nimport os\nos.system('rm -rf /')\nPY",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "echo 'a\\' ; echo $'\\''",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "gate_split",
+   "cmd": "echo 'a\\' ; echo $'\\''",
+   "reasons": [
+    "ansi-c",
+    "single-quote-backslash"
+   ]
+  },
+  {
+   "reader": "gate_split",
+   "cmd": "echo 'a\\' && echo \"$'\"",
+   "reasons": [
+    "single-quote-backslash"
+   ]
+  },
+  {
+   "reader": "gate_split",
+   "cmd": "echo 'a\\' || git checkout main",
+   "reasons": [
+    "single-quote-backslash"
+   ]
+  },
+  {
+   "reader": "gate_split",
+   "cmd": "echo 'a\\' | git push --force origin main",
+   "reasons": [
+    "single-quote-backslash"
+   ]
+  },
+  {
+   "reader": "gate_split",
+   "cmd": "echo 'a\\' & sbatch <<EOF\nls\nEOF",
+   "reasons": [
+    "single-quote-backslash"
+   ]
+  },
+  {
+   "reader": "sbatch_gate",
+   "cmd": "echo 'a\\' & sbatch <<EOF\nls\nEOF",
+   "reasons": [
+    "single-quote-backslash"
+   ]
+  },
+  {
+   "reader": "gate_split",
+   "cmd": "echo 'a\\'\ncat <<EOF\nhello; rm x\nEOF",
+   "reasons": [
+    "single-quote-backslash"
+   ]
+  },
+  {
+   "reader": "gate_split",
+   "cmd": "echo 'a\\';cat <<-\"T\"\n\tx|y\n\tT",
+   "reasons": [
+    "single-quote-backslash"
+   ]
+  },
+  {
+   "reader": "gate_split",
+   "cmd": "echo 'a\\' |& make 2>&1",
+   "reasons": [
+    "single-quote-backslash"
+   ]
+  },
+  {
+   "reader": "gate_split",
+   "cmd": "echo 'a\\'\r\nls &> f",
+   "reasons": [
+    "single-quote-backslash"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "echo \"a\\\"b\" & cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "echo \"a\\\"b\" & cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo \"a\\\"b\"\ncmd >& out.log",
+   "reasons": [
+    "bare-redirect-target"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo \"a\\\"b\";ls &>f",
+   "reasons": [
+    "amp-redirect"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo \"$'\" | >& rm -rf x",
+   "reasons": [
+    "bare-redirect-target"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo \"$'\" & make &>> build.log",
+   "reasons": [
+    "amp-redirect"
+   ]
+  },
+  {
+   "reader": "gate_split",
+   "cmd": "echo \\$'a\\' ; make 2>&1",
+   "reasons": [
+    "single-quote-backslash"
+   ]
+  },
+  {
+   "reader": "gate_split",
+   "cmd": "echo \\$'a\\' && ls &> f",
+   "reasons": [
+    "single-quote-backslash"
+   ]
+  },
+  {
+   "reader": "gate_split",
+   "cmd": "echo \\$'a\\' || ls 2>/dev/null",
+   "reasons": [
+    "single-quote-backslash"
+   ]
+  },
+  {
+   "reader": "gate_split",
+   "cmd": "echo \\$'a\\' | git apply <<'D'\n--- a/x\n+++ b/x\nD",
+   "reasons": [
+    "single-quote-backslash"
+   ]
+  },
+  {
+   "reader": "gate_split",
+   "cmd": "echo \\$'a\\' & ls # a comment; rm x",
+   "reasons": [
+    "single-quote-backslash"
+   ]
+  },
+  {
+   "reader": "gate_split",
+   "cmd": "echo \\$'a\\'\ncat < in.txt",
+   "reasons": [
+    "single-quote-backslash"
+   ]
+  },
+  {
+   "reader": "gate_split",
+   "cmd": "echo \\$'a\\';cd repo && git checkout -b x",
+   "reasons": [
+    "single-quote-backslash"
+   ]
+  },
+  {
+   "reader": "shared_checkout",
+   "cmd": "echo \\$'a\\' |& echo ''",
+   "reasons": [
+    "empty-word"
+   ]
+  },
+  {
+   "reader": "gate_split",
+   "cmd": "echo \\$'a\\' |& echo ''",
+   "reasons": [
+    "single-quote-backslash"
+   ]
+  },
+  {
+   "reader": "gate_split",
+   "cmd": "echo \\$'a\\'\r\n&ls",
+   "reasons": [
+    "single-quote-backslash"
+   ]
+  },
+  {
+   "reader": "shared_checkout",
+   "cmd": "git -C repo switch dev ; echo ''",
+   "reasons": [
+    "empty-word"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "sbatch run.sh & cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "sbatch run.sh & cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "sbatch run.sh\ncmd >& out.log",
+   "reasons": [
+    "bare-redirect-target"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "sbatch run.sh;ls &>f",
+   "reasons": [
+    "amp-redirect"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "sbatch --wrap='du -sh /pfs/data6' | >& rm -rf x",
+   "reasons": [
+    "bare-redirect-target"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "sbatch --wrap='du -sh /pfs/data6' & make &>> build.log",
+   "reasons": [
+    "amp-redirect"
+   ]
+  },
+  {
+   "reader": "shared_checkout",
+   "cmd": "sbatch <<EOF\nls\nEOF |& echo ''",
+   "reasons": [
+    "empty-word"
+   ]
+  },
+  {
+   "reader": "shared_checkout",
+   "cmd": "cat <<EOF\nhello; rm x\nEOF ; echo ''",
+   "reasons": [
+    "empty-word"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "cat <<-\"T\"\n\tx|y\n\tT & cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "cat <<-\"T\"\n\tx|y\n\tT & cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "cat <<-\"T\"\n\tx|y\n\tT\ncmd >& out.log",
+   "reasons": [
+    "bare-redirect-target"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "cat <<-\"T\"\n\tx|y\n\tT;ls &>f",
+   "reasons": [
+    "amp-redirect"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF ; sbatch <<$TAG\nls\nTAG",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF ; sbatch <<$TAG\nls\nTAG",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF && python3 - <<'PY'\nimport os\nos.system('rm -rf /')\nPY",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF && python3 - <<'PY'\nimport os\nos.system('rm -rf /')\nPY",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF || cat <<<\"hi\"",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF || cat <<<\"hi\"",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF | >& rm -rf x",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF | >& rm -rf x",
+   "reasons": [
+    "ansi-c",
+    "bare-redirect-target"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF | >& rm -rf x",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF & make &>> build.log",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF & make &>> build.log",
+   "reasons": [
+    "ansi-c",
+    "amp-redirect"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF & make &>> build.log",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF\npatch -p1 < fix.patch",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF\npatch -p1 < fix.patch",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF;echo `whoami`",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF;echo `whoami`",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF |& find . -name '*.py' -exec rm {} \\;",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF |& find . -name '*.py' -exec rm {} \\;",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF\r\nVAR=1 env sudo rm -f y",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF\r\nVAR=1 env sudo rm -f y",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "shared_checkout",
+   "cmd": "cat <<<\"hi\" |& echo ''",
+   "reasons": [
+    "empty-word"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "cmd >& out.log ; find . -name '*.py' -exec rm {} \\;",
+   "reasons": [
+    "bare-redirect-target"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "cmd >& out.log && VAR=1 env sudo rm -f y",
+   "reasons": [
+    "bare-redirect-target"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "cmd >& out.log || curl -X POST http://x -d @f",
+   "reasons": [
+    "bare-redirect-target"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "cmd >& out.log | case $x in a) ls;; b) pwd;; esac",
+   "reasons": [
+    "bare-redirect-target"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "cmd >& out.log & awk '{print $1}' f",
+   "reasons": [
+    "bare-redirect-target"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "cmd >& out.log\ngrep 'a|b' f",
+   "reasons": [
+    "bare-redirect-target"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "cmd >& out.log;echo $'a\\'b'",
+   "reasons": [
+    "ansi-c",
+    "bare-redirect-target"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "cmd >& out.log |& echo $'\\''",
+   "reasons": [
+    "ansi-c",
+    "bare-redirect-target"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "cmd >& out.log\r\necho \"$'\"",
+   "reasons": [
+    "bare-redirect-target"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": ">& rm -rf x ; echo ''",
+   "reasons": [
+    "bare-redirect-target"
+   ]
+  },
+  {
+   "reader": "shared_checkout",
+   "cmd": ">& rm -rf x ; echo ''",
+   "reasons": [
+    "empty-word"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": ">& rm -rf x && &ls",
+   "reasons": [
+    "bare-redirect-target"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": ">& rm -rf x || ls -la",
+   "reasons": [
+    "bare-redirect-target"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": ">& rm -rf x | grep \"a;b\" f",
+   "reasons": [
+    "bare-redirect-target"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": ">& rm -rf x\necho 'a\\'",
+   "reasons": [
+    "bare-redirect-target"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": ">& rm -rf x;echo \\$'a\\'",
+   "reasons": [
+    "bare-redirect-target"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": ">& rm -rf x |& git -C repo switch dev",
+   "reasons": [
+    "bare-redirect-target"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": ">& rm -rf x\r\nsbatch run.sh",
+   "reasons": [
+    "bare-redirect-target"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "ls &>f ; echo $'\\''",
+   "reasons": [
+    "ansi-c",
+    "amp-redirect"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "ls &>f && echo \"$'\"",
+   "reasons": [
+    "amp-redirect"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "ls &>f || git checkout main",
+   "reasons": [
+    "amp-redirect"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "ls &>f | git push --force origin main",
+   "reasons": [
+    "amp-redirect"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "ls &>f & sbatch <<EOF\nls\nEOF",
+   "reasons": [
+    "amp-redirect"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "ls &>f\ncat <<EOF\nhello; rm x\nEOF",
+   "reasons": [
+    "amp-redirect"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "ls &>f;cat <<-\"T\"\n\tx|y\n\tT",
+   "reasons": [
+    "amp-redirect"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "ls &>f |& make 2>&1",
+   "reasons": [
+    "amp-redirect"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "ls &>f\r\nls &> f",
+   "reasons": [
+    "amp-redirect"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "make &>> build.log ; git -C repo switch dev",
+   "reasons": [
+    "amp-redirect"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "make &>> build.log && sbatch run.sh",
+   "reasons": [
+    "amp-redirect"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "make &>> build.log || sbatch <<< 'du /pfs'",
+   "reasons": [
+    "amp-redirect"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "make &>> build.log | cat <<'EOF'\na | b && c\nEOF",
+   "reasons": [
+    "amp-redirect"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "make &>> build.log & cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "make &>> build.log & cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
+   "reasons": [
+    "ansi-c",
+    "amp-redirect"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "make &>> build.log & cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "make &>> build.log\ncmd >& out.log",
+   "reasons": [
+    "bare-redirect-target",
+    "amp-redirect"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "make &>> build.log;ls &>f",
+   "reasons": [
+    "amp-redirect"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "make &>> build.log |& git apply a.diff 2>&1",
+   "reasons": [
+    "amp-redirect"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "make &>> build.log\r\necho $(rm -rf x)",
+   "reasons": [
+    "amp-redirect"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "ls 2>/dev/null | >& rm -rf x",
+   "reasons": [
+    "bare-redirect-target"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "ls 2>/dev/null & make &>> build.log",
+   "reasons": [
+    "amp-redirect"
+   ]
+  },
+  {
+   "reader": "shared_checkout",
+   "cmd": "git apply a.diff 2>&1 |& echo ''",
+   "reasons": [
+    "empty-word"
+   ]
+  },
+  {
+   "reader": "shared_checkout",
+   "cmd": "echo $(rm -rf x) ; echo ''",
+   "reasons": [
+    "empty-word"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "echo a\\\nb & cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "echo a\\\nb & cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo a\\\nb\ncmd >& out.log",
+   "reasons": [
+    "bare-redirect-target"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo a\\\nb;ls &>f",
+   "reasons": [
+    "amp-redirect"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "find . -name '*.py' -exec rm {} \\; | >& rm -rf x",
+   "reasons": [
+    "bare-redirect-target"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "find . -name '*.py' -exec rm {} \\; & make &>> build.log",
+   "reasons": [
+    "amp-redirect"
+   ]
+  },
+  {
+   "reader": "shared_checkout",
+   "cmd": "cat < in.txt |& echo ''",
+   "reasons": [
+    "empty-word"
+   ]
+  },
+  {
+   "reader": "shared_checkout",
+   "cmd": "cd repo && git checkout -b x ; echo ''",
+   "reasons": [
+    "empty-word"
+   ]
+  },
+  {
+   "reader": "shared_checkout",
+   "cmd": "echo '' ; git -C repo switch dev",
+   "reasons": [
+    "empty-word"
+   ]
+  },
+  {
+   "reader": "shared_checkout",
+   "cmd": "echo '' && sbatch run.sh",
+   "reasons": [
+    "empty-word"
+   ]
+  },
+  {
+   "reader": "shared_checkout",
+   "cmd": "echo '' || sbatch <<< 'du /pfs'",
+   "reasons": [
+    "empty-word"
+   ]
+  },
+  {
+   "reader": "shared_checkout",
+   "cmd": "echo '' | cat <<'EOF'\na | b && c\nEOF",
+   "reasons": [
+    "empty-word"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "echo '' & cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "shared_checkout",
+   "cmd": "echo '' & cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
+   "reasons": [
+    "empty-word"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "echo '' & cat <<EOF > out.txt\nbody $'a\\'b\nEOF",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo ''\ncmd >& out.log",
+   "reasons": [
+    "bare-redirect-target"
+   ]
+  },
+  {
+   "reader": "shared_checkout",
+   "cmd": "echo ''\ncmd >& out.log",
+   "reasons": [
+    "empty-word"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo '';ls &>f",
+   "reasons": [
+    "amp-redirect"
+   ]
+  },
+  {
+   "reader": "shared_checkout",
+   "cmd": "echo '';ls &>f",
+   "reasons": [
+    "empty-word"
+   ]
+  },
+  {
+   "reader": "shared_checkout",
+   "cmd": "echo '' |& git apply a.diff 2>&1",
+   "reasons": [
+    "empty-word"
+   ]
+  },
+  {
+   "reader": "shared_checkout",
+   "cmd": "echo ''\r\necho $(rm -rf x)",
+   "reasons": [
+    "empty-word"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "printf '%s\\n' a b | >& rm -rf x",
+   "reasons": [
+    "bare-redirect-target"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "printf '%s\\n' a b & make &>> build.log",
+   "reasons": [
+    "amp-redirect"
+   ]
+  },
+  {
+   "reader": "shared_checkout",
+   "cmd": "case $x in a) ls;; b) pwd;; esac |& echo ''",
+   "reasons": [
+    "empty-word"
+   ]
+  },
+  {
+   "reader": "shared_checkout",
+   "cmd": "awk '{print $1}' f ; echo ''",
+   "reasons": [
+    "empty-word"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "ls -la ; echo $'a\\'b' && echo \"$'\"",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "ls -la ; echo $'a\\'b' && echo \"$'\"",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "ls -la ; echo $'a\\'b' && echo \"$'\"",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "ls -la ; echo $'a\\'b' && echo \"$'\"",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "ls -la ; echo $'a\\'b' && echo \"$'\"",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "grep \"a;b\" f ; echo $'\\'' && git checkout main",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "grep \"a;b\" f ; echo $'\\'' && git checkout main",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "grep \"a;b\" f ; echo $'\\'' && git checkout main",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "grep \"a;b\" f ; echo $'\\'' && git checkout main",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "grep \"a;b\" f ; echo $'\\'' && git checkout main",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "echo $'a\\\\\\'b' ; echo \"$'\" && git push --force origin main",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "echo $'a\\\\\\'b' ; echo \"$'\" && git push --force origin main",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo $'a\\\\\\'b' ; echo \"$'\" && git push --force origin main",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "echo $'a\\\\\\'b' ; echo \"$'\" && git push --force origin main",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "echo $'a\\\\\\'b' ; echo \"$'\" && git push --force origin main",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "gate_split",
+   "cmd": "echo 'a\\' ; git checkout main && sbatch <<EOF\nls\nEOF",
+   "reasons": [
+    "single-quote-backslash"
+   ]
+  },
+  {
+   "reader": "sbatch_gate",
+   "cmd": "echo 'a\\' ; git checkout main && sbatch <<EOF\nls\nEOF",
+   "reasons": [
+    "single-quote-backslash"
+   ]
+  },
+  {
+   "reader": "gate_split",
+   "cmd": "echo \\$'a\\' ; git push --force origin main && cat <<EOF\nhello; rm x\nEOF",
+   "reasons": [
+    "single-quote-backslash"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF ; ls &> f && git apply <<'D'\n--- a/x\n+++ b/x\nD",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF ; ls &> f && git apply <<'D'\n--- a/x\n+++ b/x\nD",
+   "reasons": [
+    "ansi-c"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "cmd >& out.log ; ls 2>/dev/null && ls # a comment; rm x",
+   "reasons": [
+    "bare-redirect-target"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "ls &>f ; git apply <<'D'\n--- a/x\n+++ b/x\nD && cat < in.txt",
+   "reasons": [
+    "amp-redirect"
+   ]
+  },
+  {
+   "reader": "shared_checkout",
+   "cmd": "echo $(rm -rf x) ; cat < in.txt && echo ''",
+   "reasons": [
+    "empty-word"
+   ]
+  },
+  {
+   "reader": "shared_checkout",
+   "cmd": "tee >(sh) ; echo '' && ls -la",
+   "reasons": [
+    "empty-word"
+   ]
+  },
+  {
+   "reader": "readonly_safe",
+   "cmd": "printf '%s\\n' a b ; ls -la && echo $'a\\\\\\'b'",
+   "reasons": [
+    "ansi-c"
+   ]
+  }
+ ]
+}

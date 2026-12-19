@@ -223,6 +223,84 @@ def rk_structure_row(path: str) -> Tuple[str, str, int, str, int, str, str]:
     return sid, metal, cn, rk_pattern_key(metal, cn, cls), hapto, key, form
 
 
+# ----------------------------------------------------------------------------------------------- built frames
+def rk_pattern_cn(pattern: Optional[str]) -> int:
+    """The coordination number a pattern key names (0 when there is none)."""
+    try:
+        return int(str(pattern).split("|")[1])
+    except (IndexError, TypeError, ValueError):
+        return 0
+
+
+def rk_frame_spec(frames: Sequence[List[tuple]], smiles: str) -> Optional[dict]:
+    """WEDDELL's donor map of a build from its SMILES (``_graph_spec_from_smiles``): the
+    metal, its donors and the heavy-atom graph come from the SMILES, mapped onto the first
+    intact frame; None when no frame maps."""
+    iso = rk_iso()
+    try:
+        spec = iso._graph_spec_from_smiles(smiles, [("", a) for a in frames])
+    except Exception:  # noqa: BLE001 - a build that maps nowhere falls back to distances
+        return None
+    return None if (spec is None or "error" in spec) else spec
+
+
+def rk_frame_arrangement(atoms: List[tuple], cn: int, spec: Optional[dict] = None) -> Optional[str]:
+    """Arrangement key of one BUILT frame, the R2 order's per-frame key.
+
+    Read the way the evaluation read every built frame: the donors of the SMILES (``spec``,
+    :func:`rk_frame_spec`; without one the eye's distance donors capped at ``cn``), the
+    ligand units on that graph, the frame's OWN polyhedron (``_frame_geometry``, best
+    continuous-shape fit) and WEDDELL's orbit key on it, accepted under the eye's per-donor
+    residual floor (a force-mapped frame realises no arrangement). Same canonical key as the
+    crystals of the table (:func:`rk_arrangement_key`). None when the frame has no key.
+    """
+    iso = rk_iso()
+    if cn < 1:
+        return None
+    try:
+        mets = [i for i, a in enumerate(atoms) if a[0] in iso.METALS]
+        if len(mets) != 1:
+            return None
+        mi = mets[0]
+        if spec is not None and spec.get("mi") == mi and len(spec.get("donors") or ()) == cn:
+            donors, nb = list(spec["donors"]), spec["nb"]
+        else:
+            donors, nb = iso._find_donors(atoms, mi, cn_cap=cn), iso._nonmetal_graph(atoms)
+        if len(donors) != cn:
+            return None
+        geom = iso._frame_geometry(atoms, mi, donors, cn)
+        if geom is None:
+            return None
+        units = iso._ligand_units(atoms, donors, nb)
+        fp, resid = iso._realized_okey(atoms, mi, donors, geom, units, None)
+    except Exception:  # noqa: BLE001 - one frame never stops a ranking
+        return None
+    if fp is None or resid / max(1, cn) > iso._RESID_FLOOR_PER_DONOR:
+        return None
+    return rk_arrangement_key(fp, geom)
+
+
+def rk_frame_keys(frames: Sequence[List[tuple]], smiles: str) -> Tuple[Optional[str], List[Optional[str]]]:
+    """``(pattern of the SMILES, arrangement key of every frame)``: everything the R2 order
+    reads from one ensemble. The donor map is made once per element order of the frames
+    (builders do not all write the atoms in the SMILES order)."""
+    pattern = rk_smiles_pattern(smiles) if smiles else None
+    cn = rk_pattern_cn(pattern)
+    if not pattern or cn < 1:
+        return pattern, [None] * len(frames)
+    by_order: Dict[Tuple[str, ...], List[int]] = defaultdict(list)
+    for k, atoms in enumerate(frames):
+        by_order[tuple(a[0] for a in atoms)].append(k)
+    keys: List[Optional[str]] = [None] * len(frames)
+    for idx in by_order.values():
+        spec = rk_frame_spec([frames[k] for k in idx], smiles)
+        if spec is not None and spec.get("cn") != cn:
+            spec = None
+        for k in idx:
+            keys[k] = rk_frame_arrangement(frames[k], cn, spec)
+    return pattern, keys
+
+
 # ----------------------------------------------------------------------------------------------- table
 def rk_exclusions(paths: Sequence[str]) -> Tuple[Set[str], Set[str]]:
     """(refcode family roots, heavy formulas) of every complex in ``id;SMILES`` / ``id|SMILES`` files."""
