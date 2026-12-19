@@ -414,3 +414,43 @@ def test_the_recall_block_tells_the_model_the_two_rules_disagree(
     assert "contradict" in out.lower(), (
         "the recall block never says the two rules disagree: " + out[:600])
     assert "which one still holds" in out.lower() or "ask the person" in out.lower()
+
+
+# ------------------------------------------------------------- boundaries ----
+
+def test_a_seam_halves_at_the_threshold_is_flagged_as_fused():
+    """The fused-entry detector includes the merge bar itself.
+
+    ``memory_tidy.propose`` pairs at ``sim >= threshold``; the seam scan that
+    reports an already-fused entry uses the same bar.  A body whose two halves
+    sit exactly ON the bar (all words shared but one polarity word, which is
+    the shape ``apply`` writes) is the hardest case to notice, so it is pinned
+    at the boundary rather than above it.
+    """
+    from delfin.agent.memory_contradiction import contradiction_pairs
+    from delfin.agent.memory_store import _jaccard
+
+    body = "Never alpha beta\n---\nalways alpha beta"
+    halves = body.split("\n---\n")
+    sim = _jaccard(halves[0], halves[1])
+    got = contradiction_pairs(
+        [{"id": "x", "type": "feedback", "body": body, "age": 0}],
+        threshold=sim)
+    assert [c["kind"] for c in got] == ["fused"], got
+    assert got[0]["ids"] == ["x"]
+
+
+def test_a_pair_at_the_threshold_is_flagged():
+    """Two notes whose similarity is exactly the bar are a contradiction pair."""
+    from delfin.agent.memory_contradiction import contradiction_pairs
+    from delfin.agent.memory_store import _jaccard
+
+    a = "never alpha beta"
+    b = "always alpha beta"
+    sim = _jaccard(a, b)
+    got = contradiction_pairs(
+        [{"id": "a", "type": "feedback", "body": a, "age": 2},
+         {"id": "b", "type": "feedback", "body": b, "age": 1}],
+        threshold=sim)
+    assert [c["kind"] for c in got] == ["pair"], got
+    assert set(got[0]["ids"]) == {"a", "b"}
