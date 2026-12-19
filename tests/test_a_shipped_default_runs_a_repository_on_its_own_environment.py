@@ -197,6 +197,10 @@ def test_an_uninstalled_environment_falls_back_and_a_named_path_still_wins(
     monkeypatch.setitem(land._S, "test_python_by_repo",
                         {str(world["repo"]): str(world["project_py"])})
     assert land.test_python(world["wt"], "own") == str(world["project_py"])
+    # With the environment NOT installed, the mapped path is still the answer:
+    # the default may only fill the gap the mapping left, never outrank it.
+    monkeypatch.setenv("MAMBA_ROOT_PREFIX", str(world["tmp"] / "nowhere"))
+    assert land.test_python(world["wt"], "own") == str(world["project_py"])
 
 
 def test_a_non_executable_interpreter_is_not_handed_out(world):
