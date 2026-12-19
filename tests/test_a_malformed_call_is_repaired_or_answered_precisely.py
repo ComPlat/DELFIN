@@ -261,3 +261,26 @@ def test_the_public_surface_names_every_repair_entry():
         assert name in T.__all__, name
     for name in T.__all__:
         assert hasattr(T, name), name
+
+
+def test_a_python_literal_at_the_start_or_after_a_space_is_a_bare_word():
+    """``True`` at index 0 or after whitespace is a bare word and must be
+    read as the JSON token; the boundary check has no predecessor at 0 and
+    must not negate its own condition."""
+    w = T._word_here
+    assert w("True", 0) is True, "the first character is a word start"
+    assert w(" True", 1) is True, "a space precedes the word"
+    parsed = T.parse_arguments("True")
+    assert parsed.ok and parsed.value is True, parsed
+    assert "True -> true" in parsed.repairs, parsed.repairs
+
+
+def test_a_literal_inside_a_word_is_not_converted():
+    """``return_True`` must not lose the ``True`` in its middle: a letter or
+    underscore before the literal makes it the tail of a word, not a token."""
+    w = T._word_here
+    assert w("xTrue", 1) is False, "letter before: tail of a word"
+    assert w("_True", 1) is False, "underscore before: tail of a word"
+    parsed = T.parse_arguments('{"flag": True}')
+    assert parsed.ok and parsed.value == {"flag": True}, parsed
+    assert parsed.repairs == ["True -> true"], parsed.repairs
