@@ -69,8 +69,13 @@ def runner(wt, run: str, caged_pytest):
 
 
 def red_and_mutants(wt, base: str, result: dict, pytest_dir, dirs: list[str],
-                    left, on_merged: dict) -> list[str]:
+                    left, on_merged: dict, *, only_if_judged: bool = False) -> list[str]:
     """Steps (3) and (4a) of the duty; returns the added test node ids.
+
+    ``only_if_judged`` (a builder's proof) skips the mutants when no survivor
+    could be named to the builder: no added test is green on the base (so no
+    mutation proof is needed) and no chosen mutant is security-relevant (the
+    only survivors that block by themselves). The lander's duty runs them all.
 
     ``on_merged`` is the merged head's run of a selection that holds the added
     tests: whether each one is green there decides ``added_not_green_on_head``.
@@ -143,7 +148,11 @@ def red_and_mutants(wt, base: str, result: dict, pytest_dir, dirs: list[str],
     # line (a constant, a docstring) is no mutant to run, not a budget miss.
     chosen = landcheck.mutants(Path(wt), base)
     result["mutants_chosen"] = len(chosen)
-    if chosen and left() > 0:
+    if only_if_judged and not result.get("not_red") and not any(
+            m.get("blocking") for m in chosen):
+        result["mutants_skipped"] = ("every added test is red on the base and no "
+                                     "mutant is security-relevant: no survivor blocks")
+    elif chosen and left() > 0:
         landcheck._mutate(wt, base, result, chosen, pytest_dir, dirs, left)
     elif chosen:
         landcheck._skip(result, "the mutation gate")
@@ -277,7 +286,8 @@ def _steps(wt, base: str, result: dict, pytest_dir, left) -> None:
                                landcheck._merged_parents(result))
     on_merged = pytest_dir(home / "wt", added, "merged", limit=left() * 0.2,
                            expect=added)
-    red_and_mutants(wt, base, result, pytest_dir, dirs, left, on_merged)
+    red_and_mutants(wt, base, result, pytest_dir, dirs, left, on_merged,
+                    only_if_judged=True)
 
 
 def main(argv=None) -> int:
