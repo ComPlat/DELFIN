@@ -243,3 +243,21 @@ def test_the_shape_patch_applies_to_a_tree_copy_and_the_module_compiles(
     ast.parse(after)                      # compiles after applying
     assert "repair_call_shape" in after, "hunk 2 (entry hook) is gone"
     assert "parse_arguments" in after, "hunk 1 (parser delegation) gone"
+
+
+# ----------------------------------------------------------------------
+# (d) the public surface and the parser's edge decisions
+# ----------------------------------------------------------------------
+
+def test_the_public_surface_names_every_repair_entry():
+    """``__all__`` is the module's published surface: dropping an entry
+    hides a public name from ``from delfin.agent.tool_args import *``.
+    Kills the ``__all__`` element mutant: every name the module adds is
+    listed and importable."""
+    public = ("parse_arguments", "resolve_tool_name", "repair_call_shape",
+              "describe_strikes", "record_malformed_call",
+              "malformed_call_count", "reset_malformed_calls")
+    for name in public:
+        assert name in T.__all__, name
+    for name in T.__all__:
+        assert hasattr(T, name), name
