@@ -127,8 +127,9 @@ structure was built from (used only when its heavy atoms match the structure); a
 one appears beside the button only when there is none. Without a SMILES the geometry is
 judged alone and the panel says which checks need one. The dashboard always runs the best
 judge configuration DELFIN ships, named in one place
-([`weddell_judge.best_config`](../common/weddell_judge.py); today the judge switches of
-[`configs/paper_2026.env`](configs/paper_2026.env)). A judge error is shown in the panel,
+([`weddell_judge.best_config`](../common/weddell_judge.py); today
+[`configs/best_2026_12.env`](configs/best_2026_12.env): the judge switches of the paper and
+the optional checks measured better since, see below). A judge error is shown in the panel,
 and an answer about a structure that is no longer on screen is taken away. The
 widget-free functions are in [`delfin/dashboard/weddell_check.py`](../dashboard/weddell_check.py).
 
@@ -145,8 +146,8 @@ Give `path` (an `.xyz` file) or `xyz` (the text), not both. `mode="full"` judges
 frame and returns the compact record (`realism_score`, `gate_score`, `n_findings`, `n_hard`,
 `findings` with `atom_names`, hard first, at most `max_findings`); `mode="coverage"` judges the
 whole file as one ensemble (isomers built vs. the Pólya count). `config` is `best` (the
-default: the best judge configuration DELFIN ships), `default` (the judge as installed) or
-`paper_2026`. From Python the same is `delfin.api.weddell_judge(...)`.
+default: the best judge configuration DELFIN ships), `default` (the judge as installed),
+`paper_2026` or `best_2026_12`. From Python the same is `delfin.api.weddell_judge(...)`.
 
 ## Without a CCDC licence
 
@@ -265,12 +266,16 @@ folder the crystal-anchored fields report `no-reference`.
 
 Each switch below is off by default; off, every verdict is byte-identical to
 the eye of the paper (the tests compare against `tests/fixtures/weddell2_base`).
-Turn one on with `export NAME=1`.
+Turn one on with `export NAME=1`. The best judge configuration
+([`configs/best_2026_12.env`](configs/best_2026_12.env), what the dashboard and the agent run)
+is `paper_2026.env` with `WEDDELL2_DCOUNT_POLY` and `WEDDELL_METHYL_BY_GRAPH` on: both were
+measured better than the paper's judge.
 
 | Switch | What it does |
 |--------|--------------|
 | `WEDDELL2_SHORT_BOND` | A bond of the SMILES graph shorter than the low edge of its calibrated band (padded by 0.10 A) is a hard finding; an M-L shell that is short as a whole is flagged as a systematic centre. On 2066 crystal structures it adds 0.5 % false alarms and finds 97.6 % of organic and 55.4 % of M-L bonds shortened by 0.35 A. |
-| `WEDDELL_METHYL_BY_GRAPH` | Methyl groups for the methyl-angle check come from the SMILES graph instead of the geometry, so a CH2 with a displaced H is no longer judged as a methyl. On 2067 crystal structures the false alarms stay the same (24 -> 24). |
+| `WEDDELL2_DCOUNT_POLY` | The polyhedron of a four-coordinate centre against its d-electron count (from the SMILES by the ionic balance, hydrides counted): a d8 Pd(II)/Pt(II)/Au(III)/Rh(I)/Ir(I) built tetrahedral or a d10 Zn(II)/Cd(II)/Hg(II)/Cu(I)/Ag(I) built square planar is a hard finding. Ni(II) and any undeterminable state are never flagged; a d10 centre whose ligands impose the plane (one non-tripodal tetradentate ligand, or a chelated N2O2 set) is not flagged. On 2066 crystal structures it adds no false alarm; on 10835 frames of four builders it adds 401 hard findings and the crystal contradicts none of them (320 confirmed, for the other 81 the crystal centre is not four-coordinate or lies between the two classes). About 20 % more judge time per frame. |
+| `WEDDELL_METHYL_BY_GRAPH` | Methyl groups for the methyl-angle check come from the SMILES graph instead of the geometry, so a CH2 with a displaced H is no longer judged as a methyl. On 2067 crystal structures the false alarms stay the same (24 -> 24); on 10835 built frames it adds no finding and removes 73, all on a carbon that is not a CH3 in the SMILES. Methyl membership needs the frame in SMILES atom order; otherwise the geometry rule is used as before. |
 | `WEDDELL2_CORR_SEEDED`, `WEDDELL2_HKI_PRINCIPAL_STARTS` | The build-to-crystal atom correspondence starts from the best alignment, also from the principal axes of both molecules, so it does not depend on a rigid motion of the frame. |
 | `WEDDELL2_POLY_INVARIANT_STARTS`, `WEDDELL2_ML_ANCHOR_VIA_STRUCTURE_MAP` | The high-CN polyhedron search and the M-L anchor do not depend on the frame or the atom order; at a remaining tie the canonically smallest coordination-isomer fingerprint is taken. |
 | `WEDDELL2_SPEC_ORDER_FREE` | The isomer specification maps the SMILES onto a build by one route for every atom order. |
@@ -312,7 +317,8 @@ delfin/weddell/
   quality_gate.py     import-time guard: quality is the whole battery, RMSD is a tiebreaker only
   manifold_gate.py    import-time guard: every verdict judges the whole manifold on every axis
   _config.py          optional data locations (environment variables), calibration lookup
-  configs/            paper_2026.env: the judge switches of the paper readings (opt-in)
+  configs/            paper_2026.env: the judge switches of the paper readings (opt-in);
+                      best_2026_12.env: those plus the checks measured better since
   calibration/        the shipped COD-derived calibration tables, their provenance, checksums,
                       the COD id lists (README.md, CHECKSUMS, cod/)
   detectors/          the calibrated detector battery
