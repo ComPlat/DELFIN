@@ -97,10 +97,10 @@ def test_the_environment_is_read_from_nowhere(monkeypatch):
     TMPDIR into a parser child. This pins the stronger property: the dict
     is complete as written, for any parent environment.
     """
-    monkeypatch.setenv("HOME", "/home/nowhere-person")
+    monkeypatch.setenv("HOME", "/home/exampleuser")
     monkeypatch.setenv("TMPDIR", "/tmp/private-spool")
     env = dict(pt.PARSER_ENV)
-    assert "/home/nowhere-person" not in repr(env)
+    assert "/home/exampleuser" not in repr(env)
     assert "/tmp/private-spool" not in repr(env)
     assert set(env) == {"PATH", "LANG", "LC_ALL"}
 
