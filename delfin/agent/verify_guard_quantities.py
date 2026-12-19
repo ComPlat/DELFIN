@@ -124,8 +124,8 @@ _QUANTITY_PATTERNS: tuple[tuple[str, "re.Pattern[str]"], ...] = tuple(
 )
 
 
-# Fenced code blocks (``` ... ```): never claims.
-_FENCED_BLOCK = re.compile(r"```.*?```", re.DOTALL)
+# Fenced code blocks (``` ... ``` or ~~~ ... ~~~): never claims.
+_FENCED_BLOCK = re.compile(r"```.*?```|~~~.*?~~~", re.DOTALL)
 
 
 @dataclass(frozen=True)
