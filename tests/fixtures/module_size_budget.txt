@@ -13,7 +13,7 @@ module	4500	delfin/agent/swarm/land.py
 module	3741	delfin/agent/repl.py
 module	4326	delfin/agent/benchmark.py
 module	3607	delfin/agent/prompt_loader.py
-module	2744	delfin/agent/swarm/landcheck.py
+module	2633	delfin/agent/swarm/landcheck.py
 module	2963	delfin/agent/service/supervisor.py
 module	2864	delfin/agent/tool_catalog.py
 module	2611	delfin/agent/bash_jobs.py
@@ -122,7 +122,7 @@ module	4843	delfin/dashboard/gfn_optimize.py
 module	1720	delfin/dashboard/ketcher.py
 module	2864	delfin/dashboard/molecule_forcefield.py
 module	1569	delfin/dashboard/molecule_forcefield_js.py
-module	8037	delfin/dashboard/molecule_viewer.py
+module	7289	delfin/dashboard/molecule_viewer.py
 module	1916	delfin/dashboard/pdf_view.py
 module	1559	delfin/dashboard/saddle.py
 module	3618	delfin/dashboard/spreadsheet_view.py
