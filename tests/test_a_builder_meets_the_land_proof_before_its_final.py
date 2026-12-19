@@ -200,3 +200,23 @@ def test_an_arms_recorded_reason_reaches_the_land_check_without_a_hand_copy(
     pr.write_text("lander report: bundles p1\n")
     blocked = _not_red_at_land(arm)
     assert bool(blocked) is not arm_gives_a_reason, blocked
+
+
+def test_a_recorded_reason_from_a_builder_not_in_the_bundle_does_not_unblock(arm):
+    """A proof record whose builder HEAD the bundle does NOT contain carries a
+    reason for the very test id: the land check must still block, because
+    that builder's work (and its reason) is not what lands."""
+    from test_the_harness_runs_the_landers_self_check import _git
+
+    from delfin.agent.swarm import landcheck
+    _feature_green_on_the_base(arm)
+    _git("checkout", "-q", "-b", "elsewhere", "origin/main", cwd=arm.wt)
+    arm.change("delfin/other.py", "OTHER = 1\n")
+    other = arm.commit("a builder's branch the bundle never merged")
+    _git("checkout", "-q", "bundle", cwd=arm.wt)
+    landcheck.write_record(RUN, "p9-a1.proof", {
+        "head": other, "reasons": {NODE: "pins the small branch main already answers"}})
+    pr = arm.wt / "scratch" / "PR.md"
+    pr.parent.mkdir(parents=True, exist_ok=True)
+    pr.write_text("lander report: bundles p1\n")
+    assert _not_red_at_land(arm), "a reason from an unmerged builder unblocked the land"
