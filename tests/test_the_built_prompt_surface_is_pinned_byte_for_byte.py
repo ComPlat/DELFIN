@@ -359,3 +359,21 @@ def test_two_builds_of_one_prompt_are_identical():
     assert first and first == second, (
         "two builds of the same prompt differ — byte-pinning cannot rest "
         "on this builder")
+
+
+def test_build_tools_refuses_an_unregistered_subagent_preset():
+    """A preset surface that names no registered preset fails closed.
+
+    ``surface_context`` raises ``KeyError`` naming the missing preset; if
+    that raise is dropped the path falls through to ``preset.tools`` on
+    ``None`` — a bare ``AttributeError`` that does not say which preset or
+    why. Red on origin/main: ``delfin.agent.prompt_surface`` does not exist
+    there.
+    """
+    import pytest
+
+    from delfin.agent import prompt_surface as PS
+
+    surface = PS.Surface(name="ghost", kind="preset", preset="no-such-preset")
+    with pytest.raises(KeyError, match="no-such-preset"):
+        PS.build_tools(surface)
