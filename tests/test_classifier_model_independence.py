@@ -106,12 +106,13 @@ def test_primary_is_the_first_served_bench_model():
 
 
 def test_primary_skips_to_the_next_served_bench_model():
-    # mistral not served -> deepseek (next in the table).
+    # mistral not served -> glm (next in the table, and NOT the session's own
+    # deepseek family: the judge is never the actor's family, S2).
     got = MC.classifier_choice(
         served={"kit.deepseek-v4-flash", "kit.glm-5.3-flash"},
         session_model="kit.deepseek-v4-flash",
         cfg_model="kit.glm-5.3-flash", cfg_explicit=False)
-    assert got == "kit.deepseek-v4-flash"
+    assert got == "kit.glm-5.3-flash"
 
 
 def test_explicit_classifier_model_is_respected_as_is():

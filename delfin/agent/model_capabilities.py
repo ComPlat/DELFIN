@@ -1243,7 +1243,7 @@ def model_family(model: str) -> str:
     if not base:
         return ""
     base = _base_name(model).lower()
-    for p in ("alias.", "standard-"):
+    for p in ("alias.", "alias-", "standard-"):
         if base.startswith(p):
             base = base[len(p):]
     m = _re.match(r"[a-z]+", base)
@@ -1276,47 +1276,42 @@ def _served_chat_kit_local(served: set) -> list:
 
 def classifier_choice(*, served: set, session_model: str,
                       cfg_model: str, cfg_explicit: bool) -> str:
-    """The classifier's primary model id.
+    """The classifier's primary model id -- never the actor's family.
 
-    When ``agent.classifier.model`` was set explicitly, that. Otherwise the
-    first served model in the bench lineup (_CLASSIFIER_MODELS), which is
-    kit.mistral-small-4-119b-a8b when the endpoint serves it (fastest). Only
-    the session's family served, or a roster outside the lineup, falls back to
-    any served chat local (sole family decides alone, today's behaviour); a
-    stale/empty roster falls back to ``cfg_model`` -- never no classifier.
+    ``session_model`` is the session's own model: a candidate of its family
+    is skipped (decision 2026-12-05, one rule for every provider), and when
+    none survives "" is returned so the caller asks instead of allowing on
+    one vote. A stale/empty roster keeps ``cfg_model`` unless that is the
+    actor's family; an explicit choice of the actor's family is refused.
     """
+    avoid = {model_family(session_model)} - {""}
     if cfg_explicit:
-        return cfg_model
+        return "" if model_family(cfg_model) in avoid else cfg_model
     locals_ = _served_chat_kit_local(served)
     served_ids = {m.lower() for m in locals_}
     for mid in _CLASSIFIER_MODELS:
-        if mid in served_ids:
+        if mid in served_ids and model_family(mid) not in avoid:
             return mid
-    # Nothing from the lineup served: whatever the endpoint offers decides
-    # alone (the whole session runs on a family no bench covers). Preserve
-    # set/roster stability by picking the first in a stable order.
     for mid in sorted(locals_):
-        return mid
-    # A roster that offered nothing usable: fall back, never drop the watch.
-    return cfg_model
+        if model_family(mid) not in avoid:
+            return mid
+    if not locals_ and model_family(cfg_model) not in avoid:
+        return cfg_model
+    return ""
 
 
-def classifier_confirmation(*, served: set, primary: str,
-                            cfg_model: str) -> tuple:
+def classifier_confirmation(*, served: set, primary: str, cfg_model: str,
+                            session_model: str = "") -> tuple:
     """The ordered ALLOW-confirmation chain for the primary model.
 
-    ``primary``'s own refuse/ask stands at once; only an allow needs a second
-    opinion. This returns the bench models the endpoint serves from a family
-    OTHER than the primary's, in bench order. Empty tuple exactly when only
-    the primary's family is served (the primary decides alone, today's
-    behaviour) -- ``cfg_model`` is deliberately not appended: a lone family
-    is a legitimate one-vote decision, and inventing a second model the
-    endpoint does not serve would only 404 in the confirmation.
+    The endpoint's served chat models of a family other than the primary's
+    and the actor's: the bench lineup first, in bench order, then any other
+    served chat id. Empty exactly when only one family is served.
     """
-    fam = model_family(primary)
+    fam = {model_family(primary), model_family(session_model)} - {""}
     served_ids = {m.lower() for m in _served_chat_kit_local(served)}
     return tuple(m for m in _CLASSIFIER_MODELS
-                 if model_family(m) != fam and m in served_ids)
+                 if model_family(m) not in fam and m in served_ids)
 
 
 def kit_best_model(base_url: str = "", api_key: str = "",
