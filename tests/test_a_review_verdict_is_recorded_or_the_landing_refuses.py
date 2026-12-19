@@ -23,10 +23,12 @@ branch are the two named test_CONTROL_* at the end.
 
 from __future__ import annotations
 
+import errno
 import importlib.util
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -614,3 +616,82 @@ def test_CONTROL_frictions_grammar_and_classifier_are_unchanged():
 
     assert friction._classify([], "nothing matches") == ("", "")
     assert friction._classify([(r"x", None)], "x") is None
+
+# --------------------------------------------------------------------------
+# The five surviving mutants of the write path: one assertion each.
+# --------------------------------------------------------------------------
+
+def test_the_append_flags_include_no_follow_so_a_late_symlink_is_not_edited(
+        tmp_path, monkeypatch):
+    rr = _rr()
+    seen = {}
+    real_open = rr.os.open
+
+    def spy(path, flags, *args, **kwargs):
+        seen["flags"] = flags
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(rr.os, "open", spy)
+    res = rr.record_review_verdict(_sample_record(), tmp_path / "review_log.jsonl")
+    assert res.ok is True
+    assert hasattr(rr.os, "O_NOFOLLOW")
+    assert seen["flags"] & rr.os.O_NOFOLLOW   # a swap-in after _leading_prefix is refused
+    assert not (seen["flags"] & rr.os.O_TRUNC)
+
+
+def test_the_probe_flags_include_no_follow_too(tmp_path, monkeypatch):
+    rr = _rr()
+    seen = {}
+    real_open = rr.os.open
+
+    def spy(path, flags, *args, **kwargs):
+        seen["flags"] = flags
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(rr.os, "open", spy)
+    assert rr.probe(tmp_path / "review_log.jsonl").ok is True
+    assert seen["flags"] & rr.os.O_NOFOLLOW
+
+
+def test_fsync_is_called_only_when_asked(tmp_path, monkeypatch):
+    rr = _rr()
+    called = {"n": 0}
+    real_fsync = rr.os.fsync
+
+    def spy(fd):
+        called["n"] += 1
+        return real_fsync(fd)
+
+    monkeypatch.setattr(rr.os, "fsync", spy)
+    assert rr.record_review_verdict(_sample_record(), tmp_path / "a.jsonl").ok is True
+    assert called["n"] == 1
+    assert rr.record_review_verdict(_sample_record(), tmp_path / "b.jsonl",
+                                    fsync=False).ok is True
+    assert called["n"] == 1
+
+
+def test_verify_is_skipped_only_when_the_caller_asks(tmp_path, monkeypatch):
+    rr = _rr()
+    def always_bad(target, nbytes):
+        return OSError(errno.EIO, "read-back fails")
+
+    monkeypatch.setattr(rr, "_verify_last_line", always_bad)
+    res = rr.record_review_verdict(_sample_record(), tmp_path / "a.jsonl")
+    assert (res.ok, res.cause) == (False, "write:verify_failed")
+    res2 = rr.record_review_verdict(_sample_record(), tmp_path / "b.jsonl", verify=False)
+    assert res2.ok is True
+
+
+def test_a_socket_at_the_log_path_is_refused_as_not_regular_not_io(
+        tmp_path, monkeypatch):
+    rr = _rr()
+    # AF_UNIX paths are limited to ~107 bytes, so bind a relative name inside
+    # the temp dir instead of the absolute tmp_path.
+    monkeypatch.chdir(tmp_path)
+    sock = socket.socket(socket.AF_UNIX)
+    try:
+        sock.bind("review_log.jsonl")
+        res = rr.record_review_verdict(_sample_record(), Path("review_log.jsonl"))
+    finally:
+        sock.close()
+    assert (res.ok, res.cause) == (False, "write:not_regular")
