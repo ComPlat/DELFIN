@@ -284,3 +284,15 @@ def test_a_literal_inside_a_word_is_not_converted():
     parsed = T.parse_arguments('{"flag": True}')
     assert parsed.ok and parsed.value == {"flag": True}, parsed
     assert parsed.repairs == ["True -> true"], parsed.repairs
+
+
+def test_a_space_inside_a_string_is_ordinary_text_not_a_control_char():
+    """``ord(ch) < 0x20``: a space (0x20) is ordinary text and must NOT be
+    re-escaped or recorded as a repair; a tab (0x09) IS a control character
+    and must be escaped and reported. Kills the ``<`` -> ``<=`` swap."""
+    parsed = T.parse_arguments('{"query": "a b"}')
+    assert parsed.ok and parsed.value == {"query": "a b"}, parsed
+    assert parsed.repairs == [], parsed.repairs
+    parsed = T.parse_arguments('{"path": "a\tb"}')
+    assert parsed.ok and parsed.value == {"path": "a\tb"}, parsed
+    assert parsed.repairs == ["control character escaped"], parsed.repairs
