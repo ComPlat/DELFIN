@@ -212,8 +212,10 @@ def _quota_429_reset(body: str, *, now: float | None = None
                 reset = None
         if reset is None:
             return None
-        if reset > t_now + _QUOTA_RESET_MAX_S:
-            reset = t_now + _QUOTA_RESET_MAX_S
+        # A clamp, not a branch: at the boundary ``reset == t_now + MAX`` the
+        # two forms are the same value, and a branch here is an equivalent
+        # mutant the mutation gate cannot kill.
+        reset = min(reset, t_now + _QUOTA_RESET_MAX_S)
         return (reset, used or 0, limit or 0)
     except Exception:
         return None
