@@ -278,3 +278,53 @@ def test_the_builders_mutants_run_only_when_a_survivor_could_block(
     else:
         assert got["mutants_applied"] == 0 and got.get("mutants_skipped"), got
         assert _final(arm).read_text() == FINAL_TEXT
+
+
+# -- the remaining edges: no record, an integrator, a test red on its head ----
+
+
+def test_a_proof_that_never_leaves_a_record_is_started_three_times_then_final(
+        arm, monkeypatch):
+    """A proof process that dies without a record is started again on the
+    next tick -- at most ROUNDS times on one HEAD, then the arm is final with
+    the sentence that the proof was not measured. Nothing restarts for ever."""
+    from delfin.agent.swarm import builder_proof
+    _split(arm)
+    started = []
+    monkeypatch.setattr(builder_proof, "start", lambda r, t, w, b: started.append(t)
+                        or {"id": t, "did": "builder proof started", "why": "no record"})
+    for _ in range(8):
+        stages.advance(RUN)
+        if _final(arm).exists():
+            break
+    assert len(started) == builder_proof.ROUNDS, started
+    assert "proof not measured: 3 runs on" in _final(arm).read_text()
+
+
+def test_an_integrator_meets_the_proof_before_its_final(arm):
+    """The integrator (``<pkg>-int``) writes tests too: its surviving mutant
+    keeps it from final and is named to it."""
+    _split(arm, PINS.replace('    assert classify(10) == "big"\n', ""))
+    task = {"id": "p1-int", "base": arm.base}
+    (arm.run_dir / "state.json").write_text(json.dumps({"agents": {"p1-int": {
+        "worktree": str(arm.wt), "branch": "bundle",
+        "log": str(arm.root / "member.log"), "pid": 1, "resumes": 0, "task": task}}}))
+    held = stages._mark_final(RUN, "p1-int", "after its real run\n", arm.wt)
+    assert held and held["did"] == "builder proof findings", held
+    assert not (arm.run_dir / "p1-int.final").exists()
+    assert "a mutant survived: delfin/rules_core.py:2 " in arm.notes[0]
+
+
+def test_an_added_test_red_on_the_builders_own_head_is_named(arm):
+    """An added test that FAILS on the branch merged with the base is red on
+    the base too, so no not-red line names it: the proof's own line does."""
+    _main_has_rules(arm)
+    arm.change("tests/test_rules_wrong.py",
+               "from delfin.rules import classify\n\n\n"
+               "def test_four_is_big():\n"
+               "    assert classify(4) == 'big'\n")
+    arm.commit("a test that is wrong")
+    stages.advance(RUN)
+    assert not _final(arm).exists()
+    assert ("your added test is not green on your branch merged with the base: "
+            "tests/test_rules_wrong.py::test_four_is_big") in arm.notes[0], arm.notes
