@@ -123,8 +123,8 @@ def test_what_cannot_be_judged_is_said_in_words():
 
 def test_the_best_judge_is_named_in_one_place(monkeypatch):
     assert wc.JUDGE_CONFIG == "best"
-    assert wj.resolve_config("best") == wj.best_config() == "paper_2026"
-    assert wj.config_env("best") == wj.config_env("paper_2026")
+    assert wj.resolve_config("best") == wj.best_config() == "best_2026_12"
+    assert wj.config_env("best") == wj.config_env("best_2026_12")
     # A better judge reaches the dashboard and the agent tool by that one definition.
     monkeypatch.setattr(wj, "best_config", lambda: "default")
     assert wj.config_env("best") == {}
@@ -192,7 +192,8 @@ def test_build_check_sort_in_the_tab(tab, tmp_path):
     words = _panel_words_of(output.value)
     assert f"checked against SMILES {CISPLATIN}" in words
     assert "Ensemble" in words and "possible isomers built" in words
-    assert "the settings validated in the MANTA/WEDDELL paper" in words
+    assert ("the settings validated in the MANTA/WEDDELL paper and the checks "
+            "measured better since") in words
 
     refs["weddell_sort_button"].click()
     assert _wait_within(lambda: "frames judged" in output.value, 300)
