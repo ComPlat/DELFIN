@@ -2167,7 +2167,7 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
     except Exception as exc:
         result["classes_not_measured"].append(
             f"claims: {type(exc).__name__}: {str(exc)[:200]}")
-    proof_steps.settle(result, wt, base_sha, run=run)
+    proof_steps.settle(result, wt, base_sha)
     if result.get("prior_art"):
         from . import member_files, prior_art as pa
         try:
