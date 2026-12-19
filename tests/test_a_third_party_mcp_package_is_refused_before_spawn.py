@@ -334,3 +334,8 @@ def test_an_explicit_settings_section_is_read_not_the_home_file(home):
     home.configure(mcp_preflight="off")
     assert PF.preflight_enabled() is False
     assert PF.preflight_enabled({"mcp_preflight": "on"}) is True
+
+def test_an_empty_version_is_not_a_pin():
+    """A release named with no version text is unpinned, never a pin."""
+    from delfin.agent import mcp_preflight as PF
+    assert PF.PackageRef("npm", "pkg", "").pinned is False
