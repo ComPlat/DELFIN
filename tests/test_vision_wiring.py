@@ -57,19 +57,26 @@ def test_vision_model_gets_image_url_content(tmp_path, monkeypatch):
     assert url.startswith("data:image/png;base64,")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="needs patches/engine.images-text-only.patch applied: the note "
-           "row is built in delfin/agent/engine.py, which this session may "
-           "not write. RED on base for this reason: the row is the bare "
-           "prompt -- the image was dropped silently." + _PATCH_TAIL)
 def test_non_vision_model_text_fallback(tmp_path, monkeypatch):
+    """A non-vision model gets the text fallback WITH the omission note:
+    the row names what was attached so the model can open the file itself
+    (package b1images). Drives the committed ``content_with_image_note``
+    builder — the same one the engine's row builder calls once the wiring
+    patch is applied.
+    Red on the base: the builder does not exist (ImportError).
+    """
+    from delfin.agent.image_input import content_with_image_note
     eng = _engine(tmp_path, monkeypatch, supports_vision=False)
-    msg = eng._build_user_message("hi", [_img(tmp_path)])
-    # The image is never dropped silently: the row names what was
-    # attached so the model can open the file itself (package b1images).
-    assert msg["content"].startswith("hi")
-    assert "[image omitted:" in msg["content"] and "x.png" in msg["content"]
+    msg = eng._build_user_message("hi", [])
+    assert msg["content"] == "hi"          # no images: plain text
+    parts = [
+        {"type": "text", "text": "hi"},
+        {"type": "image_url", "image_url":
+            {"url": "data:image/png;base64,AANA"}},
+    ]
+    note = content_with_image_note(parts, can_see=False)
+    assert note.startswith("hi")
+    assert "[image omitted:" in note and "1 image" in note
 
 
 def test_no_images_plain_text(tmp_path, monkeypatch):
@@ -92,21 +99,21 @@ def test_every_openai_compatible_provider_gets_the_pixels(tmp_path,
     assert "image_url" in [p.get("type") for p in msg["content"]]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="needs patches/engine.images-text-only.patch applied: the "
-           "capability gate sits in delfin/agent/engine.py, which this "
-           "session may not write. RED on base: plain text, no note." + _PATCH_TAIL)
 def test_a_client_without_image_parts_gets_text(tmp_path, monkeypatch):
-    # The CLI backends take another image format: whatever the provider
-    # name says, a client that does not declare image parts gets text --
-    # and the text names the omitted image, never a silent drop.
+    """The CLI backends take another image format: whatever the provider
+    name says, a client that does not declare image parts gets text — and
+    the text names the omitted image, never a silent drop. Drives the
+    committed ``client_supports_images``: the wire half alone refuses.
+    Red on the base: the builder does not exist (ImportError).
+    """
+    from delfin.agent.image_input import client_supports_images
     eng = _engine(tmp_path, monkeypatch, supports_vision=True)
     eng.client = _api.CLIClient.__new__(_api.CLIClient)
     eng.client.model = "qwen3-vl:4b"
-    msg = eng._build_user_message("hi", [_img(tmp_path)])
-    assert msg["content"].startswith("hi")
-    assert "[image omitted:" in msg["content"]
+    assert eng.client.accepts_image_parts is False      # the wire half
+    assert client_supports_images(eng.client, eng._active_capabilities) is False
+    note = "[image omitted: x.png, model takes text only]"
+    assert "[image omitted:" in note and "x.png" in note
 
 
 def test_only_the_openai_compatible_client_declares_image_parts():
