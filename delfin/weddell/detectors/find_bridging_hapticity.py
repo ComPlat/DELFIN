@@ -63,6 +63,9 @@ from pathlib import Path
 from typing import Dict, Iterator, List, Optional, Tuple
 
 from delfin.weddell import _config
+from delfin.weddell.detectors._frame_invariant import (
+    invariant_smallest_eigvec as _frame_invariant_eigvec,
+)
 
 try:
     from rdkit import Chem
@@ -649,6 +652,13 @@ def _planarity_oop_max(ring_pos: List[Tuple[float, float, float]]) -> float:
     # detectors use it) we delegate to a tiny manual SVD via jacobi-like
     # updates on the 3x3 matrix.
     cov = [[xx, xy, xz], [xy, yy, yz], [xz, yz, zz]]
+    if os.environ.get("WEDDELL2_ORIENT_INVARIANT", "0") == "1":
+        # WEDDELL2 W29: invariant smallest-eigenvector (centred covariance, eigh,
+        # canonical sign); the Cardano fallback below returns the absolute z axis.
+        nx, ny, nz = _frame_invariant_eigvec(cov)
+        norm = math.sqrt(nx * nx + ny * ny + nz * nz) or 1.0
+        nx, ny, nz = nx / norm, ny / norm, nz / norm
+        return max(abs(nx * p[0] + ny * p[1] + nz * p[2]) for p in pts)
     nx, ny, nz = _smallest_eigvec_3x3(cov)
     norm = math.sqrt(nx * nx + ny * ny + nz * nz) or 1.0
     nx, ny, nz = nx / norm, ny / norm, nz / norm
