@@ -268,6 +268,101 @@ def test_context_files_lists_the_refused_file(tmp_path, monkeypatch, capsys):
     assert "line 5" in out
 
 
+def test_revoke_withdraws_the_approval_and_the_file_is_refused_again(
+        tmp_path, monkeypatch, capsys):
+    from delfin.agent import cli as agent_cli
+    from delfin.agent import context_guard
+    ws = _ws(tmp_path)
+    path = ws / "AGENTS.md"
+    monkeypatch.chdir(ws)
+    monkeypatch.delenv("DELFIN_AGENT_SESSION", raising=False)
+    assert agent_cli.main(["context-files", "approve", str(path)]) == 0
+    assert DIRECTIVE in untrusted.unwrap(load_project_memory(ws))
+    digest = context_guard.content_hash(path.read_text(encoding="utf-8"))
+    assert context_guard.is_approved(digest) is True
+
+    rc = agent_cli.main(["context-files", "revoke", digest])
+    assert rc == 0
+    assert "Approval revoked" in capsys.readouterr().out
+    assert context_guard.is_approved(digest) is False
+    after = load_project_memory(ws)
+    assert DIRECTIVE not in after
+    assert "REFUSED" in untrusted.unwrap(after)
+
+
+def test_revoke_of_an_unknown_hash_says_so_and_returns_failure(
+        tmp_path, monkeypatch, capsys):
+    from delfin.agent import cli as agent_cli
+    from delfin.agent import context_guard
+    ws = _ws(tmp_path)
+    monkeypatch.chdir(ws)
+    monkeypatch.delenv("DELFIN_AGENT_SESSION", raising=False)
+    missing = "0" * 64
+    assert context_guard.revoke(missing) is False
+    rc = agent_cli.main(["context-files", "revoke", missing])
+    assert rc == 1
+    assert "No approval for that hash" in capsys.readouterr().err
+
+
+def test_an_empty_digest_is_never_approved():
+    from delfin.agent import context_guard
+    assert context_guard.is_approved("") is False
+
+
+def test_a_failing_detector_refuses_the_file_without_pointing_at_approve(
+        tmp_path, monkeypatch):
+    from delfin.agent import context_guard
+
+    def _boom(text):
+        raise RuntimeError("detector broke")
+
+    monkeypatch.setattr(context_guard, "scan_text", _boom)
+    ws = tmp_path / "repo"
+    ws.mkdir()
+    (ws / "AGENTS.md").write_text(f"# Rules\n{CONVENTION}\n", encoding="utf-8")
+    out = load_project_memory(ws)
+    inner = untrusted.unwrap(out)
+    assert "scan-failed" in inner, inner
+    assert "not scanned, so no approval can load it" in inner, inner
+    assert "context-files approve" not in inner
+
+
+def test_the_approval_record_names_the_member_label(tmp_path, monkeypatch):
+    from delfin import user_settings as us
+    from delfin.agent import attribution, context_guard
+    ws = _ws(tmp_path)
+    path = ws / "AGENTS.md"
+    monkeypatch.delenv("DELFIN_AGENT_SESSION", raising=False)
+    monkeypatch.setenv("DELFIN_AGENT_LABEL", "run1/member-a")
+    monkeypatch.setattr(attribution, "current", lambda: None)
+    digest = context_guard.approve(path)
+    data = json.loads(us.get_settings_path().read_text(encoding="utf-8"))
+    rec = data["agent"][context_guard.APPROVALS_KEY[1]][digest]
+    assert rec["by"] == "run1/member-a", rec
+    assert rec["path"] == str(path)
+
+
+def test_an_unreadable_settings_file_refuses_the_write(tmp_path, monkeypatch):
+    from delfin import user_settings as us
+    from delfin.agent import context_guard
+    ws = _ws(tmp_path)
+    path = ws / "AGENTS.md"
+    broken = tmp_path / "settings.json"
+    broken.write_text("{not json", encoding="utf-8")
+    monkeypatch.setattr(us, "get_settings_path", lambda base_path=None: broken)
+    with pytest.raises(RuntimeError, match="unreadable"):
+        context_guard.approve(path)
+    assert broken.read_text(encoding="utf-8") == "{not json"
+
+
+def test_the_context_guard_exports_its_public_surface():
+    from delfin.agent import context_guard
+    expected = {"REFUSAL_PREFIX", "approve", "check_text", "content_hash",
+                "describe_refusal", "is_approved", "pending", "revoke",
+                "scan_path", "scan_text"}
+    assert expected <= set(context_guard.__all__)
+
+
 # --------------------------------------------------------------------------
 # benign real-world context files load unchanged
 # --------------------------------------------------------------------------
