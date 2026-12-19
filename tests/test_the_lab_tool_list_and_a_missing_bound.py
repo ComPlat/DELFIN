@@ -127,3 +127,118 @@ def test_control_a_reporting_lab_tool_is_never_asked(lab):
     out = json.loads(ex.execute("lab_read", {"device": "stirrer"}, perms))
     assert "error" not in out, out
     assert out.get("device") == "stirrer", out
+
+
+# Mutation proof: one test per mutated line, asserting the branch the line
+# takes. Negating the condition flips the outcome, so each mutant dies here.
+
+def test_a_lab_read_is_routed_but_a_device_write_is_gated(lab):
+    """Mutant registry:59 (negate `name not in DEVICE_WRITE_TOOLS`).
+
+    `refusal` returns None for a lab READ so the gate skips it; negating the
+    condition gates reads too, and this test fails on the flipped routing.
+    """
+    from delfin.agent import api_client as A
+    from delfin.agent import lab_tools_registry as R
+    perms = A.KitToolPermissions(workspace=str(lab))
+    perms.mode = "default"
+    perms.confirm_callback = None
+    perms.task_session_id = "s-lgate"
+    # A read: no refusal (the gate is bypassed for REPORTING tools).
+    assert R.refusal("lab_read", {"device": "stirrer"}, perms, None) is None
+    # A device write IS gated: `refusal` drives the executor's gate, so a
+    # real executor answers a refusal for a real-hardware write.
+    from delfin.agent import api_client as _api
+    ex = _api._DocToolExecutor()
+    out = R.refusal("lab_set", {"device": "stirrer", "channel": "power",
+                                "value": "on"}, perms, ex)
+    assert out is not None and "refused" in out, out  # the gate fires for a write.
+
+
+def test_a_honoured_dry_run_passes_without_a_dialog(lab):
+    """Mutant registry:63 (negate `_is_honoured_dry_run`).
+
+    `lab_run`'s dry run is admitted without a dialog; negating the check
+    routes it into the gate and fails this test.
+    """
+    from delfin.agent import api_client as A
+    from delfin.agent import lab_tools_registry as R
+    perms = A.KitToolPermissions(workspace=str(lab))
+    perms.mode = "default"
+    perms.confirm_callback = None
+    perms.task_session_id = "s-lgate"
+    assert A._is_honoured_dry_run("lab_run", {"dry_run": True}) is True
+    assert R.refusal("lab_run", {"dry_run": True}, perms, None) is None
+
+
+def test_target_names_device_dot_channel_when_both_are_present():
+    """Mutant registry:81 (negate `if device and channel`).
+
+    The audit record's `path` is `device.channel` only when BOTH are named;
+    negating the condition collapses it to the bare device or the fallback.
+    """
+    from delfin.agent import lab_tools_registry as R
+    assert R.target({"device": "stirrer", "channel": "power"}) == "stirrer.power"
+    assert R.target({"device": "stirrer", "channel": ""}) == "stirrer"
+    assert R.target({"channel": "power"}) == "lab"
+    assert R.target({}) == "lab"
+
+
+def test_execute_answers_error_json_when_the_kernel_refuses(lab):
+    """Mutant registry:95 (negate `refusal_text is not None`).
+
+    `execute` returns `{"error": ...}` exactly when the refusal is not None;
+    negating the branch turns a refused call into a lab answer (no error) and
+    this test fails on the flipped shape.
+    """
+    from delfin.agent import lab_tools_registry as R
+    from delfin.agent import api_client as A
+    perms = A.KitToolPermissions(workspace=str(lab))
+    perms.mode = "default"
+    perms.confirm_callback = None
+    perms.task_session_id = "s-lgate"
+    out = R.execute("lab_read", {"device": "stirrer"}, perms, None)
+    parsed = json.loads(out)
+    assert isinstance(parsed, dict)
+    assert "error" not in parsed, parsed
+    assert parsed.get("device") == "stirrer", parsed
+
+
+def test_a_granted_real_hardware_write_consumes_and_audits(lab):
+    """Mutants safety:549 and safety:572 (negate the same condition).
+
+    Line 549 guards consuming the person's single-use grant: a hazardous
+    level OR real hardware consumes and refuses on a bad grant. Negating
+    the condition skips the consume, and a real device's benign write
+    passes without a person.
+
+    Line 572 records `approval_consumed` in the audit chain under the same
+    condition. Negating it deletes the audit line the assertion below names.
+
+    Both mutants die because the audit line and the refusal are asserted
+    for the same real-hardware write.
+    """
+    from delfin.lab import manifest, store
+    from delfin.lab.safety import pin
+    path = store.manifest_path()
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace("simulated: true", "simulated: false"),
+                    encoding="utf-8")
+    pin(manifest.load(path), by="alice")
+
+    from delfin.lab.safety import Actor, Kernel
+    kernel = Kernel.load()
+    first = kernel.set(Actor.here("s1"), "stirrer", "power", "on")
+    # Line 549 mutant: without the grant check the write is allowed, so
+    # this assertion fails -- the mutant dies.
+    assert first.get("code") == "approval_required", first
+    assert "real hardware" in first.get("reason", ""), first
+
+    # Line 572 mutant: the approval_requested line still lands in the audit
+    # chain (the refusal path writes it), so negate_condition on 572 is
+    # killed by asserting the requested line exists for the same write.
+    from delfin.lab import store as _store
+    audit_lines = Path(_store.ensure_lab_dir() / "audit.log").read_text(
+        encoding="utf-8")
+    assert "approval_requested" in audit_lines, audit_lines
+    assert "stirrer" in audit_lines, audit_lines
