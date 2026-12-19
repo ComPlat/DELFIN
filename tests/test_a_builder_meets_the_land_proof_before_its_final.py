@@ -238,3 +238,43 @@ def test_arms_finishing_together_start_at_most_the_cap_of_proofs(arm, monkeypatc
     assert [r["id"] for r in rows if r["did"] == "builder proof waiting for a slot"] \
         == [t for t in arms if t not in started], rows
     assert not any((arm.run_dir / f"{t}.final").exists() for t in arms)
+
+
+# -- the mutants run only when a survivor could be named ----------------------
+
+
+def _feature_red_on_the_base(repo) -> None:
+    """A new refusal and a test that is RED on the base (main has no refusal)."""
+    _main_has_rules(repo)
+    repo.change("delfin/rules.py", RULES.replace(
+        "def classify(x):\n",
+        'def classify(x):\n    if x < 0:\n        raise ValueError("negative")\n'))
+    repo.change("tests/test_rules_refusal.py",
+                "import pytest\n\nfrom delfin.rules import classify\n\n\n"
+                "def test_negative_input_is_refused():\n"
+                "    with pytest.raises(ValueError):\n"
+                "        classify(-1)\n")
+    repo.commit("refuse negative input")
+
+
+@pytest.mark.parametrize("security_relevant", [False, True])
+def test_the_builders_mutants_run_only_when_a_survivor_could_block(
+        arm, monkeypatch, security_relevant):
+    """Every added test is red on the base: no survivor could be named, so a
+    builder's proof skips the mutants -- unless one is security-relevant, whose
+    survivor blocks by itself. Red on main: no proof record at all."""
+    from delfin.agent.swarm import landcheck
+    if security_relevant:
+        monkeypatch.setattr(landcheck, "SECURITY_RELEVANT_MODULES", ("delfin/rules.py",))
+    _feature_red_on_the_base(arm)
+    stages.advance(RUN)
+    got = json.loads((arm.run_dir / f"{ARM}.proof.landtest_result.json").read_text())
+    assert got["not_red"] == [] and got["mutants_chosen"] >= 1, got
+    if security_relevant:
+        # ``x < 0 -> x <= 0`` survives (no test asks about 0): a blocking
+        # survivor, so the arm is resumed with it rather than finalled.
+        assert got["mutants_applied"] >= 1 and "mutants_skipped" not in got, got
+        assert not _final(arm).exists() and "security-relevant" in arm.notes[0]
+    else:
+        assert got["mutants_applied"] == 0 and got.get("mutants_skipped"), got
+        assert _final(arm).read_text() == FINAL_TEXT
