@@ -1,5 +1,5 @@
 ---
-domains: code
+domains: chemistry
 ---
 # Conformer search (GOAT / CREST)
 > Run a requested conformer or global-minimum search (ORCA GOAT, CREST) with the right charge, spin, solvent and topology, and report the ensemble with its degeneracies.
