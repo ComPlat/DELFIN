@@ -19,6 +19,7 @@ Extracted from ``landcheck`` (the size ratchet: that module may not grow).
 """
 from __future__ import annotations
 
+import json
 import tempfile
 import time
 from pathlib import Path
@@ -160,16 +161,57 @@ def cleanup(result: dict, wt) -> None:
         landcheck._remove_tree(d)
 
 
-def settle(result: dict, wt, base_sha: str) -> None:
-    """The not-red reasons from PR.md, then ``red_on_base`` / ``mutation_proof``."""
-    reasons = landcheck.not_red_reasons(wt, [n["test"] for n in result.get("not_red") or []])
+def settle(result: dict, wt, base_sha: str, *, run: str = "") -> None:
+    """The not-red reasons, then ``red_on_base`` / ``mutation_proof``.
+
+    A reason is read from the member's own ``scratch/PR.md`` and, failing
+    that, from a builder's proof record of the same run whose HEAD this branch
+    contains (:func:`recorded_reasons`): the arm that gave a reason before its
+    final does not depend on the lander copying the line by hand. The ones
+    used are kept in ``result["reasons"]``, which is what a builder's record
+    carries forward.
+    """
+    nodes = [n["test"] for n in result.get("not_red") or []]
+    reasons = {**recorded_reasons(run, wt, nodes), **landcheck.not_red_reasons(wt, nodes)}
     for node in result.get("not_red") or []:
         node["reason"] = reasons.get(node["test"], "")
+    result["reasons"] = {n: r for n, r in reasons.items() if r}
     from . import mutation_proof  # may stand in for "red on the base"
     try:
         mutation_proof.record(result, landcheck.added_lines(wt, base_sha))
     except Exception as exc:            # not judged is "missing", never a pass
         result["red_on_base"] = f"missing (not judged: {type(exc).__name__})"
+
+
+def recorded_reasons(run: str, wt, nodes) -> dict[str, str]:
+    """``{node: reason}`` from the builders' proof records of ``run``.
+
+    The one reader of a builder's recorded reasons. A record counts only when
+    its ``head`` is an ancestor of (or equal to) ``wt``'s HEAD -- the builder's
+    work is merged into this branch -- and only for the node ids asked about,
+    so a reason given for one test file never covers another.
+    """
+    if not (run and nodes):
+        return {}
+    try:
+        from . import wave
+        records = sorted(wave.run_dir(run).glob(
+            landcheck.RECORD_REL_TMPL.format(tid="*" + RECORD_SUFFIX)))
+    except Exception:
+        return {}
+    wanted, got = set(nodes), {}
+    for path in records:
+        try:
+            rec = json.loads(path.read_text())
+            head = str(rec.get("head") or "")
+            given = {n: str(r) for n, r in (rec.get("reasons") or {}).items()
+                     if n in wanted and n not in got and str(r).strip()}
+        except (OSError, ValueError, AttributeError):
+            continue
+        if given and head and landcheck._git(
+                ["merge-base", "--is-ancestor", head, "HEAD"], wt).returncode == 0:
+            got.update(given)
+    return got
 
 
 def fixable(result: dict) -> list[str]:
@@ -186,7 +228,7 @@ def fixable(result: dict) -> list[str]:
     for node in result.get("added_not_green_on_head") or []:
         out.append(f"your added test is not green on your branch merged with "
                    f"the base: {node}")
-    if result.get("red_on_base") == "missing":
+    if any(f.startswith("not red on the base") for f in out):
         for m in result.get("survived") or []:
             if not m.get("blocking"):
                 out.append(f"a mutant survived: {m['file']}:{m['line']} {m['kind']} "
@@ -250,7 +292,7 @@ def measure(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
     finally:
         cleanup(result, wt)
     if result["added_tests"]:
-        settle(result, wt, base_sha)
+        settle(result, wt, base_sha, run=run)
         result["fixable"] = fixable(result)
         result["unmeasured"] = unmeasured(result)
     elif result.get("not_measured"):
