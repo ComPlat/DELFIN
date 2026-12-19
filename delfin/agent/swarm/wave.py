@@ -55,6 +55,7 @@ from typing import Any, Iterable
 
 from ..child_reap import reap as _reap_children, remember as _keep_child
 from . import gitrefs
+from .person_holds import proof_held_in, waiting_on_a_stop  # noqa: F401
 
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._-]{0,63}(\.final)?$")
@@ -572,25 +573,19 @@ def moved_dependencies(task: dict) -> list[str]:
     return out
 
 
-def waiting_on_a_stop(task: dict) -> list[str]:
-    """The refs in ``after`` that a person stopped, so the gate can say why
-    it is holding instead of leaving the stage looking forgotten."""
-    out = []
-    for ref in task.get("after") or []:
-        run, _, tid = ref.partition("/")
-        if not tid.endswith(".final") and stopped_by_a_person(run, tid):
-            out.append(ref)
-    return out
 
 
 def ready(task: dict, now: float | None = None) -> bool:
     """All of ``after`` ended -- or at least ``after_min`` of them, and the
     first of those ended ``after_wait_s`` ago. A ref a person stopped never
     counts towards either: ``after_min`` is a way to start before everything
-    ended, not a way to start on a stop."""
+    ended, not a way to start on a stop. A builder held on its proof in a run
+    ``after`` names holds the start until a person lifts it (person_holds)."""
     refs = task.get("after") or []
     if not refs:
         return True
+    if proof_held_in(refs):
+        return False
     done = [r for r in refs if ended(r)]
     if done:
         moved_dependencies({"after": done})
@@ -696,7 +691,7 @@ def caps_room(provider: str, cfg: dict | None = None,
 #: (``resume``'s and ``_launch_resume``'s unlink). One tuple, so the two
 #: places that clear them and ``wave.status`` cannot disagree about the set.
 HOLD_MARKERS = ("endpoint_failed", "no_deliverable", "dirty", "start_failed",
-                "undelivered")
+                "undelivered", "proof_held")
 
 
 def _resume_queue_path() -> Path:
@@ -2084,7 +2079,8 @@ def status(run: str) -> dict:
         tid = t["id"]
         a = st["agents"].get(tid)
         d = run_dir(run)
-        marks = [m for m in ("asked", "realrun", "final") if (d / f"{tid}.{m}").exists()]
+        marks = [m for m in ("asked", "realrun", "final", "proof_held")
+                 if (d / f"{tid}.{m}").exists()]
         # A held-dirty member is shown as one: its row carries the marker that
         # says why it is not final (state ``dirty``, below), so a person
         # reading ``wave status`` sees the member the stage held rather than

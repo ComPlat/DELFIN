@@ -140,20 +140,24 @@ def test_a_clean_builder_finals_unchanged_on_a_measured_proof(arm):
     assert got["fixable"] == [] and got["mutants_applied"] >= 3, got
 
 
-def test_the_round_cap_writes_the_final_held_with_the_reason(arm):
+def test_the_round_cap_holds_the_arm_for_a_person_with_the_reason(arm):
     """An arm that never fixes its test is resumed three times (the lander's
-    own cap), then marked final HELD with the reason: nothing loops."""
+    own cap), then HELD for a person -- never final, never resumed again by
+    the stage: the marker and the event say why."""
     _split(arm, PINS.replace('    assert classify(10) == "big"\n', ""))
+    rows = []
     for _ in range(6):
-        stages.advance(RUN)
-        if _final(arm).exists():
-            break
+        rows = stages.advance(RUN)
     assert len(arm.notes) == 3, len(arm.notes)
-    text = _final(arm).read_text()
-    assert text.startswith(FINAL_TEXT) and "held: " in text, text
-    assert "survived" in text, text
-    assert (arm.run_dir / f"{ARM}.proof_held").exists()
-    assert "builder_proof_held" in _events(arm)
+    assert not _final(arm).exists()
+    assert [r["did"] for r in rows if r["id"] == ARM] == ["held for a person"], rows
+    held = (arm.run_dir / f"{ARM}.proof_held").read_text()
+    assert "after 3 round(s)" in held and "survived" in held, held
+    assert _events(arm).count("builder_proof_held") == 1
+    from delfin.agent.swarm import guard
+    state = json.loads((arm.run_dir / "state.json").read_text())
+    (arm.run_dir / "state.json").write_text(json.dumps({**state, "driven": True}))
+    assert [f["kind"] for f in guard.find_stalls() if f["id"] == ARM] == ["held"]
 
 
 # -- a builder cannot excuse itself -------------------------------------------
@@ -191,17 +195,40 @@ def test_an_arm_with_a_reason_line_for_its_green_on_base_test_is_still_resumed(a
     assert len(arm.notes) == 1 and FEATURE_NODE in arm.notes[0], arm.notes
 
 
-def test_an_arm_that_says_blocked_goes_final_held_with_its_reason(arm):
-    """The way out of a proof it cannot meet is BLOCKED, for a person: a held
-    final carrying the member's sentence, never a pass and never a resume."""
+def test_an_arm_that_says_blocked_is_shown_held_for_a_person(arm):
+    """The way out of a proof it cannot meet is BLOCKED: no final, no resume,
+    and the tick's stall reader and ``wave status`` both name the arm as held
+    for a person -- the hold mechanism every other stage hold uses."""
+    from delfin.agent.swarm import guard
     _feature_green_on_the_base(arm)
     _report(arm, "the base already answers every input this test can give\n",
             "scratch/BLOCKED.md")
+    state = json.loads((arm.run_dir / "state.json").read_text())
+    (arm.run_dir / "state.json").write_text(json.dumps({**state, "driven": True}))
     stages.advance(RUN)
-    assert arm.notes == []
-    text = _final(arm).read_text()
-    assert "held: BLOCKED by the member (the base already answers" in text, text
-    assert (arm.run_dir / f"{ARM}.proof_held").exists()
+    assert arm.notes == [] and not _final(arm).exists()
+    held = (arm.run_dir / f"{ARM}.proof_held").read_text()
+    assert "BLOCKED by the member (the base already answers" in held, held
+    stalls = [f for f in guard.find_stalls() if f["id"] == ARM]
+    assert [f["kind"] for f in stalls] == ["held"], stalls
+    assert "builder_proof_blocked" in stalls[0]["why"], stalls
+    row = next(m for m in wave.status(RUN)["members"] if m["id"] == ARM)
+    assert "proof_held" in row["marks"], row
+
+
+def test_the_lander_does_not_start_while_an_arm_is_held_on_its_proof(arm):
+    """While an arm of the run is held on its proof, a lander whose integrator
+    is final still does not start; a person's resume lifts the hold (the
+    marker is a ``wave.HOLD_MARKERS`` name) and the lander may start."""
+    _feature_green_on_the_base(arm)
+    _report(arm, "cannot be met\n", "scratch/BLOCKED.md")
+    stages.advance(RUN)
+    (arm.run_dir / "p1-int.final").write_text("after its real run\n")
+    lander = {"id": "zz-land", "after": [f"{RUN}/p1-int.final"]}
+    assert wave.ready(lander) is False
+    assert "proof_held" in wave.HOLD_MARKERS
+    (arm.run_dir / f"{ARM}.proof_held").unlink()     # what a person's resume does
+    assert wave.ready(lander) is True
 
 
 # -- builder proofs share the land duties' cap -------------------------------
