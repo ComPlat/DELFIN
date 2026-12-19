@@ -30,6 +30,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 __all__ = [
     "MODES",
     "CONFIGS",
+    "best_config",
+    "resolve_config",
     "config_env",
     "xyz_frames",
     "judge_xyz",
@@ -42,7 +44,10 @@ MODES: Tuple[str, ...] = ("full", "coverage")
 #: ``default`` is the judge as installed -- the same as ``delfin weddell`` on
 #: the command line in this environment. ``paper_2026`` adds the judge
 #: switches of the MANTA/WEDDELL paper (delfin/weddell/configs/paper_2026.env).
-CONFIGS: Tuple[str, ...] = ("default", "paper_2026")
+#: ``best_2026_12`` is ``paper_2026`` plus the checks after the paper measured
+#: better than it (delfin/weddell/configs/best_2026_12.env).
+#: ``best`` is whichever of them :func:`best_config` names.
+CONFIGS: Tuple[str, ...] = ("best", "default", "paper_2026", "best_2026_12")
 #: Seconds one child run may take before it is stopped.
 DEFAULT_TIMEOUT = 600
 
@@ -62,26 +67,65 @@ _NO_SMILES_COVERAGE = ("no SMILES given: without the SMILES there is no "
                        "isomers are counted")
 
 
-def _paper_env_file() -> Path:
+def _config_env_file(name: str) -> Path:
+    """The shipped ``configs/<name>.env`` of a named judge configuration."""
     import delfin.weddell as _weddell
-    return Path(_weddell.__file__).resolve().parent / "configs" / "paper_2026.env"
+    return Path(_weddell.__file__).resolve().parent / "configs" / f"{name}.env"
 
 
-def config_env(config: str = "default") -> Dict[str, str]:
-    """The environment a judge configuration adds to the child, as a dict.
+def best_config() -> str:
+    """The best judge configuration DELFIN ships -- the ONE place that names it.
 
-    ``default`` adds nothing. ``paper_2026`` reads the shipped
-    ``configs/paper_2026.env`` (``NAME=VALUE`` lines; comments and empty
-    values are skipped). An unknown name raises ``ValueError``.
+    Every entry point that promises "the best WEDDELL" reads it here: the
+    dashboard's WEDDELL CHECK and SORT FRAMES, and the agent's ``weddell_judge``
+    tool by default (``config="best"``). ``delfin weddell`` on the command line
+    keeps the judge as installed.
+
+    Today it is ``best_2026_12``: the judge the MANTA/WEDDELL paper validated
+    (``paper_2026``) plus the two checks after the paper that were measured
+    better than it on crystal structures and built frames -- the polyhedron of a
+    four-coordinate d8/d10 centre against its d-electron count
+    (``WEDDELL2_DCOUNT_POLY``) and methyl groups read from the SMILES graph
+    (``WEDDELL_METHYL_BY_GRAPH``). ``default`` leaves most of its checks off,
+    only so that an unconfigured run stays byte-identical to the historical
+    defaults; on the shipped examples ``paper_2026`` finds defects ``default``
+    misses (a thiolate linear at the metal, H atoms 1.97 A from a non-bonded Se).
+
+    RULE: a configuration -- including an optional check added after the paper
+    (``WEDDELL2_*``, off by default) -- enters here only after it has been
+    MEASURED better than the one it replaces (no more false alarms on the crystal
+    structures, more real defects found), and then by changing this definition
+    alone: no widget, no tool default and no test of an entry point has to
+    follow. tests/test_weddell_judges_any_structure.py pins that.
+    """
+    return "best_2026_12"
+
+
+def resolve_config(config: Optional[str] = "default") -> str:
+    """The configuration *config* names: ``best`` is :func:`best_config`'s.
+
+    An unknown name raises ``ValueError``.
     """
     name = str(config or "default").strip()
     if name not in CONFIGS:
         raise ValueError(f"unknown judge configuration {config!r}; "
                          f"choose one of {', '.join(CONFIGS)}")
+    return best_config() if name == "best" else name
+
+
+def config_env(config: str = "default") -> Dict[str, str]:
+    """The environment a judge configuration adds to the child, as a dict.
+
+    ``default`` adds nothing. Every other name reads the shipped
+    ``configs/<name>.env`` (``NAME=VALUE`` lines; comments and empty
+    values are skipped). ``best`` is the one :func:`best_config` names. An
+    unknown name raises ``ValueError``.
+    """
+    name = resolve_config(config)
     if name == "default":
         return {}
     out: Dict[str, str] = {}
-    for raw in _paper_env_file().read_text(encoding="utf-8").splitlines():
+    for raw in _config_env_file(name).read_text(encoding="utf-8").splitlines():
         line = raw.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
@@ -241,6 +285,16 @@ def _judge_child_env(config: str) -> Dict[str, str]:
     return env
 
 
+def _crystal_tables_used(env: Dict[str, str]) -> Dict[str, Any]:
+    """The crystal-derived tables the judge child reads (its environment ``env``):
+    shipped COD, the crystal-tables folder or a variable (docs/crystal_tables.md)."""
+    try:
+        from delfin.crystaltables import tables_provenance
+        return tables_provenance(dict(env))
+    except Exception as exc:  # noqa: BLE001 - the record never stops a reading
+        return {"error": f"{type(exc).__name__}: {exc}"}
+
+
 def _run_judge_child(request: Dict[str, Any], env: Dict[str, str],
                      timeout: Optional[float]) -> Tuple[List[Dict[str, Any]], Optional[str]]:
     """Run :func:`_child_main` in a fresh process group; ``(answers, error)``."""
@@ -286,10 +340,13 @@ def judge_xyz(xyz_text: str, smiles: Optional[str] = None, *, mode: str = "full"
         record["error"] = f"unknown mode {mode!r}; choose one of {', '.join(MODES)}"
         return record
     try:
+        # The record names the configuration that ran, not "best".
+        record["config"] = config = resolve_config(config)
         env = _judge_child_env(config)
     except (ValueError, OSError) as exc:
         record["error"] = str(exc)
         return record
+    record["crystal_tables"] = _crystal_tables_used(env)
     parsed = xyz_frames(xyz_text)
     record["n_frames"] = len(parsed)
     if not parsed:
