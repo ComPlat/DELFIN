@@ -296,3 +296,16 @@ def test_a_space_inside_a_string_is_ordinary_text_not_a_control_char():
     parsed = T.parse_arguments('{"path": "a\tb"}')
     assert parsed.ok and parsed.value == {"path": "a\tb"}, parsed
     assert parsed.repairs == ["control character escaped"], parsed.repairs
+
+
+def test_closing_a_bracket_that_is_open_is_not_a_cut():
+    """``if stack:`` guards the closing-bracket branch. A complete object must
+    parse with NO repair recorded -- the negated guard treats every closing
+    bracket as a cut and appends a phantom `closing brackets added after the
+    cut` repair (and mis-handles a nested object)."""
+    parsed = T.parse_arguments('{"a": 1}')
+    assert parsed.ok and parsed.value == {"a": 1}, parsed
+    assert parsed.repairs == [], parsed.repairs
+    parsed = T.parse_arguments('{"a": {"b": 1}}')
+    assert parsed.ok and parsed.value == {"a": {"b": 1}}, parsed
+    assert parsed.repairs == [], parsed.repairs
