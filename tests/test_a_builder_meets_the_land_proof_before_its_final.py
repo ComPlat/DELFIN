@@ -156,14 +156,13 @@ def test_the_round_cap_writes_the_final_held_with_the_reason(arm):
     assert "builder_proof_held" in _events(arm)
 
 
-# -- a builder's reason reaches the land check without a hand copy -----------
+# -- a builder cannot excuse itself -------------------------------------------
 
-NODE = "tests/test_rules_feature.py::test_small_numbers_are_small"
+FEATURE_NODE = "tests/test_rules_feature.py::test_small_numbers_are_small"
 
 
 def _feature_green_on_the_base(repo) -> None:
-    """A new refusal tested only with what main already answers: green on the
-    base, its mutants survive -- not red, unless a reason is given."""
+    """A new refusal tested only with what main already answers."""
     _main_has_rules(repo)
     repo.change("delfin/rules.py", RULES.replace(
         "def classify(x):\n",
@@ -175,48 +174,31 @@ def _feature_green_on_the_base(repo) -> None:
     repo.commit("refuse negative input")
 
 
-def _not_red_at_land(repo) -> list[str]:
-    from delfin.agent.swarm import landcheck
-    got = landcheck.run(repo.wt, repo.base, run=RUN, tid="zz-land",
-                        caged_pytest=_real_pytest, cage=(True, ""))
-    return [f for f in got["findings"] if f.startswith(f"not red on the base: {NODE}")]
+def _report(repo, text: str, rel: str = "scratch/PR.md") -> None:
+    path = repo.wt / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
 
 
-@pytest.mark.parametrize("arm_gives_a_reason", [True, False])
-def test_an_arms_recorded_reason_reaches_the_land_check_without_a_hand_copy(
-        arm, arm_gives_a_reason):
-    """The arm writes the reason in ITS PR.md and its proof passes on it; the
-    lander's PR.md (the same worktree, rewritten) does not repeat it. The land
-    check reads the arm's proof record and does not block. With no reason
-    anywhere it still blocks. Red on main: no record and no reader, so the
-    land check blocks in both cases."""
+def test_an_arm_with_a_reason_line_for_its_green_on_base_test_is_still_resumed(arm):
+    """The arm's own PR.md names the test with a reason: the land check's
+    rule for the LANDER would accept it, the builder's proof does not. Red on
+    the reason-reading proof: the line cleared it and the arm went final."""
     _feature_green_on_the_base(arm)
-    pr = arm.wt / "scratch" / "PR.md"
-    pr.parent.mkdir(parents=True, exist_ok=True)
-    pr.write_text(f"- {NODE}: pins the small branch main already answers\n"
-                  if arm_gives_a_reason else "arm report\n")
+    _report(arm, f"- {FEATURE_NODE}: pins the small branch main already answers\n")
     stages.advance(RUN)
-    assert _final(arm).exists() is arm_gives_a_reason, arm.notes
-    pr.write_text("lander report: bundles p1\n")
-    blocked = _not_red_at_land(arm)
-    assert bool(blocked) is not arm_gives_a_reason, blocked
+    assert not _final(arm).exists()
+    assert len(arm.notes) == 1 and FEATURE_NODE in arm.notes[0], arm.notes
 
 
-def test_a_recorded_reason_from_a_builder_not_in_the_bundle_does_not_unblock(arm):
-    """A proof record whose builder HEAD the bundle does NOT contain carries a
-    reason for the very test id: the land check must still block, because
-    that builder's work (and its reason) is not what lands."""
-    from test_the_harness_runs_the_landers_self_check import _git
-
-    from delfin.agent.swarm import landcheck
+def test_an_arm_that_says_blocked_goes_final_held_with_its_reason(arm):
+    """The way out of a proof it cannot meet is BLOCKED, for a person: a held
+    final carrying the member's sentence, never a pass and never a resume."""
     _feature_green_on_the_base(arm)
-    _git("checkout", "-q", "-b", "elsewhere", "origin/main", cwd=arm.wt)
-    arm.change("delfin/other.py", "OTHER = 1\n")
-    other = arm.commit("a builder's branch the bundle never merged")
-    _git("checkout", "-q", "bundle", cwd=arm.wt)
-    landcheck.write_record(RUN, "p9-a1.proof", {
-        "head": other, "reasons": {NODE: "pins the small branch main already answers"}})
-    pr = arm.wt / "scratch" / "PR.md"
-    pr.parent.mkdir(parents=True, exist_ok=True)
-    pr.write_text("lander report: bundles p1\n")
-    assert _not_red_at_land(arm), "a reason from an unmerged builder unblocked the land"
+    _report(arm, "the base already answers every input this test can give\n",
+            "scratch/BLOCKED.md")
+    stages.advance(RUN)
+    assert arm.notes == []
+    text = _final(arm).read_text()
+    assert "held: BLOCKED by the member (the base already answers" in text, text
+    assert (arm.run_dir / f"{ARM}.proof_held").exists()
