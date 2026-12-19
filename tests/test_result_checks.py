@@ -47,19 +47,60 @@ def _stub(tmp_path: Path, name: str, out_body: str,
     return d
 
 
+_FREQ_BLOCK = ("                           --------------------\n"
+               "                           VIBRATIONAL FREQUENCIES\n"
+               "                           --------------------\n"
+               "\n"
+               "  6:    1600.00 cm**-1\n"
+               "\n")
+
+_UHF_BLOCK = ("----------------------\n"
+              " UHF SPIN CONTAMINATION\n"
+              "----------------------\n\n"
+              "Expectation value of <S**2>     :     2.007206\n"
+              "Ideal value S*(S+1) for S=1.0   :     2.000000\n"
+              "Deviation                       :     0.007206\n\n")
+
+
+def _synthetic_minimum(tmp_path: Path) -> Path:
+    """A synthetic converged Opt+Freq minimum -- no private store needed."""
+    body = ("SCF CONVERGED AFTER  8 ITERATIONS\n"
+            "THE OPTIMIZATION HAS CONVERGED\n"
+            "FINAL SINGLE POINT ENERGY       -76.321269021507\n"
+            + _FREQ_BLOCK
+            + "****ORCA TERMINATED NORMALLY****\n")
+    return _stub(tmp_path, "h2o_optfreq", body,
+                 inp_text="! B3LYP\n* xyz 0 1\nO 0 0 0\nH 0 0 1\nH 0 1 0\n*\n")
+
+
+def _synthetic_open_shell_triplet(tmp_path: Path) -> Path:
+    """A synthetic unrestricted triplet with a stated <S**2> deviation."""
+    body = ("SCF CONVERGED AFTER  8 ITERATIONS\n"
+            "FINAL SINGLE POINT ENERGY       -150.051820514846\n"
+            + _UHF_BLOCK
+            + "****ORCA TERMINATED NORMALLY****\n")
+    return _stub(tmp_path, "o2_triplet", body,
+                 inp_text="! B3LYP\n* xyz 0 3\nO 0 0 0\nO 0 0 1.2\n*\n")
+
+
 # ---------------------------------------------------------------------------
 # job-type consistency
 # ---------------------------------------------------------------------------
 
 def test_minimum_with_zero_imaginary_modes_passes(tmp_path):
-    d = _copy_fixture("h2o_optfreq", tmp_path)
+    d = _synthetic_minimum(tmp_path)
     report = check_run(d, "h2o_optfreq", job_type="minimum",
                        reported={"e_tot": {"value": -76.321269021507,
-                                           "source": str(d / "out")}})
+                                           "source": str(d / "h2o_optfreq.out"),
+                                           "unit": "Eh"}})
     assert report["ok"] is True
     job = report["job_type"]
     assert job["imag_freq_count"] == 0
     assert job["consistent"] is True
+    # The report now also states that the frequency block was really there
+    # and that the reported value was found in the cited file.
+    assert job["frequencies_stated"] is True
+    assert report["traceability"]["e_tot"]["verified"] is True
 
 
 def test_missing_scf_marker_is_reported(tmp_path):
@@ -172,13 +213,14 @@ def test_minimum_with_an_imaginary_mode_is_rejected(tmp_path):
 # ---------------------------------------------------------------------------
 
 def test_uks_s2_deviation_within_bound_passes(tmp_path):
-    d = _copy_fixture("o2_triplet", tmp_path)
+    d = _synthetic_open_shell_triplet(tmp_path)
     report = check_run(d, "o2_triplet", job_type="sp",
                        s2_bound=0.05,
                        reported={"e_tot": {"value": -150.051820514846,
-                                           "source": str(d / "out")}})
+                                           "source": str(d / "o2_triplet.out")}})
     spin = report["spin"]
     assert spin["multiplicity"] == 3
+    assert spin["mult_provenance"] == "inp"
     assert spin["s2_deviation"] == pytest.approx(0.007206, abs=1e-5)
     assert spin["within_bound"] is True
     assert report["ok"] is True
@@ -322,13 +364,17 @@ def test_value_without_source_is_not_computed(tmp_path):
 
 
 def test_value_with_source_is_computed(tmp_path):
-    d = _copy_fixture("h2o_optfreq", tmp_path)
+    d = _synthetic_minimum(tmp_path)
     report = check_run(
         d, "h2o_optfreq", job_type="minimum",
         reported={"e_tot": {"value": -76.321269021507,
-                            "source": str(d / "out")}},
+                            "source": str(d / "h2o_optfreq.out"),
+                            "unit": "Eh"}},
     )
     assert report["traceability"]["e_tot"]["not_computed"] is False
+    # Since traceability now verifies the value against the cited file, a
+    # real source that really contains the number is "verified".
+    assert report["traceability"]["e_tot"]["verdict"] == "verified"
     assert report["ok"] is True
 
 
@@ -344,26 +390,29 @@ def test_reported_missing_totally_is_not_computed(tmp_path):
 # ---------------------------------------------------------------------------
 
 def test_value_within_reference_tolerance_passes(tmp_path):
-    d = _copy_fixture("h2o_optfreq", tmp_path)
+    d = _synthetic_minimum(tmp_path)
     report = check_run(
         d, "h2o_optfreq", job_type="minimum",
-        reported={"e_tot": {"value": -76.321269021507, "source": str(d / "out")}},
+        reported={"e_tot": {"value": -76.321269021507,
+                            "source": str(d / "h2o_optfreq.out")}},
         references={"e_tot": {"expected": -76.321269021507, "tolerance": 1e-6}},
     )
     plaus = report["plausibility"]["e_tot"]
     assert plaus["within_tolerance"] is True
+    assert report["traceability"]["e_tot"]["verdict"] == "verified"
     assert report["ok"] is True
 
 
 def test_value_outside_reference_tolerance_fails(tmp_path):
-    d = _copy_fixture("h2o_optfreq", tmp_path)
+    d = _synthetic_minimum(tmp_path)
     report = check_run(
         d, "h2o_optfreq", job_type="minimum",
-        reported={"e_tot": {"value": -76.0, "source": str(d / "out")}},
+        reported={"e_tot": {"value": -76.0, "source": str(d / "h2o_optfreq.out")}},
         references={"e_tot": {"expected": -76.321269021507, "tolerance": 1e-6}},
     )
     plaus = report["plausibility"]["e_tot"]
     assert plaus["within_tolerance"] is False
+    assert report["traceability"]["e_tot"]["verdict"] == "unverified"
     assert not report["ok"]
 
 

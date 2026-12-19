@@ -305,9 +305,15 @@ def tool_result_checks(work_dir: str, base_name: str, job_type: str,
         job_type: what the job is claimed to be: "minimum", "ts", "sp"
             or "other".
         reported: optional JSON object ``{label: {"value": n,
-            "source": path}}`` — the numbers the answer reports and the
-            output file each was read from. A value with no source is
-            flagged "not_computed".
+            "source": path, "unit": "Eh"}}`` — the numbers the answer
+            reports, the output file each was read from, and optionally
+            its unit (Eh/eV/kcal per mol/cm**-1/Angstrom/Debye). A value
+            with no source is flagged "not_computed"; a value whose cited
+            source is missing, or that does not appear in it, fails
+            traceability. A unit-less value is tried against every
+            quantity the run computes and is "verified" when one of them
+            holds it; when the run computes none of them its entry is
+            reported "unverified" and the overall verdict is unchanged.
         s2_bound: for an unrestricted run (UKS), the largest acceptable
             ``<S**2>`` deviation.
         references: optional JSON object ``{label: {"expected": n,
@@ -316,9 +322,15 @@ def tool_result_checks(work_dir: str, base_name: str, job_type: str,
             "DLPNO-CCSD(T)" run must report a T1 diagnostic.
 
     Returns: the checker's JSON report: "ok" (bool, the overall
-    verdict), "convergence", "job_type", "spin", "t1_diagnostic",
-    "traceability", "plausibility", and "checks" (one entry per check
-    with check/passed/detail). Missing values are null, never an error.
+    verdict), "convergence" (including "terminated_normally", which is
+    now a hard check), "job_type" (including "frequencies_stated"; a
+    minimum/TS claim on an output with no frequency block is
+    "untested"), "spin" (including "mult_provenance": "inp" |
+    "output" | "unverified"), "t1_diagnostic", "traceability" (each
+    entry carries "not_computed", "verified" and "verdict"),
+    "plausibility", and "checks" (one entry per check with
+    check/passed/detail, plus "untested": true where the item could not
+    be verified). Missing values are null, never an error.
     """
     import json as _json
 
