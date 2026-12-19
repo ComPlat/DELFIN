@@ -185,7 +185,7 @@ def test_the_fixer_gets_a_subset_and_says_which():
 def test_the_rules_are_data_a_brief_can_pick_a_subset_from():
     """Twelve rules, keyed, each naming what its absence cost. Fails if a rule
     is welded into the lander's prose (then the fixer cannot carry it)."""
-    keys = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"]
+    keys = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M"]
     assert list(compose.LANDING_RULES) == keys
     assert tuple(compose.LANDER_RULES) == tuple(keys)
     for key, text in compose.LANDING_RULES.items():
@@ -265,7 +265,7 @@ def test_the_composed_shape_is_still_the_shape_every_wave_had():
                                             lander=_M["ds"], reviewer=_M["glm"], fixer=_M["ds"])]
     assert ids == ["p1-a1", "p1-a2", "p1-int", "p2-a1", "p2-a2", "p2-int", "zz-land",
                    "zz-rev-behaviour", "zz-rev-tests", "zz-rev-safety", "zz-rev-claims",
-                   "zz-fix"]
+                   "zz-rev-adversary", "zz-fix"]
     with pytest.raises(Exception, match="not independent"):
         compose.compose("w", list(_PK), arms=[_M["ds"]], integrator=_M["ds"],
                         lander=_M["ds"], reviewer=_M["ds"], fixer=_M["ds"])
