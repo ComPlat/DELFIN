@@ -130,7 +130,7 @@ def _install_fakes(fixture: str) -> None:
         Path(out).write_text(f"FINAL SINGLE POINT ENERGY {energy:.10f}\n", encoding="utf-8")
         return True
 
-    def fake_screen(block, *, charge=0, uhf=0, method="gfn2", solvent=""):
+    def fake_screen(block, *, charge=0, uhf=0, method="gfn2", solvent="", **_kw):
         return _fake_energy(f"{block}|{charge}|{uhf}|{method}|{solvent}", 0.0, 30.0)
 
     def no_manager():
