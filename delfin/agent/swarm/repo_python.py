@@ -131,18 +131,19 @@ def env_prefixes(name: str, environ: Optional[Mapping[str, str]] = None) -> list
 def interpreter(prefix: Any) -> str:
     """The runnable interpreter under environment prefix *prefix*, or "".
 
-    ``bin/python`` first, then ``bin/python3``; a candidate must be a file and
-    carry an execute bit (a half-installed environment leaves the name in
-    place without a program behind it, and handing that path to a caller
-    turns its clean fallback into a launch failure).
+    Only ``bin/python``: conda and mamba environments always carry that name,
+    and accepting ``python3`` too would resolve a plain venv (which has only
+    ``python3``) as if it were a configured environment. A candidate must be a
+    file AND carry an execute bit -- a half-installed environment leaves the
+    name in place without a program behind it, and handing that path to a
+    caller turns its clean fallback into a launch failure.
     """
-    for name in ("python", "python3"):
-        cand = Path(str(prefix)) / "bin" / name
-        try:
-            if cand.is_file() and os.access(str(cand), os.X_OK):
-                return str(cand)
-        except OSError:
-            continue
+    cand = Path(str(prefix)) / "bin" / "python"
+    try:
+        if cand.is_file() and os.access(str(cand), os.X_OK):
+            return str(cand)
+    except OSError:
+        pass
     return ""
 
 
