@@ -63,6 +63,28 @@ def _add_recall_parser(wsub) -> None:
                         "--check, the same opt-in as the one-shot scorer")
 
 
+def _add_approve_parser(wsub) -> None:
+    """The ``wave approve`` verb: one subparser, kept out of
+    configure_parser so the parser table stays inside its size budget (the
+    pattern of _add_recall_parser)."""
+    w = wsub.add_parser(
+        "approve",
+        help="Approve a STAGED rework wave at a terminal; it starts nothing "
+             "until a person does this",
+        description="delfin/agent/swarm/approval.py: the tick composes and "
+                    "STAGES a rework wave from a review record and never "
+                    "starts it. This command writes the person's approval "
+                    "under <waves_root>/.operator/approvals/ (outside every "
+                    "member tree, 0600), bound to the staged tasks.json by "
+                    "sha256 -- a task file edited afterwards is refused as "
+                    "stale -- then starts the wave it approved. It refuses "
+                    "without a terminal: the terminal is the person.")
+    w.add_argument("target", help="The PR number, or the run name (rework-<pr>)")
+    w.add_argument("--repo", default="",
+                   help="Repository to start the wave in "
+                        "(default: the one recorded when it was staged)")
+
+
 def configure_parser(
         parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     """Give *parser* the swarm subcommands and route it to :func:`run_args`.
@@ -322,6 +344,7 @@ def configure_parser(
     w.add_argument("--calibrate-pair", nargs="*", metavar="MODEL", default=None,
                    help="Score reviewer pairs from stored rows (default: every pair)")
     _add_recall_parser(wsub)
+    _add_approve_parser(wsub)
     w = wsub.add_parser("land-test",
                         help="Run the lander's test duty: the tests that consume "
                              "the change, branch and base, compared test by test")
@@ -341,7 +364,7 @@ def configure_parser(
     lc.add_argument("--worktree", required=True)
     lc.add_argument("--base", default="origin/main")
     w = wsub.add_parser("rework",
-                        help="Compose and start the rework wave a review verdict "
+                        help="Compose and STAGE the rework wave a review verdict "
                              "asks for (the operator's recipe, as code)",
                         description="delfin/agent/swarm/rework.py: at most 4 findings "
                                     "per package grouped by file, base = origin/<the "
@@ -492,13 +515,29 @@ def _cmd_wave(args: argparse.Namespace) -> int:
             if args.dry_run:
                 out = rework.compose_from_record(run, rec, repo=args.repo)
             else:
-                out = rework.start_from_record(run, rec, repo=args.repo)
+                out = rework.stage_from_record(run, rec, repo=args.repo)
         except (rework.RecordError, _wave.WaveError) as exc:
             # A wave this recipe will not compose is answered, never a
             # traceback: the refusal names the setting or the record a person
             # has to change, and that text is the whole point of it.
             print(json.dumps({"error": str(exc)}, indent=1))
             return 1
+        print(json.dumps(out, indent=1, default=str))
+        return 0
+    if verb == "approve":
+        from .swarm import approval
+        from .swarm import rework
+        from .swarm import wave as _wave
+        run = ""
+        try:
+            run = (args.target if str(args.target).startswith("rework-")
+                   else rework._rework_run(args.target))
+            rec = approval.approve(run)      # refuses without a terminal
+            out = rework.start_approved(run, repo=args.repo or None)
+        except (approval.ApprovalError, rework.RecordError, _wave.WaveError) as exc:
+            print(json.dumps({"error": str(exc)}, indent=1))
+            return 1
+        out["approval"] = rec["record"]
         print(json.dumps(out, indent=1, default=str))
         return 0
     if verb == "review-record":
