@@ -2082,10 +2082,7 @@ def _main_can_change(got: dict) -> bool:
         and "changes nothing beyond its base" not in said
 
 
-def _duties_in_flight(run: str) -> int:
-    """Land duties running now, in every run of this swarm."""
-    root = wave.run_dir(run).parent
-    return sum(1 for f in root.glob("*/*.landtest_running") if _in_flight_pid(f))
+_duties_in_flight = builder_proof.duties_in_flight
 
 
 def _remeasure_due(run: str, tid: str, wt: Path, got: dict) -> bool:
@@ -2122,12 +2119,7 @@ def _remeasure_due(run: str, tid: str, wt: Path, got: dict) -> bool:
     log = d / f"{tid}.landtest_remeasured"
     if (log.read_text().split() if log.exists() else []).count(head) >= MAX_RESUMES:
         return False
-    from . import land
-    try:
-        cap = int(land._swarm_settings().get("land_check_max_parallel") or 8)
-    except (TypeError, ValueError):
-        cap = 8
-    return _duties_in_flight(run) < max(1, cap)
+    return _duties_in_flight(run) < builder_proof.duty_cap()
 
 
 def _self_check_hold(run: str, tid: str, wt: Path) -> dict | None:

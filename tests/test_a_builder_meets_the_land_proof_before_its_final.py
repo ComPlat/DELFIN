@@ -202,3 +202,39 @@ def test_an_arm_that_says_blocked_goes_final_held_with_its_reason(arm):
     text = _final(arm).read_text()
     assert "held: BLOCKED by the member (the base already answers" in text, text
     assert (arm.run_dir / f"{ARM}.proof_held").exists()
+
+
+# -- builder proofs share the land duties' cap -------------------------------
+
+
+def test_arms_finishing_together_start_at_most_the_cap_of_proofs(arm, monkeypatch):
+    """Three arms end in one tick with ``land_check_max_parallel`` 2: two
+    proofs start, the third waits for a slot, and no arm is final. Red on an
+    uncapped gate: three detached proofs start at once."""
+    import os
+
+    from delfin.agent.swarm import builder_proof, land
+    _split(arm)
+    arms = ["p1-a1", "p1-a2", "p1-a3"]
+    tasks = [{"id": t, "base": arm.base, "no_realrun": True} for t in arms]
+    (arm.run_dir / "state.json").write_text(json.dumps({"agents": {t["id"]: {
+        "worktree": str(arm.wt), "branch": "bundle",
+        "log": str(arm.root / "member.log"), "pid": 1, "resumes": 0, "task": t}
+        for t in tasks}}))
+    (arm.run_dir / "tasks.json").write_text(json.dumps(tasks))
+    monkeypatch.setattr(land, "_swarm_settings", lambda: {"land_check_max_parallel": 2})
+    me = os.getpid()
+    monkeypatch.setattr(wave, "alive", lambda pid: pid == me)
+    started = []
+
+    def detached_start(run_name, tid, wt, base):
+        started.append(tid)
+        (wave.run_dir(run_name) / f"{tid}.proof_running").write_text(str(me))
+        return {"id": tid, "did": "builder proof started", "why": "held open"}
+
+    monkeypatch.setattr(builder_proof, "start", detached_start)
+    rows = stages.advance(RUN)
+    assert len(started) == 2, started
+    assert [r["id"] for r in rows if r["did"] == "builder proof waiting for a slot"] \
+        == [t for t in arms if t not in started], rows
+    assert not any((arm.run_dir / f"{t}.final").exists() for t in arms)
