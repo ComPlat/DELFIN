@@ -154,3 +154,49 @@ def test_the_round_cap_writes_the_final_held_with_the_reason(arm):
     assert "survived" in text, text
     assert (arm.run_dir / f"{ARM}.proof_held").exists()
     assert "builder_proof_held" in _events(arm)
+
+
+# -- a builder's reason reaches the land check without a hand copy -----------
+
+NODE = "tests/test_rules_feature.py::test_small_numbers_are_small"
+
+
+def _feature_green_on_the_base(repo) -> None:
+    """A new refusal tested only with what main already answers: green on the
+    base, its mutants survive -- not red, unless a reason is given."""
+    _main_has_rules(repo)
+    repo.change("delfin/rules.py", RULES.replace(
+        "def classify(x):\n",
+        'def classify(x):\n    if x < 0:\n        raise ValueError("negative")\n'))
+    repo.change("tests/test_rules_feature.py",
+                "from delfin.rules import classify\n\n\n"
+                "def test_small_numbers_are_small():\n"
+                "    assert classify(4) == 'small'\n")
+    repo.commit("refuse negative input")
+
+
+def _not_red_at_land(repo) -> list[str]:
+    from delfin.agent.swarm import landcheck
+    got = landcheck.run(repo.wt, repo.base, run=RUN, tid="zz-land",
+                        caged_pytest=_real_pytest, cage=(True, ""))
+    return [f for f in got["findings"] if f.startswith(f"not red on the base: {NODE}")]
+
+
+@pytest.mark.parametrize("arm_gives_a_reason", [True, False])
+def test_an_arms_recorded_reason_reaches_the_land_check_without_a_hand_copy(
+        arm, arm_gives_a_reason):
+    """The arm writes the reason in ITS PR.md and its proof passes on it; the
+    lander's PR.md (the same worktree, rewritten) does not repeat it. The land
+    check reads the arm's proof record and does not block. With no reason
+    anywhere it still blocks. Red on main: no record and no reader, so the
+    land check blocks in both cases."""
+    _feature_green_on_the_base(arm)
+    pr = arm.wt / "scratch" / "PR.md"
+    pr.parent.mkdir(parents=True, exist_ok=True)
+    pr.write_text(f"- {NODE}: pins the small branch main already answers\n"
+                  if arm_gives_a_reason else "arm report\n")
+    stages.advance(RUN)
+    assert _final(arm).exists() is arm_gives_a_reason, arm.notes
+    pr.write_text("lander report: bundles p1\n")
+    blocked = _not_red_at_land(arm)
+    assert bool(blocked) is not arm_gives_a_reason, blocked
