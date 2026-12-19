@@ -20,11 +20,13 @@ is resolved here from this host's own conda/mamba layout, in this order:
 2. every directory on ``CONDA_ENVS_PATH`` (``os.pathsep``-separated), as
    ``<dir>/<env>``;
 3. ``MAMBA_ROOT_PREFIX/envs/<env>`` (what a micromamba install sets);
-4. ``<active prefix>/../envs/<env>`` (conda's own layout, read from the active
-   prefix when the root variables are unset).
+4. the active prefix's own ``envs`` directory (the active prefix is then a
+   base install, and its environments live below it), and -- when the active
+   prefix sits inside a directory called ``envs`` -- that directory, where
+   every sibling environment of the active one lives (the layout of a running
+   micromamba/conda environment with the root variables unset).
 
-A candidate directory must hold an EXECUTABLE ``bin/python`` (or
-``bin/python3``) -- a half-installed environment whose interpreter is present
+A candidate directory must hold an EXECUTABLE ``bin/python`` -- a half-installed environment whose interpreter is present
 but not runnable is not a path to hand out: it falls through to the next
 candidate and finally to ``""``, which keeps the caller's fallback. A missing
 environment therefore costs nothing, and an environment installed tomorrow is
@@ -124,7 +126,10 @@ def env_prefixes(name: str, environ: Optional[Mapping[str, str]] = None) -> list
     add(str(env.get("MAMBA_ROOT_PREFIX") or "") and
         str(Path(str(env["MAMBA_ROOT_PREFIX"])).expanduser() / "envs"))
     if active:
-        add(str(Path(active).expanduser().parent / "envs"))
+        p = Path(active).expanduser()
+        add(str(p / "envs"))               # active is a base install
+        if p.parent.name.casefold() == "envs":
+            add(str(p.parent))             # active is one env: siblings beside
     return out
 
 

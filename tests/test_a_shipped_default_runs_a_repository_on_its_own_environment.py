@@ -51,14 +51,17 @@ def _git(*args, cwd) -> str:
     return r.stdout.strip()
 
 
-def _env_python(root: Path, env_name: str, module: str = "") -> Path:
+def _env_python(root: Path, env_name: str, module: str = "",
+                under: Path | None = None) -> Path:
     """A throwaway conda-style environment *env_name* under *root*/envs.
 
     ``bin/python`` is a wrapper around THIS interpreter that puts the
     environment's own ``site`` directory on PYTHONPATH, so ``module`` imports
-    under that interpreter and under no other.
+    under that interpreter and under no other. ``under`` places the prefix
+    EXACTLY there instead of the ``envs`` layout, for the cases that need an
+    environment outside a directory called ``envs``.
     """
-    prefix = root / "envs" / env_name
+    prefix = Path(under) if under is not None else root / "envs" / env_name
     (prefix / "bin").mkdir(parents=True)
     if module:
         site = prefix / "site"
@@ -230,3 +233,136 @@ def test_a_repository_no_entry_names_is_answered_unchanged(world, monkeypatch):
     assert python == "" and cage == {}
     assert realrun._probe_env(Path("/code"), python)["PATH"] == \
         os.environ.get("PATH", "/usr/bin:/bin")
+
+
+def test_the_sibling_guess_needs_an_envs_directory(world, monkeypatch,
+                                                   tmp_path):
+    """A plain directory holding a ``sqc`` subdirectory next to the active
+    prefix is NOT treated as an envs directory -- only a directory actually
+    NAMED ``envs`` contributes its siblings.
+
+    Red on the base: nothing resolves there, so there is no guess to refuse.
+    """
+    monkeypatch.setenv("MAMBA_ROOT_PREFIX", "")
+    monkeypatch.setenv("CONDA_ENVS_PATH", "")
+    _env_python(world["tmp"], "noactive", under=tmp_path / "flat" / "noactive")
+    decoy = _env_python(world["tmp"], "sqc", under=tmp_path / "flat" / "sqc")
+    monkeypatch.setenv("CONDA_PREFIX", str(tmp_path / "flat" / "noactive"))
+    got = land.test_python(world["wt"], "own")
+    assert got == land.PYCI, f"sibling guess ran outside an envs dir: {got}"
+    # ...and the same layout under a directory NAMED envs does resolve, so the
+    # refusal is the name check, not the guess being dead code.
+    _env_python(world["tmp"], "noactive", under=tmp_path / "envs" / "noactive")
+    _env_python(world["tmp"], "sqc", under=tmp_path / "envs" / "sqc")
+    monkeypatch.setenv("CONDA_PREFIX", str(tmp_path / "envs" / "noactive"))
+    assert land.test_python(world["wt"], "own") != land.PYCI
+
+
+def test_a_misconfigured_environment_setting_is_refused(world, monkeypatch):
+    """A broken ``test_python_env_by_repo`` raises -- it never silently keeps
+    running the repository on the wrong interpreter.
+
+    Red on the base: the base has no knob, so nothing raises and the answer
+    stays PYCI for all three broken forms (not a mapping / non-string value /
+    a value holding a path separator).
+    """
+    for broken in ("not-a-mapping", {"sqc": 42}, {"sqc": "runs/sqc"}):
+        monkeypatch.setitem(land._S, "test_python_env_by_repo", broken)
+        with pytest.raises(ValueError):
+            land.test_python(world["wt"], "own")
+
+
+def test_the_active_environment_of_its_own_name_resolves_directly(world,
+                                                                  monkeypatch):
+    """Running INSIDE the environment resolves through the active prefix even
+    when no root variable is set -- and, placed OUTSIDE any directory called
+    ``envs``, nothing else on the host could answer for it.
+
+    Red on the base (nothing resolves at all there).
+    """
+    monkeypatch.setenv("MAMBA_ROOT_PREFIX", "")
+    monkeypatch.setenv("CONDA_ENVS_PATH", "")
+    flat = _env_python(world["tmp"], "sqc",
+                       under=world["tmp"] / "flat" / "sqc")
+    monkeypatch.setenv("CONDA_PREFIX", str(world["tmp"] / "flat" / "sqc"))
+    assert land.test_python(world["wt"], "own") == str(flat)
+
+
+def test_an_installed_neighbour_of_the_active_environment_resolves(world,
+                                                                   monkeypatch):
+    """The usual layout: DELFIN runs in one environment, sqc is INSTALLED
+    BESIDE it -- found through the active prefix's ``envs`` directory.
+
+    Red on the base, and with the active-parent candidate removed nothing is
+    found here (both fall back to PYCI).
+    """
+    monkeypatch.setenv("MAMBA_ROOT_PREFIX", "")
+    monkeypatch.setenv("CONDA_ENVS_PATH", "")
+    _env_python(world["mamba"], "noactive")      # the ACTIVE env, runnable
+    monkeypatch.setenv("CONDA_PREFIX",
+                       str(world["mamba"] / "envs" / "noactive"))
+    assert land.test_python(world["wt"], "own") == str(world["project_py"])
+
+
+def test_an_unset_layout_variable_never_resolves_relative(world, monkeypatch,
+                                                          tmp_path):
+    """An empty layout variable contributes NO candidate -- the resolver does
+    not search the current directory, where any checked-out tree could plant
+    a ``sqc/bin/python``.
+
+    Red on the base at the first assert (there the environment never resolves
+    at all, so a planted decoy could not be refused from it).
+    """
+    assert land.test_python(world["wt"], "own") == str(world["project_py"])
+    _env_python(tmp_path / "cwddecoy", "sqc")
+    monkeypatch.chdir(tmp_path / "cwddecoy" / "envs")
+    monkeypatch.setenv("CONDA_ENVS_PATH", "")
+    assert land.test_python(world["wt"], "own") == str(world["project_py"])
+
+
+def test_the_same_program_under_two_names_is_the_fallback_answer(world,
+                                                                 monkeypatch):
+    """An environment whose ``bin/python`` IS the running interpreter answers
+    ``land.PYCI`` -- not a second spelling of the same program, which every
+    caller's ``== land.PYCI`` check would otherwise miss.
+
+    Red on the base at the first assert: the base never resolves the wrapper
+    environment either, so the identity rule below has nothing to apply to.
+    """
+    assert land.test_python(world["wt"], "own") == str(world["project_py"])
+    two = world["tmp"] / "twoenv"
+    same = two / "envs" / "sqc" / "bin"
+    same.mkdir(parents=True)
+    os.symlink(sys.executable, same / "python")
+    monkeypatch.setenv("MAMBA_ROOT_PREFIX", str(two))
+    monkeypatch.setattr(land, "PYCI", str(Path(sys.executable).resolve()))
+    assert land.test_python(world["wt"], "own") == land.PYCI
+
+
+def test_a_directory_two_layout_variables_name_is_offered_once(tmp_path):
+    """The candidate list holds each prefix once -- a duplicate is not an
+    error but is what makes a miscounted search possible."""
+    rp = _shipped()
+    m = tmp_path / "m"
+    got = rp.env_prefixes("sqc", environ={
+        "CONDA_ENVS_PATH": str(m / "envs"), "MAMBA_ROOT_PREFIX": str(m),
+        "CONDA_PREFIX": "", "PATH": os.environ.get("PATH", "")})
+    as_str = [str(p) for p in got]
+    assert as_str.count(str(m / "envs" / "sqc")) == 1, as_str
+
+
+def test_an_empty_name_never_resolves_the_base_install(tmp_path):
+    """``python_for_env("")`` is ``""`` even when a layout variable points at
+    a directory that carries a ``bin/python`` -- a conda BASE install, which
+    is an interpreter but nobody's named environment.
+
+    Red on the base: there is no resolver to refuse the base.
+    """
+    rp = _shipped()
+    base = tmp_path / "base"                     # a conda BASE install
+    (base / "bin").mkdir(parents=True)
+    binp = base / "bin" / "python"
+    binp.write_text("#!/bin/sh\nexec \"" + sys.executable + "\" \"$@\"\n")
+    binp.chmod(binp.stat().st_mode | 0o755)
+    assert rp.python_for_env("", environ={
+        "CONDA_ENVS_PATH": str(base), "CONDA_PREFIX": "", "PATH": ""}) == ""
