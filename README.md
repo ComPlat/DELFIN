@@ -689,6 +689,20 @@ Beyond those, a markdown file in `~/.delfin/commands/` or `<workspace>/.delfin/c
 - `delfin analysis_check` — Multiwfn, CENSO, ANMR, morfeus
 - `delfin csp_check` — Genarris availability
 
+### Installing and updating tools
+
+`delfin tools` is a short front end to `delfin/installer.py` — the one list of
+what DELFIN can install and the one place that installs it (`python -m
+delfin.installer` does the same). Output and exit codes are the installer's.
+ORCA is licensed: `delfin tools list` reports whether it was found, and it is
+never installed.
+
+- `delfin tools list` — every installable tool, by group, and whether ORCA was found
+- `delfin tools update [TOOL…]` — update the named tools, or every installed one
+- `delfin tools install TOOL…` — install these tools
+- `delfin tools repair [TOOL…]` — check the named tools, or every installed one, and fix what is broken
+- `delfin tools profile NAME` — the tools a profile (core, standard, all) installs
+
 ### Execution control
 
 - `delfin --recalc` — re-parse existing results and restart only what is missing or incomplete

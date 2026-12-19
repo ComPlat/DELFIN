@@ -821,12 +821,31 @@ delfin qm_run TOOL [--cwd DIR] [--capture] -- [ARGS]
 delfin mlp_check                          # ML-potential backends, PyTorch, CUDA
 delfin analysis_check                     # Multiwfn, CENSO, ANMR, morfeus
 delfin csp_check                          # Genarris
+delfin tools list                         # what can be installed; ORCA found or not
+delfin tools update TOOL ...              # update installed tools through delfin/installer.py
 ```
 
 Excited-state dynamics has no subcommand: set `ESD_modul=yes` in `CONTROL.txt`
 and run `delfin`. A word that is not a subcommand is read as the workspace
 directory, so a typo looks like a missing CONTROL file; an unknown `--flag`
 stops the run with exit code 2.
+
+#### `delfin tools` — installing and updating tools
+
+`delfin tools` is a short front end to `delfin/installer.py`, the one list of
+what DELFIN can install and the one place that installs it
+(`python -m delfin.installer` does the same). Output and exit codes are the
+installer's. ORCA is licensed, so `delfin tools list` reports whether it was
+found where DELFIN looks and nothing ever installs it.
+
+```bash
+delfin tools list                    # every installable tool, by group; ORCA found or not
+delfin tools update                  # update every installed tool
+delfin tools update TOOL ...         # update only these
+delfin tools install TOOL ...        # install these tools
+delfin tools repair                  # check every installed tool and fix what is broken
+delfin tools profile standard        # the tools a profile (core, standard, all) installs
+```
 
 #### `delfin doctor` — installation self-check
 
