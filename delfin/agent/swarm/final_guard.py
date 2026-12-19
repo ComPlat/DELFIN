@@ -76,6 +76,14 @@ def final_guard(run: str, tid: str) -> dict | None:
     before any final path can reach it, and
     test_a_member_start_is_pinned_and_a_hung_start_is_classified.py pins it.
     """
+    # The rework case (the jam, measured 2026-12-18): a member whose final
+    # was reopened by a resume and whose resume delivered nothing is HELD
+    # here -- ONE prefixed retry first, then the hold -- never re-finalled
+    # from its previous land-duty record. This is the door every final
+    # path already passes, so no other stage can forget the check.
+    step = rework_step(run, tid)
+    if step is not None:
+        return step
     try:
         a = wave.load_state(run)["agents"].get(tid)
     except (wave.WaveError, KeyError, TypeError):
