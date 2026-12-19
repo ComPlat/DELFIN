@@ -212,7 +212,7 @@ def cache_stats() -> dict:
 
 def gfnff_energy(xyz_block: str, charge: int = 0, uhf: int = 0,
                  timeout: float = 120.0, method: Optional[str] = None,
-                 solvent: str = "") -> Optional[float]:
+                 solvent: str = "", spin_in_cache_key: bool = False) -> Optional[float]:
     """Return the total energy of ``xyz_block`` in kcal/mol under the selected xtb
     Hamiltonian (or None on any failure).  ``solvent`` adds ALPB implicit
     solvation, so the screen ranks in the same medium the optimisations and
@@ -220,7 +220,11 @@ def gfnff_energy(xyz_block: str, charge: int = 0, uhf: int = 0,
     the frame simply gets no energy rather than a gas-phase one.  ``xyz_block`` is a header-less
     ``Sym x y z`` block (the canonical DELFIN format).  ``method`` overrides the
     DELFIN_CONF_RANK_METHOD env (gfnff | gfn2 | gfn1 | gfn0).  Cached by
-    (coordinate-hash, charge, method)."""
+    (coordinate-hash, charge, method, solvent) -- not by ``uhf``.  A caller
+    that asks for the same frame at several spin states (the GUPPY screen with
+    several multiplicities) passes ``spin_in_cache_key=True``; otherwise the
+    first state computed answers for every other one.  The default leaves the
+    key, and so every builder result, exactly as it was."""
     meth = (method or _resolve_method())
     if meth not in _METHOD_FLAGS:
         # Do not quietly substitute a Hamiltonian.  GFN-FF used to be the
@@ -240,6 +244,8 @@ def gfnff_energy(xyz_block: str, charge: int = 0, uhf: int = 0,
     solvent_name = str(solvent or "").strip().lower()
     key = (hashlib.sha256(xyz_block.encode()).hexdigest(), int(charge), meth,
            solvent_name)
+    if spin_in_cache_key:
+        key = key + (int(uhf),)
     if key in _CACHE:
         _CACHE_HITS[0] += 1
         return _CACHE[key]
