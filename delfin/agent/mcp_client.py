@@ -690,8 +690,8 @@ class MCPServer:
             # GitHub/cloud token, no *_TOKEN/*_SECRET variable), plus what
             # this server's own ``env`` names: a list passes those
             # variables, an object sets values with ${NAME} from the parent.
-            from .api_client import _configured_child_env
-            env = _configured_child_env(self.env or {})
+            from . import egress_keys as _ek
+            env = _ek.enforce_configured_env(self.env or {}, self.url or "")
             argv = [self.command, *self.args]
             if self.isolation is not None:
                 # A declared containment either holds or the server does
