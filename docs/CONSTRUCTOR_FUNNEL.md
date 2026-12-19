@@ -62,7 +62,7 @@ Absent, every key below means what the run did before it existed.
 | `PRESET` | (none) | `FAST`, `STANDARD`, `THOROUGH` | Fills every key below that the file leaves unset (absent, empty or a `[placeholder]`). A key the file sets keeps its value. |
 | `AUTO_THOROUGH` | `no` | `yes`, `no` | AUTO only: rxembed builds too for CN >= 7 or hapto. |
 | `SELECTION` | `NONE` (`WEDDELL` under AUTO/BEST) | `NONE`, `WEDDELL` | WEDDELL judges every frame, orders them, drops frames with a hard finding and keeps what `SELECTION_SCOPE` asks for. |
-| `SELECTION_RANKING` | `CRYSTAL` | `CRYSTAL`, `CLEAN` | `CRYSTAL`: crystal-frequency order of the isomers, then clean first. Needs the crystal-frequency table; without one the run uses `CLEAN` and says so in the report. `CLEAN`: clean frames first, then builder order. |
+| `SELECTION_RANKING` | `CRYSTAL` | `CRYSTAL`, `CLEAN` | `CRYSTAL` (R2): frames without a hard finding first, then the crystal frequency of each frame's arrangement under the system's coordination pattern, then clean first, then builder order. The table is the crystal-tables folder's, else the shipped COD table (docs/crystal_tables.md); a pattern without a row keeps the `CLEAN` order, and only without any table does the run use `CLEAN` (the report says so). `CLEAN` (R1): clean frames first, then builder order. |
 | `SELECTION_SCOPE` | `ISOMERS_CONFORMERS` | `ONE`, `BEST_ISOMER`, `ALL_ISOMERS`, `ISOMERS_CONFORMERS`, `ALL` | Which ranked frames go on to the screen. |
 | `SELECTION_TOP_K` | `10` | 1-200 | Isomers kept under `ISOMERS_CONFORMERS`, isomer-stratified. |
 | `SELECTION_CONFORMERS_PER_ISOMER` | `1` | 1-50 | Conformers per isomer under `ISOMERS_CONFORMERS` and `BEST_ISOMER`. |
@@ -181,7 +181,7 @@ PRESET=THOROUGH
 
 | Path | Content |
 |------|---------|
-| `SELECT/selection_report.json` | Every frame with its WEDDELL reading, isomer key and rank; every dropped frame with the reason; the ranking used (and why, when CRYSTAL fell back to CLEAN); the resolved versions (MANTA construction, WEDDELL configuration, AUTO rule table). |
+| `SELECT/selection_report.json` | Every frame with its WEDDELL reading, isomer key, arrangement, crystal frequency and rank; every dropped frame with the reason; the ranking used (and why, when CRYSTAL fell back to CLEAN); under `crystal_ranking` the table that ran (origin, path, content checksum next to the shipped table's) and the system's pattern with its row support; the resolved versions (MANTA construction, WEDDELL configuration, AUTO rule table). |
 | `SELECT/selected.xyz` | The frames handed to the screen, in order. |
 | `GUPPY/` | The funnel, the same files as a MANTA run (`best_coordniation.xyz`, `guppy_run_summary.json`, ...). |
 | `GUPPY/spin_carry.json` | With `MANTA_SPIN_CARRY`: an advisory GFN2 spin-state order of the winner's frame. OCCUPIER does not read it. |
@@ -197,6 +197,8 @@ without touching the funnel (`delfin/workflows/selection.py`):
 * the isomer identity -- `set_isomer_identity(fn, name)`; the default is
   WEDDELL's coordination-isomer fingerprint (donor multiset and trans pairs);
 * the crystal-frequency table -- `register_crystal_table_loader(loader)`; a
-  table has `name`, `version` and `frequency(isomer_key, smiles)`. The default
-  loader asks `delfin.crystal_tables.load_r2_table()` and runs `CLEAN` when
-  there is none.
+  table has `name`, `version`, `frame_keys(frames, smiles, workers)`,
+  `frequency(pattern, arrangement)`, `support(pattern)` and `provenance()`.
+  The default loader is `delfin.crystaltables.ranking.selection_table()`: the
+  crystal-tables folder's table, else the shipped COD table; the selection
+  runs `CLEAN` only when no loader returns a table.
