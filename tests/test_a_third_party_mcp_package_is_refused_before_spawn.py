@@ -339,3 +339,8 @@ def test_an_empty_version_is_not_a_pin():
     """A release named with no version text is unpinned, never a pin."""
     from delfin.agent import mcp_preflight as PF
     assert PF.PackageRef("npm", "pkg", "").pinned is False
+
+def test_a_digest_version_is_a_pin():
+    """A commit digest names immutable bytes, so it counts as a pin."""
+    from delfin.agent import mcp_preflight as PF
+    assert PF.PackageRef("npm", "pkg", "0" * 40).pinned is True
