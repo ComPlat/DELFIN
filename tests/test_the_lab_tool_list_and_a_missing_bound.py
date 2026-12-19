@@ -229,16 +229,37 @@ def test_a_granted_real_hardware_write_consumes_and_audits(lab):
     from delfin.lab.safety import Actor, Kernel
     kernel = Kernel.load()
     first = kernel.set(Actor.here("s1"), "stirrer", "power", "on")
-    # Line 549 mutant: without the grant check the write is allowed, so
-    # this assertion fails -- the mutant dies.
+    # Line 521 (unchanged) asks first: a real device's write needs a person.
     assert first.get("code") == "approval_required", first
     assert "real hardware" in first.get("reason", ""), first
+    rid = first["approval_request"]
 
-    # Line 572 mutant: the approval_requested line still lands in the audit
-    # chain (the refusal path writes it), so negate_condition on 572 is
-    # killed by asserting the requested line exists for the same write.
-    from delfin.lab import store as _store
-    audit_lines = Path(_store.ensure_lab_dir() / "audit.log").read_text(
+    # Line 549 mutant: negate_condition on `level == "hazardous" or not
+    # d.simulated` skips the consume, so the single-use grant is never
+    # spent and the second write is refused again -- this assertion fails,
+    # so the mutant dies. With the line intact the grant is consumed and
+    # the same grant cannot approve a second write.
+    from delfin.lab import approvals as _approvals
+    _approvals.grant(rid)
+    # The grant is bound to the session that asked: s1 repeats the write
+    # with the approval, and the grant is consumed there.
+    second = kernel.set(Actor.here("s1"), "stirrer", "power", "on",
+                        approval=rid)
+    assert second.get("ok"), second
+
+    # Line 572 mutant: negate_condition on the same condition skips the
+    # `approval_consumed` audit record for the real-hardware write -- the
+    # assertion below fails, so the mutant dies.
+    audit_log = Path(store.ensure_lab_dir() / "audit.log").read_text(
         encoding="utf-8")
-    assert "approval_requested" in audit_lines, audit_lines
-    assert "stirrer" in audit_lines, audit_lines
+    assert "approval_consumed" in audit_log, audit_log
+    assert rid in audit_log, audit_log
+    assert "stirrer" in audit_log, audit_log
+
+    # The grant is single-use: the same rid cannot approve a third write
+    # (line 549 negated would skip the consume and accept it again).
+    third = kernel.set(Actor.here("s1"), "stirrer", "power", "off",
+                       approval=rid)
+    assert not third.get("ok"), third
+    assert third.get("code") == "approval", third
+    assert "already used" in third.get("reason", ""), third
