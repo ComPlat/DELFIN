@@ -309,3 +309,15 @@ def test_closing_a_bracket_that_is_open_is_not_a_cut():
     parsed = T.parse_arguments('{"a": {"b": 1}}')
     assert parsed.ok and parsed.value == {"a": {"b": 1}}, parsed
     assert parsed.repairs == [], parsed.repairs
+
+
+def test_trailing_text_after_a_complete_call_is_dropped_visibly():
+    """``not stack and text[i:].strip()``: a complete top-level object with
+    trailing text must parse to the object and record the drop; an object
+    that is only NESTED-complete must not drop the rest of the text."""
+    parsed = T.parse_arguments('{"a": 1} trailing')
+    assert parsed.ok and parsed.value == {"a": 1}, parsed
+    assert parsed.repairs == ["trailing text after the call dropped"], parsed.repairs
+    parsed = T.parse_arguments('{"a": [1, 2]}')
+    assert parsed.ok and parsed.value == {"a": [1, 2]}, parsed
+    assert parsed.repairs == [], parsed.repairs
