@@ -344,3 +344,8 @@ def test_a_digest_version_is_a_pin():
     """A commit digest names immutable bytes, so it counts as a pin."""
     from delfin.agent import mcp_preflight as PF
     assert PF.PackageRef("npm", "pkg", "0" * 40).pinned is True
+
+def test_pipx_with_no_tokens_names_no_package():
+    """A bare ``pipx`` names no registry package and does not raise."""
+    from delfin.agent import mcp_preflight as PF
+    assert PF.package_ref("pipx", []) is None
