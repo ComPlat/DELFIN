@@ -364,3 +364,13 @@ def test_a_carry_flag_with_no_package_names_no_package(command, args):
     read past the end of the argument list."""
     from delfin.agent import mcp_preflight as PF
     assert PF.package_ref(command, args) is None
+
+@pytest.mark.parametrize("command,args", [
+    ("npx", ["-y", "--package"]),
+    ("uvx", ["-p"]),
+])
+def test_a_carry_flag_at_the_end_of_the_args_is_read_bounded(command, args):
+    """The same carrier flag at the very end of the argument list is bounded
+    by ``idx + 1 < len(tokens)``, not ``<=``."""
+    from delfin.agent import mcp_preflight as PF
+    assert PF.package_ref(command, args) is None
