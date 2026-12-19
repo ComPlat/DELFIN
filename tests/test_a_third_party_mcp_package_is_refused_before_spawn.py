@@ -354,3 +354,13 @@ def test_pipx_with_only_a_flag_names_no_package():
     """``pipx -v`` has no subcommand and no package; it must not raise."""
     from delfin.agent import mcp_preflight as PF
     assert PF.package_ref("pipx", ["-v"]) is None
+
+@pytest.mark.parametrize("command,args", [
+    ("npx", ["-p"]),
+    ("uvx", ["--from"]),
+])
+def test_a_carry_flag_with_no_package_names_no_package(command, args):
+    """A carrier flag with no value after it names nothing and must not
+    read past the end of the argument list."""
+    from delfin.agent import mcp_preflight as PF
+    assert PF.package_ref(command, args) is None
