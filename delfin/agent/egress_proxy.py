@@ -1195,6 +1195,20 @@ class EgressProxy:
             if not ok:
                 self._refuse(conn, 407, "proxy token missing or wrong")
                 return
+            if method.upper() != "CONNECT":
+                # Stand-in substitution (egress_keys): a plain request
+                # carrying a bound stand-in gets the real credential for
+                # its destination; one carrying a stand-in bound elsewhere
+                # (or an unbound lookalike) is refused and audited. The
+                # check itself fails closed inside serve_plain.
+                from . import egress_keys as _ek
+                _u = urlsplit(target)
+                if _u.scheme == "http" and _u.hostname:
+                    _why, head = _ek.serve_plain(head, _u.hostname)
+                    if _why:
+                        self._refuse(conn, 403, _why)
+                        return
+                    lines = head.decode("latin-1").split("\r\n")
             peer = _peer_pid(conn) if perms is not None else 0
             meter = None
             if method.upper() == "CONNECT":

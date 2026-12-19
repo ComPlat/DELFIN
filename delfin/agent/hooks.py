@@ -361,8 +361,8 @@ def _build_env(
     # the environment every bash child gets (no provider key, no GitHub or
     # cloud token, no *_TOKEN/*_SECRET variable), plus what the hook's own
     # ``env`` names.
-    from .api_client import _configured_child_env
-    env = _configured_child_env(env_spec)
+    from . import egress_keys as _ek
+    env = _ek.enforce_configured_env(env_spec)
     env["DELFIN_HOOK_EVENT"] = event
     if tool_name:
         env["DELFIN_TOOL_NAME"] = tool_name

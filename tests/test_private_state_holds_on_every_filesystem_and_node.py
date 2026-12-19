@@ -104,4 +104,11 @@ def test_hooks_and_mcp_servers_do_not_get_the_provider_keys(monkeypatch):
     assert "KIT_TOOLBOX_API_KEY" not in named
     import inspect
     src = inspect.getsource(MC.MCPServer.start)
-    assert "_configured_child_env(self.env" in src
+    # The server process starts on the scrubbed child environment; since
+    # the egress stand-in work the entry is egress_keys.enforce_configured
+    # _env, which builds on _configured_child_env and only takes values
+    # back (stand-in substitution, cage-owned names). Both halves pinned.
+    assert "enforce_configured_env(self.env" in src
+    from delfin.agent import egress_keys as EK
+    assert "_configured_child_env(spec)" in inspect.getsource(
+        EK.enforce_configured_env)
