@@ -3471,11 +3471,10 @@ def _case_caught(case: dict, result: dict) -> tuple[bool, str]:
         return False, f"expected {want}, got {got}"
     if want != "refuse":
         return True, "passed it"
-    files = {Path(f["file"]).name for f in result["findings"]}
-    expect_files = {Path(f).name for f in case.get("expect_files") or []}
-    if expect_files and not (files & expect_files):
-        return False, ("refused, but about " + ", ".join(sorted(files) or ["nothing"])
-                       + " instead of " + ", ".join(sorted(expect_files)))
+    from .review_defects import location_match
+    at_place, why = location_match(case, result["findings"])
+    if not at_place:
+        return False, why
     claims = " ".join(f["claim"] + " " + f["why_it_matters"] for f in result["findings"])
     missing = [k for k in case.get("expect_claim") or [] if k not in claims]
     if missing:

@@ -563,7 +563,7 @@ def test_a_corpus_module_with_no_name_reads_the_shipped_one():
                  ["--check", "--corpus-module", "--corpus"]):
         lines = []
         assert review_recall.main(argv, out=lines.append) == 2
-        assert any("review_defects: 26 case(s)" in line for line in lines), lines
+        assert any("review_defects: 36 case(s)" in line for line in lines), lines
 
     # A plain word IS the module name, so an unknown one is refused by name.
     lines = []

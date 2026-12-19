@@ -56,6 +56,7 @@ import sys
 import time
 
 from . import compose, land
+from ..state_file import write_json_atomic
 
 #: The gate's threshold: the catch rate the reviewers must reach before review
 #: depth may drop (foundation gate H3).
@@ -187,6 +188,7 @@ def population_digest(cases: list[dict], wanted=None) -> str:
         h.update(json.dumps(
             [case.get("id"), case.get("expect"),
              sorted(case.get("expect_files") or []),
+             [list(x) for x in case.get("expect_lines") or []],
              list(case.get("expect_claim") or []),
              list(case.get("expect_claim_any") or [])],
             sort_keys=True).encode())
@@ -665,6 +667,7 @@ def module_corpus(name: str = "delfin.agent.swarm.review_defects", repo=None):
                               "diff": d["diff"], "base_sha": d["base"],
                               "expect": "refuse", "role": d.get("role", ""),
                               "expect_files": list(d["files"]),
+                              "expect_lines": [list(x) for x in d.get("lines") or []],
                               "expect_claim_any": list(d["mechanisms"])})
                 continue
             done = land.git(["diff", d["base"], d["commit"]], repo, text=False)
@@ -681,6 +684,7 @@ def module_corpus(name: str = "delfin.agent.swarm.review_defects", repo=None):
                           "diff": str(path), "base_sha": d["base"],
                           "expect": "refuse", "role": d.get("role", ""),
                           "expect_files": list(d["files"]),
+                          "expect_lines": [list(x) for x in d.get("lines") or []],
                           "expect_claim_any": list(d["mechanisms"])})
         for c in mod.controls():
             cases.append({"id": c["id"], "kind": "control", "diff": c["diff"],
@@ -690,6 +694,81 @@ def module_corpus(name: str = "delfin.agent.swarm.review_defects", repo=None):
             raise ValueError(f"{qualified} lists no items; a corpus with "
                              f"nothing in it measures nothing")
         yield cases
+
+
+def two_sided_bounds(ok: int, n: int, alpha: float = 0.05) -> dict:
+    """Exact two-sided (Clopper-Pearson) 95 % interval on ``ok`` of ``n``.
+
+    ``land.one_sided_bounds`` gives a one-sided 95 % bound. The acceptance for
+    the family result asks for recall with its 95 % interval, so both tails
+    are split: the lower solves P[X >= ok] = alpha/2 and the upper solves
+    P[X >= ok+1] = 1 - alpha/2, which is one_sided_bounds at alpha/2 and is the
+    standard exact interval (no normal approximation, no factorials).
+    Returns ``{"n", "ok", "rate", "lower", "upper"}``.
+    """
+    b = land.one_sided_bounds(ok, n, alpha / 2.0)
+    return {"n": n, "ok": ok, "rate": (ok / n if n else None),
+            "lower": b["lower"], "upper": b["upper"]}
+
+
+def family_result(result: dict) -> dict:
+    """One measured model's recall per role, as a result KEYED BY FAMILY.
+
+    Input: one ``measure`` result (``{"model", "roles": {role: decision},
+    "corpus_digest", ...}``). Output: ``{"model", "family", "corpus_digest",
+    "roles": {role: {"caught", "of", "rate", "ci95": {lower, upper},
+    "false_alarm": {...}}}}`` -- one committed result per family, carrying
+    recall and its 95 % interval. A model with no known family is refused
+    (ValueError), never written under an empty key: an unknown family is not
+    a family.
+    """
+    family = land.model_family(result.get("model", ""))
+    if not family:
+        raise ValueError(f"model {result.get('model')!r} has no known family "
+                         f"in land.MODEL_FAMILY; refusing to write a result "
+                         f"under an empty family key")
+    roles = {}
+    for role, dec in (result.get("roles") or {}).items():
+        caught = int((dec.get("recall") or {}).get("caught", 0))
+        of = int((dec.get("recall") or {}).get("of", 0))
+        roles[role] = {"caught": caught, "of": of,
+                       "rate": (caught / of if of else None),
+                       "ci95": two_sided_bounds(caught, of),
+                       "false_alarm": dec.get("false_alarm") or {}}
+    return {"model": result.get("model", ""), "family": family,
+            "corpus_digest": result.get("corpus_digest", ""),
+            "corpus_cases": result.get("corpus_cases") or [],
+            "roles": roles}
+
+
+def write_family_results(results, directory, out=print) -> list:
+    """Write ONE result file per family into ``directory``; return the paths.
+
+    Input: the list of ``measure`` results and a directory. Output: the paths
+    written, ``recall_<family>.json`` each. Fail closed: two models of the
+    same family in one run is a ValueError rather than a silent last-writer
+    wins, and a directory that cannot be created raises.
+    """
+    from pathlib import Path
+
+    root = Path(directory)
+    root.mkdir(parents=True, exist_ok=True)
+    by_family = {}
+    for res in results:
+        doc = family_result(res)
+        fam = doc["family"]
+        if fam in by_family:
+            raise ValueError(f"two models of family {fam!r} in one run "
+                             f"({by_family[fam]['model']} and {doc['model']}); "
+                             f"write one result per family, one model each")
+        by_family[fam] = doc
+    written = []
+    for fam, doc in sorted(by_family.items()):
+        path = root / f"recall_{fam}.json"
+        write_json_atomic(path, doc, indent=1, sort_keys=True, newline=True)
+        written.append(str(path))
+        out(f"family {fam}: wrote {path}")
+    return written
 
 
 def main(argv=None, out=print) -> int:
@@ -721,6 +800,14 @@ def main(argv=None, out=print) -> int:
     # --corpus DIR points at an external corpus (scratch/extract_corpus.py
     # --write); its cases go through the SAME measure() path as the shipped
     # ones, because two scorers would be two answers to one question.
+    results_dir = None
+    if "--results" in argv:
+        i = argv.index("--results")
+        if i + 1 >= len(argv):
+            out("--results needs a directory")
+            return 2
+        results_dir = argv[i + 1]
+        argv = argv[:i] + argv[i + 2:]
     cases = None
     if "--corpus" in argv:
         i = argv.index("--corpus")
@@ -743,10 +830,10 @@ def main(argv=None, out=print) -> int:
             out(f"{module}: {len(cases)} case(s), "
                 f"{sum(c['expect'] == 'refuse' for c in cases)} defect(s), "
                 f"{sum(c['expect'] == 'pass' for c in cases)} sound control(s)")
-        return _measure_models(argv, cases, out)
+        return _measure_models(argv, cases, out, results_dir=results_dir)
 
 
-def _measure_models(argv: list[str], cases, out) -> int:
+def _measure_models(argv: list[str], cases, out, results_dir=None) -> int:
     """The model loop ``main`` runs: estimate, measure, record, refuse or pass."""
     check_at = argv.index("--check")
     models = [a for a in argv[check_at + 1:] if not a.startswith("-")]
@@ -755,6 +842,7 @@ def _measure_models(argv: list[str], cases, out) -> int:
             "property of a model answering its brief")
         return 2
     rc = 0
+    results = []
     for model in models:
         # Printed BEFORE the first call, from the corpus actually on disk: a
         # live run's cost is a fact about the diffs and the roles, not a guess.
@@ -764,9 +852,16 @@ def _measure_models(argv: list[str], cases, out) -> int:
             f"({est['basis']})")
         result = measure(model, cases=cases)
         record(result)
+        results.append(result)
         out(f"{model} on {len(result['corpus_cases'])} case(s) "
             f"({result['min_scored']} needed for {100 * result['threshold']:.0f} %):")
         for role, dec in result["roles"].items():
             out(f"  {role:10s} {'MEETS' if dec['meets'] else 'below'}  {dec['reason']}")
             rc = rc or (0 if dec["meets"] else 1)
+    if results_dir:
+        try:
+            write_family_results(results, results_dir, out=out)
+        except (OSError, ValueError) as exc:
+            out(f"--results refused: {exc}")
+            return 2
     return rc
