@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import re
 
+from .verify_guard_quantities import _strip_non_claim_regions
+
 
 # ---------------------------------------------------------------------------
 # Which language the answer came back in
@@ -95,12 +97,88 @@ def scan_for_language_mismatch(answer: str, user_message: str) -> str:
     is too short, too technical or too full of code to say, nothing is
     claimed. That is the same rule the number pool runs on — unobserved
     is not evidence of the opposite.
+
+    One shape escapes the per-text verdict and is still a mismatch: the
+    answer that states everything twice, once per language (the German
+    paragraph followed by its English duplicate). Neither half wins the
+    2x margin, so ``detect_language`` gives no verdict and the guard
+    used to stay silent on a reply that forces the reader through two
+    languages (bug archive P3). That shape has its own test below.
     """
-    want = detect_language(user_message)
-    got = detect_language(answer)
-    if not want or not got or want == got:
+    return answer_language_mismatch(answer, detect_language(user_message))
+
+
+def answer_language_mismatch(answer: str, want: str) -> str:
+    """``want`` when the answer is not in it, else ``""``.
+
+    The one verdict every language check shares, whatever decided
+    ``want`` -- an explicit request, the session pin, or the user's
+    message. The answer is wrong when its own verdict differs from
+    ``want``, or when it has no verdict and is a duplicated translation
+    (the same text once per language, see ``_is_duplicated_translation``).
+    An answer with no verdict and no such shape is not judged. Never
+    raises.
+    """
+    if not want:
         return ""
-    return want
+    try:
+        got = detect_language(answer)
+        if got and got != want:
+            return want
+        if not got and _is_duplicated_translation(answer):
+            return want
+    except Exception:  # best-effort: decides only whether a language correction may fire; '' means do not demand a language
+        pass
+    return ""
+
+
+# URLs carry no language signal and must not dilute the block verdicts
+# of the duplicated-translation test. Code and quotes are removed by the
+# shared non-claim stripper.
+_URL_RE = re.compile(r"https?://\S+")
+
+# The share of the words each language must hold for the answer to be a
+# duplicated translation rather than one language with a quote in it.
+_DUPLICATE_SHARE_FLOOR = 0.30
+
+
+def _is_duplicated_translation(answer: str) -> bool:
+    """Whether the answer is the same text twice, once per language.
+
+    The shape is the model hedging its language: a German paragraph and
+    its English duplicate, each long enough to say something. Blocks
+    (blank-line separated) are classified individually — code fences,
+    inline code spans, blockquotes and URLs are removed first: code and
+    URLs are the same in every language, and a quoted line (an English
+    ORCA error inside a German answer) is not the answer's own text. It
+    is only this shape when BOTH languages carry a
+    substantial share of the words: an English answer that quotes one
+    German sentence, names a German institution, or embeds a code block
+    keeps a single dominant language and is left alone. Never raises.
+    """
+    try:
+        text = _URL_RE.sub(" ", _strip_non_claim_regions(answer or ""))
+        blocks = [b for b in re.split(r"\n\s*\n", text) if b.strip()]
+        # No block-count or verdict-set check: one block, or blocks of a
+        # single language, leave the other language a share of zero, and
+        # the floor below already says no.
+        verdicts = [detect_language(b) for b in blocks]
+        shares = {}
+        total = 0
+        for block, verdict in zip(blocks, verdicts):
+            n = len(_WORD_RE.findall(block))
+            total += n
+            if verdict:
+                shares[verdict] = shares.get(verdict, 0) + n
+        if total <= 0:
+            return False
+        # Both languages hold a substantial share: a translated duplicate,
+        # not a quote or a stray sentence inside one language's answer.
+        # No upper cap: two floors of 30 % already bound each share at 70 %.
+        return all(shares.get(lang, 0) >= _DUPLICATE_SHARE_FLOOR * total
+                   for lang in ("de", "en"))
+    except Exception:  # best-effort: decides only whether a language correction may fire; '' means do not demand a language
+        return False
 
 
 _LANGUAGE_NAMES = {"de": "German", "en": "English"}

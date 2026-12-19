@@ -22,6 +22,11 @@ Folders: ``SELECT/`` (the WEDDELL selection and its report), ``GUPPY/`` (the
 funnel, the same folder and files as the MANTA route), and with
 ``MANTA_BRANCHES`` > 1 ``BRANCH_NN_isoX_cY[_HARD]/``, one ready-to-run job per
 survivor.  The job folder itself continues with the winner, as always.
+
+GUPPY = geometry, OCCUPIER = spin.  The funnel hands on coordinates and
+nothing else: no multiplicity list, order, pruning or broken-symmetry hint
+reaches OCCUPIER, which keeps its own parity-based sequences and selection
+rules.  ``MANTA_SPIN_CARRY`` only writes the advisory ``GUPPY/spin_carry.json``.
 """
 
 from __future__ import annotations
@@ -309,8 +314,10 @@ def write_branches(job: Path, survivors: Sequence[Dict[str, Any]], control_text:
     """One ready-to-run job folder per survivor (``delfin`` runs it as it is).
 
     Each *survivor* is ``{coords, label, isomer_rank, conformer_rank, hard,
-    energy_eh, multiplicity, spin_candidates}``.  Branch 01 is the geometry the
-    job folder itself continues with.
+    energy_eh, multiplicity}``.  Branch 01 is the geometry the job folder
+    itself continues with.  ``multiplicity`` in ``branch.json`` records the
+    spin state the geometry was optimised at; the branch's CONTROL is the
+    job's own, so OCCUPIER decides the spin there as everywhere else.
     """
     folders: List[Path] = []
     for number, surv in enumerate(survivors, start=1):
@@ -484,8 +491,6 @@ def run_constructor_funnel(smiles: str, start_path: Path, config: Dict[str, Any]
             cand = by_run.get(origin.get(item[3], item[3]))
             survivors.append((cand, item, sampling.multiplicity_of_label(
                 item[4], outcome.get("multiplicity", 1))))
-        if outcome.get("carried_spins"):
-            config["_manta_spin_candidates"] = list(outcome["carried_spins"])
         summary_path = workdir / "guppy_goat_summary.json"
         if summary_path.exists():
             try:
@@ -516,7 +521,6 @@ def run_constructor_funnel(smiles: str, start_path: Path, config: Dict[str, Any]
                 "hard": bool(cand.hard) if cand else False,
                 "energy_eh": item[0] if item is not None else None,
                 "multiplicity": mult,
-                "spin_candidates": config.get("_manta_spin_candidates"),
             })
         control_path = job / "CONTROL.txt"
         control_text = control_path.read_text(encoding="utf-8") if control_path.exists() else ""
