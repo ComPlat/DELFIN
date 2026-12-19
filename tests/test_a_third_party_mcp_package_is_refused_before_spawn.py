@@ -323,3 +323,14 @@ def test_the_package_the_launch_names_is_the_package_checked(
 def test_a_runner_naming_no_package_is_no_package(command, args):
     from delfin.agent import mcp_preflight as PF
     assert PF.package_ref(command, args) is None
+
+def test_an_explicit_settings_section_is_read_not_the_home_file(home):
+    """``preflight_enabled`` reads the section it is handed, and reads the
+    person's settings file only when handed none."""
+    from delfin.agent import mcp_preflight as PF
+    home.configure(mcp_preflight="on")
+    assert PF.preflight_enabled({"mcp_preflight": "off"}) is False
+    assert PF.preflight_enabled({}) is True
+    home.configure(mcp_preflight="off")
+    assert PF.preflight_enabled() is False
+    assert PF.preflight_enabled({"mcp_preflight": "on"}) is True
