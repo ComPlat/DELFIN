@@ -98,6 +98,10 @@ def waves(tmp_path, monkeypatch):
                         lambda *a: subprocess.CompletedProcess(a, 0, "", ""))
     monkeypatch.setattr(guard, "_state_file", lambda: root / ".guard.json")
     monkeypatch.setattr(guard, "outside_envelope", lambda: "")
+    # The host's boot moment is pinned a month back: no case here is about a
+    # reboot (``guard._resume_after_a_reboot``), and a freshly booted CI
+    # runner must not turn a backdated stall log into one.
+    monkeypatch.setattr(guard, "_boot_epoch", lambda: time.time() - 30 * 86400)
     return {"root": root, "repo": repo, "cfg": cfg, "told": told}
 
 

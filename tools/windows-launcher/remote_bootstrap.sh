@@ -1,6 +1,6 @@
 # Runs inside the user's interactive login shell, sourced from the copy the app
-# keeps in ~/.cache/delfin-launcher/<version>/ (DELFIN.ps1, Get-RemoteCommand, Copy-ServerScripts):
-#   bash -c <check> && bash -ilc '. ~/.cache/delfin-launcher/<version>/remote_bootstrap.sh' delfin ARGS
+# keeps in ~/.delfin-launcher/<version>/ (DELFIN.ps1, Get-RemoteCommand, Copy-ServerScripts):
+#   bash -c <check> && bash -ilc '. ~/.delfin-launcher/<version>/remote_bootstrap.sh' delfin ARGS
 # Sourcing (not a child bash) keeps what the login shell set up, as before.
 # Arguments are data, never eval'ed. $4 is the path of remote_launcher.py.
 set -e
@@ -31,7 +31,7 @@ if [ -n "$login_key" ] && [ ! -f "$HOME/.config/delfin/launcher-no-keys.conf" ];
         if ! grep -qsF " $key_body" "$HOME/.ssh/authorized_keys"; then
             (umask 077 && mkdir -p "$HOME/.ssh" \
                 && printf 'restrict,port-forwarding,pty %s\n' "$login_key" >> "$HOME/.ssh/authorized_keys") \
-                && printf '%s\n' 'DELFIN: Login key of this PC registered; the next connection needs no password.'
+                && printf '%s\n' 'DELFIN: Login key of this PC registered. A server that also asks for a password or one-time code (e.g. a cluster) keeps asking.'
         fi
     fi
 fi
@@ -55,8 +55,10 @@ directory=$(expand_path "$directory")
 hint=$(expand_path "$hint")
 # Before people mode below changes HOME: the copy lives in the account's home.
 launcher_script=$(expand_path "$launcher_script")
-if [ ! -f "$launcher_script" ]; then
-    printf '%s\n' 'DELFIN: The launcher script is missing on the server. Start the connection again from the app.' >&2
+# A plain file of this account, as the start's check found it; a link or a
+# file of someone else is not run.
+if [ ! -f "$launcher_script" ] || [ -L "$launcher_script" ] || [ ! -O "$launcher_script" ]; then
+    printf '%s\n' 'DELFIN: The launcher script is missing on the server (or not a plain file of this account). Start the connection again from the app.' >&2
     exit 1
 fi
 if [ -n "$directory" ]; then cd -- "$directory"; else cd -- "$HOME"; fi

@@ -1,0 +1,181 @@
+{
+  "dispatches": [
+    {
+      "name": "list_files",
+      "refused": true
+    }
+  ],
+  "error": "",
+  "events": [
+    {
+      "stop_reason": null,
+      "tool": "",
+      "type": "message_start"
+    },
+    {
+      "stop_reason": null,
+      "tool": "",
+      "type": "round_usage"
+    },
+    {
+      "stop_reason": null,
+      "tool": "list_files",
+      "type": "tool_use"
+    },
+    {
+      "stop_reason": null,
+      "tool": "list_files",
+      "type": "tool_result"
+    },
+    {
+      "stop_reason": null,
+      "tool": "",
+      "type": "text_delta"
+    },
+    {
+      "stop_reason": null,
+      "tool": "",
+      "type": "message_start"
+    },
+    {
+      "stop_reason": null,
+      "tool": "",
+      "type": "round_usage"
+    },
+    {
+      "stop_reason": "end_turn",
+      "tool": "",
+      "type": "message_delta"
+    }
+  ],
+  "requests": [
+    {
+      "kwargs": [
+        "max_tokens",
+        "messages",
+        "model",
+        "stream",
+        "stream_options",
+        "tools"
+      ],
+      "roles": [
+        "system",
+        "user"
+      ],
+      "rows": [
+        {
+          "role": "system",
+          "text": "sys",
+          "text_len": 3
+        },
+        {
+          "role": "user",
+          "text": "list",
+          "text_len": 4
+        }
+      ],
+      "tools": [
+        "ask_user_question",
+        "bash",
+        "edit_file",
+        "grep_file",
+        "multi_edit",
+        "read_file",
+        "run_tests",
+        "skill",
+        "subagent",
+        "subagent_result",
+        "task_create",
+        "task_list",
+        "task_update",
+        "web_search",
+        "write_file"
+      ]
+    },
+    {
+      "kwargs": [
+        "max_tokens",
+        "messages",
+        "model",
+        "stream",
+        "stream_options",
+        "tools"
+      ],
+      "roles": [
+        "system",
+        "user",
+        "assistant",
+        "tool"
+      ],
+      "rows": [
+        {
+          "role": "system",
+          "text": "sys",
+          "text_len": 3
+        },
+        {
+          "role": "user",
+          "text": "list",
+          "text_len": 4
+        },
+        {
+          "role": "assistant",
+          "text": "",
+          "text_len": 0,
+          "tool_calls": [
+            "list_files"
+          ]
+        },
+        {
+          "role": "tool",
+          "text": "{\"error\": \"Tool 'list_files' was excluded from this session \\u2014 tool 'list_files' is on this session's --disallowed-tools list. The list was set when the ses",
+          "text_len": 212,
+          "tool_call_id": "call-1"
+        }
+      ],
+      "tools": [
+        "ask_user_question",
+        "bash",
+        "edit_file",
+        "grep_file",
+        "multi_edit",
+        "read_file",
+        "run_tests",
+        "skill",
+        "subagent",
+        "subagent_result",
+        "task_create",
+        "task_list",
+        "task_update",
+        "web_search",
+        "write_file"
+      ]
+    }
+  ],
+  "rows": [
+    {
+      "role": "system",
+      "text": "sys",
+      "text_len": 3
+    },
+    {
+      "role": "user",
+      "text": "list",
+      "text_len": 4
+    },
+    {
+      "role": "assistant",
+      "text": "",
+      "text_len": 0,
+      "tool_calls": [
+        "list_files"
+      ]
+    },
+    {
+      "role": "tool",
+      "text": "{\"error\": \"Tool 'list_files' was excluded from this session \\u2014 tool 'list_files' is on this session's --disallowed-tools list. The list was set when the ses",
+      "text_len": 212,
+      "tool_call_id": "call-1"
+    }
+  ]
+}

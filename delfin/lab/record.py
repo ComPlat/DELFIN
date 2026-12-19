@@ -20,8 +20,10 @@ research plan, the reaction with its conditions, one sample per run sample
 whose analyses carry their data files, the record and its provenance, and the
 FAIR metadata. The shapes follow what was read in the ELN's own source and in
 the official client (``chemotion.SOURCES``); what could NOT be verified stays
-in the payload's ``unverified`` list. Nothing is uploaded: an upload needs the
-API token of a person, and ``chemotion.upload()`` is the only code that sends.
+in the payload's ``unverified`` list. Nothing is written here or uploaded: an
+upload needs the API token of a person, it goes through
+``delfin.lab.eln_upload`` and ``eln_api.Client.send_approved``, and this module
+only maps a record to the model both of them use.
 """
 
 from __future__ import annotations

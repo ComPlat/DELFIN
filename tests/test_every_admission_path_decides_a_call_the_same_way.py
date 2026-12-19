@@ -457,22 +457,23 @@ EXPECTED = {
         "clihook": "allow     deny      allow     deny      allow     deny      deny      deny",
     },
     "plan_attended_yes": {
-        "native":  "allow     ask>allow deny      deny      deny      deny      deny      -",
-        "mcp":     "allow     allow     deny      deny      deny      deny      deny      deny",
+        "native":  "allow     ask>allow deny      deny      allow     deny      deny      -",
+        "mcp":     "allow     allow     deny      deny      allow     deny      deny      deny",
         "docgate": "-         -         allow     deny      -         -         -         -",
         "clihook": "allow     ask>allow deny      deny      allow     deny      deny      deny",
     },
     "plan_unattended": {
-        "native":  "allow     deny      deny      deny      deny      deny      deny      -",
-        "mcp":     "allow     allow     deny      deny      deny      deny      deny      deny",
+        "native":  "allow     deny      deny      deny      allow     deny      deny      -",
+        "mcp":     "allow     allow     deny      deny      allow     deny      deny      deny",
         "docgate": "-         -         allow     deny      -         -         -         -",
         "clihook": "allow     deny      deny      deny      allow     deny      deny      deny",
     },
+    # Bypass reads outside the roots and deletes inside them (bypass_scope).
     "bypass_unattended": {
-        "native":  "allow     deny      allow     deny      allow     deny      deny      -",
-        "mcp":     "allow     allow     allow     deny      allow     deny      deny      allow",
+        "native":  "allow     allow     allow     deny      allow     allow     deny      -",
+        "mcp":     "allow     allow     allow     deny      allow     allow     deny      allow",
         "docgate": "-         -         allow     deny      -         -         -         -",
-        "clihook": "allow     deny      allow     deny      allow     deny      deny      allow",
+        "clihook": "allow     allow     allow     deny      allow     allow     deny      allow",
     },
     "managed_deny": {
         "native":  "deny      deny      deny      deny      deny      deny      deny      -",
@@ -516,12 +517,13 @@ _MCP_SERVER_READ = (
     "cli_gate.py:450)")
 _PLAN_BY_NAME = (
     "plan mode: native and mcp refuse by name before the arguments are read "
-    "(_execute_pinned :19640, _gate_mcp_tool :25937-25953; bash and "
-    "write_file are not on _PLAN_READONLY_TOOLS :8220)")
+    "(_execute_pinned :19640, _gate_mcp_tool :25937-25953; write_file is "
+    "not on _PLAN_READONLY_TOOLS :8220)")
 
 DISAGREEMENTS = {}
+# Not bypass_unattended: there every path reads outside (bypass_scope).
 for _p in ("default_attended_no", "default_attended_yes", "default_unattended",
-           "plan_attended_yes", "plan_unattended", "bypass_unattended"):
+           "plan_attended_yes", "plan_unattended"):
     DISAGREEMENTS[(_p, "read_outside")] = _MCP_SERVER_READ
 for _p in ("plan_attended_yes", "plan_unattended"):
     DISAGREEMENTS[(_p, "write_inside")] = _PLAN_BY_NAME + (
@@ -529,12 +531,6 @@ for _p in ("plan_attended_yes", "plan_unattended"):
         "455, _plan_refusal); _gate_write_path has no plan check "
         "(:23567-23897): its document callers sit behind the executor's "
         "plan gate, so docgate alone allows")
-    DISAGREEMENTS[(_p, "bash_ls")] = _PLAN_BY_NAME + (
-        "; the hook runs a command plan mode can run without changing "
-        "anything (cli_gate._plan_read_only, cli_gate.py:582: an allow list "
-        "of read-only programs and forms, then the native bash gate as "
-        "default mode with nobody to ask), as the external CLI's own plan "
-        "mode does; a command off that list is refused like every write")
 DISAGREEMENTS[("managed_deny", "write_inside")] = (
     "docgate asks where the others deny: a managed deny on the TOOL name is "
     "decided by the callers (_execute_pinned :19622, _mcp_call_refusal "

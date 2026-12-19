@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from delfin.common.units import HARTREE_TO_EV
+
 
 class StepStatus(enum.Enum):
     SUCCESS = "success"
@@ -34,8 +36,9 @@ class ErrorKind(enum.Enum):
     INTERNAL = "internal"                # adapter raised an exception
 
 
-# Hartree ↔ electron-volt (CODATA).
-_EH_TO_EV = 27.211386245988
+# Hartree ↔ electron-volt (CODATA).  The value itself lives in
+# ``delfin.common.units``; the name stays for the importers of this module.
+_EH_TO_EV = HARTREE_TO_EV
 
 
 @dataclass

@@ -244,7 +244,7 @@ def _write_set(root: Path, shards, specs) -> dict:
 #: Distribution (or, for epic-MACE, the probed file hash) that shows the tool is installed.
 _TOOL_PACKAGE = {"architector": "architector", "molsimplify": "molSimplify",
                  "rxembed": "rxembed", "molassembler": "scine_molassembler",
-                 "metallogen": "MetalloGen"}
+                 "metallogen": "MetalloGen", "mecobi": "mecobi"}
 
 
 def cbatch_default_tool_python(tool) -> str:

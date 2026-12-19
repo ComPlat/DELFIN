@@ -121,9 +121,8 @@ for k in $(seq 0 $((N_SHARDS - 1))); do $PY -m delfin cluster run-shard runs/mac
 
 ## 4. From the dashboard
 
-Submit Job tab, panel **Construction batch (MANTA / ARCHITECTOR / MOLSIMPLIFY / MACE / RXEMBED /
-MOLASSEMBLER / METALLOGEN)** under the
-Batch SMILES field. Builder, Mode, Run name and List file are always shown; everything else sits
+The **Batch builds** tab (off by default: Settings > Dashboard Tabs), with its own list field
+for the `ID;SMILES` lines. Builder, Mode, Run name and List file are always shown; everything else sits
 in a folded **Advanced** section. Every field has a tooltip and a grey one-line explanation, and
 shows its real default (no hidden 0 or empty value):
 

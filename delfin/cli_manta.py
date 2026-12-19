@@ -468,7 +468,7 @@ _CHAMPION_EXTRA_ENV = {
 
 
 def construction_env(config: str, *, rank: bool = False, method: str = "gfn2",
-                     charge=None, environ=None) -> dict:
+                     charge=None, environ=None, manta2=None) -> dict:
     """The environment a MANTA build needs, as a dict -- the ONE definition.
 
     Every entry point that builds a MANTA manifold (this CLI, the dashboard's MANTA
@@ -479,6 +479,15 @@ def construction_env(config: str, *, rank: bool = False, method: str = "gfn2",
     * ``rank``/``method``: the in-library GFN energy ranking (``--rank``).
     * ``charge``: the complex charge for that ranking (``DELFIN_GFNFF_CHARGE``); the
       caller derives it from the SMILES when the user gave none.
+    * ``manta2``: the MANTA2 rebuild, ON by default -- the best construction DELFIN ships.
+      ``DELFIN_MANTA2`` is read by ``smiles_converter`` in the build process, which then
+      rebuilds MANTA's frames by distance geometry (``delfin.manta.manta2``).  ``None``
+      (the default): on for ``champion`` and ``builder``, unless ``DELFIN_MANTA2`` is
+      already set in ``environ`` (an explicit ``0`` there is the environment-level
+      opt-out); ``config='default'`` (no construction switches) stays without it.
+      ``True`` / ``False``: forced on / off (``--manta2-rebuild`` / ``--no-manta2-rebuild``,
+      the dashboard's "MANTA2 rebuild" setting).  Off gives MANTA's own frames, as in
+      the MANTA/WEDDELL paper.
     * ``environ``: where overrides are read from (default ``os.environ``).  The
       ``DELFIN_FFFREE_*`` set and the master switches are always forced to 1; the
       non-FFFREE champion settings in ``_CHAMPION_EXTRA_ENV`` keep a value that is
@@ -492,6 +501,9 @@ def construction_env(config: str, *, rank: bool = False, method: str = "gfn2",
     if rank:
         env["DELFIN_FFFREE_GFNFF_RANK"] = "1"
         env["DELFIN_CONF_RANK_METHOD"] = method
+    if manta2 is None:
+        manta2 = environ.get("DELFIN_MANTA2", "0" if config == "default" else "1") == "1"
+    env["DELFIN_MANTA2"] = "1" if manta2 else "0"
     if config == "default":
         return env
     env["DELFIN_FFFREE_BUILDER"] = "1"
@@ -504,6 +516,39 @@ def construction_env(config: str, *, rank: bool = False, method: str = "gfn2",
         for _k, _v in _CHAMPION_EXTRA_ENV.items():
             env[_k] = environ.get(_k, _v)      # overridable through the environment
     return env
+
+
+def best_construction(smiles=None) -> dict:
+    """The best MANTA DELFIN ships, as build settings -- the ONE place that names it.
+
+    Every entry point that promises "the best MANTA" reads it here: the dashboard's
+    MANTA button builds exactly this, and ``delfin-manta`` builds it for every
+    construction setting given no option.  Today the best MANTA is MANTA2: the
+    champion construction with the MANTA2 rebuild, deterministic, quality preset
+    ``extreme`` with that preset's own seed count, the complete manifold (no isomer
+    cap), every label variant kept, the UFF cleanup of the construction on.
+
+    Keys: ``construction`` (a ``construction_env`` config), ``manta2_rebuild``,
+    ``quality_mode``, ``seeds_override``, ``num_confs``, ``max_isomers``,
+    ``collapse``, ``deterministic``, ``apply_uff`` -- the keyword arguments of the
+    build (``manta_build`` / ``smiles_to_xyz_isomers``).
+
+    *smiles* is the molecule about to be built. Every caller passes it, so the
+    answer may depend on it: an entry that routes (for example "auto": the best
+    constructor per SMILES from the benchmark) is a function of the SMILES placed
+    here, and every "best" entry point follows it. Today the answer is the same
+    for every SMILES.
+
+    RULE: a newer version (MANTA3, another construction, another preset) enters
+    here only after it has been MEASURED better than the one it replaces -- against
+    the shipped MANTA and the external builders, under the frozen eye -- and then
+    by changing this definition alone.  No widget default, no CLI default and no
+    other entry point has to follow; tests/test_the_manta_button_builds_the_best_manta.py
+    pins that.
+    """
+    return dict(construction="champion", manta2_rebuild=True, quality_mode="extreme",
+                seeds_override=None, num_confs=None, max_isomers=_ALL_ISOMERS,
+                collapse=False, deterministic=True, apply_uff=True)
 
 
 def _apply_construction_env(config: str) -> None:
@@ -530,6 +575,18 @@ def _to_xyz(block: str, comment: str) -> str:
     atoms = _atom_lines(block)
     comment = (comment or "MANTA").replace("\n", " ").strip() or "MANTA"
     return f"{len(atoms)}\n{comment}\n" + "\n".join(atoms) + "\n"
+
+
+def _crystal_tables_used(build_env) -> dict:
+    """The crystal-derived tables the build subprocess could read (its environment is this
+    process's plus ``build_env``): shipped COD, the crystal-tables folder or a variable."""
+    try:
+        from delfin.crystaltables import tables_provenance
+        merged = dict(os.environ)
+        merged.update(build_env or {})
+        return tables_provenance(merged)
+    except Exception as exc:  # noqa: BLE001 - the record never stops a build
+        return {"error": f"{type(exc).__name__}: {exc}"}
 
 
 def _write_whole(path: Path, text: str) -> None:
@@ -589,9 +646,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-isomers", type=int, default=None, dest="max_isomers",
                    help="optionally cap the number of isomers (default: ALL — "
                         "the complete enumerated set)")
-    p.add_argument("--quality", choices=["fast", "normal", "max", "extreme"], default="extreme",
+    p.add_argument("--quality", choices=["fast", "normal", "max", "extreme"], default=None,
                    help="conformer-depth preset (seeds x templates x cap): "
-                        "fast(12 seeds) | normal(20) | max(40) | extreme(60, DEFAULT). "
+                        "fast(12 seeds) | normal(20) | max(40) | extreme(60). "
+                        "Default: the preset of the best shipped MANTA (best_construction; "
+                        "today extreme). "
                         "Convergence study: fast/normal MISS the GFN2 global minimum by "
                         "~2.5 kcal/mol on multi-isomer systems; extreme captures it for all "
                         "tested -> extreme is the default for guaranteed global-min coverage. "
@@ -603,20 +662,28 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--num-confs", type=int, default=None, dest="num_confs",
                    help="conformers embedded per isomer (default: 200)")
     p.add_argument("--construction", choices=["champion", "builder", "default"],
-                   default="champion",
-                   help="construction config: champion (full SHIP-31 rich, DEFAULT) | "
-                        "builder (lean core+reach) | default (library/legacy)")
-    p.add_argument("--collapse-variants", dest="collapse", action="store_true", default=False,
+                   default=None,
+                   help="construction config: champion (full SHIP-31 rich) | "
+                        "builder (lean core+reach) | default (library/legacy). "
+                        "Default: the best shipped MANTA (best_construction; today champion "
+                        "with the MANTA2 rebuild)")
+    p.add_argument("--collapse-variants", dest="collapse", action="store_true", default=None,
                    help="merge label-variant isomers (default: OFF — keep every variant = "
                         "maximum richness)")
     p.add_argument("--no-binding-modes", dest="binding_modes", action="store_false", default=True,
                    help="disable alternative binding-mode isomers (default: ON)")
     p.add_argument("--hapto-approx", choices=["auto", "on", "off"], default="auto",
                    help="hapto (eta) approximation: auto (default) | on | off")
-    p.add_argument("--no-uff", dest="apply_uff", action="store_false", default=True,
+    p.add_argument("--no-uff", dest="apply_uff", action="store_false", default=None,
                    help="skip the UFF cleanup of emitted geometries (default: UFF on)")
-    p.add_argument("--no-deterministic", dest="deterministic", action="store_false", default=True,
+    p.add_argument("--no-deterministic", dest="deterministic", action="store_false", default=None,
                    help="allow non-deterministic embedding (default: deterministic)")
+    p.add_argument("--manta2-rebuild", dest="manta2_rebuild", action="store_true", default=None,
+                   help="rebuild MANTA's frames by whole-molecule distance geometry (MANTA2; "
+                        "default: as the best shipped MANTA when no --construction is given, "
+                        "else ON for the champion and builder constructions)")
+    p.add_argument("--no-manta2-rebuild", dest="manta2_rebuild", action="store_false",
+                   help="keep MANTA's own frames, as in the MANTA/WEDDELL paper (MANTA2 off)")
     p.add_argument("--charge", type=int, default=None,
                    help="override the metal/complex charge (default: read from the SMILES)")
     p.add_argument("-q", "--quiet", action="store_true",
@@ -651,23 +718,35 @@ def main(argv=None) -> int:
 
     _charge = _charge_for_opt(args.smiles, args.charge)
     _rank_charge = _charge if (args.rank or args.charge is not None) else None
-    env = construction_env(args.construction, rank=bool(args.rank),
-                           method=args.method, charge=_rank_charge)
+    # Every setting not given on the command line is the best shipped MANTA's.
+    best = best_construction(args.smiles)
 
-    cap = args.max_isomers if args.max_isomers is not None else _ALL_ISOMERS
+    def _given_or_best(value, key):
+        return best[key] if value is None else value
+
+    construction = _given_or_best(args.construction, "construction")
+    manta2 = args.manta2_rebuild
+    if manta2 is None and args.construction is None and "DELFIN_MANTA2" not in os.environ:
+        # The best MANTA's rebuild; DELFIN_MANTA2 in the environment still opts out, and
+        # a construction named on the command line keeps its own default.
+        manta2 = best["manta2_rebuild"]
+    env = construction_env(construction, rank=bool(args.rank),
+                           method=args.method, charge=_rank_charge,
+                           manta2=manta2)
+
     kwargs = {
-        "max_isomers": cap,
-        "collapse_label_variants": bool(args.collapse),
+        "max_isomers": _given_or_best(args.max_isomers, "max_isomers"),
+        "collapse_label_variants": bool(_given_or_best(args.collapse, "collapse")),
         "include_binding_mode_isomers": bool(args.binding_modes),
-        "apply_uff": bool(args.apply_uff),
-        "deterministic": bool(args.deterministic),
+        "apply_uff": bool(_given_or_best(args.apply_uff, "apply_uff")),
+        "deterministic": bool(_given_or_best(args.deterministic, "deterministic")),
     }
-    if args.quality is not None:
-        kwargs["quality_mode"] = args.quality
-    if args.seeds is not None:
-        kwargs["seeds_override"] = args.seeds
-    if args.num_confs is not None:
-        kwargs["num_confs"] = args.num_confs
+    for arg, key in ((args.quality, "quality_mode"), (args.seeds, "seeds_override"),
+                     (args.num_confs, "num_confs")):
+        value = _given_or_best(arg, key)
+        if value is not None:
+            kwargs[key] = value
+    cap = kwargs["max_isomers"]
     if args.hapto_approx != "auto":
         kwargs["hapto_approx"] = (args.hapto_approx == "on")
 
@@ -716,6 +795,9 @@ def main(argv=None) -> int:
             "ranked": bool(args.rank),
             "method": args.method if args.rank else None,
             "isomers": manifest,
+            # which crystal-derived tables the build could read (shipped COD,
+            # the crystal-tables folder or a variable); docs/crystal_tables.md
+            "crystal_tables": _crystal_tables_used(env),
         },
         indent=2,
     ))

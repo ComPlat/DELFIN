@@ -88,9 +88,10 @@ def test_a_network_shown_as_off_is_off(tmp_path, listener, monkeypatch):
 def _host(monkeypatch, *, landlock: bool, abi: int, guard: bool,
           filt: bool = True):
     from delfin.agent import api_client as A
+    from delfin.agent import shell_sandbox
     from delfin.agent import landlock_exec as LL
     from delfin.agent import socket_guard as SG
-    monkeypatch.setattr(A, "_landlock_functional", lambda: landlock)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: landlock)
     monkeypatch.setattr(LL, "abi_version", lambda: abi)
     monkeypatch.setattr(SG, "available", lambda: guard)
     monkeypatch.setattr(SG, "filter_supported", lambda: filt)

@@ -20,6 +20,7 @@ from delfin.workflows.engine.scheduler import GlobalOrcaScheduler
 from delfin.workflows.engine.occupier import OccupierExecutionContext, run_occupier_orca_jobs
 from delfin.workflows.engine.classic import execute_classic_workflows, execute_manually_workflows, normalize_parallel_token, WorkflowRunResult
 from delfin.xtb_crest import XTB, XTB_GOAT, XTB_SOLVATOR, run_crest_workflow
+from delfin.workflows import gpu_stage
 from delfin.cli_calculations import calculate_redox_potentials, select_final_potentials
 from delfin.energies import find_gibbs_energy
 from delfin.esd_module import execute_esd_jobs as execute_esd_module, parse_esd_config
@@ -192,6 +193,7 @@ def run_occuper_phase(ctx: PipelineContext) -> bool:
             logger.info("Skipping XTB_GOAT: GUPPY already provided GOAT-refined winner geometry.")
         else:
             XTB_GOAT(multiplicity, charge, config)
+    gpu_stage.stop_after_global_opt(ctx.control_file_path, config)
 
     if config['CREST'] == "yes":
         run_crest_workflow(ctx.PAL, ctx.solvent, charge, multiplicity, ctx.config.get('input_file'))
@@ -550,6 +552,7 @@ def run_classic_phase(ctx: PipelineContext) -> Dict[str, Any]:
             logger.info("Skipping XTB_GOAT: GUPPY already provided GOAT-refined winner geometry.")
         else:
             XTB_GOAT(multiplicity, charge, config)
+    gpu_stage.stop_after_global_opt(ctx.control_file_path, config)
 
     if config['CREST'] == "yes":
         run_crest_workflow(ctx.PAL, ctx.solvent, charge, multiplicity, ctx.config.get('input_file'))
@@ -703,6 +706,7 @@ def run_manual_phase(ctx: PipelineContext) -> Dict[str, Any]:
             logger.info("Skipping XTB_GOAT: GUPPY already provided GOAT-refined winner geometry.")
         else:
             XTB_GOAT(multiplicity, ctx.charge, config)
+    gpu_stage.stop_after_global_opt(ctx.control_file_path, config)
 
     if config['CREST'] == "yes":
         run_crest_workflow(ctx.PAL, ctx.solvent, ctx.charge, multiplicity, ctx.config.get('input_file'))
@@ -1401,6 +1405,13 @@ _HANDED_ON = ("initial.out", "initial_OCCUPIER", "ESD", "ox_step_1.out", "red_st
               "ox_step_1_OCCUPIER", "red_step_1_OCCUPIER")
 
 
+def _control_text_in(workdir: Path) -> str:
+    try:
+        return (Path(workdir) / "CONTROL.txt").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
 def _structure_kept_by_recalc(config: Dict[str, Any], workdir: Path, smiles: Optional[str]) -> str:
     """Why a recalc keeps the structure in start.txt instead of building it again ('' when it does not).
 
@@ -1415,6 +1426,12 @@ def _structure_kept_by_recalc(config: Dict[str, Any], workdir: Path, smiles: Opt
     """
     from delfin import smart_recalc
 
+    # The CPU job after a GPU job's GOAT (delfin/workflows/gpu_stage.py):
+    # start.txt is GOAT's result, vouched for by the marker; raises when not.
+    gpu_reason = gpu_stage.kept_structure(_control_text_in(workdir), workdir)
+    if gpu_reason:
+        config['_global_opt_stage_kept'] = True
+        return gpu_reason
     if _skip_preprocessing_for_override(config, workdir):
         return "--occupier-override active, upstream geometry reused."
     if not smart_recalc.recalc_enabled():
@@ -1428,7 +1445,7 @@ def _structure_kept_by_recalc(config: Dict[str, Any], workdir: Path, smiles: Opt
         if config.get("_recalc_rebuild_structure"):
             return ""
         return "the structure the finished jobs were computed from is kept (start.txt)."
-    if smiles and _resolve_smiles_converter(config) in ("MANTA", "GUPPY"):
+    if smiles and _resolve_smiles_converter(config) in ("MANTA", "GUPPY", "AUTO", "BEST"):
         built_from = workdir / "guppy_input.txt"
         try:
             same = built_from.read_text(encoding="utf-8", errors="replace").strip() == smiles.strip()
@@ -1545,24 +1562,15 @@ def _keep_built_structure(config: Dict[str, Any], workdir: Path) -> str:
     return ""
 
 
-def _run_guppy_for_smiles(smiles: str, start_path: Path, config: Dict[str, Any]) -> None:
-    """Run GUPPY sampling for a SMILES string and write best geometry to start_path.
+def _manta_run_settings(config: Dict[str, Any]) -> Dict[str, Any]:
+    """What CONTROL says about building and funnelling the frames, read once.
 
-    Used when ``smiles_converter=GUPPY`` is selected in CONTROL.txt. After
-    completion, start_path contains the lowest-energy
-    XTB2-optimised geometry in DELFIN coordinate format (no XYZ header),
-    ready for XTB_OPT / XTB_GOAT / GOAT / subsequent ORCA steps.
+    Shared by the MANTA route (``_run_guppy_for_smiles``) and the constructor
+    funnel (``delfin.workflows.constructor_funnel``), so a key means the same
+    in both.  Moved here verbatim from ``_run_guppy_for_smiles``; it also
+    resets ``_guppy_goat_completed`` as that function always did.
     """
     import os
-    from delfin.guppy_sampling import run_sampling
-
-    workdir = start_path.parent / "GUPPY"
-    guppy_input = start_path.parent / "guppy_input.txt"
-    guppy_output = workdir / "GUPPY_try.xyz"
-    best_coord = workdir / "best_coordniation.xyz"
-    guppy_settings_path = start_path.parent / "guppy_settings.json"
-
-    guppy_input.write_text(smiles + "\n", encoding="utf-8")
 
     pal_raw = config.get('PAL') or os.environ.get('SLURM_CPUS_PER_TASK') or '40'
     maxcore_raw = config.get('maxcore') or os.environ.get('DELFIN_MAXCORE') or '6000'
@@ -1659,6 +1667,63 @@ def _run_guppy_for_smiles(smiles: str, start_path: Path, config: Dict[str, Any])
     rmsd_cutoff = _setting('MANTA_RMSD_CUTOFF', 'GUPPY_RMSD_CUTOFF', 0.3, float)
     energy_window_kcal = _setting(
         'MANTA_ENERGY_WINDOW', 'GUPPY_ENERGY_WINDOW_KCAL', 25.0, float)
+    return {
+        'pal': pal,
+        'maxcore': maxcore,
+        'runs': runs,
+        'seed': seed,
+        'method': method,
+        'build_options': build_options,
+        'selection': selection,
+        'goat_topk': goat_topk,
+        'parallel_jobs': parallel_jobs,
+        'goat_parallel_jobs': goat_parallel_jobs,
+        'manta_solvent': manta_solvent,
+        'manta_solvation': manta_solvation,
+        'start_strategy': start_strategy,
+        'max_isomers': max_isomers,
+        'rmsd_cutoff': rmsd_cutoff,
+        'energy_window_kcal': energy_window_kcal,
+        '_LAST_CONSTRUCTION': _LAST_CONSTRUCTION,
+    }
+
+
+def _run_guppy_for_smiles(smiles: str, start_path: Path, config: Dict[str, Any]) -> None:
+    """Run GUPPY sampling for a SMILES string and write best geometry to start_path.
+
+    Used when ``smiles_converter=GUPPY`` is selected in CONTROL.txt. After
+    completion, start_path contains the lowest-energy
+    XTB2-optimised geometry in DELFIN coordinate format (no XYZ header),
+    ready for XTB_OPT / XTB_GOAT / GOAT / subsequent ORCA steps.
+    """
+    from delfin.guppy_sampling import run_sampling
+
+    workdir = start_path.parent / "GUPPY"
+    guppy_input = start_path.parent / "guppy_input.txt"
+    guppy_output = workdir / "GUPPY_try.xyz"
+    best_coord = workdir / "best_coordniation.xyz"
+    guppy_settings_path = start_path.parent / "guppy_settings.json"
+
+    guppy_input.write_text(smiles + "\n", encoding="utf-8")
+
+    settings = _manta_run_settings(config)
+    pal = settings['pal']
+    maxcore = settings['maxcore']
+    runs = settings['runs']
+    seed = settings['seed']
+    method = settings['method']
+    build_options = settings['build_options']
+    selection = settings['selection']
+    goat_topk = settings['goat_topk']
+    parallel_jobs = settings['parallel_jobs']
+    goat_parallel_jobs = settings['goat_parallel_jobs']
+    manta_solvent = settings['manta_solvent']
+    manta_solvation = settings['manta_solvation']
+    start_strategy = settings['start_strategy']
+    max_isomers = settings['max_isomers']
+    rmsd_cutoff = settings['rmsd_cutoff']
+    energy_window_kcal = settings['energy_window_kcal']
+    _LAST_CONSTRUCTION = settings['_LAST_CONSTRUCTION']
 
     # Everything the builder can be told.  Without this it runs on the library
     # default profile -- 20 seeds against the 60 that `delfin-manta` uses by
@@ -1763,17 +1828,61 @@ def _run_guppy_for_smiles(smiles: str, start_path: Path, config: Dict[str, Any])
 
 
 def _resolve_smiles_converter(config: Dict[str, Any]) -> str:
-    """Return the effective SMILES converter with legacy fallback."""
+    """Return the effective SMILES converter with legacy fallback.
+
+    Any spelling of a mode the one list knows (delfin.common.control_validator.
+    SMILES_CONVERTER_MODES, with its aliases: GUPPY is MANTA).  A bare legacy
+    GUPPY=yes that never went through config parsing (config._apply_guppy_legacy
+    turns it into MANTA there) still comes back as the marker 'GUPPY', as it
+    always did: the CONTROL route builds it as NORMAL, the thermodynamics route
+    as MANTA.
+    """
+    from delfin.common.control_validator import (
+        SMILES_CONVERTER_ALIASES, SMILES_CONVERTER_MODES, SMILES_CONVERTER_ROUTES)
+
     raw_value = str(config.get('smiles_converter', '') or '').strip().upper()
-    if raw_value == 'GUPPY':
-        # The old spelling of the same builder; see config._apply_guppy_legacy.
-        return 'MANTA'
-    if raw_value in {'QUICK', 'NORMAL', 'MANTA', 'ARCHITECTOR', 'MOLSIMPLIFY', 'MACE',
-                     'RXEMBED', 'MOLASSEMBLER', 'METALLOGEN'}:
-        return raw_value
+    mode = SMILES_CONVERTER_ALIASES.get(raw_value, raw_value)
+    if mode in SMILES_CONVERTER_MODES or mode in SMILES_CONVERTER_ROUTES:
+        return mode
     if str(config.get('GUPPY', 'no')).strip().lower() == 'yes':
         return 'GUPPY'
     return 'NORMAL'
+
+
+#: CONTROL keys that are new with the constructor funnel.  Any of them set --
+#: or smiles_converter=AUTO|BEST, or MANTA_OPT=xtb_held_shell -- sends the
+#: SMILES through delfin.workflows.constructor_funnel.  The older MANTA_* keys
+#: are not among them: the CONTROL template writes them for every converter,
+#: and under a non-MANTA converter they have always done nothing.
+_CONSTRUCTOR_FUNNEL_KEYS = ("SELECTION", "PRESET", "MANTA_SCREEN_ORDER", "MANTA_SPIN_CARRY",
+                            "MANTA_SPIN_WINDOW", "MANTA_BRANCHES", "AUTO_THOROUGH")
+_CONSTRUCTOR_FUNNEL_OFF = {"", "none", "no", "off", "false", "0"}
+
+
+def _apply_preset_fills(config: Dict[str, Any]) -> None:
+    """Put back what PRESET filled in (control_validator records it as
+    ``_preset_fills``): the template defaults merged after validation may have
+    overwritten a filled key the CONTROL file itself never wrote."""
+    fills = config.get('_preset_fills')
+    if isinstance(fills, dict):
+        for key, value in fills.items():
+            config[key] = value
+
+
+def _wants_constructor_funnel(config: Dict[str, Any], converter: str) -> bool:
+    """Whether this SMILES goes through the constructor funnel (new path)."""
+    if not config or converter == 'GUPPY':
+        return converter in ('AUTO', 'BEST')
+    _apply_preset_fills(config)
+    if converter in ('AUTO', 'BEST'):
+        return True
+    for key in _CONSTRUCTOR_FUNNEL_KEYS:
+        text = str(config.get(key) or '').strip()
+        if text.startswith('[') and text.endswith(']'):
+            continue
+        if text.lower() not in _CONSTRUCTOR_FUNNEL_OFF:
+            return True
+    return str(config.get('MANTA_OPT') or '').strip().lower() == 'xtb_held_shell'
 
 
 def _write_smiles_xyz_to_start(start_path: Path, xyz_content: str) -> None:
@@ -1781,6 +1890,99 @@ def _write_smiles_xyz_to_start(start_path: Path, xyz_content: str) -> None:
     start_path.write_text(xyz_content, encoding='utf-8')
     coord_count = len([line for line in xyz_content.splitlines() if line.strip()])
     logger.info("Converted SMILES to XYZ coordinates in %s (%d atoms)", start_path.name, coord_count)
+
+
+def build_smiles_geometry(smiles: str, converter: str, start_path: Path,
+                          config: Dict[str, Any]) -> str:
+    """The one SMILES-conversion dispatch: build *smiles* with *converter* and
+    write the geometry to *start_path*.
+
+    Shared by ``normalize_input_file`` (the CONTROL route) and the
+    ``smiles_to_xyz`` adapter (its ``converter`` parameter), so both speak the
+    same modes with the same errors -- one dispatch, not two.  Raises
+    ``ValueError`` when the conversion or the write fails and returns the
+    geometry text that was written (raw coordinates, no XYZ header).
+    """
+    from delfin.smiles_converter import (
+        CONSTRUCTOR_BUILDS,
+        smiles_to_xyz,
+        smiles_to_xyz_quick,
+        smiles_to_xyz_with,
+    )
+
+    if _wants_constructor_funnel(config, converter):
+        # AUTO, BEST, or a constructor the CONTROL file sends through the
+        # selection and funnel (delfin.workflows.constructor_funnel).  Only
+        # keys new with that module lead here, so an older CONTROL file never
+        # does.
+        from delfin.workflows.constructor_funnel import run_constructor_funnel
+        try:
+            run_constructor_funnel(smiles, start_path, config, converter)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("%s constructor funnel failed: %s", converter, exc)
+            raise ValueError(f"{converter} constructor funnel failed: {exc}") from exc
+        return start_path.read_text(encoding='utf-8')
+
+    if converter == 'MANTA':
+        try:
+            _run_guppy_for_smiles(smiles, start_path, config)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("GUPPY sampling failed: %s", exc)
+            raise ValueError(f"GUPPY sampling failed: {exc}") from exc
+        return start_path.read_text(encoding='utf-8')
+
+    if converter == 'QUICK':
+        xyz_content, error = smiles_to_xyz_quick(smiles)
+
+        if error:
+            logger.error("QUICK SMILES conversion failed: %s", error)
+            raise ValueError(f"QUICK SMILES conversion failed: {error}")
+
+        try:
+            _write_smiles_xyz_to_start(start_path, xyz_content)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("Could not write QUICK-converted coordinates to '%s': %s", start_path, exc)
+            raise ValueError(f"Could not write QUICK-converted coordinates: {exc}") from exc
+        return xyz_content
+
+    if converter in CONSTRUCTOR_BUILDS:
+        # The shared external build (delfin.common.external_builders),
+        # the same one as the dashboard's buttons; its first frame.
+        xyz_content, error = smiles_to_xyz_with(converter, smiles, config)
+
+        if error:
+            logger.error("%s SMILES conversion failed: %s", converter, error)
+            raise ValueError(f"{converter} SMILES conversion failed: {error}")
+
+        try:
+            _write_smiles_xyz_to_start(start_path, xyz_content)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("Could not write %s coordinates to '%s': %s", converter, start_path, exc)
+            raise ValueError(f"Could not write {converter} coordinates: {exc}") from exc
+        return xyz_content
+
+    if converter in ('NORMAL', 'GUPPY'):
+        # NORMAL (and the bare legacy GUPPY=yes marker, as it always was): use the
+        # robust DELFIN converter first, then fall back
+        # to the quick single-conformer path if the full conversion fails.
+        xyz_content, error = smiles_to_xyz(smiles)
+
+        if error:
+            logger.warning("NORMAL SMILES conversion failed, trying quick fallback: %s", error)
+            xyz_content, error = smiles_to_xyz_quick(smiles)
+
+        if error:
+            logger.error("NORMAL SMILES conversion failed after quick fallback: %s", error)
+            raise ValueError(f"NORMAL SMILES conversion failed after quick fallback: {error}")
+
+        try:
+            _write_smiles_xyz_to_start(start_path, xyz_content)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("Could not write converted coordinates to '%s': %s", start_path, exc)
+            raise ValueError(f"Could not write converted coordinates: {exc}") from exc
+        return xyz_content
+
+    raise ValueError(f"unknown smiles_converter mode: {converter}")
 
 
 def normalize_input_file(config: Dict[str, Any], control_path: Path) -> str:
@@ -1792,17 +1994,7 @@ def normalize_input_file(config: Dict[str, Any], control_path: Path) -> str:
         input_path = resolve_path(control_path.parent / entry_path)
 
     # Check if input contains SMILES
-    from delfin.smiles_converter import (
-        is_smiles_string,
-        smiles_to_xyz,
-        smiles_to_xyz_architector,
-        smiles_to_xyz_mace,
-        smiles_to_xyz_metallogen,
-        smiles_to_xyz_molassembler,
-        smiles_to_xyz_molsimplify,
-        smiles_to_xyz_quick,
-        smiles_to_xyz_rxembed,
-    )
+    from delfin.smiles_converter import is_smiles_string
 
     is_smiles = False
     try:
@@ -1843,63 +2035,7 @@ def normalize_input_file(config: Dict[str, Any], control_path: Path) -> str:
             converter = _resolve_smiles_converter(config)
             logger.info("Using smiles_converter=%s for %s", converter, input_path.name)
 
-            if converter == 'MANTA':
-                try:
-                    _run_guppy_for_smiles(smiles_line, start_path, config)
-                except Exception as exc:  # noqa: BLE001
-                    logger.error("GUPPY sampling failed: %s", exc)
-                    raise ValueError(f"GUPPY sampling failed: {exc}") from exc
-            elif converter == 'QUICK':
-                xyz_content, error = smiles_to_xyz_quick(smiles_line)
-
-                if error:
-                    logger.error("QUICK SMILES conversion failed: %s", error)
-                    raise ValueError(f"QUICK SMILES conversion failed: {error}")
-
-                try:
-                    _write_smiles_xyz_to_start(start_path, xyz_content)
-                except Exception as exc:  # noqa: BLE001
-                    logger.error("Could not write QUICK-converted coordinates to '%s': %s", start_path, exc)
-                    raise ValueError(f"Could not write QUICK-converted coordinates: {exc}") from exc
-            elif converter in ('ARCHITECTOR', 'MOLSIMPLIFY', 'MACE',
-                               'RXEMBED', 'MOLASSEMBLER', 'METALLOGEN'):
-                # The shared external build (delfin.common.external_builders),
-                # the same one as the dashboard's buttons; its first frame.
-                build = {'ARCHITECTOR': smiles_to_xyz_architector,
-                         'MOLSIMPLIFY': smiles_to_xyz_molsimplify,
-                         'MACE': smiles_to_xyz_mace,
-                         'RXEMBED': smiles_to_xyz_rxembed,
-                         'MOLASSEMBLER': smiles_to_xyz_molassembler,
-                         'METALLOGEN': smiles_to_xyz_metallogen}[converter]
-                xyz_content, error = build(smiles_line)
-
-                if error:
-                    logger.error("%s SMILES conversion failed: %s", converter, error)
-                    raise ValueError(f"{converter} SMILES conversion failed: {error}")
-
-                try:
-                    _write_smiles_xyz_to_start(start_path, xyz_content)
-                except Exception as exc:  # noqa: BLE001
-                    logger.error("Could not write %s coordinates to '%s': %s", converter, start_path, exc)
-                    raise ValueError(f"Could not write {converter} coordinates: {exc}") from exc
-            else:
-                # NORMAL: use the robust DELFIN converter first, then fall back
-                # to the quick single-conformer path if the full conversion fails.
-                xyz_content, error = smiles_to_xyz(smiles_line)
-
-                if error:
-                    logger.warning("NORMAL SMILES conversion failed, trying quick fallback: %s", error)
-                    xyz_content, error = smiles_to_xyz_quick(smiles_line)
-
-                if error:
-                    logger.error("NORMAL SMILES conversion failed after quick fallback: %s", error)
-                    raise ValueError(f"NORMAL SMILES conversion failed after quick fallback: {error}")
-
-                try:
-                    _write_smiles_xyz_to_start(start_path, xyz_content)
-                except Exception as exc:  # noqa: BLE001
-                    logger.error("Could not write converted coordinates to '%s': %s", start_path, exc)
-                    raise ValueError(f"Could not write converted coordinates: {exc}") from exc
+            build_smiles_geometry(smiles_line, converter, start_path, config)
         else:
             logger.warning("SMILES format detected but no valid SMILES string found")
             # Fallback to normal copy
@@ -1924,8 +2060,11 @@ def normalize_input_file(config: Dict[str, Any], control_path: Path) -> str:
 
     # Opt-in MLP pre-optimisation (wave19 m4): only when the CONTROL key
     # mlp_preopt names a backend. Off, nothing runs and nothing changes.
-    _apply_mlp_preopt(config, start_path, charge=int(config.get("charge", 0) or 0),
-                      mult=int(config.get("multiplicity_global_opt", 1) or 1))
+    # Not in the CPU job after a GPU job's GOAT: the pre-optimisation ran
+    # there, before GOAT, and start.txt is GOAT's result now.
+    if not config.get('_global_opt_stage_kept'):
+        _apply_mlp_preopt(config, start_path, charge=int(config.get("charge", 0) or 0),
+                          mult=int(config.get("multiplicity_global_opt", 1) or 1))
 
     config.setdefault('input_file_original', str(result_path))
     config['input_file_backup'] = str(start_path)

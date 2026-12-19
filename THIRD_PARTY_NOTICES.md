@@ -173,6 +173,24 @@ SOFTWARE.
 - The COD identifiers are withheld while the set is blinded; they are released
   with the ratings.
 
+### 1.4 COD-derived calibration tables of WEDDELL
+
+- Files: `delfin/weddell/calibration/_*` (part of the wheel). Statistics
+  (percentile bands, priors, ceilings) that WEDDELL's generators in
+  `delfin/weddell/tools/calibration/` measured on the Crystallography Open
+  Database snapshot of 2026-05-21; every table names its source and generator in
+  its header. No crystal structure is contained. SPDX: `LGPL-3.0-or-later`
+  (DELFIN's own work; the COD data it was measured on are CC0-1.0).
+- Files: `delfin/weddell/calibration/cod/cod_metal.ids.gz` and
+  `delfin/weddell/calibration/cod/cod_organic.ids.gz` (part of the wheel). The
+  COD identifiers of the two corpora the tables were measured on, so that they
+  can be rebuilt from the public database. SPDX: `CC0-1.0`.
+- No table derived from the Cambridge Structural Database is distributed. A CSD
+  licensee rebuilds those locally (`delfin/weddell/calibration/README.md`) from
+  an own export made with `delfin/weddell/tools/calibration/export_csd_corpus.py`;
+  no CSD identifier is distributed, only the sha256 of the project's sorted id
+  list (`delfin/weddell/calibration/CHECKSUMS`).
+
 ## 2. Downloaded at install time, not distributed
 
 DELFIN's installers fetch these programs from their upstream into
@@ -199,6 +217,7 @@ their Corresponding Source or a written offer for it.
 | rxembed | <https://github.com/aligfellow/rxembed> (commit 9c0ba5a6) | MIT | `python -m delfin.installer --install rxembed` (own environment, run as an external program) |
 | Molassembler (scine-molassembler 3.0.1) | <https://github.com/qcscine/molassembler> | BSD-3-Clause | `python -m delfin.installer --install molassembler` (own environment, run as an external program) |
 | MetalloGen | <https://github.com/kyunghoonlee777/MetalloGen> (commit fa26e2ad) | BSD-3-Clause | `python -m delfin.installer --install metallogen` (own environment, run as an external program with ORCA) |
+| MeCoBi, with the versions of its own lock: stk, stko, MCHammer, a CPU build of PyTorch, xtb | <https://github.com/TheFreiLab/MeCoBi> (commit 1e6b047e, v0.1.1) | MIT (MeCoBi, stk, stko, MCHammer), BSD-3-Clause (PyTorch), LGPL-3.0-or-later (xtb, conda-forge) | `python -m delfin.installer --install mecobi` (own environment, run as an external program) |
 | ORCA | <https://www.faccts.de/> | proprietary (ORCA EULA) | never downloaded; each user installs a licensed copy |
 
 A compiled terminal window (`tui/scripts/build-binary.ts`, `bun build --compile`)

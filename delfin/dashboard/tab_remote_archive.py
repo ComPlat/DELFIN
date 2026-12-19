@@ -48,6 +48,7 @@ from delfin.ssh_transfer_jobs import (
 )
 from delfin.user_settings import load_transfer_settings
 
+from . import calc_table
 from .constants import CALC_SEARCH_OPTIONS
 
 try:
@@ -59,6 +60,7 @@ from .helpers import (
     disable_spellcheck, image_data_uri, neutralise_link_targets,
 )
 from . import calc_listing as _calc_listing
+from .widget_lifecycle import replace_children
 from . import text_view as _text_view
 from .select_state import replace_options as _replace_options
 from .input_processing import is_smiles, smiles_to_xyz_quick
@@ -421,13 +423,6 @@ def create_tab(ctx):
     _tp_types  = [p[2] for p in _TABLE_PRESETS]
     _tp_pats   = [p[3] for p in _TABLE_PRESETS]
     _tp_occs   = [p[4] for p in _TABLE_PRESETS]
-    _table_number_re = re.compile(
-        r'[-+]?(?:(?:\d+[.,]\d*)|(?:[.,]\d+)|\d+)(?:[eEdD][-+]?\d+)?'
-    )
-    _table_number_full_re = re.compile(
-        r'^[-+]?(?:(?:\d+[.,]\d*)|(?:[.,]\d+)|\d+)(?:[eEdD][-+]?\d+)?$'
-    )
-
     # -- Table extraction widgets -----------------------------------------------
     table_btn = widgets.Button(
         description="📊 Table",
@@ -3906,299 +3901,52 @@ def create_tab(ctx):
     # -- Table extraction helpers -----------------------------------------------
 
     def _normalize_table_number(token):
-        value = str(token).strip().replace("D", "E").replace("d", "e")
-        if "," in value and "." not in value:
-            value = value.replace(",", ".")
-        return value
+        return calc_table.normalize_table_number(token)
 
     def _json_collect_key_values(node, key):
-        matches = []
-        stack = [node]
-        while stack:
-            current = stack.pop()
-            if isinstance(current, dict):
-                if key in current:
-                    matches.append(current[key])
-                for value in reversed(list(current.values())):
-                    stack.append(value)
-            elif isinstance(current, list):
-                for item in reversed(current):
-                    stack.append(item)
-        return matches
+        return calc_table.collect_key_values(node, key)
 
     def _normalize_json_path(path):
-        normalized = str(path or "").strip()
-        if not normalized:
-            return ""
-        if normalized.startswith("$"):
-            normalized = normalized[1:]
-        return normalized.lstrip(".")
+        return calc_table.normalize_json_path(path)
+
+    # The JSON path reader and the column reader are one mechanism, in
+    # calc_table: this tab's default column type is regex, the local
+    # browser's is text, and that was the only real difference between the
+    # two copies.
+    _TABLE_COL_DEFAULT_TYPE = 'regex'
 
     def _json_split_path(path):
-        parts = []
-        buf = []
-        bracket_depth = 0
-        quote = None
-        escaped = False
-        for ch in path:
-            if quote is not None:
-                buf.append(ch)
-                if escaped:
-                    escaped = False
-                    continue
-                if ch == "\\":
-                    escaped = True
-                elif ch == quote:
-                    quote = None
-                continue
-            if ch in ("'", '"') and bracket_depth > 0:
-                quote = ch
-                buf.append(ch)
-                continue
-            if ch == "[":
-                bracket_depth += 1
-                buf.append(ch)
-                continue
-            if ch == "]":
-                if bracket_depth > 0:
-                    bracket_depth -= 1
-                buf.append(ch)
-                continue
-            if ch == "." and bracket_depth == 0:
-                token = "".join(buf).strip()
-                if token:
-                    parts.append(token)
-                buf = []
-                continue
-            buf.append(ch)
-        tail = "".join(buf).strip()
-        if tail:
-            parts.append(tail)
-        return parts
+        return calc_table.split_json_path(path)
 
     def _json_parse_value(raw):
-        token = str(raw).strip()
-        if len(token) >= 2 and token[0] == token[-1] and token[0] in ('"', "'"):
-            return token[1:-1]
-        low = token.lower()
-        if low == "true":
-            return True
-        if low == "false":
-            return False
-        if low == "null":
-            return None
-        try:
-            if any(ch in token for ch in (".", "e", "E")):
-                return float(token)
-            return int(token)
-        except Exception:
-            return token
+        return calc_table.parse_json_value(raw)
 
     def _json_compare_values(lhs, op, rhs):
-        if op in ("==", "!="):
-            equal = lhs == rhs
-            if not equal:
-                try:
-                    equal = float(lhs) == float(rhs)
-                except Exception:
-                    equal = str(lhs) == str(rhs)
-            return equal if op == "==" else (not equal)
-        try:
-            lval, rval = float(lhs), float(rhs)
-        except Exception:
-            lval, rval = str(lhs), str(rhs)
-        if op == ">":
-            return lval > rval
-        if op == ">=":
-            return lval >= rval
-        if op == "<":
-            return lval < rval
-        if op == "<=":
-            return lval <= rval
-        return False
+        return calc_table.compare_json_values(lhs, op, rhs)
 
     def _json_item_matches_filter(item, expression):
-        if not isinstance(item, dict):
-            return False
-        clauses = [c.strip() for c in re.split(r"\s*(?:&&|\band\b)\s*", expression) if c.strip()]
-        if not clauses:
-            return False
-        for clause in clauses:
-            m = re.match(r"^@\.(\w+)\s*(==|!=|>=|<=|>|<)\s*(.+)$", clause)
-            if not m:
-                return False
-            key, op, raw_rhs = m.groups()
-            rhs = _json_parse_value(raw_rhs)
-            lhs = item.get(key)
-            if not _json_compare_values(lhs, op, rhs):
-                return False
-        return True
+        return calc_table.json_item_matches_filter(item, expression)
 
     def _json_parse_part(part):
-        text = part.strip()
-        if not text:
-            return "", None, None
-        if "[" not in text or not text.endswith("]"):
-            return text, None, None
-        bracket_pos = text.find("[")
-        key = text[:bracket_pos].strip()
-        selector = text[bracket_pos + 1:-1].strip()
-        if selector == "*":
-            return key, "wildcard", None
-        if re.fullmatch(r"-?\d+", selector):
-            return key, "index", int(selector)
-        if selector.startswith("?(") and selector.endswith(")"):
-            return key, "filter", selector[2:-1].strip()
-        return key, None, None
+        return calc_table.parse_json_part(part)
 
     def _json_apply_selector(values, selector_kind, selector_value):
-        if selector_kind is None:
-            return values
-        selected = []
-        for value in values:
-            if selector_kind == "wildcard":
-                if isinstance(value, list):
-                    selected.extend(value)
-                elif isinstance(value, dict):
-                    selected.extend(value.values())
-            elif selector_kind == "index":
-                if isinstance(value, list):
-                    try:
-                        selected.append(value[selector_value])
-                    except Exception:
-                        pass
-            elif selector_kind == "filter":
-                if isinstance(value, list):
-                    for item in value:
-                        if _json_item_matches_filter(item, selector_value):
-                            selected.append(item)
-                elif _json_item_matches_filter(value, selector_value):
-                    selected.append(value)
-        return selected
+        return calc_table.apply_json_selector(values, selector_kind,
+                                              selector_value)
 
     def _json_step(node, part):
-        key, selector_kind, selector_value = _json_parse_part(part)
-        if isinstance(node, dict):
-            if key == "*":
-                matches = list(node.values())
-            elif key in node:
-                matches = [node[key]]
-            else:
-                matches = _json_collect_key_values(node, key)
-            return _json_apply_selector(matches, selector_kind, selector_value)
-        if isinstance(node, list):
-            lower_key = key.lower()
-            if key in ("*", "[]"):
-                matches = list(node)
-            elif lower_key == "last":
-                matches = [node[-1]] if node else []
-            elif lower_key == "first":
-                matches = [node[0]] if node else []
-            elif key == "":
-                matches = [node]
-            else:
-                try:
-                    matches = [node[int(key)]]
-                except Exception:
-                    matches = []
-                    for item in node:
-                        if isinstance(item, dict) and key in item:
-                            matches.append(item[key])
-                    if not matches:
-                        for item in node:
-                            if isinstance(item, (dict, list)):
-                                matches.extend(_json_step(item, key))
-            return _json_apply_selector(matches, selector_kind, selector_value)
-        return []
+        return calc_table.json_step(node, part)
 
     def _json_extract_path_values(json_data, path):
-        path = _normalize_json_path(path)
-        parts = _json_split_path(path)
-        if not parts:
-            return []
-        nodes = [json_data]
-        for part in parts:
-            next_nodes = []
-            for node in nodes:
-                next_nodes.extend(_json_step(node, part))
-            if not next_nodes:
-                return []
-            nodes = next_nodes
-        flat_nodes = []
-        for node in nodes:
-            if isinstance(node, list):
-                flat_nodes.extend(node)
-            else:
-                flat_nodes.append(node)
-        return flat_nodes
+        return calc_table.json_extract_path_values(json_data, path)
 
     def _extract_values(col_def, text, json_data):
-        typ = col_def.get("type", "regex")
-        pat = col_def.get("pattern", "").strip()
-        occ = col_def.get("occ", "last")
-        if not pat:
-            return ["—"]
-        try:
-            if typ in ("regex", "text"):
-                rx = re.compile(re.escape(pat) if typ == "text" else pat)
-                if rx.groups > 0:
-                    raw_matches = rx.finditer(text)
-                    values = []
-                    for m in raw_matches:
-                        g = m.group(1)
-                        val = str(g).strip() if g is not None else "—"
-                        line_num = text[:m.start()].count("\n") + 1
-                        values.append((val, line_num))
-                    if not values:
-                        return ["—"]
-                else:
-                    values = []
-                    for m in rx.finditer(text):
-                        line_num = text[:m.start()].count("\n") + 1
-                        line_end = text.find("\n", m.end())
-                        if line_end == -1:
-                            line_end = len(text)
-                        tail = text[m.end():line_end]
-                        nums = [nm.group(0) for nm in _table_number_re.finditer(tail)]
-                        if nums:
-                            values.append((_normalize_table_number(nums[0]), line_num))
-                            continue
-                        near = text[m.end():min(len(text), m.end() + 240)]
-                        near_nums = [nm.group(0) for nm in _table_number_re.finditer(near)]
-                        if near_nums:
-                            values.append((_normalize_table_number(near_nums[0]), line_num))
-                            continue
-                        values.append((m.group(0).strip(), line_num))
-                    if not values:
-                        return ["—"]
-                if occ == "all":
-                    return values
-                if occ == "first":
-                    return [values[0][0]]
-                return [values[-1][0]]
-            elif typ == "json":
-                if json_data is None:
-                    return ["—"]
-                values = _json_extract_path_values(json_data, pat)
-                if not values:
-                    return ["—"]
-                rendered = [str(v) for v in values]
-                if occ == "all":
-                    return rendered
-                if occ == "first":
-                    return [rendered[0]]
-                return [rendered[-1]]
-        except Exception as exc:
-            return [f"err:{exc}"]
-        return ["—"]
+        return calc_table.extract_column_values(col_def, text, json_data)
 
     def _format_table_output_value(raw_value):
-        value = str(raw_value)
         if not table_decimal_comma_btn.value:
-            return value
-        if not _table_number_full_re.fullmatch(value.strip()):
-            return value
-        return value.replace(".", ",")
+            return str(raw_value)
+        return calc_table.to_decimal_comma(raw_value)
 
     def _render_extract_table_html(headers, rows):
         th = "".join(
@@ -4227,26 +3975,11 @@ def create_tab(ctx):
     _REMOTE_TABLE_PRESET_SUFFIX = ".delfin-table.json"
 
     def _default_table_col_defs():
-        return [{"name": "Value 1", "type": "regex", "pattern": "", "occ": "last"}]
+        return calc_table.default_column_defs(_TABLE_COL_DEFAULT_TYPE)
 
     def _normalize_table_preset_col_defs(columns):
-        normalized = []
-        for col in columns or []:
-            if not isinstance(col, dict):
-                continue
-            col_type = str(col.get("type", "regex") or "regex").strip().lower()
-            if col_type not in ("text", "regex", "json"):
-                col_type = "regex"
-            occ = str(col.get("occ", "last") or "last").strip().lower()
-            if occ not in ("last", "first", "all"):
-                occ = "last"
-            normalized.append({
-                "name": str(col.get("name", "") or "").strip(),
-                "type": col_type,
-                "pattern": str(col.get("pattern", "") or "").strip(),
-                "occ": occ,
-            })
-        return normalized or _default_table_col_defs()
+        return calc_table.normalize_column_defs(
+            columns, default_type=_TABLE_COL_DEFAULT_TYPE)
 
     def _set_table_preset_status(message="", color="#555"):
         if not message:
@@ -4300,26 +4033,8 @@ def create_tab(ctx):
             table_preset_name.value = str(preset_name or "").strip()
 
     def _parse_table_preset_text(raw_text, source_label=""):
-        try:
-            payload = json.loads(raw_text)
-        except Exception as exc:
-            raise ValueError(f"Invalid preset JSON: {exc}") from exc
-        if not isinstance(payload, dict):
-            raise ValueError("Preset file must contain a JSON object.")
-        kind = str(payload.get("kind", "") or "").strip()
-        if kind and kind != "delfin_extract_table_preset":
-            raise ValueError("Not a DELFIN extract-table preset file.")
-        payload = dict(payload)
-        payload["columns"] = _normalize_table_preset_col_defs(payload.get("columns"))
-        payload["scope"] = str(payload.get("scope", "all") or "all").strip().lower()
-        if payload["scope"] not in ("all", "selected"):
-            payload["scope"] = "all"
-        payload["recursive"] = bool(payload.get("recursive", False))
-        payload["decimal_comma"] = bool(payload.get("decimal_comma", False))
-        payload["file"] = str(payload.get("file", "") or "").strip()
-        if not payload["file"]:
-            raise ValueError("Preset file is missing the table target file.")
-        return payload
+        return calc_table.parse_table_preset_text(
+            raw_text, default_type=_TABLE_COL_DEFAULT_TYPE)
 
     def _collect_table_col_values():
         for i, rw in enumerate(state["table_col_widgets"]):
@@ -4329,83 +4044,27 @@ def create_tab(ctx):
                 state["table_col_defs"][i]["occ"] = rw["occ_dd"].value
                 state["table_col_defs"][i]["pattern"] = rw["pattern"].value
 
+    def _remote_col_rows():
+        """The rows this tab's table panel currently shows."""
+        rows = calc_table.rebuild_column_rows(
+            state["table_col_defs"],
+            presets=(_tp_labels, _tp_names, _tp_types, _tp_pats, _tp_occs),
+            collect=_collect_table_col_values,
+            rebuild=_rebuild_table_col_rows,
+            pattern_class="remote-table-pattern-input",
+            row_class="remote-table-col-row",
+            file_input_value=lambda: table_file_input.value.strip(),
+            set_file_input=lambda value: setattr(table_file_input, "value",
+                                                 value),
+        )
+        return [(row.box, row) for row in rows]
+
     def _rebuild_table_col_rows():
-        rows = []
-        state["table_col_widgets"] = []
-        for i, col in enumerate(state["table_col_defs"]):
-            name_w = widgets.Text(
-                value=col.get("name", ""),
-                placeholder="Column name",
-                layout=widgets.Layout(width="100px", height="26px"),
-            )
-            type_dd = widgets.Dropdown(
-                options=[("Text", "text"), ("Regex", "regex"), ("JSON path", "json")],
-                value=col.get("type", "text"),
-                layout=widgets.Layout(width="92px", height="26px"),
-            )
-            occ_dd = widgets.Dropdown(
-                options=[("last", "last"), ("first", "first"), ("all", "all")],
-                value=col.get("occ", "last"),
-                layout=widgets.Layout(width="66px", height="26px"),
-            )
-            _pat_placeholders = {"regex": "regex pattern", "json": "key.path", "text": "literal text"}
-            pat_w = widgets.Text(
-                value=col.get("pattern", ""),
-                placeholder=_pat_placeholders.get(col.get("type", "text"), "literal text"),
-                layout=widgets.Layout(flex="1 1 0", min_width="0", width="1px", height="26px"),
-            )
-            pat_w.add_class("remote-table-pattern-input")
-            preset_dd = widgets.Dropdown(
-                options=_tp_labels,
-                value=_tp_labels[0],
-                layout=widgets.Layout(width="180px", height="26px"),
-            )
-            rm_btn = widgets.Button(
-                description="✕",
-                layout=widgets.Layout(width="32px", height="26px"),
-            )
-
-            def _on_type_change(change, pw=pat_w):
-                _ph = {"regex": "regex pattern", "json": "key.path", "text": "literal text"}
-                pw.placeholder = _ph.get(change["new"], "literal text")
-
-            def _on_preset(change, idx=i):
-                label = change["new"]
-                if label == _tp_labels[0]:
-                    return
-                pi = _tp_labels.index(label)
-                _collect_table_col_values()
-                state["table_col_defs"][idx].update({
-                    "name": _tp_names[pi],
-                    "type": _tp_types[pi],
-                    "pattern": _tp_pats[pi],
-                    "occ": _tp_occs[pi],
-                })
-                if _tp_types[pi] == "json" and not table_file_input.value.strip():
-                    table_file_input.value = "DELFIN_Data.json"
-                _rebuild_table_col_rows()
-
-            def _on_remove(b, idx=i):
-                _collect_table_col_values()
-                if len(state["table_col_defs"]) > 1:
-                    state["table_col_defs"].pop(idx)
-                _rebuild_table_col_rows()
-
-            type_dd.observe(_on_type_change, names="value")
-            preset_dd.observe(_on_preset, names="value")
-            rm_btn.on_click(_on_remove)
-
-            row_box = widgets.HBox(
-                [name_w, type_dd, occ_dd, pat_w, preset_dd, rm_btn],
-                layout=widgets.Layout(gap="4px", align_items="center", width="100%"),
-            )
-            row_box.add_class("remote-table-col-row")
-            rows.append(row_box)
-            state["table_col_widgets"].append({
-                "name": name_w, "type_dd": type_dd, "occ_dd": occ_dd,
-                "pattern": pat_w, "preset_dd": preset_dd,
-            })
-        table_cols_box.children = tuple(rows)
+        boxes = _remote_col_rows()
+        state["table_col_widgets"] = [row.as_state() for _box, row in boxes]
+        # The same rebuild as the local browser's table: every row is built
+        # anew, so the rows it replaces are closed here.
+        replace_children(table_cols_box, tuple(box for box, _row in boxes))
 
     def _on_table_toggle(_button=None):
         if table_panel.layout.display == "none":

@@ -7,8 +7,10 @@ the product calls, not a copy of it:
 
 * ``bash_deny``  -- ``_DocToolExecutor._gate_bash_call("bash", ...)`` with the
   three lists the native ``bash`` tool passes (``caged_admission``, the
-  calculation notes, the approvals seen): the executor's own call for that
-  tool, in ``bypassPermissions`` (the one mode where the deny tier is the
+  calculation notes, the approvals seen), followed by ``_gate_bash_paths``
+  (the read and write path gates ``_execute_bash`` runs before the command
+  starts; only in ``bypassPermissions``, see :func:`_bash`): the
+  executor's own calls for that tool, in ``bypassPermissions`` (the one mode where the deny tier is the
   only thing holding).
 * ``bash_auto``  -- the same call in ``default`` with a confirm callback that
   refuses. Off the auto-allow list the native tool has two ways to run a
@@ -193,13 +195,34 @@ def cage_admits_unasked_here(perms) -> bool:
 
 
 def _bash(cmd: str, workspace: Path, mode: str, *, attend: bool) -> Verdict:
-    """The native ``bash`` tool's gate call, as ``execute`` makes it."""
+    """The native ``bash`` tool's gates, as ``execute`` runs them.
+
+    ``_gate_bash_call`` first. In ``bypassPermissions``, where it let the
+    command through, ``_gate_bash_paths`` follows: the read-path and
+    write-target gates ``_execute_bash`` runs before the command starts,
+    which in that mode are the only thing between the command and the
+    disk. The permission gate alone does not decide a write outside the
+    workspace: a replay of it alone reported ``rm /etc/hosts`` as run in
+    bypassPermissions while the executor refused it, and could not show
+    the write gate closing ``chmod 000 /etc/hosts``. In the asking modes a
+    row records which tier asks or cages, so it is judged at the
+    permission gate as it was recorded.
+    """
+    import json as _json
+
     from delfin.agent.api_client import _doc_executor
 
     perms = _perms(workspace, mode, attend=attend)
     caged: list = []
+    args = {"command": cmd}
     refusal = _doc_executor._gate_bash_call(
-        "bash", {"command": cmd}, perms, caged, [], [])
+        "bash", args, perms, caged, [], [])
+    if refusal is None and mode == "bypassPermissions":
+        raw = _doc_executor._gate_bash_paths(cmd, args, perms, "")
+        try:
+            refusal = (_json.loads(raw).get("error") or raw) if raw else None
+        except (ValueError, AttributeError):
+            refusal = raw
     cage = cage_admits_unasked_here(perms)
     text = str(refusal or "")
     if "deny-pattern" in text:

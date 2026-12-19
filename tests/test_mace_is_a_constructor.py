@@ -208,7 +208,10 @@ def test_control_accepts_mace_and_the_pipeline_builds_with_it(tmp_path, monkeypa
     from delfin.workflows import pipeline
 
     assert _as_smiles_converter("mace") == "MACE"
-    assert "smiles_converter=[QUICK|NORMAL|MANTA|ARCHITECTOR|MOLSIMPLIFY|MACE|RXEMBED|MOLASSEMBLER|METALLOGEN]" in TEMPLATE
+    from delfin.common.control_validator import SMILES_CONVERTER_MODES
+
+    # The template offers exactly the one list (and so MACE among it).
+    assert "smiles_converter=[" + "|".join(SMILES_CONVERTER_MODES) + "]" in TEMPLATE
     assert pipeline._resolve_smiles_converter({"smiles_converter": "MACE"}) == "MACE"
 
     calls = []
@@ -325,8 +328,11 @@ def test_the_ai_installer_builds_a_python37_environment_and_installs_the_commit(
     (fake / "micromamba").write_text(
         '#!/bin/sh\n'
         'echo "micromamba $*" >> "$LOGDIR/calls.log"\n'
+        # every package asked for is recorded in conda-meta, as micromamba does
+        'metas=""; for a in "$@"; do case "$a" in -*|*/*|create|conda-forge) ;; *) metas="$metas ${a%%=*}" ;; esac; done\n'
         'prefix=""; while [ $# -gt 0 ]; do [ "$1" = "-p" ] && prefix="$2"; shift; done\n'
-        'mkdir -p "$prefix/bin"\n'
+        'mkdir -p "$prefix/bin" "$prefix/conda-meta"\n'
+        'for m in $metas; do : > "$prefix/conda-meta/$m-1.0-0.json"; done\n'
         'cat > "$prefix/bin/python" <<EOS\n'
         '#!/bin/sh\n'
         'echo "python \\$*" >> "$LOGDIR/calls.log"\n'

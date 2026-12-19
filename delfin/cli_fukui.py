@@ -345,7 +345,7 @@ def _run_orca_plot_density(gbw_path: Path, out_cube: Path) -> bool:
 
     before = time.time()
     for plot_type in DENSITY_PLOT_TYPE_IDS:
-        ok = _orca_plot_run(gbw_path, f"1\n{plot_type}\n0\n11\n12\n")
+        ok = _orca_plot_run(gbw_path, f"1\n{plot_type}\n0\n")
         if not ok:
             continue
         produced = _pick_density_cube(gbw_path.parent, modified_after=before)
@@ -372,7 +372,7 @@ def _prepare_geometry_via_pipeline(
     1. ``normalize_input_file`` reads ``input.txt`` (SMILES or XYZ block)
        and produces ``start.txt`` with the configured smiles_converter
        (QUICK / NORMAL / MANTA / ARCHITECTOR / MOLSIMPLIFY / MACE /
-       RXEMBED / MOLASSEMBLER / METALLOGEN).
+       RXEMBED / MOLASSEMBLER / METALLOGEN / MECOBI).
     2. If ``pre_opt`` is on, build ``initial.inp`` via
        :func:`delfin.xyz_io.read_and_modify_file_1` — the same builder
        the classic pipeline uses for ``initial.inp`` — then run ORCA and

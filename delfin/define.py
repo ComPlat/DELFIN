@@ -22,13 +22,16 @@ number_explicit_solv_molecules=2
 ------------------------------------------------------
 SMILES conversion:
 ----------
-smiles_converter=[QUICK|NORMAL|MANTA|ARCHITECTOR|MOLSIMPLIFY|MACE|RXEMBED|MOLASSEMBLER|METALLOGEN]
+smiles_converter=[QUICK|NORMAL|MANTA|ARCHITECTOR|MOLSIMPLIFY|MACE|RXEMBED|MOLASSEMBLER|METALLOGEN|MECOBI]
 ------------------------------------------------------
 Global geometry optimisation:
 ----------
 xTB_method=XTB2
 XTB_preOPT=no
-global_optimizer=[GOAT|CREST]
+global_optimizer=[none|GOAT|CREST]
+global_opt_method=[xtb|mlip:aimnet2|mlip:orb|mlip:mace|mlip:uma]
+global_opt_mlip_model=
+global_opt_time_limit=
 multiplicity_global_opt=
 ------------------------------------------------------
 Imaginary mode elimination:
@@ -281,7 +284,7 @@ thermodynamics_mode=[auto|reaction]
 thermodynamics_reaction=a*{SMILES}+b*{SMILES}...>>>c*{SMILES}+d*{SMILES}...
 n_explicit_solvent=6
 logK_exp=
-thdy_smiles_converter=[QUICK|NORMAL|MANTA|ARCHITECTOR|MOLSIMPLIFY|MACE|RXEMBED|MOLASSEMBLER|METALLOGEN]
+thdy_smiles_converter=[QUICK|NORMAL|MANTA|ARCHITECTOR|MOLSIMPLIFY|MACE|RXEMBED|MOLASSEMBLER|METALLOGEN|MECOBI]
 thdy_preopt=[none|xtb|crest|goat]
 """
 # -------------------------------------------------------------------------------------------------------

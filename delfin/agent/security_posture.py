@@ -67,6 +67,7 @@ chain is read only when the log is small (``_CHAIN_SCAN_LIMIT``).
 from __future__ import annotations
 
 import os
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Optional
@@ -84,6 +85,48 @@ LAYERS: tuple[tuple[str, str], ...] = (
 ACTIVE = "active"
 DEGRADED = "degraded"
 UNAVAILABLE = "unavailable"
+#: The audit chain holds positive evidence that a record was changed, cut
+#: or inserted. Not ``degraded`` ("holds with an accepted gap") and not
+#: ``unavailable`` ("could not be checked"): this one WAS checked, and the
+#: check found the evidence broken. It counts as ``missing``, so an
+#: unattended start -- the case whose only durable evidence that log is --
+#: is refused, and a person's accepted exception is what lets it run.
+TAMPERED = "tampered"
+
+#: Chain-problem kinds that prove a record was changed. ``checkpoint`` is
+#: not one: it says NOWHERE TRUSTWORTHY WAS FOUND TO START READING FROM,
+#: which is the bounded check's own limit, not a finding about the bytes --
+#: refusing it would refuse every start on a large checkpointless log.
+#: ``unkeyed`` is not one either: a record without a signature after the
+#: signed chain started is what an agent-session write leaves (no key in
+#: there, by design) -- measured 2026-12-12: a log of two keyed records,
+#: one agent-session record, one keyed, verifies to ``unkeyed`` alone, and
+#: refusing it would brick every unattended start that ever ran a turn.
+#:
+#: This set names the kinds a reader can point at as an edit; it is NOT the
+#: set that refuses. ``_chain_layer`` refuses every kind that is not one of
+#: the two benign ones above, so a kind added to ``audit_log._scan`` after
+#: this code was written refuses too instead of passing unread (see there).
+#:
+#: ``anchor`` is in here with two meanings, because the store reports both
+#: through one kind: the log does not end where the anchor says (a cut or a
+#: rewrite), or the anchor itself could not be read. The second is "the
+#: check could not run", not "a record changed" -- but an unattended start
+#: whose tamper check could not run is not one that may proceed either, so
+#: both refuse and the detail line quotes which of the two it was. A torn
+#: tail from a crash is also in here on purpose: the evidence is broken
+#: either way, and refusing costs a restart where accepting loses a run.
+_TAMPER_KINDS = frozenset({
+    "chain", "mac", "unparseable", "unchained", "link", "head", "anchor",
+    "head_at_write", "unreadable",
+})
+
+#: The one chain-problem kind that is NOT evidence of a change: the
+#: signature-free record an agent-session write leaves behind (the account
+#: key is unreachable inside a session, by design). A report whose
+#: problems are all of this kind says "some record was never signed", not
+#: "a record was changed": DEGRADED, never TAMPERED, never a refusal.
+_BENIGN_UNKEYED = frozenset({"unkeyed"})
 
 #: The settings key that carries a person's accepted exceptions.
 SETTING = "security_posture"
@@ -115,15 +158,21 @@ _CHAIN_SCAN_LIMIT = 4_000_000
 #: At most this many chain problems are listed; the total is always printed.
 _PROBLEMS_SHOWN = 2
 
+#: Pause before the one retry of a verify whose lock was busy. The reader's
+#: own wait is ``audit_snapshot.READ_LOCK_TIMEOUT_S``; this only separates
+#: the two attempts.
+_BUSY_RETRY_S = 0.2
+
 
 @dataclass(frozen=True)
 class Layer:
     """One protection: its state here, why, and whether this start needs it.
 
     ``state`` is ``active`` (holds), ``degraded`` (partly, or holds with an
-    accepted gap) or ``unavailable`` (does not hold). ``required`` and
-    ``required_because`` are about THIS start: a layer can be unavailable and
-    not required, and then the start goes ahead.
+    accepted gap), ``unavailable`` (does not hold) or ``tampered`` (was
+    checked and shows evidence a record changed -- counts as missing).
+    ``required`` and ``required_because`` are about THIS start: a layer can
+    be unavailable and not required, and then the start goes ahead.
     """
 
     key: str
@@ -135,12 +184,13 @@ class Layer:
 
     @property
     def missing(self) -> bool:
-        return self.state == UNAVAILABLE
+        return self.state in (UNAVAILABLE, TAMPERED)
 
     def line(self) -> str:
         """One line, as ``security posture`` prints it."""
         mark = {"active": "active", "degraded": "DEGRADED",
-                "unavailable": "UNAVAILABLE"}.get(self.state, self.state)
+                "unavailable": "UNAVAILABLE",
+                "tampered": "TAMPERED"}.get(self.state, self.state)
         need = "  [required here]" if self.required and self.missing else ""
         return f"{self.label:<22} {mark:<12} {self.detail}{need}"
 
@@ -273,12 +323,22 @@ def _audit_log() -> Layer:
         # so UNAVAILABLE refused every scheduled start. Degraded says what
         # is true -- written, not verified -- in the doctor, the settings
         # tab and `delfin-agent security posture`; a start is not refused.
-        return Layer("audit_log", "audit log", DEGRADED,
-                     f"{where} is writable; the chain is UNVERIFIED -- not "
-                     f"read ({size} bytes, over the {_CHAIN_SCAN_LIMIT}-byte "
-                     "posture limit -- `delfin-agent audit verify`)")
+        #
+        # A log this size is exactly what the writer's checkpoints are for
+        # (audit_log.CHECKPOINT_BYTES): the chain is verified from the last
+        # signed one to the end, which is bounded by construction, and the
+        # layer reports what that did and did not cover. The cap below is
+        # then only the answer for a log whose checkpoint is missing or not
+        # trusted -- and audit_log.verify says which, in a problem, so this
+        # branch is reached only for a log it could not start from.
+        bounded = _bounded_report(path)
+        if bounded is not None:
+            return _chain_layer(where, bounded, bounded=True)
+        # ``verify(bounded=True)`` itself could not run (it never raises, so
+        # this is the import or the interpreter): fall through to the full
+        # read, whose own failure is reported below.
     try:
-        report = audit_log.verify(path)
+        report = _verify(path, bounded=False)
     except Exception as exc:                     # noqa: BLE001
         # F9: an exception from verify() left the chain unread, and
         # reporting "active" here let an unattended start run with its
@@ -289,19 +349,121 @@ def _audit_log() -> Layer:
                      f"{where} is writable; the chain could not be read "
                      f"({type(exc).__name__}: {exc}) -- UNVERIFIED, "
                      "`delfin-agent audit verify`")
+    return _chain_layer(where, report, bounded=False)
+
+
+def _bounded_report(path: Path) -> Optional[dict]:
+    """``audit_log.verify(bounded=True)``, or None when it could not run.
+
+    One place decides that a start reads the chain the bounded way: the
+    probe below and nothing else. Never raises -- a verifier that raised
+    here would be reported by ``posture`` as an unread chain, which is the
+    same answer, but the reason would be lost.
+    """
+    try:
+        return _verify(path, bounded=True)
+    except Exception:                            # noqa: BLE001
+        # None (not {}) so the caller falls through to the full verify and
+        # whatever it says, rather than reading this as "verified, no
+        # problems" -- the full verify's own failure is UNAVAILABLE.
+        # best-effort: a start is refused there, so this cannot let one through.
+        return None
+
+
+def _verify(path: Path, *, bounded: bool) -> dict:
+    """``audit_log.verify``, retried ONCE when the log's lock was busy.
+
+    Busy means another process held the lock past the reader's deadline, so
+    nothing was read: one retry lets an append in flight finish. A second
+    busy stays busy, and ``_chain_layer`` refuses it with its own reason.
+    """
+    from . import audit_log
+    kw = {"bounded": True} if bounded else {}
+    report = audit_log.verify(path, **kw)
+    if report.get("busy"):
+        time.sleep(_BUSY_RETRY_S)
+        report = audit_log.verify(path, **kw)
+    return report
+
+
+def _chain_layer(where: str, report: dict, *, bounded: bool) -> Layer:
+    """The audit layer for a verify report, in the words the report supports.
+
+    A bounded report never yields ACTIVE-on-the-whole-chain: it says how far
+    back the check reached and leaves the rest to the sentence, so nobody
+    reads "chain intact" over bytes that were not read.
+    """
     problems = list(report.get("problems") or [])
     records = int(report.get("records") or 0)
+    since = int(report.get("verified_from") or 0)
+    if report.get("busy"):
+        # UNAVAILABLE, not TAMPERED: the lock was held on both attempts, so
+        # nothing was read and nothing was found. Still refused: an
+        # unattended start does not run on a chain nobody could check.
+        return Layer("audit_log", "audit log", UNAVAILABLE,
+                     f"{where} is writable; the chain is BUSY, not verified "
+                     "-- its lock was held by another process on both "
+                     "attempts. This is not evidence of an edit; "
+                     "`delfin-agent audit verify` reads it again")
     if problems:
         shown = "; ".join(
             f"line {p.get('line')}: {p.get('kind')}" for p in problems[:_PROBLEMS_SHOWN])
         more = (f" and {len(problems) - _PROBLEMS_SHOWN} more"
                 if len(problems) > _PROBLEMS_SHOWN else "")
-        return Layer("audit_log", "audit log", DEGRADED,
+        if all(p.get("kind") == "checkpoint" for p in problems):
+            # Not a fault in the chain: the bounded check had nowhere
+            # trustworthy to start, so nothing was read. Saying "an edited
+            # line" here would accuse a log of a change nobody looked for.
+            return Layer("audit_log", "audit log", DEGRADED,
+                         f"{where} is writable; the chain is UNVERIFIED in "
+                         f"bounded time -- {problems[0].get('detail')}{more}"
+                         "\n`delfin-agent audit verify` reads it all")
+        if all(p.get("kind") in _BENIGN_UNKEYED for p in problems):
+            # A record without a signature after the signed chain started
+            # is what an agent-session write leaves: inside a session the
+            # account key is unreachable by design. Nothing here shows a
+            # record changed; refusing would end every unattended start on
+            # a host whose log ever carried one (measured 2026-12-12).
+            return Layer("audit_log", "audit log", DEGRADED,
+                         f"{len(problems)} unsigned record(s) in {records} "
+                         f"at {where} ({shown}{more}) -- written by a process "
+                         "without the account key (an agent session); the "
+                         "chain itself lines up")
+        # Everything else refuses: this is an ALLOW-LIST of the two kinds
+        # above, not a deny-list of known edits. A kind that is not one of
+        # them -- including a kind this version has never seen, from a
+        # verifier that is newer than this code -- is not a chain anybody
+        # here has read and cleared, so an unattended start does not run on
+        # it. Rejected: treating an unknown kind as DEGRADED "until it is
+        # understood" -- that is fail-open, and the one thing a tamper check
+        # may not do is answer "probably clean" about bytes it cannot name.
+        # The person's way through is the same as for a proven edit
+        # (``agent.security_posture.allow_missing``), and it is recorded.
+        known = [p for p in problems if p.get("kind") in _TAMPER_KINDS]
+        if known:
+            return Layer("audit_log", "audit log", TAMPERED,
+                         f"{len(problems)} problem(s) in {records} record(s) "
+                         f"at {where} ({shown}{more}) -- an edited, removed "
+                         "or inserted line\n`delfin-agent audit verify`")
+        return Layer("audit_log", "audit log", TAMPERED,
                      f"{len(problems)} problem(s) in {records} record(s) at "
-                     f"{where} ({shown}{more}) -- an edited, removed or "
-                     "inserted line\n`delfin-agent audit verify`")
+                     f"{where} ({shown}{more}) -- a finding this version "
+                     "cannot read, so it cannot be called clean\n"
+                     "`delfin-agent audit verify` names them")
+    if bounded and since:
+        return Layer("audit_log", "audit log", DEGRADED,
+                     f"{where} is writable, verified since the checkpoint at "
+                     f"byte {since} ({records} record(s) after it); the bytes "
+                     "before it are covered by the checkpoint's signature, "
+                     "not re-read -- `delfin-agent audit verify` checks all")
+    # A chain a person restarted holds, and says so: who, when and why
+    # (audit_restart's note), not a bare "intact" over a known break.
+    restarted = next((str(n).split(": ", 1)[-1].split("; closes")[0]
+                      for n in report.get("notes") or []
+                      if "audit chain restarted" in str(n)), "")
     return Layer("audit_log", "audit log", ACTIVE,
-                 f"{where} is writable, chain intact ({records} record(s))")
+                 f"{where} is writable, chain intact ({records} record(s))"
+                 + (f"; {restarted}" if restarted else ""))
 
 
 def _writable(path: Path) -> tuple[bool, str]:
@@ -402,7 +564,8 @@ def format_posture(layers: list[Layer], *, header: str = "") -> str:
     width = max((len(l.label) for l in layers), default=0)
     for layer in layers:
         mark = {ACTIVE: "active", DEGRADED: "DEGRADED",
-                UNAVAILABLE: "UNAVAILABLE"}.get(layer.state, layer.state)
+                UNAVAILABLE: "UNAVAILABLE",
+                TAMPERED: "TAMPERED"}.get(layer.state, layer.state)
         lines.append(f"{layer.label:<{width}}  {mark:<12} {layer.detail}")
     missing = missing_required(layers)
     lines.append("")
@@ -612,6 +775,12 @@ _FIXES = {
 
 
 def _fix_for(layer: Layer) -> str:
+    if layer.key == "audit_log" and layer.state == TAMPERED:
+        return ("run `delfin-agent audit verify` to see the line it names; "
+                "if you can explain the break, run `delfin-agent audit "
+                "restart --reason \"<why>\" [--continues <the log moved "
+                "away>]` yourself -- do not edit it back, and do not rename or "
+                "move it by hand")
     return _FIXES.get(layer.key, "see `delfin-agent security posture`")
 
 
@@ -639,7 +808,8 @@ def _record_exception(missing: list[Layer], source: str, *, log: bool) -> None:
 
 
 __all__ = [
-    "LAYERS", "ACTIVE", "DEGRADED", "UNAVAILABLE", "SETTING", "Layer",
+    "LAYERS", "ACTIVE", "DEGRADED", "UNAVAILABLE", "TAMPERED", "SETTING",
+    "Layer",
     "posture", "posture_report", "format_posture", "missing_required",
     "start_refusal", "source_of_this_process", "exceptions_in_settings",
 ]

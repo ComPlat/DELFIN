@@ -252,6 +252,23 @@ def test_control_a_tests_only_branch_still_selects_its_own_test(planted_tree):
     assert "tests/test_member_added.py" in got, got
 
 
+def test_a_listed_test_the_worktree_no_longer_has_is_not_a_read_error(planted_tree):
+    """A replay measures an older tip (``rev``) in a worktree that has moved
+    on: a test file the tip lists and a later commit deleted is not in the
+    worktree. The guard derivation reads the listed files the worktree HAS;
+    handing it the missing one raised "cannot read tests/..." and ended the
+    whole selection."""
+    wt = planted_tree["wt"]
+    tip = _git("rev-parse", "HEAD", cwd=wt).strip()
+    _git("rm", "-q", "tests/test_old.py", cwd=wt)
+    _git("commit", "-qm", "a later commit deletes a listed test", cwd=wt)
+    assert not (wt / "tests" / "test_old.py").exists()
+    selected, why = pr_bot.consuming_tests(wt, "origin/main", rev=tip)
+    assert why == ""
+    assert LEDGER_TEST in selected
+    assert "tests/test_old.py" not in selected
+
+
 def test_the_named_invariant_suites_are_files_of_the_repo():
     """The list may not name a suite that does not exist (a name nothing
     runs is the field case one layer up). Vacuously true where the product
