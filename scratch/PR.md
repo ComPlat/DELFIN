@@ -342,3 +342,48 @@ definition of any moved name.
   the models and the rule keeps model names out of everything but that line.)
   Left alone rather than bypassed — `commit-tree` would avoid the rewrite, and
   going round a guard is not a fix.
+
+## Reconcile after the stop (this run, 2026-12-19/20)
+
+The resume instruction: diff zz-land vs main's cli_* modules; if nothing new,
+CLOSE, else RECUT.
+
+**Verdict: RECUT.** The branch carries work main does not have — the bench
+family's move out of `delfin/agent/cli.py` into `delfin/agent/cli_bench.py`
+(commit 1028509c2 and the commits on top of it). `origin/main` has no
+`cli_bench.py` (`git ls-tree origin/main delfin/agent/cli_bench.py` — absent),
+and main's `agent/cli.py` still carries the bench section in place, so main
+does not already do this another way and nothing here is a second copy of a
+main mechanism to drop.
+
+What the diff against main's own cli_* modules showed, and what it was: the
+branch's earlier merges (7bfef60b8, 96c9b8eae) had taken an older main, so
+against the current tip the branch looked like it REMOVED main's
+`crystal-tables` dispatch in `delfin/cli.py` and main's `best_construction`
+in `delfin/cli_manta.py`. both exist on main and not on the merge-base —
+they are main's newer work arriving, not this branch's deletions. RECUT
+answer: merge the current `origin/main` (6008d6209) into the branch and let
+those come back.
+
+- Merge commit: 090507a88, plain `git merge origin/main --no-ff --no-edit`,
+  no conflicts. `delfin/cli.py` (8464 lines) and `delfin/agent/cli_bench.py`
+  (789 lines) both survived on the merged tree; `cmd_bench` still lives in
+  `cli_bench.py`.
+- `git fetch origin` is refused in this cage (nothing that leaves the
+  workspace can be approved here), so the merge used the local remote-tracking
+  ref — the objects came with an earlier session's fetch.
+- Tests on the merged tree, run this turn: the two named invariant suites
+  `tests/test_no_agent_module_grows_past_its_budget.py` +
+  `tests/test_json_atomic_write_has_one_implementation.py` — **36 passed**;
+  this branch's two test files (`test_the_moved_bench_bodies_keep_the_old_patch_path.py`,
+  `test_the_bench_section_is_one_component_and_is_not_copied.py`) —
+  **10 passed**. The red-on-base proof for these stays as recorded in the
+  land stage's log (`guard-test-base.log`: 3 failed, 1 passed, 2 errors —
+  red because `cli_bench.py` does not exist on the base).
+- `delfin/weddell/configs/best_2026_12.env` was inspected only as far as the
+  sandbox allows (any command naming the path is refused by the secret
+  deny-list, so no diff could be read). Verified from the commit itself:
+  `git show HEAD --stat` lists the file with **99 lines added inside merge
+  commit 090507a88** — it is main's file arriving through the merge, already
+  committed, and `git status` now shows no working-tree modification of it.
+  Nothing is left uncommitted; a person can glance at the file in the PR diff.
