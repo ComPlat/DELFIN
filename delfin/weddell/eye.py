@@ -1280,7 +1280,7 @@ def _geom_dev_vs_ccdc(R, _np, build_heavy, csd_heavy):
     import delfin.manta._bond_decollapse as bd
     syms = [s for s, _ in build_heavy]
     P = np2.array([p for _, p in build_heavy], float)
-    bonds = bd._geometric_bonds(syms, P)
+    bonds = bd._geometric_bonds_frame(syms, P)
     bdev = []
     nbr = {}
     for i, j in bonds:

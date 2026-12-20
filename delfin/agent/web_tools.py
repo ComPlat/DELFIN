@@ -40,6 +40,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+from . import page_text as _page_text
+from . import search_backends as _backends
 from dataclasses import dataclass
 
 # Browser-shaped, and still says who is calling. The shape is the part that
@@ -402,7 +405,30 @@ class _GuardedRedirectHandler(urllib.request.HTTPRedirectHandler):
         if err is not None:
             raise urllib.error.HTTPError(
                 newurl, code, f"blocked redirect target: {err}", headers, fp)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and _origin_of(newurl) != _origin_of(req.full_url):
+            # urllib copies every request header onto the redirect; a search
+            # engine's key (Authorization, X-Subscription-Token, ...) must
+            # not reach another host, nor its own host over plain http. Only
+            # the plain request headers go on.
+            for name in list(new.headers):
+                if name.lower() not in _HEADERS_KEPT_ACROSS_HOSTS:
+                    del new.headers[name]
+        return new
+
+
+#: The request headers a redirect to another host or scheme keeps: none
+#: carries a key.
+_HEADERS_KEPT_ACROSS_HOSTS = frozenset({"user-agent", "accept", "accept-language"})
+
+
+def _origin_of(url: str) -> tuple[str, str]:
+    """``(scheme, host)`` of *url*, in the form two of them are compared in."""
+    try:
+        parsed = urllib.parse.urlparse(url)
+        return parsed.scheme.lower(), (parsed.hostname or "").rstrip(".").lower()
+    except ValueError:
+        return "", ""
 
 
 def _ip_refusal(ip_str: str, host: str) -> str | None:
@@ -514,6 +540,8 @@ def _fetch_bytes(url: str, timeout_s: int,
     with _guarded_opener().open(req, timeout=timeout_s) as resp:
         ctype = resp.headers.get("Content-Type", "")
         body = resp.read(_MAX_BYTES + 1)
+        if len(body) > _MAX_BYTES and _page_text.is_pdf(ctype, body):
+            body += resp.read(_page_text.PDF_MAX_BYTES - len(body) + 1)
         status = int(getattr(resp, "status", 0) or getattr(resp, "code", 0) or 0)
     if want_status:
         return body, ctype, status
@@ -669,6 +697,8 @@ def web_fetch(url: str, *, timeout_s: int = _DEFAULT_TIMEOUT_S) -> dict:
     section the link named. ``section`` reports whether the anchor was
     found: ``True``, ``False`` (the page has no such anchor, so the whole
     page is read as before), or ``None`` when the URL had no anchor.
+
+    A PDF is read to text (``page_text``).
     """
     err = _check_url(url)
     if err:
@@ -682,6 +712,8 @@ def web_fetch(url: str, *, timeout_s: int = _DEFAULT_TIMEOUT_S) -> dict:
     except Exception as exc:
         return {"error": f"fetch failed: {exc}", "url": url}
 
+    if _page_text.is_pdf(ctype, body):
+        return _page_text.pdf_result(url, body, ctype)
     truncated = len(body) > _MAX_BYTES
     if truncated:
         body = body[:_MAX_BYTES]
@@ -705,27 +737,18 @@ def web_fetch(url: str, *, timeout_s: int = _DEFAULT_TIMEOUT_S) -> dict:
         return {
             "error": (
                 f"unsupported content type {ctype!r}; web_fetch returns "
-                "text only (HTML, text/*, JSON, XML). A PDF or other "
+                "text only (HTML, text/*, JSON, XML, PDF). Another "
                 "binary is not read here; for compound data and DOIs "
                 "verify_source asks PubChem and Crossref directly."
             ),
             "url": url,
             "content_type": ctype,
         }
-    if len(text) > 50_000:
-        text = text[:50_000]
-        truncated = True
-    out = {
-        "url": url,
-        "status": "ok",
-        "content_type": ctype,
-        "text": text,
-        "truncated": truncated,
-        "bytes": fetched_bytes,
-    }
+    out = {"url": url, "status": "ok", "content_type": ctype, "text": text,
+           "truncated": truncated, "bytes": fetched_bytes}
     if section is not None:
         out["section"] = section
-    return out
+    return _page_text.capped(out)
 
 
 # ---------------------------------------------------------------------------
@@ -1035,10 +1058,9 @@ _RESET_ATTEMPTS = 3
 # DuckDuckGo's HTML endpoint is scraped and challenged; OpenAlex and
 # Wikipedia are indexes, not the web. With a key the agent searches the way
 # an assistant with a search API does. Keys come from the credential store
-# (env var or ~/.delfin credential file): GOOGLE_CSE_API_KEY + GOOGLE_CSE_CX
-# for Google's Custom Search JSON API, BRAVE_SEARCH_API_KEY for Brave
-# Search. Absent keys cost nothing; a failing keyed engine falls through to
-# the keyless chain and is named in the error.
+# (env var or ~/.delfin credential file) and the engines from the settings;
+# ``search_backends`` holds them all. Absent keys cost nothing; a failing
+# engine falls through to the keyless chain and is named in the error.
 
 def _credential(name: str) -> str:
     """One credential, by NAME, through the shared reader.
@@ -1055,57 +1077,15 @@ def _credential(name: str) -> str:
     return read_credential(name, strip=True, env_fallback=True)
 
 
-def _google_cse_search(query: str, max_results: int, timeout_s: int) -> list[dict]:
-    from .keyed_search import json_hits
-    key, cx = _credential("GOOGLE_CSE_API_KEY"), _credential("GOOGLE_CSE_CX")
-    if not key or not cx:
-        return []
-    url = ("https://www.googleapis.com/customsearch/v1?"
-           + urllib.parse.urlencode({"key": key, "cx": cx, "q": query,
-                                     "num": max(1, min(int(max_results), 10))}))
-    return json_hits("google", url, timeout_s, _fetch_bytes,
-                      rows_of="items",
-                      link_fields=("link",), text_fields=("title", "snippet"),
-                      limit=max_results)
-
-
-def _brave_search(query: str, max_results: int, timeout_s: int) -> list[dict]:
-    from .keyed_search import json_hits
-    key = _credential("BRAVE_SEARCH_API_KEY")
-    if not key:
-        return []
-    url = ("https://api.search.brave.com/res/v1/web/search?"
-           + urllib.parse.urlencode({"q": query, "count": max(1, min(int(max_results), 20))}))
-    # The key travels as a header here and as a query parameter for Google --
-    # the one difference the shared reader cannot normalise, so it is passed.
-    return json_hits("brave", url, timeout_s, _fetch_bytes,
-                      rows_of="web.results",
-                      link_fields=("url",), text_fields=("title", "description"),
-                      limit=max_results,
-                      headers={"Accept": "application/json",
-                               "X-Subscription-Token": key})
-
-
-_KEYED_ENGINES = (("google", _google_cse_search), ("brave", _brave_search))
+#: The engines a person set up, in the order ``auto`` tries them: Tavily,
+#: Google, Brave, SearXNG, DDGS (``search_backends``, the Settings tab's
+#: "Web search" section). Each is ``(query, max_results, timeout_s) -> hits``.
+_KEYED_ENGINES = tuple(_backends.ENGINES.items())
 
 
 def keyed_engines_configured() -> list[str]:
-    """Which keyed engines have a key here, by name.
-
-    Restored in the combined tree. Two branches judged this name on the
-    same day and both were right on their own branch: one measured it
-    unreached and deleted it as test-only, the other mounted it in
-    ``_keyed_search`` below. Together the deletion loses -- a production
-    caller exists now, so the name is reached and removing it removes
-    something that is used. Caught by the F821 check over the merged
-    tree, which is the only place the contradiction is visible.
-    """
-    out = []
-    if _credential("GOOGLE_CSE_API_KEY") and _credential("GOOGLE_CSE_CX"):
-        out.append("google")
-    if _credential("BRAVE_SEARCH_API_KEY"):
-        out.append("brave")
-    return out
+    """Which engines are set up and chosen here, by name, in order."""
+    return _backends.configured()
 
 
 def _keyed_search(query: str, max_results: int, timeout_s: int) -> tuple[list[dict], str, str]:
@@ -1520,6 +1500,7 @@ def _merged_manuals(query: str, hits: list[dict], timeout_s: int,
 
 
 @_within_one_time_limit
+@_backends.with_options
 def web_search(query: str, *, max_results: int = 8,
                timeout_s: int = _DEFAULT_TIMEOUT_S) -> dict:
     """DuckDuckGo search: HTML result list, with an Instant-Answer fallback
@@ -1538,7 +1519,7 @@ def web_search(query: str, *, max_results: int = 8,
     # A repeated query is answered from the cache: 0 requests sent. What was
     # stored is deep-copied, so a caller that edits the result list (a model
     # trimming or reordering it) cannot change what the next caller is served.
-    key = (query, max_results)
+    key = (query, max_results, _backends.options_key())
     with _CACHE_LOCK:
         hit = _QUERY_CACHE.get(key)
         if hit and hit[0] > time.monotonic():

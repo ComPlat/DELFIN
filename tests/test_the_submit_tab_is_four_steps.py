@@ -1,0 +1,362 @@
+"""The Submit tab in four steps: molecule, 3D structure, CONTROL.txt, run.
+
+* ① the job name is suggested from the molecule (its formula, a free folder
+  name) and a name of the user's own is never overwritten; the input switch
+  offers SMILES, Draw and Batch, and Batch puts the list where the box was.
+* ② one method and one BUILD button press the editor's own button for it;
+  only MANTA's settings show, and only for MANTA; on a login node the
+  metal-complex constructors offer to build in the job instead.
+* ③ the calculation (DELFIN workflow -- the default --, global optimisation
+  only, Fukui) comes first; the CONTROL stands whole under the workflow, and
+  for GOAT and Fukui folds to one line of what they take from it. The field
+  starts without input_file, NAME, SMILES, PAL and maxcore -- the tab fills
+  those -- and an older CONTROL that names PAL or maxcore still works.
+* ④ the resources stand above VALIDATE and SUBMIT; SUBMIT checks the CONTROL
+  itself, and writes the form's PAL and maxcore into the job's CONTROL.
+  A submit nobody pressed in the tab (the agent's /submit, which judged the
+  CONTROL text alone) never asks for more than that text implies.
+"""
+
+from __future__ import annotations
+
+import types
+
+import pytest
+
+from delfin.config import set_control_value, validate_control_text
+from delfin.dashboard import submit_form as sf
+from delfin.define import TEMPLATE
+
+WATER_XYZ = "3\nwater\nO 0.000 0.000 0.000\nH 0.000 0.757 0.587\nH 0.000 -0.757 0.587\n"
+
+
+def _ready_control(text):
+    for key, value in (("charge", "0"), ("solvent", "water"), ("method", "classic")):
+        text = set_control_value(text, key, value)
+    return text
+
+
+# ---------------------------------------------------------------------------
+# submit_form: no widget
+# ---------------------------------------------------------------------------
+
+def test_the_field_leaves_out_exactly_the_keys_the_tab_fills():
+    field = sf.control_for_the_field(TEMPLATE)
+    for key in sf.KEYS_THE_TAB_FILLS:
+        assert not any(line.split("=", 1)[0].strip() == key
+                       for line in field.splitlines() if "=" in line), key
+    kept = [line for line in TEMPLATE.splitlines()
+            if not any(line.startswith(f"{key}=") for key in sf.KEYS_THE_TAB_FILLS)]
+    assert field.splitlines() == kept
+    # Still a whole CONTROL: the template's defaults stand behind what is left out.
+    assert validate_control_text(_ready_control(field), converts_smiles=False) == []
+
+
+def test_resources_are_read_written_and_checked():
+    assert sf.resources_in_control("PAL=24\nmaxcore=3000\n") == (24, 3000)
+    assert sf.resources_in_control("charge=0\n") == (None, None)
+    assert sf.resources_a_reader_of_the_control_sees("charge=0\n") == (48, 4500)
+    text = sf.with_resources("charge=0\nPAL=8\n", 16, 2000)
+    assert "PAL=16" in text and "maxcore=2000" in text and "PAL=8" not in text
+    assert sf.resource_problems(0, 100) and sf.resource_problems(4, "x")
+    assert sf.resource_problems(4, 100) == []
+    assert sf.asks_for_more_than_was_checked("charge=0\n", 96, 4500)
+    assert sf.asks_for_more_than_was_checked("PAL=8\n", 12, 100)
+    assert not sf.asks_for_more_than_was_checked("charge=0\n", 24, 2000)
+
+
+def test_only_the_global_optimisation_from_the_field_or_a_site_template():
+    field = _ready_control(sf.control_for_the_field(TEMPLATE))
+    field = set_control_value(field, "oxidation_steps", "1,2")
+    goat = sf.only_global_optimisation(field)
+    for line in ("global_optimizer=GOAT", "calc_initial=no", "method=classic",
+                 "oxidation_steps=\n"):
+        assert line in goat, line
+    crest = sf.only_global_optimisation(set_control_value(field, "global_optimizer", "CREST"))
+    assert "global_optimizer=CREST" in crest
+    site = "charge=[CHARGE]\nsolvent=[SOLVENT]\nXTB_GOAT=yes\nIMAG_scope=initial\n"
+    carried = sf.only_global_optimisation(
+        set_control_value(field, "global_opt_method", "mlip:uma"), site)
+    assert "charge=0" in carried and "solvent=water" in carried
+    assert "global_opt_method=mlip:uma" in carried and "IMAG_scope=initial" in carried
+    # A choice list in the field is no value to carry.
+    assert "smiles_converter=[" not in carried
+
+
+def test_the_job_name_is_the_formula_in_a_free_folder():
+    assert sf.formula_of("", "xyz", "O 0 0 0\nH 0 0 1\nH 0 1 0") == "H2O"
+    assert sf.formula_of("CCO", "smiles", "CCO") == "C2H6O"
+    taken = {"C2H6O", "C2H6O_2"}
+    assert sf.suggest_job_name("C2H6O", taken=taken.__contains__) == "C2H6O_3"
+    assert sf.suggest_job_name("", taken=taken.__contains__) == ""
+
+
+def test_every_build_method_names_a_button_and_a_converter():
+    values = [value for _l, value, _b, _c in sf.BUILD_METHODS]
+    assert values[0] == "QUICK" and len(set(values)) == len(values)
+    assert sf.converter_for("CONVERT") == "NORMAL" and sf.converter_for("UFF") is None
+    assert sf.offers_the_cluster("MANTA", True) and not sf.offers_the_cluster("MANTA", False)
+    assert not sf.offers_the_cluster("QUICK", True)
+
+
+# ---------------------------------------------------------------------------
+# The tab
+# ---------------------------------------------------------------------------
+
+class _Backend:
+    def __init__(self):
+        self.calls = []
+
+    def submit_delfin(self, **kw):
+        self.calls.append(kw)
+        return types.SimpleNamespace(returncode=0, stdout="Submitted batch job 4242",
+                                     stderr="")
+
+
+@pytest.fixture()
+def tab(tmp_path, monkeypatch):
+    pytest.importorskip("ipywidgets")
+    from delfin.dashboard import tab_submit
+    from delfin.dashboard.constants import DEFAULT_CONTROL
+    from delfin.dashboard.context import DashboardContext
+
+    for name in ("calc", "archive", "office"):
+        (tmp_path / name).mkdir()
+    ctx = DashboardContext(calc_dir=tmp_path / "calc", archive_dir=tmp_path / "archive",
+                           office_dir=tmp_path / "office")
+    ctx.default_control = DEFAULT_CONTROL
+    ctx.run_js = lambda _script: None
+    ctx.backend = _Backend()
+    _widget, refs = tab_submit.create_tab(ctx)
+    return refs, ctx
+
+
+def _out(refs, capsys):
+    """What the run's output says: captured by the widget under a kernel,
+    printed straight through without one."""
+    captured = "".join(str(o.get("text", "")) for o in refs["output_area"].outputs)
+    return captured + capsys.readouterr().out
+
+
+def test_the_field_starts_without_the_keys_the_tab_fills(tab):
+    refs, _ctx = tab
+    text = refs["control_widget"].value
+    assert "charge=" in text and "functional=" in text
+    for key in sf.KEYS_THE_TAB_FILLS:
+        assert f"\n{key}=" not in "\n" + text, key
+
+
+def test_one_method_one_button_and_only_its_settings(tab):
+    refs, _ctx = tab
+    pressed = []
+    refs["manta_button"].on_click(lambda _b: pressed.append("MANTA"))
+    refs["convert_smiles_quick_button"].on_click(lambda _b: pressed.append("QUICK"))
+    assert refs["build_method"].value == "QUICK"
+    assert refs["manta_settings_row"].layout.display == "none"
+    refs["build_button"].click()
+    refs["build_method"].value = "MANTA"
+    assert refs["manta_settings_row"].layout.display == ""
+    refs["build_button"].click()
+    assert pressed == ["QUICK", "MANTA"]
+
+
+def test_building_in_the_job_sets_the_converter(tab, monkeypatch):
+    refs, _ctx = tab
+    from delfin import hpc_guard
+    monkeypatch.setattr(hpc_guard, "on_login_node", lambda env=None: True)
+    refs["build_method"].value = "RXEMBED"
+    assert refs["cluster_row"].layout.display == ""
+    refs["build_in_job_button"].click()
+    assert "smiles_converter=RXEMBED" in refs["control_widget"].value
+    refs["build_method"].value = "QUICK"
+    assert refs["cluster_row"].layout.display == "none"
+
+
+def test_batch_is_the_third_way_in(tab):
+    refs, _ctx = tab
+    mode = refs["submit_input_mode"]
+    assert [value for _l, value in mode.options] == ["text", "draw", "batch"]
+    mode.value = "batch"
+    assert refs["batch_panel"].layout.display == ""
+    assert refs["coords_widget"].layout.display == "none"
+    assert refs["structure_step"].layout.display == "none"
+    mode.value = "text"
+    assert refs["batch_panel"].layout.display == "none"
+    assert refs["coords_widget"].layout.display == ""
+    # A list filled from elsewhere (the agent's /batch) is shown where it is used.
+    refs["smiles_batch_widget"].value = "w1;O\n"
+    assert mode.value == "batch"
+
+
+def test_each_calculation_brings_its_resources(tab):
+    refs, _ctx = tab
+    calc = refs["calculation_widget"]
+    assert (refs["pal_widget"].value, refs["maxcore_widget"].value) == (48, 4500)
+    calc.value = "goat"
+    assert (refs["pal_widget"].value, refs["maxcore_widget"].value) == (12, 600)
+    assert refs["job_type_widget"].value == "24h"
+    calc.value = "fukui"
+    assert (refs["pal_widget"].value, refs["maxcore_widget"].value) == (4, 3000)
+    assert refs["job_type_widget"].value == "Custom"
+    assert refs["fukui_skip_cubes"].layout.display == ""
+    calc.value = "delfin"
+    assert refs["fukui_skip_cubes"].layout.display == "none"
+
+
+def test_an_older_control_with_pal_still_sets_the_run(tab):
+    refs, _ctx = tab
+    refs["control_widget"].value = refs["control_widget"].value + "\nPAL=24\nmaxcore=3000\n"
+    assert (refs["pal_widget"].value, refs["maxcore_widget"].value) == (24, 3000)
+
+
+def test_the_job_name_is_suggested_and_a_typed_one_stays(tab):
+    refs, ctx = tab
+    refs["coords_widget"].value = WATER_XYZ
+    assert refs["job_name_widget"].value == "H2O"
+    (ctx.calc_dir / "H2O").mkdir()
+    refs["coords_widget"].value = WATER_XYZ + "\n"
+    assert refs["job_name_widget"].value == "H2O_2"
+    refs["job_name_widget"].value = "my_water"
+    refs["coords_widget"].value = WATER_XYZ
+    assert refs["job_name_widget"].value == "my_water"
+
+
+def test_submit_waits_for_an_input(tab):
+    refs, _ctx = tab
+    assert refs["submit_button"].disabled
+    refs["coords_widget"].value = WATER_XYZ
+    assert not refs["submit_button"].disabled
+
+
+def test_submit_checks_the_control_and_writes_the_forms_resources(tab, capsys):
+    refs, ctx = tab
+    refs["coords_widget"].value = WATER_XYZ
+    refs["handle_submit"](object())                 # pressed, CONTROL not ready
+    assert "CONTROL.txt validation failed" in _out(refs, capsys)
+    assert ctx.backend.calls == []
+    refs["control_widget"].value = _ready_control(refs["control_widget"].value)
+    refs["pal_widget"].value = 16
+    refs["maxcore_widget"].value = 2000
+    refs["job_name_widget"].value = "w"
+    refs["handle_submit"](object())
+    assert len(ctx.backend.calls) == 1, _out(refs, capsys)
+    call = ctx.backend.calls[0]
+    assert (call["pal"], call["maxcore"]) == (16, 2000)
+    written = (ctx.calc_dir / "w" / "CONTROL.txt").read_text()
+    assert "PAL=16" in written and "maxcore=2000" in written
+
+
+def test_global_optimisation_only_is_the_control_without_redox(tab, capsys):
+    refs, ctx = tab
+    refs["control_widget"].value = _ready_control(refs["control_widget"].value)
+    refs["coords_widget"].value = WATER_XYZ
+    refs["job_name_widget"].value = "g"
+    refs["calculation_widget"].value = "goat"
+    refs["handle_submit"](object())
+    assert len(ctx.backend.calls) == 1, _out(refs, capsys)
+    written = (ctx.calc_dir / "g" / "CONTROL.txt").read_text()
+    assert "global_optimizer=GOAT" in written and "calc_initial=no" in written
+    assert "PAL=12" in written and "maxcore=600" in written
+
+
+def _timer_that_fires_now(_delay, function):
+    """threading.Timer for the CONTROL line: the check runs on start()."""
+    return types.SimpleNamespace(start=function, cancel=lambda: None, daemon=False)
+
+
+def test_the_line_under_the_control_checks_what_validate_checks(tab, capsys, monkeypatch):
+    # The workflow's method=[classic|manually|OCCUPIER] is left untouched: a
+    # bare global optimisation sets it, so VALIDATE passes -- and so must the line.
+    from delfin.dashboard import tab_submit
+    monkeypatch.setattr(tab_submit.threading, "Timer", _timer_that_fires_now)
+    refs, _ctx = tab
+    refs["coords_widget"].value = WATER_XYZ
+    refs["calculation_widget"].value = "goat"
+    field = refs["control_widget"].value
+    assert "method=[classic|manually|OCCUPIER]" in field
+    for key, value in (("charge", "0"), ("solvent", "water")):
+        field = set_control_value(field, key, value)
+    refs["control_widget"].value = field
+    refs["handle_validate_control"](object())
+    assert "CONTROL.txt looks valid." in _out(refs, capsys)
+    assert "✓ CONTROL looks valid" in refs["control_check"].value, refs["control_check"].value
+    refs["calculation_widget"].value = "delfin"           # the workflow needs the method
+    assert "✗" in refs["control_check"].value and "METHOD" in refs["control_check"].value.upper()
+
+
+def test_global_optimisation_only_switches_the_other_modules_off(tab, capsys):
+    refs, ctx = tab
+    field = _ready_control(refs["control_widget"].value)
+    for key, value in (("co2_coordination", "on"), ("co2_species_delta", "1"),
+                       ("ESD_modul", "yes"), ("calc_prop_of_interest", "yes"),
+                       ("hyperpol_xTB", "yes"), ("tadf_xTB", "yes"),
+                       ("thermodynamics", "yes")):
+        field = set_control_value(field, key, value)
+    refs["control_widget"].value = field
+    refs["coords_widget"].value = WATER_XYZ
+    refs["job_name_widget"].value = "only"
+    refs["calculation_widget"].value = "goat"
+    refs["handle_submit"](object())
+    assert len(ctx.backend.calls) == 1, _out(refs, capsys)
+    assert ctx.backend.calls[0]["mode"] == "delfin"
+    written = (ctx.calc_dir / "only" / "CONTROL.txt").read_text()
+    for line in ("co2_coordination=off", "ESD_modul=no", "calc_prop_of_interest=no",
+                 "hyperpol_xTB=no", "tadf_xTB=no", "thermodynamics=no",
+                 "global_optimizer=GOAT"):
+        assert f"\n{line}\n" in written, line
+
+
+def test_a_submit_nobody_pressed_never_asks_for_more_than_was_checked(tab, capsys):
+    refs, ctx = tab
+    refs["control_widget"].value = _ready_control(refs["control_widget"].value)
+    refs["coords_widget"].value = WATER_XYZ
+    refs["job_name_widget"].value = "a"
+    refs["pal_widget"].value = 96                   # the CONTROL text implies 48
+    refs["handle_submit"](None)
+    assert "Not submitted" in _out(refs, capsys) and ctx.backend.calls == []
+    refs["pal_widget"].value = 8                    # less than was judged: fine
+    refs["handle_submit"](None)
+    assert len(ctx.backend.calls) == 1, _out(refs, capsys)
+
+
+def test_goat_and_fukui_say_what_they_take_from_the_control():
+    text = ("charge=0\nsolvent=[SOLVENT]\nimplicit_solvation_model=CPCM\n"
+            "functional=PBE0\nmain_basisset=\n")
+    goat = {word: (value, state) for word, value, state in sf.settings_from_control("goat", text)}
+    assert goat["charge"] == ("0", "set")
+    assert goat["solvent"] == ("[SOLVENT]", "open")       # a choice still to be made
+    assert goat["multiplicity"] == ("", "default")         # empty: the run's own
+    fukui = {word: (value, state) for word, value, state in sf.settings_from_control("fukui", text)}
+    assert fukui["functional"] == ("PBE0", "set")
+    assert fukui["basis"] == ("", "open")                  # needed, and empty
+    assert sf.settings_from_control("delfin", text) == []  # the workflow reads all of it
+
+
+def test_the_control_is_whole_for_the_workflow_and_one_line_for_the_others(tab):
+    refs, _ctx = tab
+    calc, control, fold = refs["calculation_widget"], refs["control_widget"], refs["control_fold"]
+    assert calc.value == "delfin"
+    assert control.layout.display == "" and fold.row.layout.display == "none"
+    calc.value = "goat"
+    assert control.layout.display == "none" and fold.row.layout.display == ""
+    assert "From CONTROL.txt:" in fold.line.value and "charge" in fold.line.value
+    fold.edit.value = True                                 # the whole text, on request
+    assert control.layout.display == ""
+    fold.edit.value = False
+    calc.value = "fukui"
+    assert control.layout.display == "none" and "functional" in fold.line.value
+    control.value = set_control_value(control.value, "charge", "2")
+    assert "charge <b>2</b>" in fold.line.value            # follows the text
+    calc.value = "delfin"
+    assert control.layout.display == "" and fold.row.layout.display == "none"
+
+
+def test_the_viewer_tools_appear_with_a_structure(tab):
+    refs, _ctx = tab
+    coords = refs["coords_widget"]
+    tools = (refs["submit_view_panel"], refs["xyz_copy_row"])
+    assert all(t.layout.display == "none" for t in tools)  # empty box
+    coords.value = "CCO"
+    assert all(t.layout.display == "none" for t in tools)  # a SMILES: nothing to turn yet
+    coords.value = WATER_XYZ
+    assert all(t.layout.display == "" for t in tools)
