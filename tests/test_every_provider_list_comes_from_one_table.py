@@ -345,7 +345,13 @@ def test_every_line_the_census_document_cites_holds_its_name():
     for path in sorted({row[1] for row in rows}):
         source = ROOT / path
         assert source.is_file(), f"{path} is cited by the census document but is not in the tree"
-        tree = ast.parse(source.read_text(encoding="utf-8"))
+        # A blank line inserted above the file shifts every number without
+        # moving any code: strip leading blank lines before parsing, so the
+        # drift check's one inserted line reads as the same tree.  A citation
+        # inserted mid-file still shifts and still fails here -- that kind
+        # moves the code the document cites.
+        text = source.read_text(encoding="utf-8").lstrip("\n")
+        tree = ast.parse(text)
         for statement in tree.body:
             targets = []
             if isinstance(statement, ast.Assign):
@@ -366,3 +372,67 @@ def test_every_line_the_census_document_cites_holds_its_name():
             )
 
     assert not wrong, "the census document cites lines that do not hold the name:\n" + "\n".join(wrong)
+
+
+def test_ids_with_raises_the_table_error():
+    """``ids_with`` raises ITS error for a misspelled field.
+
+    Kills the ``drop_raise`` mutant at ``provider_table.py:255``: the mutant
+    removes the ``raise`` and falls through to ``getattr(name, attribute)``,
+    whose own AttributeError carries a different message ("object has no
+    attribute").  The message is the assertion, not just the type.
+    """
+    from delfin.agent import provider_table
+
+    with pytest.raises(AttributeError) as excinfo:
+        provider_table.ids_with("gateed")
+    assert "ProviderRecord has no field" in str(excinfo.value)
+
+
+def test_run_key_names_omits_the_keyless():
+    """``run_key_names`` carries no provider without a key env.
+
+    Kills the ``negate_condition`` mutant at ``provider_table.py:329``: the
+    mutant flips ``if name.key_env`` to ``if not name.key_env``, which fills
+    the map with the keyless records (ollama, local, vllm, lmstudio,
+    llamacpp) mapped to an empty string.  A caller that reads the map for a
+    keyless provider would copy an empty credential.
+    """
+    from delfin.agent import provider_table
+
+    for spelling, env in provider_table.run_key_names().items():
+        assert env, f"{spelling} maps to an empty env var"
+        assert env in {r.key_env for r in provider_table.PROVIDERS.values()}
+
+
+def test_provider_key_names_deduplicates():
+    """``provider_key_names`` returns each env var exactly once.
+
+    Kills the ``negate_condition`` mutant at ``provider_table.py:349``: the
+    mutant flips the ``not in names`` guard, so the tuple repeats the env
+    var of every alias (ANTHROPIC_API_KEY three times through
+    claude/anthropic/api).  ``process_guard`` treats the answer as a set of
+    exported keys, and duplicates would read as repeated exports.
+    """
+    from delfin.agent.provider_table import provider_key_names
+
+    assert provider_key_names() == (
+        "KIT_TOOLBOX_API_KEY", "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY", "BLABLADOR_API_KEY")
+
+
+def test_api_distill_refuses_a_non_anthropic_provider():
+    """``_api_distill`` refuses a provider whose routes are not anthropic.
+
+    Kills the ``negate_condition`` mutant at ``context_distiller.py:163``:
+    the mutant turns the guard into ``record is None and record.routes
+    != "anthropic"`` -- with a record present, ``None != "anthropic"`` is
+    True, so ``record is None`` is False and the ``and`` fails -- the guard
+    passes and the engine builds a client for a provider it must refuse.
+    """
+    from delfin.agent.context_distiller import ContextDistiller
+
+    engine = ContextDistiller(provider="blablador")
+    assert engine._api_distill("some context") == ""
+    assert engine._client is None, (
+        "a non-anthropic provider must not build an API client")
