@@ -2,7 +2,7 @@
 
 A PDF is read to text with ``pypdf`` where it is installed (the ``office``
 extra brings it); an HTML page is reduced to its main text with
-``trafilatura`` where it is installed (the ``agent`` extra brings it), and to
+``trafilatura`` where it is installed (optional: no extra declares it), and to
 the built-in density reader when trafilatura is not installed or yields
 nothing, and to the plain tag-strip extractor when that finds nothing either.
 Without a reader the format is refused or fallen back from as before, and the
@@ -226,7 +226,7 @@ def html_text(body: bytes) -> tuple[str, str]:
         import trafilatura  # noqa: F401  (read in the child; here only: is it there)
     except Exception:
         return "", ("the main-text reader (trafilatura) is not installed here: "
-                    'pip install "delfin-complat[agent]" adds it')
+                    'pip install trafilatura adds it')
     rows, stopped, refused = _read_in_child(
         body, _HTML_READER, [],
         HTML_MAX_CPU_S, HTML_MAX_MEMORY_MB, HTML_MAX_WALL_S)

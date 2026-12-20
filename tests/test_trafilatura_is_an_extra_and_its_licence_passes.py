@@ -1,18 +1,16 @@
-"""Trafilatura arrives as an optional extra, its licence passes the policy,
-and its absence falls back instead of refusing.
+"""Trafilatura is not a core dependency, its licence passes the policy, and
+its absence falls back instead of refusing.
 
 Input: ``pyproject.toml``, ``scripts/check_dependency_licences.py`` with its
 policy, and the import site in ``page_text`` with the module made
 unimportable. Output: assertions.
 
 The article reader (Apache-2.0: the License-Expression of the installed
-wheel's METADATA) joins the extras that travel with the agent, like pypdf
-joined the office ones: the tools that need it are part of the surface, and
-WITHOUT it web_fetch must keep answering with the plain tag-strip extractor
--- a missing optional reader may not turn a fetch into an error. The licence
-check needs no allow-list entry: Apache is permissive under the shipped
-policy; this suite pins that reading so an upstream licence change reaches a
-person again.
+wheel's METADATA) is optional at runtime, so WITHOUT it web_fetch must keep
+answering with the plain tag-strip extractor -- a missing reader may not turn
+a fetch into an error. The licence check needs no allow-list entry: Apache is
+permissive under the shipped policy; this suite pins that reading so an
+upstream licence change reaches a person again.
 """
 from __future__ import annotations
 
@@ -44,13 +42,6 @@ def test_trafilatura_is_not_a_core_dependency():
     assert "trafilatura" not in _names(_project()["dependencies"])
 
 
-def test_the_agent_extra_installs_it_and_dev_carries_the_same_requirement():
-    extras = _project()["optional-dependencies"]
-    agent = [r for r in extras["agent"] if r.lower().startswith("trafilatura")]
-    assert agent, "the [agent] extra must install trafilatura"
-    assert agent[0] in extras["dev"], "[dev] must carry the [agent] requirement verbatim"
-
-
 def test_the_declared_licence_passes_the_policy_without_an_allow_list_entry():
     """The check_dependency_licences policy applied to the licence string
     pip-licenses reports ('Apache-2.0', the wheel's License-Expression): a
@@ -78,4 +69,4 @@ def test_without_the_reader_a_fetch_falls_back_and_never_errors(monkeypatch):
     monkeypatch.setitem(sys.modules, "trafilatura", None)
     text, error = page_text.html_text(b"<html><body><p>x</p></body></html>")
     assert text == ""
-    assert "trafilatura" in error and "[agent]" in error
+    assert "trafilatura" in error and "pip install trafilatura" in error
