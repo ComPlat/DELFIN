@@ -371,3 +371,43 @@ def test_a_legacy_or_misspelt_domain_fails_open(tmp_path):
 
 
 pytestmark = pytest.mark.usefixtures("workspace_skills_trusted")
+
+
+# --- mutant killers for skill_pointers.py:177,182 ---
+# The land gate flips each decisive line of the router one at a time; a
+# mutant survives when no test fails. These two cases kill the survivors
+# in is_chemistry_workspace: the workspace is None branch and the
+# except OSError branch. Each asserts the EXACT boolean, so flipping
+# the return fails the test. RED on origin/main: the function does not
+# exist there, so the call raises -- the reason the gate asks for.
+
+import delfin.agent.skill_pointers as sp
+
+
+def test_a_none_workspace_is_not_a_chemistry_workspace():
+    """None is not a chemistry workspace: the None branch returns False.
+
+    Killing the line-177 mutant (flip_return): with return True the
+    call answers True and is False fails."""
+    assert sp.is_chemistry_workspace(None) is False
+
+
+def test_an_unreadable_workspace_is_not_a_chemistry_workspace():
+    """A folder that cannot be looked at is not a chemistry workspace.
+
+    Killing the line-182 mutant (flip_return on except OSError): the
+    fake Path raises OSError inside the try, the mutant returns True and
+    is False fails. Routing by an unreadable path would hide the
+    technical catalogue behind a permission error."""
+    import pytest as _pytest
+
+    real_path = sp.Path
+
+    def exploding_path(target):
+        raise OSError("cage: unreadable")
+
+    sp.Path = exploding_path
+    try:
+        assert sp.is_chemistry_workspace("/some/workspace") is False
+    finally:
+        sp.Path = real_path
