@@ -367,6 +367,70 @@ def write_record(name: str, data: dict) -> bool:
         return False
 
 
+def store_for_log(log_path: Path) -> Path:
+    """The trust store that owns ``log_path``: the one beside it.
+
+    A log lives beside the store whose key signs it; this is how the
+    writer resolves that store. Tests may patch it (an unreachable path)
+    to hold the store of a log that cannot be read -- the refusal path
+    then fires rather than a foreign signature.
+    """
+    return log_path.parent / STORE_NAME
+
+
+def key_for_store(store: Path, purpose: str, *, create: bool = True) -> Optional[bytes]:
+    """The key ``store`` holds for ``purpose``, created on first use.
+
+    Reads ``store`` directly, past any redirect of ``store_dir``: the
+    log's own store is resolved from the log's path, so a redirect of the
+    process's store cannot decide which key signs the log. The first
+    append bootstraps the key (``_create_key``, O_EXCL) -- the account's
+    first own store, beside its log.
+
+    Returns None when ``store`` cannot be read, or when this process is
+    inside an agent session (the cage rule: a session's writer does not
+    hold the account key) -- the caller signs nothing, and the record
+    goes out unsigned or refused.
+    """
+    if _inside_agent_session():
+        return None
+    try:
+        store.mkdir(parents=True, exist_ok=True, mode=0o700)
+        base = _read_key(store / KEY_FILE)
+        if base is None and create:
+                                 base = _create_key(store / KEY_FILE)
+    except (OSError, ValueError):
+        return None
+    if base is None:
+        return None
+    cache = (str(store / KEY_FILE), str(purpose))
+    with _LOCK:
+        got = _DERIVED.get(cache)
+    if got is not None:
+        return got
+    got = hmac.new(base, b"delfin:" + str(purpose).encode("utf-8"),
+                   hashlib.sha256).digest()
+    with _LOCK:
+        _DERIVED[cache] = got
+    return got
+
+
+def key_id(key: Optional[bytes]) -> str:
+    """The public identifier of ``key``: which key signed a record.
+
+    Records carry ``kid`` so ``verify`` can tell "signed with another key"
+    (``foreign_key``) from "the bytes were changed" (``mac``): a redirect
+    signed the account log with a scratch key and the reader could only say
+    the tag did not match. The identifier is the SHA-256 of the key itself
+    -- stable across stores, never secret: knowing a ``kid`` does not help
+    forge the signature it names.
+    """
+    if key is None:
+        return ""
+    return hashlib.sha256(key).hexdigest()[:16]
+
+
 __all__ = ["STORE_NAME", "home_store_dir", "store_dir", "ensure_store_dir",
            "account_key", "derived_key", "mac", "check_mac",
-           "forget_cached_keys", "read_record", "write_record"]
+           "forget_cached_keys", "read_record", "write_record",
+           "store_for_log", "key_for_store", "key_id"]
