@@ -204,6 +204,17 @@ def run(monkeypatch, tmp_path, capsys):
     monkeypatch.chdir(ws)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    # The endpoint gate's state is shared by every DELFIN process of the user
+    # on the host (rundir: $DELFIN_RUNTIME_DIR, else /tmp/delfin-<uid>), and
+    # the recovery reads it (endpoint_gate.is_congested). Without a private
+    # one this run inherits whatever another process or an earlier test wrote
+    # for the same endpoint key (ollama localhost:11434, model "m"): measured
+    # in CI shard 1, a 429 test earlier in the shard had halved that limit,
+    # the gate read "congested", and the recovery was -- correctly -- not
+    # attempted. The congested case is pinned on its own below.
+    runtime = tmp_path / "rt"
+    runtime.mkdir()
+    monkeypatch.setenv("DELFIN_RUNTIME_DIR", str(runtime))
     from delfin.agent import provider_profile as PP
     baseline = tmp_path / "learned_profiles.json"
     baseline.write_bytes(PP._DEFAULT_PATH.read_bytes())
