@@ -62,7 +62,18 @@ def lab_registered():
     Snapshot-and-restore by value, the pattern
     tests/test_the_registries_refuse_a_second_definition.py uses: the pack's
     registration is real for the duration of the test and invisible after.
+
+    Every listed pack MODULE is imported before the snapshot. Chemistry
+    registers its units once, at import, for the life of the process; a
+    first import inside the test (``domains.registry("chemistry")``) would
+    register them after the snapshot, the restore would drop them, and the
+    module, already in ``sys.modules``, would never register them again --
+    measured: every later test needing '[Eh]', 'eV' or 'kcal/mol' failed
+    with "unknown unit code". Importing registers nothing of the lab's (its
+    registration is a call), so the snapshot still excludes exactly that.
     """
+    for name in domains.registered():
+        domains.load(name)
     names = ("_TABLE", "_BASE", "_ALIASES")
     saved = [(n, copy.copy(getattr(core_units, n))) for n in names]
     from delfin.ontology.domains.lab import units as lab_units
