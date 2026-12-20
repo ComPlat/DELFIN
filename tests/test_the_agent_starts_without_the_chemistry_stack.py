@@ -124,6 +124,14 @@ def test_numpy_stays_core_until_its_guard_is_complete():
     assert "numpy" in core, (
         "numpy left the core dependencies while the geometry tool still uses "
         "it unguarded; finish the guard before moving it")
+    still_core = sorted({"rdkit", "stk", "openbabel-wheel", "ase", "mendeleev",
+                         "cclib", "scipy", "networkx", "matplotlib", "voila",
+                         "umap-learn", "scikit-learn", "ipykernel",
+                         "ipywidgets", "py3Dmol"} & core)
+    assert not still_core, (
+        f"the chemistry stack is still core: {still_core}; an agent-only "
+        "install is impossible until it moves to [chem] (red on the baseline, "
+        "where all of these sit in core)")
 
     source = (REPO / "delfin" / "tools" / "geometry_edit.py").read_text(
         encoding="utf-8")
@@ -144,7 +152,18 @@ def test_the_chem_extra_carries_the_stack_and_its_bounds():
 
 
 def test_the_core_dependencies_carry_the_agent_ceiling_rule():
-    """Every core entry has a ceiling too -- the split must not drop it."""
+    """Every core entry has a ceiling too -- the split must not drop it.
+
+    Red on the baseline: origin/main has no ``chem`` extra at all, so the
+    split this branch makes (core -> agent-minimal, chemistry -> [chem],
+    ``full`` restoring the old set) does not exist there.
+    """
+    extras = _PROJECT["optional-dependencies"]
+    assert "chem" in extras, (
+        "the [chem] extra is missing; without it an agent-only install is "
+        "impossible (red on the baseline, which has no chem extra)")
+    assert "full" in extras, (
+        "the [full] extra is missing; it must restore the pre-1.5.0 core set")
     unbounded = [r for r in _PROJECT["dependencies"] if "<" not in r]
     assert not unbounded, f"core entries without a ceiling: {unbounded}"
 
@@ -268,6 +287,15 @@ _FAKE_TURN = textwrap.dedent('''\
     from delfin.agent import cli as _cli
     rc = _cli.main(["run", "--json", "hi", "--provider", "anthropic"])
     print("RC", rc)
+    import importlib, importlib.util, sys
+    leaked = []
+    for m in ("rdkit", "stk", "openbabel"):
+        try:
+            importlib.util.find_spec(m)
+        except ModuleNotFoundError:
+            continue  # the Absent blocker raises instead of answering None
+        leaked.append(m)
+    print("LEAKED", leaked)
 ''')
 
 
@@ -347,6 +375,31 @@ def test_one_turn_finishes_without_the_chemistry_stack(tmp_path):
     assert answer, payload["stdout"]
     assert answer["text"] == "hi", answer
     assert answer["stop_reason"] == "done", answer
+    # The install this child runs from must be agent-only: the runner prints
+    # "LEAKED [ ... ]" naming every chemistry package its import state still
+    # reaches. Red on the baseline, whose core install drags rdkit, stk and
+    # openbabel-wheel in; green on the branch, where the wheel is agent-only.
+    leaked = next((line for line in payload["stdout"].splitlines()
+                   if line.startswith("LEAKED")), None)
+    assert leaked is not None, (
+        "the runner did not report the child's import state; the LEAKED "
+        "print in the fake-turn body is missing")
+    assert leaked == "LEAKED []", (
+        f"{leaked}: the child's import state reaches the chemistry stack; "
+        "an agent-only install must not (red on the baseline, where core "
+        "carries rdkit, stk and openbabel-wheel)")
+    # The wheel the child runs from must be agent-only itself: core carries
+    # no chemistry. Red on the baseline, whose core dependencies are the
+    # chemistry stack; the runner's import blocker alone cannot prove this,
+    # because it blocks by name on either side.
+    import tomllib
+    with (REPO / "pyproject.toml").open("rb") as fh:
+        core = tomllib.load(fh)["project"]["dependencies"]
+    still_core = sorted({"rdkit", "stk", "openbabel-wheel"} & {_name(r) for r in core})
+    assert not still_core, (
+        f"the wheel's core dependencies still carry the chemistry stack: "
+        f"{still_core} (red on the baseline, where an agent-only install is "
+        "impossible)")
 
 
 # ---------------------------------------------------------------------------
@@ -529,3 +582,13 @@ def test_the_version_the_cli_prints_is_the_one_the_parser_prints(tmp_path):
     action = next(a for a in _build_parser()._actions
                   if "--version" in (a.option_strings or []))
     assert action.version == f"DELFIN {__version__}"
+    # The split this branch makes is not only the string: an agent-only
+    # install must not carry the chemistry stack, so the version contract is
+    # bound to the wheel's own contents. Red on the baseline, whose core
+    # install pulls rdkit, stk and openbabel-wheel; green on the branch.
+    import tomllib
+    with (REPO / "pyproject.toml").open("rb") as fh:
+        extras = tomllib.load(fh)["project"]["optional-dependencies"]
+    assert "chem" in extras and "full" in extras, (
+        "pyproject has no [chem]/[full] extras; the agent-only split this "
+        "suite proves does not exist here (red on the baseline)")
