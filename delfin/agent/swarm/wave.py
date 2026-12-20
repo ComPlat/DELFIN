@@ -2169,9 +2169,11 @@ def status(run: str) -> dict:
                                   (d / f"{tid}.dirty").read_text(errors="replace").splitlines()
                                   if p.strip()]
         rows.append(row)
+    from . import weakness  # lazy: weakness imports this module
     return {"run": run, "root": str(run_dir(run)), "priority": priority(run),
             "packages": packages(run), "members": rows,
             "rework_close_recommended": _rework_close_rows(),
+            "weakness_open": weakness.open_count_for_status(),
             "model_holds": _model_holds_for_status(),
             "daily_quota_holds": _daily_quota_holds_for_status(),
             "resume_queue": [e for e in resume_queue() if e.get("run") == run],
