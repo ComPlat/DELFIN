@@ -334,14 +334,9 @@ def _note_once(digest: str, line: str) -> None:
     members, and a security refusal must never rewrite a person's
     settings file as a side effect of loading context. The person-facing
     queue is 'delfin-agent context-files ls', read on demand."""
-    global _NOTED
-    try:
-        seen = _NOTED
-    except NameError:
-        seen = _NOTED = set()
-    if digest in seen:
+    if digest in _NOTED:
         return
-    seen.add(digest)
+    _NOTED.add(digest)
     try:
         from . import security_events
         security_events.record("context_file_refused", "project_memory",
