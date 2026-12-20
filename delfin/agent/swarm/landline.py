@@ -29,9 +29,9 @@ The three tools:
   history rewrite before every push) now rides in a git note under
   ``refs/notes/agents``, written by the push route without touching history.
 
-This module is the ONE place that names the run's landing branch; the land
-test gate (``stages.py``), the land verb (``land.py``) and the ``land-test``
-CLI (``cli_swarm.py``) all ask it.
+This module is the ONE place that names the run's landing head. The land
+test gate and the final hold (``stages.py``) ask it; the land verb
+(``land.py``) and the ``land-test`` CLI (``cli_swarm.py``) do not yet.
 """
 
 from __future__ import annotations
@@ -174,6 +174,16 @@ def landing(wt, *, run: str = "", tid: str = "", d=None) -> tuple[Path, str, str
                         f"the landing head of {stage} ({head[:12]}) does not "
                         f"contain the finished {earlier} ({ehead[:12]}): the "
                         "line's branches diverged, nothing is served")
+        if stage != tid:
+            # The asker's own HEAD is a head too: a resumed lander whose
+            # .final is parked commits past what the landing stage carries,
+            # and a record for that stage must not stand for its new commits.
+            own = head_of(wt)
+            if not own or not contains(cand, own, head):
+                return (Path(wt), "", stage,
+                        f"the landing head of {stage} ({head[:12]}) does not "
+                        f"contain the asking member's HEAD ({own[:12]}): "
+                        "nothing is served")
         return (cand, head, ("" if stage == tid else stage), "")
     head = head_of(wt)
     if not head:

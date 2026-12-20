@@ -389,3 +389,21 @@ def test_clean_record_for_the_landing_head_lets_the_lander_go_final(repo, monkey
     assert row["did"] == "final", row
     assert resumed == [], resumed
     assert started == [], started
+
+
+def test_a_lander_commit_the_landing_head_lacks_is_never_final(repo, monkeypatch):
+    """A resumed lander (its .final parked) commits past the finalled fixer's
+    head: the fixer's clean record must not stand for the lander's new
+    commit. The lander is held with the containment reason, never final."""
+    fixer_wt, fixer_head = _add_fixer(repo)
+    run = repo.run_dir
+    (run / f"{FIXER}.final").write_text("ended\n")
+    _record_for(repo, fixer_head)
+    repo.change("delfin/lander_new.py", "NEW = 1\n")
+    repo.commit("the lander's commit after the fixer finalled")
+    (run / f"{TID}.realrun").write_text("0")
+    monkeypatch.setattr(wave, "resume", lambda *a, **k: {"resumed": True})
+    rows = stages.advance(RUN, start_land_test=lambda *a, **k: None)
+    row = [r for r in rows if r["id"] == TID][0]
+    assert not (run / f"{TID}.final").exists(), row
+    assert "does not contain the asking member's HEAD" in row["why"], row

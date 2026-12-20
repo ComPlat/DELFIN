@@ -1975,7 +1975,9 @@ def _clean_for_head(run: str, tid: str, wt: Path) -> tuple[bool, str]:
     "the self-check measured <fixer>, the branch is at <zz-land>" for ever.
     """
     if _is_lander(tid):
-        head = landline.landing(wt, run=run, tid=tid)[1]
+        _lwt, head, _stage, why = landline.landing(wt, run=run, tid=tid)
+        if not head:
+            return False, f"the landing head: {why}"
     else:
         head = _head_of(wt)
     if not head:
