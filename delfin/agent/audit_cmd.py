@@ -86,6 +86,14 @@ def add_audit_parser(sub: argparse._SubParsersAction,
                                 "the signed seal record)")
     audit_rot.add_argument("--json", action="store_true",
                            help="Emit the result as JSON")
+    # restart -- main's own registration (cli.build_parser): a person's act
+    # after a known break. Its arguments and dispatch live with the audit
+    # family so every `audit` action registers in one place.
+    audit_restart = audit_sub.add_parser(
+        "restart", help=(  # a person's act
+            "A person restarts the audit hash chain after a known break"))
+    from .audit_restart import add_arguments as _restart_arguments
+    _restart_arguments(audit_restart)
     audit_p.set_defaults(func=handler if handler is not None else run)
 
 

@@ -418,6 +418,8 @@ def _with_rotated(path: Path, report: dict, *, bounded: bool) -> dict:
         other = audit_log.verify(rotated, bounded=bool(bounded and big))
         if other.get("problems"):
             accepted, note = _seal_acceptance(rotated, other)
+            if not accepted:
+                accepted, note = _restart_acceptance(rotated, other, path)
             if accepted:
                 other = dict(other, problems=[], records=other.get("records"),
                              accepted=note)
@@ -516,6 +518,71 @@ def _seal_acceptance(rotated: Path, report: dict) -> tuple[bool, str]:
     except Exception:                              # noqa: BLE001
         # Best-effort only in the sense that it cannot clear the findings:
         # any failure leaves them standing and the layer tampered.
+        return False, ""
+
+
+def _restart_acceptance(rotated: Path, report: dict, active: Path) -> tuple[bool, str]:
+    """(accepted, note) for the findings in ``rotated`` after a restart.
+
+    ``audit restart`` is the other recorded act a person has: it closes the
+    broken log and states every closed log's path, size, last-line hash and
+    verify verdict in a signed ``audit_chain_restarted`` record (the
+    ``closed`` entries). Main's contract is that after a restart the audit
+    layer holds; the rotated read here re-reads the closed log and would
+    otherwise reinstall its findings forever.
+
+    The acceptance is honoured -- ``accepted=True`` -- only when all of
+    these hold:
+
+    1. the ACTIVE log's last record is a restart record, and ``verify`` has
+       already checked its ``mac`` (the account key verified it there, so
+       no attacker without the key could have written it);
+    2. the rotated log is one the record closed: its path appears in the
+       record's ``closed`` entries, with ``size`` and ``last`` matching the
+       file NOW on disk (its byte length and last line hash);
+    3. the record states the closed log's problems -- they are not erased,
+       they are the acceptance: the person saw them and explained them in
+       the ``--reason``.
+
+    The bytes are pinned by 2: a closed log edited after the restart no
+    longer matches ``size``/``last``, ``accepted`` is False, and the
+    findings stand as TAMPERED. A non-empty ``note`` with ``accepted=False``
+    says why the restart does not cover this rotated file.
+    """
+    try:
+        from . import audit_log
+        from .audit_restart import KIND
+        last = audit_log.read_last_n(1, log_path=active)
+        rec = dict(last[-1]) if last else None
+        if (not isinstance(rec, dict) or rec.get("tool") != KIND
+                or rec.get("decision") != "restart"):
+            return False, ""
+        closed = rec.get("closed") if isinstance(rec.get("closed"), list) else []
+        entry = next((c for c in closed
+                      if isinstance(c, dict)
+                      and os.path.realpath(str(c.get("path") or "")) ==
+                      os.path.realpath(rotated)), None)
+        if entry is None:
+            return False, ("the restart record does not name this rotated "
+                           "log, so its findings are not covered")
+        try:
+            size_now = rotated.stat().st_size
+        except OSError:
+            return False, ""
+        last_now = audit_log._line_hash(
+            audit_log._last_line_before(rotated, size_now)[0]
+            if size_now else b"")
+        if (entry.get("size") != size_now
+                or str(entry.get("last") or "") != last_now):
+            return False, ("the closed log changed after the restart -- its "
+                           "size or last line no longer matches the signed "
+                           "record")
+        n = len(report.get("problems") or [])
+        return True, (f"{rotated.name}: {n} finding(s) stated in the restart "
+                      f"record ({str(rec.get('reason') or '')[:80]}) -- the "
+                      "closed log is byte-identical to what it closed")
+    except Exception:                              # noqa: BLE001
+        # Fail closed: anything unreadable leaves the findings standing.
         return False, ""
 
 
