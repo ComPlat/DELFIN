@@ -33,6 +33,7 @@ from pathlib import Path
 import pytest
 
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 from delfin.agent import cli_gate
 from delfin.agent import file_confirm as fc
 from delfin.agent import terminal_confirm as tc
@@ -72,6 +73,10 @@ def events(monkeypatch):
     seen = []
     monkeypatch.setattr(
         A, "_record_security_event",
+        lambda kind, tool, detail, blocked=True: seen.append(
+            (kind, tool, detail, blocked)))
+    monkeypatch.setattr(
+        shell_sandbox, "_record_security_event",
         lambda kind, tool, detail, blocked=True: seen.append(
             (kind, tool, detail, blocked)))
     return seen

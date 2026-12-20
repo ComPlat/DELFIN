@@ -74,12 +74,14 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import random
 import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from delfin.weddell.detectors.find_triangle_h import parse_multiframe_xyz  # noqa: E402  (multi-frame XYZ parser)
+from delfin.weddell.detectors._frame_invariant import invariant_smallest_eigvec as _frame_invariant_eigvec  # noqa: E402
 
 Atom = Tuple[str, float, float, float]
 
@@ -277,6 +279,17 @@ def _best_fit_plane_rms(pts) -> float:
     # adjugate-style inverse is overkill; use analytic 3x3 eigen via numpy if
     # available, else a deterministic Jacobi sweep.
     cov = [[xx, xy, xz], [xy, yy, yz], [xz, yz, zz]]
+    if os.environ.get("WEDDELL2_ORIENT_INVARIANT", "0") == "1":
+        # WEDDELL2 W29: invariant smallest-eigenvector (centred covariance, eigh,
+        # canonical sign); the Jacobi sweep below ties on the first index.
+        normal = _frame_invariant_eigvec(cov)
+        nrm = math.sqrt(sum(c * c for c in normal)) or 1.0
+        normal = [c / nrm for c in normal]
+        sq = 0.0
+        for p in pts:
+            d = (p[0] - cx) * normal[0] + (p[1] - cy) * normal[1] + (p[2] - cz) * normal[2]
+            sq += d * d
+        return math.sqrt(sq / n)
     normal = _smallest_eigvec_3x3(cov)
     nrm = math.sqrt(sum(c * c for c in normal)) or 1.0
     normal = [c / nrm for c in normal]

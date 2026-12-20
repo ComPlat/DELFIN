@@ -48,7 +48,7 @@ class Snapshot:
 
 def _git_dirs(workspace) -> list[str]:
     try:
-        from .api_client import _git_metadata_roots
+        from .shell_sandbox import _git_metadata_roots
         return list(_git_metadata_roots(workspace))
     except Exception:
         return []

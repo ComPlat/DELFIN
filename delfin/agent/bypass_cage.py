@@ -52,14 +52,29 @@ The walk (:func:`secret_paths`), bypass only:
   edits, tests and commits ``credentials.py``; a real secret file (``.env``,
   a key, a token) has no such suffix and stays masked when changed.
 
+Outside the roots, bypass only (:func:`home_stores`): the home's credential
+stores, profiles and histories -- the read gate's kept home list
+(``unasked_read_kept``) without the files ordinary programs read themselves
+(``CAGE_READABLE``) -- are hidden too, under bubblewrap and, outside the
+write roots, under Landlock (:func:`landlock_hides`). With both layers on,
+10 of the 441 commands of the battery test read such a file past the read
+gate -- all of them rows that test adds to read each planted home file,
+none a spelling of the reviews; the mount holds all of them.
+
 Every failure to build a part raises :class:`CageIncomplete`; the caller
 refuses the command and :func:`refusal` records one ``isolation_missing``
 event. A secret created on the host WHILE a command runs is not masked for
-that command: the mounts are set once, at its start.
+that command: the mounts are set once, at its start. For the same reason a
+masked FILE the host replaces by an atomic rename mid-command is read by
+that command (measured; a directory mask and a file rewritten in place
+hold).
 
 Rejected: masking secret globs anywhere on the filesystem (bypass reads
-outside the roots by the user's decision; the home secrets are masked, the
-rest of the disk cannot be enumerated per command); exempting files the
+outside the roots by the user's decision; the home secrets and the home's
+listed stores are masked, the rest of the disk cannot be enumerated per
+command); masking the start-up files and tool configuration of
+``CAGE_READABLE`` (git, pip, conda and a login shell stop working without
+them); exempting files the
 index lists (``git update-index --cacheinfo`` adds one without its bytes);
 skipping environments by a marker file (a command can write the marker).
 """
@@ -437,27 +452,128 @@ def readonly_configs(perms, roots: Iterable[str]) -> list[str]:
                              f"{type(exc).__name__}: {exc}") from exc
 
 
+def home_stores(perms, roots: Iterable[str],
+                home: "Path | None" = None) -> list[str]:
+    """The masks of :func:`store_plan`."""
+    return store_plan(perms, roots, home)[0]
+
+
+def store_plan(perms, roots: Iterable[str], home: "Path | None" = None
+               ) -> tuple[list[str], list[str]]:
+    """The credential stores, profiles and histories under this account's
+    homes that a bypass cage hides (``unasked_read_kept.cage_masked``:
+    the kept home list without the files ordinary programs read
+    themselves), resolved, and the granted directories to open again
+    inside them. ``home`` is the home the cage was built for; the
+    account's other homes (people mode, the password database) are added.
+    A store that is, or holds, one of ``roots``, or that is a directory the
+    session was granted to read, stays visible: the grant is the user's
+    decision. A grant INSIDE a store opens that directory only: the store
+    is masked and the grant is the second list.
+    A linked store whose target is not this account's own path in its home
+    is not masked and is recorded once (``cage_masked``).
+
+    ``roots`` are the directories the command may write. A store whose
+    path or link target lies inside one cannot be held by any layer (the
+    command renames or relinks the directory above it and the next cage
+    masks nothing), so that raises :class:`CageIncomplete`: no bypass
+    command runs with such a directory writable. It is raised as well when
+    the list cannot be built or no home of the account is found."""
+    try:
+        from . import unasked_read_kept as _kept
+        homes = [str(h) for h in _kept.own_homes()]
+        if not homes:
+            # own_homes() answers [] only when every lookup failed: that
+            # is no account without stores, it is a list nobody built.
+            raise CageIncomplete("no home of this account could be found")
+        if home is not None and str(Path(home).resolve()) not in homes:
+            homes.append(str(Path(home).resolve()))
+        skipped: list = []
+        inside: list = []
+        reopen: list = []
+        found = _kept.cage_masked(
+            homes, bound=[str(r) for r in roots], skipped=skipped,
+            granted=[str(r) for r in
+                     getattr(perms, "all_readable_roots", tuple)()],
+            inside=inside, reopen=reopen)
+        if inside:
+            raise CageIncomplete(
+                f"the credential store {inside[0]} lies inside a directory "
+                "this command may write, where a command can move it out "
+                "from under its mask; bypassPermissions runs no command "
+                "with that directory writable. Ask the user to switch to a "
+                "mode that asks")
+        from . import security_events as _se
+        for link, why in skipped:
+            # Said once a link: the store behind it is not hidden by the
+            # cage (the read gate still names it).
+            _se.record_once(
+                ("bypass_cage", "linked_store", link), "store_link_unmasked",
+                "bash", f"the bypass cage does not hide {link}: it is a "
+                f"link and {why}", blocked=False)
+        return found, reopen
+    except CageIncomplete:
+        raise
+    except Exception as exc:
+        raise CageIncomplete(f"the home credential stores: "
+                             f"{type(exc).__name__}: {exc}") from exc
+
+
+def landlock_hides(perms, write_roots: Iterable[str]) -> list[str]:
+    """:func:`home_stores` for a Landlock cage of a bypass session; [] in
+    any other mode. Raises :class:`CageIncomplete` as it does, so also for
+    a store inside any write root of the command, and for a read grant
+    inside a store: Landlock cannot open a path inside a hidden one, and
+    the whole store is not shown for it."""
+    if not applies(perms):
+        return []
+    stores, reopen = store_plan(perms, list(write_roots))
+    if reopen:
+        raise CageIncomplete(
+            f"the granted directory {reopen[0]} lies inside a credential "
+            "store, and this host's layer cannot open it without showing "
+            "the whole store. Ask the user to switch to a mode that asks")
+    return stores
+
+
+def _maskable(paths: Iterable[str]) -> None:
+    """Raise :class:`CageIncomplete` for a path bubblewrap has no mask for
+    (a socket, a FIFO, a device): ``_bwrap_hide_args`` would drop it."""
+    for p in paths:
+        if (os.path.lexists(p) and not os.path.isdir(p)
+                and not os.path.isfile(p)):
+            raise CageIncomplete(f"{p} is neither a file nor a directory "
+                                 "and cannot be masked")
+
+
 def bwrap_masks(perms, roots: Iterable[str], home: Path) -> list[str]:
     """The masks a bubblewrap argv places after every bind.
 
     Every mode: the home secrets, the runtime masked directories (created
     now) and the run's hidden paths. Bypass: :func:`secret_paths` under the
-    roots as well, each of which must be a file or a directory. Raises
+    roots as well, each of which must be a file or a directory, and
+    :func:`store_plan` (the stores masked, a read grant inside one bound
+    back read-only). Raises
     :class:`CageIncomplete` when any part cannot be built; the caller
     refuses the command (:func:`refusal`)."""
     try:
         from . import sandbox as _sandbox
-        args = list(_sandbox._bwrap_home_mask_args(home))
+        args: list[str] = []
+        if applies(perms):
+            # First, so every mask below also lands inside a directory
+            # that is opened again here.
+            stores, reopen = store_plan(perms, roots, home)
+            _maskable(stores)
+            args += _sandbox._bwrap_hide_args(stores)
+            for g in reopen:
+                args += ["--ro-bind", g, g]
+        args += _sandbox._bwrap_home_mask_args(home)
         for d in _sandbox.runtime_masked_dirs():
             args += ["--tmpfs", d]
         args += _sandbox._bwrap_hide_args(_sandbox.run_hidden_paths())
         if applies(perms):
             found = secret_paths(perms, roots)
-            for p in found:
-                if (os.path.lexists(p) and not os.path.isdir(p)
-                        and not os.path.isfile(p)):
-                    raise CageIncomplete(f"{p} is neither a file nor a "
-                                         "directory and cannot be masked")
+            _maskable(found)
             args += _sandbox._bwrap_hide_args(found)
         return args
     except CageIncomplete:
@@ -473,7 +589,8 @@ def unheld_by_layer(perms, roots: Iterable[str]) -> str:
     Landlock only grants: hiding a file inside a write root grants that
     root entry by entry, and nothing a command then creates there is
     readable or writable. So where this workspace holds secret files or
-    DELFIN configuration the bubblewrap cage would mask, a bypass command
+    DELFIN configuration that the bubblewrap cage would mask, a bypass
+    command
     is refused (said once as a security event), and
     ``isolation_posture.apply_at_start`` starts such a session in a mode
     that asks. Raises :class:`CageIncomplete` when it cannot tell."""
@@ -482,6 +599,9 @@ def unheld_by_layer(perms, roots: Iterable[str]) -> str:
     roots = list(roots)
     try:
         held = secret_paths(perms, roots) + readonly_configs(perms, roots)
+        # A home store inside a root raises here (home_stores), as does a
+        # list that cannot be built: the refusal with its event.
+        home_stores(perms, roots)
     except CageIncomplete:
         raise
     except Exception as exc:

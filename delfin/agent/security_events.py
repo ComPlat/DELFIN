@@ -100,6 +100,9 @@ _KINDS = {
     "unattended_pause": ("⏸", "Unattended session paused after three refusals"),
     "isolation":      ("🔒", "Filesystem isolation active"),
     "isolation_missing": ("⚠", "Filesystem isolation NOT active"),
+    # The cage is active; one home credential store is a link the cage
+    # cannot mask at its target (bypass_cage.store_plan). Never blocked.
+    "store_link_unmasked": ("⚠", "Linked credential store not hidden by the cage"),
     # An unattended start ran without a layer its posture requires, under an
     # exception the person wrote in the settings. Recorded rather than only
     # printed: nobody is at the terminal of a swarm member or a schedule.
@@ -127,6 +130,8 @@ _KINDS = {
     # was changed outside DELFIN between two writes.
     "audit_write_failed": ("📒", "Audit log could not be written"),
     "audit_chain_broken": ("📒", "Audit log changed outside DELFIN"),
+    # A person restarted the chain after a break (audit_restart).
+    "audit_chain_restarted": ("📒", "Audit chain restarted by a person"),
     # The tool-call trace (tool_trace.py): the record of what the agent did
     # in a session could not be appended, so that session's actions are not
     # on disk. Same doctrine as the audit log, same shape of event.

@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — MANTA2 is the default MANTA construction
+
+- **`delfin-manta`, the dashboard's MANTA button and CONTROL runs now rebuild
+  MANTA's frames with MANTA2 by default.** `cli_manta.construction_env`, the
+  one definition all three use, sets `DELFIN_MANTA2=1` for the `champion` and
+  `builder` constructions; the `default` construction (no construction
+  switches) stays without it. On a fresh set of 2066 one-metal crystal
+  structures never used in development (1885 read for all four tools), the
+  first frame was defect-free in 72.2 % instead of 50.3 % of systems and the
+  crystal isomer was found in 81.0 % instead of 63.2 %; the cost is about 47 s
+  more build time per system on average.
+- **MANTA's own frames, as in the MANTA/WEDDELL paper, stay one switch away:**
+  `delfin-manta --no-manta2-rebuild`, the dashboard's **MANTA2 rebuild**
+  setting Off, or `DELFIN_MANTA2=0` in the environment (CONTROL).
+  `--manta2-rebuild` is kept and now forces the default.
+
 ### Fixed — a compiler module the login shell loads no longer reaches what the installer builds
 
 - **Beside a non-GNU compiler module, `install.sh` builds with the system's

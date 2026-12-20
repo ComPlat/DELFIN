@@ -1,38 +1,48 @@
-"""The MANTA2 rebuild (delfin.manta.manta2, the "MANTA2 rebuild" option, default off).
+"""The MANTA2 rebuild (delfin.manta.manta2, the "MANTA2 rebuild" option, on by default).
 
 What is pinned here:
 
 * PARITY: ``proto_dg.rebuild()`` gives, byte for byte, what the MEASURED source gave -- the round-34
   prototype the development-set numbers were built with, run as a command line with the 23-switch
   stack (sha256 of the emitted text per system, stored in fixtures/manta2_port/rebuilt_sha256.tsv).
-  The bytes depend on the RDKit / numpy / networkx release, so the table holds one column per
-  environment: the CI fast leg (.github/ci/constraints-ci.txt) and the reference environment
-  (env/reference-environment.lock, the one the development set was measured in).  In any other
+  The bytes depend on the RDKit / numpy / networkx release AND on the BLAS kernel numpy runs on, so
+  the table holds one column per (environment, kernel): the CI fast leg (.github/ci/constraints-ci.txt)
+  and the reference environment (env/reference-environment.lock, the one the development set was
+  measured in), each under the OpenBLAS kernels CI runners load (see blas_tag).  In any other
   environment the parity tests skip and say why.  The inputs are MANTA ensembles stored as fixtures
   (reference_<slug>.xyz), so the parity tests do not depend on MANTA itself.
+* STRUCTURE, on every machine: besides the bytes, every rebuilt frame has the atom order and the bond
+  graph of a frame of the same isomer in the stored reference rebuild (rebuilt/<slug>.xyz.gz), and the
+  set of isomers is the reference's.  On a kernel with no recorded column this is what is asserted;
+  the bytes then only warn (see assert_parity).
 * DETERMINISM: the same bytes twice in one process, in the opposite system order the second time
   (no state leaks from one system into the next), and in a fresh process under hostile DELFIN_* knobs.
 * The package knobs (R-1): every DELFIN_* name in delfin.manta.ml_tables and
   delfin.manta._oxidation_state is in ``_PACKAGE_ENV``, absent while the rebuild runs, restored after.
-* The setting: ``delfin-manta --manta2-rebuild`` and the dashboard's "MANTA2 rebuild" both put
-  ``DELFIN_MANTA2=1`` into the build environment (cli_manta.construction_env, the one definition),
-  and off adds nothing; off is byte-identical to MANTA without the option (slow tier).
+* The setting: delfin-manta, the dashboard's MANTA button and CONTROL put ``DELFIN_MANTA2=1`` into the
+  build environment by default (cli_manta.construction_env, the one definition); --no-manta2-rebuild,
+  the dashboard setting Off or DELFIN_MANTA2=0 give MANTA's own frames, byte-identical to MANTA
+  without the option (slow tier).
 
 Fast tier: everything that needs no real MANTA build (small systems, seconds).  Slow tier
 (``@pytest.mark.slow``): every system, the OFF byte identity against MANTA, and the end-to-end
 CLI/dashboard builds.  Run directly as ``python tests/test_manta2_port.py <mode> ...`` for the
-subprocess sides (that is how the tests call it).
+subprocess sides (that is how the tests call it), and as ``record-rebuilt`` / ``record-off`` to print
+this environment's and kernel's column of the two tables (another kernel: set OPENBLAS_CORETYPE).
 """
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
+import warnings
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 HERE = Path(__file__).resolve().parent
@@ -96,19 +106,20 @@ def read_ensemble(path: Path):
     return ens
 
 
-def read_expected():
-    """fixtures/manta2_port/rebuilt_sha256.tsv: slug, environment, frames, sha256 of ''.join(rebuild(...)).
-    Returns {environment: {slug: (frames, sha256)}}."""
+def read_expected(name: str = "rebuilt_sha256.tsv"):
+    """fixtures/manta2_port/rebuilt_sha256.tsv: slug, environment|kernel, frames, sha256 of
+    ''.join(rebuild(...)); off_sha256.tsv: slug, environment|kernel, sha256 of MANTA's own ensemble text.
+    Returns {environment|kernel: {slug: (frames, sha256)}} (frames None for the OFF table)."""
     out = {}
-    for line in (FIXTURES / "rebuilt_sha256.tsv").read_text().splitlines():
+    for line in (FIXTURES / name).read_text().splitlines():
         if line.startswith("#") or not line.strip():
             continue
-        s, env, n, sha = line.split("\t")
-        out.setdefault(env, {})[s] = (int(n), sha)
+        s, env, *n, sha = line.split("\t")
+        out.setdefault(env, {})[s] = (int(n[0]) if n else None, sha)
     return out
 
 
-def environment_tag() -> str:
+def package_tag() -> str:
     """The releases the rebuilt bytes depend on (ETKDG and UFF in RDKit, numpy, the VF2 order of networkx)."""
     import networkx
     import numpy
@@ -117,13 +128,48 @@ def environment_tag() -> str:
     return f"rdkit{rdkit.__version__}-numpy{numpy.__version__}-networkx{networkx.__version__}"
 
 
+def blas_tag() -> str:
+    """The BLAS kernel numpy's linear algebra runs on: 'openblas-<version>-<kernel>'.
+
+    OpenBLAS picks its kernel for the CPU when it loads (an AVX-512 one, an AVX2 one, or the generic
+    Prescott one for a CPU it does not know), and the kernels round the same product differently in the
+    last bit.  The rebuild superposes, embeds and minimises from those numbers, so a last-bit difference
+    becomes a different conformer, and the bytes are a function of the kernel: measured 2026-12-18, the
+    slow-tests runs that failed got, byte for byte, what this suite gives on the recording host under
+    OPENBLAS_CORETYPE=Haswell (AVX2 runners) or Prescott (one runner whose CPU this OpenBLAS does not
+    know), and the green run had an AVX-512 kernel like the recording host.  Thread counts change nothing.
+    'blas-unknown' when the kernel cannot be read (no threadpoolctl, or not one library numpy loaded).
+    numpy is imported at the top of this module, so its BLAS is loaded when this runs."""
+    try:
+        from threadpoolctl import threadpool_info
+    except ImportError:
+        return "blas-unknown"
+    libs = [d for d in threadpool_info() if d.get("user_api") == "blas"]
+    own = [d for d in libs if Path(d.get("filepath") or "").parent.name.startswith("numpy")] or libs
+    if len(own) != 1 or not own[0].get("architecture"):
+        return "blas-unknown"
+    return f"{own[0].get('internal_api')}-{own[0].get('version')}-{own[0]['architecture']}"
+
+
 SYSTEMS = read_systems()
 TABLES = read_expected()
-ENV_TAG = environment_tag()
+OFF_TABLES = read_expected("off_sha256.tsv")
+PKG_TAG = package_tag()
+BLAS_TAG = blas_tag()
+ENV_TAG = f"{PKG_TAG}|{BLAS_TAG}"
+# The column the stored texts (rebuilt/<slug>.xyz.gz, reference_<slug>.xyz) were recorded in.
+REFERENCE_COLUMN = "rdkit2026.03.5-numpy1.26.4-networkx3.6.1|openblas-0.3.23.dev-Cooperlake"
 EXPECTED = TABLES.get(ENV_TAG, {})
+OFF_EXPECTED = {s: sha for s, (_n, sha) in OFF_TABLES.get(ENV_TAG, {}).items()}
+# Every kernel recorded for this environment: bytes that match one of them are a known kernel's.
+PKG_TABLES = {k: v for k, v in TABLES.items() if k.split("|")[0] == PKG_TAG}
+OFF_PKG_TABLES = {k: v for k, v in OFF_TABLES.items() if k.split("|")[0] == PKG_TAG}
 needs_reference = pytest.mark.skipif(
-    not EXPECTED, reason=f"no MANTA2 parity reference recorded for this environment ({ENV_TAG}); "
-                         f"recorded: {', '.join(sorted(TABLES))}")
+    not PKG_TABLES, reason=f"no MANTA2 parity reference recorded for this environment ({PKG_TAG}); "
+                           f"recorded: {', '.join(sorted({k.split('|')[0] for k in TABLES}))}")
+needs_off_reference = pytest.mark.skipif(
+    not OFF_PKG_TABLES, reason=f"no MANTA OFF reference recorded for this environment ({PKG_TAG}); "
+                               f"recorded: {', '.join(sorted({k.split('|')[0] for k in OFF_TABLES}))}")
 PAR = [s for s, t in SYSTEMS if "par" in t]
 FAST = [s for s, t in SYSTEMS if "fast" in t]
 OFF = [s for s, t in SYSTEMS if "off" in t]
@@ -141,21 +187,123 @@ def rebuilt_text(smiles: str) -> str:
         return ""
 
 
-def check(smiles: str) -> None:
+def reference_rebuild(smiles: str) -> str:
+    """The rebuilt text recorded in REFERENCE_COLUMN (its sha256 is that column's entry)."""
+    return gzip.decompress((FIXTURES / "rebuilt" / f"{slug(smiles)}.xyz.gz").read_bytes()).decode()
+
+
+_REBUILT_HEADER = re.compile(r"^\S+ frame\d+ (?P<isomer>.+?)(?:/c\d+)? tool=proto_dg$")
+
+
+def rebuilt_frames(text: str):
+    """[(isomer, elements, coordinates)] of a rebuilt text: xyz blocks whose comment line names the
+    isomer, '/c<k>' the conformer."""
+    lines, out, i = text.splitlines(), [], 0
+    while i < len(lines):
+        n, head = int(lines[i]), _REBUILT_HEADER.match(lines[i + 1])
+        assert head, lines[i + 1]
+        atoms = [ln.split() for ln in lines[i + 2:i + 2 + n]]
+        out.append((head["isomer"], tuple(a[0] for a in atoms), np.array([[float(v) for v in a[1:4]] for a in atoms])))
+        i += 2 + n
+    return out
+
+
+# A pair is BONDED below 1.15 x the sum of the covalent radii (RDKit's table) and APART above 1.35 x; in
+# between it is a contact neither side is held to.  A single cut at 1.25 x is not machine-independent:
+# measured 2026-12-18, a Pt...C contact of a dangling chelate arm in MANTA's own T-shaped conformers sits
+# on it and falls on either side depending on the kernel.
+BONDED, APART = 1.15, 1.35
+# The length of a bond may differ from the same atom pair in the matching reference frame by this much.
+# Measured 2026-12-18, largest difference to the best-matching reference frame of the isomer: rebuild
+# 0.010 A (AVX2, Sandybridge, Nehalem kernels), 0.087 A (Prescott), 0.137 A (reference environment);
+# MANTA's own ensembles 0.008 A.  The largest are metal-donor bonds of the pincer's soft path.
+BOND_TOL = 0.15
+
+
+def _pair_geometry(elements, xyz):
+    """(distances, distances / sum of covalent radii) of every atom pair, upper triangle, flattened."""
+    from rdkit import Chem
+
+    table = Chem.GetPeriodicTable()
+    r = np.array([table.GetRcovalent(e) for e in elements])
+    d = np.linalg.norm(xyz[:, None] - xyz[None], axis=2)
+    iu = np.triu_indices(len(elements), 1)
+    return d[iu], (d / (r[:, None] + r[None]))[iu]
+
+
+def _same_bonds(a, b) -> bool:
+    """No bond of either frame is apart in the other, and every bond of either has the other's length
+    within BOND_TOL."""
+    (da, ra), (db, rb) = a, b
+    bonded = (ra < BONDED) | (rb < BONDED)
+    if ((ra < BONDED) & (rb > APART)).any() or ((rb < BONDED) & (ra > APART)).any():
+        return False
+    return bool((np.abs(da - db)[bonded] <= BOND_TOL).all())
+
+
+def assert_same_structure(what: str, got, ref) -> None:
+    """got, ref: [(isomer, elements, coordinates)].  The same set of isomers, and every frame has the atom
+    order of a reference frame of its isomer and that frame's bonds (_same_bonds).
+
+    This is what holds on every BLAS kernel measured (2026-12-18: the 29 rebuilt and 23 MANTA systems under
+    the AVX-512, AVX2, Sandybridge, Nehalem and Prescott kernels, and the rebuild in the reference
+    environment).  Not the Cartesian coordinates -- a last-bit difference in a superposition becomes
+    another ligand conformer, up to several A away -- nor the frame count per isomer (the soft paths and
+    MANTA keep another set of conformers), nor the donor angles (a soft-path frame of the pincer relaxes
+    into another polyhedron under the Prescott kernel than under AVX-512, up to 84 deg apart); on a
+    recorded kernel the bytes pin all of these exactly."""
+    want = {}
+    for isomer, elements, xyz in ref:
+        want.setdefault(isomer, []).append((elements, _pair_geometry(elements, xyz)))
+    seen = {isomer for isomer, _e, _x in got}
+    assert seen == set(want), (what, "isomers differ", sorted(seen ^ set(want)))
+    for isomer, elements, xyz in got:
+        frames = [geometry for e, geometry in want[isomer] if e == elements]
+        assert frames, (what, isomer, "atom order")
+        mine = _pair_geometry(elements, xyz)
+        assert any(_same_bonds(mine, f) for f in frames), (what, isomer, "no reference frame has its bonds")
+
+
+def assert_parity(smiles: str, text: str) -> None:
+    """The structure on every machine; the bytes of this environment's kernel where it is recorded, and a
+    warning where the kernel is not recorded and the bytes match none that is."""
+    s = slug(smiles)
+    assert_same_structure(smiles, rebuilt_frames(text), rebuilt_frames(reference_rebuild(smiles)))
+    got = (text.count(" tool=proto_dg\n"), hashlib.sha256(text.encode()).hexdigest())
+    if EXPECTED:
+        assert got == EXPECTED[s], (smiles, ENV_TAG)
+    elif got not in {table[s] for table in PKG_TABLES.values()}:
+        warnings.warn(f"MANTA2 rebuild of {smiles}: no bytes recorded for this BLAS kernel ({BLAS_TAG}) and "
+                      f"none of the recorded kernels' match; the structure matches the reference", stacklevel=2)
+
+
+def check(smiles: str) -> str:
     text = rebuilt_text(smiles)
-    n, sha = EXPECTED[slug(smiles)]
-    got = hashlib.sha256(text.encode()).hexdigest()
-    assert (text.count(" tool=proto_dg\n"), got) == (n, sha), smiles
+    assert_parity(smiles, text)
+    return text
 
 
 # ------------------------------------------------------------------------------------------- fixtures
 def test_every_system_has_its_input_and_its_reference():
     assert len(PAR) >= 29 and len(FAST) >= 12 and len(OFF) >= 23
-    assert len(TABLES) >= 2, "one reference column per environment: CI leg and reference environment"
+    assert len({k.split("|")[0] for k in TABLES}) >= 2, "CI leg and reference environment"
+    for table in (TABLES, OFF_TABLES):
+        for pkg in {k.split("|")[0] for k in table}:
+            kernels = {k.split("|")[1] for k in table if k.split("|")[0] == pkg}
+            assert len(kernels) >= 3, (pkg, "the AVX-512, AVX2 and generic kernels CI runners load", kernels)
     for smi in PAR:
         assert (FIXTURES / f"reference_{slug(smi)}.xyz").is_file(), smi
         for table in TABLES.values():
             assert slug(smi) in table, smi
+        # The stored structure reference is the text REFERENCE_COLUMN pins.
+        text = reference_rebuild(smi)
+        assert (text.count(" tool=proto_dg\n"), hashlib.sha256(text.encode()).hexdigest()) == \
+            TABLES[REFERENCE_COLUMN][slug(smi)], smi
+    for smi in OFF:
+        for table in OFF_TABLES.values():
+            assert slug(smi) in table, smi
+        want = (FIXTURES / f"reference_{slug(smi)}.xyz").read_text().split("\n", 1)[1]
+        assert hashlib.sha256(want.encode()).hexdigest() == OFF_TABLES[REFERENCE_COLUMN][slug(smi)][1], smi
     assert set(FAST) <= set(PAR) and set(OFF) <= set(PAR)
 
 
@@ -337,7 +485,7 @@ def test_an_empty_rebuild_falls_back_to_manta():
     """A real system whose rebuild emits no frame: the gate returns MANTA's ensemble as it is."""
     from delfin.manta.manta2 import proto_dg
 
-    smi = next(s for s in FAST if EXPECTED[slug(s)][0] == 0)
+    smi = next(s for s in FAST if not reference_rebuild(s))
     ens = read_ensemble(FIXTURES / f"reference_{slug(smi)}.xyz")
     assert proto_dg.manta2_rebuild_gate(ens, smi) is ens
 
@@ -345,18 +493,18 @@ def test_an_empty_rebuild_falls_back_to_manta():
 # -------------------------------------------------------------------------------------------- parity
 @needs_reference
 def test_parity_and_determinism_fast_tier():
-    """The small systems: the stored bytes, twice in one process, the second pass in reverse order."""
-    for smi in FAST:
-        check(smi)
+    """The small systems: the stored bytes, twice in one process, the second pass in reverse order and
+    byte-identical to the first (on every kernel, recorded or not)."""
+    first = {smi: check(smi) for smi in FAST}
     for smi in reversed(FAST):
-        check(smi)
+        assert check(smi) == first[smi], smi
 
 
 @needs_reference
 def test_rebuild_ensemble_is_the_rebuild_in_the_delfin_shape():
     from delfin.manta.manta2 import proto_dg
 
-    smi = next(s for s in FAST if EXPECTED[slug(s)][0] > 3)
+    smi = next(s for s in FAST if reference_rebuild(s).count(" tool=proto_dg\n") > 3)
     ens = read_ensemble(FIXTURES / f"reference_{slug(smi)}.xyz")
     blocks = proto_dg.rebuild(smi, proto_dg._ensemble_to_frames(ens))
     assert proto_dg.rebuild_ensemble(smi, ens) == proto_dg._blocks_to_ensemble(blocks)
@@ -367,8 +515,7 @@ def test_rebuild_ensemble_is_the_rebuild_in_the_delfin_shape():
 @needs_reference
 @pytest.mark.parametrize("smi", [s for s in PAR if s not in FAST])
 def test_parity_slow_tier(smi):
-    check(smi)
-    check(smi)
+    assert check(smi) == check(smi), smi
 
 
 @pytest.mark.slow
@@ -404,26 +551,36 @@ def _run_self(args, env, cwd, timeout=1800):
 @needs_reference
 def test_parity_in_a_fresh_process_under_hostile_knobs(tmp_path):
     """A user environment with table-changing DELFIN_* knobs set before delfin is imported: MANTA's
-    own ml_tables then carries the extra rows, the rebuild still gives the stored bytes."""
+    own ml_tables then carries the extra rows, the rebuild still gives the stored bytes -- and on every
+    kernel the bytes this process gives without the knobs."""
     systems = [s for s in FAST][:6]
     out = tmp_path / "hostile.json"
     _run_self(["hostile", str(out), *systems], _child_env(tmp_path, HOSTILE), tmp_path, timeout=600)
     got = json.loads(out.read_text())
     assert got["table_rows_differ"], "the hostile knobs did not change MANTA's table; the test proves nothing"
     for smi in systems:
-        assert got["sha"][smi] == EXPECTED[slug(smi)][1], smi
+        assert_parity(smi, got["text"][smi])
+        assert got["text"][smi] == rebuilt_text(smi), smi
 
 
 # ------------------------------------------------------------------------------------------- setting
-def test_construction_env_carries_the_option_only_when_on():
+def test_construction_env_puts_the_rebuild_on_by_default():
+    """MANTA2 is the default of every MANTA construction; 'default' (no construction switches) stays
+    without it; True / False force it; an explicit DELFIN_MANTA2 in the environment is respected."""
     from delfin.cli_manta import construction_env
 
     for config in ("champion", "builder", "default"):
         assert construction_env(config, environ={}, manta2=True)["DELFIN_MANTA2"] == "1"
-        assert "DELFIN_MANTA2" not in construction_env(config, environ={})
+        assert construction_env(config, environ={}, manta2=False)["DELFIN_MANTA2"] == "0"
+    assert construction_env("champion", environ={})["DELFIN_MANTA2"] == "1"
+    assert construction_env("builder", environ={})["DELFIN_MANTA2"] == "1"
+    assert construction_env("default", environ={})["DELFIN_MANTA2"] == "0"
+    assert construction_env("champion", environ={"DELFIN_MANTA2": "0"})["DELFIN_MANTA2"] == "0"
+    assert construction_env("default", environ={"DELFIN_MANTA2": "1"})["DELFIN_MANTA2"] == "1"
+    assert construction_env("champion", environ={"DELFIN_MANTA2": "0"}, manta2=True)["DELFIN_MANTA2"] == "1"
 
 
-def test_the_cli_flag_reaches_the_build_env(monkeypatch, tmp_path):
+def test_the_cli_default_and_flags_reach_the_build_env(monkeypatch, tmp_path):
     from delfin import cli_manta
     from delfin.common import manta_build
 
@@ -433,15 +590,19 @@ def test_the_cli_flag_reaches_the_build_env(monkeypatch, tmp_path):
         seen.append(dict(env or {}))
         return [("Cu       0.000000     0.000000     0.000000", "linear")], None
 
+    monkeypatch.delenv("DELFIN_MANTA2", raising=False)
     monkeypatch.setattr(manta_build, "build_isomers_isolated", fake)
+    assert cli_manta.main(["[Cu]", "-o", str(tmp_path / "default"), "-q"]) == 0
     assert cli_manta.main(["[Cu]", "-o", str(tmp_path / "on"), "-q", "--manta2-rebuild"]) == 0
-    assert cli_manta.main(["[Cu]", "-o", str(tmp_path / "off"), "-q"]) == 0
+    assert cli_manta.main(["[Cu]", "-o", str(tmp_path / "off"), "-q", "--no-manta2-rebuild"]) == 0
     assert seen[0].get("DELFIN_MANTA2") == "1"
-    assert "DELFIN_MANTA2" not in seen[1]
-    assert {k: v for k, v in seen[0].items() if k != "DELFIN_MANTA2"} == seen[1]
+    assert seen[1].get("DELFIN_MANTA2") == "1"
+    assert seen[2].get("DELFIN_MANTA2") == "0"
+    assert {k: v for k, v in seen[0].items() if k != "DELFIN_MANTA2"} == \
+        {k: v for k, v in seen[2].items() if k != "DELFIN_MANTA2"}
 
 
-def test_the_dashboard_setting_reaches_the_build_env(monkeypatch):
+def test_the_dashboard_default_and_setting_reach_the_build_env(monkeypatch):
     from delfin.dashboard import input_processing as ip
     from delfin.dashboard import structure_editor as se
 
@@ -453,28 +614,56 @@ def test_the_dashboard_setting_reaches_the_build_env(monkeypatch):
 
     monkeypatch.setattr(ip, "_isolation_wanted", lambda: True)
     monkeypatch.setattr(ip, "_build_isomers_isolated", fake)
-    se._run_smiles_build("[Cu]", **se._manta_button_kwargs(manta2="On"))
+    # The button always builds with the rebuild (the best MANTA); the build itself
+    # still takes it off, as delfin-manta --no-manta2-rebuild does.
+    from delfin import cli_manta
+
     se._run_smiles_build("[Cu]", **se._manta_button_kwargs())
+    named = dict(se._manta_button_kwargs(), **cli_manta.best_construction("[Cu]"))
+    se._run_smiles_build("[Cu]", **dict(named, manta2_rebuild=False))
     assert seen[0].get("DELFIN_MANTA2") == "1"
-    assert "DELFIN_MANTA2" not in seen[1]
-    assert {k: v for k, v in seen[0].items() if k != "DELFIN_MANTA2"} == seen[1]
-    assert se._manta_button_kwargs()["manta2_rebuild"] is False
+    assert seen[1].get("DELFIN_MANTA2") == "0"
+    assert {k: v for k, v in seen[0].items() if k != "DELFIN_MANTA2"} == \
+        {k: v for k, v in seen[1].items() if k != "DELFIN_MANTA2"}
+    assert cli_manta.best_construction("[Cu]")["manta2_rebuild"] is True
+
+
+def manta_frames(path: Path):
+    """[(isomer, elements, coordinates)] of a MANTA ensemble file ('### <label>' and xyz lines); the
+    isomer is the label without its conformer suffix ('-conf<k>', 'conf<k>', 'conf-<k>')."""
+    out = []
+    for xyz, label in read_ensemble(path):
+        atoms = [ln.split() for ln in xyz.splitlines() if ln.strip()]
+        out.append((re.sub(r"-?conf-?\d+$", "", label), tuple(a[0] for a in atoms),
+                    np.array([[float(v) for v in a[1:4]] for a in atoms])))
+    return out
 
 
 @pytest.mark.slow
+@needs_off_reference
 @pytest.mark.parametrize("smi", OFF)
 def test_off_is_byte_identical_to_manta(smi, tmp_path):
-    """Option off: the MANTA ensemble is the stored one, recorded on main without the rebuild."""
+    """Option off: the MANTA ensemble is the stored one, recorded on main without the rebuild -- byte
+    for byte under this kernel's column (MANTA's own bytes depend on the BLAS kernel as the rebuild's
+    do: the CI runs that failed here gave what OPENBLAS_CORETYPE=Haswell gives on the recording host).
+    On every machine: the same labels, and every frame the atom order and bond graph of the reference
+    frame with its label; on a kernel with no column the bytes only warn."""
     out = tmp_path / "off.txt"
     _run_self(["build", smi, str(out)], _child_env(tmp_path, WORKERS), tmp_path)
-    want = (FIXTURES / f"reference_{slug(smi)}.xyz").read_text().split("\n", 1)[1]
-    assert out.read_text() == want
+    ref = FIXTURES / f"reference_{slug(smi)}.xyz"
+    assert_same_structure(smi, manta_frames(out), manta_frames(ref))
+    sha = hashlib.sha256(out.read_text().encode()).hexdigest()
+    if OFF_EXPECTED:
+        assert sha == OFF_EXPECTED[slug(smi)], (smi, ENV_TAG)
+    elif sha not in {table[slug(smi)][1] for table in OFF_PKG_TABLES.values()}:
+        warnings.warn(f"MANTA OFF build of {smi}: no bytes recorded for this BLAS kernel ({BLAS_TAG}) and none "
+                      f"of the recorded kernels' match; the structure matches the reference", stacklevel=2)
 
 
 @pytest.mark.slow
-def test_cli_and_dashboard_on_give_the_rebuild_of_the_manta_frames(tmp_path):
-    """End to end: with the option on, delfin-manta and the dashboard's MANTA button both emit
-    exactly the rebuild of the frames MANTA emits with the option off."""
+def test_cli_and_dashboard_by_default_give_the_rebuild_of_the_manta_frames(tmp_path):
+    """End to end: with no setting at all, delfin-manta and the dashboard's MANTA button both emit
+    exactly the rebuild of the frames MANTA emits with --no-manta2-rebuild."""
     from delfin.manta.manta2 import proto_dg
 
     smi = "Cl[Co+3](Cl)([NH3])([NH3])([NH3])[NH3]"
@@ -499,8 +688,8 @@ def _side_hostile(out: str, systems):
     from delfin.manta.manta2 import proto_dg
 
     rows_differ = MT._METAL_LIGAND_BOND_LENGTHS != proto_dg._ml_tables()._METAL_LIGAND_BOND_LENGTHS
-    sha = {s: hashlib.sha256(rebuilt_text(s).encode()).hexdigest() for s in systems}
-    Path(out).write_text(json.dumps({"table_rows_differ": bool(rows_differ), "sha": sha}))
+    text = {s: rebuilt_text(s) for s in systems}
+    Path(out).write_text(json.dumps({"table_rows_differ": bool(rows_differ), "text": text}))
 
 
 def _side_build(smi: str, out: str):
@@ -515,7 +704,7 @@ def _side_cli(smi: str, out: str, on: bool):
     from delfin import cli_manta
 
     d = Path(out).with_suffix(".d")
-    code = cli_manta.main([smi, "-o", str(d), "-q"] + (["--manta2-rebuild"] if on else []))
+    code = cli_manta.main([smi, "-o", str(d), "-q"] + ([] if on else ["--no-manta2-rebuild"]))
     assert code == 0
     manifest = json.loads((d / "manifest.json").read_text())
     frames = [[it["label"], "\n".join(cli_manta._atom_lines((d / it["file"]).read_text()))]
@@ -527,15 +716,37 @@ def _side_dash(smi: str, out: str):
     from delfin import cli_manta
     from delfin.dashboard import structure_editor as se
 
-    result = se._run_smiles_build(smi, **se._manta_button_kwargs(manta2="On"))
+    result = se._run_smiles_build(smi, **se._manta_button_kwargs())
     assert not result.get("error"), result.get("error")
     frames = [[label, "\n".join(cli_manta._atom_lines(xyz))] for xyz, _n, label in result["isomers"]]
     Path(out).write_text(json.dumps(frames))
 
 
+def _print_kernel_column(table: str):
+    """Print this environment's column (ENV_TAG) for fixtures/manta2_port/<table>_sha256.tsv.  Another
+    kernel's column is recorded on any x86-64 host by forcing it, e.g. OPENBLAS_CORETYPE=Haswell (AVX2
+    runners) or Prescott (a CPU the OpenBLAS does not know); a forced kernel gives the bytes that kernel
+    gives on its own CPU (checked 2026-12-18 against the outputs of the failing CI runs)."""
+    import tempfile
+
+    if table == "rebuilt":
+        for smi in PAR:
+            text = rebuilt_text(smi)
+            print(f"{slug(smi)}\t{ENV_TAG}\t{text.count(' tool=proto_dg' + chr(10))}\t"
+                  f"{hashlib.sha256(text.encode()).hexdigest()}", flush=True)
+        return
+    for smi in OFF:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "off.txt"
+            _run_self(["build", smi, str(out)], _child_env(Path(tmp), WORKERS), tmp)
+            print(f"{slug(smi)}\t{ENV_TAG}\t{hashlib.sha256(out.read_text().encode()).hexdigest()}", flush=True)
+
+
 if __name__ == "__main__":
     mode = sys.argv[1]
-    if mode == "hostile":
+    if mode in ("record-rebuilt", "record-off"):
+        _print_kernel_column(mode.split("-")[1])
+    elif mode == "hostile":
         _side_hostile(sys.argv[2], sys.argv[3:])
     elif mode == "build":
         _side_build(sys.argv[2], sys.argv[3])
