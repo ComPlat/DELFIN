@@ -65,7 +65,20 @@ def fake_registries():
 
 @pytest.fixture
 def home(tmp_path, monkeypatch, fake_registries):
-    return private_home(tmp_path, monkeypatch, fake_registries)
+    """This file pins the ENFORCE mode: every refusal below is what
+    ``mcp_preflight = "enforce"`` does. The default (``"warn"``) and its
+    always-refused advisories are pinned in
+    ``tests/test_the_mcp_preflight_warns_by_default.py``."""
+    ctx = private_home(tmp_path, monkeypatch, fake_registries)
+    base = ctx.configure
+
+    def configure(**agent) -> None:
+        agent.setdefault("mcp_preflight", "enforce")
+        base(**agent)
+
+    ctx.configure = configure
+    configure()
+    return ctx
 
 
 @pytest.fixture

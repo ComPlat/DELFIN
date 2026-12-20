@@ -54,7 +54,13 @@ Settings (``agent`` section of the person's settings file,
 ``.delfin_settings.json``):
 
 =========================== ==============================================
-``mcp_preflight``            ``"off"`` disables the check (default on);
+``mcp_preflight``            ``"warn"`` (default): a launch the check
+                             would refuse starts, and the verdict is
+                             recorded as a warning -- EXCEPT a known-
+                             malicious or advisory-hit release, which is
+                             refused in every mode but ``"off"``;
+                             ``"enforce"`` refuses every failing verdict;
+                             ``"off"`` disables the check;
                              ``DELFIN_MCP_PREFLIGHT`` overrides per process
 ``mcp_preflight_osv_url``    OSV query endpoint (tests point it locally)
 ``mcp_preflight_npm_url``    npm registry base for release dates
@@ -172,6 +178,30 @@ def preflight_enabled(settings: dict | None = None) -> bool:
     if env:
         value = env
     return str(value or "on").strip().lower() != "off"
+
+
+#: Verdicts refused in every mode but "off": a release a public advisory
+#: database names breaks no legitimate setup by being refused.
+ALWAYS_REFUSED = frozenset({"malicious", "advisory"})
+
+
+def preflight_mode(settings: dict | None = None) -> str:
+    """``"off"``, ``"warn"`` (the default) or ``"enforce"``.
+
+    Warn is the default while the launcher coverage is incomplete: an
+    unpinned or unprovable launch starts with a recorded warning instead
+    of breaking a working configuration. ``"on"`` (the earlier spelling)
+    and anything unknown read as the default, never as off."""
+    if settings is None:
+        settings = _agent_settings()
+    value = settings.get("mcp_preflight", "warn")
+    env = os.environ.get("DELFIN_MCP_PREFLIGHT", "").strip()
+    if env:
+        value = env
+    value = str(value or "warn").strip().lower()
+    if value in ("off", "enforce"):
+        return value
+    return "warn"
 
 
 def _num(section: dict, key: str, default: float) -> float:
@@ -725,6 +755,15 @@ def launch_refusal(server: Any) -> str:
         elif verdict.kind == "allowed_by_person":
             _record(server, package, verdict)
         return ""
+    if (preflight_mode(section) == "warn"
+            and verdict.kind not in ALWAYS_REFUSED):
+        warned = Preflight(
+            True, kind=verdict.kind,
+            reason=f"warning (mcp_preflight=warn): {verdict.reason}; "
+                   f"started anyway -- {_REMEDY}",
+            advisory_ids=list(verdict.advisory_ids))
+        _record(server, package, warned)
+        return ""
     _record(server, package, verdict)
     return verdict.reason
 
@@ -787,4 +826,5 @@ __all__ = [
     "launch_refusal",
     "package_ref",
     "preflight_enabled",
+    "preflight_mode",
 ]
