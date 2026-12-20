@@ -85,8 +85,10 @@ def _anchor(dimension: str, base_symbol: str,
         if unit.dimension == dimension and unit.symbol in core_table:
             d = core_table[unit.symbol]
             # kernel_base = v * unit.factor + unit.offset, and
-            # core_base(v) = v * d.factor + d.offset  =>  invert the first.
-            return 1.0 / unit.factor, -unit.offset / unit.factor
+            # core_base(v) = v * d.factor + d.offset  =>  invert the first
+            # and compose: the sibling need not be the core's base.
+            return (d.factor / unit.factor,
+                    d.offset - unit.offset * d.factor / unit.factor)
     # The dimension is the kernel's own (rotation, flow, volume, fraction):
     # its base becomes the core's base for it, unchanged.
     return 1.0, 0.0
