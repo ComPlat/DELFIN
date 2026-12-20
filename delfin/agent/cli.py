@@ -458,8 +458,7 @@ def _json_line(obj: dict) -> None:
 #: Measured 2026-11-23: KIT agents reported 4-8M input tokens per run and a
 #: Blablador run 10,602,162. Every OpenAI-compatible request ASKS for usage
 #: (stream_options.include_usage); whether a provider SENDS it is what this
-#: set records, and an unmeasured one is not judged by a zero.
-#: Derived from the one provider table, so the measurement is recorded once.
+#: records -- derived from the one provider table, unmeasured, not a zero.
 _USAGE_REPORTING_PROVIDERS = _provider_table.usage_reporting_providers()
 
 

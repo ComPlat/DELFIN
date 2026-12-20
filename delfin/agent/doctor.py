@@ -41,9 +41,8 @@ _ICONS = {PASS: "✅", WARN: "⚠️", FAIL: "❌"}
 
 # Provider label → credential name consumed by the engine (see
 # ``credentials._WELL_KNOWN_KEYS``).  Labels are what the report shows;
-# values are looked up but NEVER printed.  Derived from the one provider
-# table, so a provider added there is reported here without this tuple
-# being edited.
+# values are looked up but NEVER printed — derived from the one provider
+# table, so a provider added there is reported without editing this tuple.
 _PROVIDER_KEYS: tuple[tuple[str, str], ...] = tuple(
     (_provider_table.provider_labels()[provider], env)
     for provider, env in _provider_table.key_names().items()
