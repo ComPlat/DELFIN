@@ -14,6 +14,64 @@ from delfin.agent import evidence as ev  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
+# calc-kind evidence
+# ---------------------------------------------------------------------------
+
+def test_calc_evidence_message_lists_only_error_findings(tmp_path):
+    """The _verify_calc message names the ERROR findings only.
+
+    Named input that would make it fail: a calc folder whose one .out
+    carries an error finding AND a warn finding together. The message is
+    built by filtering the findings to level "error"
+    (delfin/agent/evidence.py:148-150); a mutant of that filter to
+    "!= ok" also pulls the warn finding's text into the message, so this
+    test kills it: the assert on the warn reason below fails there.
+
+    RED ON THE MUTANT, GREEN ON BOTH TREES -- measured, not assumed:
+    green on the branch (16 passed, tests/test_evidence.py) and green on
+    a git-archive copy of origin/main (2 passed with -k calc_evidence):
+    the base's line filters `c.level == "error"` too, so the behaviour
+    this test pins is the same on both trees and the test is NOT red on
+    the base. What makes it a kill is the mutant run ON THE BRANCH: the
+    filter flipped to "!= ok", the warn finding's text entered the
+    message and the test FAILED (assert "SCF did not fully converge not
+    in detail" -- exit 1, message showed both the ❌ error line and the
+    ⚠️ warn line). The mutant was reverted after the run.
+
+    A CONTROL case follows in
+    test_calc_evidence_message_error_only_folder_is_a_control: green on
+    both trees, where the message names the one error finding.
+    """
+    calc = tmp_path / "calc-mixed"
+    calc.mkdir()
+    # No "ORCA TERMINATED NORMALLY" -> one error finding (no-termination);
+    # the soft SCF warning line -> one warn finding
+    # (scf-not-fully-converged). worst_level is "error", so _verify_calc
+    # fails -- the question is what its MESSAGE lists.
+    (calc / "run.out").write_text(
+        "FINAL SINGLE POINT ENERGY     -1234.567890\n"
+        "The SCF procedure does not converge\n")
+    ok, detail = ev.verify_evidence({"kind": "calc", "ref": str(calc)})
+    assert ok is False, detail
+    assert "did not finish cleanly" in detail, detail
+    # The warn finding's reason must not appear in the message: the filter
+    # is level == "error", not level != "ok".
+    assert "SCF did not fully converge" not in detail, detail
+
+
+def test_calc_evidence_message_error_only_folder_is_a_control(tmp_path):
+    """CONTROL (green on the base and the branch): a calc folder whose
+    findings are all error-level -- the message names them on both trees,
+    so any difference here is not the mutant's doing.
+    """
+    calc = tmp_path / "calc-error-only"
+    calc.mkdir()
+    (calc / "dead.out").write_text("some partial output\n")
+    ok, detail = ev.verify_evidence({"kind": "calc", "ref": str(calc)})
+    assert ok is False, detail
+    assert "did not finish cleanly" in detail, detail
+
+# ---------------------------------------------------------------------------
 # test-kind evidence
 # ---------------------------------------------------------------------------
 

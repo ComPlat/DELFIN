@@ -68,7 +68,7 @@ def main():
         if len(syms) < 3:
             continue
         try:
-            b = bd._geometric_bonds(syms, P)
+            b = bd._geometric_bonds_frame(syms, P)
         except Exception:
             errors += 1
             continue

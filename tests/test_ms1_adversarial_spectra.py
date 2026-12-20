@@ -21,7 +21,7 @@ from delfin.agent import result_critic as rc
 
 
 def _codes(crits):
-    return {c.code for c in crits}
+    return {c.rule for c in crits}
 
 
 def _write(tmp_path, name, content) -> Path:

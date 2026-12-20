@@ -13,13 +13,13 @@ module	4500	delfin/agent/swarm/land.py
 module	3741	delfin/agent/repl.py
 module	4326	delfin/agent/benchmark.py
 module	3728	delfin/agent/prompt_loader.py
-module	2824	delfin/agent/swarm/landcheck.py
+module	2633	delfin/agent/swarm/landcheck.py
 module	2963	delfin/agent/service/supervisor.py
 module	2864	delfin/agent/tool_catalog.py
 module	2611	delfin/agent/bash_jobs.py
 module	2556	delfin/agent/repl_commands.py
 module	2440	delfin/agent/search_sources.py
-module	2391	delfin/agent/swarm/wave.py
+module	2387	delfin/agent/swarm/wave.py
 module	2386	delfin/agent/memory_store.py
 module	2317	delfin/agent/swarm/stages.py
 module	2306	delfin/agent/bench_ab.py
@@ -28,7 +28,7 @@ module	2154	delfin/agent/service/worker.py
 module	1920	delfin/agent/swarm/guard.py
 module	1901	delfin/agent/web_tools.py
 module	1836	delfin/agent/benchmark_runner.py
-module	1757	delfin/agent/audit_log.py
+module	1670	delfin/agent/audit_log.py
 module	1728	delfin/agent/mcp_client.py
 module	1723	delfin/agent/calc_policy.py
 module	1705	delfin/agent/service/bridge.py
@@ -114,7 +114,7 @@ function	333	delfin/dashboard/tab_swarm.py::create_tab
 function	643	delfin/dashboard/tab_turbomole_builder.py::create_tab
 function	996	delfin/dashboard/ts_goat_panel.py::build_ts_goat_panel
 module	1825	delfin/dashboard/__init__.py
-module	5485	delfin/dashboard/agent_sessions.py
+module	4401	delfin/dashboard/agent_sessions.py
 module	2940	delfin/dashboard/climb.py
 module	1542	delfin/dashboard/docx_view.py
 module	1554	delfin/dashboard/editor_journal.py
@@ -122,7 +122,7 @@ module	4843	delfin/dashboard/gfn_optimize.py
 module	1720	delfin/dashboard/ketcher.py
 module	2864	delfin/dashboard/molecule_forcefield.py
 module	1569	delfin/dashboard/molecule_forcefield_js.py
-module	8037	delfin/dashboard/molecule_viewer.py
+module	7289	delfin/dashboard/molecule_viewer.py
 module	1916	delfin/dashboard/pdf_view.py
 module	1559	delfin/dashboard/saddle.py
 module	3618	delfin/dashboard/spreadsheet_view.py
