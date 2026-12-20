@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import datetime as _dt
 import json
 import os
 import re
@@ -396,6 +397,42 @@ def _ci_shards_module():
     spec.loader.exec_module(module)
     return module
 
+
+
+def durations_provenance(path: Path | str | None = None) -> list[str]:
+    """Why the committed durations list cannot be traced to a run, or ``[]``.
+
+    CI plans every shard from ``.github/ci/test-durations.json``, and the
+    weights are only meaningful next to the measurement run they came from:
+    the artifact names that run as ``date`` and ``run_ids``. A list that
+    omits either, or names a date that is not an ISO calendar date, is
+    reported here rather than planned from -- shards met the 30-minute limit
+    twice because the weights had silently gone stale and no reader could
+    tell how old they were. Fail closed: an unreadable or unsourced artifact
+    is a problem, never a fresh list.
+    """
+    target = Path(path) if path is not None else (
+        REPO / ".github" / "ci" / "test-durations.json")
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return [f"{target}: cannot be read as JSON ({exc})"]
+    if not isinstance(data, dict):
+        return [f"{target}: is not a JSON object"]
+    problems: list[str] = []
+    date_text = str(data.get("date") or "")
+    try:
+        _dt.date.fromisoformat(date_text)
+    except ValueError:
+        problems.append(
+            f"the committed durations name no ISO date ({date_text!r})")
+    ids = [str(r) for r in (data.get("run_ids") or [])]
+    if not ids:
+        problems.append("the committed durations name no measurement run id")
+    for rid in ids:
+        if not rid.isdigit():
+            problems.append(f"run id {rid!r} is not a GitHub Actions run id")
+    return problems
 
 
 def ci_shard_environment(shard: int, shards: int, report_dir: Path,
@@ -1124,6 +1161,12 @@ def precheck(argv: list[str]) -> int:
             # CI's ``test`` job runs this beside the shards, so a verified
             # shard is where the local run reaches it too.
             _run_pr_hygiene(args.diff, failures, exe)
+        # The shard's plan comes from the committed durations list; a list
+        # that cannot be traced to its measurement run is reported beside the
+        # shard verdict rather than trusted silently.
+        for line in durations_provenance():
+            print(f"durations provenance: {line}", file=sys.stderr)
+            failures.append("durations provenance")
 
     for line in _ci_jobs_not_run_here():
         print(f"ci job not run here: {line}")
