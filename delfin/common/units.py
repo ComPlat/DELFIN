@@ -51,6 +51,21 @@ BOHR_TO_ANGSTROM = 0.529177210903
 GAS_CONSTANT_KCAL_MOL_K = 8.314462618 / 4184.0
 
 
+class UnitError(ValueError):
+    """A unit that is missing, unknown, ambiguous or of the wrong dimension.
+
+    The one refusal class BOTH unit tables raise -- ``delfin/lab/units.py``
+    (the lab safety kernel's closed table) and
+    ``delfin/ontology/core/units.py`` (the SI mechanism a Quantity is
+    registered under) -- so one ``except`` catches a refusal from either, and
+    ``lab.UnitError is ontology.UnitError`` is pinned by
+    tests/test_the_units_share_one_conversion_mechanism.py. It lives here for
+    the same reason as :func:`affine` below, which names the import rule the
+    two tables have to honour; it used to be defined in ``delfin/lab/units.py``
+    and imported by the ontology core from there, which made the neutral core
+    depend on one domain."""
+
+
 def hartree_to_kj_mol(value: float) -> float:
     """Energy in kJ/mol, from Hartree."""
     return value * HARTREE_TO_KJ_MOL
@@ -70,7 +85,7 @@ def affine(value: float, from_factor: float, from_offset: float,
     two shared was this arithmetic, written out twice; this is the one copy.
 
     It lives here rather than in either table because the ONTOLOGY CORE may
-    import only itself and ``delfin.lab.units`` (see
+    import only itself and this leaf module (see
     ``tests/test_the_ontology_core_names_no_domain_vocabulary.py``), and this
     module is a leaf that imports nothing from ``delfin`` -- so ``lab.units``
     can reach it without either package depending on the other.
@@ -95,7 +110,7 @@ def ratio(delta: float, from_factor: float, to_factor: float) -> float:
         delfin/ontology/core/units.py::convert_delta -> float(delta) * a.factor / b.factor
 
     It lives beside :func:`affine` for the same reason: the ontology core may
-    import only itself and ``delfin.lab.units``, and this module is a leaf, so
+    import only itself and this leaf module, and this module is a leaf, so
     both tables reach it without either package depending on the other.
 
     As with :func:`affine`, the DIMENSION check is deliberately not here --
