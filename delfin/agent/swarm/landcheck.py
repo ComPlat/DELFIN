@@ -54,7 +54,6 @@ import time
 from pathlib import Path
 
 from ..state_file import write_json_atomic
-from . import gate_python
 #: Item 7's rule -- what proves a claim about a page -- lives in its own module
 #: and these names come FROM there: one definition, so the check cannot drift
 #: between the two places a lander reads it. See ``ui_proof``.
@@ -71,7 +70,6 @@ from .junit_cases import _file_of, cases, subtree_case  # noqa: F401  (re-export
 from .base_ref import (  # noqa: F401  (re-exported for callers + tests)
     _operator_git, base_commit, configured_remotes, local_branch_tip,
     refresh_base)
->>>>>>> origin/main
 
 #: The request a member writes to ask the land stage for the duty. The whole
 #: content is one optional key: the selection is the stage's, not the member's.

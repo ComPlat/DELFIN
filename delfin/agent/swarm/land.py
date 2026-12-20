@@ -2534,8 +2534,7 @@ def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") 
     if unusable:
         return False, f"the branch's tests were not run: {unusable}"
     for py, group, cage in ((python, main_tests, lambda: test_cage(wt, run)),
-                            (gate_python.opi_for_run(run), opi,
-                             lambda: {"env": {"DELFIN_OPI_REQUIRED": "1"}})):
+                            (gate_python.opi_for_run(run), opi, lambda: {"env": {"DELFIN_OPI_REQUIRED": "1"}})):
         if not group:
             continue
         # The branch's tests are the member's code: caged, or not run at all;
