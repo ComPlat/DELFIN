@@ -2370,7 +2370,7 @@ def _dragged_apart(part, begin, far=2.0):
     (``_hand_answered_in``), and the hand share is priced from it -- so on a
     loaded machine the answers come late, the share falls towards the floor,
     and the drag physics change without anything in the test having moved.
-    Pinning ``gfn_follow_take`` to :data:`_HAND_FOLLOWS_AT` after every
+    Pinning ``gfn_follow_took`` to :data:`_HAND_FOLLOWS_AT` after every
     answer keeps the share at :data:`_HAND_FOLLOWS`, the rate the hand was
     calibrated at, so the drag measures the temperature and not the box.
     """
