@@ -315,3 +315,17 @@ def test_a_plain_search_over_a_collection_is_unchanged_by_the_structure_route(el
                                                        "S-003", "S-004"}
     assert answer["count"] == 4
     assert "population" in answer
+
+
+def test_a_structure_search_with_no_all_collection_names_the_collections(eln):
+    """No collection named and no own 'All' collection: the refusal lists
+    the collections the account can reach, so the next call can pick one.
+
+    FALSIFIED by the refusal crashing while it builds that list (it once
+    iterated the keys of the listing dict and answered an AttributeError).
+    """
+    eln.own = [c for c in eln.own if c["label"] != "All"]
+    answer = _find(eln, element="samples", smiles=BENZALDEHYDE)
+    assert "no collection to search" in answer.get("error", ""), answer
+    assert [c["label"] for c in answer["collections"]] == [
+        "Synthesis 2026", "Analysis"], answer

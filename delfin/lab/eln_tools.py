@@ -385,9 +385,7 @@ def _find(args: dict, transport=None) -> dict:
             return {**out, "error": "no collection to search: name one with "
                                     "collection=, or make sure the account "
                                     "has its own 'All' collection",
-                    "searched_collections": [
-                        str(c.get("label") or c.get("id"))
-                        for c in _collections(client)]}
+                    **_collections(client)}
         out["structure"] = {"query_inchikey": structure["key"],
                             "matched_by": "molecule.inchikey",
                             "exact": "each row's own molecule.inchikey is "
@@ -466,7 +464,7 @@ def _all_collection(client) -> Optional[dict]:
     none -- the caller then says which collections it DID see, rather than
     searching nothing and answering "not in the notebook".
     """
-    own = [row for row in (client.collections().get("own") or [])
+    own = [row for row in ((client.collections() or {}).get("own") or [])
            if isinstance(row, dict)]
     for row in own:
         if str(row.get("label") or "").strip().lower() == "all":
