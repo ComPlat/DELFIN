@@ -19,13 +19,14 @@ def test_imag_noise_threshold_pinned():
 
 
 def test_worst_level_order_pinned():
-    ok = [rc.Critique("ok", "a", "x")]
-    warn = [rc.Critique("warn", "b", "x")]
-    err = [rc.Critique("error", "c", "x")]
+    ok = [rc.Finding("a", rc.OK, "x")]
+    warn = [rc.Finding("b", rc.WARNING, "x")]
+    err = [rc.Finding("c", rc.ERROR, "x")]
     assert rc.worst_level(ok) == "ok"
     assert rc.worst_level(warn) == "warn"
     assert rc.worst_level(err) == "error"
     assert rc.worst_level(ok + warn + err) == "error"
+    assert rc.worst_level([]) == "ok"
 
 
 def test_ts_without_imag_is_a_warn_not_ok():
