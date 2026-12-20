@@ -86,13 +86,25 @@ def test_setting_is_off_by_default(tmp_path, monkeypatch):
     refuse, so every caller keeps running exactly what ran before.
     """
     monkeypatch.delenv(oe.ENABLE_ENV, raising=False)
+    oe._last_refusal.clear()          # module state: no leak from other tests
+    # Mutant: inverting or dropping the enabled() gate -> this dies first.
     assert oe.enabled() is False
+    # Mutant: dropping the setting check in detect -> detect would answer
+    # a Run (or a different refusal), not the off-by-default None.
     assert oe.detect("pdfcraft") is None
+    # detect() with the setting off writes NO refusal at all -- absence is
+    # said as absence; a mutant that _refuses here instead changes this.
+    assert oe.describe_run("detect") == ""
     a_pdf = tmp_path / "a.pdf"
     a_pdf.write_bytes(b"%PDF-1.4\n%%EOF\n")
     assert oe.render_pdf_page(a_pdf, 0, 150) is None
-    assert "off by default" in oe.describe_run("render_pdf_page")
+    # Mutant: a changed refusal text, a dropped _refuse call, or a changed
+    # env name -> the exact string below dies, not just a substring.
+    assert oe.describe_run("render_pdf_page") == (
+        f"{oe.ENABLE_ENV} is not 1 (off by default)")
     assert oe.recalculate(tmp_path / "a.xlsx") is None
+    assert oe.describe_run("recalculate") == (
+        f"{oe.ENABLE_ENV} is not 1 (off by default)")
 
 
 def test_unpinned_binary_is_refused(env):
