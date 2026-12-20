@@ -434,7 +434,14 @@ def cmd_test_on_slurm(args) -> int:
     else:
         stamp = time.strftime("%Y%m%d-%H%M%S")
         tag = re.sub(r"[^A-Za-z0-9._-]", "_", ref)[:40]
-        run_dir = Path(repo) / ".delfin" / "hpc_tests" / f"{tag}-{stamp}"
+        # FOUNDATION B5: the run dir lives OUTSIDE the repository, in the
+        # workspace's state directory — ``<repo>/.delfin/hpc_tests`` made
+        # the checkout dirty with job logs. ``repo`` is the workspace the
+        # run is keyed to, so a different repository keeps a different
+        # run dir, and ``_node_visible`` still decides whether the
+        # compute node can reach it.
+        from .workspace_state import state_dir
+        run_dir = state_dir(repo, "hpc_tests", create=True) / f"{tag}-{stamp}"
     if not _node_visible(run_dir, repo):
         # Fail-closed BEFORE submission (QS ruling on the phase-3 round):
         # a caller that ignores rc=2 must never submit a job whose logs the

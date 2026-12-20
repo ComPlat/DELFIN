@@ -96,8 +96,16 @@ def write_worktree_sidecar(info) -> None:
     judging another node's pid."""
     import socket
     from . import proc_identity as _proc_identity
+    from .workspace_state import migrate_once, state_file
     try:
-        path = Path(info.path) / WORKTREE_SIDECAR
+        # FOUNDATION B5: the sidecar lives OUTSIDE the worktree, in the
+        # workspace's state directory — ``.delfin/session_worktree.json``
+        # inside the tree made the repository dirty. An old in-tree
+        # sidecar is moved once, and the reader
+        # (agent_sessions.read_worktree_sidecar) resolves the same file
+        # through workspace_state, so writer and reader cannot disagree.
+        path = state_file(info.repo_dir, "session_worktree.json")
+        migrate_once(Path(info.path) / WORKTREE_SIDECAR, path)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({
             "repo_dir": str(info.repo_dir),

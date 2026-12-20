@@ -594,6 +594,21 @@ def read_worktree_sidecar(workspace) -> dict | None:
         here = Path(workspace).expanduser().resolve()
     except Exception:
         return None
+    # FOUNDATION B5: the writer moved the sidecar OUT of the worktree, to
+    # the workspace state directory keyed by the repository — look there
+    # FIRST. The old walk (sidecar inside the tree) stays as the fallback
+    # for a record written before the move; the writer migrates such a
+    # sidecar once on its next write, so the legacy path drains.
+    from delfin.agent.workspace_state import state_file
+    try:
+        side = state_file(Path(workspace).expanduser().resolve(), "session_worktree.json")
+        if side.is_file():
+            data = json.loads(side.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+    except Exception:
+        pass
     for candidate in (here, *here.parents):
         side = candidate / _WORKTREE_SIDECAR
         try:
