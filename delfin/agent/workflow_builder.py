@@ -215,8 +215,8 @@ def run_checks(spec: Dict[str, Any], *, system_size: Optional[int] = None,
 #
 # Every value below is DELFIN's own: the defaults are the ones the shipped
 # template writes (``define.py:183-198``), the vocabulary is the validator's
-# (``ControlKeySpec``, ``delfin/tools/workflows.py:276``), and the text is
-# checked with the pipeline's own reader before it leaves this function.
+# (``ControlKeySpec``, ``delfin/tools/workflows.py:276``), and build_workflow
+# checks the text with the pipeline's own reader before it is handed over.
 # ---------------------------------------------------------------------
 
 #: Template values the shipped CONTROL carries, so a draft that leaves a key
@@ -313,6 +313,7 @@ def _is_composite(functional: str) -> bool:
 
     return str(functional or "").strip().lower() in _COMPOSITE_METHODS
 
+_TM = r"(?:Fe|Mn|Co|Ni|Cu|Zn|Ru|Rh|Pd|Ir|Pt|Os|Au|Mo|W|Cr|V|Ti|Re|U)"
 _TADF_MARKERS = ("tadf", "delta e_st", "delta e st", "δe_st", "δest", "s1-t1")
 _IMAG_MARKERS = ("imaginary", "saddle")
 _SPIN_QUESTION = ("which spin", "spin state", "spin states", "ground state",
@@ -393,8 +394,10 @@ def _control_values(request: str, spec: Dict[str, Any]) -> Dict[str, Any]:
 
     # Workflow engine: the spin question is OCCUPIER's; a redox series is
     # OCCUPIER's when a transition metal carries the spin, classic otherwise.
-    has_tm = bool(re.search(r"\b(Fe|Mn|Co|Ni|Cu|Zn|Ru|Rh|Pd|Ir|Pt|Os|Au|Mo|W|Cr|V|Ti|Re|U)\b"
-                            r"|[A-Z][a-z]?[+-]?\d?\]", request))
+    # A metal named as a word or as a bracket atom ([Fe+2]); a charged
+    # main-group atom ([O-], [N+]) or a value in volts ("1.5 V") is not one.
+    has_tm = bool(re.search(rf"(?<![\d.])(?<![\d.] )\b{_TM}\b|\[{_TM}[^\]]*\]",
+                            request))
     # A spin the chemist STATES is an answer, not a question: "the doublet
     # ground state" means classic with that multiplicity, while "which spin"
     # is the question OCCUPIER answers. Treating the stated case as a
@@ -488,8 +491,8 @@ def _control_text_for(request: str, spec: Dict[str, Any]) -> str:
 
     Deterministic and DELFIN-only: values from the request where it states
     them, DELFIN's documented defaults elsewhere, ``key=value`` lines in the
-    template's own order, and no placeholder left behind — the text has been
-    through the pipeline's own reader before it is returned.
+    template's own order, and no placeholder left behind. ``build_workflow``
+    validates it and reports errors in ``checks["control_errors"]``.
     """
     values = dict(_CONTROL_DEFAULTS)
     # The template ships metal_basisset=def2-TZVP; leave it out unless the
@@ -531,16 +534,9 @@ def _control_text_for(request: str, spec: Dict[str, Any]) -> str:
         value = values[key]
         lines.append(f"{key}=" if value in (None, "") else f"{key}={value}")
 
-    text = "\n".join(lines) + "\n"
-    # Read it the way the pipeline will. A key the validator does not know,
-    # or a value it refuses, is a finding — never a silent pass.
-    from delfin.config import validate_control_text
-    errors = validate_control_text(text)
-    if errors:
-        raise ValueError(
-            "the CONTROL drafted for this request does not validate: "
-            + "; ".join(errors))
-    return text
+    # build_workflow reads it the way the pipeline will and reports any
+    # error in checks["control_errors"]; it is never shipped as clean.
+    return "\n".join(lines) + "\n"
 
 
 # ---------------------------------------------------------------------

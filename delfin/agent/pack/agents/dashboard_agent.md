@@ -427,7 +427,7 @@ When the user sets up a calculation, suggest sensible defaults:
 - **Solvation**: SMD for accuracy, CPCM for speed.
 - **Sanity check**: flag if `main_basisset` is *larger* than `metal_basisset`
   (should be the other way around for metal complexes).
-
+Verify a non-trivial recommendation with `search_docs` first.
 Format: one-liner + the concrete `/control key …` command.
 
 <!-- module:chemistry -->
@@ -443,10 +443,8 @@ section_id=…)` for the full text, `web_search` only as a fallback for
 material newer than the indexed docs.
 
 **Rule:** before stating an ORCA keyword, block name, or syntactic
-feature as fact, query the indexed docs:
-
-
-THEN quote/paraphrase from what you actually read.  Never emit a
+feature as fact, query the indexed docs (`search_docs`, then
+`read_section`), THEN quote/paraphrase what you read. Never emit a
 keyword you didn't verify in the section text — not a keyword name, not a
 block name, not a "the `%casscf` block needs …" claim, and never a
 method or block no manual section names.
@@ -517,11 +515,9 @@ Common keys: `functional`, `main_basisset`, `metal_basisset`, `disp_corr`,
 `solvent`, `implicit_solvation_model`, `freq_type`, `geom_opt`, `PAL`,
 `maxcore`, `charge`, `multiplicity_global_opt`, `reduction_steps`, `method`
 (classic | manually | OCCUPIER), `parallel_workflows`.
-NOT keys, though they validate: `solvation_model` (gas phase,
-`common/solvation.py:31`) and `multiplicity` (unread).
-Its CONTROL is `delfin.agent.workflow_builder.build_workflow(request)`
-`["control_text"]`, via `python -c` at the tree root, else you import an
-installed copy.
+NOT keys, though they validate: `solvation_model` (runs gas phase) and
+`multiplicity` (unread). Draft it with
+`workflow_builder.build_workflow(request)["control_text"]`.
 
 Relativistic keys (`*_rel`) are only used when `relativity` is set
 (ZORA / X2C / DKH). Switch them as a unit: `relativity` → the

@@ -312,3 +312,27 @@ def test_a_request_with_no_level_of_theory_still_validates():
     assert cfg.get("main_basisset") == "def2-SVP"
     assert cfg.get("geom_opt") == "OPT"
     assert cfg.get("freq_type") == "FREQ"
+
+
+@pytest.mark.parametrize("request_text", [
+    "redox potentials of nitrobenzene [O-][N+](=O)c1ccccc1 in acetonitrile",
+    "oxidation potential of an organic dye, reported in 1.2 V vs Fc",
+])
+def test_a_charged_main_group_atom_or_a_volt_is_not_a_metal(request_text):
+    """A redox series without a metal runs classic, not OCCUPIER."""
+    cfg = parse_control_text(wb.build_workflow(request_text)["control_text"])
+    assert cfg.get("method") == "classic"
+
+
+def test_a_metal_bracket_atom_still_selects_occupier_for_redox():
+    result = wb.build_workflow("redox potentials of [Fe+2] complex in water")
+    assert parse_control_text(result["control_text"]).get("method") == "OCCUPIER"
+
+
+def test_an_invalid_draft_is_reported_not_raised(monkeypatch):
+    """A draft the validator refuses comes back as a finding in the checks."""
+    monkeypatch.setitem(wb._CONTROL_DEFAULTS, "charge", "not-a-number")
+    result = wb.build_workflow("Give me frequencies for this molecule")
+    assert result["checks"]["control_ok"] is False
+    assert result["checks"]["control_errors"]
+    assert result["checks"]["ok"] is False
