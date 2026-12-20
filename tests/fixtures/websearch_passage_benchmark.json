@@ -1,0 +1,684 @@
+{
+ "items": [
+  {
+   "id": "b01",
+   "question": "What IPEA shift default causes error in transition-metal spin-state splittings?",
+   "answer_key": "The default IPEA shift of 0.25 hartree over-stabilises high-spin states by about two kcal per mole.",
+   "url": "https://notes.example/ipea",
+   "page_html": "<html><head><title>Notes ipea</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: ipea</h1>\n<p>State averaging keeps the orbitals balanced between the roots.</p>\n<p>The active space should cover the metal d shell and the ligand orbitals.</p>\n<p>The default IPEA shift of 0.25 hartree over-stabilises high-spin states by about two kcal per mole.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+   "snippet": "Spin-state splittings are hard for DFT.",
+   "distractor_pages": [
+    {
+     "url": "https://notes.example/dlpno-cores",
+     "html": "<html><head><title>Notes dlpno-cores</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: dlpno-cores</h1>\n<p>The local correlation approximation makes coupled cluster tractable for large molecules.</p>\n<p>The default thresholds can be tightened to TightPNO for reaction barriers.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "DLPNO-CCSD(T) scales near-linearly with system size.",
+     "answers": "b02"
+    },
+    {
+     "url": "https://notes.example/crest-conv",
+     "html": "<html><head><title>Notes crest-conv</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: crest-conv</h1>\n<p>The metadynamics bias fills the explored regions of the surface.</p>\n<p>Conformers are clustered by RMSD before the final reweighting.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "CREST samples conformers with metadynamics.",
+     "answers": "b03"
+    },
+    {
+     "url": "https://notes.example/scf-osc",
+     "html": "<html><head><title>Notes scf-osc</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: scf-osc</h1>\n<p>DIIS accelerates the early iterations but can oscillate near convergence.</p>\n<p>A tighter damping constant slows the cycle down without fixing the cause.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "SCF convergence problems are common in open shells.",
+     "answers": "b04"
+    },
+    {
+     "url": "https://notes.example/freq-scale",
+     "html": "<html><head><title>Notes freq-scale</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: freq-scale</h1>\n<p>The zero-point correction changes relative energies by a few kcal per mole.</p>\n<p>Low modes below 100 per cm are treated with the quasi-RRHO model.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "Vibrational frequencies are systematically too high.",
+     "answers": "b05"
+    }
+   ]
+  },
+  {
+   "id": "b02",
+   "question": "How many cores should an ORCA DLPNO-CCSD(T) job of 40 atoms get?",
+   "answer_key": "A DLPNO-CCSD(T) run of a 40-atom system is content with 16 cores; more cores leave the pair lists idle.",
+   "url": "https://notes.example/dlpno-cores",
+   "page_html": "<html><head><title>Notes dlpno-cores</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: dlpno-cores</h1>\n<p>The local correlation approximation makes coupled cluster tractable for large molecules.</p>\n<p>The default thresholds can be tightened to TightPNO for reaction barriers.</p>\n<p>A DLPNO-CCSD(T) run of a 40-atom system is content with 16 cores; more cores leave the pair lists idle.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+   "snippet": "DLPNO-CCSD(T) scales near-linearly with system size.",
+   "distractor_pages": [
+    {
+     "url": "https://notes.example/ipea",
+     "html": "<html><head><title>Notes ipea</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: ipea</h1>\n<p>State averaging keeps the orbitals balanced between the roots.</p>\n<p>The active space should cover the metal d shell and the ligand orbitals.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "Spin-state splittings are hard for DFT.",
+     "answers": "b01"
+    },
+    {
+     "url": "https://notes.example/crest-conv",
+     "html": "<html><head><title>Notes crest-conv</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: crest-conv</h1>\n<p>The metadynamics bias fills the explored regions of the surface.</p>\n<p>Conformers are clustered by RMSD before the final reweighting.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "CREST samples conformers with metadynamics.",
+     "answers": "b03"
+    },
+    {
+     "url": "https://notes.example/scf-osc",
+     "html": "<html><head><title>Notes scf-osc</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: scf-osc</h1>\n<p>DIIS accelerates the early iterations but can oscillate near convergence.</p>\n<p>A tighter damping constant slows the cycle down without fixing the cause.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "SCF convergence problems are common in open shells.",
+     "answers": "b04"
+    },
+    {
+     "url": "https://notes.example/freq-scale",
+     "html": "<html><head><title>Notes freq-scale</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: freq-scale</h1>\n<p>The zero-point correction changes relative energies by a few kcal per mole.</p>\n<p>Low modes below 100 per cm are treated with the quasi-RRHO model.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "Vibrational frequencies are systematically too high.",
+     "answers": "b05"
+    }
+   ]
+  },
+  {
+   "id": "b03",
+   "question": "Which CREST convergence criterion signals the conformer ensemble is finished?",
+   "answer_key": "CREST declares the ensemble converged when the confidence of the free-energy ranking passes 0.9.",
+   "url": "https://notes.example/crest-conv",
+   "page_html": "<html><head><title>Notes crest-conv</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: crest-conv</h1>\n<p>The metadynamics bias fills the explored regions of the surface.</p>\n<p>Conformers are clustered by RMSD before the final reweighting.</p>\n<p>CREST declares the ensemble converged when the confidence of the free-energy ranking passes 0.9.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+   "snippet": "CREST samples conformers with metadynamics.",
+   "distractor_pages": [
+    {
+     "url": "https://notes.example/ipea",
+     "html": "<html><head><title>Notes ipea</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: ipea</h1>\n<p>State averaging keeps the orbitals balanced between the roots.</p>\n<p>The active space should cover the metal d shell and the ligand orbitals.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "Spin-state splittings are hard for DFT.",
+     "answers": "b01"
+    },
+    {
+     "url": "https://notes.example/dlpno-cores",
+     "html": "<html><head><title>Notes dlpno-cores</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: dlpno-cores</h1>\n<p>The local correlation approximation makes coupled cluster tractable for large molecules.</p>\n<p>The default thresholds can be tightened to TightPNO for reaction barriers.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "DLPNO-CCSD(T) scales near-linearly with system size.",
+     "answers": "b02"
+    },
+    {
+     "url": "https://notes.example/scf-osc",
+     "html": "<html><head><title>Notes scf-osc</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: scf-osc</h1>\n<p>DIIS accelerates the early iterations but can oscillate near convergence.</p>\n<p>A tighter damping constant slows the cycle down without fixing the cause.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "SCF convergence problems are common in open shells.",
+     "answers": "b04"
+    },
+    {
+     "url": "https://notes.example/freq-scale",
+     "html": "<html><head><title>Notes freq-scale</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: freq-scale</h1>\n<p>The zero-point correction changes relative energies by a few kcal per mole.</p>\n<p>Low modes below 100 per cm are treated with the quasi-RRHO model.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "Vibrational frequencies are systematically too high.",
+     "answers": "b05"
+    }
+   ]
+  },
+  {
+   "id": "b04",
+   "question": "What is the recommended way to converge a two-state SCF that oscillates?",
+   "answer_key": "For an oscillating two-state SCF the SMEQ4 damping in ORCA usually settles it where level shifting alone fails.",
+   "url": "https://notes.example/scf-osc",
+   "page_html": "<html><head><title>Notes scf-osc</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: scf-osc</h1>\n<p>DIIS accelerates the early iterations but can oscillate near convergence.</p>\n<p>A tighter damping constant slows the cycle down without fixing the cause.</p>\n<p>For an oscillating two-state SCF the SMEQ4 damping in ORCA usually settles it where level shifting alone fails.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+   "snippet": "SCF convergence problems are common in open shells.",
+   "distractor_pages": [
+    {
+     "url": "https://notes.example/ipea",
+     "html": "<html><head><title>Notes ipea</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: ipea</h1>\n<p>State averaging keeps the orbitals balanced between the roots.</p>\n<p>The active space should cover the metal d shell and the ligand orbitals.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "Spin-state splittings are hard for DFT.",
+     "answers": "b01"
+    },
+    {
+     "url": "https://notes.example/dlpno-cores",
+     "html": "<html><head><title>Notes dlpno-cores</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: dlpno-cores</h1>\n<p>The local correlation approximation makes coupled cluster tractable for large molecules.</p>\n<p>The default thresholds can be tightened to TightPNO for reaction barriers.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "DLPNO-CCSD(T) scales near-linearly with system size.",
+     "answers": "b02"
+    },
+    {
+     "url": "https://notes.example/crest-conv",
+     "html": "<html><head><title>Notes crest-conv</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: crest-conv</h1>\n<p>The metadynamics bias fills the explored regions of the surface.</p>\n<p>Conformers are clustered by RMSD before the final reweighting.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "CREST samples conformers with metadynamics.",
+     "answers": "b03"
+    },
+    {
+     "url": "https://notes.example/freq-scale",
+     "html": "<html><head><title>Notes freq-scale</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: freq-scale</h1>\n<p>The zero-point correction changes relative energies by a few kcal per mole.</p>\n<p>Low modes below 100 per cm are treated with the quasi-RRHO model.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "Vibrational frequencies are systematically too high.",
+     "answers": "b05"
+    }
+   ]
+  },
+  {
+   "id": "b05",
+   "question": "Which frequency-scaling factor fixes the imaginary-frequency problem for dispersion in small basis sets?",
+   "answer_key": "Harmonic frequencies computed with D3 in small basis sets are commonly scaled by 0.96 to 0.98.",
+   "url": "https://notes.example/freq-scale",
+   "page_html": "<html><head><title>Notes freq-scale</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: freq-scale</h1>\n<p>The zero-point correction changes relative energies by a few kcal per mole.</p>\n<p>Low modes below 100 per cm are treated with the quasi-RRHO model.</p>\n<p>Harmonic frequencies computed with D3 in small basis sets are commonly scaled by 0.96 to 0.98.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+   "snippet": "Vibrational frequencies are systematically too high.",
+   "distractor_pages": [
+    {
+     "url": "https://notes.example/ipea",
+     "html": "<html><head><title>Notes ipea</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: ipea</h1>\n<p>State averaging keeps the orbitals balanced between the roots.</p>\n<p>The active space should cover the metal d shell and the ligand orbitals.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "Spin-state splittings are hard for DFT.",
+     "answers": "b01"
+    },
+    {
+     "url": "https://notes.example/dlpno-cores",
+     "html": "<html><head><title>Notes dlpno-cores</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: dlpno-cores</h1>\n<p>The local correlation approximation makes coupled cluster tractable for large molecules.</p>\n<p>The default thresholds can be tightened to TightPNO for reaction barriers.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "DLPNO-CCSD(T) scales near-linearly with system size.",
+     "answers": "b02"
+    },
+    {
+     "url": "https://notes.example/crest-conv",
+     "html": "<html><head><title>Notes crest-conv</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: crest-conv</h1>\n<p>The metadynamics bias fills the explored regions of the surface.</p>\n<p>Conformers are clustered by RMSD before the final reweighting.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "CREST samples conformers with metadynamics.",
+     "answers": "b03"
+    },
+    {
+     "url": "https://notes.example/scf-osc",
+     "html": "<html><head><title>Notes scf-osc</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: scf-osc</h1>\n<p>DIIS accelerates the early iterations but can oscillate near convergence.</p>\n<p>A tighter damping constant slows the cycle down without fixing the cause.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "SCF convergence problems are common in open shells.",
+     "answers": "b04"
+    }
+   ]
+  },
+  {
+   "id": "b06",
+   "question": "When should one switch from PBE0 to a range-separated functional for excitation energies?",
+   "answer_key": "Charge-transfer excitations demand a range-separated functional such as wB97X-D because semilocal hybrids put them far too low.",
+   "url": "https://notes.example/range-sep",
+   "page_html": "<html><head><title>Notes range-sep</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: range-sep</h1>\n<p>The first singlet of a polyaromatic is usually well described by TD-DFT with PBE0.</p>\n<p>Rydberg states need diffuse functions in the basis more than a new functional.</p>\n<p>Charge-transfer excitations demand a range-separated functional such as wB97X-D because semilocal hybrids put them far too low.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+   "snippet": "TD-DFT struggles with some excited states.",
+   "distractor_pages": [
+    {
+     "url": "https://notes.example/ipea",
+     "html": "<html><head><title>Notes ipea</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: ipea</h1>\n<p>State averaging keeps the orbitals balanced between the roots.</p>\n<p>The active space should cover the metal d shell and the ligand orbitals.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "Spin-state splittings are hard for DFT.",
+     "answers": "b01"
+    },
+    {
+     "url": "https://notes.example/dlpno-cores",
+     "html": "<html><head><title>Notes dlpno-cores</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: dlpno-cores</h1>\n<p>The local correlation approximation makes coupled cluster tractable for large molecules.</p>\n<p>The default thresholds can be tightened to TightPNO for reaction barriers.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "DLPNO-CCSD(T) scales near-linearly with system size.",
+     "answers": "b02"
+    },
+    {
+     "url": "https://notes.example/crest-conv",
+     "html": "<html><head><title>Notes crest-conv</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: crest-conv</h1>\n<p>The metadynamics bias fills the explored regions of the surface.</p>\n<p>Conformers are clustered by RMSD before the final reweighting.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "CREST samples conformers with metadynamics.",
+     "answers": "b03"
+    },
+    {
+     "url": "https://notes.example/scf-osc",
+     "html": "<html><head><title>Notes scf-osc</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: scf-osc</h1>\n<p>DIIS accelerates the early iterations but can oscillate near convergence.</p>\n<p>A tighter damping constant slows the cycle down without fixing the cause.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "SCF convergence problems are common in open shells.",
+     "answers": "b04"
+    }
+   ]
+  },
+  {
+   "id": "b07",
+   "question": "What does the T1 diagnostic threshold of DLPNO-CCSD(T) indicate?",
+   "answer_key": "A T1 diagnostic above 0.02 flags multireference character that makes single-reference CCSD(T) energies untrustworthy.",
+   "url": "https://notes.example/t1",
+   "page_html": "<html><head><title>Notes t1</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: t1</h1>\n<p>The DLPNO thresholds control which pairs are treated explicitly.</p>\n<p>The extrapolation to the CBS limit uses two adjacent basis sets.</p>\n<p>A T1 diagnostic above 0.02 flags multireference character that makes single-reference CCSD(T) energies untrustworthy.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+   "snippet": "CCSD(T) is the gold standard of quantum chemistry.",
+   "distractor_pages": [
+    {
+     "url": "https://notes.example/ipea",
+     "html": "<html><head><title>Notes ipea</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: ipea</h1>\n<p>State averaging keeps the orbitals balanced between the roots.</p>\n<p>The active space should cover the metal d shell and the ligand orbitals.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "Spin-state splittings are hard for DFT.",
+     "answers": "b01"
+    },
+    {
+     "url": "https://notes.example/dlpno-cores",
+     "html": "<html><head><title>Notes dlpno-cores</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: dlpno-cores</h1>\n<p>The local correlation approximation makes coupled cluster tractable for large molecules.</p>\n<p>The default thresholds can be tightened to TightPNO for reaction barriers.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "DLPNO-CCSD(T) scales near-linearly with system size.",
+     "answers": "b02"
+    },
+    {
+     "url": "https://notes.example/crest-conv",
+     "html": "<html><head><title>Notes crest-conv</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: crest-conv</h1>\n<p>The metadynamics bias fills the explored regions of the surface.</p>\n<p>Conformers are clustered by RMSD before the final reweighting.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "CREST samples conformers with metadynamics.",
+     "answers": "b03"
+    },
+    {
+     "url": "https://notes.example/scf-osc",
+     "html": "<html><head><title>Notes scf-osc</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: scf-osc</h1>\n<p>DIIS accelerates the early iterations but can oscillate near convergence.</p>\n<p>A tighter damping constant slows the cycle down without fixing the cause.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "SCF convergence problems are common in open shells.",
+     "answers": "b04"
+    }
+   ]
+  },
+  {
+   "id": "b08",
+   "question": "How does one correct basis-set superposition error in a binding-energy calculation?",
+   "answer_key": "The counterpoise correction removes basis-set superposition error by recomputing each monomer in the full dimer basis.",
+   "url": "https://notes.example/bsse",
+   "page_html": "<html><head><title>Notes bsse</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: bsse</h1>\n<p>The binding energy is the complex minus the isolated monomers at the same geometry.</p>\n<p>Diffuse functions increase BSSE in anion complexes noticeably.</p>\n<p>The counterpoise correction removes basis-set superposition error by recomputing each monomer in the full dimer basis.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+   "snippet": "Binding energies depend on the basis set.",
+   "distractor_pages": [
+    {
+     "url": "https://notes.example/ipea",
+     "html": "<html><head><title>Notes ipea</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: ipea</h1>\n<p>State averaging keeps the orbitals balanced between the roots.</p>\n<p>The active space should cover the metal d shell and the ligand orbitals.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "Spin-state splittings are hard for DFT.",
+     "answers": "b01"
+    },
+    {
+     "url": "https://notes.example/dlpno-cores",
+     "html": "<html><head><title>Notes dlpno-cores</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: dlpno-cores</h1>\n<p>The local correlation approximation makes coupled cluster tractable for large molecules.</p>\n<p>The default thresholds can be tightened to TightPNO for reaction barriers.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "DLPNO-CCSD(T) scales near-linearly with system size.",
+     "answers": "b02"
+    },
+    {
+     "url": "https://notes.example/crest-conv",
+     "html": "<html><head><title>Notes crest-conv</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: crest-conv</h1>\n<p>The metadynamics bias fills the explored regions of the surface.</p>\n<p>Conformers are clustered by RMSD before the final reweighting.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "CREST samples conformers with metadynamics.",
+     "answers": "b03"
+    },
+    {
+     "url": "https://notes.example/scf-osc",
+     "html": "<html><head><title>Notes scf-osc</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: scf-osc</h1>\n<p>DIIS accelerates the early iterations but can oscillate near convergence.</p>\n<p>A tighter damping constant slows the cycle down without fixing the cause.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "SCF convergence problems are common in open shells.",
+     "answers": "b04"
+    }
+   ]
+  },
+  {
+   "id": "b09",
+   "question": "Which xTB parameterisation should one use for a metal-organic framework with titanium?",
+   "answer_key": "GFN2-xTB covers the whole periodic table down to Z 86, including titanium in a framework.",
+   "url": "https://notes.example/xtb-param",
+   "page_html": "<html><head><title>Notes xtb-param</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: xtb-param</h1>\n<p>GFN1 is faster but noticeably less reliable for geometries.</p>\n<p>The extended semiempirical exchange-correlation model fixes the old halogen problem.</p>\n<p>GFN2-xTB covers the whole periodic table down to Z 86, including titanium in a framework.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+   "snippet": "xTB methods are semiempirical and fast.",
+   "distractor_pages": [
+    {
+     "url": "https://notes.example/ipea",
+     "html": "<html><head><title>Notes ipea</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: ipea</h1>\n<p>State averaging keeps the orbitals balanced between the roots.</p>\n<p>The active space should cover the metal d shell and the ligand orbitals.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "Spin-state splittings are hard for DFT.",
+     "answers": "b01"
+    },
+    {
+     "url": "https://notes.example/dlpno-cores",
+     "html": "<html><head><title>Notes dlpno-cores</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: dlpno-cores</h1>\n<p>The local correlation approximation makes coupled cluster tractable for large molecules.</p>\n<p>The default thresholds can be tightened to TightPNO for reaction barriers.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "DLPNO-CCSD(T) scales near-linearly with system size.",
+     "answers": "b02"
+    },
+    {
+     "url": "https://notes.example/crest-conv",
+     "html": "<html><head><title>Notes crest-conv</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: crest-conv</h1>\n<p>The metadynamics bias fills the explored regions of the surface.</p>\n<p>Conformers are clustered by RMSD before the final reweighting.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "CREST samples conformers with metadynamics.",
+     "answers": "b03"
+    },
+    {
+     "url": "https://notes.example/scf-osc",
+     "html": "<html><head><title>Notes scf-osc</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: scf-osc</h1>\n<p>DIIS accelerates the early iterations but can oscillate near convergence.</p>\n<p>A tighter damping constant slows the cycle down without fixing the cause.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "SCF convergence problems are common in open shells.",
+     "answers": "b04"
+    }
+   ]
+  },
+  {
+   "id": "b10",
+   "question": "What wall time and memory can an NEVPT2(12,12) calculation of a nickel complex be given?",
+   "answer_key": "An NEVPT2 with twelve active orbitals on nickel finishes in a few hours on 32 cores and stays under 64 GB.",
+   "url": "https://notes.example/nevpt2-cost",
+   "page_html": "<html><head><title>Notes nevpt2-cost</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: nevpt2-cost</h1>\n<p>The reference CASSCF drives the cost of the whole pipeline.</p>\n<p>IPEA-NEVPT2 and DO-NEVPT2 differ only slightly when the reference is balanced.</p>\n<p>An NEVPT2 with twelve active orbitals on nickel finishes in a few hours on 32 cores and stays under 64 GB.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+   "snippet": "NEVPT2 is a size-consistent multireference perturbation method.",
+   "distractor_pages": [
+    {
+     "url": "https://notes.example/ipea",
+     "html": "<html><head><title>Notes ipea</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: ipea</h1>\n<p>State averaging keeps the orbitals balanced between the roots.</p>\n<p>The active space should cover the metal d shell and the ligand orbitals.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "Spin-state splittings are hard for DFT.",
+     "answers": "b01"
+    },
+    {
+     "url": "https://notes.example/dlpno-cores",
+     "html": "<html><head><title>Notes dlpno-cores</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: dlpno-cores</h1>\n<p>The local correlation approximation makes coupled cluster tractable for large molecules.</p>\n<p>The default thresholds can be tightened to TightPNO for reaction barriers.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "DLPNO-CCSD(T) scales near-linearly with system size.",
+     "answers": "b02"
+    },
+    {
+     "url": "https://notes.example/crest-conv",
+     "html": "<html><head><title>Notes crest-conv</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: crest-conv</h1>\n<p>The metadynamics bias fills the explored regions of the surface.</p>\n<p>Conformers are clustered by RMSD before the final reweighting.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "CREST samples conformers with metadynamics.",
+     "answers": "b03"
+    },
+    {
+     "url": "https://notes.example/scf-osc",
+     "html": "<html><head><title>Notes scf-osc</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: scf-osc</h1>\n<p>DIIS accelerates the early iterations but can oscillate near convergence.</p>\n<p>A tighter damping constant slows the cycle down without fixing the cause.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "SCF convergence problems are common in open shells.",
+     "answers": "b04"
+    }
+   ]
+  },
+  {
+   "id": "b11",
+   "question": "How are transition states located when a scan leaves a shallow plateau?",
+   "answer_key": "A relaxed scan plateau is best crossed with a transition-state optimisation constrained on the flat mode, then released.",
+   "url": "https://notes.example/ts-plateau",
+   "page_html": "<html><head><title>Notes ts-plateau</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: ts-plateau</h1>\n<p>Berny optimisers find first-order saddle points from a reasonable guess.</p>\n<p>The imaginary frequency of the located structure should be inspected visually.</p>\n<p>A relaxed scan plateau is best crossed with a transition-state optimisation constrained on the flat mode, then released.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+   "snippet": "Finding a transition state needs a good starting guess.",
+   "distractor_pages": [
+    {
+     "url": "https://notes.example/ipea",
+     "html": "<html><head><title>Notes ipea</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: ipea</h1>\n<p>State averaging keeps the orbitals balanced between the roots.</p>\n<p>The active space should cover the metal d shell and the ligand orbitals.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "Spin-state splittings are hard for DFT.",
+     "answers": "b01"
+    },
+    {
+     "url": "https://notes.example/dlpno-cores",
+     "html": "<html><head><title>Notes dlpno-cores</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: dlpno-cores</h1>\n<p>The local correlation approximation makes coupled cluster tractable for large molecules.</p>\n<p>The default thresholds can be tightened to TightPNO for reaction barriers.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "DLPNO-CCSD(T) scales near-linearly with system size.",
+     "answers": "b02"
+    },
+    {
+     "url": "https://notes.example/crest-conv",
+     "html": "<html><head><title>Notes crest-conv</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: crest-conv</h1>\n<p>The metadynamics bias fills the explored regions of the surface.</p>\n<p>Conformers are clustered by RMSD before the final reweighting.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "CREST samples conformers with metadynamics.",
+     "answers": "b03"
+    },
+    {
+     "url": "https://notes.example/scf-osc",
+     "html": "<html><head><title>Notes scf-osc</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: scf-osc</h1>\n<p>DIIS accelerates the early iterations but can oscillate near convergence.</p>\n<p>A tighter damping constant slows the cycle down without fixing the cause.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "SCF convergence problems are common in open shells.",
+     "answers": "b04"
+    }
+   ]
+  },
+  {
+   "id": "b12",
+   "question": "What does an SCF that converges to a higher energy after a restart mean?",
+   "answer_key": "A restart that lands higher than the previous run has fallen into a different orbital occupation, not a numerically worse cycle.",
+   "url": "https://notes.example/scf-restart",
+   "page_html": "<html><head><title>Notes scf-restart</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: scf-restart</h1>\n<p>Restart files store the density matrix and the Fock guess.</p>\n<p>Small energy shifts between restarts are numerical noise.</p>\n<p>A restart that lands higher than the previous run has fallen into a different orbital occupation, not a numerically worse cycle.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+   "snippet": "SCF restarts should reproduce the previous energy.",
+   "distractor_pages": [
+    {
+     "url": "https://notes.example/ipea",
+     "html": "<html><head><title>Notes ipea</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: ipea</h1>\n<p>State averaging keeps the orbitals balanced between the roots.</p>\n<p>The active space should cover the metal d shell and the ligand orbitals.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "Spin-state splittings are hard for DFT.",
+     "answers": "b01"
+    },
+    {
+     "url": "https://notes.example/dlpno-cores",
+     "html": "<html><head><title>Notes dlpno-cores</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: dlpno-cores</h1>\n<p>The local correlation approximation makes coupled cluster tractable for large molecules.</p>\n<p>The default thresholds can be tightened to TightPNO for reaction barriers.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "DLPNO-CCSD(T) scales near-linearly with system size.",
+     "answers": "b02"
+    },
+    {
+     "url": "https://notes.example/crest-conv",
+     "html": "<html><head><title>Notes crest-conv</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: crest-conv</h1>\n<p>The metadynamics bias fills the explored regions of the surface.</p>\n<p>Conformers are clustered by RMSD before the final reweighting.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "CREST samples conformers with metadynamics.",
+     "answers": "b03"
+    },
+    {
+     "url": "https://notes.example/scf-osc",
+     "html": "<html><head><title>Notes scf-osc</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: scf-osc</h1>\n<p>DIIS accelerates the early iterations but can oscillate near convergence.</p>\n<p>A tighter damping constant slows the cycle down without fixing the cause.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "SCF convergence problems are common in open shells.",
+     "answers": "b04"
+    }
+   ]
+  },
+  {
+   "id": "b13",
+   "question": "Which basis set recovers core correlation economically for second-row elements?",
+   "answer_key": "The def2-TZVPP-CV series adds the few tight functions needed for core correlation without the full cost of a quadruple zeta.",
+   "url": "https://notes.example/core-corr",
+   "page_html": "<html><head><title>Notes core-corr</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: core-corr</h1>\n<p>Core-valence separation splits the correlation energy cleanly by shell.</p>\n<p>cc-pV(Q+d)Z treats third-row d functions with care.</p>\n<p>The def2-TZVPP-CV series adds the few tight functions needed for core correlation without the full cost of a quadruple zeta.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+   "snippet": "Basis sets differ in how many shells they correlate.",
+   "distractor_pages": [
+    {
+     "url": "https://notes.example/ipea",
+     "html": "<html><head><title>Notes ipea</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: ipea</h1>\n<p>State averaging keeps the orbitals balanced between the roots.</p>\n<p>The active space should cover the metal d shell and the ligand orbitals.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "Spin-state splittings are hard for DFT.",
+     "answers": "b01"
+    },
+    {
+     "url": "https://notes.example/dlpno-cores",
+     "html": "<html><head><title>Notes dlpno-cores</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: dlpno-cores</h1>\n<p>The local correlation approximation makes coupled cluster tractable for large molecules.</p>\n<p>The default thresholds can be tightened to TightPNO for reaction barriers.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "DLPNO-CCSD(T) scales near-linearly with system size.",
+     "answers": "b02"
+    },
+    {
+     "url": "https://notes.example/crest-conv",
+     "html": "<html><head><title>Notes crest-conv</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: crest-conv</h1>\n<p>The metadynamics bias fills the explored regions of the surface.</p>\n<p>Conformers are clustered by RMSD before the final reweighting.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "CREST samples conformers with metadynamics.",
+     "answers": "b03"
+    },
+    {
+     "url": "https://notes.example/scf-osc",
+     "html": "<html><head><title>Notes scf-osc</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: scf-osc</h1>\n<p>DIIS accelerates the early iterations but can oscillate near convergence.</p>\n<p>A tighter damping constant slows the cycle down without fixing the cause.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "SCF convergence problems are common in open shells.",
+     "answers": "b04"
+    }
+   ]
+  },
+  {
+   "id": "b14",
+   "question": "Why must a periodic gamma-point calculation be checked against a supercell?",
+   "answer_key": "A gamma-point-only periodic result must be checked with a supercell because spurious self-interaction of the image charges survives at gamma.",
+   "url": "https://notes.example/gamma-check",
+   "page_html": "<html><head><title>Notes gamma-check</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: gamma-check</h1>\n<p>Band structures need a k-path, not a single point.</p>\n<p>Hybrid functionals in periodic codes are dominated by the exact-exchange summation.</p>\n<p>A gamma-point-only periodic result must be checked with a supercell because spurious self-interaction of the image charges survives at gamma.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+   "snippet": "Periodic DFT uses plane waves and k points.",
+   "distractor_pages": [
+    {
+     "url": "https://notes.example/ipea",
+     "html": "<html><head><title>Notes ipea</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: ipea</h1>\n<p>State averaging keeps the orbitals balanced between the roots.</p>\n<p>The active space should cover the metal d shell and the ligand orbitals.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "Spin-state splittings are hard for DFT.",
+     "answers": "b01"
+    },
+    {
+     "url": "https://notes.example/dlpno-cores",
+     "html": "<html><head><title>Notes dlpno-cores</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: dlpno-cores</h1>\n<p>The local correlation approximation makes coupled cluster tractable for large molecules.</p>\n<p>The default thresholds can be tightened to TightPNO for reaction barriers.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "DLPNO-CCSD(T) scales near-linearly with system size.",
+     "answers": "b02"
+    },
+    {
+     "url": "https://notes.example/crest-conv",
+     "html": "<html><head><title>Notes crest-conv</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: crest-conv</h1>\n<p>The metadynamics bias fills the explored regions of the surface.</p>\n<p>Conformers are clustered by RMSD before the final reweighting.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "CREST samples conformers with metadynamics.",
+     "answers": "b03"
+    },
+    {
+     "url": "https://notes.example/scf-osc",
+     "html": "<html><head><title>Notes scf-osc</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: scf-osc</h1>\n<p>DIIS accelerates the early iterations but can oscillate near convergence.</p>\n<p>A tighter damping constant slows the cycle down without fixing the cause.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "SCF convergence problems are common in open shells.",
+     "answers": "b04"
+    }
+   ]
+  },
+  {
+   "id": "b15",
+   "question": "What sign that a CASSCF active space is too small appears in the natural orbital occupations?",
+   "answer_key": "Natural orbital occupations pinned at exactly 2.00 and 0.00 with no intermediate values mean the static correlation the space should hold sits elsewhere.",
+   "url": "https://notes.example/no-occ",
+   "page_html": "<html><head><title>Notes no-occ</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: no-occ</h1>\n<p>The active orbitals are usually localised before the state averaging.</p>\n<p>A balanced reference makes the following perturbation theory stable.</p>\n<p>Natural orbital occupations pinned at exactly 2.00 and 0.00 with no intermediate values mean the static correlation the space should hold sits elsewhere.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+   "snippet": "CASSCF treats static correlation within the active space.",
+   "distractor_pages": [
+    {
+     "url": "https://notes.example/ipea",
+     "html": "<html><head><title>Notes ipea</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: ipea</h1>\n<p>State averaging keeps the orbitals balanced between the roots.</p>\n<p>The active space should cover the metal d shell and the ligand orbitals.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "Spin-state splittings are hard for DFT.",
+     "answers": "b01"
+    },
+    {
+     "url": "https://notes.example/dlpno-cores",
+     "html": "<html><head><title>Notes dlpno-cores</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: dlpno-cores</h1>\n<p>The local correlation approximation makes coupled cluster tractable for large molecules.</p>\n<p>The default thresholds can be tightened to TightPNO for reaction barriers.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "DLPNO-CCSD(T) scales near-linearly with system size.",
+     "answers": "b02"
+    },
+    {
+     "url": "https://notes.example/crest-conv",
+     "html": "<html><head><title>Notes crest-conv</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: crest-conv</h1>\n<p>The metadynamics bias fills the explored regions of the surface.</p>\n<p>Conformers are clustered by RMSD before the final reweighting.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "CREST samples conformers with metadynamics.",
+     "answers": "b03"
+    },
+    {
+     "url": "https://notes.example/scf-osc",
+     "html": "<html><head><title>Notes scf-osc</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: scf-osc</h1>\n<p>DIIS accelerates the early iterations but can oscillate near convergence.</p>\n<p>A tighter damping constant slows the cycle down without fixing the cause.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "SCF convergence problems are common in open shells.",
+     "answers": "b04"
+    }
+   ]
+  },
+  {
+   "id": "b16",
+   "question": "How is the solvation free energy separated from the cavitation term in CPCM?",
+   "answer_key": "CPCM reports the electrostatic and cavitation contributions separately, so the cavity term can be inspected on its own.",
+   "url": "https://notes.example/cpcm-split",
+   "page_html": "<html><head><title>Notes cpcm-split</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: cpcm-split</h1>\n<p>The conductor-like screening model shields the solute with apparent surface charges.</p>\n<p>Nonequilibrium solvation splits fast and slow response for excited states.</p>\n<p>CPCM reports the electrostatic and cavitation contributions separately, so the cavity term can be inspected on its own.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+   "snippet": "Continuum solvation models replace the solvent by a dielectric.",
+   "distractor_pages": [
+    {
+     "url": "https://notes.example/ipea",
+     "html": "<html><head><title>Notes ipea</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: ipea</h1>\n<p>State averaging keeps the orbitals balanced between the roots.</p>\n<p>The active space should cover the metal d shell and the ligand orbitals.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "Spin-state splittings are hard for DFT.",
+     "answers": "b01"
+    },
+    {
+     "url": "https://notes.example/dlpno-cores",
+     "html": "<html><head><title>Notes dlpno-cores</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: dlpno-cores</h1>\n<p>The local correlation approximation makes coupled cluster tractable for large molecules.</p>\n<p>The default thresholds can be tightened to TightPNO for reaction barriers.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "DLPNO-CCSD(T) scales near-linearly with system size.",
+     "answers": "b02"
+    },
+    {
+     "url": "https://notes.example/crest-conv",
+     "html": "<html><head><title>Notes crest-conv</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: crest-conv</h1>\n<p>The metadynamics bias fills the explored regions of the surface.</p>\n<p>Conformers are clustered by RMSD before the final reweighting.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "CREST samples conformers with metadynamics.",
+     "answers": "b03"
+    },
+    {
+     "url": "https://notes.example/scf-osc",
+     "html": "<html><head><title>Notes scf-osc</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: scf-osc</h1>\n<p>DIIS accelerates the early iterations but can oscillate near convergence.</p>\n<p>A tighter damping constant slows the cycle down without fixing the cause.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "SCF convergence problems are common in open shells.",
+     "answers": "b04"
+    }
+   ]
+  },
+  {
+   "id": "b17",
+   "question": "Which convergence tightening is needed for accurate NMR shieldings with PBE0?",
+   "answer_key": "Gauge-including NMR shieldings need TightSCF and the Grid5 grid; the default grid shifts shieldings by tenths of an ppm.",
+   "url": "https://notes.example/nmr-tight",
+   "page_html": "<html><head><title>Notes nmr-tight</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: nmr-tight</h1>\n<p>TMS computed at the same level serves as the reference shift.</p>\n<p>Relativistic corrections matter for heavy-atom shieldings.</p>\n<p>Gauge-including NMR shieldings need TightSCF and the Grid5 grid; the default grid shifts shieldings by tenths of an ppm.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+   "snippet": "NMR calculations are sensitive to the computational setup.",
+   "distractor_pages": [
+    {
+     "url": "https://notes.example/ipea",
+     "html": "<html><head><title>Notes ipea</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: ipea</h1>\n<p>State averaging keeps the orbitals balanced between the roots.</p>\n<p>The active space should cover the metal d shell and the ligand orbitals.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "Spin-state splittings are hard for DFT.",
+     "answers": "b01"
+    },
+    {
+     "url": "https://notes.example/dlpno-cores",
+     "html": "<html><head><title>Notes dlpno-cores</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: dlpno-cores</h1>\n<p>The local correlation approximation makes coupled cluster tractable for large molecules.</p>\n<p>The default thresholds can be tightened to TightPNO for reaction barriers.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "DLPNO-CCSD(T) scales near-linearly with system size.",
+     "answers": "b02"
+    },
+    {
+     "url": "https://notes.example/crest-conv",
+     "html": "<html><head><title>Notes crest-conv</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: crest-conv</h1>\n<p>The metadynamics bias fills the explored regions of the surface.</p>\n<p>Conformers are clustered by RMSD before the final reweighting.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "CREST samples conformers with metadynamics.",
+     "answers": "b03"
+    },
+    {
+     "url": "https://notes.example/scf-osc",
+     "html": "<html><head><title>Notes scf-osc</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: scf-osc</h1>\n<p>DIIS accelerates the early iterations but can oscillate near convergence.</p>\n<p>A tighter damping constant slows the cycle down without fixing the cause.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "SCF convergence problems are common in open shells.",
+     "answers": "b04"
+    }
+   ]
+  },
+  {
+   "id": "b18",
+   "question": "What does CREST do with conformers that differ only by a methyl rotation?",
+   "answer_key": "Conformers separated only by a methyl rotation are pruned by rotational-symmetry detection before the ensemble is reweighted.",
+   "url": "https://notes.example/crest-methyl",
+   "page_html": "<html><head><title>Notes crest-methyl</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: crest-methyl</h1>\n<p>The conformer energies are reweighted by their degeneracy in the final table.</p>\n<p>Torsional angles define the sampling space of the metadynamics run.</p>\n<p>Conformers separated only by a methyl rotation are pruned by rotational-symmetry detection before the ensemble is reweighted.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+   "snippet": "Rotamers multiply conformer counts quickly.",
+   "distractor_pages": [
+    {
+     "url": "https://notes.example/ipea",
+     "html": "<html><head><title>Notes ipea</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: ipea</h1>\n<p>State averaging keeps the orbitals balanced between the roots.</p>\n<p>The active space should cover the metal d shell and the ligand orbitals.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "Spin-state splittings are hard for DFT.",
+     "answers": "b01"
+    },
+    {
+     "url": "https://notes.example/dlpno-cores",
+     "html": "<html><head><title>Notes dlpno-cores</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: dlpno-cores</h1>\n<p>The local correlation approximation makes coupled cluster tractable for large molecules.</p>\n<p>The default thresholds can be tightened to TightPNO for reaction barriers.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "DLPNO-CCSD(T) scales near-linearly with system size.",
+     "answers": "b02"
+    },
+    {
+     "url": "https://notes.example/crest-conv",
+     "html": "<html><head><title>Notes crest-conv</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: crest-conv</h1>\n<p>The metadynamics bias fills the explored regions of the surface.</p>\n<p>Conformers are clustered by RMSD before the final reweighting.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "CREST samples conformers with metadynamics.",
+     "answers": "b03"
+    },
+    {
+     "url": "https://notes.example/scf-osc",
+     "html": "<html><head><title>Notes scf-osc</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: scf-osc</h1>\n<p>DIIS accelerates the early iterations but can oscillate near convergence.</p>\n<p>A tighter damping constant slows the cycle down without fixing the cause.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "SCF convergence problems are common in open shells.",
+     "answers": "b04"
+    }
+   ]
+  },
+  {
+   "id": "b19",
+   "question": "How should one treat the zero-point energy when comparing two minima with different frequencies?",
+   "answer_key": "Comparing minima requires the ZPE-corrected free energy at the same temperature, not the bare electronic energies.",
+   "url": "https://notes.example/zpe-compare",
+   "page_html": "<html><head><title>Notes zpe-compare</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: zpe-compare</h1>\n<p>An imaginary frequency in the table invalidates the thermochemistry of that structure.</p>\n<p>Entropy dominates the free energy of association in solution.</p>\n<p>Comparing minima requires the ZPE-corrected free energy at the same temperature, not the bare electronic energies.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+   "snippet": "Free energies decide which minimum is preferred.",
+   "distractor_pages": [
+    {
+     "url": "https://notes.example/ipea",
+     "html": "<html><head><title>Notes ipea</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: ipea</h1>\n<p>State averaging keeps the orbitals balanced between the roots.</p>\n<p>The active space should cover the metal d shell and the ligand orbitals.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "Spin-state splittings are hard for DFT.",
+     "answers": "b01"
+    },
+    {
+     "url": "https://notes.example/dlpno-cores",
+     "html": "<html><head><title>Notes dlpno-cores</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: dlpno-cores</h1>\n<p>The local correlation approximation makes coupled cluster tractable for large molecules.</p>\n<p>The default thresholds can be tightened to TightPNO for reaction barriers.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "DLPNO-CCSD(T) scales near-linearly with system size.",
+     "answers": "b02"
+    },
+    {
+     "url": "https://notes.example/crest-conv",
+     "html": "<html><head><title>Notes crest-conv</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: crest-conv</h1>\n<p>The metadynamics bias fills the explored regions of the surface.</p>\n<p>Conformers are clustered by RMSD before the final reweighting.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "CREST samples conformers with metadynamics.",
+     "answers": "b03"
+    },
+    {
+     "url": "https://notes.example/scf-osc",
+     "html": "<html><head><title>Notes scf-osc</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: scf-osc</h1>\n<p>DIIS accelerates the early iterations but can oscillate near convergence.</p>\n<p>A tighter damping constant slows the cycle down without fixing the cause.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "SCF convergence problems are common in open shells.",
+     "answers": "b04"
+    }
+   ]
+  },
+  {
+   "id": "b20",
+   "question": "Which ORCA setting keeps a large parallel job from over-subscribing OpenMP threads?",
+   "answer_key": "The PAL and OMP settings must name the same core count, because an unset OMP_NUM_THREADS lets every MPI rank spawn full threads.",
+   "url": "https://notes.example/omp-pal",
+   "page_html": "<html><head><title>Notes omp-pal</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: omp-pal</h1>\n<p>Shared-memory parallelism is used for the integral-direct steps.</p>\n<p>The DLPNO parallel implementation scales to a few hundred cores.</p>\n<p>The PAL and OMP settings must name the same core count, because an unset OMP_NUM_THREADS lets every MPI rank spawn full threads.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+   "snippet": "Parallel ORCA jobs need core counts set correctly.",
+   "distractor_pages": [
+    {
+     "url": "https://notes.example/ipea",
+     "html": "<html><head><title>Notes ipea</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: ipea</h1>\n<p>State averaging keeps the orbitals balanced between the roots.</p>\n<p>The active space should cover the metal d shell and the ligand orbitals.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "Spin-state splittings are hard for DFT.",
+     "answers": "b01"
+    },
+    {
+     "url": "https://notes.example/dlpno-cores",
+     "html": "<html><head><title>Notes dlpno-cores</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: dlpno-cores</h1>\n<p>The local correlation approximation makes coupled cluster tractable for large molecules.</p>\n<p>The default thresholds can be tightened to TightPNO for reaction barriers.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "DLPNO-CCSD(T) scales near-linearly with system size.",
+     "answers": "b02"
+    },
+    {
+     "url": "https://notes.example/crest-conv",
+     "html": "<html><head><title>Notes crest-conv</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: crest-conv</h1>\n<p>The metadynamics bias fills the explored regions of the surface.</p>\n<p>Conformers are clustered by RMSD before the final reweighting.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "CREST samples conformers with metadynamics.",
+     "answers": "b03"
+    },
+    {
+     "url": "https://notes.example/scf-osc",
+     "html": "<html><head><title>Notes scf-osc</title>\n<script>var leak = \"SCRIPT-LEAK\";</script></head><body>\n<nav><a href=\"/\">Home</a> <a href=\"/login\">Sign in</a> <a href=\"/sub\">Subscribe</a>\n<span>Cookies accepted</span></nav>\n<article><h1>Notes: scf-osc</h1>\n<p>DIIS accelerates the early iterations but can oscillate near convergence.</p>\n<p>A tighter damping constant slows the cycle down without fixing the cause.</p>\n<p>A note on the same topic, kept short and free of the number the question asks about.</p>\n<p>These notes are part of a longer methods collection and may omit context.</p>\n</article>\n<footer>Copyright. Terms. Advertise with us.</footer>\n</body></html>",
+     "snippet": "SCF convergence problems are common in open shells.",
+     "answers": "b04"
+    }
+   ]
+  }
+ ]
+}
