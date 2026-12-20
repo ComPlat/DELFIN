@@ -632,6 +632,11 @@ _AFTER_A_REBOOT = (
     "the machine going down, not by a review of your work. Your worktree "
     "and every commit on your branch are intact. Go on where you stopped.")
 
+_AFTER_A_RELEASED_HOLD = (
+    "Your session ended on the endpoint's failure while your model was held "
+    "after an outage. A person fixed the cause and released the hold, so the "
+    "endpoint is expected to answer again. Go on where you stopped.")
+
 
 def _boot_epoch() -> float | None:
     """When this machine booted, from the product's one reader of it.
@@ -847,7 +852,14 @@ def release_hold(model: str, reason: str) -> dict:
     held -- a release of nothing must not suppress a future real hold. The
     failures the release covers are then deaf to ``_holds``: only a failure
     NEWER than the release re-earns the hold, so a model that still fails is
-    held again from its members' own new endings.
+    held again from its members' own new endings. The members the outage
+    already left under their ``endpoint_failed`` markers are resumed by the
+    same verb, through ``holdscan.resume_through_queue`` -- the ONE
+    queue-bound resume path ``clear_stop`` takes (follow-up item 4 of
+    #1293: the operator who fixed the key got the model back while every
+    held member still waited for a hand-resume). Only members still
+    carrying that marker are resumed -- a hold another verdict wrote is
+    not this release's to lift.
     """
     if not model:
         return {"released": False, "error": "no model named"}
@@ -872,13 +884,17 @@ def release_hold(model: str, reason: str) -> dict:
         wave.record(members[0].split("/")[0], "hold_released", model,
                     model=model, hold_kind=row.get("kind"),
                     reason=str(reason)[:200], members=members)
+    resumed = holdscan.resume_through_queue(
+        holdscan.endpoint_failed_members(
+            model, since=float(row.get("since") or 0) - MASS_FAILURE_WINDOW_S),
+        _AFTER_A_RELEASED_HOLD)
     _attention("session_state", f"Swarm hold on {model} released by a person",
                f"released ({row.get('kind')}, {len(members)} members) by a "
                f"person's decision: {str(reason)[:160]}. The failures before "
                "the release no longer hold the model; a NEW failure re-earns "
                "the hold from the members' own endings.")
     return {"released": True, "model": model, "kind": row.get("kind"),
-            "members": members}
+            "members": members, "resumed": resumed}
 
 
 def clear_stop() -> dict:
@@ -891,33 +907,18 @@ def clear_stop() -> dict:
     the queue (``via_queue``), so the tick's drain launches the members under
     the caps and the host's room in the queue's order, instead of all of
     them now. A member someone else stopped -- a person, a security check --
-    keeps its stop."""
+    keeps its stop. The queue-bound resume itself is ``holdscan``'s shared
+    helper (one resume path, shared with ``release_hold``)."""
     try:
         _flag().unlink()
         cleared = True
     except FileNotFoundError:
         cleared = False
     _release_lost_holds()
-    resumed = []
-    for run in wave.runs():
-        try:
-            agents = wave.load_state(run)["agents"]
-        except wave.WaveError:
-            continue
-        for tid, a in agents.items():
-            mark = a.get("stopped") or {}
-            if (mark.get("by") != wave.STOPPED_BY_THE_HOST_GUARD
-                    or not wave.stopped_by_a_person(run, tid)):
-                continue
-            if (wave.run_dir(run) / f"{tid}.final").exists():
-                continue          # its stage is done with it: nothing to go on with
-            try:
-                resumed.append(wave.resume(run, tid, _AFTER_A_HOST_STOP,
-                                           after_stop=True, via_queue=True))
-            except (wave.WaveError, OSError) as exc:
-                resumed.append({"run": run, "id": tid, "resumed": False,
-                                "error": f"{type(exc).__name__}: {str(exc)[:160]}"})
-    return {"cleared": cleared, "resumed": resumed}
+    return {"cleared": cleared,
+            "resumed": holdscan.resume_through_queue(
+                holdscan.host_guard_stopped(), _AFTER_A_HOST_STOP,
+                after_stop=True)}
 
 
 def _honeytoken() -> dict:
