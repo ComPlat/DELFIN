@@ -24,7 +24,36 @@ from pathlib import Path
 
 import pytest
 
-from delfin.dashboard import office_engines as oe
+try:                                    # RED ON THE BASE, collectably:
+    from delfin.dashboard import office_engines as oe
+except ImportError as _no_module:       # base: there is nothing to import.
+    oe = None                           # The file still COLLECTS on the
+    # base, so pytest returns a finished run where every test fails
+    # naming the reason -- not pytest exit 4.
+    _IMPORT_REASON = (
+                                "delfin.dashboard.office_engines does not "
+        "exist on origin/main: the backend module is new in this branch")
+else:
+    _IMPORT_REASON = ""
+
+
+def _require_module():
+    """The red-on-base reason, raised as a real test failure, never a
+    collection error: on origin/main every test fails naming the missing
+    module; on the branch this never fires."""
+    if oe is None:
+        pytest.fail(_IMPORT_REASON, pytrace=False)
+
+
+@pytest.fixture(autouse=True)
+def _fail_named_when_module_missing():
+    """Turns the base's missing module into a finished, named test failure.
+
+    On origin/main the module does not exist, so every test here fails
+    with the reason in the message -- a real red verdict (exit 1), not
+    a collection error (exit 4). On the branch this fixture is inert.
+    """
+    _require_module()
 
 
 @pytest.fixture
