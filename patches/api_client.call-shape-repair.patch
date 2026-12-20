@@ -1,0 +1,75 @@
+--- a/delfin/agent/api_client.py
++++ b/delfin/agent/api_client.py
+@@ -14337,38 +14337,19 @@
+ def _repair_json_args(raw) -> dict | None:
+     """Deterministic repair for near-JSON tool arguments from weak models.
+ 
+-    Handles fenced blocks, trailing commas, single-quoted objects and
+-    Python-literal dicts. Returns a dict on success, None when the text is
+-    beyond mechanical repair (the caller then returns a structured error
+-    instead of silently dispatching with ``{}``, which would produce a
+-    misleading 'X is required' error and an identical broken retry)."""
+-    if not isinstance(raw, str) or not raw.strip():
++    Delegates to ``tool_args.parse_arguments`` -- the ONE lenient parser
++    (fences, trailing commas, single quotes, Python literals, control
++    characters, string-aware closing of a truncated call). This wrapper
++    used to keep its own copy, and the two disagreed about what was
++    repairable; one parser, one answer. Contract unchanged: a dict on
++    success, None beyond mechanical repair -- and None for a call that
++    LOST a value at the cut, which the caller reports rather than runs."""
++    if not isinstance(raw, str):
+         return None
+-    s = raw.strip()
+-    if s.startswith("```"):
+-        s = s.strip("`").strip()
+-        if s.lower().startswith("json"):
+-            s = s[4:]
+-    if "{" in s and "}" in s:
+-        s = s[s.find("{"): s.rfind("}") + 1]
+-    candidates = [s, re.sub(r",\s*([}\]])", r"\1", s)]
+-    if "'" in s and '"' not in s:
+-        candidates.append(s.replace("'", '"'))
+-    for cand in candidates:
+-        try:
+-            val = json.loads(cand)
+-        except (json.JSONDecodeError, TypeError, ValueError):
+-            continue
+-        if isinstance(val, dict):
+-            return val
+-    try:
+-        import ast
+-        val = ast.literal_eval(s)
+-    except (ValueError, SyntaxError):
++    parsed = _tool_args.parse_arguments(raw)
++    if not parsed.ok or parsed.cut_off or not isinstance(parsed.value, dict):
+         return None
+-    if isinstance(val, dict):
+-        return {str(k): v for k, v in val.items()}
+-    return None
++    return parsed.value
+ 
+ 
+ # read_file(paths=[...]): files per call, `path` included. Five covers the
+@@ -18713,8 +18694,21 @@
+                                 name, _read_file_single_args(arguments, p),
+                                 permissions)
+                             for p in files)
++            # The call's SHAPE is settled before any gate sees it: string
++            # arguments become the dict they encode, an unknown name is
++            # renamed only to the ONE advertised name clearly closest (a
++            # coin toss between two is refused, naming both), and the
++            # third malformed call of a turn ends the retry instead of
++            # collecting a fourth nitpick. A repaired call still passes
++            # EVERY gate below, under the name that will actually run;
++            # a refused one reaches no gate because no tool would have.
++            _call_name, _call_args, _shape_err = _tool_args.repair_call_shape(
++                name, arguments, permissions)
++            if _shape_err is not None:
++                return _shape_err
+             with _pin_permission_mode(permissions):
+-                return self._execute_pinned(name, arguments, permissions)
++                return self._execute_pinned(_call_name, _call_args,
++                                            permissions)
+         finally:
+             if _ctx_token is not None:
+                 _tool_context._ACTIVE_TOOL_CONTEXT.reset(_ctx_token)
