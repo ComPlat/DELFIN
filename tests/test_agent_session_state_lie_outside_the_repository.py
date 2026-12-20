@@ -28,6 +28,7 @@ from pathlib import Path
 import pytest
 
 from delfin.agent import agent_tasks, loops
+from delfin.dashboard import agent_sessions as AS
 
 
 def _git(*args: str, cwd: Path) -> str:
@@ -190,6 +191,84 @@ def test_legacy_sidecar_walk_returns_the_record(tmp_path):
     planted.parent.mkdir(parents=True, exist_ok=True)
     planted.write_text('{"branch": "wave/state-1"}', encoding="utf-8")
     assert read_sidecar(deep) == {"branch": "wave/state-1"}
+
+
+def test_referring_tree_exists_answers_false_for_a_record_that_is_not_a_mapping():
+    """MUTANT KILL for session_worktree.py:95 (flip_return on the
+    ``except AttributeError: return False`` guard of
+    ``referring_tree_exists``). The guard exists for a record that is
+    not a mapping — an int or a list has no ``.get``, and ``side.get``
+    raises ``AttributeError``. Feeding such a record and asserting the
+    EXACT ``False`` kills the mutation: flipped, the guard returns
+    ``True`` and ``release_session_worktree`` would treat a malformed
+    record as a referable tree and try to tear it down."""
+    from delfin.agent.session_worktree import referring_tree_exists
+
+    assert referring_tree_exists(42) is False
+    assert referring_tree_exists(["/tmp/not-a-tree"]) is False
+    assert referring_tree_exists("bare-string-record") is False
+    # Control on the same line: a real mapping whose path is a real
+    # directory answers True, so the guard's positive branch is not
+    # what the assertions above pin.
+    assert referring_tree_exists({"path": str(Path(__file__).parent)}) is True
+
+
+def test_session_worktree_all_exports_are_pinned():
+    """MUTANT KILL for session_worktree.py:290 (drop_constant_element on
+    ``__all__``). The bundle added ``sidecar_path``,
+    ``referring_tree_exists`` and ``discard_sidecar`` to the module's
+    export list — the sidecar readers ``delfin.dashboard.agent_sessions``
+    reaches through ``_sw``. Dropping any element changes the public
+    surface of the module this bundle extended, so the EXACT list is
+    asserted: any removed name fails."""
+    from delfin.agent import session_worktree
+    assert sorted(session_worktree.__all__) == [
+        "BRANCH_PREFIX", "LEGACY_SIDECAR", "NeedsLocalProject",
+        "WORKTREE_SIDECAR", "create", "discard_sidecar",
+        "exclude_locally", "listing", "merge", "referring_tree_exists",
+        "sidecar_path", "start", "write_worktree_sidecar"]
+    # Constants are pinned by VALUE, functions by being callable: any
+    # dropped or replaced element fails either assertion.
+    assert session_worktree.BRANCH_PREFIX == "session"
+    assert session_worktree.WORKTREE_SIDECAR == ".delfin/session_worktree.json"
+    assert session_worktree.LEGACY_SIDECAR == session_worktree.WORKTREE_SIDECAR
+    assert callable(session_worktree.NeedsLocalProject)
+    for name in ("create", "start", "merge", "listing", "exclude_locally",
+                 "write_worktree_sidecar", "sidecar_path",
+                 "referring_tree_exists", "discard_sidecar"):
+        assert callable(getattr(session_worktree, name)), name
+
+
+def test_release_discards_the_sidecar_record_when_the_tree_is_gone(repo, tmp_path):
+    """MUTANT KILL for agent_sessions.py:943 (negate_condition on the
+    ``if done.cleaned_up:`` that calls ``discard_sidecar`` on release).
+    RED on the base for the bundle's absence: on main the sidecar lives
+    INSIDE the worktree and ``session_worktree.sidecar_path`` — the
+    resolver for the state-dir record — does not exist, so the test
+    errors at ``_sw.sidecar_path`` and cannot even name the record; the
+    base has no state-dir sidecar to discard. On the bundle the record
+    lives OUTSIDE the tree (``workspace_state.state_file``), so a
+    release that tears the tree down must ALSO remove the record;
+    negating the guard leaves it behind and a second release reads a
+    record naming a tree that is gone."""
+    from delfin.agent import session_worktree as _sw
+
+    ws = Path(AS.session_worktree(str(repo)))
+    side = AS.read_worktree_sidecar(ws)
+    assert side and side.get("branch"), "the release test needs a record"
+    record_file = _sw.sidecar_path(str(ws))
+    assert record_file.exists(), (
+        "the record lives outside the tree in the bundle")
+
+    out = AS.release_session_worktree(ws)
+    assert out == {"released": True, "kept": ""}
+    assert not ws.exists()
+    # The exact-value assertion that kills the mutant: the record file
+    # is GONE after a release. Negating ``if done.cleaned_up`` leaves it.
+    assert not record_file.exists(), (
+        "RED ON BASE: the sidecar record stays after a release — a "
+        "negated guard on agent_sessions.py:943 leaves a record naming "
+        "a tree that is gone")
 
 
 def test_measure_skips_the_agents_own_state_files(tmp_path):
