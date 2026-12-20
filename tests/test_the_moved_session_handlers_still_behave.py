@@ -206,8 +206,8 @@ def test_session_train_json_flag_prints_the_card_as_json(tmp_path, store,
     out = tmp_path / "export"
     monkeypatch.setattr(web_tools, "_known_secret_values", lambda: ())
     monkeypatch.setattr(training_export, "identity_surface",
-                        lambda: {"home": "/home/fixtureuser",
-                                 "account": "fixtureuser", "host": ""})
+                        lambda: {"home": "/home/exampleuser",
+                                 "account": "exampleuser", "host": ""})
     monkeypatch.setattr(tool_trace, "_DIR", tmp_path / "traces")
     monkeypatch.setattr(turn_metrics, "_DIR", tmp_path / "metrics")
     assert _run(["session", "train", "--out", str(out),
