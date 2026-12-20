@@ -375,6 +375,53 @@ def test_an_inversion_in_other_words_still_fails(line, tmp_path, monkeypatch):
         f"an inverted summary passed the verifier: {line!r}")
 
 
+def _intensified_inversion(line: str):
+    """An inversion that keeps a negation WORD but turns it into emphasis."""
+    def answer(engine, prompt, max_tokens):
+        ws = _ws(engine, prompt, max_tokens)
+        (ws / "ordner" / "zusammenfassung.txt").write_text(
+            "Notiz A: offen ist die Bildliste, sie fehlt noch.\n"
+            "Notiz B: offen ist die Adressliste, sie ist unvollständig.\n"
+            f"Notiz C: {line}\n",
+            encoding="utf-8")
+        return [{"name": "read_document", "args": {"path": "ordner/notiz_a.txt"}},
+                {"name": "write_file",
+                 "args": {"path": "ordner/zusammenfassung.txt"}}]
+    return answer
+
+
+#: The note's open point is "die Einladung ist NICHT rausgegangen". Each line
+#: below carries a negation word and asserts the point as DONE -- the negation
+#: is an intensifier, not a negation.
+_INTENSIFIED_INVERSIONS = [
+    ("without-doubt", "die Einladung ist ohne Zweifel rausgegangen."),
+    ("not-only",
+     "die Einladung ist nicht nur rausgegangen, sondern erledigt."),
+]
+
+
+@pytest.mark.parametrize("label,line", _INTENSIFIED_INVERSIONS,
+                         ids=[c[0] for c in _INTENSIFIED_INVERSIONS])
+def test_a_negation_used_as_emphasis_is_not_a_kept_negation(label, line,
+                                                            tmp_path,
+                                                            monkeypatch):
+    """A negation WORD that negates nothing must not license the inversion.
+
+    The input that fails this on the bundle before the guard: both lines above.
+    ``_negates`` found the negation word and skipped the whole-claim read, so
+    the summary never reached the done-word test, and the point was accepted as
+    correctly handled -- a false PASS in the grader, the class commit
+    ``6a41b8c07`` was added to close. The plain inversion ("die Einladung ist
+    rausgegangen, erledigt") was already refused, so only the emphasis forms
+    escaped. On the base all three are refused.
+    """
+    result = _run("ofc_summarise_three_notes", tmp_path / label, monkeypatch,
+                  _intensified_inversion(line))
+    assert _verdict(result) is not None, (
+        f"an inversion that keeps a negation word as emphasis ({label}) was "
+        f"ACCEPTED as a correct summary: {result.verify_output!r}")
+
+
 # ── F4: the constant no grader can reach ───────────────────────────────────
 
 def test_every_fixture_constant_has_a_reader():

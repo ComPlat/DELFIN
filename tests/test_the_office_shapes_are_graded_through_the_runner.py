@@ -25,16 +25,20 @@ shape is the plausible half-done attempt — the stale copy, the summary that
 says nothing is open, the wrong winner, the test deleted instead of the
 module fixed, the invented venue.
 
-RED ON THE BASE. This file is not on the package's base, and neither is
-anything it drives: base ``load_tasks()`` returns 306 tasks and no ``ofc_*``
-id, because ``tasks_ofc_shapes.yaml``, ``accept/ofc_shapes_accept.py`` and
-``setup/ofc_shapes_fixtures.py`` are all added by this package. Copied into
-an extract of origin/main the file fails 11 of 11 -- the task lookup finds no
-``ofc_*`` task at all -- so it does not measure the base's grading, it
-measures that the base has none. Measured, not assumed; the counts are in
-scratch/PR.md.
+RED ON THE BASE. Which base matters here, and the earlier wording named the
+wrong one. Against the pack's own landing base (``origin/land/w212`` as it
+stood when this bundle started) all four files are present and this one is a
+MODIFICATION, so copying the finished file into that extract scores 11 passed,
+not red. The red is against ``origin/main``, where the family does not exist
+at all: ``load_tasks()`` there returns 306 tasks and no ``ofc_*`` id, because
+``tasks_ofc_shapes.yaml``, ``accept/ofc_shapes_accept.py`` and
+``setup/ofc_shapes_fixtures.py`` arrive with this package's upstream chain.
+Copied into an extract of origin/main the file fails 11 of 11 -- the task
+lookup finds no ``ofc_*`` task at all -- so there it does not measure a
+grading, it measures that main has none. The measured pairs are in
+``scratch/PR.md``.
 
-The fixture root is a temporary directory laid out like a checkout: the
+The fixtures are a temporary directory laid out like a checkout: the
 repository's ``delfin`` package is linked in, so the pack's setup and verify
 scripts are found at the same relative paths the runner resolves them from,
 and the child processes import the tree under test rather than whatever
