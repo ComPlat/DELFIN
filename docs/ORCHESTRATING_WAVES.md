@@ -57,8 +57,9 @@ list of packages into the whole task list. It starts nothing:
    the better-measured work item by item, and asks for real runs.
 3. **Lander**: bundles the landing branches into one branch for one full
    CI run. A serial lander starves every other merger.
-4. **Reviewers**: four, of another family than the lander. They are
-   read-only, each with one focus: behaviour, tests, safety, claims.
+4. **Reviewers**: five, of another family than the lander. They are
+   read-only, each with one focus: behaviour, tests, safety, claims,
+   adversary.
 5. **Fixer**: works through every confirmed finding and writes the final
    pull-request text.
 
@@ -222,7 +223,7 @@ temporary and renamed, validated by the reader. Its shape:
   …) raises the floor to 14; a higher number is never lowered. A finding can
   say `"security": true` itself.
 
-The wave is 2 arms + an integrator per package, the lander, four reviewers
+The wave is 2 arms + an integrator per package, the lander, five reviewers
 and a fixer, on the models `agent.swarm.rework_roster` names -- there is no
 fallback model id in the recipe, so an unset roster refuses with the key
 named. Packages hold at most 4 findings, grouped by file, and each brief
