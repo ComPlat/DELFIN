@@ -99,6 +99,64 @@ def cov_radius(symbol: str) -> float:
     return float(r)
 
 
+def is_element_symbol(symbol: object) -> bool:
+    """True when ``symbol`` is a real element symbol.
+
+    The allow-list for anything read out of a file and later rendered as
+    text (a structure preview, a formula, a LaTeX table): a coordinate file
+    is data from outside, and its first column is not obliged to be an
+    element. ``"Si"`` passes, ``"<img"``, ``"\\input{/etc/hostname}"`` and
+    ``"Xx"`` do not.
+
+    One source, the same periodic table ``cov_radius`` already reads, so
+    this cannot drift away from the radii or from the metal categories. It
+    is deliberately strict about *case*: an element symbol is one
+    upper-case letter optionally followed by one lower-case letter, and a
+    parser that is lenient here is what let a hostile token through.
+    """
+    if not isinstance(symbol, str):
+        return False
+    sym = symbol.strip()
+    if not sym or len(sym) > 2:
+        return False
+    # One upper-case letter, optionally one lower-case: `C`, `H`, `Fe`, `Og`.
+    if not sym[0].isupper():
+        return False
+    if not sym[0].isascii():
+        return False
+    if len(sym) == 2 and not (sym[1].islower() and sym[1].isascii()):
+        return False
+    return sym in _element_symbol_set()
+
+
+def _element_symbols() -> frozenset:
+    """Every element symbol the periodic table answers for, exactly spelled.
+
+    Built by walking atomic numbers upward and asking for the symbol, never
+    the other way round: ``GetAtomicNumber("Xx")`` raises a Post-condition
+    Violation and prints a C++ diagnostic to stderr, which a validator that
+    runs on attacker-supplied tokens must not do -- one hostile coordinate
+    line per row would fill a log. The upper bound is the table's own
+    ``GetMaxAtomicNumber``, so the walk stays exact as the table grows and
+    no last index is guessed.
+    """
+    pt = _periodic_table()
+    return frozenset(
+        pt.GetElementSymbol(z) for z in range(1, pt.GetMaxAtomicNumber() + 1)
+    )
+
+
+_ELEMENT_SYMBOLS: frozenset | None = None
+
+
+def _element_symbol_set() -> frozenset:
+    """``_element_symbols()``, built once (the walk outlives any number of calls)."""
+    global _ELEMENT_SYMBOLS
+    if _ELEMENT_SYMBOLS is None:
+        _ELEMENT_SYMBOLS = _element_symbols()
+    return _ELEMENT_SYMBOLS
+
+
 # ---------------------------------------------------------------------------
 # Metal classification -- by element *category*, not a hand-maintained list.
 #
@@ -122,6 +180,41 @@ def is_metal(symbol: str) -> bool:
     from the connectivity graph).  Boron and the classic metalloids that form
     ordinary covalent ligand bonds (Si, Ge, As, Sb, Te, Po) are NOT metals."""
     return symbol.strip().capitalize() not in _NON_METALS
+
+
+_METAL_SYMBOLS: frozenset | None = None
+
+
+def metal_symbols() -> frozenset:
+    """Every element symbol :func:`is_metal` accepts, built once.
+
+    The set form of the same rule, for code that tests membership many
+    times (``s in metals``): lanthanides, actinides and the 4d/5d metals
+    are in it because the rule is by category, not by a curated list.
+    """
+    global _METAL_SYMBOLS
+    if _METAL_SYMBOLS is None:
+        _METAL_SYMBOLS = frozenset(
+            s for s in _element_symbol_set() if is_metal(s))
+    return _METAL_SYMBOLS
+
+
+_MASS_CACHE: dict = {}
+
+
+def atomic_mass(symbol: str) -> float:
+    """Standard atomic weight (u) of an element symbol, from RDKit's table.
+
+    12.011 (carbon) for a label the table does not know, the value the
+    mass-weighted orientation code used before for any unlisted element.
+    """
+    sym = symbol.strip().capitalize()
+    if sym not in _MASS_CACHE:
+        mass = 0.0
+        if sym in _element_symbol_set():
+            mass = float(_periodic_table().GetAtomicWeight(sym))
+        _MASS_CACHE[sym] = mass if mass > 0.0 else 12.011
+    return _MASS_CACHE[sym]
 
 
 # ---------------------------------------------------------------------------

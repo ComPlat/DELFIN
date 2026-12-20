@@ -9,6 +9,8 @@ Foundation Models:
 
 Generative:
   - REINVENT4    — goal-directed molecular design (RL + Transformer)
+                   (own environment; REINVENT4, MatterGen, CDVAE and AiZynthFinder
+                   each live in one, built by ``python -m delfin.installer --install``)
   - SyntheMol    — synthesisable molecule generation
 
 Conformers:
@@ -100,12 +102,20 @@ def get_chemberta_version() -> Optional[str]:
 
 # ── Generative Models ────────────────────────────────────────────────
 
+def _in_own_env(name: str) -> bool:
+    """Whether the installer's environment of its own for tool *name* holds it."""
+    from delfin import installer
+    return installer.present(installer.find(name))
+
 def reinvent_available() -> bool:
-    return _has_spec("reinvent") or _has_spec("reinvent4")
+    """REINVENT4 here, or in its own environment (DELFIN_REINVENT_PYTHON)."""
+    return _has_spec("reinvent") or _has_spec("reinvent4") or _in_own_env("reinvent")
 
 def get_reinvent_version() -> Optional[str]:
     if not reinvent_available():
         return None
+    if _in_own_env("reinvent"):
+        return _own_env_version("reinvent", "reinvent")
     return _pkg_version("REINVENT4") or _pkg_version("reinvent") or "installed"
 
 def synthemol_available() -> bool:
@@ -137,30 +147,39 @@ def get_torsional_diffusion_version() -> Optional[str]:
             or "installed")
 
 def mattergen_available() -> bool:
-    return _has_spec("mattergen")
+    """MatterGen here, or in its own environment (DELFIN_MATTERGEN_PYTHON)."""
+    return _has_spec("mattergen") or _in_own_env("mattergen")
 
 def get_mattergen_version() -> Optional[str]:
     if not mattergen_available():
         return None
+    if _in_own_env("mattergen"):
+        return _own_env_version("mattergen", "mattergen")
     return _pkg_version("mattergen") or "installed"
 
 def cdvae_available() -> bool:
-    return _has_spec("cdvae")
+    """CDVAE here, or in its own environment (DELFIN_CDVAE_PYTHON)."""
+    return _has_spec("cdvae") or _in_own_env("cdvae")
 
 def get_cdvae_version() -> Optional[str]:
     if not cdvae_available():
         return None
+    if _in_own_env("cdvae"):
+        return _own_env_version("cdvae", "cdvae")
     return _pkg_version("cdvae") or "installed"
 
 
 # ── Retrosynthesis & Reactions ───────────────────────────────────────
 
 def aizynthfinder_available() -> bool:
-    return _has_spec("aizynthfinder")
+    """AiZynthFinder here, or in its own environment (DELFIN_AIZYNTHFINDER_PYTHON)."""
+    return _has_spec("aizynthfinder") or _in_own_env("aizynthfinder")
 
 def get_aizynthfinder_version() -> Optional[str]:
     if not aizynthfinder_available():
         return None
+    if _in_own_env("aizynthfinder"):
+        return _own_env_version("aizynthfinder", "aizynthfinder")
     return _pkg_version("aizynthfinder") or "installed"
 
 def rxnmapper_available() -> bool:
@@ -296,37 +315,37 @@ _TOOL_REGISTRY = [
      "pip install transformers torch"),
     ("REINVENT4", "Generative", reinvent_available, get_reinvent_version,
      "Goal-directed molecular design (RL + Transformer)",
-     "pip install reinvent"),
+     "python -m delfin.installer --install reinvent"),
     ("SyntheMol", "Generative", synthemol_available, get_synthemol_version,
      "Synthesisable molecule generation",
      "pip install synthemol"),
     ("GeoMol", "Conformers", geomol_available, get_geomol_version,
      "DL-based 3D conformer generation",
-     "pip install geomol"),
+     "no package; scripts at github.com/PattanaikL/GeoMol"),
     ("torsional-diffusion", "Conformers", torsional_diffusion_available, get_torsional_diffusion_version,
      "Diffusion-based torsional conformer generation",
-     "pip install torsional-diffusion"),
+     "no package; scripts at github.com/gcorso/torsional-diffusion"),
     ("MatterGen", "Crystal Generation", mattergen_available, get_mattergen_version,
      "Crystal structure generation via diffusion model",
-     "pip install mattergen"),
+     "python -m delfin.installer --install mattergen"),
     ("CDVAE", "Crystal Generation", cdvae_available, get_cdvae_version,
      "Crystal diffusion variational autoencoder",
-     "pip install cdvae"),
+     "python -m delfin.installer --install cdvae"),
     ("AiZynthFinder", "Retrosynthesis", aizynthfinder_available, get_aizynthfinder_version,
      "Retrosynthetic route planning (AstraZeneca)",
-     "pip install aizynthfinder"),
+     "python -m delfin.installer --install aizynthfinder"),
     ("RXNMapper", "Retrosynthesis", rxnmapper_available, get_rxnmapper_version,
      "Atom-mapping in chemical reactions",
      "pip install rxnmapper"),
     ("LocalRetro", "Retrosynthesis", localretro_available, get_localretro_version,
      "Template-based retrosynthesis prediction",
-     "pip install localretro"),
+     "no package; scripts at github.com/kaist-amsg/LocalRetro"),
     ("DeepChem", "Screening", deepchem_available, get_deepchem_version,
      "Broad ML platform for life sciences",
      "pip install deepchem"),
     ("ADMETlab", "Screening", admetlab_available, get_admetlab_version,
      "ADMET property prediction",
-     "pip install admetlab3"),
+     "web service, no package: admetlab3.scbdd.com"),
     ("molSimplify", "Metal Complex ML", molsimplify_available, get_molsimplify_version,
      "ML-based transition metal complex design & property prediction",
      "pip install molSimplify"),

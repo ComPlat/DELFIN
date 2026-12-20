@@ -30,6 +30,8 @@ import sys
 
 import pytest
 
+import _swarm_stand_ins as stand_ins
+
 from delfin.agent.swarm import capacity, guard, wave
 
 
@@ -86,6 +88,11 @@ def swarm(tmp_path, monkeypatch):
     subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True)
     member_py = tmp_path / "member.py"
     member_py.write_text(_MEMBER)
+    launched = stand_ins.started_by(monkeypatch, wave)
+    # Fabricated member records get pids from a range of their own, and a
+    # test that reaches kill/killpg with one fails: on this machine the
+    # number may be somebody's process.
+    fabricated = stand_ins.no_signal_for_a_fabricated_pid(monkeypatch)
     metrics = tmp_path / "turn_metrics"
     metrics.mkdir()
     clock = {"now": 1_700_000_000.0}
@@ -157,12 +164,14 @@ def swarm(tmp_path, monkeypatch):
     monkeypatch.setattr(tm, "_DIR", metrics)
 
     def turn(*, member_="a", provider="p1", model="model-a-1", run="r1",
-             ts=None, **fields):
+             ts=None, session=None, **fields):
         """One TURN record, in the shape ``turn_metrics.record`` writes.
 
         Every field the recorder writes is present, ``error`` and
         ``first_event_ms`` included: the recorder writes nulls, not omissions,
         and a fixture that omits them is not the shape a consumer reads.
+        ``session`` names the file the way ``turn_metrics.metrics_path`` does
+        (one file per session); the run's name when it is not given.
         """
         row = {"ts": clock["now"] if ts is None else ts,
                "provider": provider, "model": model, "role": "",
@@ -174,7 +183,7 @@ def swarm(tmp_path, monkeypatch):
                "agent_role": None, "subagent_name": member_,
                "parent_session": None}
         row.update(fields)
-        with (metrics / f"{run}.jsonl").open("a") as fh:
+        with (metrics / f"{session or run}.jsonl").open("a") as fh:
             fh.write(json.dumps(row) + "\n")
         return row
 
@@ -206,7 +215,7 @@ def swarm(tmp_path, monkeypatch):
         wave.run_dir(run).mkdir(parents=True, exist_ok=True)
         pids = {}
         for i, (tid, model) in enumerate(specs):
-            pid = 900000 + i
+            pid = fabricated + i
             pids[pid] = bool(alive)
             st.setdefault("agents", {})[tid] = {
                 "pid": pid, "branch": f"wave/{run}/{tid}",
@@ -252,11 +261,14 @@ def swarm(tmp_path, monkeypatch):
     def advance(seconds: float) -> None:
         clock["now"] += float(seconds)
 
-    return {"root": root, "repo": repo, "host": host, "clock": clock,
-            "turn": turn, "request": request, "members": members,
-            "advance": advance, "settings": settings, "own": own,
-            "metrics": metrics, "log": log, "notice": notice, "retry": retry,
-            "give_up": give_up, "ended": ended}
+    yield {"root": root, "repo": repo, "host": host, "clock": clock,
+           "turn": turn, "request": request, "members": members,
+           "advance": advance, "settings": settings, "own": own,
+           "metrics": metrics, "log": log, "notice": notice, "retry": retry,
+           "give_up": give_up, "ended": ended}
+    # The stand-in members this test started are real processes in their
+    # own sessions: nothing else ends them when the test returns.
+    stand_ins.end_stand_ins(launched, member_py)
 
 
 M_A = "model-a-1"

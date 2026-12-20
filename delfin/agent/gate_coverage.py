@@ -99,6 +99,7 @@ GATES: dict[str, Optional[int]] = {
     "_run_permission_gate": None,
     "_gate_bash_read_paths": None,
     "_gate_bash_write_targets": None,
+    "_gate_bash_paths": None,
 }
 #: Gates that return the checked path as the first element of their result.
 _GATES_RETURNING_PATH: frozenset[str] = frozenset({"_resolve_in_workspace"})

@@ -26,12 +26,13 @@ import ast
 import itertools
 import random
 import re
-import time
 from pathlib import Path
 
 import pytest
 
 from delfin.agent import api_client as A
+
+import _deny_cost as C
 
 _TESTS = Path(__file__).resolve().parent
 
@@ -167,16 +168,16 @@ def test_sed_script_writes_answers_as_before():
 
 # --- the attack strings -----------------------------------------------------
 
-_BUDGET_S = 0.1
+# The measure is ``tests/_deny_cost.py``: the same shape at two lengths, timed
+# on the machine that runs the test, so the assertion is how the cost GREW and
+# not how fast this host happens to be. A wall clock of ``0.1 s`` stood here and
+# could not tell a loaded runner from a backtracking pattern -- the same class
+# of bound that flaked a sibling test at ``1.8 s`` against ``1.0 s``.
 
 
 def _elapsed(fn, arg) -> float:
-    best = float("inf")
-    for _ in range(3):
-        start = time.perf_counter()
-        fn(arg)
-        best = min(best, time.perf_counter() - start)
-    return best
+    """The CPU seconds ``fn(arg)`` spends, the cheapest of a few runs."""
+    return C.cpu_seconds(fn, arg)
 
 
 @pytest.mark.parametrize("label, fn, text", [
@@ -194,17 +195,31 @@ def _elapsed(fn, arg) -> float:
     ("sed whole open", A._sed_script_writes, "sed s/" + "\\b" * 50000),
 ])
 def test_attack_strings_finish_in_milliseconds(label, fn, text):
-    assert _elapsed(fn, text) < _BUDGET_S, label
+    """A CONTROL, green on main as well: these patterns were repaired
+    before this change; only the bound moved from a wall clock to CPU time.
+
+    The attack string answers inside the absolute backstop.
+
+    This one keeps a CEILING rather than a growth comparison, because the
+    input length is already the huge one: 50 000 repetitions. The ceiling is
+    set by the scale of the input and not by how fast the host is -- a linear
+    pass over 100 kB is microseconds, and :data:`C.CPU_CEILING_S` is three
+    orders of magnitude above that -- so load cannot reach it and an
+    exponential pattern cannot stay under it.
+    """
+    try:
+        spent = _elapsed(fn, text)
+    except C.PatternHangs as exc:
+        pytest.fail(f"{label}: {exc}")
+    assert spent < C.CPU_CEILING_S, f"{label}: {spent:.4f}s on {len(text)} chars"
 
 
 def test_the_old_patterns_were_exponential():
-    """The control: the reference patterns take four times as long for
-    every two more repetitions, so the attack strings above would not
+    """A CONTROL, green on main as well, by construction: the reference
+    patterns take four times as long for every two more repetitions, so the attack strings above would not
     finish. Measured at n=12 and n=18 to keep the control short."""
     def ratio(pattern, make):
-        small = _elapsed(pattern.search, make(12))
-        large = _elapsed(pattern.search, make(18))
-        return large / max(small, 1e-9)
+        return C.growth_ratio(pattern.search, make(12), make(18))[0]
     assert ratio(_OLD_GIT_PUSH_RE, lambda n: "\tgit" + " -c !" * n) > 20
     assert ratio(_OLD_SED_SUBST_RE, lambda n: "sa" + "\\b" * n) > 20
     assert ratio(_OLD_SLASH_RE, lambda n: "/" + "\\." * n) > 20

@@ -773,8 +773,8 @@ def _isolation_mechanism() -> str:
     except Exception:
         pass
     try:
-        from delfin.agent.api_client import (
-            _bwrap_functional, _landlock_functional, _seatbelt_functional)
+        from delfin.agent.api_client import _seatbelt_functional
+        from delfin.agent.shell_sandbox import _bwrap_functional, _landlock_functional
     except Exception:
         return ""
     for name, probe in (("bwrap", _bwrap_functional),
@@ -903,7 +903,7 @@ def _without_landlock(held_by: str) -> str:
     if held_by != "bwrap" or not sys.platform.startswith("linux"):
         return ""
     try:
-        from delfin.agent.api_client import _landlock_functional
+        from delfin.agent.shell_sandbox import _landlock_functional
         if _landlock_functional():
             return ""
     except Exception:

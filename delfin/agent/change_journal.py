@@ -71,6 +71,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import errno
 import os
 import re
 import threading
@@ -874,7 +875,17 @@ def _revert_overlay(rec: dict, target: Path, result: dict) -> Optional[dict]:
     away = os.path.join(_ow.undo_trash_dir(root, int(rec.get("seq", 0))),
                         os.path.relpath(path_str, root))
     os.makedirs(os.path.dirname(away), exist_ok=True)
-    os.rename(target, away)
+    try:
+        os.rename(target, away)
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+        result["conflicts"].append({
+            "path": path_str,
+            "reason": ("the undo store is on another filesystem than this "
+                       "path, so what is there now cannot be moved aside "
+                       "by a rename — not overwriting")})
+        return None
     if rec.get("created"):
         return {"kind": "deleted", "entry": rec.get("entry", "file"),
                 "trash": away}

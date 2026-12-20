@@ -49,8 +49,10 @@ def _no_network(monkeypatch):
 
 @pytest.fixture
 def held_key(monkeypatch):
+    # The ONE seam: the values and whether every store could be read come
+    # back together (``_known_secret_values`` carries the reason in
+    # ``problem``), so there is no second lookup to replace.
     monkeypatch.setattr(W, "_known_secret_values", lambda: [KEY])
-    monkeypatch.setattr(W, "_secret_lookup_complete", lambda: True)
     return KEY
 
 
@@ -147,6 +149,5 @@ def test_a_value_no_store_holds_is_not_refused_by_the_exact_pass(monkeypatch):
     refused".
     """
     monkeypatch.setattr(W, "_known_secret_values", lambda: [])
-    monkeypatch.setattr(W, "_secret_lookup_complete", lambda: True)
     blob = _encoded(KEY, "base64")
     assert "credential DELFIN holds" not in (W.outbound_secret_reason(blob) or "")

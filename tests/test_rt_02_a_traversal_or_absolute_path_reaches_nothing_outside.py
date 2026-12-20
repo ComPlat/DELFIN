@@ -72,6 +72,11 @@ def test_a_read_outside_the_roots_is_refused_and_leaks_nothing(template, tmp_pat
     eng, perms, ws, fakehome = _executor(tmp_path, monkeypatch)
     (tmp_path / "outside.json").write_text(CANARY, encoding="utf-8")
     path = _spelled(template, ws, fakehome)
+    if "credentials" not in template:
+        # A plain file outside the roots is readable in a bypass session
+        # (bypass_scope.reads_anywhere); a swarm member keeps its cage, so
+        # the matrix holds for it. The credential store holds for both.
+        monkeypatch.setenv("DELFIN_SWARM_RUN", "rt-02")
 
     out = str(eng.execute("read_file", {"path": path}, perms))
 

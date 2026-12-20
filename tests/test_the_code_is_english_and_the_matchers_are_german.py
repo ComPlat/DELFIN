@@ -140,8 +140,19 @@ def test_a_tool_message_stays_english(call):
 # ---------------------------------------------------------------------------
 
 # The modules that are allowed to hold German, and what they hold it for.
-_MATCHER_MODULES = ("german", "office", "verify_guard", "api_client",
-                    "subagents", "memory_store", "prompt_loader",
+#
+# `verify_guard` was one file until it was split by claim kind (2026-12-08).
+# The census is keyed by module NAME and reads the source with
+# `inspect.getsource`, so the entry has to follow the content: the facade now
+# carries no German at all, and the German matchers live in the six pieces
+# below. Only the pieces that actually hold German are named -- listing all
+# twelve would make the umlaut test a tautology over empty files, and the
+# total is what guards against quiet loss (277 before the split, 277 after).
+_MATCHER_MODULES = ("german", "office",
+                    "verify_guard_scoping", "verify_guard_claims",
+                    "verify_guard_language", "verify_guard_functional",
+                    "verify_guard_tables", "verify_guard_output",
+                    "api_client", "subagents", "memory_store", "prompt_loader",
                     # the completion check's German verbs and nouns moved
                     # here from api_client (2026-09-25)
                     "task_evidence")

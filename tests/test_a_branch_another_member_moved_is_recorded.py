@@ -3,8 +3,10 @@
 The member cage leaves ``refs/heads/wave/<run>/`` writable, because git
 writes a ref through a lock file beside it, and that directory holds every
 member of the run: a member could move or delete a sibling's branch
-(measured 2026-12-05 through the real cage). It is detected instead of
-prevented: a member's ``logs/HEAD`` is in its own worktree directory, which
+(measured 2026-12-05 through the real cage). Since RT-36 the cage holds
+each sibling ref that exists when a command starts; a ref it cannot hold
+(created later, or moved outside any cage) is still detected: a member's
+``logs/HEAD`` is in its own worktree directory, which
 no other member can write, so a branch tip its own HEAD never held was put
 there by someone else. It is recorded once as a ``branch_moved`` event;
 holding the wave on it waits for the measurement of which moves are
@@ -134,8 +136,8 @@ def test_a_head_that_left_its_branch_proves_nothing(run):
 
 
 def test_through_the_real_cage(run, monkeypatch):
-    """End to end: the move is made from inside member ``a``'s real cage, the
-    way it was measured, and is seen."""
+    """End to end: the move measured from inside member ``a``'s real cage is
+    now held by the mount (RT-36), and the detector reports nothing."""
     from delfin.agent import api_client as A
     if shutil.which("bwrap") is None or not A._bwrap_functional():
         pytest.skip("needs a functional bwrap")
@@ -144,9 +146,11 @@ def test_through_the_real_cage(run, monkeypatch):
     own = run["wt"]["a"]
     perms = A.KitToolPermissions(workspace=str(own), mode="bypassPermissions",
                                  confirm_callback=None)
+    before = run["g"]("rev-parse", f"wave/{RUN}/b", cwd=own)
     argv = A._bash_isolation_argv(f"git update-ref refs/heads/wave/{RUN}/b main",
                                   own, perms, mode="bwrap")
     subprocess.run(argv, cwd=own, env=_env(own.parent / "home"),
                    capture_output=True, text=True, timeout=120)
     A._GIT_ROOTS_CACHE.clear()
-    assert "another member moved it" in wave.branch_moved_by_another(RUN, "b")
+    assert run["g"]("rev-parse", f"wave/{RUN}/b", cwd=own) == before
+    assert wave.branch_moved_by_another(RUN, "b") == ""

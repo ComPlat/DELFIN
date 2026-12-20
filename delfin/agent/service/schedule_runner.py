@@ -92,6 +92,39 @@ def session_params(entry: dict, settings: dict | None) -> dict:
     return params
 
 
+def scheduled_refusal(entry: dict, settings: dict | None) -> str:
+    """Why this scheduled run may not start, or "" when it may.
+
+    The same question ``scheduler_daemon.run_entry`` asks a fire and
+    ``cli.cmd_run`` asks a terminal start -- ``security_posture.
+    start_refusal``, not a second copy of its rules. ``asked_mode`` is the
+    mode ``session_params`` will ASK for, read the same way: ``apply_at_start``
+    in the worker lowers a bypass start to ``default`` before any check sees
+    ``kit_permissions``, and judged by the lowered mode the cage a bypass
+    schedule needs would never be required.
+
+    ``perms=None`` on purpose. The permission object belongs to the session
+    this process would then create, and creating it to ask the question is
+    what this refuses before. ``start_refusal`` reads ``perms`` only through
+    ``getattr``, and the layers reachable without it (the cage's own
+    decision from the settings, the audit log, the credentials) are the ones
+    a scheduled run can be refused for; the mode-dependent two are judged by
+    ``asked_mode`` above, which is the value the session is going to have.
+
+    Never raises: a refusal that could not be computed still refuses, for
+    the reason ``start_refusal`` gives its own callers.
+    """
+    try:
+        from .. import security_posture as posture
+        return posture.start_refusal(
+            unattended=True, source="a schedule", settings=settings,
+            asked_mode=session_params(entry, settings)["permissionMode"])
+    except Exception as exc:                        # noqa: BLE001
+        return (f"a schedule: refused, the security posture could not be "
+                f"verified ({type(exc).__name__}); run `delfin-agent security "
+                f"posture` to see why")
+
+
 def prompt_text(entry: dict) -> str:
     event = str(entry.get("trigger_note") or "").strip()
     return (f"[schedule #{entry['id']} · {entry.get('when', '')} · runs unattended: "
@@ -182,6 +215,16 @@ class ScheduleRunner:
         ws = Path(str(entry["workspace"]))
         if not ws.is_dir():
             return "failed", f"the folder is gone: {ws}", 0.0, ""
+        refusal = await asyncio.to_thread(scheduled_refusal, entry, settings)
+        if refusal:
+            # A run nobody watches is refused BEFORE a session is created,
+            # as `delfin-agent run` and `scheduler_daemon.run_entry` refuse
+            # it. Without this the same gap -- an audit log that cannot be
+            # written, the cage a bypass fire needs -- refused a scheduler
+            # fire and a terminal start, and then ran anyway when the same
+            # schedule was fired by the service, which is the path a person
+            # is least likely to be looking at.
+            return "failed", refusal, 0.0, ""
         params = session_params(entry, settings)
         try:
             answer = await sup._create(None, params, ws)

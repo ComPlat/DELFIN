@@ -287,8 +287,11 @@ def test_a_credential_store_that_cannot_be_read_refuses_the_branch(branch, monke
     value no shape check can catch."""
     from delfin.agent import web_tools
     branch.commit("a plain note", content="nothing here\n")
-    monkeypatch.setattr(web_tools, "_known_secret_values", lambda: [])
-    monkeypatch.setattr(web_tools, "_secret_lookup_complete", lambda: False)
+    # An incomplete answer is one object: the values, and ``problem`` saying
+    # why they may not be all of them.
+    incomplete = web_tools._HeldValues()
+    incomplete.problem = "store"
+    monkeypatch.setattr(web_tools, "_known_secret_values", lambda: incomplete)
     why = land.credential_refusal(branch.wt, "main")
     assert why and "could not all be read" in why, why
 
@@ -298,8 +301,8 @@ def test_control_a_readable_store_with_no_key_clears_the_branch(branch, monkeypa
     clean branch passes. Without this the refusal above could be a blanket."""
     from delfin.agent import web_tools
     branch.commit("a plain note", content="nothing here\n")
-    monkeypatch.setattr(web_tools, "_known_secret_values", lambda: [])
-    monkeypatch.setattr(web_tools, "_secret_lookup_complete", lambda: True)
+    monkeypatch.setattr(web_tools, "_known_secret_values",
+                        lambda: web_tools._HeldValues())
     # Through land.check, which exists on both trees; the refusal must not
     # mention a credential, which is what "the store answered and held none"
     # means. On the base this passes because no credential check runs at all.

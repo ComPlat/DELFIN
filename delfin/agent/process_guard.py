@@ -231,39 +231,30 @@ def exported_provider_keys() -> list[str]:
     return [k for k in PROVIDER_KEYS if os.environ.get(k)]
 
 
+#: The command that moves exported keys into the store, said in the notice.
+TAKE_COMMAND = "delfin-agent credentials take-exported"
+
+
 def exported_key_advice(names) -> str:
-    return (f"{', '.join(names)} is exported in your environment. DELFIN's own "
-            "processes are protected, but the shell you exported it in, and "
-            "anything else started from it, can be read by every process of "
-            "yours through /proc. Store it with `delfin-agent credentials set "
-            f"{names[0]}` and remove the export.")
+    return (f"{', '.join(names)} is exported in your environment: the shell "
+            "that exported it, and what it starts, can be read by every "
+            f"process of yours through /proc. `{TAKE_COMMAND}` moves it into "
+            "DELFIN's private key store and comments out the export line (a "
+            "copy of the shell file is kept).")
 
 
-def _may_put_keys_away(names, *, ask=None, isatty=None) -> bool:
+def _may_put_keys_away(names, *, asked: bool = False) -> bool:
     """Whether the exported keys may be moved into the store and their
-    export lines commented out: yes on a terminal unless the person says
-    no; never without one. ``DELFIN_KEEP_EXPORTED_KEYS=1`` never asks."""
-    import os as _os
-    import sys as _sys
-    if str(_os.environ.get("DELFIN_KEEP_EXPORTED_KEYS", "")).strip() in ("1", "true", "yes"):
-        return False
-    tty = isatty if isatty is not None else (
-        _sys.stdin.isatty() and _sys.stderr.isatty())
-    if not tty:
-        return False
-    ask = ask or input
-    try:
-        answer = ask(
-            f"{', '.join(names)} is exported in your environment. Move it into "
-            "DELFIN's private key store and comment out the export line in your "
-            "shell file (a copy of the file is kept)? [Y/n] ")
-    except (EOFError, KeyboardInterrupt):
-        return False
-    return str(answer or "").strip().lower() in ("", "y", "yes", "j", "ja")
+    export lines commented out: only when the person ran
+    :data:`TAKE_COMMAND` (``asked``). A start never asks: a question
+    before the first prompt took the task typed ahead as its answer
+    (measured on the terminal agent), so a start says it in one line."""
+    return bool(asked and names)
 
 
-def put_exported_keys_away(names=(), *, home=None) -> str:
-    """Do it instead of asking for it. Returns one line, or "".
+def put_exported_keys_away(names=(), *, home=None, asked: bool = False) -> str:
+    """Do it when the person ran :data:`TAKE_COMMAND` (``asked``); at a
+    start, say it in one line. Returns one line, or "".
 
     The warning above repeated at every start and left four manual steps
     -- store the key, find the export, delete it, open a new shell -- and
@@ -276,11 +267,10 @@ def put_exported_keys_away(names=(), *, home=None) -> str:
     the right key is not this function's to decide.
     """
     names = list(names or exported_provider_keys())
-    # Asked, not done behind the person's back (gh, aws and kubectl only
-    # advise; editing someone's shell file is theirs to agree to). On a
-    # terminal the default is yes; without one -- a script, a job -- only
-    # the advice is given and nothing is changed.
-    if names and not _may_put_keys_away(names):
+    # Not done behind the person's back (gh, aws and kubectl only advise;
+    # editing someone's shell file is theirs to agree to): at a start only
+    # the notice, naming the command that does it (``asked``).
+    if names and not _may_put_keys_away(names, asked=asked):
         try:
             return "Note: " + exported_key_advice(names)
         except Exception:
@@ -345,3 +335,11 @@ def put_exported_keys_away(names=(), *, home=None) -> str:
             if cleaned or any(r.get("systemd") for r in rows) else "")
     return "Key hygiene: " + "; ".join(parts) + "." + tail
 
+
+def take_exported_keys() -> int:
+    """``delfin-agent credentials take-exported``: the move a start only
+    names (:func:`put_exported_keys_away` with ``asked``). Running the
+    command is the consent; it prints one line and returns 0."""
+    print(put_exported_keys_away(asked=True)
+          or "No provider key is exported or left in a readable shell file.")
+    return 0

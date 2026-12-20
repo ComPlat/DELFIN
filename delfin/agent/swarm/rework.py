@@ -38,15 +38,14 @@ both meanings in one file would put two readers on one schema.
 from __future__ import annotations
 
 import json
-import os
 import re
-import tempfile
 from pathlib import Path
 
 from .. import safe_git
 from . import compose as compose_mod
 from . import wave
 from . import land
+from ..state_file import write_json_atomic
 
 #: The operator's recipe, as the package states it: priority 12 for every
 #: rework wave, at most 4 findings per package.
@@ -241,19 +240,7 @@ def write_record(pr: int | str, verdict: str, findings, *, branch: str = "",
 
 def _write_private(target: Path, rec: dict) -> None:
     """``rec`` to ``target`` atomically, 0600, never linked through."""
-    fd, tmp = tempfile.mkstemp(dir=str(target.parent), prefix=f".{target.name}.",
-                               suffix=".tmp")
-    try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(rec, indent=1) + "\n")
-        os.replace(tmp, target)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    write_json_atomic(target, rec, ensure_ascii=True, indent=1, newline=True)
 
 
 def plan(rec: dict) -> list[dict]:

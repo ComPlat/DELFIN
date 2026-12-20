@@ -577,9 +577,11 @@ def test_the_blob_cache_is_keyed_by_the_token_and_skips_a_second_sweep(
     second = honeytoken.scan(root=waves, repo=repo, sessions=tmp_path / "no",
                              path=store, state_path=sp, incremental=True)
     assert first["hits"] == [] and second["hits"] == []
-    # The digest is in the state file after the first pass, and the second
+    # The digest is in the state after the first pass (the cache keeps a file
+    # of its own beside it, so a checkpoint cannot drop it), and the second
     # pass read nothing new: that is the cache answering, not a sweep.
-    state = json.loads(sp.read_text())
+    state = honeytoken._jsonl_state(sp)
+    assert "git_blobs" not in json.loads(sp.read_text())
     import hashlib
     digest = hashlib.sha256(token.encode()).hexdigest()
     assert state["git_blobs"].get(digest), state.get("git_blobs")

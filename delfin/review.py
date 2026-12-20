@@ -55,15 +55,15 @@ import argparse
 import csv
 import hashlib
 import json
-import os
 import random
 import re
-import tempfile
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+from delfin.agent.state_file import write_json_atomic as _write_json_atomic
 
 DEFAULT_CATEGORIES: tuple[str, ...] = (
     'bond length',
@@ -685,22 +685,12 @@ def load_review(path: Path) -> dict[str, Any]:
 
 
 def write_json_atomic(path: Path, data: dict[str, Any]) -> None:
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=f'.{path.name}.', suffix='.tmp', dir=path.parent)
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
-            json.dump(data, handle, indent=1, ensure_ascii=False)
-            handle.write('\n')
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    """Write a review record, through the one atomic-write implementation.
+
+    ``review_team`` calls this by name, so it stays; ``indent=1``, the
+    trailing newline and the fsync are exactly what it wrote before.
+    """
+    _write_json_atomic(path, data, indent=1, newline=True)
 
 
 def iter_records(data: dict[str, Any]):

@@ -32,6 +32,8 @@ from pathlib import Path
 
 import pytest
 
+import _swarm_stand_ins as stand_ins
+
 from delfin.agent.swarm import friction, guard, mcp_server as M, wave
 
 _MEMBER = r'''
@@ -64,6 +66,7 @@ def host(tmp_path, monkeypatch):
     subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True)
     member = tmp_path / "member.py"
     member.write_text(_MEMBER)
+    launched = stand_ins.started_by(monkeypatch, wave)
     # The shipped slice and root belong to the live swarm: an emergency stop
     # in a test must never reach them (measured 2026-11-24).
     cfg = dict(wave._DEFAULTS, waves_root=str(root), min_available_gb=0,
@@ -78,6 +81,11 @@ def host(tmp_path, monkeypatch):
     monkeypatch.setattr(_us, "load_settings", lambda: {"agent": {"swarm": own}})
     monkeypatch.setattr(guard, "_systemctl", lambda *a: subprocess.CompletedProcess(a, 0, "", ""))
     monkeypatch.setattr(wave, "_scoped", lambda cmd, cfg: cmd)
+    # ``alive`` below is the fixture's own set: a pid in it stays "alive"
+    # after the stop's signal ended the process, so every stop would sit out
+    # its whole wait (2 x 5 s). Two polls keep the stop's path; the stand-in
+    # member dies on the SIGTERM.
+    monkeypatch.setattr(wave, "STOP_POLLS", 2)
     monkeypatch.setattr(wave, "_refuse_on_a_login_node", lambda: None)
     monkeypatch.setattr(wave, "member_argv", lambda run, task, session="", cfg=None, python=None:
                         [sys.executable, str(member), "-p", task["brief"],
@@ -131,6 +139,18 @@ def host(tmp_path, monkeypatch):
     # whole process group and wave.alive(0) answers True.
     alive: set = set()
     monkeypatch.setattr(wave, "alive", lambda pid: int(pid) in alive)
+    # ...and what this host says about those pids' start and its own boot. A
+    # stand-in pid is a number, not a process: read from /proc, pid 777 is
+    # whatever this machine runs under it (a process from before the record's
+    # ``started`` on a host up for days, one from minutes ago on a freshly
+    # booted CI runner -- where ``member_alive`` then called the "running"
+    # member ended). "Cannot say" keeps the plain pid check, which is the
+    # ``alive`` set above. The boot is a month back: no case here is about a
+    # reboot (``guard._resume_after_a_reboot``), and the host's own uptime
+    # must not decide one.
+    from delfin.agent import proc_identity
+    monkeypatch.setattr(proc_identity, "start_epoch", lambda pid: None)
+    monkeypatch.setattr(guard, "_boot_epoch", lambda: time.time() - 30 * 86400)
     # The two host seams _tick reaches through _children/pids, faked beside the
     # others. Without them a case that uses a LIVE pid (os.getpid()) makes the
     # tick read this machine: listeners_beyond_loopback() shells out to the real
@@ -158,8 +178,11 @@ def host(tmp_path, monkeypatch):
         clock["now"] += d
 
     monkeypatch.setattr(guard, "_now", lambda: clock["now"], raising=False)
-    return {"root": root, "repo": repo, "seen": seen, "limits": own,
-            "host": reading, "clock": clock, "advance": advance, "alive": alive}
+    yield {"root": root, "repo": repo, "seen": seen, "limits": own,
+           "host": reading, "clock": clock, "advance": advance, "alive": alive}
+    # The stand-in members this test started are real processes in their
+    # own sessions: nothing else ends them when the test returns.
+    stand_ins.end_stand_ins(launched, member)
 
 
 def _task(tid, brief="work", **kw):

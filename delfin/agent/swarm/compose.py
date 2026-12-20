@@ -151,7 +151,8 @@ Ask for it instead, in scratch/realrun.json:
                  "turns": 30}]}
 
 At most three probes; name [a-z0-9-]; prompt at most 2000 characters;
-"workspace": "repo" gives the run a copy of the branch's tree instead of
+"workspace": "repo" gives the run a git repository checked out at the
+side's commit (its own object store, no remote) instead of
 an empty directory; turns at most 40. Each probe runs on your base AND on
 your branch HEAD, same prompt and model, fresh HOME each, so the pair is a
 before/after. A probe must show the change: a question whose answer
@@ -241,13 +242,22 @@ run" and "every ..." each need the command and its output in scratch/PR.md, \
 run on the finished tree; a suite selection names every suite that imports \
 the changed modules and the repository's invariant suites. Five pull request \
 descriptions in one day claimed results nobody had run.""",
+    "L": """SEARCH BEFORE YOU BUILD. Before you write a function or class, \
+search delfin/ for one that already does it: `git grep -n -i -E \
+'<two words of what it does>' -- delfin` and the git verbs, flags or file \
+names its body would use. Extend what exists; never write a second copy. In \
+scratch/PR.md, under `## Prior art`, name each existing definition you found \
+and say why it is reused or why not. The land stage compares every definition \
+you add with main's and holds a close match the section does not name. The \
+commonest rework reason was a second, weaker copy: a cleanup that re-built \
+dashboard/branch_cleanup.py's delete without its undo log.""",
 }
 
 #: The keys of each stage's share of ``LANDING_RULES``.
 LANDER_RULES = tuple(LANDING_RULES)
 #: The fixer edits the bundle itself, so it carries the two rules that decide
 #: what a line of that bundle may look like -- not the merge rules.
-FIXER_RULES = ("B", "E", "G", "H", "I", "J", "K")
+FIXER_RULES = ("B", "E", "G", "H", "I", "J", "K", "L")
 
 #: What a revision name may carry into a brief. The briefs are full of shell
 #: commands the members are told to run, and ``base`` is filled into them, so
@@ -261,8 +271,8 @@ _BASE_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/~^-]*$")
 #: merge nothing, and the other five would dilute their own package text.
 COMMIT_RULES = ("E",)
 #: What every stage that WRITES code carries, and every reviewer checks the
-#: bundle against: rules G-K.
-BUILD_RULES = ("G", "H", "I", "J", "K")
+#: bundle against: rules G-L.
+BUILD_RULES = ("G", "H", "I", "J", "K", "L")
 
 
 def _rules_text(keys, *, land_ref: str, base: str) -> str:
@@ -361,6 +371,53 @@ def _validate_packages(packages: Any) -> list[dict]:
             raise wave.WaveError(f"package id {pid!r} is not a unique task id (zz- is the stages')")
         seen.add(pid)
     return packages
+
+
+def reviewer_brief(key: str, *, run: str, land_ref: str, base: str) -> str:
+    """The brief a ``zz-rev-<key>`` reviewer is given, as ONE text.
+
+    This is the reviewer's instruction, and it lives here so that there is
+    exactly one of it: :func:`compose` hands it to the member that runs the
+    review, and the recall measurement (``swarm/review_recall.py``) hands the SAME
+    text to a model answering a corpus case, so what it measures is the
+    instruction the wave actually issues and not a description of it.
+
+    ``key`` selects the reviewer's focus from :data:`REVIEW_FOCUS`; ``base``
+    is the branch the bundle is reviewed against and the only thing filled
+    into that focus text. A key the wave does not run is a
+    :class:`wave.WaveError`, so a measurement cannot silently score a role
+    that does not exist.
+    """
+    text = REVIEW_FOCUS.get(key)
+    if text is None:
+        raise wave.WaveError(f"no reviewer focus {key!r}; the wave runs "
+                             + ", ".join(sorted(REVIEW_FOCUS)))
+    return f"""REVIEWER ({key}) of the bundle another model built.
+
+Your worktree is the lander's branch (wave/{land_ref}); its reports are in
+scratch/arms/zz-land/, and every integrator of this run reports in
+scratch/arms/<pkg>-int/ -- all of those directories are collected here, so
+the claims you check are the integrators' as well as the lander's. You CHANGE
+NOTHING in the code and commit nothing: you read, run and report.
+
+BEFORE ANYTHING ELSE: `git log --oneline {base}..HEAD | wc -l`. If it is 0 the
+bundle is EMPTY and that is the first line of scratch/REVIEW.md -- there is
+nothing else to review, and naming it is the whole finding. Then run the suite
+the way the lander RECORDED running it (its PR.md names the interpreter and
+the command): a `pytest` that does not exist on PATH is the WRONG INTERPRETER,
+not a red test. Say which interpreter you used.
+
+{text.format(base=base)}
+
+Check the bundle against these rules too; each breach is a finding:
+
+{_rules_text(BUILD_RULES, land_ref=land_ref, base=base)}
+
+Write scratch/REVIEW.md: first line "REVIEW {key}: <n> findings". Then one
+row per finding: severity (blocks / should fix / note), file:line, what is
+wrong, the evidence (command and its output, or the caller), and the
+smallest fix. A finding you could not confirm is not a finding -- leave it
+out or mark it "unconfirmed". No account names, home paths or person names."""
 
 
 def compose(run: str, packages: list[dict], *, arms: list[dict], integrator: dict,
@@ -517,39 +574,14 @@ THE LANDING RULES -- each one is a landing that measured its absence:
 {rules}"""})
     revs = []
     if "review" in stages and "land" in stages:
-        for key, text in REVIEW_FOCUS.items():
+        for key in REVIEW_FOCUS:
             rid = f"zz-rev-{key}"
             revs.append(f"{run}/{rid}")
             tasks.append({"id": rid, "base": f"wave/{land_ref}", "seconds": 10800, "turns": 150,
                           **m(reviewer), "after": [f"{land_ref}.final"],
                           "collect": [land_ref, *finals],
                           "no_realrun": True, "land": "none",
-                          "brief": f"""REVIEWER ({key}) of the bundle another model built.
-
-Your worktree is the lander's branch (wave/{land_ref}); its reports are in
-scratch/arms/zz-land/, and every integrator of this run reports in
-scratch/arms/<pkg>-int/ -- all of those directories are collected here, so
-the claims you check are the integrators' as well as the lander's. You CHANGE
-NOTHING in the code and commit nothing: you read, run and report.
-
-BEFORE ANYTHING ELSE: `git log --oneline {base}..HEAD | wc -l`. If it is 0 the
-bundle is EMPTY and that is the first line of scratch/REVIEW.md -- there is
-nothing else to review, and naming it is the whole finding. Then run the suite
-the way the lander RECORDED running it (its PR.md names the interpreter and
-the command): a `pytest` that does not exist on PATH is the WRONG INTERPRETER,
-not a red test. Say which interpreter you used.
-
-{text.format(base=base)}
-
-Check the bundle against these rules too; each breach is a finding:
-
-{_rules_text(BUILD_RULES, land_ref=land_ref, base=base)}
-
-Write scratch/REVIEW.md: first line "REVIEW {key}: <n> findings". Then one
-row per finding: severity (blocks / should fix / note), file:line, what is
-wrong, the evidence (command and its output, or the caller), and the
-smallest fix. A finding you could not confirm is not a finding -- leave it
-out or mark it "unconfirmed". No account names, home paths or person names."""})
+                        "brief": reviewer_brief(key, run=run, land_ref=land_ref, base=base)})
     if "fix" in stages and revs:
         tasks.append({"id": "zz-fix", "base": f"wave/{land_ref}", "seconds": 14400, "turns": 200,
                       **m(fixer), "after": revs, "collect": [land_ref] + revs,

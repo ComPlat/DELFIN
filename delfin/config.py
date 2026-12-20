@@ -4,7 +4,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from delfin.common.control_validator import validate_control_config
+from delfin.common.control_validator import SMILES_CONVERTER_MODES, validate_control_config
 from delfin.common.tddft_settings import maxdim_hint
 from delfin.occupier_sequences import remove_existing_sequence_blocks
 from delfin.define import TEMPLATE as CONTROL_TEMPLATE
@@ -24,6 +24,8 @@ _OPTION_PLACEHOLDER_DEFAULTS: Dict[str, Any] = {
     # Left as the shipped "[GOAT|CREST]" this means no global optimiser at all,
     # which is what the two keys it replaces (XTB_GOAT=no, CREST=no) used to say.
     "global_optimizer": "",
+    # Shipped as the list of choices: untouched it is the xTB GOAT.
+    "global_opt_method": "",
     # The ESD lists are opt-in: shipped bracketed so the template shows the
     # shape, but an untouched template must not switch ESD on.
     "states": "",
@@ -56,9 +58,9 @@ _PLACEHOLDER_MESSAGES: Dict[str, str] = {
         "CPCM/SMD"
     ),
     "method": "Placeholder [METHOD] must be set to one of: classic, manually, OCCUPIER",
-    "smiles_converter": "Placeholder [SMILES_CONVERTER] must be set to one of: QUICK, NORMAL, MANTA, ARCHITECTOR, MOLSIMPLIFY, MACE, RXEMBED, MOLASSEMBLER, METALLOGEN",
+    "smiles_converter": "Placeholder [SMILES_CONVERTER] must be set to one of: " + ", ".join(SMILES_CONVERTER_MODES),
     "stability_constant_mode": "Placeholder [STABILITY_CONSTANT_MODE] must be set to one of: auto, reaction",
-    "thdy_smiles_converter": "Placeholder [THDY_SMILES_CONVERTER] must be set to one of: QUICK, NORMAL, MANTA, ARCHITECTOR, MOLSIMPLIFY, MACE, RXEMBED, MOLASSEMBLER, METALLOGEN",
+    "thdy_smiles_converter": "Placeholder [THDY_SMILES_CONVERTER] must be set to one of: " + ", ".join(SMILES_CONVERTER_MODES),
     "thdy_preopt": "Placeholder [THDY_PREOPT] must be set to one of: none, xtb, crest, goat",
     "ESD_modus": "Placeholder [ESD_MODUS] must be set to one of: TDDFT, deltaSCF, hybrid1",
     "ESD_T1_opt": "Placeholder [ESD_T1_OPT] must be set to one of: uks, tddft",
@@ -68,7 +70,7 @@ _MISSING_KEY_MESSAGES: Dict[str, str] = {
     # structure from a SMILES, so say that rather than naming a bare key.
     "smiles_converter": (
         "This run builds its structure from a SMILES, so smiles_converter must "
-        "be set to one of: QUICK, NORMAL, MANTA, ARCHITECTOR, MOLSIMPLIFY, MACE, RXEMBED, MOLASSEMBLER, METALLOGEN"
+        "be set to one of: " + ", ".join(SMILES_CONVERTER_MODES)
     ),
 }
 _CONTROL_KEY_ALIASES: Dict[str, str] = {
@@ -391,6 +393,20 @@ def _control_names_a_smiles(config: Dict[str, Any]) -> bool:
     return bool(str(value or "").strip()) and not _is_placeholder_value(value)
 
 
+def _input_file_text(config: Dict[str, Any], control_path: Optional[str]) -> str:
+    """The geometry source named by the CONTROL file, "" when there is none."""
+    if not control_path:
+        return ""
+    try:
+        entry = str(config.get("input_file") or "input.txt").strip() or "input.txt"
+        source = Path(control_path).parent / entry
+        if not source.is_file():
+            return ""
+        return source.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return ""
+
+
 def _input_file_holds_a_smiles(config: Dict[str, Any], control_path: Optional[str]) -> bool:
     """Whether the geometry source named by the CONTROL file is a SMILES.
 
@@ -398,16 +414,7 @@ def _input_file_holds_a_smiles(config: Dict[str, Any], control_path: Optional[st
     0.4 s, and the question only has to be answered when smiles_converter is
     missing in the first place.
     """
-    if not control_path:
-        return False
-    try:
-        entry = str(config.get("input_file") or "input.txt").strip() or "input.txt"
-        source = Path(control_path).parent / entry
-        if not source.is_file():
-            return False
-        content = source.read_text(encoding="utf-8", errors="ignore")
-    except OSError:
-        return False
+    content = _input_file_text(config, control_path)
     if not content.strip():
         return False
     try:
@@ -587,6 +594,32 @@ def set_control_value(control_text: str, key: str, value: Any) -> str:
     return control_text.rstrip() + f"\n{replacement}\n"
 
 
+def _science_rule_problems(config: Dict[str, Any],
+                           control_path: Optional[str] = None) -> List[str]:
+    """Error-level findings from the one science-rule entry point.
+
+    Audit row 9: ``scientific_lint`` used to run only for agent-built specs.
+    CONTROL.txt runs (CLI, dashboard Submit/Recalc, SLURM wrapper via
+    ``local_runner`` -> ``python -m delfin``) never asked it, so a CONTROL
+    with ``multiplicity_0=0`` validated clean and failed only after queue
+    time. This adapter call puts every CONTROL run behind the same 19
+    rules. Warnings are logged, errors are returned and refuse the run;
+    if the rule engine itself cannot run the gate FAILS CLOSED and the
+    input is refused unexamined rather than passed unexamined. With a
+    CONTROL file the run's input file beside it is read too, so an XYZ
+    input's metals reach the rules.
+    """
+    from delfin.tools.science_gate import control_config_to_spec, science_gate
+
+    gate = science_gate(control_config_to_spec(
+        config, input_text=_input_file_text(config, control_path) or None))
+    if gate.get("gate_error"):
+        return [f"science rules could not run: {gate['gate_error']}"]
+    for msg in gate.get("warning_messages") or []:
+        logger.warning("CONTROL science: %s", msg)
+    return list(gate.get("error_messages") or [])
+
+
 def read_control_file(file_path: str) -> Dict[str, Any]:
     """Parse CONTROL.txt file and return configuration dictionary.
 
@@ -627,6 +660,10 @@ def read_control_file(file_path: str) -> Dict[str, Any]:
     for key, value in defaults.items():
         if key not in user_keys:
             merged[key] = value
+
+    science_errors = _science_rule_problems(merged, file_path)
+    if science_errors:
+        raise ValueError("; ".join(science_errors))
 
     return merged
 
@@ -697,6 +734,13 @@ def validate_control_text(control_text: str, *, converts_smiles: Optional[bool] 
             err = err.strip()
             if err:
                 all_errors.append(err)
+
+    # Audit row 9: the same physics rules, for the dashboards and agents
+    # that validate text without starting a run.
+    science_errors = _science_rule_problems(config_for_validation)
+    for err in science_errors:
+        if err not in all_errors:
+            all_errors.append(err)
 
     return all_errors
 

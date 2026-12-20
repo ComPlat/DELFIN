@@ -69,3 +69,9 @@ first three.
   `SO_PEERCRED` answering with the sandbox supervisor's pid instead of the
   peer's, and a `TMPDIR` deep enough to overflow `sockaddr_un`, with the
   before/after over the nine pairing-test files.
+- [`the-foundation-claims.md`](the-foundation-claims.md) — the four CHECK
+  foundation items against the code that carries each, with the probe output
+  inlined and three measured gaps pinned by a strict `xfail`
+  (`tests/test_the_foundation_evidence_names_three_unfixed_gaps.py`). Moved
+  here from `docs/`, where a measurement sat beside the API docs instead of
+  beside the tests.

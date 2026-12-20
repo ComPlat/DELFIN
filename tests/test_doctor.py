@@ -482,8 +482,9 @@ def _isolation_row(monkeypatch, mode, usable):
     monkeypatch.setattr(
         us, "load_settings", lambda: {"agent": {"bash_isolation": mode}})
     import delfin.agent.api_client as ac
-    monkeypatch.setattr(ac, "_bwrap_functional", lambda: usable)
-    monkeypatch.setattr(ac, "_landlock_functional", lambda: False)
+    from delfin.agent import shell_sandbox
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: usable)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: False)
     monkeypatch.setattr(ac, "_seatbelt_functional", lambda: False)
     return doc._check_bash_isolation({})[0]
 

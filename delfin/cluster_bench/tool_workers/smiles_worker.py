@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Build ONE system with rxembed, Molassembler or MetalloGen and write it in DELFIN's archive format.
 
-    smiles_worker.py {rxembed|molassembler|metallogen} REFCODE SPECS.jsonl ARCHIVE_DIR WORK_DIR
+    smiles_worker.py {rxembed|molassembler|metallogen|mecobi} REFCODE SPECS.jsonl ARCHIVE_DIR WORK_DIR
                      [--mode M]
 
 Same archive format as bench_worker.py: ARCHIVE_DIR/<REF>.xyz (multi-frame; comment
@@ -30,7 +30,8 @@ for _v in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXP
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import smiles_tools as st  # noqa: E402
 
-MODES = {"rxembed": ("default",), "molassembler": ("default",), "metallogen": ("common", "all")}
+MODES = {"rxembed": ("default",), "molassembler": ("default",), "metallogen": ("common", "all"),
+         "mecobi": ("relax", "construction")}
 
 
 def sw_write_archive(path, ref, frames, tool):
@@ -50,8 +51,12 @@ def sw_run(tool, rec, work, mode):
         if rec.get("status") != "ok":
             return [], "convert:not_expressible:" + str(rec.get("bail_msg") or rec.get("bail")), {}
         # Each finished arrangement is appended there; a run killed at its limit keeps it.
-        source, options = rec, {"geometries": mode,
-                                "partial_xyz": os.path.join(work, "partial.xyz")}
+        if tool == "mecobi":
+            # MeCoBi takes its relax flag, not MetalloGen's geometries list.
+            source, options = rec, {"relax": mode == "relax"}
+        else:
+            source, options = rec, {"geometries": mode,
+                                    "partial_xyz": os.path.join(work, "partial.xyz")}
     else:
         source, options = rec["smiles"], {}
     try:

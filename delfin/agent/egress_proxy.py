@@ -405,6 +405,33 @@ def upload_named_domains() -> list[str]:
     return _string_list(_settings().get("upload_domains"))
 
 
+_NETWORK_ASK_LOCKS: dict = {}
+_NETWORK_ASK_GUARD = threading.Lock()
+
+
+def network_ask_lock(scope, key: str) -> threading.Lock:
+    """The lock one question about ``key`` is asked under, for the session
+    whose shared answers are ``scope`` (``KitToolPermissions.
+    network_answers``, the same object in its sub-agents). A caller that
+    finds it held waits for the first answer instead of asking again."""
+    k = (id(scope), str(key))
+    with _NETWORK_ASK_GUARD:
+        lock = _NETWORK_ASK_LOCKS.get(k)
+        if lock is None:
+            if len(_NETWORK_ASK_LOCKS) > 4096:
+                for old in [o for o, l in _NETWORK_ASK_LOCKS.items()
+                            if not l.locked()]:
+                    del _NETWORK_ASK_LOCKS[old]
+            lock = _NETWORK_ASK_LOCKS[k] = threading.Lock()
+        return lock
+
+
+def _shared_answers(perms):
+    """The session's shared answers (``network_answers``), or None."""
+    got = getattr(perms, "network_answers", None)
+    return got if isinstance(got, set) else None
+
+
 def user_named_hosts(perms) -> list[str]:
     """Hosts of the http(s) URLs the user wrote in a typed message of this
     session (``KitToolPermissions.user_named_urls``, filled only from the
@@ -1028,6 +1055,9 @@ class EgressProxy:
         if verdict == "allow" or why.startswith("the permission rule"):
             return None
         key = (id(perms), host, "domain")
+        shared = _shared_answers(perms)
+        if shared is not None and f"web_fetch:{host}" in shared:
+            return None          # allowed once this session (any gate)
         with self._ask_lock:
             answered = self._answers.get(key)
         if answered is None and not self._can_ask(perms):
@@ -1047,10 +1077,20 @@ class EgressProxy:
                        "a host this session knows (not an allowed domain, "
                        "not named by you). Allowing it lets this session "
                        f"read from {host} for the rest of the session.")
-            try:
-                answered = bool(callback("web_fetch", {"url": url}, preview))
-            except Exception:
-                answered = False
+            scope = shared if shared is not None else perms
+            with network_ask_lock(scope, f"web_fetch:{host}"):
+                if shared is not None and f"web_fetch:{host}" in shared:
+                    return None  # answered while this call waited
+                with self._ask_lock:
+                    answered = self._answers.get(key)
+                if answered is None:
+                    try:
+                        answered = bool(callback("web_fetch", {"url": url},
+                                                 preview))
+                    except Exception:
+                        answered = False
+                    if answered and shared is not None:
+                        shared.add(f"web_fetch:{host}")
             with self._ask_lock:
                 self._answers[key] = answered
             _note_event("egress_asked", f"{host} domain (web_fetch): "

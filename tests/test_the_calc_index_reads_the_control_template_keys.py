@@ -144,8 +144,10 @@ def _delfin_writes(tmp_path, control, geometry):
     work = tmp_path / "delfin_writes"
     work.mkdir(exist_ok=True)
     ctl = work / "CONTROL.txt"
-    ctl.write_text(control.replace("method=\n", "method=classic\n").replace(
-        "smiles_converter=\n", "smiles_converter=MANTA\n"), encoding="utf-8")
+    # Whole lines only: "method=" is also the end of "global_opt_method=".
+    filled = re.sub(r"(?m)^method=$", "method=classic", control)
+    filled = re.sub(r"(?m)^smiles_converter=$", "smiles_converter=MANTA", filled)
+    ctl.write_text(filled, encoding="utf-8")
     geom = work / "input.txt"
     geom.write_text(geometry, encoding="utf-8")
     cfg = read_control_file(str(ctl))

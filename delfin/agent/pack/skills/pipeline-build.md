@@ -36,7 +36,9 @@ Start by calling **`get_guide`**, then:
    BUILD.
 5. **PERSIST** — `save_application`; it then appears in the Pipelines tab.
 6. **RUN** — `submit_application` (local or SLURM); results land in
-   `~/calc`.
+   `~/calc`. A client that starts `delfin-tools-server` itself without
+   DELFIN as host cannot choose these runner keys (`backend`, `slurm_*`,
+   `maxcore`, `work_dir`).
 7. **DIAGNOSE** — `run_diagnostics(run_id)`: read status / error / logs
    and iterate.
 

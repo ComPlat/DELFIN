@@ -659,14 +659,14 @@ def _digest(path):
 
 
 def test_the_check_reports_a_missing_or_changed_copy_and_accepts_an_exact_one(tmp_path):
-    # Exit 10 makes the app copy the two files (scp); exit 0 skips the copy.
+    # Exit 10 makes the app copy the two files; exit 0 skips the copy.
     import shutil
     import stat
     import subprocess
     home = tmp_path / 'account home'
-    home.mkdir()
+    home.mkdir(mode=0o755)  # as useradd makes it; the check refuses a home others can write
     hb, hl = _digest(_ROOT / 'remote_bootstrap.sh'), _digest(_ROOT / 'remote_launcher.py')
-    folder = '.cache/delfin-launcher/' + hb[:16] + hl[:16]
+    folder = '.delfin-launcher/' + hb[:16] + hl[:16]
     def check():
         result = subprocess.run(['bash', '-c', _check_script(), 'delfin', folder, hb, hl],
                                 env={'PATH': '/usr/bin:/bin', 'HOME': str(home)},
@@ -676,10 +676,14 @@ def test_the_check_reports_a_missing_or_changed_copy_and_accepts_an_exact_one(tm
         return result.returncode
     assert check() == 10
     copy = home / folder
-    assert copy.is_dir() and stat.S_IMODE(copy.stat().st_mode) == 0o700
+    # The check makes nothing; the copy brings its own folder.
+    assert not copy.parent.exists()
+    copy.mkdir(parents=True)
     for name in ('remote_bootstrap.sh', 'remote_launcher.py'):
         shutil.copyfile(_ROOT / name, copy / name)
+        (copy / name).chmod(0o600)  # as the copy writes them, whatever this machine's umask
     assert check() == 0
+    assert stat.S_IMODE(copy.stat().st_mode) == stat.S_IMODE(copy.parent.stat().st_mode) == 0o700
     # An interrupted copy is not mistaken for a complete one.
     (copy / 'remote_launcher.py').write_bytes((_ROOT / 'remote_launcher.py').read_bytes()[:100])
     assert check() == 10
@@ -694,7 +698,7 @@ def test_the_login_shell_sources_the_copied_bootstrap_with_its_arguments(tmp_pat
     home = tmp_path / 'home'
     home.mkdir()
     env, python = _bootstrap_env(tmp_path, home)
-    folder = '.cache/delfin-launcher/' + 'a' * 32
+    folder = '.delfin-launcher/' + 'a' * 32
     (home / folder).mkdir(parents=True)
     shutil.copyfile(_ROOT / 'remote_bootstrap.sh', home / folder / 'remote_bootstrap.sh')
     (home / folder / 'remote_launcher.py').write_text(
@@ -730,12 +734,14 @@ def test_the_app_builds_the_remote_command_from_plain_file_paths():
     for word in ('base64', 'Base64', 'gzip', 'GZip', 'eval', 'exec', 'ReadAllBytes'):
         assert word not in body, word
     # The check rides on the start connection; only a missing copy is sent,
-    # as two plain files (scp).
+    # as the two files' plain bytes on the standard input of one ssh login.
     assert '$check = Get-ScriptCheckCommand $version' in body
     assert "return $check + ' && ' + 'bash -ilc '" in body
     copy = re.search(r'^function Copy-ServerScripts\b.*?^\}', app, re.M | re.S).group(0)
-    assert "'System32\\OpenSSH\\scp.exe'" in copy
-    assert "@('remote_bootstrap.sh','remote_launcher.py',($target + ':' + $version.Folder + '/'))" in copy
+    assert "'System32\\OpenSSH\\ssh.exe'" in copy
+    assert 'scp.exe' not in copy and "'-r'" not in copy
+    assert "$install = Get-ScriptInstallCommand $version $bootstrap.Length" in copy
+    assert "@($target, $install)) $payload" in copy
     # The copy carries the same OpenSSH protections and the login key.
     assert "(Get-SSHOptions 'Copy') + $identity" in copy
     server = (_ROOT / 'remote_bootstrap.sh').read_text()

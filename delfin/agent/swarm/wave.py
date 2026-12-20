@@ -53,6 +53,10 @@ import time
 from pathlib import Path
 from typing import Any, Iterable
 
+from ..child_reap import reap as _reap_children, remember as _keep_child
+from . import gitrefs
+from .person_holds import proof_held_in, waiting_on_a_stop  # noqa: F401
+
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._-]{0,63}(\.final)?$")
 _PUSH_NOWHERE = "file:///nonexistent/wave-members-commit-locally-only"
@@ -200,6 +204,19 @@ def run_dir(run: str) -> Path:
 
 def _state_path(run: str) -> Path:
     return run_dir(run) / "state.json"
+
+
+def land_closed(run: str) -> bool:
+    """Whether a person closed the run's land stage (``zz-land.closed``).
+
+    Measured 2026-12-17: a run whose marker was written got a NEW land duty
+    14 minutes later -- 70 min of CPU spent measuring a run nobody will
+    land. One predicate for every measure route: the stage gate
+    (``stages._land_test_wanted``) and both re-measure verbs
+    (``swarm wave land-test``, MCP ``wave_land_test``) ask it, so a closed
+    run is never measured again. A run name that cannot name a directory
+    has no marker; the callers' own state load raises for it."""
+    return (run_dir(run) / "zz-land.closed").exists()
 
 
 def load_state(run: str) -> dict:
@@ -352,37 +369,25 @@ def validate_tasks(tasks: Any) -> list[dict]:
 # -- processes ---------------------------------------------------------------------
 
 def alive(pid: int) -> bool:
-    """Running and not a zombie: a member whose launcher has not reaped it
-    yet has ended all the same (a stage stalled on one for an hour,
-    2026-11-24)."""
+    """The swarm's ONE liveness answer: running, and not a process that has
+    ended while its number still answers ``kill(pid, 0)``.
+    ``proc_identity.ended`` answers the two facts ``kill(0)`` does not."""
     try:
-        os.kill(int(pid), 0)
+        pid = int(pid)
+        os.kill(pid, 0)
     except (OSError, ValueError, TypeError):
         return False
-    try:
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
-    except OSError:
-        return True                              # no /proc (macOS): kill(0) answered
-
-
-#: How far a process may have begun after the moment written down beside its
-#: pid and still be the one written down: the launcher's ``Popen`` precedes
-#: its ``time.time()``, so the true gap is negative; ``btime`` is a whole
-#: second and the start a clock tick, so the slack covers the rounding.
-_BEGAN_SLACK_S = 5.0
+    from .. import proc_identity
+    return not proc_identity.ended(pid)
 
 
 def began_by(pid: int, at: float) -> bool:
     """Whether the process holding ``pid`` now began no later than ``at``
-    (seconds since the epoch, within :data:`_BEGAN_SLACK_S`).
-
-    A process that began after the moment a record was written cannot be
-    the process the record names: the number was handed out again. True
-    where the start cannot be read (no /proc), so a host that cannot answer
-    keeps the plain pid check."""
+    (seconds since the epoch). The one reader of the fact is
+    :func:`delfin.agent.proc_identity.began_by`; this name is kept because
+    the swarm's readers (``stages``, ``guard``) call it here."""
     from .. import proc_identity
-    began = proc_identity.start_epoch(pid)
-    return began is None or began <= float(at) + _BEGAN_SLACK_S
+    return proc_identity.began_by(pid, at)
 
 
 def member_alive(a: dict) -> bool:
@@ -480,10 +485,10 @@ def branch_moved_by_another(run: str, tid: str) -> str:
     The member cage (``api_client._member_git_binds``) makes the directory of
     a member's branch ref writable, because git writes a ref through a lock
     file beside it -- and that directory, ``refs/heads/wave/<run>/``, holds
-    every member of the run. A member can therefore move or delete a
-    sibling's branch (measured 2026-12-05: ``git update-ref`` on a sibling's
-    ref from inside the cage). No mount can narrow that to one file, so it is
-    DETECTED instead: a member's ``logs/HEAD`` lives in its own worktree
+    every member of the run. The cage holds each sibling ref that exists when
+    a command starts read-only over itself (RT-36), but a ref created later
+    (or by the member itself) has no such bind, so a move is also
+    DETECTED: a member's ``logs/HEAD`` lives in its own worktree
     directory, which no other member can write, and git appends to it every
     time the branch HEAD is on moves -- by a commit, an amend, a reset, or an
     update-ref of that branch. So while HEAD is on the member's branch, the
@@ -568,25 +573,19 @@ def moved_dependencies(task: dict) -> list[str]:
     return out
 
 
-def waiting_on_a_stop(task: dict) -> list[str]:
-    """The refs in ``after`` that a person stopped, so the gate can say why
-    it is holding instead of leaving the stage looking forgotten."""
-    out = []
-    for ref in task.get("after") or []:
-        run, _, tid = ref.partition("/")
-        if not tid.endswith(".final") and stopped_by_a_person(run, tid):
-            out.append(ref)
-    return out
 
 
 def ready(task: dict, now: float | None = None) -> bool:
     """All of ``after`` ended -- or at least ``after_min`` of them, and the
     first of those ended ``after_wait_s`` ago. A ref a person stopped never
     counts towards either: ``after_min`` is a way to start before everything
-    ended, not a way to start on a stop."""
+    ended, not a way to start on a stop. A builder held on its proof in a run
+    ``after`` names holds the start until a person lifts it (person_holds)."""
     refs = task.get("after") or []
     if not refs:
         return True
+    if proof_held_in(refs):
+        return False
     done = [r for r in refs if ended(r)]
     if done:
         moved_dependencies({"after": done})
@@ -686,6 +685,15 @@ def caps_room(provider: str, cfg: dict | None = None,
     return _room(cfg)
 
 
+#: The stage's hold markers, written as ``<root>/<run>/<tid>.<name>``: a member
+#: one of them stands against is held (endpoint-failed, no deliverable, dirty
+#: work, a start that failed twice), and a resume is the way out of every one
+#: (``resume``'s and ``_launch_resume``'s unlink). One tuple, so the two
+#: places that clear them and ``wave.status`` cannot disagree about the set.
+HOLD_MARKERS = ("endpoint_failed", "no_deliverable", "dirty", "start_failed",
+                "undelivered", "proof_held")
+
+
 def _resume_queue_path() -> Path:
     return root() / "resume_queue.json"
 
@@ -729,7 +737,9 @@ def _queue_resume(run: str, tid: str, *, note: str, fresh: bool,
             "queued": True}
 
 
-def _queue_drop(entry: dict, why: str) -> None:
+def _queue_drop(entry: dict, why: str, reason: str = "") -> None:
+    """Remove ``entry`` from the queue and record why it left: ``why`` for a
+    person, ``reason`` (one of ``resume_refusal.DROP_REASONS``) for a reader."""
     with _flock(_resume_queue_path().with_suffix(".lock"), wait=True):
         entries = json.loads(_resume_queue_path().read_text()) \
             if _resume_queue_path().exists() else []
@@ -740,7 +750,8 @@ def _queue_drop(entry: dict, why: str) -> None:
         tmp.write_text(json.dumps(entries, indent=1))
         os.replace(tmp, _resume_queue_path())
     record(str(entry.get("run") or ""), "resume_dequeued",
-           str(entry.get("id") or ""), why=why[:200])
+           str(entry.get("id") or ""), why=why[:200],
+           **({"reason": reason} if reason else {}))
 
 
 def drain_resumes() -> list[dict]:
@@ -755,6 +766,7 @@ def drain_resumes() -> list[dict]:
     head stopped every later resume forever (review S6). The tick runs this
     once per pass, so a resume that had to wait ends when a member ends --
     not when its own caller happens to retry."""
+    from . import resume_refusal as rr
     out = []
     for entry in resume_queue():
         run, tid = str(entry.get("run") or ""), str(entry.get("id") or "")
@@ -763,13 +775,13 @@ def drain_resumes() -> list[dict]:
         except WaveError:
             a = None
         if a is None:
-            _queue_drop(entry, "the member is gone")
+            _queue_drop(entry, "the member is gone", rr.RESUME_MEMBER_GONE)
             continue
         if member_alive(a):
-            _queue_drop(entry, "started meanwhile")
+            _queue_drop(entry, "started meanwhile", rr.RESUME_SUPERSEDED)
             continue
         if stopped_by_a_person(run, tid) and not entry.get("after_stop"):
-            _queue_drop(entry, "stopped by a person")
+            _queue_drop(entry, "stopped by a person", rr.RESUME_REFUSED)
             continue
         provider = str((a.get("task") or {}).get("provider") or "")
         model = str((a.get("task") or {}).get("model") or "")
@@ -781,23 +793,9 @@ def drain_resumes() -> list[dict]:
             # blocked every other provider's drain). max_live or the host's
             # room is a global place the next entry would jump the head for
             # -- those stop the drain, so the order behind the head holds.
-            cfg_now = settings()
-            cap = int((cfg_now.get("provider_caps") or {}).get(provider, 10 ** 6))
-            if sum(1 for m in live_members()
-                   if m["provider"] == provider) >= cap:
-                continue        # only this provider is full
-            # A MODEL at its cap is the same kind of fact one level down: the
-            # next entry, on another model, has its own cap (2026-12-04: one
-            # model's deployment refused every other call while its siblings
-            # answered, and its queue held every other model's resumes).
-            if model:
-                from . import capacity
-                mcap = capacity.cap_of(model, cfg_now, provider)
-                if (mcap is not None
-                        and sum(1 for m in live_members()
-                                if m.get("model") == model
-                                and m.get("provider") == provider) >= mcap):
-                    continue
+            from .autoscale import own_cap_full
+            if own_cap_full(provider, model, settings(), live_members()):
+                continue        # only this provider or model is full
             break               # max_live or the host: a global place
         try:
             from ..daily_quota import can_start as _qs
@@ -822,10 +820,12 @@ def drain_resumes() -> list[dict]:
             # A launch that cannot run (its worktree is gone, its state is
             # broken) is not fixed by the next tick: drop the entry with the
             # reason so it says where it went and stops holding the head.
-            _queue_drop(entry, f"launch failed: {type(exc).__name__}: {str(exc)[:160]}")
+            _queue_drop(entry, f"launch failed: {type(exc).__name__}: {str(exc)[:160]}",
+                        rr.RESUME_LAUNCH_FAILED)
             record(run, "resume_launch_failed", tid, error=str(exc)[:200])
             continue
-        _queue_drop(entry, "launched")
+        # The launch can REFUSE (a stop it may not lift, a retired model).
+        _queue_drop(entry, *rr.drop_verdict(res))
         out.append(res)
     return out
 
@@ -871,6 +871,18 @@ def _launch_resume(run: str, tid: str, *, note: str = "", fresh: bool = False,
         return {"run": run, "id": tid, "resumed": False, "why": "still running"}
     if stopped_by_a_person(run, tid) and not after_stop:
         return {"run": run, "id": tid, "resumed": False, "why": "stopped by a person"}
+    # The resume door asks the roster question too (roster): a member
+    # restarted on a model the endpoint stopped serving ends on the same 404
+    # at once. A model that cannot be answered about is started (fail-open).
+    from . import roster as _roster
+    _task = load_state(run)["agents"][tid].get("task") or {}
+    _why = _roster.held_by_roster(str(_task.get("provider") or ""),
+                                  str(_task.get("model") or ""))
+    if _why:
+        record(run, "start_refused", tid, why=_why[:200])
+        from . import resume_refusal as _r     # a roster refusal refuses this resume too
+        _r.note_refusal(run, tid, {"resumed": False, "why": _why})
+        return {"run": run, "id": tid, "resumed": False, "why": _why}
     res = _last_result(Path(a["log"]))
     sid = "" if fresh else str(res.get("session_id") or "")
     task = dict(a["task"])
@@ -913,7 +925,7 @@ def _launch_resume(run: str, tid: str, *, note: str = "", fresh: bool = False,
     # the drain's launch never removed the re-written marker: the member ran
     # on and stayed "held as endpoint-failed" to every later tick, invisible
     # to ask, real-run and final forever (2026-12-03 review, probe B).
-    for _hold in ("endpoint_failed", "no_deliverable", "dirty", "start_failed"):
+    for _hold in HOLD_MARKERS:
         try:
             (run_dir(run) / f"{tid}.{_hold}").unlink()
         except FileNotFoundError:
@@ -955,12 +967,67 @@ def live_members(run_names: Iterable[str] | None = None) -> list[dict]:
     return out
 
 
-def _git(repo: Path, *args: str, cwd: Path | None = None) -> str:
+def _git(repo: Path, *args: str, cwd: Path | None = None,
+         env: dict | None = None) -> str:
     """git through ``safe_git``: a member's worktree is the member's to write,
     and a program its repository configuration named would run here, outside
-    the member's cage, with the person's rights."""
+    the member's cage, with the person's rights. *env* adds to safe_git's
+    cleaned environment (``LC_ALL=C`` for a message that is matched)."""
     from delfin.agent import safe_git
-    return safe_git.check_output(list(args), str(cwd or repo)).strip()
+    if env is None:
+        return safe_git.check_output(list(args), str(cwd or repo)).strip()
+    r = safe_git.run(list(args), str(cwd or repo), env=env)
+    if r.returncode == safe_git.MISSING:
+        raise FileNotFoundError(r.stderr)
+    if r.returncode != 0:
+        raise subprocess.CalledProcessError(r.returncode, r.args, r.stdout,
+                                            r.stderr)
+    return r.stdout.strip()
+
+
+#: How often, and how far apart, a git configuration write that met a busy
+#: file is tried again. A running member's cage read-only-binds a stand-in
+#: over the repository's ``.git/config`` (``branch_cage``) for as long as one
+#: caged command runs; on the shared filesystem the host's rename onto that
+#: file then fails with "Device or resource busy". Field case 2026-12-07 (run
+#: gibbs): every start of a queued member failed for 40 minutes while one
+#: member sat in a caged ``sleep 300`` loop.
+_CONFIG_BUSY_TRIES = 6
+_CONFIG_BUSY_PAUSE_S = 5.0
+
+
+def _git_config_set(repo: Path, key: str, value: str, *, cwd: Path | None = None,
+                    worktree: bool = False, sleep=time.sleep) -> None:
+    """Set one git configuration key, writing only when it differs.
+
+    The read comes first: a value already set (``extensions.worktreeConfig``
+    after the first member of a repository) is never rewritten, so a start
+    does not need the shared ``.git/config`` to be writable at all. A write
+    that meets a busy file is tried again ``_CONFIG_BUSY_TRIES`` times; any
+    other failure, and the last busy one, raise as before.
+
+    The read names the scope it writes (``--local`` or ``--worktree``): an
+    unscoped ``--get`` also answers from ``/etc/gitconfig`` and
+    ``~/.gitconfig``, so a global ``extensions.worktreeConfig = true`` made
+    the write look done while the repository never got the key, and the
+    next ``--worktree`` write failed. The write runs with ``LC_ALL=C`` so
+    the busy message is matched in git's own English on every host."""
+    scope = ["--worktree"] if worktree else ["--local"]
+    try:
+        if _git(repo, "config", *scope, "--get", key, cwd=cwd) == value:
+            return
+    except subprocess.CalledProcessError:
+        pass                                  # unset: git exits 1 on a missing key
+    for attempt in range(_CONFIG_BUSY_TRIES):
+        try:
+            _git(repo, "config", *scope, key, value, cwd=cwd,
+                 env={"LC_ALL": "C"})
+            return
+        except subprocess.CalledProcessError as exc:
+            said = f"{exc.stderr or ''}{exc.output or ''}".lower()
+            if "resource busy" not in said or attempt == _CONFIG_BUSY_TRIES - 1:
+                raise
+            sleep(_CONFIG_BUSY_PAUSE_S)
 
 
 def deny_patterns(repo: Path, cfg: dict | None = None) -> list[str]:
@@ -1203,18 +1270,57 @@ def _provider_keys_not_this_members(provider: str) -> set:
     return dropped
 
 
+def _branch_exists(repo: Path, branch: str) -> bool:
+    """Whether ``branch`` is already a ref in ``repo``."""
+    try:
+        return bool(_git(repo, "rev-parse", "--verify", "--quiet",
+                         f"refs/heads/{branch}^{{commit}}").strip())
+    except (subprocess.CalledProcessError, OSError):
+        return False
+
+
+def _worktree_back(repo: Path, wt: Path, branch: str, base: str) -> None:
+    """Put a member's worktree back at ``wt`` -- its directory or its
+    registration is gone, and the member's own branch may still be there.
+
+    Measured 2026-12-06: ``_launch`` added the worktree with ``-b`` whenever
+    the directory was missing, and the branch ``wave/<run>/<tid>`` outlives
+    the directory (git keeps the ref), so git refused with
+    "a branch named '...' already exists" (exit 255). A second case: git
+    keeps the registration of a worktree whose directory was deleted, and
+    refuses "is a missing but already registered worktree". Either one raised
+    ``CalledProcessError`` straight out of ``advance`` and out of
+    ``guard.tick``, so every later run of that pass got no stage at all.
+
+    So: drop a stale registration (``worktree prune``, the same call
+    ``landcheck.drop_worktree`` makes for exactly this leftover), then attach
+    the member's existing branch when it has one -- its commits are its work
+    and are not thrown away by starting the branch afresh -- else create it.
+    """
+    try:
+        _git(repo, "worktree", "prune")
+    except (subprocess.CalledProcessError, OSError):
+        pass
+    if _branch_exists(repo, branch):
+        _git(repo, "worktree", "add", "-q", str(wt), branch)
+    else:
+        _git(repo, "worktree", "add", "-q", "-b", branch, str(wt), base)
+
+
 def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
+    _reap_children()                             # a member of OURS that ended
     cfg = settings()
     tid = task["id"]
     d = run_dir(run)
     wt = d / tid
     branch = f"wave/{run}/{tid}"
+    base = str(task.get("base") or "origin/main")
     if not wt.exists():
-        _git(repo, "worktree", "add", "-q", "-b", branch, str(wt), str(task.get("base") or "origin/main"))
+        _worktree_back(repo, wt, branch, base)
     # A member commits; its push goes nowhere (the cage holds no credential
     # either): the orchestrator reviews the branch and pushes it.
-    _git(repo, "config", "extensions.worktreeConfig", "true")
-    _git(repo, "config", "--worktree", "remote.origin.pushurl", _PUSH_NOWHERE, cwd=wt)
+    _git_config_set(repo, "extensions.worktreeConfig", "true")
+    _git_config_set(repo, "remote.origin.pushurl", _PUSH_NOWHERE, cwd=wt, worktree=True)
     from . import member_files
     for src in task.get("attach") or []:
         p = Path(src).expanduser()
@@ -1276,6 +1382,7 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
         proc = subprocess.Popen(_scoped(member_argv(run, task, session=session, cfg=cfg), cfg),
                                 cwd=str(root()), env=env, stdin=subprocess.DEVNULL,
                                 stdout=fh, stderr=subprocess.STDOUT, start_new_session=True)
+        _keep_child(proc)
     from .. import proc_identity
     # The process fingerprint is the member's identity (``member_alive``):
     # its pid alone is handed out again once it ends.
@@ -1403,6 +1510,39 @@ def _sweep_real_runs() -> list:
         return []
 
 
+def _merged_task_list(d: Path, tasks: list[dict], agents: dict) -> list[dict]:
+    """The run's task list after a start with *tasks*.
+
+    A start of a run that already has a list ADDS to it instead of replacing
+    it: the tick, ``status`` and the stages read ``tasks.json`` as the whole
+    run, so a start with one new task used to drop every other task from the
+    run's view while their members kept running (field case 2026-12-07, run
+    gibbs: ``status`` showed 1 of 6 members). A task the run already has is
+    replaced by the new definition only while it has not started; a started
+    task keeps the definition its member was started with."""
+    try:
+        current = json.loads((d / "tasks.json").read_text())
+    except FileNotFoundError:
+        return list(tasks)                    # a new run: nothing to keep
+    except (OSError, ValueError) as exc:
+        # An unreadable list is not an empty one: replacing it would drop
+        # every task the run already has -- the loss this function exists
+        # to prevent.
+        raise WaveError(f"run {d.name}: tasks.json cannot be read "
+                        f"({type(exc).__name__}); repair it before starting "
+                        "more tasks") from None
+    given = {t["id"]: t for t in tasks}
+    merged = [given[t["id"]] if t["id"] in given and t["id"] not in agents else t
+              for t in current]
+    have = {t["id"] for t in merged}
+    return merged + [t for t in tasks if t["id"] not in have]
+
+
+def _write_task_list(d: Path, tasks: list[dict]) -> None:
+    from ..state_file import write_json_atomic
+    write_json_atomic(d / "tasks.json", tasks, mode=0o644, indent=1)
+
+
 def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None = None,
           wait: bool = True, poll_s: float = 30.0) -> dict:
     """Start the run's tasks as they become ready, at most ``parallel`` at a
@@ -1414,6 +1554,7 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
     tasks = validate_tasks(tasks)
     repo = Path(repo).resolve()
     _git(repo, "rev-parse", "--git-dir")
+    _reap_children()                             # a member of OURS that ended
     cfg = settings()
     denied = denied_tracked_files(repo, [str(t.get("base") or "origin/main") for t in tasks], cfg)
     if denied:
@@ -1431,9 +1572,9 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
         record_harness = refresh_harness(cfg)        # a new run: the harness on main
     else:
         record_harness = None
-    (d / "tasks.json").write_text(json.dumps(tasks, indent=1))
     with _state_lock(run):
         st = load_state(run)
+        _write_task_list(d, _merged_task_list(d, tasks, st["agents"]))
         st.setdefault("repo", str(repo))
         # The run keeps its limit: the tick starts the rest of the queue
         # with no limit of its own, and used the default (2026-11-24).
@@ -1458,6 +1599,11 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
     if wait_max <= 0.0:                   # documented "ceiling off" (S4)
         wait_max = math.inf
     wait_deadline = time.monotonic() + wait_max
+    # One listing per endpoint per start call, never per member: the pick
+    # condition runs on every turn of the wait loop below, and a set cleared
+    # inside it would go to the wire once per task per pass.
+    from . import roster as _roster
+    listed: dict = {}
     while True:
         st = load_state(run)
         queue = [t for t in tasks if t["id"] not in st["agents"]]
@@ -1510,6 +1656,12 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
                          and live.get(str(t.get("provider") or ""), 0)
                          < caps.get(str(t.get("provider") or ""), 10 ** 6)
                          and not held_by_mass_failure(str(t.get("model") or ""))
+                         # A model the endpoint no longer lists is not started
+                         # (roster): the session would end on its 404 at once.
+                         # The listing is read once per start call (``listed``).
+                         and not _roster.held_by_roster(
+                             str(t.get("provider") or ""),
+                             str(t.get("model") or ""), fetched=listed)
                          and _quota_room(str(t.get("provider") or ""))), None)
             # The MODEL's cap, one level below the provider's. A task whose
             # model is at its cap is not simply passed over: a sibling
@@ -1550,11 +1702,15 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
                         launched = True
         if not wait:
             if not launched:
+                # Nothing started: the roster gate says WHICH task it refused
+                # and why, so the run does not read as one that simply stopped.
+                _roster.refuse_start(run, queue, listed)
                 break
             continue
         if not launched:
             left = wait_deadline - time.monotonic()
             if left <= 0.0:
+                _roster.refuse_start(run, tasks, listed)
                 for t in tasks:
                     if t["id"] not in load_state(run)["agents"]:
                         record(run, "start_wait_timeout", t["id"], wait_max_s=wait_max)
@@ -1576,19 +1732,21 @@ def add_tasks(run: str, tasks: list[dict]) -> dict:
     after the reviewers). An id the run already has is refused; the tick
     starts the new tasks when they are ready."""
     d = run_dir(run)
-    try:
-        current = json.loads((d / "tasks.json").read_text())
-    except (OSError, ValueError):
-        raise WaveError(f"run {run} has no task list; start it first")
-    known = {t["id"] for t in current}
-    clash = sorted(known & {str(t.get("id")) for t in tasks if isinstance(t, dict)})
-    if clash:
-        raise WaveError(f"run {run} already has tasks {', '.join(clash)}")
-    merged = validate_tasks(current + list(tasks))
+    # Read, check and write under the one lock ``start`` holds too: read
+    # outside it, a concurrent start's write between the read and this
+    # write was lost.
     with _state_lock(run):
-        tmp = d / "tasks.json.tmp"
-        tmp.write_text(json.dumps(merged, indent=1))
-        os.replace(tmp, d / "tasks.json")
+        try:
+            current = json.loads((d / "tasks.json").read_text())
+        except (OSError, ValueError):
+            raise WaveError(f"run {run} has no task list; start it first")
+        known = {t["id"] for t in current}
+        clash = sorted(known & {str(t.get("id")) for t in tasks
+                                if isinstance(t, dict)})
+        if clash:
+            raise WaveError(f"run {run} already has tasks {', '.join(clash)}")
+        merged = validate_tasks(current + list(tasks))
+        _write_task_list(d, merged)
     for t in tasks:
         record(run, "task_added", t["id"])
     return {"run": run, "added": [t["id"] for t in tasks], "tasks": len(merged)}
@@ -1608,87 +1766,59 @@ def _last_result(log: Path) -> dict:
     return {}
 
 
-#: The first line the agent emits once a turn is under way: the session id it
-#: will resume under. It appears BEFORE the turn's first model request
-#: (``cli.py``, right after the session id is settled) and AFTER the start-up
-#: notices a member's stream can carry (a permission refusal, a retry banner),
-#: so its presence is what tells "reached a turn" from "died on the way to one".
-#: A pinning test reads this line out of the product's own event writer and
-#: checks that it contains this text, so a renamed or reformatted session event
-#: fails the suite instead of making the marker silently stop matching.
-_SESSION_EVENT = '"type": "session"'
-
-
-def log_is_empty(log) -> bool:
-    """Whether a member has written anything at all yet.
-
-    A member that has written nothing is still starting: the agent's first
-    output (a start-up notice, then its session line) comes before any turn.
-    A log that cannot be read counts as empty -- the member wrote nothing
-    visible, which is the same reading.
-    """
-    try:
-        return not Path(log).read_text(errors="replace").strip()
-    except OSError:
-        return True
-
-
-def never_started(log) -> str:
-    """Why a member's ending is a START failure rather than the member's: "" if
-    the start got as far as a turn, else the start's own last line.
-
-    Two things are needed, and both are read from the member's log, which is
-    what the state has: the log carries NO ``{"type": "session"}`` line (the
-    agent's first event of a turn, ``cli.py``, right after the session id is
-    settled), and it DOES carry a start-up failure -- a Python traceback. That
-    combination is what an interrupt inside an import leaves: the process died
-    between ``Popen`` and its first turn, with its stack in the log (measured
-    2026-12-04: ``import numpy`` inside ``importlib._bootstrap``,
-    ``KeyboardInterrupt``).
-
-    Only the traceback, not the missing session line alone: a member killed
-    from outside by SIGKILL writes nothing at all, and that is an outside kill
-    the stage already resumes -- it must keep doing so, which is the case
-    ``test_a_member_killed_from_outside_is_resumed_not_finished`` pins.
-
-    The reason is the traceback's last line, so the report names what happened
-    (``KeyboardInterrupt``) instead of a generic "killed from outside".
-    """
-    try:
-        text = Path(log).read_text(errors="replace")
-    except OSError:
-        return ""
-    if _SESSION_EVENT in text:
-        return ""                    # a turn began: the member's ending is its own
-    lines = [x.strip() for x in text.splitlines() if x.strip()]
-    if not any(x.startswith("Traceback (most recent call last)") or
-               x.startswith("Traceback (most recent call last), ") for x in lines):
-        return ""                    # no start-up failure was written: not this case
-    if not lines:
-        return "exit before its first output line"
-    for line in reversed(lines):
-        if line.startswith('{"type": '):
-            continue                 # a stray event line, not the reason
-        return line[:200]
-    return "no reason in its log"
+# The log reader moved to :mod:`.member_log` unchanged (the size ratchet: the
+# wave module may not grow). The names stay reachable here because every
+# caller of them (the stage, the guard) asks ``wave.<name>``; the definitions
+# live in ONE place, so there is no second copy to drift. The session-event
+# marker it holds is pinned by
+# tests/test_the_session_marker_is_the_products_own_line.py.
+from .member_log import _SESSION_EVENT, log_is_empty, never_started  # noqa: F401
 
 
 def held_by_mass_failure(model: str) -> str | None:
-    """Why this model may take no new member (``mass-failure`` /
-    through any door -- the tick, the CLI, an orchestrator -- refuses the
-    same model the tick saw failing (2026-12-01: a model answered the same
-    HTTP 400 to 36 members and the queue kept starting them). A model with
-    no name is never held."""
+    """Why this model may take no new member (``mass-failure``,
+    ``hold-store-unreadable``) or None. Through any door -- the tick, the
+    CLI, an orchestrator -- the same answer the tick saw failing refuses
+    the same model (2026-12-01: a model answered the same HTTP 400 to 36
+    members and the queue kept starting them). A model with no name is
+    never held.
+
+    F7: a hold store that exists but cannot be read is not "nothing is
+    held". It answers ``hold-store-unreadable`` -- fail closed, so the
+    start door stops starting until the store is readable again -- rather
+    than the empty answer the old ``except: return {}`` gave, which read
+    a truncated ``.guard.json`` exactly like "no hold" and let members
+    start on a model the tick may still hold."""
     if not model:
         return None
     from . import guard
-    return guard.held(model)
+    # One read: a tick writing between a separate "is it readable?" and the
+    # lookup made the lookup raise instead of refuse. Any OSError refuses
+    # (StateFileUnreadable is one), so a permission error fails closed too.
+    try:
+        holds = guard.model_holds()
+    except (OSError, ValueError):
+        return "hold-store-unreadable"
+    return guard.held(model, holds)
 
 
 def _model_holds_for_status() -> dict:
     """The tick's model holds, as ``wave status`` shows them: one line per
-    model -- kind, reason, members -- never one per member."""
+    model -- kind, reason, members -- never one per member.
+
+    F7: a store that cannot be read is REPORTED, not read as an empty
+    hold set -- ``model_holds: {}`` next to a damaged ``.guard.json``
+    would tell the person reading the status that nothing is held when
+    the truth is that the holds could not be looked at."""
     from . import guard
+    if guard.store_unreadable():
+        return {"<unreadable>": {"kind": "hold-store-unreadable",
+                                 "reason": "the holds in .guard.json are "
+                                 "unknown (damaged or lost to a quarantine); "
+                                 "starts are refused until they would have "
+                                 "expired (about an hour), or delete "
+                                 ".guard.json to resume now",
+                                 "members": []}}
     holds = guard.model_holds()
     return {m: {"kind": h.get("kind"), "reason": h.get("reason"),
                 "members": h.get("members", [])}
@@ -1737,6 +1867,7 @@ def resume(run: str, tid: str, note: str = "", *, fresh: bool = False,
     for a caller that resumes many members at once and must neither wait
     for room nor launch them all past the start gate together: clearing a
     host emergency stop (``guard.clear_stop``)."""
+    _reap_children()                             # a member of OURS that ended
     with _state_lock(run):
         a = load_state(run)["agents"].get(tid)
     if a is None:
@@ -1757,7 +1888,7 @@ def resume(run: str, tid: str, note: str = "", *, fresh: bool = False,
     # the launch itself (2026-12-03 review, probe B: the marker the drain
     # left behind made the member "held as endpoint-failed" to every later
     # tick, invisible forever).
-    for _hold in ("endpoint_failed", "no_deliverable", "dirty", "start_failed"):
+    for _hold in HOLD_MARKERS:
         try:
             (run_dir(run) / f"{tid}.{_hold}").unlink()
         except FileNotFoundError:
@@ -1824,6 +1955,10 @@ def resume(run: str, tid: str, note: str = "", *, fresh: bool = False,
 STOPPED_BY_A_PERSON = "a person"
 STOPPED_BY_THE_HOST_GUARD = "the host guard"
 
+#: How many 0.1 s polls ``stop`` waits after each signal for the processes to
+#: go. A name, so a test that answers ``alive`` itself can shorten the wait.
+STOP_POLLS = 50
+
 
 def stop(run: str, tid: str = "", *, by: str = STOPPED_BY_A_PERSON,
          only_running: bool = False) -> dict:
@@ -1861,7 +1996,16 @@ def stop(run: str, tid: str = "", *, by: str = STOPPED_BY_A_PERSON,
         # killed five unrelated processes on 2026-12-06 (``member_alive``).
         holders = _worktree_pids(a)
         running = member_alive(a)
-        ours = ([pid] if running else []) + [p for p in holders if p != pid]
+        # A signal cannot be taken back, so the recorded pid gets one only
+        # when it is shown to be the member (``proc_identity.not_the_process``:
+        # ``member_alive`` says yes where the start cannot be read). Otherwise
+        # the run's events say why nothing was sent.
+        from .. import proc_identity
+        doubt = running and proc_identity.not_the_process(
+            pid, a.get("proc_start"), a.get("started"))
+        if doubt:
+            record(run, "not_signalled", t, pid=pid, why=doubt)
+        ours = ([pid] if running and not doubt else []) + [p for p in holders if p != pid]
         # ``only_running`` asks about the MEMBER's own process. A holder of
         # its worktree (a stage's git, a person's shell, a leftover job) is
         # still ended below, but it does not make the member "running": it
@@ -1889,7 +2033,7 @@ def stop(run: str, tid: str = "", *, by: str = STOPPED_BY_A_PERSON,
                             os.kill(p, sig)
                         except OSError:
                             pass
-                for _ in range(50):
+                for _ in range(STOP_POLLS):
                     if not any(alive(p) for p in ours):
                         break
                     time.sleep(0.1)
@@ -1935,7 +2079,8 @@ def status(run: str) -> dict:
         tid = t["id"]
         a = st["agents"].get(tid)
         d = run_dir(run)
-        marks = [m for m in ("asked", "realrun", "final") if (d / f"{tid}.{m}").exists()]
+        marks = [m for m in ("asked", "realrun", "final", "proof_held")
+                 if (d / f"{tid}.{m}").exists()]
         # A held-dirty member is shown as one: its row carries the marker that
         # says why it is not final (state ``dirty``, below), so a person
         # reading ``wave status`` sees the member the stage held rather than
@@ -1962,9 +2107,10 @@ def status(run: str) -> dict:
             continue
         wt = Path(a["worktree"])
         try:
-            commits = int(_git(repo, "rev-list", "--count",
-                               f"{t.get('base') or 'origin/main'}..{a['branch']}") or 0)
-        except (subprocess.CalledProcessError, OSError, ValueError):
+            commits = gitrefs.count_ahead(_git, repo,
+                                          t.get("base") or gitrefs.DEFAULT_BASE,
+                                          a["branch"])
+        except gitrefs.GIT_ERRORS:
             commits = None
         try:
             dirty = len([x for x in _git(repo, "status", "--porcelain", cwd=wt).splitlines() if x])
@@ -1984,6 +2130,12 @@ def status(run: str) -> dict:
         # nothing: visible, never counted done.
         epf = (d / f"{tid}.endpoint_failed").exists()
         nd = (d / f"{tid}.no_deliverable").exists()
+        # An undelivered hold (the session ended on the endpoint's refusal,
+        # or on budget/timeout with zero commits -- swarm/stages._final_guard)
+        # says the same: the ending is not the task's result, and a person
+        # decides. Its reason is the marker's own text, shown like the other
+        # holds' are.
+        ud = (d / f"{tid}.undelivered").exists()
         # A dirty hold (ended twice with work its worktree still carried and
         # its branch did not -- package dty) says the same: the work exists,
         # nobody has taken it, and the row names the files. Read from the
@@ -1996,11 +2148,14 @@ def status(run: str) -> dict:
                  "endpoint-failed" if epf else
                  "start-failed" if sf else
                  "no-deliverable" if nd else
+                 "undelivered" if ud else
                  "dirty" if dy else
                  "running" if member_alive(a) else "ended")
         row = {"id": tid, "state": state,
                "start_failed": ((d / f"{tid}.start_failed").read_text().strip()[:200]
                                 if sf else ""),
+               "undelivered": ((d / f"{tid}.undelivered").read_text().strip()[:200]
+                               if ud else ""),
                "pid": a["pid"], "branch": a["branch"], "commits": commits, "dirty": dirty,
                "pr_md": _member_file(wt, "scratch/PR.md"),
                "stop_reason": res.get("stop_reason"), "error": (res.get("error") or "")[:200],
@@ -2069,8 +2224,8 @@ def packages(run: str) -> list[dict]:
         if a is None:
             continue
         try:
-            n = int(_git(repo, "rev-list", "--count", f"{base}..{a['branch']}") or 0)
-        except (subprocess.CalledProcessError, OSError, ValueError):
+            n = gitrefs.count_ahead(_git, repo, base, a["branch"])
+        except gitrefs.GIT_ERRORS:
             n = None
         pkg, sep, _ = tid.rpartition("-int")
         if sep and pkg:
@@ -2136,6 +2291,7 @@ def observe(run: str, *, silent_min: float = 60.0) -> list[dict]:
     One look at a time per run: the tick (a service), ``watch`` and a tick
     run by hand all call it, and two looks at once recorded each event
     twice and collided on the cursor file (seen 2026-11-24)."""
+    _reap_children()                             # a member of OURS that ended
     with _flock(run_dir(run) / ".observe.lock"):
         return _observe(run, silent_min)
 

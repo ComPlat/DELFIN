@@ -38,7 +38,6 @@ from delfin.agent import security_events as SE
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch):
     SE.clear()
-    monkeypatch.setattr(AL, "_WRITE_FAILURE_NOTED", False, raising=False)
     yield
     SE.clear()
 

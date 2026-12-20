@@ -52,6 +52,19 @@ the side's code copy, checked to import from there: ``-P`` because a
 -m`` would otherwise put first on the path (all six runs of one member
 were refused by that check, 2026-11-24).
 
+Each side's commit is resolved ONCE, before any probe runs, and that one
+sha is what the side's code copy, its ``repo`` workspace and the run's
+record (``commits`` in the ``realrun`` event) name. It used to be
+resolved per probe, so a commit landing mid-run made a probe's workspace a
+different commit from the code the same probe ran.
+
+A probe's commands resolve ``python`` on the repository's own interpreter
+when ``agent.swarm.test_python_by_repo`` names one for that repository
+(:func:`probe_python`, the same key ``land_routes.test_python`` reads), and
+on DELFIN's own otherwise -- DELFIN's own repository included. Only the
+PATH the probe's child commands see changes; DELFIN's CLI keeps running on
+``sys.executable``, because its code needs its own environment.
+
 Grants. A probe that must reach a service besides the model -- the group's
 ELN test instance -- asks for an operator's grant by name (``"grants"``).
 A grant is defined in the operator's settings only,
@@ -433,14 +446,163 @@ def _redact(text: str, secrets=()) -> str:
     return re.sub(r"/home/[^/\s\"'`]*", "<home>", text)
 
 
-def _archive(repo: Path, ref: str, dest: Path) -> None:
+def probe_python(wt, run: str) -> tuple[str, dict]:
+    """What a probe of worktree *wt* (of *run*) gets for its repository: the
+    interpreter ``python`` resolves to, or "" for none of its own (then
+    DELFIN's, which is what every probe had), and the cage additions
+    ``{"setenv": {VAR: value}, "read": [paths]}`` or ``{}``.
+
+    ONE resolver for both, and the land gate's: ``land_routes.test_python``
+    answers which interpreter a repository's tests run on (``agent.swarm.
+    test_python_by_repo``, defaulting to ``land.PYCI``), and
+    ``land_routes.test_cage`` the variables and read binds they run with
+    (``agent.swarm.test_env_by_repo``). The two are asked together because
+    they are one environment: a probe that ran the project's interpreter
+    without the project's variables (an SQC wave's ``SQC_TBLITE``) would
+    measure an environment no land test of that repository ever sees. Every
+    check of ``test_cage`` holds here unchanged -- prefix-only names, no
+    secret's name, no socket below a bind -- and so does its refusal with
+    the mapping set and no run, or a run whose state names no repository
+    (``branch_cage.CageUnavailable``; :func:`_one` reports the run as not
+    started). The repository is the run's (``state["repo"]``), never one the
+    worktree names; with neither mapping set git is not asked at all.
+
+    The interpreter is translated into what the probe's environment needs:
+    "" when it is DELFIN's own, because "" is the signal :func:`_probe_env`
+    reads as "leave the PATH exactly as it was", and prepending DELFIN's own
+    interpreter directory to a PATH that already begins with it would be a
+    change for every existing run.
+
+    The interpreter has to be reachable INSIDE the cage: under the worktree
+    (bound read-write) or outside every hidden home (the cage binds an
+    interpreter's prefix read-only, ``branch_cage._prefix_of``). One under a
+    home directory is not visible there, and the probe's ``python`` then
+    fails -- the cage's rule, unchanged by this.
+    """
+    from . import land, land_routes
+    answered, cage = (str(land_routes.test_python(wt, run) or ""),
+                      land_routes.test_cage(wt, run))
+    return ("" if not answered or answered == str(land.PYCI) else answered), cage
+
+
+def _probe_env(code: Path, python: str = "") -> dict:
+    """The environment a probe's cage filters (``branch_cage.scrub_env``):
+    the harness's PATH, with the repository's own interpreter's directory at
+    the FRONT when it has one (taken out of wherever it already sits, if a
+    second copy were already on PATH), plus the side's code copy on
+    ``PYTHONPATH``.
+
+    Only PATH moves. The probe's own commands (``python -m pytest``, ``python
+    script.py``) then resolve the repository's interpreter, while DELFIN's CLI
+    keeps running on ``sys.executable`` -- DELFIN's code needs DELFIN's
+    environment, and running it under a project's interpreter would measure
+    the project's environment instead of the member's change.
+    """
+    path = os.environ.get("PATH", "/usr/bin:/bin")
+    if python:
+        first = os.path.dirname(os.path.abspath(python))
+        if first:
+            parts = [p for p in path.split(os.pathsep) if p != first]
+            path = os.pathsep.join([first, *parts])
+    return {"PATH": path, "LANG": "C.UTF-8", "PYTHONPATH": str(code)}
+
+
+def _archive(repo: Path, ref: str, dest: Path) -> str:
+    """*dest* as a copy of *repo* at the commit *ref* names, and that commit.
+
+    The ref is resolved to a sha FIRST and the sha is what is archived, so
+    the copy cannot be cut from a commit that landed between the resolution
+    and the archive. The sha is returned rather than resolved again by the
+    caller: one resolution per side is the whole point (:func:`run`)."""
+    sha = _commit_of(repo, ref)
     dest.mkdir(parents=True)
     from delfin.agent import safe_git
-    r = safe_git.run(["archive", ref], str(repo), text=False, timeout=300)
+    r = safe_git.run(["archive", sha], str(repo), text=False, timeout=300)
     if r.returncode != 0:
-        raise wave.WaveError(f"git archive {ref} failed: {r.stderr[-300:]!r}")
+        raise wave.WaveError(f"git archive {sha} failed: {r.stderr[-300:]!r}")
     tar = r.stdout
     subprocess.run(["tar", "-x", "-C", str(dest)], input=tar, check=True)
+    return sha
+
+
+def _commit_of(repo: Path, ref: str) -> str:
+    """The commit *ref* names in *repo*, or WaveError. A ref an operator wrote
+    (``origin/main``) and a symbolic ``HEAD`` both come back as a sha, which
+    is what :func:`_workspace` needs: a repository cannot be checked out from
+    a ref name that only exists in ANOTHER repository."""
+    from delfin.agent import safe_git
+    r = safe_git.run(["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+                     str(repo), timeout=60)
+    sha = (r.stdout or "").strip() if r.returncode == 0 else ""
+    if not sha:
+        raise wave.WaveError(f"{ref} is not a commit in {repo}: "
+                             f"{(r.stderr or '').strip()[-200:]!r}")
+    return sha
+
+
+def _workspace(dest: Path, repo: Path, sha: str) -> None:
+    """*dest* as a git REPOSITORY checked out at *sha*, built from *repo*.
+
+    A probe whose task is about the repository itself -- ``git log``,
+    ``git status``, a commit -- cannot run in a ``git archive``: an archive
+    carries no ``.git``, and both commands exit 128 with ``fatal: not a git
+    repository`` there (measured on 0b423a7f in an archive copy). The
+    ``"workspace": "repo"`` mode was exactly that archive, so a member could
+    not make the probe its task called for.
+
+    Why not a clone, or a worktree: both share state with the repository they
+    come from, and the repository here is the MEMBER's tree or the main
+    checkout. ``git clone --shared``/``--local`` writes an ``alternates``
+    path into the new repository's object store (an absolute path, so the
+    copy a probe runs in would break), and a worktree shares the object store
+    outright -- a ``git prune`` in the probe's workspace would then reach the
+    member's. The rule is that nothing a probe does may move or delete the
+    member's branches or objects.
+
+    So the objects are PACKED here and INDEXED there: ``pack-objects`` runs in
+    *repo* (through :func:`safe_git.run`, which neutralises the repository's
+    own program-naming config) and its stream is ``index-pack``ed into *dest*,
+    which leaves *dest* with its own object store holding the history of
+    *sha* and sharing nothing. Measured on this repository at 0b423a7f:
+    41 s, 85 MiB and 13,710 commits for the full history; a ``--depth=1``
+    fetch is 8 s but leaves ONE commit, and a probe that asks what the
+    history says would then get a different answer.
+
+    Then: no remote (so a push has nowhere to go -- a destination would have
+    to be added by name first, and no ref of the source is carried over), no
+    branch or tag (``checkout --detach``: the probe may commit on its own
+    branch without the workspace claiming to BE any of the source's), and the
+    worktree written out. ``git status`` in it is clean, which is what makes
+    a probe's ``git diff`` mean the probe's own change.
+    """
+    import shutil
+
+    from delfin.agent import safe_git
+    dest = Path(dest)
+    if dest.exists():
+        # The probe's workspace is created by the caller; git init wants an
+        # empty directory, and a copy of a repository that is already there
+        # would be judged by the wrong tree.
+        shutil.rmtree(dest, ignore_errors=True)
+    dest.mkdir(parents=True)
+    init = safe_git.run(["init", "-q", "--template="], str(dest), timeout=120)
+    if init.returncode != 0:
+        raise wave.WaveError(f"git init in the workspace failed: "
+                             f"{(init.stderr or '')[-300:]!r}")
+    packed = safe_git.run(["pack-objects", "--stdout", "--revs"], str(repo),
+                          text=False, timeout=900, input=f"{sha}\n".encode())
+    if packed.returncode != 0:
+        raise wave.WaveError(
+            f"git pack-objects {sha[:10]} failed: {(packed.stderr or b'')[-300:]!r}")
+    indexed = safe_git.run(["index-pack", "--stdin"], str(dest), text=False,
+                           timeout=900, input=packed.stdout)
+    if indexed.returncode != 0:
+        raise wave.WaveError(f"git index-pack in the workspace failed: "
+                             f"{(indexed.stderr or b'')[-300:]!r}")
+    out = safe_git.run(["checkout", "-q", "--detach", sha], str(dest), timeout=600)
+    if out.returncode != 0:
+        raise wave.WaveError(f"git checkout --detach {sha[:10]} in the workspace "
+                             f"failed: {(out.stderr or '')[-300:]!r}")
 
 
 def _reassemble(text: str) -> str:
@@ -540,8 +702,21 @@ def injections(provider: str, endpoint: str, key: str, grants: dict | None = Non
     return out
 
 
+def _is_sha(ref: str) -> bool:
+    """Whether *ref* is already a resolved commit, not a ref name to resolve.
+
+    ``_one`` requires a resolved commit: ``run`` passes the sha ``_archive``
+    returned, and a ref name handed in instead is refused by name rather than
+    resolved here -- resolving it here is the per-probe resolution ``run``
+    removed.  This predicate is what decides, and it is reached from every
+    ``run`` through ``_one``."""
+    ref = str(ref or "")
+    return len(ref) in (40, 64) and all(c in "0123456789abcdef" for c in ref.lower())
+
+
 def _one(probe: dict, side: str, code: Path, provider: str, model: str, key: str,
-         out: Path, *, worktree: Path | None = None, grants: dict | None = None) -> dict:
+         out: Path, *, worktree: Path | None = None, grants: dict | None = None,
+         repo: Path | None = None, ref: str = "", run_name: str = "") -> dict:
     """One probe on one side; the row ``_summary`` makes of its log. The log
     is written below ``worktree`` (``scratch/realrun/<probe>-<side>.jsonl``)
     through ``member_files``; without a worktree, below ``out`` itself.
@@ -549,7 +724,19 @@ def _one(probe: dict, side: str, code: Path, provider: str, model: str, key: str
     endpoint are answered by the cage's forwarder, which adds *key* and the
     granted credentials (:func:`injections`); the run's environment holds
     the credentials' names with :data:`PLACEHOLDER` values, and the
-    grants' variables."""
+    grants' variables. *repo* and *ref* are this side's repository and the
+    commit to build a ``repo`` workspace at (:func:`_workspace`); without them
+    that mode refuses rather than handing the probe an archive with no
+    ``.git`` in it.
+    *run_name* is the run whose repository's interpreter, variables and read
+    binds the probe gets (:func:`probe_python`); with ``test_env_by_repo`` or
+    ``test_python_by_repo`` set and no run, the probe is not started.
+
+    :func:`run` passes *ref* as the sha it resolved ONCE for the side, before
+    the first probe. Resolving ``HEAD`` here instead -- in every probe -- is
+    what let a commit landing mid-run make the workspace differ from the code
+    copy the same probe ran, so a ref name handed in is refused here and said
+    to be what is missing."""
     from .branch_cage import remove_tree
     grants = grants or {}
     creds = {str(k): str(v) for k, v in (grants.get("credentials") or {}).items() if v}
@@ -574,7 +761,38 @@ def _one(probe: dict, side: str, code: Path, provider: str, model: str, key: str
         home, ws = tmp / "home", tmp / "ws"
         home.mkdir()
         if probe.get("workspace") == "repo":
-            subprocess.run(["cp", "-a", f"{code}/.", str(ws)], check=True)
+            # A probe whose task is about the repository needs one: an archive
+            # holds no ``.git`` and ``git status``/``git log`` exit 128 there
+            # (measured on 0b423a7f). Built from the SIDE's own source -- the
+            # base side from the operator's checkout, the branch side from the
+            # member's tree -- at the commit that side's code copy was cut
+            # from, with an object store of its own and no remote
+            # (:func:`_workspace`).
+            if repo is None:
+                raise wave.WaveError(
+                    "a repo workspace needs the side's repository: _one was "
+                    "called without one")
+            if not ref:
+                raise wave.WaveError(
+                    "a repo workspace needs the side's resolved commit: _one "
+                    "was called without one")
+            if not _is_sha(ref):
+                raise wave.WaveError(
+                    f"a repo workspace needs the side's resolved commit, not the "
+                    f"ref name {ref!r}: _one was called with a ref ``run`` would "
+                    "have to resolve again per probe")
+            _workspace(ws, Path(repo), ref)
+            # A probe asked to "commit your fix" needs an identity, and this
+            # home is one _one made: branch_cage writes its neutral
+            # ~/.gitconfig only into a home IT made, and it is given this one
+            # explicitly, so without this a commit there dies with "unable to
+            # auto-detect email address" (measured). The identity is the
+            # cage's own constant, not a second copy of it: one neutral
+            # identity for code DELFIN runs on a person's behalf, and the file
+            # says nothing about a person and can describe only this
+            # throwaway workspace.
+            from .branch_cage import _GITCONFIG
+            (home / ".gitconfig").write_text(_GITCONFIG)
         else:
             ws.mkdir()
         # The side's code is the member's (on the branch side) and runs in
@@ -583,8 +801,15 @@ def _one(probe: dict, side: str, code: Path, provider: str, model: str, key: str
         # network is the cage's own, with a forwarder to the provider's
         # endpoint (and a grant's hosts) and to nothing else, which holds
         # every credential the run uses; the run holds placeholders.
-        base_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-                    "LANG": "C.UTF-8", "PYTHONPATH": str(code)}
+        # The repository's own interpreter, when it has one, is the `python`
+        # the probe's own commands resolve (``_probe_env``); DELFIN's CLI
+        # below still runs on ``sys.executable``.
+        from .branch_cage import CageUnavailable
+        try:
+            python, extra = probe_python(repo, run_name) if repo is not None else ("", {})
+        except CageUnavailable as exc:
+            return {"error": f"the run was not started: {exc}"}
+        base_env = _probe_env(code, python)
         # systemd-run (wave._scoped) reaches the user manager through these;
         # the cage removes them before the run starts.
         outer = {name: os.environ[name] for name in ("XDG_RUNTIME_DIR",
@@ -593,14 +818,14 @@ def _one(probe: dict, side: str, code: Path, provider: str, model: str, key: str
 
         def caged(cmd, *, timeout, wrap=None):
             from . import branch_cage
-            return branch_cage.run(cmd, worktree=ws, read=[code], home=home,
-                                   base_env=base_env,
+            return branch_cage.run(cmd, worktree=ws,
+                                   read=[code, *extra.get("read", ())], home=home,
+                                   base_env=base_env, setenv=extra.get("setenv") or None,
                                    env={**granted_env, "DELFIN_NO_BROWSER": "1"},
                                    grant=placeholders or None, endpoint=endpoint,
                                    inject=inject, cwd=ws,
                                    timeout=timeout, wrap=wrap, outer_env=outer)
 
-        from .branch_cage import CageUnavailable
         try:
             where = caged([sys.executable, "-P", "-c",
                            "import delfin, os; print(os.path.realpath(delfin.__file__))"],
@@ -686,12 +911,40 @@ def run(run_name: str, tid: str) -> dict:
     codes = tempfile.mkdtemp(prefix="delfin-realrun-code-")
     try:
         sides = {"base": str(task.get("base") or "origin/main"), "branch": "HEAD"}
+        # Each side's commit is resolved ONCE, inside ``_archive``, and the sha
+        # it returns is what the code copy, the ``repo`` workspace and the
+        # record all name. It used to be resolved per probe, so a commit
+        # landing mid-run made the base or branch probe's workspace a different
+        # commit from the code the same probe ran -- and nothing said which
+        # commit was measured. Resolving at the archive and not beside it also
+        # closes the smaller window between the resolution and the archive.
+        repos = {"base": repo, "branch": wt}
+        # ``_archive`` returns the sha it cut from, and that sha is the only
+        # commit this run names. There is no fallback to the ref name: a ref
+        # resolved again is the per-probe resolution this run removed, and a
+        # repo workspace handed no sha refuses rather than guess one. A
+        # caller whose stub returns nothing is refused here instead of
+        # silently naming the ref it was given: the ref is not the commit the
+        # copy was cut from.
+        commits = {}
         for side, ref in sides.items():
-            _archive(wt if side == "branch" else repo, ref, Path(codes) / side)
+            sha = _archive(repos[side], ref, Path(codes) / side)
+            if not sha:
+                raise wave.WaveError(
+                    f"the archive of the {side} side ({ref}) returned no commit: "
+                    "every probe and the run's record must name the commit its "
+                    "code copy was cut from")
+            commits[side] = sha
         for probe in req["probes"]:
             for side in sides:
                 row = _one(probe, side, Path(codes) / side, provider, model, key, out,
-                           worktree=wt, grants=grants)
+                           worktree=wt, grants=grants, run_name=run_name,
+                           # The side's repository, for a ``repo`` workspace:
+                           # the member's tree on the branch side, the
+                           # operator's checkout on the base side, at the
+                           # commit resolved above.
+                           repo=repos[side],
+                           ref=commits[side])
                 rows.append({"probe": probe["name"], "side": side, **row})
     finally:
         remove_tree(codes)
@@ -699,8 +952,9 @@ def run(run_name: str, tid: str) -> dict:
     key = ""
     grants["credentials"] = {}
     lines = [f"# Real runs for {run_name}/{tid}", "",
-             f"{provider} / {model}; each probe on the base ({sides['base']}) and on the "
-             "branch HEAD, fresh HOME and workspace each.", ""]
+             f"{provider} / {model}; each probe on the base ({sides['base']}, "
+             f"{commits['base']}) and on the branch HEAD ({commits['branch']}), "
+             "fresh HOME and workspace each.", ""]
     for g in grants["used"]:
         lines.append(f"Grant {g['grant']}: granted -- credential "
                      f"{', '.join(g['credentials'])}, added by the harness's forwarder to "
@@ -724,7 +978,10 @@ def run(run_name: str, tid: str) -> dict:
     member_files.write_text(wt, "scratch/realrun/summary.md",
                             _redact("\n".join(lines) + "\n", secrets=granted))
     wave.record(run_name, "realrun", tid, rows=[{k: r.get(k) for k in ("probe", "side", "stop", "tools", "error")}
-                                                for r in rows])
+                                                for r in rows],
+                # The commits the probes were RUN on, from this process and
+                # not from the member's files: what the rows above measured.
+                commits=dict(commits))
     return {"run": run_name, "id": tid, "rows": rows, "summary": str(out / "summary.md")}
 
 

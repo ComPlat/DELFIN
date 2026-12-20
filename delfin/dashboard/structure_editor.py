@@ -19,7 +19,7 @@ a frame, and leaves the model -- and with it the bonds -- untouched.
 """
 
 from __future__ import annotations
-from . import output_guard
+from . import editor_switch as _switch, output_guard
 
 import base64
 import html
@@ -44,7 +44,9 @@ from . import saddle as _saddle
 from . import scan_profile as _scan_profile
 from . import separate_systems as _separate
 from . import solvents as _solvents
+from . import constructor_preview as _constructor_preview
 from . import under_load as _under_load
+from . import weddell_check as _weddell_check
 
 def _input_processing():
     """Import .input_processing on first use.
@@ -798,7 +800,9 @@ def atom_charge_texts(charges, decimals=CHARGE_DECIMALS):
     return said
 
 
+from delfin import cli_manta as _cli_manta
 from delfin.cli_manta import construction_env as _manta_construction_env
+from delfin.common import build_registry as _build_registry
 from delfin.common.manta_build import OPT_TOPN as _MANTA_OPT_TOPN, OPT_WORKERS as _MANTA_OPT_WORKERS
 _MANTA_GIF_DATA_URI_CACHE = None
 
@@ -872,53 +876,49 @@ def _manta_gif_src():
     _MANTA_GIF_SRC_CACHE = src
     return src
 
-def _manta_best_env(charge, construction="champion", method="gfn2", rank=True):
+def _manta_best_env(charge, construction="champion", method="gfn2", rank=True, manta2=None):
     """Env for the chosen construction config + GFN2 energy ranking, GFN2 charge
     from the SMILES. construction: 'champion' (full SHIP-31 rich + KAPPA4 reach,
     DEFAULT/maximum richness) | 'builder' (lean core + reach) | 'default' (legacy)."""
     # ONE definition shared with delfin-manta (cli_manta.construction_env): champion
-    # flags, extra env, master switches, rank + charge.  A hand-kept copy here is how
-    # landing 5 once reached the CLI only.
-    return _manta_construction_env(construction, rank=rank, method=method, charge=charge)
+    # flags, extra env, master switches, rank + charge, MANTA2 rebuild.  A hand-kept
+    # copy here is how landing 5 once reached the CLI only.
+    return _manta_construction_env(construction, rank=rank, method=method, charge=charge,
+                                   manta2=manta2)
 
 
-# Power-user knobs (construction / seeds / confs-per-isomer / rank-method /
-# merge-variants) are CLI-only on purpose: each has one sensible value for the
-# dashboard (construction is ALWAYS champion = best; the rest are redundant with
-# Quality), so exposing them only confuses users.  Pinned here.
-_MANTA_DASH_DEFAULTS = dict(construction="champion", num_confs=None, collapse=False)
-# Quality preset -> conformer-seed count.  Selecting a preset auto-fills the
-# Seeds field (transparent: extreme = 60), but the field stays editable so a
-# user can dial a custom seed count on top of the preset's cap/templates.
-_MANTA_PROFILE_SEEDS = {'fast': 12, 'normal': 20, 'max': 40, 'extreme': 60}
-# Opt dropdown -> top-N int: No = -1 (off, keep construction geometry); All = 0; Top-N = N.
-_MANTA_OPT_MAP = {'No': -1, 'Top 5': 5, 'Top 10': 10, 'Top 20': 20, 'All': 0}
+# The MANTA button always builds the best MANTA DELFIN ships, asked at every build, with
+# the SMILES, of the one place that names it (cli_manta.best_construction, also the
+# default of delfin-manta): today MANTA2 -- the champion construction with the MANTA2 rebuild,
+# deterministic, quality extreme, the complete manifold.  A better version ships by
+# changing that definition alone; nothing here has to follow.  The knobs that change
+# the construction (quality, seeds, isomer cap, construction, determinism, rebuild,
+# rank method) stay on the command line (delfin-manta --help), so the dashboard build
+# is the CLI build (tests/test_cli_dashboard_parity.py).
+
+# Optimise dropdown -> top-N: No = -1 (keep the construction geometry); All = 0.
+_MANTA_OPT_MAP = {'No': -1, 'Best 5': 5, 'All': 0}
 
 
-def _manta_button_kwargs(*, rank_sel='No', quality='extreme', seeds=60, max_iso=0,
-                         opt_sel='No', spin='auto', det='On'):
+def _manta_button_kwargs(*, sort_by_energy=False, optimise='No', spin='auto'):
     """MANTA settings row -> keyword arguments of the build (widget-free).
 
-    The defaults are the widget defaults, so ``_manta_button_kwargs()`` is exactly
-    what a user gets by pressing MANTA without touching the settings row.
+    Only what a chemist decides is asked: sort the frames by GFN2-xTB energy
+    (delfin-manta --rank), optimise the best five or all of them with GFN2-xTB
+    (--opt 5 / --opt 0), and the spin for both (--spin).  The defaults are the
+    widget defaults, so ``_manta_button_kwargs()`` is exactly what a user gets by
+    pressing MANTA without touching the row -- and what ``delfin-manta SMILES``
+    builds.
     """
     return dict(
-        apply_uff=True, quick=False,
-        rank=(rank_sel != 'No'),
-        method=(rank_sel if rank_sel != 'No' else 'gfn2'),
-        quality_mode=(quality or None),
-        # seeds field = preset value (transparent) unless the user edited it ->
-        # custom seed count on top of the preset's cap/templates.
-        seeds_override=(int(seeds) or None),
-        # 0 -> COMPLETE manifold (never cut off); else user cap
-        max_isomers=(int(max_iso) or 100000),
-        opt_topn=_MANTA_OPT_MAP.get(opt_sel, -1),
-        spin=str(spin),     # 'auto' (scan) or fixed multiplicity (1/2/3/...)
-        # Determinism toggle (default On) -> byte-identical, IDENTICAL to the CLI
-        # and the development loop (ship = validate).  Off = non-deterministic embed.
-        deterministic=(det == 'On'),
-        # construction always champion + power-user knobs CLI-only -> pinned here
-        **_MANTA_DASH_DEFAULTS,
+        # Resolved by _run_smiles_build with the SMILES (cli_manta.best_construction).
+        construction='best',
+        apply_uff=True,
+        quick=False,
+        rank=bool(sort_by_energy),
+        method='gfn2',
+        opt_topn=_MANTA_OPT_MAP.get(optimise, -1),
+        spin=str(spin),     # 'auto' (scan) or a fixed multiplicity (1/2/3/...)
     )
 
 # The opt-in post-processing is shared with delfin-manta (--rank / --opt), so a
@@ -930,16 +930,25 @@ from delfin.common.manta_build import optimise_top as _manta_opt_top  # noqa: E4
 def _run_smiles_build(cleaned_data, *, quick, apply_uff, rank=False, quality_mode=None,
                       seeds_override=None, max_isomers=None, opt_topn=None,
                       construction=None, method="gfn2", num_confs=None, collapse=None,
-                      spin="auto", deterministic=True):
+                      spin="auto", deterministic=True, manta2_rebuild=True):
     """The whole SMILES build behind the Convert / Quick / MANTA buttons, without any widget.
 
     Module level so it runs headless: the button worker calls it, and so does the
     CLI/dashboard parity test (tests/test_cli_dashboard_parity.py).  Returns the result
     dict that ``_apply_smiles_conversion_result`` consumes.
     """
-    # MANTA "best version": derive the GFN2 charge from the SMILES, then
-    # apply the SHIP-31 champion construction + GFN2-rank env for this
-    # build only.  The env is handed to the build subprocess, never set here.
+    # construction='best' (the MANTA button): every construction setting is the best
+    # shipped MANTA's for this SMILES, from the one place that names it.
+    if construction == 'best':
+        best = _cli_manta.best_construction(cleaned_data)
+        construction, manta2_rebuild = best['construction'], best['manta2_rebuild']
+        quality_mode, seeds_override = best['quality_mode'], best['seeds_override']
+        num_confs, max_isomers = best['num_confs'], best['max_isomers']
+        collapse, deterministic = best['collapse'], best['deterministic']
+        apply_uff = best['apply_uff']
+    # MANTA: derive the GFN2 charge from the SMILES, then apply the construction
+    # env (and the GFN2-rank env) for this build only.  The env is handed to the
+    # build subprocess, never set here.
     manta = construction is not None   # the MANTA button; Convert/Quick pass None
     _chg = 0
     if rank or construction:
@@ -953,7 +962,7 @@ def _run_smiles_build(cleaned_data, *, quick, apply_uff, rank=False, quality_mod
     # construction env applies ONLY for MANTA (construction set); the plain
     # convert/build-complex buttons pass construction=None -> unchanged behaviour.
     _best_env = (_manta_best_env(_chg, construction=construction, method=method,
-                                 rank=rank) if construction else {})
+                                 rank=rank, manta2=manta2_rebuild) if construction else {})
     try:
         # MANTA builds the whole string, dots included, exactly as delfin-manta
         # and the development loop do; only Quick and Convert build the parts apart.
@@ -1080,6 +1089,30 @@ def _run_smiles_build(cleaned_data, *, quick, apply_uff, rank=False, quality_mod
     return result
 
 
+#: On a login node (one core, delfin.hpc_guard) rxembed and Molassembler build
+#: less than a compute node (CONTROL, the cluster batch). rxembed: its default
+#: polyhedron, chosen from metal and site count (Pt(II): square planar).
+#: Molassembler infers its shape from the graph alone (charge-separated
+#: cis-[PtCl2(NH3)2]: a tetrahedron), so it keeps every shape of the site count
+#: (at most four) with one conformer per isomer instead of ten -- about the
+#: cost of the inferred shape with ten, and square planar is among the frames.
+LOGIN_NODE_SHAPES = {
+    'rxembed': {'geometries': 'default'},
+    'molassembler': {'shapes': 'all', 'num_confs': 1},
+}
+
+
+def login_node_shapes(tool):
+    """The option a dashboard build of *tool* takes on a login node, or None."""
+    try:
+        from delfin import hpc_guard
+        if hpc_guard.on_login_node():
+            return dict(LOGIN_NODE_SHAPES[tool]) if tool in LOGIN_NODE_SHAPES else None
+    except Exception:                                   # noqa: BLE001
+        pass
+    return None
+
+
 def _run_external_build(cleaned_data, tool):
     """The build behind the ARCHITECTOR / MOLSIMPLIFY / MACE / RXEMBED /
     MOLASSEMBLER / METALLOGEN buttons, without any widget.
@@ -1096,7 +1129,8 @@ def _run_external_build(cleaned_data, tool):
     """
     from delfin.common.external_builders import build_frames
     try:
-        frames, error = build_frames(tool, cleaned_data)
+        shapes = login_node_shapes(tool)   # off a login node: the call CONTROL makes
+        frames, error = build_frames(tool, cleaned_data, **({'options': shapes} if shapes else {}))
     except Exception as exc:                          # noqa: BLE001
         frames, error = [], f'{type(exc).__name__}: {exc}'
     return {'error': error, 'isomers': [] if error else frames}
@@ -1118,11 +1152,16 @@ class Editor:
         keep = ('mol_output', 'mol_status', 'mol_status_fs', 'manta_button',
                 'manta_settings_row', 'architector_button', 'molsimplify_button',
                 'mace_button', 'rxembed_button', 'molassembler_button',
-                'metallogen_button',
+                'metallogen_button', 'mecobi_button',
+                # The WEDDELL check under the constructors (row, its parts).
+                'weddell_check_row', 'weddell_check_button', 'weddell_sort_button',
+                'weddell_smiles', 'weddell_output',
                 'convert_smiles_button',
                 'convert_smiles_quick_button', 'convert_smiles_uff_button',
                 'isomer_nav_row', 'isomer_label', 'isomer_prev_btn',
                 'isomer_next_btn', 'xyz_copy_btn', 'xyz_copy_status',
+                # The one-line constructor preview shown under the SMILES.
+                'constructor_preview_label',
                 # The way in for a drawing that came from somewhere else --
                 # the Calculations browser hands a kept file over this way.
                 'open_drawing')
@@ -1133,7 +1172,7 @@ class Editor:
 def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
           update_view, get_smiles_charge, set_buttons_disabled=None,
           offer_structures=None, read_input=None, write_input=None,
-          list_structures=None, show_output=None):
+          list_structures=None, show_output=None, order_structures=None):
     """Make one structure editor over the coordinates a tab keeps.
 
     *state* is the tab's own dictionary -- the editor keeps its history, its
@@ -1153,6 +1192,10 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     gets the editor's isomer stepper instead, which is what the Submit tab has
     always had.
     """
+    from delfin.dashboard.editor_readings import (  # noqa: F401 - pure helpers, moved out
+        _carried_out, _clean_xyz_block, _climbed, _geometry_key, _lowest_bond_orders_said,
+        _on_the_same_turn, _pull_most, _said_thermochemistry, _same_smiles,
+        _scan_ceiling_for, _scan_collapsed, _the_vertex)
     # Sessions before this one that were killed rather than closed left
     # their bonding folder behind. Clearing them is a listing of the
     # scratch base and a stat per match, once per editor, and it only ever
@@ -1184,6 +1227,10 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         # over its own, or the animation runs where nobody can see it.
         def show_output(items):
             mol_output.outputs = tuple(items)
+    # order_structures(order): a tab that keeps its structures itself (the ORCA
+    # Builder's named blocks) puts them in this order -- a list of indices into
+    # list_structures() -- and shows the first.  Without one, SORT FRAMES orders
+    # the editor's own stepper.
     if list_structures is None:
         # What "all" means. The Submit tab holds a set of isomers; the ORCA
         # Builder holds named blocks, and each of those is a frame too.
@@ -1248,6 +1295,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         return widgets.Layout(width='auto', margin='0')
 
     mol_status = widgets.HTML(value='', layout=_status_layout())
+    # One read-only line under the SMILES: what the chosen constructor will
+    # receive, from ``input_for`` -- empty until a constructor is chosen.
+    constructor_preview_label = _constructor_preview.preview_label()
     mol_status.add_class('delfin-structure-status-over')
     # A second one, kept and written but no longer a member of anything.  It
     # existed because fullscreen relocated the status line by hand and
@@ -5888,33 +5938,6 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             return 0.0
         return float(submit_pull_slider.value or 0.0)
 
-    def _pull_most():
-        """The hardest the hand may ever pull.  Nothing, now, ever.
-
-        A temperature grants an *energy*, and that is the whole of what it
-        says.  Steepness follows from it on its own: a steep part of the
-        surface spends the budget in a short distance, so at a low temperature
-        a steep path simply does not go far -- there is nothing left for a
-        force ceiling to add.
-
-        It was capping the force as well, derived from the ceiling over a
-        chosen length.  That needs a length no temperature supplies, and it
-        can forbid what the temperature allows: sized as a distance it left
-        the hand too weak to turn a torsion, so a molecule could not be put
-        into its own conformers at room temperature -- which is the one thing
-        room temperature certainly does allow.
-
-        What enforces the temperature is the wall, which prices the structure
-        that was actually reached and hands back the last one that was inside
-        the budget.  That is exact, it is coordinate-independent, and it needs
-        no length at all.  The slider is the hand, the wall is the limit, and
-        the two do not have to agree about anything.
-
-        Kept as a function rather than deleted because the question "should
-        anything cap this" is worth having an answer to in one place.
-        """
-        return None
-
     def _hand_gone():
         """Whether the drag these answers belong to is still happening.
 
@@ -10553,16 +10576,13 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 )
                 state['optimize_rounds'] = rounds if carry_on else 0
                 state['optimize_still'] = still if carry_on else 0
-                # Converged, failed or stopped -- the switch goes back up by
-                # itself, so it never claims to be working when it is not.
                 if state.get('optimize_run') is token:
                     state['optimize_run'] = None
+                # Converged, failed or stopped: the switch goes up by itself,
+                # after the result is written (editor_switch.land_then_lift).
+                lift[0] = not carry_on
                 if not carry_on:
-                    for switch in (submit_optimize_btn, submit_optimize_all_btn):
-                        if switch.value:
-                            switch.value = False
-                        switch.disabled = False
-                    # And the budget's zero, if this press moved the question
+                    # The budget's zero, if this press moved the question
                     # it answers.  A multiplicity scan settles on one and every
                     # later run uses it, so a press with auto M ticked changes
                     # the question without anybody asking -- and the guard in
@@ -10719,7 +10739,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                     return
                 _set_mol_status(said, *(failures + unfinished)[:2])
 
-            schedule_ui_update(_apply)
+            lift = [False]
+            schedule_ui_update(lambda: _switch.land_then_lift(
+                _apply, lift, (submit_optimize_btn, submit_optimize_all_btn)))
 
         _start_background(_work, 'The optimisation',
                           guards={'optimize_run': None},
@@ -12597,24 +12619,6 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     _SCAN_CLIMBING = 2            # steps of rising again that end it
     _SCAN_UPHILL = 0.2            # kcal/mol a step counts as rising
 
-    def _climbed(spent):
-        """The top of the path, and how far it stands above what came before.
-
-        A barrier is a rise out of a minimum, and the first point of a path is
-        not necessarily one.  Measured against the first point instead, a walk
-        that starts strained reports a barrier smaller than it is -- and a
-        push, whose first point relaxes what the hand posed, reports none at
-        all: every later point sits below the start and the highest point on
-        the path is the start itself, which came back as "it wants about 3 K",
-        the temperature of no barrier.
-
-        So the rise is measured from the lowest point *before* the top, which
-        is the minimum the path actually left.
-        """
-        top = max(spent)
-        where = spent.index(top)
-        return top, top - min(spent[:where + 1])
-
     def _descent(summit, bottom, spent, geometry, value):
         """The highest point so far, and the lowest one since it.
 
@@ -12686,37 +12690,6 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         if entry.get('kind') == 'dihedral' and len(at) == 4:
             return _gfn._dihedral(at, 0, 1, 2, 3)
         return None
-
-    def _on_the_same_turn(value, path, leg):
-        """A periodic coordinate brought onto the branch the walk is on.
-
-        The profile's axis has two sources and they do not agree about where
-        a turn begins.  A walk is *told* its values and counts straight on --
-        -250, -268, -286 -- while a push reads its coordinate back off the
-        structure, and a dihedral read off a geometry comes back in
-        (-180, 180], because that is what measuring one is.
-
-        Both are the same angle and neither is wrong.  On one axis they are a
-        full turn apart.  Reported from a session where the mode was changed
-        part-way through a scan: two points of fourteen sat at +93.1 and +83.3
-        among neighbours running -250, -268, -286, on a curve whose energies
-        were perfectly smooth across them -- +42.9 between +31.8 and +43.1,
-        +39.4 between +43.1 and +33.2.  The chemistry was never in doubt; only
-        the axis was.
-
-        So a value joins the branch its predecessor is on, which is the one
-        thing about a periodic coordinate a reader cannot work out for
-        themselves.  Distances and angles are not periodic and are left alone.
-        """
-        if value is None or not path:
-            return value
-        if str(leg.get('kind') or '') != 'dihedral':
-            return value
-        before = path[-1][0]
-        if before is None:
-            return value
-        return float(value) + 360.0 * round(
-            (float(before) - float(value)) / 360.0)
 
     def _scan_legs():
         return list(state.get('scan_legs') or [])
@@ -12950,28 +12923,6 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     _SCAN_NARROW_ROUNDS = 2
 
 
-    def _the_vertex(share, low, middle, high):
-        """Where a parabola through three points has its top, as a share.
-
-        The three are at 0, *share* and 1.  Returns None when the fit says
-        nothing worth paying for: a curve that opens upward has no top between
-        them, and one that is nearly straight puts its vertex a long way
-        outside the bracket -- which after a discontinuity is exactly what the
-        numbers look like.
-        """
-        x1, x2, x3 = 0.0, float(share), 1.0
-        y1, y2, y3 = float(low), float(middle), float(high)
-        under = (x1 - x2) * (x1 - x3) * (x2 - x3)
-        if abs(under) < 1e-12:
-            return None
-        a = (x3 * (y2 - y1) + x2 * (y1 - y3) + x1 * (y3 - y2)) / under
-        b = (x3 * x3 * (y1 - y2) + x2 * x2 * (y3 - y1)
-             + x1 * x1 * (y2 - y3)) / under
-        if a >= 0:
-            return None               # opens upward: no top in here
-        top = -b / (2 * a)
-        return top if 0.02 < top < 0.98 else None
-
 
     _SCAN_NO_CLOSER = 0.85
 
@@ -13047,24 +12998,6 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         reach = sum(cov_radius(str(rows[i][0])) for i in leg['atoms'])
         return _SCAN_NO_CLOSER * reach
 
-    def _scan_ceiling_for(leg):
-        """The furthest this leg may be driven to, or None if it has no ceiling.
-
-        Only an angle has one.  Three atoms in a line are 180 degrees apart and
-        there is nothing past that -- asked to go "wider" with no end typed, a
-        109-degree bend was armed to 289.
-
-        What that cost is not only an impossible target.  A walked point is
-        recorded at the value it was ASKED to hold, so the profile's own axis
-        and the verdict's "top at ..." then report angles the structures do not
-        have: measured on an H-C-H, the axis read -10.95, -40.95, -70.95
-        degrees where the geometries stood at +2.26, +2.74, +2.27, and the
-        verdict quoted a rise of 20646.7 kcal/mol.
-        """
-        if leg['kind'] == 'angle' and len(leg['atoms']) == 3:
-            return 180.0
-        return None
-
     #: How far a scan may walk when nobody has said where to stop.
     #:
     #: It stops at the next minimum, so this is only the emergency brake for a
@@ -13117,75 +13050,6 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         if verb == 'form':
             return reach
         return _gfn.BOND_STARTS_AT * reach + _BREAK_CLEAR_BY
-
-    def _carried_out(xyz, legs):
-        """Whether every instruction holds on this one geometry.
-
-        The stopping rule for a form/break walk, and the whole of it: read the
-        bond graph off what the last force actually produced and ask whether
-        every armed verb is satisfied *at the same time*.  On the same
-        geometry and not each at some point along the way, because a form can
-        be satisfied at one step and undone two steps later by the break
-        pulling the same fragment apart -- and a walk that stopped on the
-        first would report a structure that no longer has the bond it says it
-        made.
-
-        It is the geometric test -- :func:`gfn_optimize.bond_graph`, covalent
-        radii, the same one ``Keep bonds`` judges against -- so the rule and
-        the wall the walk runs into are one measure.  The picture is drawn
-        with a near neighbour of that number rather than the number itself: a
-        C-C's line goes at 1.920 A against this rule's 1.976, and on a metal
-        the two are further apart still.  See :func:`gfn_optimize.bond_graph`
-        for which is right for what.  It is deliberately **not** a bond order,
-        and that was measured rather than assumed.
-
-        SCINE's NT2 stops on Mayer bond orders: formed above 0.75, broken
-        below 0.15.  Three measurements here, all under GFN2, reading xtb's
-        own Wiberg orders.
-
-        *Forming, and the two tests agree.*  Along the converged Diels-Alder
-        band a forming C-C reads 0.000 at 2.64 A, 0.193 at 2.33, 0.524 at 2.09
-        and 0.920 at 1.70, and the bond graph flips between those last two as
-        well.  Same on the SN2's Cl-C, which is the harder case because the
-        two radii differ: 0.000 at 2.58 A and 0.921 at 1.78, and the graph
-        turns over at 2.31.
-
-        *Breaking heterolytically, and they still agree.*  The same SN2's
-        C-Br: 0.881 at 2.01 A, then 0.000 at 3.11.  The pair leaves with the
-        bromide, which a restricted determinant describes perfectly well.
-
-        *Breaking homolytically, and the order is simply wrong.*  An ethane's
-        C-C stretched rigidly from its 1.5212 A equilibrium:
-
-            1.52 A  1.030      3.00 A  0.958
-            2.00 A  0.994      3.20 A  0.954
-            2.50 A  0.973      3.50 A  0.913
-                               4.00 A  0.264
-
-        At 3.5 A -- two and a third times equilibrium, and a full Angstrom and
-        a half past where the graph gave up on it -- the order still reads
-        0.91, because a restricted single determinant cannot part an electron
-        pair.  "Broken below 0.15" would not fire until about 4.5 A.
-
-        So the rule is not "bond order is wrong"; it is that a bond order is
-        right for a heterolytic break and wrong for a homolytic one -- and
-        nothing here knows in advance which it has been asked for.  A test
-        that is sound for one reaction and silently wrong for the next is
-        worse than one that is neither, and the geometry is right in all three
-        measurements above.  It also costs nothing: the graph is already
-        computed for the topology wall, where an order would be another xtb
-        file to read on every point.  One test for both halves, and it is the
-        one the picture is drawn with.
-        """
-        graph = _gfn.bond_graph(xyz)
-        for leg in legs:
-            verb = str(leg.get('verb') or '')
-            if verb not in ('form', 'break'):
-                continue
-            pair = tuple(sorted(int(i) for i in leg['atoms']))
-            if (pair in graph) != (verb == 'form'):
-                return False
-        return True
 
     def on_submit_scan(_button=None):
         """Arm the value the selection describes as a leg of the scan."""
@@ -14978,28 +14842,6 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             return None
         return walk
 
-    def _geometry_key(xyz):
-        """What makes two geometries the same one.
-
-        The element column and the places, to four decimals -- further than
-        anything here writes and far closer than any two points of a walk
-        ever are.  Rounded rather than compared as text because one geometry
-        travels through the box, the frame channel and the walk's own record,
-        and each of those writes it out in its own way.
-        """
-        out = []
-        for line in str(xyz or '').splitlines():
-            row = line.split()
-            if len(row) < 4:
-                continue
-            try:
-                place = (round(float(row[1]), 4), round(float(row[2]), 4),
-                         round(float(row[3]), 4))
-            except ValueError:
-                continue
-            out.append((row[0],) + place)
-        return tuple(out)
-
     def _walk_point_on_screen():
         """Which point of the walk is in the box, or ``None`` for none of them.
 
@@ -15231,45 +15073,6 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         """
         return _saddle.verdict(shape, what, advise=advise)['lines']
 
-    def _said_thermochemistry(thermo):
-        """G, H, T*S and the zero-point energy, in one line, or nothing.
-
-        In kcal/mol, which is what the rest of this editor prices things in,
-        and the entropy as T*S rather than as S so that all four numbers are
-        the same quantity and can be added and subtracted by eye.  The
-        temperature is named because every one of them depends on it and the
-        box that set it is at the other end of a crowded row.
-
-        The zero-point energy is said apart from the rest: it is the only one
-        of the four that has nothing to do with the temperature, and a
-        structure with a soft mode has a small one for a reason worth
-        noticing.
-        """
-        if not thermo:
-            return []
-        warmth = float(thermo.get('kelvin') or 0.0)
-        free = thermo.get('free_energy')
-        heat = thermo.get('enthalpy')
-        ts = thermo.get('ts')
-        zpe = thermo.get('zpe')
-        if free is None and heat is None:
-            return []
-        parts = []
-        if free is not None:
-            parts.append(f'G {float(free) * _HARTREE_TO_KCAL:.2f}')
-        if heat is not None:
-            parts.append(f'H {float(heat) * _HARTREE_TO_KCAL:.2f}')
-        if ts is not None:
-            parts.append(f'T*S {float(ts) * _HARTREE_TO_KCAL:.2f}')
-        if zpe is not None:
-            parts.append(f'ZPE {float(zpe) * _HARTREE_TO_KCAL:.2f}')
-        # One line, four numbers, and the units and the temperature once at
-        # the end.  The zero-point energy used to have a sentence of its own
-        # explaining that no temperature takes it away, which is true and is
-        # not news every time a Hessian is taken: it is in the tooltip of the
-        # press instead.
-        return [' · '.join(parts) + f' kcal/mol at {warmth:g} K.']
-
     def _said_curvature(shape):
         """What the modes say where nothing is standing still.
 
@@ -15300,55 +15103,6 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 + '. On a slope that is the shape of the hillside and not a '
                   'saddle: a transition state is a stationary point, and this '
                   'is not one.']
-
-    def _lowest_bond_orders_said(bonds, xyz, gap=None, most=2):
-        """The lowest bond orders in this answer, named -- as a readout.
-
-        Only the pairs xtb printed an order for, and only the ones under
-        :data:`~delfin.dashboard.gfn_optimize.BOND_WORTH_SAYING`: a structure
-        whose lowest order is a proper single bond has nothing to say here,
-        and printing "the lowest is 0.98" on every press would train the
-        reader to skip the line that matters.
-
-        It says nothing about whether those bonds exist, and it is worth being
-        explicit about why, because the opposite was built here first: a
-        Wiberg order is a readout of the wavefunction, and under a closed-shell
-        Hamiltonian a homolytically broken bond still reads about one -- an
-        ethane at 3.03 A reads 1.000. The bond watch stays geometric. What
-        this is for is the ordinary reading a chemist does: a long dative bond
-        at 0.24, a partial bond in a structure being built.
-        """
-        if not bonds:
-            return []
-        rows = [line.split() for line in _gfn.atom_lines(xyz or '')]
-        if not rows:
-            return []
-        lowest = sorted(
-            (one for one in bonds if float(one[2]) < _gfn.BOND_WORTH_SAYING),
-            key=lambda one: float(one[2]))[:int(most)]
-        pairs = []
-        for first, second, order in lowest:
-            if not (0 <= first < len(rows) and 0 <= second < len(rows)):
-                continue
-            names = f'{rows[first][0]}{first}-{rows[second][0]}{second}'
-            # The module's own clause, not a format string of my own.  It
-            # knows what the bare number does not: that a force field has no
-            # order to give at all, that one above 1.4 is multiple-bond
-            # character, and that at a closed frontier gap the number should
-            # not be read.  Cutting the paragraph above these is one thing;
-            # cutting the judgement inside them would be another.
-            said = _gfn.bond_order_note(order, names, gap)
-            if said:
-                pairs.append(said.rstrip('.'))
-        if not pairs:
-            return []
-        # One line, and no paragraph over it.  What the paragraph said is
-        # true and is not news every time: an order is not a test of whether
-        # a bond is there, and under a closed shell a homolytically broken
-        # bond still reads about one.  That belongs in the tooltip of the
-        # press, which is where somebody asking "what am I reading" looks --
-        # not in a line the same person reads after every Hessian.
-        return ['Weakest bonds: ' + '; '.join(pairs) + '.']
 
     def on_submit_shape(_button=None):
         """One press: what is the structure on screen, and what does it cost.
@@ -18522,19 +18276,6 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                          f'arm that as well and walk both together.')
         return said
 
-    def _scan_collapsed(tightest):
-        """What a walk says when its very first point came back collapsed.
-
-        The floor is met before the point is priced, so there is no path to
-        report and the verdict below is never reached -- and nothing else was
-        said either, which left a spinner standing over a run that had
-        finished.  Written here beside the sentence the verdict uses for the
-        same thing, so the two cannot drift apart.
-        """
-        return ('The scan walked nothing: on the first point two atoms came '
-                f'inside {tightest:.2f} of a bond length, which is no path at '
-                'any temperature. The target is past the far side of a bond.')
-
     def _phrases(said):
         """A blob of sentences, as the clauses the verdict is built from.
 
@@ -21235,73 +20976,85 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 'environment: python -m delfin.installer --install metallogen, or '
                 'DELFIN_METALLOGEN_PYTHON.',
     )
-
-    # --- MANTA settings (the 5 keys a user actually needs; MANTA button sits BELOW) ---
-    # Power-user knobs are CLI-only and pinned in _MANTA_DASH_DEFAULTS (module level).
-    manta_quality = widgets.Dropdown(
-        options=['fast', 'normal', 'max', 'extreme'], value='extreme',
-        description='Quality:', style={'description_width': 'initial'},
-        layout=widgets.Layout(width='160px'),
-        tooltip='Construction depth (seeds and conformer counts; the main thoroughness<->speed '
-                'switch). extreme is the most thorough; fast/normal build fewer candidates and can '
-                'miss low-energy frames on multi-isomer systems.')
-    manta_seeds = widgets.IntText(
-        value=_MANTA_PROFILE_SEEDS['extreme'], description='Seeds:',
-        style={'description_width': 'initial'}, layout=widgets.Layout(width='130px'),
-        tooltip='ETKDG conformer seeds. Auto-fills from Quality (extreme=60) for transparency; '
-                'edit it to use a custom seed count (more seeds = more conformers, slower).')
-
-    def _sync_seeds_to_quality(change):
-        try:
-            manta_seeds.value = _MANTA_PROFILE_SEEDS.get(change['new'], manta_seeds.value)
-        except Exception:
-            pass
-    manta_quality.observe(_sync_seeds_to_quality, names='value')
-    manta_max_iso = widgets.IntText(
-        value=0, description='Max isomers (0=ALL):', style={'description_width': 'initial'},
-        layout=widgets.Layout(width='190px'),
-        tooltip='Cap emitted isomers. 0 = no cap, every isomer the builder realises (recommended).')
-    # DEFAULT = No / No -> users get ONLY the manifold (no post-processing).  Rank and Opt are
-    # SEPARATE opt-ins: Rank reorders by xtb single-point energy (geometry UNCHANGED); Opt xtb-
-    # geometry-optimises structures (changes geometry).  You can Rank without Opt, or Opt without Rank.
-    manta_rank = widgets.Dropdown(
-        options=['No', 'gfn2', 'gfnff', 'gfn1', 'gfn0'], value='No',
-        description='Rank:', style={'description_width': 'initial'},
+    mecobi_button = widgets.Button(
+        description='MECOBI', button_style='warning',
         layout=widgets.Layout(width='150px'),
-        tooltip='Energy-RANK the ensemble so the lowest-energy frame is first — '
-                'single-point xtb energy, geometry UNCHANGED (pure reordering, no post-processing of '
-                'the structures). No = keep construction order (already best-first by realism). '
-                'gfn2 = standard; gfnff = fast force-field.')
+        tooltip='MeCoBi (TheFreiLab, MIT): build the complex exactly as its CLI '
+                '"mecobi build --all-isomers" does -- every geometry of the coordination '
+                'number, its own GFN2-xTB relaxation (relax=True as shipped; relax=False for '
+                'construction-only comparisons). Runs in its own environment: python -m '
+                'delfin.installer --install mecobi, or DELFIN_MECOBI_PYTHON.',
+    )
+
+    # --- MANTA settings: only what a chemist decides (the MANTA button sits below) ---
+    # The construction itself is always the best one (_MANTA_BEST, module level).
+    manta_sort = widgets.Checkbox(
+        value=False, description='Sort by energy', indent=False,
+        layout=widgets.Layout(width='150px'),
+        tooltip='Put the lowest-energy structure first (GFN2-xTB single point). The '
+                'structures are not changed, only their order. Off: the order MANTA '
+                'builds them in, the most realistic first.')
     manta_opt = widgets.Dropdown(
-        options=['No', 'Top 5', 'Top 10', 'Top 20', 'All'], value='No',
-        description='Opt:', style={'description_width': 'initial'},
-        layout=widgets.Layout(width='140px'),
-        tooltip='Geometry-OPTimise structures to a clean final geometry (xtb; method FOLLOWS Rank, or '
-                'gfn2 if Rank=No). No = keep the construction geometry (pure ensemble, DEFAULT). '
-                'Top-N = optimise the N best; All = the whole ensemble (slowest/best). '
-                'Independent of Rank.')
+        options=['No', 'Best 5', 'All'], value='No',
+        description='Optimise:', style={'description_width': 'initial'},
+        layout=widgets.Layout(width='160px'),
+        tooltip='Relax structures with GFN2-xTB. No: keep the built geometry. Best 5: the '
+                'first five in the list. All: every structure (slowest).')
     manta_spin = widgets.Dropdown(
         options=['auto', '1', '2', '3', '4', '5', '6', '7'], value='auto',
         description='Spin:', style={'description_width': 'initial'},
-        layout=widgets.Layout(width='130px'),
-        tooltip='Spin multiplicity for the GFN2 energy/rank. auto = scan parity/+2/+4 and take the '
-                'GFN2 ground state (parity-correct for open-shell TM). Or FIX it (1=singlet, 2=doublet, '
-                '3=triplet, ...) when you know the state. NOTE: GFN2 spin energetics for TM are '
-                'approximate -> set it explicitly for accuracy.')
-    manta_det = widgets.Dropdown(
-        options=['On', 'Off'], value='On',
-        description='Determinism:', style={'description_width': 'initial'},
-        layout=widgets.Layout(width='160px'),
-        tooltip='DETERMINISTIC construction (DEFAULT On) — byte-identical, reproducible ensemble, '
-                'IDENTICAL to what the CLI and the development loop build (ship = validate). '
-                'Off = non-deterministic embedding (racy frame count; only for exploring extra '
-                'ETKDG variety). Keep On for a stable, reproducible isomer–conformer ensemble.')
+        layout=widgets.Layout(width='130px', display='none'),
+        tooltip='Spin multiplicity for the energies (1 = singlet, 2 = doublet, ...). '
+                'auto: the lowest-energy spin state GFN2-xTB finds. Set it when you know '
+                'the state: GFN2-xTB spin energies of metal complexes are approximate.')
+
+    def _show_spin_when_used(change=None):
+        used = manta_sort.value or manta_opt.value != 'No'
+        manta_spin.layout.display = '' if used else 'none'
+    manta_sort.observe(_show_spin_when_used, names='value')
+    manta_opt.observe(_show_spin_when_used, names='value')
     manta_settings_row = widgets.VBox([
         widgets.HTML("<b style='color:#1FA9C0'>MANTA settings</b> "
-                     "<span style='color:#888;font-size:90%'>— isomer–conformer ensemble</span>"),
-        widgets.HBox([manta_quality, manta_seeds, manta_max_iso, manta_rank, manta_opt, manta_spin, manta_det],
-                     layout=widgets.Layout(grid_gap='12px', flex_flow='row wrap', align_items='center', width='100%')),
+                     "<span style='color:#888;font-size:90%'>— every isomer and conformer, "
+                     "as built</span>"),
+        widgets.HBox([manta_sort, manta_opt, manta_spin],
+                     layout=widgets.Layout(grid_gap='12px', flex_flow='row wrap',
+                                           align_items='center', width='100%')),
     ], layout=widgets.Layout(border='1px solid #d0e7ec', padding='8px', margin='4px 0'))
+
+    # --- WEDDELL check: the judge on the structure on screen (and its ensemble) ---
+    # The work is delfin.dashboard.weddell_check, run on a background thread;
+    # the judge itself runs in a child process (delfin.common.weddell_judge),
+    # always with the best judge configuration DELFIN ships (weddell_check.JUDGE_CONFIG).
+    weddell_check_button = widgets.Button(
+        description='WEDDELL CHECK', button_style='',
+        layout=widgets.Layout(width='150px'),
+        tooltip='WEDDELL: is the structure on screen realistic? A score and the problems '
+                'found, with their atoms. For a built ensemble with a SMILES also the '
+                'isomers built against the number that exist. Nothing is changed.')
+    weddell_check_button.style.button_color = '#7FB8C8'
+    weddell_check_button.style.font_weight = 'bold'
+    # Asked for only when no SMILES of this structure is known (it was not built
+    # from one, or the one it was built from does not fit any more).
+    weddell_smiles = widgets.Text(
+        value='', placeholder='SMILES of this structure (optional)',
+        layout=widgets.Layout(width='320px', display='none'),
+        tooltip='With a SMILES the judge also checks the bonds it describes and counts '
+                'the isomers of the ensemble.')
+    weddell_output = widgets.HTML(value='')
+    weddell_sort_button = widgets.Button(
+        description='SORT FRAMES', button_style='',
+        layout=widgets.Layout(width='130px', display='none'),
+        tooltip='Judge every frame and put the most realistic first: fewest hard '
+                'problems, then the lowest WEDDELL score. The stepper starts on the best.')
+    weddell_sort_button.style.button_color = '#B9DCE6'
+    weddell_check_row = widgets.VBox([
+        widgets.HBox([weddell_check_button, weddell_sort_button, weddell_smiles],
+                     layout=widgets.Layout(grid_gap='12px', flex_flow='row wrap',
+                                           align_items='center', width='100%')),
+        weddell_output,
+    ], layout=widgets.Layout(border='1px solid #d0e7ec', padding='8px', margin='4px 0',
+                             display='none'))
 
 
     xyz_copy_btn = widgets.Button(
@@ -21318,12 +21071,19 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         description='\u25b6', button_style='info',
         layout=widgets.Layout(width='35px'),
     )
+    # The label takes the room between the arrows and is cut there (the full
+    # name is its tooltip): a long frame name such as
+    # "0_Cd4_PBP_O3_O5_O6_O9_N10_N17_N23-conf0 (1/3680)" was drawn over the
+    # next arrow in a fixed 180 px.
     isomer_label = widgets.HTML(
-        value='', layout=widgets.Layout(width='180px'),
+        value='', layout=widgets.Layout(flex='1 1 auto', min_width='0', overflow='hidden'),
     )
+    isomer_prev_btn.layout.flex = '0 0 auto'
+    isomer_next_btn.layout.flex = '0 0 auto'
     isomer_nav_row = widgets.HBox(
         [isomer_prev_btn, isomer_label, isomer_next_btn],
-        layout=widgets.Layout(gap='4px', align_items='center', display='none'),
+        layout=widgets.Layout(gap='6px', align_items='center', display='none',
+                              width='100%', flex_flow='row nowrap'),
     )
 
 
@@ -21340,6 +21100,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 rxembed_button,
                 molassembler_button,
                 metallogen_button,
+                mecobi_button,
                 isomer_prev_btn,
                 isomer_next_btn,
             ],
@@ -21970,9 +21731,10 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         # Update navigation label and visibility
         if len(isomers) > 1:
             display_label = label or f'Isomer {index + 1}'
+            _shown = html.escape(f'{display_label} ({index + 1}/{len(isomers)})')
             isomer_label.value = (
-                f'<span style="font-size:13px;">'
-                f'{display_label} ({index + 1}/{len(isomers)})</span>'
+                f'<div title="{_shown}" style="font-size:13px;white-space:nowrap;'
+                f'overflow:hidden;text-overflow:ellipsis;">{_shown}</div>'
             )
             isomer_nav_row.layout.display = ''
         else:
@@ -22004,6 +21766,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         # Another isomer is another structure: a running field belongs to the
         # one its parameters were worked out for.
         structure_changed()
+        # And the WEDDELL panel follows the frame on screen.
+        weddell_follow_the_stepper()
 
     def _isomer_stepped_to(index):
         """Show another of the structures a conversion produced.
@@ -22038,7 +21802,16 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                                  quality_mode=None, seeds_override=None,
                                  max_isomers=None, opt_topn=None, construction=None,
                                  method="gfn2", num_confs=None, collapse=None, spin="auto",
-                                 deterministic: bool = True):
+                                 deterministic: bool = True, manta2_rebuild: bool = True):
+        # The parameters by name: locals() here would carry the closure's
+        # free variables along with them.
+        _args = dict(apply_uff=apply_uff, quick=quick, rank=rank, quality_mode=quality_mode,
+                     seeds_override=seeds_override, max_isomers=max_isomers,
+                     opt_topn=opt_topn, construction=construction, method=method,
+                     num_confs=num_confs, collapse=collapse, spin=spin,
+                     deterministic=deterministic, manta2_rebuild=manta2_rebuild)
+        if _drawing_first(lambda: _start_smiles_conversion(**_args)):
+            return
         # What is in the box wins whenever it is a SMILES.
         #
         # The quick conversion remembers the SMILES it last built, so that
@@ -22062,6 +21835,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             _replace_mol_output_text('Please enter SMILES in the input box.')
             return
 
+        # A new build ends this editor's previous one: its answer would be
+        # thrown away, and its cores are wanted on a shared login node.
+        _build_registry.cancel(submit_scope_id)
         state['smiles_task_id'] += 1
         task_id = state['smiles_task_id']
         _set_smiles_conversion_busy(True)
@@ -22095,12 +21871,14 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 _set_mol_status('Converting SMILES (no UFF)...', spinner=True)
 
         def _worker():
-            result = _run_smiles_build(
-                cleaned_data, quick=quick, apply_uff=apply_uff, rank=rank,
-                quality_mode=quality_mode, seeds_override=seeds_override,
-                max_isomers=max_isomers, opt_topn=opt_topn, construction=construction,
-                method=method, num_confs=num_confs, collapse=collapse, spin=spin,
-                deterministic=deterministic)
+            with _build_registry.owned_by(submit_scope_id):
+                result = _run_smiles_build(
+                    cleaned_data, quick=quick, apply_uff=apply_uff, rank=rank,
+                    quality_mode=quality_mode, seeds_override=seeds_override,
+                    max_isomers=max_isomers, opt_topn=opt_topn,
+                    construction=construction, method=method, num_confs=num_confs,
+                    collapse=collapse, spin=spin, deterministic=deterministic,
+                    manta2_rebuild=manta2_rebuild)
 
             schedule_ui_update(
                 _apply_smiles_conversion_result,
@@ -22124,11 +21902,176 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     def handle_manta(button):
         # MANTA: full coordination-isomer manifold (with UFF cleanup) + GFN2
         # energy ranking, shown in the viewer with the existing isomer nav.
-        # Read the exposed settings row (Quality/Seeds/Max-iso/Rank/Opt-top).
+        # The settings row: sort by energy, optimise, spin.
         _start_smiles_conversion(**_manta_button_kwargs(
-            rank_sel=manta_rank.value, quality=manta_quality.value,
-            seeds=manta_seeds.value, max_iso=manta_max_iso.value,
-            opt_sel=manta_opt.value, spin=manta_spin.value, det=manta_det.value))
+            sort_by_energy=manta_sort.value, optimise=manta_opt.value,
+            spin=manta_spin.value))
+
+    def _weddell_ensemble():
+        """The tab's structures, when there are more than one: the stepper's
+        frames in the Submit tab, the named blocks in the ORCA Builder."""
+        isomers = list(list_structures() or [])
+        return isomers if len(isomers) > 1 else []
+
+    def _weddell_ensemble_key():
+        return tuple(str(item[0])[:160] for item in _weddell_ensemble())
+
+    def _weddell_shown_index():
+        """Which of the tab's structures is on screen (0 when none is)."""
+        found = _weddell_check.shown_index(coords_widget.value or '', _weddell_ensemble())
+        return state.get('isomer_index', 0) if found is None else found
+
+    def _weddell_answer_is_stale():
+        """Whether the panel's answer is about something no longer on screen:
+        another ensemble, a structure that is none of its frames (pasted or
+        edited -- the tab may drop its ensemble only after this has run), or
+        -- without an ensemble -- another structure."""
+        if not state.get('weddell_last'):
+            return False
+        shown = coords_widget.value or ''
+        ensemble = _weddell_ensemble()
+        if ensemble and state.get('weddell_last_for') != _weddell_ensemble_key():
+            return True
+        if shown == state.get('weddell_last_xyz'):
+            return False
+        return not ensemble or _weddell_check.shown_index(shown, ensemble) is None
+
+    def _forget_weddell_answer():
+        state.pop('weddell_last', None)
+        weddell_output.value = ''
+
+    def _weddell_built_from():
+        return (state.get('converted_xyz_cache') or {}).get('smiles')
+
+    def _weddell_smiles_known():
+        """Whether the SMILES the structure was built from fits it, so none is asked for."""
+        known, _notes = _weddell_check.choose_smiles(
+            '', _weddell_built_from(), coords_widget.value or '')
+        return known is not None
+
+    def refresh_weddell_row(change=None):
+        """The row where it can act: a structure on screen for the check, an
+        ensemble for SORT FRAMES, the SMILES field only when no SMILES of the
+        structure is known -- and no answer left standing under a structure it
+        was not about.  Another of the tab's structures on screen (the ORCA
+        Builder's block stepper) moves the answer along, as the isomer stepper
+        does."""
+        has_structure = bool(_gfn.atom_lines(coords_widget.value or ''))
+        weddell_check_row.layout.display = '' if has_structure else 'none'
+        weddell_sort_button.layout.display = '' if _weddell_ensemble() else 'none'
+        weddell_smiles.layout.display = (
+            'none' if not has_structure or _weddell_smiles_known() else '')
+        if _weddell_answer_is_stale():
+            _forget_weddell_answer()
+        elif (state.get('weddell_last') and _weddell_ensemble()
+              and state.get('weddell_last_shown') != _weddell_shown_index()):
+            weddell_follow_the_stepper()
+
+    def _show_weddell(result):
+        """The panel for *result*, its findings marking atoms on hover."""
+        state['weddell_last'] = result
+        state['weddell_last_for'] = _weddell_ensemble_key()
+        state['weddell_last_xyz'] = coords_widget.value or ''
+        shown = _weddell_shown_index() if _weddell_ensemble() else 0
+        state['weddell_last_shown'] = shown
+        try:
+            _run_manip_js(_weddell_check.mark_js())
+            page = _weddell_check.check_html(
+                result, scope_id=submit_scope_id, shown_index=shown)
+        except Exception as exc:              # noqa: BLE001 - shown, not raised
+            # An answer the panel cannot draw is said in words; the panel is
+            # never left standing on "judging...".
+            page = _weddell_check.check_html(
+                {'error': f'the answer could not be shown ({type(exc).__name__}: {exc})'})
+        weddell_output.value = page
+
+    def weddell_follow_the_stepper():
+        """Another frame on screen: the table highlights it and its findings
+        are the ones listed. A single-frame answer is about the frame it was
+        asked about, so it goes."""
+        last = state.get('weddell_last')
+        if not last or state.get('weddell_last_for') != _weddell_ensemble_key():
+            return
+        frames = (last.get('full') or {}).get('frames') or []
+        if len(frames) > 1 and len(frames) == len(_weddell_ensemble()):
+            _show_weddell(last)
+        else:
+            _forget_weddell_answer()
+
+    def _weddell_request(scope):
+        # A SMILES typed into a field no longer shown does not count.
+        typed = weddell_smiles.value if weddell_smiles.layout.display != 'none' else ''
+        return dict(isomers=_weddell_ensemble(),
+                    typed_smiles=typed, built_from=_weddell_built_from(),
+                    scope=scope, config=_weddell_check.JUDGE_CONFIG)
+
+    def _weddell_judge(request, answer, what):
+        """Judge on a thread with the structure on screen; *answer* gets the
+        result -- or the error, in words -- on the interface thread."""
+        shown = coords_widget.value or ''
+
+        def _judge_in_background():
+            try:
+                result = _weddell_check.run_check(shown, **request)
+            except Exception as exc:              # noqa: BLE001 - shown, not raised
+                result = {'error': f'{type(exc).__name__}: {exc}'}
+            schedule_ui_update(answer, result)
+
+        _start_background(_judge_in_background, what)
+
+    def handle_weddell_check(button):
+        # Read-only: the structure on screen (and the tab's ensemble when it
+        # belongs to it) is judged on a thread; the panel shows the answer.
+        if not (coords_widget.value or '').strip():
+            weddell_output.value = _weddell_check.check_html(
+                {'error': 'no structure on screen: build or load one first'})
+            return
+        state['weddell_task_id'] = state.get('weddell_task_id', 0) + 1
+        task_id = state['weddell_task_id']
+        weddell_output.value = "<i style='color:#888'>WEDDELL is judging...</i>"
+
+        def _show_weddell_answer(result):
+            if state.get('weddell_task_id') == task_id:
+                _show_weddell(result)
+
+        _weddell_judge(_weddell_request('shown'), _show_weddell_answer, 'The WEDDELL check')
+
+    def handle_weddell_sort(button):
+        """Judge every frame, then step through them most realistic first.
+
+        The frames are reordered where the tab keeps them -- the isomer
+        stepper, or the ORCA Builder's named blocks -- and the table lists
+        them in the new order; nothing about a frame is changed. Structures
+        changed while the judge ran are left as they are.
+        """
+        isomers = _weddell_ensemble()
+        if not isomers or not (coords_widget.value or '').strip():
+            weddell_output.value = _weddell_check.check_html(
+                {'error': 'SORT FRAMES needs a built ensemble of more than one frame'})
+            return
+        state['weddell_task_id'] = state.get('weddell_task_id', 0) + 1
+        task_id = state['weddell_task_id']
+        weddell_output.value = (f"<i style='color:#888'>WEDDELL is judging all "
+                                f"{len(isomers)} frames...</i>")
+
+        def _apply_order(result):
+            if state.get('weddell_task_id') != task_id:
+                return
+            frames = (result.get('full') or {}).get('frames') or []
+            if (result.get('error') or len(frames) != len(isomers)
+                    or _weddell_ensemble() != isomers):
+                _show_weddell(result)
+                return
+            order = _weddell_check.order_by_realism(frames)
+            if order_structures is not None:
+                order_structures(order)
+            else:
+                state['isomers'] = [isomers[k] for k in order]
+                _isomer_stepped_to(0)
+            _show_weddell(_weddell_check.reorder(result, order))
+            _set_mol_status('Frames sorted by WEDDELL: the most realistic first.')
+
+        _weddell_judge(_weddell_request('all'), _apply_order, 'Sorting the frames')
 
     def handle_convert_smiles_uff(button):
         _convert_smiles(apply_uff=True)
@@ -22140,7 +22083,14 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         The input is read the way the convert buttons read it, and the result
         goes through the same ``_apply_smiles_conversion_result`` as MANTA's
         manifold, so every frame lands where the other constructors put theirs.
+        Choosing the tool is also when the one-line preview under the SMILES
+        is recomputed -- lazily, on selection, never at tab build time.
         """
+        if _drawing_first(lambda: _start_external_build(tool)):
+            return
+        _constructor_preview.update_preview(
+            constructor_preview_label, tool, (read_input() or ''))
+
         from delfin.common.external_builders import TOOLS as _EXT_TOOLS
         display_name = _EXT_TOOLS[tool]['display']
         typed = (read_input() or '').strip()
@@ -22149,6 +22099,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             _replace_mol_output_text(
                 f'Please enter a metal-complex SMILES in the input box for {display_name}.')
             return
+        # A new build ends this editor's previous one: its answer would be
+        # thrown away, and its cores are wanted on a shared login node.
+        _build_registry.cancel(submit_scope_id)
         state['smiles_task_id'] += 1
         task_id = state['smiles_task_id']
         _set_smiles_conversion_busy(True)
@@ -22156,7 +22109,19 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         _set_mol_status(f'Building with {display_name}...', spinner=True)
 
         def _external_build_in_background():
-            result = _run_external_build(cleaned_data, tool)
+            # A tool used for the first time is installed first (its own
+            # environment, via delfin.installer); a licensed one is not.
+            from delfin.dashboard import tool_install as _tool_install
+            ok, message = _tool_install.ensure(
+                [_tool_install.BUILDER_TOOLS[tool]], builder=tool,
+                on_line=lambda line: schedule_ui_update(
+                    _set_mol_status, f'{display_name}: {str(line).strip()[:120]}',
+                    spinner=True))
+            if not ok:
+                result = {'error': message, 'isomers': []}
+            else:
+                with _build_registry.owned_by(submit_scope_id):
+                    result = _run_external_build(cleaned_data, tool)
             schedule_ui_update(
                 _apply_smiles_conversion_result,
                 task_id,
@@ -22185,19 +22150,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     def handle_metallogen(button):
         _start_external_build('metallogen')
 
+    def handle_mecobi(button):
+        _start_external_build('mecobi')
 
-    def _clean_xyz_block(raw_xyz):
-        text = (raw_xyz or '').strip()
-        if not text:
-            return ''
-        lines = text.splitlines()
-        if len(lines) >= 3:
-            try:
-                int(lines[0].strip())
-                return '\n'.join(lines[2:]).strip()
-            except ValueError:
-                pass
-        return '\n'.join(lines).strip()
 
     xyz_copy_btn.on_click(on_xyz_copy)
 
@@ -22206,12 +22161,17 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     convert_smiles_uff_button.on_click(handle_convert_smiles_uff)
 
     manta_button.on_click(handle_manta)
+    weddell_check_button.on_click(handle_weddell_check)
+    weddell_sort_button.on_click(handle_weddell_sort)
+    coords_widget.observe(refresh_weddell_row, names='value')
+    refresh_weddell_row()          # a box that already holds a structure
     architector_button.on_click(handle_architector)
     molsimplify_button.on_click(handle_molsimplify)
     mace_button.on_click(handle_mace)
     rxembed_button.on_click(handle_rxembed)
     molassembler_button.on_click(handle_molassembler)
     metallogen_button.on_click(handle_metallogen)
+    mecobi_button.on_click(handle_mecobi)
 
     isomer_prev_btn.on_click(handle_isomer_prev)
     isomer_next_btn.on_click(handle_isomer_next)
@@ -22235,6 +22195,19 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     )
     submit_draw_frame = widgets.HTML(value='', layout=widgets.Layout(
         width='100%', display='none'))
+    #: One input, two ways to fill it: typed, or drawn. A tab that places this
+    #: beside its input label (the Submit tab) sets state['draw_by_toggle'];
+    #: the DRAW / TO SMILES buttons then stay out of sight and Draw / Text do
+    #: what they did. A tab that does not (the ORCA Builder) keeps its buttons.
+    submit_input_mode = widgets.ToggleButtons(
+        options=[('SMILES', 'text'), ('Draw', 'draw')], value='text',
+        tooltips=['Type or paste a SMILES (or an XYZ block).',
+                  'Draw it in Ketcher. Back to SMILES puts the drawing into the '
+                  'box as a SMILES; an unchanged drawing leaves the box as typed.'],
+        style={'button_width': '88px'},
+        layout=widgets.Layout(width='auto', margin='0 0 0 12px'),
+    )
+    submit_input_mode.add_class('delfin-input-mode')
     submit_draw_frame.add_class('submit-ketcher-frame')
     # Also stamped with this editor's scope further down, once it has one:
     # both tabs put their drawing frame outside the scope container, so the
@@ -22297,9 +22270,13 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         # element to draw with.
         drawn = bool(submit_draw_open_btn.value)
         ready = _ketcher.is_installed()
+        by_toggle = bool(state.get('draw_by_toggle'))
         submit_draw_frame.layout.display = '' if (drawn and ready) else 'none'
-        submit_draw_get_btn.layout.display = '' if (drawn and ready) else 'none'
+        submit_draw_get_btn.layout.display = (
+            '' if (drawn and ready and not by_toggle) else 'none')
         submit_draw_update_btn.layout.display = '' if (drawn and ready) else 'none'
+        if by_toggle:
+            submit_draw_open_btn.layout.display = 'none'
 
     #: Keep the pane where it is while the editor loads.
     #:
@@ -22526,26 +22503,66 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             "})();"
         )
 
+    def _drawing_first(then):
+        """In Draw mode a build reads the drawing into the box first.
+
+        Convert, MANTA, rxembed and the other builders read the input box;
+        with Ketcher in the box's place the person drew in Ketcher, so the
+        drawing is fetched first and *then* runs once it is in the box --
+        rather than asking the person to switch back to SMILES before every
+        build. Returns True when the build was deferred this way.
+        """
+        if state.pop('drawing_just_read', False):
+            return False
+        if not (state.get('draw_by_toggle') and submit_input_mode.value == 'draw'
+                and submit_draw_open_btn.value and _ketcher.is_installed()):
+            return False
+
+        def _after():
+            state['drawing_just_read'] = True
+            try:
+                then()
+            finally:
+                state.pop('drawing_just_read', None)
+
+        state['after_drawing'] = _after
+        on_submit_draw_get()
+        return True
+
     def on_submit_draw_sync(change):
-        """What the editor handed back."""
+        """What the editor handed back; then the build that waited for it."""
         if change.get('name') != 'value':
             return
         raw = submit_draw_sync.value or ''
         if '\n' not in raw:
             return
+        then = state.pop('after_drawing', None)
+        if _read_drawing_back(raw.split('\n', 1)[1]) and then is not None:
+            then()
+
+    def _read_drawing_back(molfile):
+        """Put what the editor handed back into the box. True when the box
+        then holds the drawing (written, or kept because it is unchanged)."""
         _end_round_trip('draw_get')
-        molfile = raw.split('\n', 1)[1]
         if molfile.startswith('!'):
             trouble = molfile[1:]
             _set_mol_status(
                 'The editor is not open yet, so there is nothing to read.'
                 if trouble == 'no-editor' else
                 f'The drawing could not be read: {trouble}')
-            return
+            return False
         outcome = _ketcher.smiles_from_drawing(molfile)
+        loaded = state.get('draw_loaded_from')
         if not outcome['ok']:
             _set_mol_status(outcome['status'])
-            return
+            return False
+        if loaded is not None and _same_smiles(loaded, outcome['smiles']):
+            # Back to Text without a change: the box keeps what was typed --
+            # a SMILES with dative arrows does not survive a round trip
+            # through the editor letter for letter, and nothing was drawn.
+            _set_mol_status('The drawing is the same molecule as the input, '
+                            'so the input keeps what was typed.')
+            return True
         # Kept with the SMILES it produced, so that submitting can put the
         # drawing beside the job -- and can tell whether the drawing is still
         # what is being submitted, rather than one from an hour ago.
@@ -22561,17 +22578,21 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             # coordinates out of it. Said here rather than found out by
             # pressing Convert and reading whatever it makes of "A.B>>C".
             write_input(outcome['smiles'])
+            state['draw_loaded_from'] = outcome['smiles']
             _set_mol_status(f'Drawn: {outcome["smiles"]}',
                             'A reaction, in the input box. Convert builds one '
                             'structure, not a reaction, so it has nothing to '
                             'do with this one.')
-            return
+            return False
         # Into the box the rest of the tab reads, so Convert, Build and every
         # other button downstream sees it exactly as a typed SMILES.
         write_input(outcome['smiles'])
+        # What the canvas now shows is what the box holds.
+        state['draw_loaded_from'] = outcome['smiles']
         _set_mol_status(f'Drawn: {outcome["smiles"]}',
                         'It is in the input box -- Convert turns it into '
                         'coordinates.')
+        return True
 
     # -- keeping it, and opening it again -------------------------------
     def _draw_calc_dir():
@@ -22653,7 +22674,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                         f'It is in {_ketcher.DRAWINGS_FOLDER}, beside the '
                         'calculations, and the Calculations tab opens it.')
 
-    def open_drawing(text, name=''):
+    def open_drawing(text, name='', *, ask=True):
         """Put a drawing into this editor, whatever format it is written in.
 
         Named without the submit_ prefix on purpose: it is a way in for other
@@ -22677,10 +22698,52 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         # One script. run_js clears its output before displaying the next, so
         # the focus binding travels with the drawing rather than after it.
         _run_manip_js(_draw_wiring()
-                      + _ketcher.load_js(_draw_frame_selector(), body))
+                      + _ketcher.load_js(_draw_frame_selector(), body, ask=ask))
         _set_mol_status(f'{name or "The drawing"} is in the editor.')
         return True
 
+    def on_submit_input_mode(change):
+        """Draw: Ketcher takes the input's place, with the SMILES in it.
+        Text: the drawing comes back into the box, and the box comes back.
+        Batch, where a tab offers it: the drawing comes back into the box
+        as for Text, and the box gives way to the tab's list."""
+        if change.get('name') != 'value':
+            return
+        if change['new'] == 'draw':
+            typed = (read_input() or '').strip()
+            cleaned, kind = (_input_processing().clean_input_data(typed)
+                             if typed else ('', ''))
+            coords_widget.layout.display = 'none'
+            if kind == 'smiles' and _ketcher.is_installed():
+                drawn = state.get('drawn') or {}
+                if (cleaned == state.get('draw_loaded_from')
+                        and submit_draw_frame.value):
+                    # The box holds what the canvas holds: show the drawing
+                    # as it was drawn, not a fresh layout of its SMILES.
+                    submit_draw_open_btn.value = True
+                elif drawn.get('ket') and _same_smiles(drawn.get('smiles', ''), cleaned):
+                    # The canvas was replaced meanwhile, but this molecule was
+                    # drawn here: its drawing comes back, layout and all.
+                    open_drawing(drawn['ket'], 'The drawing', ask=False)
+                else:
+                    open_drawing(cleaned, 'The SMILES from the input box', ask=False)
+                state['draw_loaded_from'] = cleaned
+            else:
+                state.pop('draw_loaded_from', None)
+                submit_draw_open_btn.value = True
+                if kind == 'xyz':
+                    _set_mol_status('An XYZ block cannot be drawn; the editor '
+                                    'opens empty and the coordinates stay '
+                                    'unless something is drawn.')
+            return
+        if submit_draw_open_btn.value and _ketcher.is_installed():
+            on_submit_draw_get()
+        submit_draw_open_btn.value = False
+        # Batch (a tab that offers it puts its list where the box was) keeps
+        # the box out of sight; SMILES brings it back.
+        coords_widget.layout.display = 'none' if change['new'] == 'batch' else ''
+
+    submit_input_mode.observe(on_submit_input_mode, names='value')
     submit_draw_file_sync.observe(on_submit_draw_file_sync, names='value')
     submit_draw_open_btn.observe(on_submit_draw_open, names='value')
     submit_draw_get_btn.on_click(on_submit_draw_get)

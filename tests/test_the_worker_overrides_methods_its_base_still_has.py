@@ -35,8 +35,8 @@ AGENT_OWN = {
 }
 BROKER_OVERRIDES = {"_audit_dialog", "_enqueue", "_wait", "abort_all", "reset_abort",
                     "resolve", "take"}
-BROKER_OWN = {"_announce_resolved", "_apply", "_suggestion", "_waiting_changed", "answer",
-              "close", "describe", "pending", "request_id"}
+BROKER_OWN = {"_announce_resolved", "_apply", "_is_outward", "_suggestion", "_waiting_changed",
+              "answer", "close", "describe", "pending", "request_id"}
 
 PAIRS = [
     pytest.param(worker._agent_class, TerminalAgent, AGENT_OVERRIDES, AGENT_OWN, id="agent"),

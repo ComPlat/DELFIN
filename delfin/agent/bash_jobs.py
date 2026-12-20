@@ -88,6 +88,7 @@ from delfin.agent import proc_identity
 from delfin.agent import process_budget
 from delfin.agent import safe_git
 from delfin.agent import untrusted
+from delfin.agent.state_file import write_json_atomic
 
 
 _DEFAULT_BG_TIMEOUT_S = 24 * 3600    # 24 h hard cap
@@ -621,27 +622,16 @@ def _release_lease(lease) -> None:
 
 
 def _atomic_write_json(path: Path, data: dict) -> None:
-    """Write JSON atomically (temp file + ``os.replace``).
+    """Write JSON atomically, through the one implementation of the pattern.
 
-    Same crash-safe pattern as ``memory_store._atomic_write``: a reader
-    racing the writer (dashboard vs. watchdog thread vs. a second CLI
-    session) must never observe an empty or torn registry file. Atomic
-    against a READER; ``cross_process_lock`` is what makes a read-modify-
-    write cycle atomic against another WRITER."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
-    tmp = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, indent=2, ensure_ascii=False)
-        os.replace(tmp, path)
-    finally:
-        if tmp.exists():
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
+    Kept as a named function because ``subagents`` imports it, but the
+    mechanism -- a temporary file, then ``os.replace`` -- now lives only in
+    ``state_file.write_json_atomic``; this is the call with the arguments
+    that reproduce what this registry wrote before (indent 2, UTF-8 kept
+    as-is). Atomic against a READER; ``cross_process_lock`` is what makes a
+    read-modify-write cycle atomic against another WRITER.
+    """
+    write_json_atomic(path, data, indent=2)
 
 
 def _load_registry_file(workspace: str | Path) -> dict:

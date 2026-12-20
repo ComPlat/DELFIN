@@ -218,11 +218,15 @@ def test_a_source_fetching_a_host_other_than_the_one_it_declared_is_refused(monk
 
 
 def test_the_local_documentation_is_not_refused(monkeypatch):
-    """``file://`` is not a host that can be declared, and DELFIN's own docs
-    must keep answering with the network refused entirely."""
+    """DELFIN's own docs name a file in the checkout, never a host to fetch,
+    and must keep answering with the network refused entirely.
+
+    The link is relative (``docs:delfin/<path>``) and not ``file:///home/...``:
+    it goes to the model, so an absolute path published the account name of
+    whoever runs DELFIN (measured 2026-12-06)."""
     hits = ss.local_docs_search("CONTROL key for the number of cores")
     assert hits, "the local checkout documents this"
-    assert all(h["url"].startswith("file://") for h in hits), hits
+    assert all(h["url"].startswith("docs:delfin/") for h in hits), hits
 
 
 def test_an_undeclared_redirect_target_is_refused(monkeypatch):

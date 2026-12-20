@@ -303,9 +303,13 @@ def preview_line(record: dict, width: int = 80) -> str:
     """One line saying what a pending request is about (Phase 3).
 
     The subject is the command, else the path, else the question of a
-    choice request -- the three things an operator decides on. Clipped
-    to *width* with an ellipsis so a long command cannot push the rest
-    of the listing off the pane.
+    choice request -- the three things an operator decides on. It is ONE
+    row of the approval renderer (``cli_approve.command_row``): masked,
+    every character that is not visibly itself named, a line break
+    spelled ``\\n``, and cut to *width* with a count. It folded every
+    line into the first with ``" ".join(split())``, so ``true`` + LF +
+    ``git stash pop`` listed as the one command ``true git stash pop``,
+    and a CR as a space.
     """
     subject = str(record.get("command") or "").strip()
     if not subject:
@@ -316,10 +320,8 @@ def preview_line(record: dict, width: int = 80) -> str:
             subject = str(payload.get("question") or "").strip()
     if not subject:
         subject = str(record.get("preview") or "").strip()
-    subject = " ".join(subject.split())
-    if len(subject) > width:
-        subject = subject[:max(0, width - 1)] + "…"
-    return subject
+    from .cli_approve import command_row
+    return command_row(subject, width=width)
 
 
 def render_question(record: dict) -> str:

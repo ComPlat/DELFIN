@@ -71,8 +71,49 @@ def test_code_line_survives_a_restart(tmp_path, monkeypatch):
     assert rid in line, line
 
 
-def test_line_still_withheld_for_an_agent_session_process():
-    # No widening: where the code is deliberately shown nowhere (a process
-    # an agent session started, file_confirm.show_code_on_terminal), the
-    # dialog line must not appear either.
-    pass
+def test_line_still_withheld_for_an_agent_session_process(tmp_path, monkeypatch,
+                                                          capsys):
+    """No widening: a process an agent session started shows the code nowhere.
+
+    The body of this test used to be ``pass`` -- a skip in everything but
+    name, and the one place the "shown nowhere" rule could have been lost
+    without a run noticing. It now drives the rule through the layer that
+    holds it, ``file_confirm.show_code_on_terminal``, in both directions:
+
+    * marker set -> nothing on the terminal, no durable code file, and a
+      stderr note that names the request but never the code;
+    * marker unset -> the same call DOES put the code on the terminal, which
+      is the control: without it an assertion of "nothing" would pass in a
+      build whose human channel was broken outright.
+    """
+    from delfin.agent import file_confirm
+    from delfin.agent.approval_guard import ENV_MARKER
+
+    home = _redirect_codes_dir(tmp_path, monkeypatch)
+    tty = tmp_path / "tty.txt"
+    monkeypatch.setattr(file_confirm, "_TTY", str(tty))
+
+    rid = "1792774523-agent0"
+    code = "ABCDEF"
+    monkeypatch.setenv(ENV_MARKER, "4242")
+    file_confirm.show_code_on_terminal(rid, code)
+
+    shown = tty.read_text(encoding="utf-8") if tty.exists() else ""
+    assert shown == "", f"the code reached the terminal: {shown!r}"
+    codes = home / ".delfin" / "approval_codes"
+    assert not codes.exists() or not list(codes.iterdir()), (
+        "a code file was written for a process an agent session started")
+    note = capsys.readouterr().err
+    assert rid in note, note
+    assert code not in note and "ABC-DEF" not in note, (
+        f"the code was written to stderr: {note!r}")
+    assert "agent session" in note, note
+
+    # Control: the same call with the marker absent DOES show the code, so
+    # the assertions above measure the rule and not a dead channel.
+    monkeypatch.delenv(ENV_MARKER)
+    tty.unlink(missing_ok=True)
+    file_confirm.show_code_on_terminal(rid, code)
+    shown = tty.read_text(encoding="utf-8") if tty.exists() else ""
+    assert code in shown or "ABC-DEF" in shown, (
+        f"the control case showed the code nowhere: {shown!r}")
