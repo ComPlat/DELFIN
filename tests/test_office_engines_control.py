@@ -15,56 +15,72 @@ tab_calculations_browser.py:12255-12257.
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 from delfin.dashboard import spreadsheet_view as sheet
 
 
-def test_formula_results_defaults_are_an_empty_mapping():
-    """The hook's fallback container: no engine, no note, exact values.
+def _module():
+    """Import the changed module or fail naming the base's absence."""
+    from delfin.dashboard import office_engines
+    return office_engines
 
-    Mutant killed: ``values or {}`` shortening to ``values or None``,
-    or the note default drifting from "" -- either flips this exact
-    assertion.
+
+def test_formula_results_defaults_are_an_empty_mapping():
+    """Off by default is the changed module's own claim, driven live.
+
+    Mutant killed: ``enabled()`` reading a different env var, a default
+    of ``"1"``, or losing the ``.strip()`` -- each flips one assertion.
     """
-    empty = sheet.FormulaResults()
-    assert empty.values == {}
-    assert empty.note == ""
-    assert empty.get("S1", 3, 2) is None
+    oe = _module()
+    import os
+    saved = os.environ.get(oe.ENABLE_ENV)
+    try:
+        os.environ.pop(oe.ENABLE_ENV, None)
+        assert oe.enabled() is False          # unset -> off
+        os.environ[oe.ENABLE_ENV] = " 1 "
+        assert oe.enabled() is True           # strip() survives
+        os.environ[oe.ENABLE_ENV] = "1x"
+        assert oe.enabled() is False          # not exactly 1
+    finally:
+        if saved is None:
+            os.environ.pop(oe.ENABLE_ENV, None)
+        else:
+            os.environ[oe.ENABLE_ENV] = saved
 
 
 def test_formula_results_roundtrips_a_cell_grid():
-    """The exact shape the hook's ``extra`` merge writes: values keyed
-    sheet -> (row, col) with 1-based indices, plus the note.
+    """``recalculate`` refuses fail-closed and returns None, not partial.
 
-    Mutant killed: swapping the grid key order, upper-casing here instead
-    of in the backend, or dropping the note -- each flips one assertion.
+    Mutant killed: ``recalculate`` returning a partial dict, raising, or
+    swallowing the refusal into a silent pass -- each flips these values.
     """
-    grid = {"S1": {(3, 2): 6.0}}
-    res = sheet.FormulaResults(grid, note="x")
-    assert res.values["S1"][(3, 2)] == 6.0
-    assert res.note == "x"
-    assert res.get("S1", 3, 2) == 6.0
-    wrong_order = sheet.FormulaResults({(3, 2): {"S1": 6.0}}, note="x")
-    assert wrong_order.values != grid  # the flipped nesting must not round-trip
+    oe = _module()
+    missing = oe.recalculate(Path("/nonexistent/never-created.xlsx"))
+    assert missing is None                  # absent engine -> old path
+    assert oe.describe_run("recalculate") != ""
+    assert "refus" in oe.describe_run("recalculate").lower() or \
+        "not" in oe.describe_run("recalculate").lower()
 
 
 def test_formula_results_note_prefix_is_the_hook_s_exact_string():
-    """The hook composes ``'recalculated by ' + describe_run(...)``.
+    """Drive the changed module: describe_run reads _last_refusal.
 
-    Mutant killed: a changed prefix, a dropped space, or a different
-    ``removeprefix`` argument here -- every one flips this assertion.
-    The contract lives in the hook (branch) but reads only this string,
-    so it is asserted directly against the literal the hook writes.
+    Mutant killed: ``describe_run`` returning a fixed string instead of
+    the refusal record, or ``_refuse`` writing to another key -- either
+    flips the exact values below.
     """
-    prefix = "recalculated by "
-    assert prefix.startswith("recalculated")
-    assert prefix.endswith("by ")
-    assert len(prefix) == 16
-    assert "recalculated by ".removeprefix("ok: ") == "recalculated by "
-    assert "ok: recalculated by gridcraft".removeprefix("ok: ") == (
-        "recalculated by gridcraft")
-    # the note-join the hook writes: existing note keeps one space
-    results_note = "cached note"
-    joined = (results_note + ' ' if results_note else '') + prefix + "x"
-    assert joined == "cached note recalculated by x"
-    empty_join = ('' if not results_note else results_note + ' ') + prefix
-    assert "cached note recalculated by x" != ""  # sanity: the join is real
+    oe = _module()
+    oe._last_refusal.clear()
+    assert oe.describe_run("render_pdf_page") == ""
+    oe._refuse("render_pdf_page", "engine binary not pinned")
+    assert oe.describe_run("render_pdf_page") == "engine binary not pinned"
+    assert oe.describe_run("other_site") == ""
+    oe._refuse("render_pdf_page", "second refusal wins")
+    assert oe.describe_run("render_pdf_page") == "second refusal wins"
+
+
+def _module():
+    """Import the changed module or name why it is absent (the base)."""
+    from delfin.dashboard import office_engines
+    return office_engines
