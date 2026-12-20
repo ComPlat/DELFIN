@@ -3,8 +3,8 @@
 What the WEDDELL CHECK button under the MANTA row does, as functions a test
 can call: pick what is judged (the structure on screen, and the ensemble the
 isomer stepper walks when it belongs to that structure), pick the SMILES
-(the one typed beside the button, else the one the structure was built from
-when it matches the structure), run the judge
+(the one the structure was built from when it matches the structure; the
+editor asks for one beside the button only when there is none), run the judge
 (:func:`delfin.common.weddell_judge.judge_xyz`, in a child process) and turn
 the answer into the HTML the panel shows; put the frames of an ensemble in
 order, most realistic first (SORT FRAMES).
@@ -21,11 +21,15 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from delfin.common import weddell_judge as _wj
 
-#: The scope dropdown: the frame on screen, or every frame of the ensemble.
-SCOPES: Tuple[Tuple[str, str], ...] = (("Shown frame", "shown"), ("All frames", "all"))
-#: The judge-configuration dropdown.
-CONFIG_CHOICES: Tuple[Tuple[str, str], ...] = (("Default", "default"),
-                                               ("Paper 2026", "paper_2026"))
+#: The judge configuration the dashboard always runs: the best one DELFIN ships,
+#: named in ONE place (delfin.common.weddell_judge.best_config), so a better
+#: judge reaches the CHECK and SORT buttons without anything here changing.
+JUDGE_CONFIG = "best"
+#: How the panel names a configuration (the last, small line).
+_CONFIG_WORDS = {"default": "as installed",
+                 "paper_2026": "the settings validated in the MANTA/WEDDELL paper",
+                 "best_2026_12": "the settings validated in the MANTA/WEDDELL paper "
+                                 "and the checks measured better since"}
 
 
 def _symbols_of(xyz_text: str) -> List[str]:
@@ -54,6 +58,32 @@ def ensemble_text(shown_xyz: str, isomers: Sequence[Sequence[Any]]) -> Optional[
     if not first or _symbols_of(shown_xyz) != first:
         return None
     return "\n".join(blocks) + "\n"
+
+
+def _rounded_rows(xyz_text: str) -> List[Tuple[str, float, float, float]]:
+    frames = _wj.xyz_frames(xyz_text)
+    if not frames:
+        return []
+    out = []
+    for row in frames[0][1]:
+        sym, x, y, z = row.split()[:4]
+        out.append((sym, round(float(x), 3), round(float(y), 3), round(float(z), 3)))
+    return out
+
+
+def shown_index(shown_xyz: str, isomers: Sequence[Sequence[Any]]) -> Optional[int]:
+    """Which of *isomers* is the structure on screen, or ``None``.
+
+    Compared by element and coordinates (to 0.001 A), so a header, a comment
+    or the spacing of the columns does not matter.
+    """
+    shown = _rounded_rows(shown_xyz)
+    if not shown:
+        return None
+    for k, item in enumerate(isomers or ()):
+        if _rounded_rows(str(item[0])) == shown:
+            return k
+    return None
 
 
 def _heavy_formula_of_smiles(smiles: str) -> Optional[Counter]:
@@ -101,18 +131,47 @@ def choose_smiles(typed: str, built_from: Optional[str],
     return None, notes
 
 
+def own_frames_text(shown_xyz: str) -> Optional[str]:
+    """The text itself as an ensemble when it holds more than one frame, else ``None``.
+
+    A multi-frame xyz file pasted or loaded into the box (a trajectory, a
+    conformer set, a builder's output) is judged frame by frame, like the
+    ensemble of the isomer stepper.
+    """
+    frames = _wj.xyz_frames(shown_xyz)
+    if len(frames) < 2:
+        return None
+    return "".join(f"{len(rows)}\n{comment}\n" + "\n".join(rows) + "\n"
+                   for comment, rows in frames)
+
+
+#: Said when the structure is judged without a SMILES.
+NO_SMILES_NOTE = ("judged on the geometry alone: no SMILES of this structure is known. "
+                  "The checks that need its bonds as written (bonds missing or added, "
+                  "stereo, metal-donor bonds lost) and the isomer count of an ensemble "
+                  "need one: type it beside WEDDELL CHECK.")
+
+
 def run_check(shown_xyz: str, *, isomers: Sequence[Sequence[Any]] = (),
               typed_smiles: str = "", built_from: Optional[str] = None,
-              scope: str = "shown", config: str = "default",
+              scope: str = "shown", config: str = JUDGE_CONFIG,
               timeout: Optional[float] = _wj.DEFAULT_TIMEOUT) -> Dict[str, Any]:
     """The whole check, widget-free: ``{smiles, notes, full, coverage}``.
 
     ``full`` is the judge record of the shown frame (*scope* ``shown``) or of
     every frame of the ensemble (``all``); ``coverage`` is the isomer axis of
-    the ensemble when there is one and a SMILES is known, else ``None``.
+    the ensemble when there is one and a SMILES is known, else ``None``. The
+    ensemble is the stepper's (*isomers*) when it belongs to the structure on
+    screen, else the frames of the text itself when it holds more than one --
+    those are always all judged. *config* ``best`` is the best judge
+    configuration DELFIN ships (``weddell_judge.best_config``).
     """
     smiles, notes = choose_smiles(typed_smiles, built_from, shown_xyz)
     ensemble = ensemble_text(shown_xyz, isomers)
+    if ensemble is None:
+        ensemble = own_frames_text(shown_xyz)
+        if ensemble is not None:
+            scope = "all"
     if scope == "all" and ensemble:
         full = _wj.judge_xyz(ensemble, smiles, mode="full", config=config,
                              frames="all", timeout=timeout)
@@ -123,9 +182,11 @@ def run_check(shown_xyz: str, *, isomers: Sequence[Sequence[Any]] = (),
     if ensemble and smiles:
         coverage = _wj.judge_xyz(ensemble, smiles, mode="coverage", config=config,
                                  timeout=timeout)
-    elif ensemble:
-        notes.append("no SMILES: the isomer count of the ensemble (built vs. "
-                     "Polya) needs one")
+    if not smiles:
+        # One plain sentence instead of the judge's own notes about it.
+        full = dict(full, notes=[n for n in (full.get("notes") or [])
+                                 if not str(n).startswith("no SMILES given")])
+        notes.append(NO_SMILES_NOTE)
     return {"smiles": smiles, "notes": notes, "full": full, "coverage": coverage}
 
 
@@ -258,6 +319,19 @@ _PLAIN = {
     "xh_collision": "Hydrogen too close to another atom",
     "xh_orphan": "Hydrogen bound to nothing",
     "pyramidal_sp2": "Flat (sp2) atom is pyramidal",
+    # what the best judge configuration adds most often (a survey of the shipped examples)
+    "linkage_mode_realized": "Ligand that can bind two ways: bound through this atom",
+    "donor_local_geom_linear": "Donor atom linear at the metal (should be bent)",
+    "mddir_donor_linearized": "Donor atom linear at the metal",
+    "twocoord_linearized": "Two-coordinate atom forced linear",
+    "mddir_aromatic_face": "Ring donor not pointing at the metal",
+    "chelate_oop_mer": "Metal out of the plane of its donors",
+    "chelate_oop_planarset": "Metal out of the plane of its donors",
+    "cyclometal": "Chelate ring not closed at the metal",
+    "stereo_geom_flat_stereocenter": "Stereocentre flattened",
+    "xh-angle": "Angle at a hydrogen does not fit the atom's hybridisation",
+    "h-contact": "Hydrogen too close to a non-bonded atom",
+    "ml_asym_radial_outlier": "One metal-ligand bond much longer than the others",
 }
 
 
@@ -461,14 +535,22 @@ def _score_badge(frame: Dict[str, Any]) -> str:
             f"style='cursor:help;border-bottom:1px dotted #9ca3af'>{_esc(text)}</span>")
 
 
+#: The isomer-count verdicts of the judge, in words.
+_ISOMER_WORDS = {"complete": "complete",
+                 "INCOMPLETE-MANIFOLD": "incomplete: some are missing",
+                 "single-structure": "a single structure, nothing to count",
+                 "no-theory": "no count of the possible isomers for this case"}
+
+
 def _isomer_line(iso: Dict[str, Any]) -> str:
     if not iso:
         return ""
     if iso.get("error"):
         return f"isomer count: {_esc(iso['error'])}"
     built, theory = iso.get("n_built_distinct"), iso.get("n_theory")
+    verdict = iso.get("verdict")
     return (f"{_esc(built)} of {_esc(theory)} possible isomers built "
-            f"(<b>{_esc(iso.get('verdict'))}</b>) "
+            f"(<b>{_esc(_ISOMER_WORDS.get(verdict, verdict))}</b>) "
             f"<span class='wd-quiet'>Pólya count for {_esc(iso.get('metal'))}, "
             f"CN {_esc(iso.get('cn'))}; duplicates by {_esc(iso.get('dedup_method'))}; "
             f"gap {_esc(iso.get('gap'))}</span>")
@@ -484,8 +566,8 @@ def _frames_table(frames: Sequence[Dict[str, Any]], shown_index: Optional[int]) 
                f"<span style='color:#ef6c00'>{advisory} with points to check</span> · "
                f"<span style='color:#c62828'>{hard} with problems to fix</span>"
                + (f" · {broken} not judged" if broken else "") + "</div>"
-               "<div class='wd-quiet'>Most realistic first. Step through them with "
-               "the isomer arrows; the one on screen is highlighted.</div>")
+               "<div class='wd-quiet'>SORT FRAMES puts the most realistic first; "
+               "the one on screen is highlighted.</div>")
     rows = []
     for frame in frames[:TABLE_ROWS]:
         index = int(frame.get("index", 0))
@@ -563,5 +645,6 @@ def check_html(result: Dict[str, Any], *, scope_id: Optional[str] = None,
     smiles = result.get("smiles")
     parts.append(f"<div class='wd-quiet' style='margin-top:6px'>checked against SMILES "
                  f"{_esc(smiles) if smiles else '(none)'} · judge "
-                 f"{_esc(full.get('config'))}</div></div>")
+                 f"{_esc(_CONFIG_WORDS.get(full.get('config'), full.get('config')))}"
+                 "</div></div>")
     return "".join(parts)
