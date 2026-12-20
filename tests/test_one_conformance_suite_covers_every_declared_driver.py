@@ -45,8 +45,25 @@ from pathlib import Path
 import pytest
 
 from delfin.lab import manifest as _manifest
-from delfin.lab.drivers import declared as _declared
+
+# The single declaration is new on this branch. On the base the module does
+# not exist, and a module-level import kills COLLECTION there (pytest exit 4,
+# no run at all) instead of failing the tests that need it. Import lazily so
+# the suite always finishes: on the base the declaration tests fail red with
+# that reason, and the conformance cases over the base's own drivers still run.
+try:
+    from delfin.lab.drivers import declared as _declared
+except ImportError:
+    _declared = None
 from delfin.lab.drivers.base import Driver, DriverError
+
+
+def _require_declaration():
+    """Fail a test RED with its reason instead of dying in collection."""
+    if _declared is None:
+        pytest.fail("delfin.lab.drivers.declared does not exist on this tree: "
+                    "adding a driver is not one row here, so this suite has "
+                    "no declaration to walk (red on the base for that reason)")
 
 _TESTS = Path(__file__).resolve().parent
 if str(_TESTS) not in sys.path:
@@ -287,8 +304,10 @@ def _device_for(name: str):
     return device, BUILDERS[name]()
 
 
-#: The names the suite runs over, read from the single declaration.
-IMPLEMENTED_NAMES = _declared.implemented()
+#: The names the suite runs over, read from the single declaration. Empty on
+#: the base, where there is no declaration; the per-driver cases then cannot be
+#: parametrised, and test_the_single_declaration_exists reports the gap.
+IMPLEMENTED_NAMES = (_declared.implemented() if _declared is not None else ())
 
 #: Test function name -> the drivers it is parametrised over. Derived from the
 #: declaration, so every new driver lands in every case it can support, and
@@ -320,7 +339,10 @@ def pytest_generate_tests(metafunc):
     """
     case = metafunc.function.__name__
     if "driver_name" in metafunc.fixturenames and case in CASES:
-        metafunc.parametrize("driver_name", CASES[case])
+        # An empty case table (the base: no declaration) is not parametrised --
+        # pytest refuses an empty parameter set, which would be exit 4 again.
+        if CASES[case]:
+            metafunc.parametrize("driver_name", CASES[case])
     elif "driver_name" in metafunc.fixturenames:
         raise AssertionError(
             f"{case} takes driver_name but is not in CASES; every case that "
@@ -428,15 +450,61 @@ def test_a_driver_added_by_one_row_appears_in_all_three_views(monkeypatch):
 
 
 def test_a_planned_row_cannot_carry_a_module():
-    """A name with no code behind it must not be importable."""
+    """A name with no code behind it must not be importable.
+
+    Kills the drop-raise mutants of ``__post_init__``'s remaining checks:
+    an IMPLEMENTED row with no module/factory, and a planned row with one.
+    """
     with pytest.raises(ValueError):
         _declared.DriverDeclaration(name="ghost", status=_declared.PLANNED,
-                                    device_watchdog="no (planned)",
+                                device_watchdog="no (planned)",
                                     module=".simulator",
                                     factory="SimulatorDriver")
     with pytest.raises(ValueError):
         _declared.DriverDeclaration(name="ghost", status=_declared.IMPLEMENTED,
                                     device_watchdog="no (planned)")
+
+
+def test_the_registry_refuses_an_unknown_driver():
+    """``drivers.make`` refuses a name with no registry entry.
+
+    Kills the negate_condition mutant of ``make``'s guard
+    (delfin/lab/drivers/__init__.py:28, ``if factory is None``): if the guard
+    flips, ``None`` is accepted as a builder -- or a known driver refused --
+    and this test fails on the branch.
+    """
+    from delfin.lab import drivers as _pkg
+    with pytest.raises(DriverError, match="no driver"):
+        _pkg.make("bench_probe_never_declared")
+
+
+def test_a_planned_row_cannot_be_built():
+    """``build()`` refuses a planned row: no code behind the name.
+
+    Kills the drop-raise mutant of ``DriverDeclaration.build``
+    (delfin/lab/drivers/declared.py:64): without the check, ``build`` would
+    import ``None`` for a planned row -- or worse, construct it if a module
+    were ever named -- instead of refusing.
+    """
+    _require_declaration()
+    row = _declared.DriverDeclaration(name="ghost", status=_declared.PLANNED,
+                              device_watchdog="no (planned)")
+    with pytest.raises(ValueError, match="planned|not"):
+        row.build()
+
+
+def test_a_row_with_a_bad_status_is_refused():
+    """Status validation refuses anything but the two declared values.
+
+    Kills the drop-raise mutant of ``__post_init__``'s status check
+    (delfin/lab/drivers/declared.py:50): without it, "experimental" or any
+    free string becomes a row status and the manifest's split between
+    implemented and planned loses its meaning.
+    """
+    _require_declaration()
+    with pytest.raises(ValueError, match="status"):
+        _declared.DriverDeclaration(name="ghost2", status="experimental",
+                              device_watchdog="no")
 
 
 def test_a_planned_driver_is_refused_by_the_manifest():
