@@ -307,8 +307,9 @@ def jam_observations(now: float | None = None, root: Path | None = None,
                      limit_d: float | None = None) -> list[dict]:
     """Runs past the jam limit whose members never reached final.
 
-    A run's age is the newest write ANYWHERE under its directory: the
-    operator's rule was "if nothing has touched it in three weeks it is
+    A run's age is the newest write among the run's own top-level records
+    (member logs, state, events; not the observer's dot-files, which every
+    tick rewrites, and not the member worktrees): the operator's rule was "if nothing has touched it in three weeks it is
     jammed, not resting". The limit is ``agent.swarm.run_jam_max_d``
     (``weakness.run_age_limit_d``). The evidence key carries the age in
     whole days, so a rescan on the same day is a dup and a run still jammed
@@ -330,10 +331,14 @@ def jam_observations(now: float | None = None, root: Path | None = None,
         agents = st.get("agents") or {}
         if not agents:
             continue          # never started: nothing can be jammed
+        # The run's own top-level records only (member logs, state, events):
+        # the dot-files are the observer's cursor and locks, rewritten on
+        # every tick for every run, and the member worktrees below are full
+        # checkouts -- walking them stats tens of thousands of files per run.
         newest = 0.0
-        for p in d.rglob("*"):
+        for p in d.iterdir():
             try:
-                if p.is_file():
+                if p.is_file() and not p.name.startswith("."):
                     newest = max(newest, p.stat().st_mtime)
             except OSError:
                 continue

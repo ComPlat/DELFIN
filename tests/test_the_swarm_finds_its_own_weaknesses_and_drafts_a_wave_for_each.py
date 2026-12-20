@@ -260,6 +260,13 @@ def test_a_jammed_run_is_found_and_a_final_run_is_not(waves_root, capsys,
     for p in old.rglob("*"):
         os.utime(p, (stamp, stamp))
     os.utime(old, (stamp, stamp))
+    # The observer's cursor is rewritten on every tick for every run, and a
+    # member worktree may be touched by anything: neither is run activity.
+    (old / ".observed.json").write_text("{}")
+    (old / "arm1").mkdir()
+    (old / "arm1" / "touched.py").write_text("")
+    for p in (old / ".observed.json", old / "arm1" / "touched.py"):
+        os.utime(p, (NOW, NOW))
     done = waves_root / "donerun"
     done.mkdir()
     (done / "state.json").write_text(json.dumps(
