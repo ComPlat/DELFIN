@@ -93,6 +93,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from . import audit_snapshot
+from . import audit_ownership
 
 _LOG_LOCK = threading.Lock()
 
@@ -338,11 +339,10 @@ def _sign_line(line: str, key: Optional[bytes]) -> str:
     return line[:-1] + f', "mac": "{tag}"}}'
 
 
-def _audit_key() -> Optional[bytes]:
+def _audit_key(log_path: Optional[Path] = None) -> Optional[bytes]:
     try:
-        from . import trust_store
-        return trust_store.derived_key(_PURPOSE)
-    except Exception:  # fail-closed: None leaves the line unsigned, and verify then reports 'the account key is not available here: the signatures were not checked'
+        return audit_ownership.signing_key(log_path or _default_log_path(), _PURPOSE)
+    except Exception:  # fail-closed: None signs nothing
         return None
 
 
@@ -431,6 +431,7 @@ def _append_locked(path: Path, enriched: dict, link: Optional[str]
         rec.pop("prev", None)
         rec.pop("chain_break", None)
         rec.pop("mac", None)
+        rec.pop("kid", None)
         if head is not None:
             expected = prev if last is not None else None
             if head.get("last") != expected or head.get("size") != size:
@@ -438,8 +439,9 @@ def _append_locked(path: Path, enriched: dict, link: Optional[str]
                     "head_last": head.get("last"),
                     "head_size": head.get("size"), "found_size": size}
         rec["prev"] = prev
-        line = _sign_line(json.dumps(rec, ensure_ascii=False),
-                          _audit_key())
+        log_key = audit_ownership.signing_key(path, _PURPOSE)
+        audit_ownership.stamp_kid(rec, log_key)
+        line = _sign_line(json.dumps(rec, ensure_ascii=False), log_key)
         data = line.encode("utf-8") + b"\n"
         if size and os.pread(fd, 1, size - 1) != b"\n":
             data = b"\n" + data     # a torn line stays on its own line
@@ -510,6 +512,8 @@ def append(
     ``audit_write_failed`` security event.
     """
     path = Path(log_path or _default_log_path())
+    if note := audit_ownership.refused(path):
+        return _note_once((str(path), "refused"), note)
     now = _now()
     enriched = {"ts": _iso(now), **record}
     if session_id and not enriched.get("session_id"):
@@ -794,11 +798,7 @@ def _scan_snapshot(path: Path, snap: "audit_snapshot.Snapshot", *,
     rep: dict = {"path": str(path), "ok": True, "records": 0, "chained": 0,
                  "legacy": 0, "keyed": 0, "unkeyed": 0, "problems": [],
                  "notes": [], "verified_from": 0, "bytes_checked": 0}
-    try:
-        from . import trust_store
-        key = trust_store.derived_key(_PURPOSE, create=False)
-    except Exception:
-        key = None
+    key, rec_key = audit_ownership.verify_keys(path, _PURPOSE)
 
     base = 0                    # the offset the bytes read below start at
     base_lines = 0              # how many lines end before ``base``
@@ -897,12 +897,12 @@ def _scan_snapshot(path: Path, snap: "audit_snapshot.Snapshot", *,
             if m is None:
                 problem(i, "mac", "the signature is not the record's last "
                         "field: the line was rewritten")
-            elif key is not None and not hmac.compare_digest(
-                    hmac.new(key, raw[:m.start()] + b"}",
+            elif rec_key is not None and not hmac.compare_digest(
+                    hmac.new(rec_key, raw[:m.start()] + b"}",
                              hashlib.sha256).hexdigest(),
                     m.group(1).decode()):
-                problem(i, "mac", "the signature does not match: the record "
-                        "was changed by a process without the account key")
+                problem(i, audit_ownership.mac_problem_kind(rec, rec_key),
+                        audit_ownership.mac_problem_note(rec, rec_key))
         elif keyed_seen:
             rep["unkeyed"] += 1
             problem(i, "unkeyed", "a record without a signature after the "

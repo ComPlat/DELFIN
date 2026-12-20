@@ -38,7 +38,7 @@ def store(tmp_path, monkeypatch):
     monkeypatch.delenv(MARKER, raising=False)
     from delfin.agent import trust_store
     monkeypatch.setattr(trust_store, "store_dir",
-                        lambda: tmp_path / "trust_store")
+                        lambda: tmp_path / "state" / "trust_store")
     trust_store.forget_cached_keys()
     SE.clear()
     yield tmp_path / "trust_store"

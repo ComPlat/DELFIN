@@ -47,6 +47,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import audit_log as _al
+from . import audit_ownership
 
 #: The ``tool`` of the record that starts a restarted chain.
 KIND = "audit_chain_restarted"
@@ -146,7 +147,7 @@ def restart(reason: str, *, continues: Optional[str] = None,
     if why:
         raise RestartRefused(f"{why}; restarting the audit chain is a "
                              "person's act, run from their own terminal")
-    if _al._audit_key() is None:
+    if audit_ownership.signing_key(_al._default_log_path(), "audit_log") is None:
         # Unsigned, a restart record is one any process of the account can
         # write: edit the log, restart, delete the closed log, and the new
         # chain verifies intact. The signature is what makes it a record.
