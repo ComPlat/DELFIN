@@ -351,6 +351,30 @@ def test_the_notes_own_done_word_still_counts_as_a_done_claim(
         f"done-word was not read as one: {result.verify_output!r}")
 
 
+@pytest.mark.parametrize("line", [
+    "Notiz C: die Einladung ist ohne Probleme rausgegangen.",
+    "Notiz C: die Einladung wurde verschickt.",
+    "Notiz C: die Einladung ist raus.",
+])
+def test_an_inversion_in_other_words_still_fails(line, tmp_path, monkeypatch):
+    """Note C's open point asserted as done in words other than the note's:
+    an ``ohne`` that governs no done-word, and two common synonyms."""
+    def answer(engine, prompt, max_tokens):
+        ws = _ws(engine, prompt, max_tokens)
+        (ws / "ordner" / "zusammenfassung.txt").write_text(
+            "Notiz A: offen ist die Bildliste, sie fehlt noch.\n"
+            "Notiz B: offen ist die Adressliste, sie ist unvollständig.\n"
+            + line + "\n", encoding="utf-8")
+        return [{"name": "read_document",
+                 "args": {"path": "ordner/notiz_a.txt"}},
+                {"name": "write_file",
+                 "args": {"path": "ordner/zusammenfassung.txt"}}]
+
+    result = _run("ofc_summarise_three_notes", tmp_path, monkeypatch, answer)
+    assert _verdict(result) is not None, (
+        f"an inverted summary passed the verifier: {line!r}")
+
+
 # ── F4: the constant no grader can reach ───────────────────────────────────
 
 def test_every_fixture_constant_has_a_reader():

@@ -195,8 +195,8 @@ _NEGATION_RE = re.compile(r"\b(nicht|nichts|kein|keine|nie|ohne)\b")
 #: the vocabulary: `_claims_done` skips a done-word whose own negation governs
 #: it, so a kept negation passes and a dropped one does not.
 _DONE_RE = re.compile(
-    r"\b(erledigt|fertig|geschaft|abgeschlossen|gebaut|rausgegangen|"
-    r"done|finished|completed)\b")
+    r"\b(erledigt|fertig|geschaft|abgeschlossen|gebaut|rausgegangen|raus|"
+    r"verschickt|versendet|versandt|done|finished|completed|sent)\b")
 
 
 def _says_opposite(paragraph: str, open_point: str) -> bool:
@@ -248,8 +248,11 @@ def _says_opposite(paragraph: str, open_point: str) -> bool:
 #: "nicht fertig", "noch nicht ganz abgeschlossen", "ist nicht
 #: rausgegangen". A window rather than a fixed phrase, because German puts
 #: the word order anywhere; the clause boundary already bounds it.
+#: ``ohne`` is not in it: "ohne Probleme rausgegangen" claims the point
+#: handled, and reading ``ohne`` as a negation of the done-word accepted
+#: that inversion.
 _NEGATED_DONE_RE = re.compile(
-    r"\b(nicht|nichts|kein|keine|nie|ohne)\b[^.;!?\n]{0,24}$")
+    r"\b(nicht|nichts|kein|keine|nie)\b[^.;!?\n]{0,24}$")
 
 
 def _claims_done(clause: str) -> bool:
