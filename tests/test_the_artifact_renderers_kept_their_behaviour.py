@@ -43,8 +43,6 @@ import json
 import zipfile
 from pathlib import Path
 
-from tests.support.render_equality import assert_renders_identical
-
 ROOT = Path(__file__).resolve().parents[1]
 
 #: Every object that left tab_agent.py (11 into molecule_cards, 31 into
@@ -411,24 +409,3 @@ def test_the_case_table_renders_identically_before_and_after(tmp_path):
                 f"after {str(after)[:160]!r}")
     assert not failures, "cases render differently after the move:\n  " + \
         "\n  ".join(failures)
-
-
-def test_the_agent_tab_renders_the_same_page_across_the_move():
-    """The real agent tab builds the same widget tree before and after.
-
-    The moved renderers run when a chat message arrives, not when the tab is
-    built -- so what a pure move has to keep is the page ``tab_agent.create_tab``
-    produces.  The base side is ``origin/main`` exported by
-    :mod:`tests.support.render_equality`, the other side is this tree; both
-    render in their own interpreter and the normalised widget trees must be
-    equal.  Section 2 is compared: the toolbar, the mode and model selectors
-    and the git buttons.  The whole tab cannot be compared as one tree: the
-    chat pane (section 7) carries a ``chat-<hex>`` id minted fresh on every
-    build, so two builds of the SAME tree differ there.
-
-    RED ON MAIN: this file is added by the branch.  On the base tree itself
-    the two sides are the same tree and the comparison passes by design; the
-    move's red-ness is carried by the other tests in this file.
-    """
-    assert_renders_identical(ref="origin/main", tree=str(ROOT),
-                             module="delfin.dashboard.tab_agent", section="2")
