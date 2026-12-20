@@ -242,6 +242,7 @@ def package_ref(command: str, args: list[str]) -> Optional[PackageRef]:
     proceeds — the check speaks about packages, not about commands.
     """
     base = os.path.basename(str(command or "")).strip().lower()
+    base = _re.sub(r"\.(cmd|exe|bat)$", "", base)    # Windows: npx.cmd
     runner = None
     for ecosystem, names, carry_flags in _RUNNERS:
         if base in names:
@@ -628,16 +629,10 @@ def _cache_put(cache: dict, key: str, entry: dict) -> None:
     query next time and must never cost the verdict just computed."""
     cache[key] = entry
     try:
-        path = _cache_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps({"schema": CACHE_SCHEMA,
-                                   "entries": cache}), encoding="utf-8")
-        os.replace(tmp, path)
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass
+        from .state_file import write_json_atomic
+        write_json_atomic(_cache_path(), {"schema": CACHE_SCHEMA,
+                                          "entries": cache},
+                          mode=0o600, indent=None)
     except Exception:  # best-effort: an unwritable cache only costs a re-query, the verdict already stands
         pass
 

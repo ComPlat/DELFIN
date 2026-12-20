@@ -305,6 +305,8 @@ def test_the_off_switch_is_the_persons(home, npx, monkeypatch):
     ("uvx", ["--from", "mcp-server[extra]==0.9.1", "mcp-server"],
      "PyPI", "mcp-server", "0.9.1"),
     ("pipx", ["run", "mcp-server==0.9.1"], "PyPI", "mcp-server", "0.9.1"),
+    ("npx.cmd", ["-y", "pkg@1.0.0"], "npm", "pkg", "1.0.0"),
+    ("/usr/bin/uvx.exe", ["pkg@0.1.0"], "PyPI", "pkg", "0.1.0"),
 ])
 def test_the_package_the_launch_names_is_the_package_checked(
         command, args, eco, name, version):
