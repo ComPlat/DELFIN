@@ -54,7 +54,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from ..child_reap import reap as _reap_children, remember as _keep_child
-from . import gitrefs
+from . import gitrefs, landline
 from .person_holds import proof_held_in, waiting_on_a_stop  # noqa: F401
 
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -1893,6 +1893,10 @@ def resume(run: str, tid: str, note: str = "", *, fresh: bool = False,
             (run_dir(run) / f"{tid}.{_hold}").unlink()
         except FileNotFoundError:
             pass
+    # A finalled member is resumed only into a re-measurement: the mark moves
+    # aside (landline.park_final), so the next tick sees the member again and
+    # measures its newer head -- the operator's hand-rename, made automatic.
+    landline.park_final(run, tid)
     if via_queue:
         return _queue_resume(run, tid, note=note, fresh=fresh,
                              after_stop=after_stop, why="queued by its caller")
