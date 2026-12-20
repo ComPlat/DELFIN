@@ -82,12 +82,9 @@ _TURN_TIMEOUT_S = 1800.0
 
 _KINDS = ("issue", "pull_request", "review_request")
 
-#: Names a turn's environment must not carry: the provider keys and every
-#: ``*_TOKEN``/``*_SECRET``/``*_API_KEY`` DELFIN knows about. The list is the
-#: client's own (``scrub._SECRET_ENV_NAMES``/``_SECRET_ENV_MARKERS``), so
-#: a key added there is stripped here without this module being edited.
-_FALLBACK_MARKERS = ("_API_KEY", "_TOKEN", "_SECRET", "_PASSWORD",
-                     "_CREDENTIALS", "_PRIVATE_KEY")
+#: Names a turn's environment must not carry: every name spelt like a
+#: credential (``scrub.is_secret_env_name``, the one rule), so a spelling
+#: added there is stripped here without this module being edited.
 
 
 class ForgeError(RuntimeError):
@@ -230,14 +227,9 @@ def _refuse_write(argv: Sequence[str]) -> None:
 
 def _secret_env_name(name: str) -> bool:
     """True for a variable that must not reach a turn's environment."""
-    try:
-        from .scrub import _SECRET_ENV_MARKERS, _SECRET_ENV_NAMES
-        markers, names = _SECRET_ENV_MARKERS, _SECRET_ENV_NAMES
-    except Exception:  # the watcher must not depend on the client importing
-        markers, names = _FALLBACK_MARKERS, frozenset()
-    up = str(name).upper()
-    return (name in names or up.startswith(("GH_", "GITHUB_"))
-            or any(m in up for m in markers))
+    from .scrub import is_secret_env_name
+    return (str(name).upper().startswith(("GH_", "GITHUB_"))
+            or is_secret_env_name(name))
 
 
 def gh_config_dir() -> Path:

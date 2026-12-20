@@ -46,7 +46,7 @@ def fragment_fit_violations(syms: Sequence[str], P) -> List[Dict]:
         d = ref.feature_density(kind, key, value)
         return d is not None and d < DENSITY_MIN
 
-    for i, j in bd._geometric_bonds(syms, P):
+    for i, j in bd._geometric_bonds_frame(syms, P):
         if syms[i] == "H" or syms[j] == "H" or bd._is_metal(syms[i]) or bd._is_metal(syms[j]):
             continue
         adj[i].append(j); adj[j].append(i)

@@ -16,10 +16,11 @@ import threading
 import pytest
 
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 from delfin.agent import socket_guard as SG
 
 HELPER = str(__import__("pathlib").Path(A.__file__).with_name("landlock_exec.py"))
-needs = pytest.mark.skipif(not (A._landlock_functional() and SG.available()),
+needs = pytest.mark.skipif(not (shell_sandbox._landlock_functional() and SG.available()),
                            reason="needs Landlock and seccomp user notification")
 
 
@@ -160,10 +161,11 @@ def test_tcp_and_the_exit_code_are_untouched(scene):
 
 
 def test_the_locked_session_asks_for_the_strict_guard(tmp_path, monkeypatch):
-    monkeypatch.setattr(A, "_bwrap_functional", lambda: False)
-    monkeypatch.setattr(A, "_landlock_functional", lambda: True)
-    monkeypatch.setattr(A, "_process_cage_enabled", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_process_cage_enabled", lambda: False)
     monkeypatch.setattr(A, "_record_security_event", lambda *a, **k: None)
+    monkeypatch.setattr(shell_sandbox, "_record_security_event", lambda *a, **k: None)
     locked = A.KitToolPermissions(workspace=str(tmp_path), lock_workspace=True)
     argv = A._bash_isolation_argv("ls", tmp_path, locked)
     assert argv[argv.index("--strict") + 1] == "1"

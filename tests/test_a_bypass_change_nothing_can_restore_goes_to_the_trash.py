@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 from delfin.agent import api_client as A
-from delfin.agent import shell_changes, unrestorable as U
+from delfin.agent import shell_changes, trash_paths as TP, unrestorable as U
 
 BIG = b"x" * 400            # over the lowered per-file limit
 SMALL = b"y" * 40
@@ -58,9 +58,10 @@ def _git(ws, *args):
 def test_destroying_an_unrestorable_file_is_refused_with_the_trash(ws, cmd):
     why = U.refusal(cmd, ws, _perms(ws))
     assert why and "big.dat" in why
-    assert "mv " in why and ".delfin-trash" in why
+    assert "mv " in why and str(TP.day_dir(ws)) in why
     assert (ws / "big.dat").read_bytes() == BIG
-    assert (ws / ".delfin-trash").is_dir()
+    assert TP.day_dir(ws).is_dir()
+    assert sorted(p.name for p in ws.iterdir()) == ["big.dat", "small.txt"]
 
 
 @pytest.mark.parametrize("cmd", [
@@ -81,13 +82,16 @@ def test_a_file_git_holds_may_go(ws):
     assert U.refusal("rm big.dat", ws, _perms(ws))
 
 
-def test_the_trash_is_kept_out_of_git(ws):
+def test_the_trash_writes_nothing_into_the_repository(ws):
     _git(ws, "init", "-q")
-    U.refusal("rm big.dat", ws, _perms(ws))
-    exclude = (ws / ".git" / "info" / "exclude").read_text()
-    assert "/.delfin-trash/" in exclude.splitlines()
-    U.refusal("rm big.dat", ws, _perms(ws))
-    assert (ws / ".git" / "info" / "exclude").read_text().count("/.delfin-trash/") == 1
+    exclude = ws / ".git" / "info" / "exclude"
+    before = exclude.read_bytes() if exclude.exists() else None
+    assert U.refusal("rm big.dat", ws, _perms(ws))
+    assert (exclude.read_bytes() if exclude.exists() else None) == before
+    seen = subprocess.run(
+        ["git", "-C", str(ws), "status", "--porcelain", "--ignored",
+         "--untracked-files=all"], capture_output=True, text=True, check=True)
+    assert sorted(seen.stdout.split()) == ["??", "??", "big.dat", "small.txt"]
 
 
 def test_the_session_s_own_output_may_go(ws, monkeypatch):
@@ -120,11 +124,11 @@ def test_the_trash_protects_itself(ws):
     day = U.prepare_trash(ws)
     (ws / "big.dat").rename(day / "big.dat")
     assert U.refusal(f"rm {day}/big.dat", ws, _perms(ws))
-    assert U.refusal("rm -r .delfin-trash", ws, _perms(ws))
+    assert U.refusal(f"rm -r {TP.trash_dir(ws)}", ws, _perms(ws))
 
 
 def test_expired_trash_days_are_removed(ws):
-    trash = ws / ".delfin-trash"
+    trash = Path(TP.trash_dir(ws))
     old = (datetime.now(timezone.utc) - timedelta(days=U.TRASH_DAYS + 2)).strftime("%Y-%m-%d")
     (trash / old).mkdir(parents=True)
     (trash / old / "f").write_bytes(BIG)
@@ -133,20 +137,56 @@ def test_expired_trash_days_are_removed(ws):
     assert not (trash / old).exists() and (trash / "notes").exists()
 
 
+def test_an_in_workspace_trash_of_an_earlier_version_ages_out(ws):
+    """Not moved and not deleted early: its expired days go as they always
+    did, a file still within its days stays where its journal record names
+    it, and the directory goes once only DELFIN's own ignore file is left."""
+    old = ws / TP.LEGACY
+    stale = (datetime.now(timezone.utc)
+             - timedelta(days=U.TRASH_DAYS + 2)).strftime("%Y-%m-%d")
+    fresh = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    for sub, day in ((".undo", stale), (".undo", fresh), ("", stale)):
+        (old / sub / day / "cmd-1").mkdir(parents=True)
+        (old / sub / day / "cmd-1" / "f").write_bytes(BIG)
+    (old / ".layers").mkdir()
+    (old / ".gitignore").write_text("*\n")
+    kept = old / ".undo" / fresh / "cmd-1" / "f"
+    U.prepare_trash(ws)
+    assert kept.read_bytes() == BIG
+    assert not (old / ".undo" / stale).exists() and not (old / stale).exists()
+    assert U.refusal(f"rm {kept}", ws, _perms(ws))       # still a trash
+    (old / ".undo" / fresh / "cmd-1" / "f").unlink()
+    (old / ".undo" / fresh / "cmd-1").rmdir()
+    (old / ".undo" / fresh).rmdir()
+    U.prepare_trash(ws)
+    assert not old.exists()
+
+
+def test_an_in_workspace_trash_holding_a_file_of_the_persons_is_kept(ws):
+    old = ws / TP.LEGACY
+    (old / "notes").mkdir(parents=True)
+    (old / "notes" / "mine.txt").write_bytes(SMALL)
+    (old / ".gitignore").write_text("*\n")
+    U.prepare_trash(ws)
+    assert (old / "notes" / "mine.txt").read_bytes() == SMALL
+    assert (old / ".gitignore").exists()
+
+
 def test_the_bypass_gate_refuses_and_the_file_stays(ws, monkeypatch):
     monkeypatch.setenv("DELFIN_CLASSIFIER", "off")
     perms = _perms(ws)
     gate = A._DocToolExecutor()._gate_bash_call
     # A background command never runs over the workspace overlay.
+    trash = TP.trash_dir(ws)
     why = gate("bash_background", {"command": "rm big.dat"}, perms)
-    assert why and ".delfin-trash" in why
+    assert why and trash in why
     # A foreground one is refused unless the overlay holds the root: then
     # whatever it deletes goes to the trash on its own (overlay_workspace).
     why = gate("bash", {"command": "rm big.dat"}, perms)
     if A._overlay_covers(perms) is None:
-        assert why and ".delfin-trash" in why
+        assert why and trash in why
     else:
-        assert not why or ".delfin-trash" not in why
+        assert not why or trash not in why
     assert (ws / "big.dat").exists()
 
 

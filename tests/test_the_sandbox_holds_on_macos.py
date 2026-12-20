@@ -45,6 +45,7 @@ def scene(monkeypatch):
 
 
 def _scene(A, tmp_path, monkeypatch):
+    from delfin.agent import shell_sandbox
     home = tmp_path / "home"
     (home / ".ssh").mkdir(parents=True)
     (home / ".ssh" / "id_ed25519").write_text("PRIVATE-KEY-PROBE\n")
@@ -52,6 +53,7 @@ def _scene(A, tmp_path, monkeypatch):
     ws.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(A, "_record_security_event", lambda *a, **k: None)
+    monkeypatch.setattr(shell_sandbox, "_record_security_event", lambda *a, **k: None)
     yield A, tmp_path, home, ws
 
 
@@ -166,8 +168,9 @@ def test_an_attended_command_cannot_reach_a_session_door(scene, monkeypatch):
     the second socket moves INSIDE the workspace: the door stays shut,
     and the half of the promise that has to survive is pinned beside it.
     """
+    from delfin.agent import shell_sandbox
     A, tmp, home, ws = scene
-    monkeypatch.setattr(A, "_process_cage_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_process_cage_functional", lambda: False)
     monkeypatch.delenv(A._PROCESS_CAGE_ENV, raising=False)
     door_dir = tmp / "sessions"
     door_dir.mkdir()

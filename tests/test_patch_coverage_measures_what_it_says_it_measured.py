@@ -36,7 +36,7 @@ def test_a_change_with_no_python_line_is_not_called_measured(monkeypatch):
     diff = ("diff --git a/README.md b/README.md\n--- a/README.md\n"
             "+++ b/README.md\n@@ -0,0 +1 @@\n+text\n")
     monkeypatch.setattr(pc, "git_diff", lambda wt, base: diff)
-    block, why = pc.measure(Path("."), "origin/main")
+    block, why = pc.measure(Path("."), "origin/main", run="")
     assert pc.NOT_MEASURED in why, why
     assert "executed" not in block
 

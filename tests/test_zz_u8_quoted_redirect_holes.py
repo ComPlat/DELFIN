@@ -19,6 +19,11 @@ from delfin.agent.api_client import _bash_write_targets
     ("git config alias.z '!echo > out.txt'", "out.txt"),
     ("env git commit -m 'a > out.txt'", "out.txt"),
     ("git commit -m 'x => y' > out.txt", "out.txt"),
+    # A quoted -c value before the subcommand is a program git runs.
+    ("git -c core.editor='sh -c \"echo > out.txt\"' commit -m hi",
+     "out.txt"),
+    ("git -c alias.c='!echo > out.txt' commit -m hi", "out.txt"),
+    ("git -c user.name=t commit -m 'a > b' > out.txt", "out.txt"),
 ])
 def test_a_write_behind_quotes_is_still_named(cmd, target):
     assert any(target in t for t in _bash_write_targets(cmd)), cmd
@@ -30,6 +35,10 @@ def test_a_write_behind_quotes_is_still_named(cmd, target):
     'echo "a -> b"',
     'grep -E "a=>b" notes.txt',
     'git log --grep "x -> y"',
+    # git's global options come before the subcommand: still a message.
+    "git -c user.email=t@t -c user.name=t commit -m 'a > b'",
+    "git -c user.name=t commit --trailer 'Co-Authored-By: A <a@b.c>'",
+    "git -C . -c core.quotepath=off log --grep 'x > y'",
 ])
 def test_an_arrow_in_a_message_is_not_a_write(cmd):
     assert _bash_write_targets(cmd) == [], cmd

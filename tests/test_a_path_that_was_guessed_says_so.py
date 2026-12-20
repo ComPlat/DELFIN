@@ -125,6 +125,7 @@ class TestItReachesTheTool:
         was spelled would be a second answer to a different question --
         and it would confirm whether the file exists out there."""
         eng, perms = executor
+        perms.mode = "acceptEdits"   # bypass reads outside: bypass_scope
         home = tmp_path / "home" / "ka" / "ka_group" / "u12345"
         home.mkdir(parents=True)
         monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))

@@ -26,6 +26,7 @@ from pathlib import Path
 import pytest
 
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 from delfin.agent import caged_test_runners as ctr
 from delfin.agent.api_client import KitToolPermissions, _doc_executor
 
@@ -52,8 +53,8 @@ def ws(tmp_path, monkeypatch):
 def _cage(monkeypatch, kind: str) -> None:
     monkeypatch.setattr(A, "_bash_isolation_decision",
                         lambda perms, mode=None: (kind, "auto"))
-    monkeypatch.setattr(A, "_process_cage_enabled", lambda: kind == "bwrap")
-    monkeypatch.setattr(A, "_landlock_functional", lambda: kind == "bwrap")
+    monkeypatch.setattr(shell_sandbox, "_process_cage_enabled", lambda: kind == "bwrap")
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: kind == "bwrap")
 
 
 def _gate(ws: Path, cmd: str, cwd: str, mode: str = "default",

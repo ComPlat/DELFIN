@@ -867,6 +867,22 @@ def _each_test_starts_its_own_network_mode(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _each_test_starts_with_no_repository_mapping(monkeypatch):
+    """The land gate's per-repository settings (``agent.swarm.test_python_by_repo``
+    and ``test_env_by_repo``) are read from the person's settings file when
+    ``land`` is imported. Set there, every land test whose fake run names no
+    repository was refused (the resolver never falls back to the member's
+    worktree), so the suite depended on the host. CI sets neither; a test that
+    needs a mapping sets its own."""
+    import sys
+    land = sys.modules.get("delfin.agent.swarm.land")
+    if land is not None:
+        for key in ("test_python_by_repo", "test_env_by_repo"):
+            monkeypatch.setitem(land._S, key, {})
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _each_test_starts_with_no_failed_wrap(monkeypatch):
     """``api_client._BWRAP_RUNTIME_FAILURE`` withdraws the caged admission
     for the rest of a process once a wrap failed at run time; reset per
@@ -907,7 +923,9 @@ def _each_test_starts_with_no_failed_wrap(monkeypatch):
 #: test_a_report_once_marker_is_isolated.py asserts this list still
 #: covers what the package declares.
 _REPORT_ONCE_MARKERS: tuple[tuple[str, str], ...] = (
+    ("delfin.agent.attention", "_MESSENGER_CONFLICTS_SAID"),
     ("delfin.agent.api_client", "_OVERLAY_SAID"),
+    ("delfin.agent.api_client", "_OVERLAY_UNSAID"),
     ("delfin.agent.api_client", "_MCP_WITHHELD_REPORTED"),
     ("delfin.agent.api_client", "_SLOW_TEST_WS"),
     ("delfin.agent.api_client", "_ENDPOINT_TTFT_S"),
@@ -925,6 +943,7 @@ _REPORT_ONCE_MARKERS: tuple[tuple[str, str], ...] = (
     ("delfin.messenger.store", "_REFUSED_SEEN"),
     ("delfin.config", "_SEQUENCE_NOTES_GIVEN"),
     ("delfin.dashboard.gfn_optimize", "_AUTO_TRIED"),
+    ("delfin.dashboard.tool_install", "_PRESENT"),
 )
 
 
@@ -1999,12 +2018,23 @@ def _hypothesis_store_removed() -> None:
 
 
 def pytest_configure(config):
-    # Tests never run on a shared cluster login node (account suspension
-    # 2026-11-10, issue #640): `delfin-agent test-on-slurm` runs them on a
-    # compute node from a node-local copy.
-    from delfin.hpc_guard import on_login_node, refusal_text
-    if on_login_node():
-        pytest.exit(refusal_text("tests", "delfin-agent test-on-slurm"), returncode=2)
+    # On a shared cluster login node only a small run (account suspension
+    # 2026-11-10, issue #640; proportional since 16.12.): named test files,
+    # at most hpc_guard.LOGIN_TEST_FILES, no parallel workers, the slow
+    # tests left out unless -m says otherwise, one thread, lowest priority,
+    # a time cap and the load watcher. The whole suite runs on a compute
+    # node: `delfin-agent test-on-slurm`.
+    from delfin import hpc_guard
+    if hpc_guard.on_login_node():
+        # numprocesses: a -n from PYTEST_ADDOPTS is not in the invocation args.
+        why = hpc_guard.login_test_refusal(
+            config.invocation_params.args,
+            getattr(config.option, "numprocesses", None))
+        if why:
+            pytest.exit(why, returncode=2)
+        if not config.option.markexpr:
+            config.option.markexpr = "not slow"
+        hpc_guard.keep_a_test_run_small()
     config.addinivalue_line(
         "markers",
         "slow: heavy or order-dependent test, excluded from the fast CI gate",

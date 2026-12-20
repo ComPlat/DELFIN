@@ -260,7 +260,7 @@ ctx = create_dashboard(backend="auto")   # SLURM when available, else local
 
 | Tab | Purpose |
 |-----|---------|
-| **Submit Job** | SMILES/XYZ input, 3D preview and editor, converter choice (`QUICK`, `NORMAL`, `MANTA`, `ARCHITECTOR`, `MOLSIMPLIFY`, `MACE`), `BUILD COMPLEX`, `MANTA`, `ARCHITECTOR`, `MOLSIMPLIFY`, `MACE`, `SUBMIT FUKUI`, `SUBMIT ONLY GOAT`, `SUBMIT DELFIN + CO2`, `VALIDATE CONTROL` |
+| **Submit Job** | Four steps: the molecule (SMILES, Draw or Batch), its 3D structure (one method dropdown and `BUILD`, the WEDDELL check), `CONTROL.txt`, and the run (DELFIN workflow, global optimisation only, or Fukui indices, with PAL / MaxCore / time limit above `VALIDATE CONTROL` and `SUBMIT JOB`) |
 | **Recalc** | Edit an existing `CONTROL.txt` and resubmit; a smart recalc recomputes only what the edit changed |
 | **ORCA Builder** | Interactive ORCA input generation with geometry preview |
 | **TURBOMOLE Builder** | Turbomole define workflow (SLURM backends) |
@@ -458,7 +458,7 @@ rxembed, Molassembler and MetalloGen are installed like epic-MACE, each into an 
 
 epic-MACE (Chernyshov & Pidko, *J. Chem. Theory Comput.* 2024, 20, 2313; [EPiCs-group/epic-mace](https://github.com/EPiCs-group/epic-mace), GPL-3.0) needs Python 3.7 and RDKit 2020.09, so it is never installed beside DELFIN: `python -m delfin.installer --install epic-mace` (or `install.sh --only epic-mace`, or the Install button in Settings) builds an environment of its own with micromamba under `~/.delfin/ai_tools/.mamba_env/epic_mace` (from the pinned GitHub commit efb5778e, which adds hapto ligands and the TET/SPY/TBP/SAN geometries to the octahedron and square of the PyPI release), and DELFIN calls it there as an external program; `DELFIN_MACE_PYTHON` points it to another interpreter. The geometry follows from the number of donor sites (a hapto ligand is one site): OH for 6, SP + TET for 4, SPY + TBP for 5, SAN for two hapto ligands. Every stereomer (enantiomers kept) gets ten conformers; MACE has no random seed, so two builds can differ.
 
-In the Submit tab the same choice appears as the converter dropdown, next to `BUILD COMPLEX` (stepwise assembly using ORCA's `%DOCKER`, submitted as a job) and the `CONVERT SMILES`, `QUICK CONVERT SMILES` and `CONVERT SMILES + UFF` buttons of the structure editor.
+In the Submit tab the same choice is the Method dropdown of step 2 with its one `BUILD` button; on a login node the metal-complex constructors also offer to build in the submitted job (`smiles_converter`).
 
 For many SMILES at once -- a list of `ID;SMILES` lines, up to hundreds of thousands -- `delfin cluster` builds with MANTA, Architector, molSimplify, epic-MACE, rxembed, Molassembler or MetalloGen as a sharded, resumable Slurm array (or shard by shard on a workstation) and merges the result into one multi-frame xyz archive, with code and environment recorded for reproduction: see [docs/CONSTRUCTION_BATCH.md](docs/CONSTRUCTION_BATCH.md).
 
@@ -480,17 +480,34 @@ The ranked unit is a (frame, multiplicity) pair, not a frame. The `MANTA_*` bloc
 
 **What MANTA is for:** starting geometries, not production geometries. The output is a constructive geometry of roughly force-field quality — correct in topology and coordination, not xTB- or DFT-accurate.
 
-**GUPPY and MANTA.** GUPPY was the earlier name for MANTA plus the energy-rank-and-pick driver around it. `smiles_converter=MANTA` is the current spelling; `GUPPY` and the older bare `GUPPY=yes` are still read and mean the same thing, and every `MANTA_*` key falls back to its `GUPPY_*` predecessor, so CONTROL files written before the rename keep working. The driver module, its working directory and the `delfin-guppy` / `delfin-guppy-batch` commands still carry the GUPPY name.
+**GUPPY and MANTA.** GUPPY was the earlier name for MANTA plus the energy-rank-and-pick driver around it. `smiles_converter=MANTA` is the current spelling; `GUPPY` and the older bare `GUPPY=yes` are still read and mean the same thing, and every `MANTA_*` key falls back to its `GUPPY_*` predecessor, so CONTROL files written before the rename keep working. The sampling module behind `smiles_converter=MANTA` still carries the GUPPY name; the separate `delfin-guppy` / `delfin-guppy-batch` commands are gone.
 
 ### WEDDELL
 
 WEDDELL is DELFIN's structure judge, the instrument MANTA is measured with. Given a built structure or a whole isomer–conformer ensemble, it reports — localised, per atom — whether the geometry is chemically realistic and whether the ensemble is complete against the group-theoretic isomer count. Its reference-free checks and the COD-calibrated tables it ships need no crystal structures and no CSD licence; the crystal-anchored checks read reference structures that a licence holder extracts locally, and no crystal structure is distributed. `delfin weddell` (also `delfin-weddell`, `python -m delfin.weddell`) runs it. See [delfin/weddell/README.md](delfin/weddell/README.md).
 
+### Crystal tables
+
+MANTA, WEDDELL and the R2 ranking of an ensemble read tables measured on crystal structures. DELFIN ships them built from the open COD (CC0). A CSD licence holder can replace them with tables built from the CSD.
+
+**All such tables live in one folder:** `~/.delfin/crystal_tables/`, or any folder named by `DELFIN_CRYSTAL_TABLES_DIR`. It has three subfolders: `manta/`, `weddell/` and `ranking/`.
+
+**Which table a run reads:**
+- An individual variable (`DELFIN_FRAME_REALISM_TABLE`, `WEDDELL_CALIBRATION_DIR`, ...) wins over the folder.
+- Without a folder, DELFIN reads its shipped COD tables, exactly as before.
+
+**Commands:**
+- `delfin crystal-tables status` shows which tables are in use.
+- `delfin crystal-tables build --csd-export DIR --out DIR --source-label TEXT` builds a folder from your own CSD export, with a manifest.
+- `delfin crystal-tables verify DIR` checks a folder against the published checksums.
+- `delfin crystal-tables install DIR` verifies a folder and puts it in the default place.
+
+**Licence: CSD-derived tables are for CSD licence holders only and must never be published or committed.** `.gitignore` and the licence guard refuse crystal-tables folders. See [docs/crystal_tables.md](docs/crystal_tables.md).
+
 ### Conformer search and sampling
 
 - **CREST** — conformer-rotamer ensemble generation and sorting
 - **xTB-GOAT** — gradient-based global optimisation
-- **GUPPY sampling (MANTA ensemble + xTB ranking)** — the MANTA ensemble optimised in parallel with xTB and ranked by energy (`delfin-guppy`, `delfin-guppy-batch` for a batch of SMILES)
 
 ---
 
@@ -710,8 +727,6 @@ Excited-state dynamics has no subcommand of its own: set `ESD_modul=yes` in `CON
 | `delfin-voila` | Launch the dashboard as a standalone web app |
 | `delfin-agent` | The AI agent in the terminal (`chat`, `run`, `init`, `doctor`, `session`, `approvals`, `scheduler`, …) |
 | `delfin-manta` | MANTA: the isomer–conformer ensemble of a metal SMILES |
-| `delfin-guppy [input.txt]` | Multi-start sampling with repeated xTB optimisation and ranked trajectories (`--runs`, `--parallel-jobs`, `--pal`, `--refine`, `--screen`, `--max-isomers`, …) |
-| `delfin-guppy-batch` | The same over every SMILES in a batch file (`--row` for SLURM arrays) |
 | `delfin-build [input.txt]` | Build metal complexes stepwise from SMILES using ORCA's `%DOCKER` (`--goat`, `--no-ligand-goat`, `--dry-run`, …) |
 | `delfin-fukui` | Atomic Fukui indices from three ORCA single points |
 | `delfin-step` | Run one registered tool step (`--list`, `--describe`, `--slurm`) |
@@ -762,10 +777,12 @@ delfin/
   imag.py, cli_imag.py     # imaginary-frequency elimination
   co2/                     # CO2 coordinator
   analysis/                # results overview: per-stage tables, SMILES and exports
+  gibbs_profile/           # Gibbs free-energy profile from finished outputs (dG, span, selectivity)
 
   # ── Structure generation ──
   manta/                   # the coordination-structure engine (~120 modules)
   weddell/                 # the structure judge (WEDDELL): realism, completeness, crystal-anchored checks
+  crystaltables/           # the crystal-tables folder (MANTA, WEDDELL, ranking) and the COD ranking table
   cluster_bench/           # batch construction runs on a Slurm cluster
   cli_manta.py             # the delfin-manta CLI
   smiles_converter.py      # SMILES→3D entry points, orchestrates delfin.manta

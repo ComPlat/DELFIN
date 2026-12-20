@@ -24,6 +24,8 @@ import re
 from pathlib import Path
 from typing import Iterable, List, Optional
 
+from delfin.common.staged_paths import unmap_staged, without_job_id
+
 logger = logging.getLogger(__name__)
 
 OK_MARKER = "ORCA TERMINATED NORMALLY"
@@ -425,15 +427,61 @@ def _fingerprint_text(inp: Path) -> Optional[bytes]:
     except Exception:
         return None
     text = _RESOURCE_BLOCK.sub("", _RESOURCE_LINE.sub("", text))
+    # The staged tool paths normalise back to the trees they were staged from
+    # (delfin/common/staged_paths.py).  A staged tree is named after the job
+    # (delfin_xtb_env_9403825), so the raw text of an unchanged input differs
+    # between two jobs and every finished MLIP job was rerun once -- the
+    # fingerprint has to hold what the input asks for, not where this job's
+    # copy of it happened to live.  Unset map (a local run, a job that staged
+    # nothing): the text passes through unchanged.
+    text = unmap_staged_text(text)
     return text.encode("utf-8", errors="surrogateescape")
 
 
+def unmap_staged_text(text: str) -> str:
+    """``text`` with every staged tool path named back to its source tree.
+
+    Only the two path shapes the map is written for are touched -- the
+    ``ProgExt "..."`` argument and the ``--xtb-cmd`` token -- through the same
+    :func:`delfin.common.rewrite_inp_tool_paths.rewrite_line` the job script
+    uses in the forward direction.  Everything else in the input passes
+    through byte-identical, which matters because this text is hashed.
+    """
+    from delfin.common.rewrite_inp_tool_paths import unrewrite_text
+
+    return unrewrite_text(text)
+
+
 def _dependency_id(dep: Path, inp: Path) -> str:
-    """A dependency named relative to the job's input, so a job folder that moved keeps its fingerprint."""
+    """A dependency named relative to the job's input, so a job folder that moved keeps its fingerprint.
+
+    Three normalisations, all for one reason: what the fingerprint holds is
+    what the input asks for, not where this job's copy of it lived.
+
+    ``unmap_staged`` on the absolute path first -- a dependency that is a
+    staged tool tree has to name its source tree, and the staged name carries
+    this job's id.  Before ``relpath``, because that strips the absolute
+    prefix the map matches on.  ``relpath`` next, so a moved job folder keeps
+    its fingerprint.  ``without_job_id`` last, as a net for a dependency id
+    that is not a path at all: the input scanner also yields the Ext_Params
+    tail as a "file reference", and a staged path embedded in that string is
+    not at its start, so the map cannot see it.
+    """
+    dep_id = str(dep)
+    absolute = unmap_staged(dep_id)
+    if absolute == dep_id and ("--xtb-cmd" in dep_id or "ProgExt" in dep_id):
+        # Not a path at all: the input scanner also yields the Ext_Params tail
+        # as a "file reference", joined onto the input's folder
+        # ("<cwd>/--model x --xtb-cmd ... --solvent water").  The staged
+        # --xtb-cmd path sits in the middle of it, where unmap_staged cannot
+        # see it.  unrewrite_text knows the two argument positions the map is
+        # written for, so the embedded path is mapped back without a regex
+        # that would rewrite a path mentioned in an unrelated argument.
+        return without_job_id(unmap_staged_text(dep_id))
     try:
-        return os.path.relpath(str(dep), str(inp.parent.resolve()))
+        return without_job_id(os.path.relpath(absolute, str(inp.parent.resolve())))
     except ValueError:  # another drive
-        return str(dep)
+        return without_job_id(absolute)
 
 
 def _dependencies(inp: Path, extra_deps: Optional[Iterable]) -> List[Path]:
@@ -534,7 +582,16 @@ def compute_fingerprint(inp_path, extra_deps: Optional[Iterable] = None) -> str:
     for dep in sorted(_dependencies(inp, extra_deps), key=lambda d: _dependency_id(d, inp)):
         dep_id = _dependency_id(dep, inp)
         try:
-            st = dep.stat()
+            # The numbers come from the file the input ASKS FOR, not from this
+            # job's staged copy of it.  A dependency that is a staged tool tree
+            # is unpacked anew for every job (Section 7b names the copy after
+            # the job), so its size and mtime are new each time: two jobs with
+            # one unchanged input hashed differently and every finished MLIP
+            # job ran again once.  ``unmap_staged`` names the source tree --
+            # the same normalisation ``_dependency_id`` already applies to the
+            # id -- and is the identity when no map is set, so a path that was
+            # not staged is stat'ed exactly as before.
+            st = Path(unmap_staged(str(dep))).stat()
             h.update(f"{dep_id}:{st.st_size}:{st.st_mtime_ns}".encode())
         except Exception:
             # Dependency missing — include a marker so the fingerprint differs

@@ -39,6 +39,8 @@ _DISCOVERED = False
 # Built-in dynamic tabs that register themselves on import.
 _BUILTIN_DYNAMIC_TABS = (
     "delfin.dashboard.tab_application",
+    "delfin.dashboard.tab_construction_batch",
+    "delfin.dashboard.tab_gibbs_profile",
     "delfin.dashboard.tab_help",
     "delfin.dashboard.tab_ketcher",
     "delfin.dashboard.tab_lab",
