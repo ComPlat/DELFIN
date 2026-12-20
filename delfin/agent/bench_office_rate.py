@@ -210,7 +210,7 @@ def measure(tasks: list, *, model: str, repeats: int = 3,
             "n_passed": n_pass,
             "per_run_success": [bool(r.success) for _, r in reps],
             "unmeasured_runs": [bool(r.unmeasured) for _, r in reps],
-            "per_run_wall_s": [round(float(r.duration_s), 2)
+            "per_run_wall_s": [round(float(r.duration_s), 4)
                                for _, r in reps],
             "per_run_tokens": [int(r.input_tokens) + int(r.output_tokens)
                                for _, r in reps],
@@ -276,9 +276,10 @@ def default_model() -> tuple[str, str]:
 
 
 def add_arguments(p: argparse.ArgumentParser) -> None:
-    """The script's flags, defined ONCE — the bench subparser
-    (``cli_bench.configure_parser``) and the ``python -m`` route both
-    call this, so the two spellings cannot drift."""
+    """The script's flags, defined ONCE. The ``python -m`` route calls
+    this; a later ``bench`` subparser is meant to call the same function,
+    so the two spellings cannot drift (not wired yet, see the module
+    docstring)."""
     p.add_argument("--model", default="",
                    help="Model to measure (default: the configured one)")
     p.add_argument("--provider", default="", help="claude / openai / kit / …")
@@ -362,7 +363,7 @@ def run(args: argparse.Namespace, *,
                           provider=provider, backend=args.backend,
                           dry_run=bool(args.dry_run), commit=commit)
     out = Path(args.out) if args.out else Path(
-        f"office_rate_{model}-"
+        f"office_rate_{model.replace('/', '_')}-"
         f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}.json")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
