@@ -2291,9 +2291,28 @@ def run_funnel(
                 "%s refined no frame at M=%d; the job continues with the best "
                 "optimised frame at M=%d.", refine_engine.upper(), continue_mult,
                 continue_mult)
-        elif goat_results:
-            winner_result = goat_results[0]
-            winner_source = refine_engine
+        elif goat_results and weddell_order:
+            # WEDDELL ranked the isomers; the refinement only orders conformers
+            # inside one.  The winner is the best refined frame of the top-ranked
+            # isomer -- unless that isomer has no refined frame at the continued
+            # multiplicity (its refinement failed, or it was not refined): then
+            # the job continues with that isomer's best optimised frame rather
+            # than a lower-ranked isomer's refined one.
+            top_rank = min(run_isomer_rank.values(), default=None)
+            top_refined = [item for item in goat_results
+                           if run_isomer_rank.get(item[3], 10 ** 9) == top_rank
+                           and _mult_of(item) == continue_mult]
+            if not top_refined:
+                logger.warning(
+                    "%s refined no frame of the top-ranked isomer at M=%d; "
+                    "the job continues with its best optimised frame.",
+                    refine_engine.upper(), continue_mult)
+                winner_result = next((item for item in results if _isomer_of(item) == top_rank and _mult_of(item) == continue_mult), None)
+                if winner_result is None:
+                    winner_result = results[0]
+            else:
+                winner_result = top_refined[0]
+                winner_source = refine_engine
             logger.info(
                 "Selected %s winner from top-%d candidates: run_%02d %.12f Eh "
                 "at M=%d",
@@ -2303,11 +2322,13 @@ def run_funnel(
                 winner_result[0],
                 multiplicity_of_label(winner_result[4], multiplicity),
             )
+        elif goat_results:
+            winner_result = goat_results[0]
+            winner_source = refine_engine
         else:
             logger.warning(
                 "%s refinement produced no successful candidates; using the "
                 "unrefined winner.", refine_engine.upper())
-
         summary_path = workdir / "guppy_goat_summary.json"
         summary = {
             "smiles": smiles,

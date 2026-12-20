@@ -15,6 +15,7 @@ import pytest
 
 from delfin.agent import subagents as S
 from delfin.agent import api_client as A
+from delfin.agent import untrusted as U
 
 
 @pytest.fixture(autouse=True)
@@ -57,7 +58,7 @@ def test_result_finished(monkeypatch):
         "error": ""})
     out = S.get_subagent_result("xyz")
     assert out["status"] == "finished"
-    assert out["final_text"] == "FOUND IT"
+    assert U.unwrap(out["final_text"]).strip() == "FOUND IT"
 
 
 # ---------------------------------------------------------------------------
