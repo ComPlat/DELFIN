@@ -162,7 +162,7 @@ def _read_frame0(path):
 
 
 def _neighbors(syms, P):
-    bonds = bd._geometric_bonds(syms, P)
+    bonds = bd._geometric_bonds_frame(syms, P)
     nbr = [[] for _ in syms]
     for i, j in bonds:
         nbr[i].append(j); nbr[j].append(i)

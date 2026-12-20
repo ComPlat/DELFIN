@@ -616,6 +616,11 @@ def check_vs_smiles(syms, P, smi, mapping=None):
                           "where": f"ring@{mapping[ring[0]]}",
                           "detail": f"SMILES-aromatic ring out-of-plane RMS {rms:.2f} (must be planar)",
                           "severity": rms / 0.1})
+    if os.environ.get("WEDDELL2_ORIENT_INVARIANT", "0") == "1":
+        # WEDDELL2 W29: acos(dot) drifts ~1e-15 under a pure rotation and re-orders
+        # near-tied records; quantise above the roundoff and tie-break canonically.
+        from delfin.weddell.detectors._frame_invariant import canonical_anomalies
+        return canonical_anomalies(anoms)
     anoms.sort(key=lambda a: -a["severity"])
     return anoms
 
@@ -798,6 +803,9 @@ def sp2_pyramidalization_vs_ccdc(syms, P, smi, ccdc_syms=None, ccdc_P=None, mapp
                 "detail": (f"ligand centre built planar (Walsh {bw:.0f}deg) but the crystal is pyramidal "
                            f"({ref:.0f}); CCDC overrides the SMILES sp2"),
                 "severity": 3.0 + (ref - bw) / 12.0})
+    if os.environ.get("WEDDELL2_ORIENT_INVARIANT", "0") == "1":
+        from delfin.weddell.detectors._frame_invariant import canonical_anomalies
+        return canonical_anomalies(anoms)
     anoms.sort(key=lambda x: -x["severity"])
     return anoms
 

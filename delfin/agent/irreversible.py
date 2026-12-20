@@ -476,28 +476,25 @@ def _tool_upload(acc: _Acc, args: dict, perms: Any) -> None:
 # ---- the shell -------------------------------------------------------------
 
 def _segments(cmd: str) -> list[list[str]]:
-    """Each simple command of ``cmd`` as words, wrappers dropped."""
-    try:
-        from .api_client import _split_shell_segments, _with_shell_bodies
-        segs = _split_shell_segments(_with_shell_bodies(cmd))
-    except Exception:
-        segs = re.split(r"\|\||&&|[;|&\n]", cmd)
+    """Each simple command of ``cmd`` as words, wrappers dropped.
+
+    The split is ``shell_words._split_shell_segments`` -- which is what this
+    function already called (through api_client, with a ``re.split`` fallback
+    of its own). The COMMAND WRAPPER question (``sudo``, ``env``, a leading
+    ``A=B``) is ``unrestorable._strip_prefix``'s -- where it has always been
+    for this caller -- and the redirection stripping is ``_strip_redirections``,
+    which reads ``&> f`` and ``&>f`` as redirections as bash does (the old
+    inline filter dropped the first and kept the second as a word).
+    ``comments=False`` because a ``#`` inside a command is not a comment to a
+    destructive-act reader: it must still see the words after it.
+    """
+    from .shell_words import (AUTO_ALLOW, _scan_word_segments,
+                              _strip_redirections, _with_shell_bodies)
     from .unrestorable import _strip_prefix
     out = []
-    for seg in segs:
-        try:
-            words = shlex.split(seg, comments=False)
-        except ValueError:
-            continue
-        kept, skip = [], False
-        for w in words:
-            if skip:
-                skip = False
-            elif re.fullmatch(r"\d*(?:[<>]{1,2}|&>|>\||<<<?)", w):
-                skip = True                     # the redirection's file
-            elif not re.match(r"^\d*[<>]", w):
-                kept.append(w)
-        words = _strip_prefix(kept)
+    for words in _scan_word_segments(_with_shell_bodies(cmd), AUTO_ALLOW):
+        words, _ = _strip_redirections(words)
+        words = _strip_prefix(words)
         if words:
             out.append(words)
     return out

@@ -11,10 +11,9 @@ the same way).
 """
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 
-from . import wave
+from . import gitrefs, wave
 
 #: The endings that deliver nothing: the endpoint or model refused the
 #: session (``error``), or the run's own allowance ran out (``budget``,
@@ -35,11 +34,11 @@ def branch_commits(run: str, task: dict, a: dict) -> int | None:
     except wave.WaveError:
         return None
     repo = Path(state.get("repo") or ".")
-    base = str(task.get("base") or "origin/main")
+    base = str(task.get("base") or gitrefs.DEFAULT_BASE)
     try:
-        return int(wave._git(repo, "rev-list", "--count",
-                             f"{base}..{a['branch']}") or 0)
-    except (subprocess.CalledProcessError, OSError, ValueError, KeyError):
+        # wave._git keeps its own cwd/env handling; the range is gitrefs'.
+        return gitrefs.count_ahead(wave._git, repo, base, a["branch"])
+    except (*gitrefs.GIT_ERRORS, KeyError):
         return None
 
 
@@ -49,13 +48,22 @@ def undelivered(run: str, tid: str, why: str) -> dict:
     Writes ``<tid>.undelivered`` carrying the reason, records one
     ``member_undelivered`` event, and returns the stage action. Nothing here
     marks the member final: ``wave.status`` shows the state ``undelivered``
-    so a person (or the mass-failure alarm) decides, and only a resume --
-    which clears the marker through ``wave.HOLD_MARKERS``, the way it clears
-    ``endpoint_failed`` -- goes on from it. The same hold shape as
-    ``_endpoint_failed`` and ``_no_deliverable``; it differs in owning the
-    endings THOSE deliberately leave alone: an error after tool calls, and
-    any final path reached after the stage's own flow (asked / real run) ran
-    its course."""
+    so a person (or the mass-failure alarm) decides. A resume is the way out,
+    but the resume DOOR can itself refuse -- a person's stop the caller may
+    not lift, a model the endpoint's roster retired -- and WHERE it refuses
+    decides whether this marker survives: ``wave.resume`` unlinks
+    ``wave.HOLD_MARKERS`` at the request (before the caps check) and again in
+    ``_launch_resume``. A person's stop is refused BEFORE that unlink, so the
+    marker stays; the roster check runs inside ``_launch_resume`` AFTER it,
+    so the marker is already gone while nothing launched -- the hold is lost,
+    not cleared by a launch (a queued resume clears it at the request too, by
+    design). The verb records a refusal as ``resume_refusal.RESUME_REFUSED``
+    (``mcp_server.h_resume``); a stage's own ``wave.resume`` records it only
+    for the roster, and in ``wave.py``'s drain. The same
+    hold shape as ``_endpoint_failed`` and ``_no_deliverable``; it differs in
+    owning the endings THOSE deliberately leave alone: an error after tool
+    calls, and any final path reached after the stage's own flow (asked /
+    real run) ran its course."""
     (wave.run_dir(run) / f"{tid}.undelivered").write_text(why + "\n")
     wave.record(run, "member_undelivered", tid, why=why[:200])
     return {"id": tid, "did": "held as undelivered", "why": why[:120]}
