@@ -161,9 +161,24 @@ class Connection:
     def handle(self, request: dict) -> str:
         """One tool request from the program -> executor result or refusal."""
         name = str(request.get("tool", "") or "")
-        arguments = request.get("arguments")
-        if not isinstance(arguments, dict):
-            arguments = {}
+        # One shape repair, the same one the direct entry applies: string
+        # arguments become the dict they encode -- measured before this
+        # existed, ``_call("search_docs", '{"query": "x"}')`` answered
+        # with the DEFAULT query, the tool running on real data about the
+        # wrong subject -- and a call that lost its tail is refused with
+        # the field it lost named. But NO RENAME happens here: the
+        # allow-list below is an EXACT membership test on purpose
+        # (test_cm1_adversarial_gate pins it), and this socket serves an
+        # UNTRUSTED program. A fuzzy rename would launder a refused name
+        # into an allowed one: measured, ``delete_calc_folder`` at a 0.6
+        # bar renames to ``get_calc_info`` and RUNS. Arguments are
+        # repaired because they carry the call's subject; the name is
+        # not, it IS the permission.
+        from . import tool_args as _tool_args
+        name, arguments, shape_error = _tool_args.repair_call_shape(
+            name, request.get("arguments"), self._permissions, rename=False)
+        if shape_error is not None:
+            return shape_error
         refusal = _check_allowed(name)
         if refusal is not None:
             return json.dumps({"error": refusal}, ensure_ascii=False)
