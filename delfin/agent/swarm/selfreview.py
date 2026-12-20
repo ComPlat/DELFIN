@@ -205,7 +205,9 @@ def changed_delfin_names(wt, base: str, rev: str = "HEAD") -> list[dict]:
             elif isinstance(node, ast.Assign) and keep(node):
                 for t in node.targets:
                     if isinstance(t, ast.Name):
-                        emit(t, "constant", False)
+                        out.append({"name": t.id, "file": path,
+                            "line": int(node.lineno), "kind": "constant",
+                            "added": path in whole})
     return sorted(out, key=lambda d: (d["file"], d["line"], d["name"]))
 
 
