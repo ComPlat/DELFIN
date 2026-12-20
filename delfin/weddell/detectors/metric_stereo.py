@@ -391,7 +391,7 @@ def stereo_violations(syms, P, smiles: Optional[str] = None) -> List[list]:
     type in {chirality, metal_cistrans, ez}; issue is a short string.
     Deterministic; ordered by (idx, type)."""
     P = np.asarray(P, dtype=float)
-    bonds = bd._geometric_bonds(syms, P)
+    bonds = bd._geometric_bonds_frame(syms, P)
     hadj = _heavy_adjacency(syms, P, bonds)
     hadj_all = _all_adjacency(syms, P, bonds)
 
@@ -421,7 +421,7 @@ def stereo_violations(syms, P, smiles: Optional[str] = None) -> List[list]:
 def metal_cistrans_pattern(syms, P):
     """Informational: return {metal_idx: {element: {cis,trans,twist}}}."""
     P = np.asarray(P, dtype=float)
-    bonds = bd._geometric_bonds(syms, P)
+    bonds = bd._geometric_bonds_frame(syms, P)
     md = _metal_donors(syms, P)
     _v, pat = _metal_cistrans(syms, P, md, bonds)
     return pat

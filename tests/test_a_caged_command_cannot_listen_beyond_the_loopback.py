@@ -43,6 +43,7 @@ from conftest import child_env
 
 import _egress_test_support as ES
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 from delfin.agent import landlock_exec as LL
 from delfin.agent import socket_guard as SG
 
@@ -56,6 +57,7 @@ def _held_by_a_namespace_instead(tmp_path, monkeypatch):
     own where bubblewrap works, and refuses an unattended command where
     nothing can hold it."""
     monkeypatch.setattr(A, "_record_security_event", lambda *a, **k: None)
+    monkeypatch.setattr(shell_sandbox, "_record_security_event", lambda *a, **k: None)
     perms = ES.perms_in(tmp_path, mode="bypassPermissions")
     argv = A._bash_isolation_argv("true", perms.workspace, perms)
     if A._bwrap_functional():
@@ -104,7 +106,7 @@ def test_a_multi_node_allocation_with_an_open_network_binds_as_asked():
     ({"SLURM_JOB_ID": "7", "SLURM_JOB_NUM_NODES": "two"}, False),
 ])
 def test_a_multi_node_allocation_is_recognised(env, multi):
-    assert A._in_multi_node_allocation(env) is multi
+    assert shell_sandbox._in_multi_node_allocation(env) is multi
 
 
 @pytest.mark.parametrize("mode, multi, inbound", [
@@ -116,7 +118,7 @@ def test_only_an_open_network_in_a_multi_node_allocation_keeps_its_binds(
         monkeypatch, mode, multi, inbound):
     from delfin.agent import egress_proxy as EP
     monkeypatch.setattr(EP, "network_mode", lambda: mode)
-    monkeypatch.setattr(A, "_in_multi_node_allocation", lambda env=None: multi)
+    monkeypatch.setattr(shell_sandbox, "_in_multi_node_allocation", lambda env=None: multi)
     args, _proxy_dir = A._sandbox_network_args(None)
     assert (["--inbound", "any"] == args[2:4]) is inbound, args
 
@@ -126,7 +128,7 @@ def test_a_command_nobody_saw_never_keeps_its_binds(monkeypatch):
     so no --inbound any either, in a multi-node allocation too."""
     from delfin.agent import egress_proxy as EP
     monkeypatch.setattr(EP, "network_mode", lambda: "open")
-    monkeypatch.setattr(A, "_in_multi_node_allocation", lambda env=None: True)
+    monkeypatch.setattr(shell_sandbox, "_in_multi_node_allocation", lambda env=None: True)
     monkeypatch.setattr(EP, "get_proxy", lambda: (_ for _ in ()).throw(OSError("none here")))
     args, _proxy_dir = A._sandbox_network_args(None, allow_slurm=False)
     assert "--inbound" not in args, args
@@ -339,6 +341,7 @@ def test_the_bash_tools_cage_holds_every_bind_to_the_loopback(tmp_path, monkeypa
     if not SG.available() or not (A._bwrap_functional() or A._landlock_functional()):
         return _held_by_a_namespace_instead(tmp_path, monkeypatch)
     monkeypatch.setattr(A, "_record_security_event", lambda *a, **k: None)
+    monkeypatch.setattr(shell_sandbox, "_record_security_event", lambda *a, **k: None)
     perms = ES.perms_in(tmp_path, mode="bypassPermissions")
     ws = Path(perms.workspace)
     (ws / "probe.py").write_text(_PROBE)

@@ -32,6 +32,7 @@ import pytest
 
 from conftest import requires_a_working_sandbox
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 from delfin.agent import contained_run as CR
 
 
@@ -49,10 +50,10 @@ def ws(tmp_path, monkeypatch):
 def _cage_decision(monkeypatch):
     monkeypatch.setattr(A, "_bash_isolation_decision",
                         lambda perms, mode=None: ("bwrap", "auto"))
-    monkeypatch.setattr(A, "_process_cage_enabled", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_process_cage_enabled", lambda: True)
     # Landlock off: the argv taken is the plain bwrap branch -- the shape
     # the measured failure ran under.
-    monkeypatch.setattr(A, "_landlock_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: False)
     # Network mode "none": no egress proxy bind/token (R2, s4's finding).
     # The proxy dir is a session-local /tmp mkdtemp that cannot exist on
     # another node; the tests' subject (mask protection) is untouched.
@@ -77,7 +78,7 @@ def _run(argv):
     return out
 
 
-@pytest.mark.skipif(not getattr(A, "_process_cage_enabled", bool)(),
+@pytest.mark.skipif(not shell_sandbox._process_cage_enabled(),
                     reason="process cage disabled")
 class TestCageRunsWhenMaskTargetVanishes:
     @requires_a_working_sandbox

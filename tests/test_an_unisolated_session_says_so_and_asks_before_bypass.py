@@ -30,6 +30,7 @@ from types import SimpleNamespace
 import pytest
 
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 from delfin.agent import cli as agent_cli
 from delfin.agent import isolation_posture as P
 
@@ -41,10 +42,10 @@ def _host(monkeypatch, *, bwrap=False, landlock=False, seatbelt=False,
     monkeypatch.setattr(A.shutil, "which",
                         lambda name, *a, **k: "/usr/bin/bwrap" if (
                             name == "bwrap" and bwrap) else None)
-    monkeypatch.setattr(A, "_bwrap_functional", lambda: bwrap)
-    monkeypatch.setattr(A, "_landlock_functional", lambda: landlock)
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: bwrap)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: landlock)
     monkeypatch.setattr(A, "_seatbelt_functional", lambda: seatbelt)
-    monkeypatch.setattr(A, "_process_cage_enabled", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_process_cage_enabled", lambda: False)
     import delfin.user_settings as US
     monkeypatch.setattr(US, "load_settings",
                         lambda *a, **k: {"agent": {"bash_isolation": setting}})
