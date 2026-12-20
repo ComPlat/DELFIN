@@ -363,3 +363,29 @@ def test_gate_serves_the_inline_starter_record_for_the_landing_head(repo):
     assert started != [], started
     assert str(landcheck.read_record(RUN, TID).get("head")) == fixer_head
 
+
+def test_clean_record_for_the_landing_head_lets_the_lander_go_final(repo, monkeypatch):
+    """The hold that decides ``final`` asks the LANDING head too.
+
+    Red on origin/main: no ``landline`` exists there and the hold compares
+    the record with the lander's own HEAD -- a clean record measured for the
+    finalled fixer's head (the head the gate now measures) was read as
+    "the self-check measured <fixer>, the branch is at <zz-land>" and held
+    the lander for ever.
+    """
+    fixer_wt, fixer_head = _add_fixer(repo)
+    run = repo.run_dir
+    (run / f"{FIXER}.final").write_text("ended\n")
+    _record_for(repo, fixer_head)
+    (run / f"{TID}.realrun").write_text("0")
+    resumed = []
+    monkeypatch.setattr(wave, "resume",
+                        lambda run_, tid, note="", **kw: (resumed.append(note),
+                                                          {"resumed": True})[1])
+    started = []
+    rows = stages.advance(RUN, start_land_test=lambda *a, **k: started.append(a))
+    row = [r for r in rows if r["id"] == TID][0]
+    assert (run / f"{TID}.final").exists(), rows
+    assert row["did"] == "final", row
+    assert resumed == [], resumed
+    assert started == [], started

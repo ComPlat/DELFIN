@@ -1968,8 +1968,16 @@ def _clean_for_head(run: str, tid: str, wt: Path) -> tuple[bool, str]:
     * a record for another HEAD (P4: a later breaking commit was never measured
       again);
     * a record with findings (P5: the ``else`` final mark had no hold at all).
+
+    The head asked for is the one the gate MEASURES (:func:`landline.landing`):
+    with a finalled ``zz-fix`` every record is for the fixer's head, and
+    comparing that record against the lander's own HEAD held the lander on
+    "the self-check measured <fixer>, the branch is at <zz-land>" for ever.
     """
-    head = _head_of(wt)
+    if _is_lander(tid):
+        head = landline.landing(wt, run=run, tid=tid)[1]
+    else:
+        head = _head_of(wt)
     if not head:
         return False, "the worktree has no readable HEAD"
     got = _measured(run, tid)
