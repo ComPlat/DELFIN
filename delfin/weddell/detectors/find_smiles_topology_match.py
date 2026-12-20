@@ -117,7 +117,7 @@ def topology_match_violations(syms: Sequence[str], P, smiles: str) -> List[Dict]
     if not exp:
         return []
     try:
-        bonds = _W.bd._geometric_bonds(list(syms), _np.asarray(P))
+        bonds = _W.bd._geometric_bonds_frame(list(syms), _np.asarray(P))
     except Exception:
         return []
     adj = defaultdict(list)

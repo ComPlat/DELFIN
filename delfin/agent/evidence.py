@@ -145,7 +145,8 @@ def _verify_calc(ref: str) -> tuple[bool, str]:
     by_file = rc.critique_folder(d)
     for name, crits in by_file.items():
         if rc.worst_level(crits) == "error":
-            why = "; ".join(str(c) for c in crits if c.level == "error")
+            why = "; ".join(rc.finding_text(c) for c in crits
+                            if rc.finding_level(c) == "error")
             return False, f"calc evidence: {ref}/{name}: {why}"
     return True, f"calc folder '{ref}' passed DELFIN's result critic"
 
