@@ -425,7 +425,17 @@ def parse(text: str, *, stem: str = "", workspace=None,
             own = [str(Path(path).resolve().relative_to(
                 Path(workspace).resolve()))]
         except (ValueError, OSError):
-            own = []
+            # FOUNDATION B5: the loop file lives OUTSIDE the workspace in
+            # its state directory, so it has no path relative to the
+            # workspace — the measure names it by its state-dir leaf
+            # (``loops/<name>.md`` under the workspace's state directory)
+            # so the loop's own file stays measured instead of silently
+            # dropping out of the list.
+            p = Path(path).resolve()
+            if p.name.endswith(".md"):
+                own = [f"loops/{p.name}"]
+            else:
+                own = []
     spec.measure = list(dict.fromkeys(
         declared + own + _check_files(spec.check, workspace)))
 
@@ -572,10 +582,10 @@ def write_template(workspace: Path | str, name: str, *, goal: str = "",
     # aliasing.
     from .workspace_state import state_dir as _state_dir
     real = folder.resolve()
-    if real != _state_dir(workspace, "loops").resolve():
+    if real != _state_dir(workspace, "loops").resolve() or folder.is_symlink():
         raise ValueError(f"{folder} resolves to {real}, not the "
-                         "workspace's state directory; a loop file is "
-                         "not written there")
+                        "workspace's state directory; a loop file is "
+                        "not written there")
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{name}.md"
     text = _TEMPLATE.format(

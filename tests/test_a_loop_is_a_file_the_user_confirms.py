@@ -48,12 +48,12 @@ def ws(tmp_path, monkeypatch):
     home.mkdir()
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     w = tmp_path / "ws"
-    (w / ".delfin" / "loops").mkdir(parents=True)
+    loops.project_dir(w).mkdir(parents=True)
     return w
 
 
 def _write(ws: Path, name: str, text: str) -> Path:
-    p = ws / ".delfin" / "loops" / f"{name}.md"
+    p = loops.project_dir(ws) / f"{name}.md"
     p.write_text(text, encoding="utf-8")
     return p
 
@@ -76,7 +76,7 @@ def test_a_good_file_parses_into_every_field(ws):
     # The measure: the declared files, the loop file itself, and the
     # file the check command runs.
     assert "tests/test_table.py" in spec.measure
-    assert ".delfin/loops/cluster-table.md" in spec.measure
+    assert "loops/cluster-table.md" in spec.measure  # state-dir leaf (FOUNDATION B5)
     assert "scripts/check_table.py" in spec.measure
     assert spec.metric_value("ok missing=3 rows") == 3.0
 
@@ -168,7 +168,7 @@ def test_the_ledger_is_outside_the_workspace(ws):
 def test_a_template_parses_and_is_not_confirmed(ws):
     path = loops.write_template(ws, "weekly-report",
                                 goal="The weekly table is current")
-    assert path == ws / ".delfin" / "loops" / "weekly-report.md"
+    assert path == loops.project_dir(ws) / "weekly-report.md"
     spec = loops.load("weekly-report", ws)
     assert spec.errors == []
     assert not loops.is_confirmed(spec)
@@ -207,7 +207,7 @@ def test_a_template_never_follows_a_planted_link(ws, tmp_path):
     follows it."""
     outside = tmp_path / "outside" / "planted.md"
     outside.parent.mkdir()
-    folder = ws / ".delfin" / "loops"
+    folder = loops.project_dir(ws)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "weekly-report.md").symlink_to(outside)
     with pytest.raises(FileExistsError):
@@ -218,8 +218,12 @@ def test_a_template_never_follows_a_planted_link(ws, tmp_path):
 def test_a_template_is_not_written_through_a_linked_folder(ws, tmp_path):
     outside = tmp_path / "elsewhere"
     outside.mkdir()
-    (ws / ".delfin" / "loops").rmdir()
-    (ws / ".delfin" / "loops").symlink_to(outside, target_is_directory=True)
+    # FOUNDATION B5: the writer's folder is the workspace's state dir;
+    # the legacy <ws>/.delfin/loops path is gone by migration, so the
+    # link is planted where the writer actually resolves.
+    folder = loops.project_dir(ws)
+    folder.rmdir()
+    folder.symlink_to(outside, target_is_directory=True)
     with pytest.raises(ValueError):
         loops.write_template(ws, "weekly-report", goal="x")
     assert list(outside.iterdir()) == []
