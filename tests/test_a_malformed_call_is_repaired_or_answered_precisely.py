@@ -73,8 +73,6 @@ REPAIRS = [
     ('{"query": "x,}"}', {"query": "x,}"},
      "comma inside string: the VALUE must survive"),
     ('{"query": "x"}', {"query": "x"}, "plain JSON passes untouched"),
-    ('{"query": "x"', {"query": "x"},
-     "closing bracket added, no value lost: it RUNS"),
 ]
 
 
@@ -321,3 +319,20 @@ def test_trailing_text_after_a_complete_call_is_dropped_visibly():
     parsed = T.parse_arguments('{"a": [1, 2]}')
     assert parsed.ok and parsed.value == {"a": [1, 2]}, parsed
     assert parsed.repairs == [], parsed.repairs
+
+
+@pytest.mark.parametrize("raw", ['{"n": 12', '{"paths": ["a.py", "b.py"',
+                                 '{"a": {"b": 1}', '{"query": "x"'])
+def test_a_call_stopped_with_a_bracket_open_is_cut_off(raw):
+    """The last value before the cut may itself be short (12 of 120, two
+    paths of five): a call that stopped with a bracket open is refused,
+    never run on the prefix."""
+    parsed = T.parse_arguments(raw)
+    assert parsed.cut_off, parsed
+    assert not T.check({"type": "object"}, raw).ok
+
+
+def test_an_unhashable_literal_key_is_refused_not_raised(conn):
+    assert not T.parse_arguments("{[1]: 2}").ok
+    out = _handle(conn, "search_docs", "{[1]: 2}")
+    assert "error" in out, out

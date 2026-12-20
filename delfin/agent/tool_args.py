@@ -464,14 +464,15 @@ def parse_arguments(text: str) -> ParsedArgs:
         # where every value was complete and closing what is still open:
         # a half-written value is DROPPED, never completed, so no field
         # carries content the model did not send.
-        recovered, dropped, detail = _recover_truncated(
+        recovered, _dropped, detail = _recover_truncated(
             "".join(buf), quote, stack)
         if recovered is None:
             return ParsedArgs(False, detail="arguments were cut off")
-        # cut_off says a VALUE was lost, not merely that brackets were
-        # missing: {"a": {"b": 1} lost nothing, it just stopped early, and
-        # refusing it for a missing closing brace would be a regression.
-        cut_off = bool(dropped)
+        # Any text that stopped with a bracket still open is cut off: the
+        # last value before the cut may itself be short (``{"n": 12`` of
+        # 120, ``["a.py", "b.py"`` of a longer list), and nothing in the
+        # text says it is not.
+        cut_off = True
         repairs.append("closing brackets added after the cut")
         try:
             value = json.loads(recovered)
@@ -501,7 +502,8 @@ def _literal_fallback(text: str) -> Any:
     import ast
     try:
         val = ast.literal_eval(text)
-    except (ValueError, SyntaxError, MemoryError, RecursionError):
+    except (ValueError, TypeError, SyntaxError, MemoryError,
+            RecursionError):
         return None
     if isinstance(val, dict):
         return {str(k): v for k, v in val.items()}
