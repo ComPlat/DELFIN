@@ -1,7 +1,7 @@
 """The reachability row refuses a broken ratchet instead of blaming the tree.
 
 ``commit_metrics.reachability`` answers every caller (the quality report at
-``delfin/agent/quality.py:249``, the commit row at ``commit_metrics.py``'s
+``delfin/agent/quality.py:250``, the commit row at ``commit_metrics.py``'s
 own recorder) with ``within_ceiling``. Two instrument faults could make that
 row lie, and both were open on origin/main:
 
@@ -19,11 +19,11 @@ row lie, and both were open on origin/main:
 * **the ceiling drifting apart from the ratchet's.** The module carries its
   own copy of the number *so the row answers without reading the test file*
   (quality.py's docstring: "the report and the ratchet cannot drift on what
-  'reachable' means"). Nothing on origin/main enforced that: the branch cut
-  the ceiling to 13 in the test while the product copy still read 86, and
-  the row cheerfully reported "within 86" about a tree the ratchet fails at
-  13. This file pins the product copy to 13 — the number the ledger
-  defends — and the real tree's row to measured-and-within.
+  'reachable' means"). Nothing on origin/main enforced that: the product
+  copy can be edited apart from the ratchet's assertion, and a row then
+  answers against a different number than the test enforces. This file pins
+  the product copy to 13 — the number the 13-row ledger defends — and the
+  real tree's row to measured-and-within.
 
 Red on origin/main for the reason each test names: there, the
 14-row-plant answers as a MEASURED row (no guard), and the real tree's row

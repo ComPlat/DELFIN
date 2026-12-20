@@ -308,20 +308,16 @@ def test_the_tier_of_each_name_is_right(measured):
 
 def test_the_count_only_goes_down(measured):
     """A ratchet. 86 on 2026-11-20, of which 29 are named nowhere at all.
-    13 on 2026-12-17 (d2reacha): the reachability scan cannot see module
-    constants or the dashboard/lab/ontology/remote/workflows/common/
-    reporting trees; the 129 names with no mention anywhere (126 the wider
-    scan found — 2 of them in the deleted module delfin/common/file_io.py —
-    and 3 orphaned by their deletion) were removed there —
-    tests/test_nothing_in_the_product_tree_is_named_by_nobody.py now holds
-    that ground — and every row left in the ledger keeps its written reason.
-    The 13 are the floor the ledger defends.
+    13 on 2026-12-17: the ledger holds 13 rows, every one a name the product
+    does not reach, so the ceiling drops 86 -> 13 to the floor that ledger
+    defends. (The wider whole-tree deletion some branches carried did not
+    land with this change; it is not what lowered the ledger.)
 
     Paid down, not raised: a change that needs the ceiling lifted is a
     change that leaves another capability unreachable.
 
     This also pins the ceiling the PRODUCT reports: ``commit_metrics``
-    carries its own copy (the quality row reads it at commit_metrics.py:294
+    carries its own copy (the quality row reads it at commit_metrics.py:332
     so a row can say whether the commit is inside it without reading this
     file — see quality.py:18, "the report and the ratchet cannot drift").
     Two numbers, edited apart, is exactly the drift that clause forbids, so
