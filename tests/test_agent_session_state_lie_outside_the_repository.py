@@ -1,22 +1,25 @@
 """Agent session state lies OUTSIDE the repository (FOUNDATION B5).
 
-RED ON ORIGIN/MAIN, for the reason this file names: on the base the
+RED ON ORIGIN/MAIN, for the reason each test names: on the base the
 writers put session state under ``<workspace>/.delfin/`` — inside the
 repository the agent works on — so ``git status --ignored --porcelain``
-reports it and an old store is COPIED rather than moved. On the branch
-the writers resolve through ``workspace_state`` on
+reports it, an old store stays in the repository (copied, not moved),
+and the handover/loop/sidecar files sit in the checkout. On the branch
+the writers resolve through ``delfin.agent.workspace_state`` on
 ``state_paths.workspace_state_dir`` and migrate once by MOVE.
 
 Every test drives the product component the package changed, never a
-helper standing in for it: ``TaskStore`` through ``agent_tasks.get_store``,
-``loops.write_template``, ``exchange.directory_for`` and
-``session_worktree.write_worktree_sidecar`` with the repository's own
-reader ``agent_sessions.read_worktree_sidecar``.
+helper standing in for it: ``TaskStore`` through
+``agent_tasks.get_store``, ``loops.write_template``, the repository's
+own reader ``agent_sessions.read_worktree_sidecar``, and the writers'
+public path answers (``loops.project_dir``, ``exchange.directory_for``,
+``TaskStore.path``). No test imports ``workspace_state`` at module
+level, so the file collects on the base and every case runs there and
+fails on the WRITER'S BEHAVIOR, not on a missing import.
 
-The control case at the bottom passes on BOTH sides: it pins an existing
-contract that the change does not touch (a relative base is refused), so
-a green-on-base run means the harness measured nothing and a red-on-base
-run means the writer moved.
+The control case at the bottom passes on BOTH sides: it pins an
+existing contract that the change does not touch (a relative base is
+refused), so a green-on-base run means the harness measured nothing.
 """
 
 import json
@@ -26,7 +29,6 @@ from pathlib import Path
 import pytest
 
 from delfin.agent import agent_tasks, exchange, loops
-from delfin.agent.workspace_state import state_dir, state_file
 
 
 def _git(*args: str, cwd: Path) -> str:
@@ -58,18 +60,22 @@ def _delfin_lines(repo: Path) -> list[str]:
 def test_a_task_turn_leaves_no_delfin_in_the_repository(repo: Path):
     """One scripted agent turn: task_create then git status — the file
     the writer made must lie outside the repository. RED on the base:
-    TaskStore writes ``<repo>/.delfin/session_tasks.json`` there, so the
-    status lines exist."""
+    ``TaskStore.path`` is ``<repo>/.delfin/session_tasks.json``, so the
+    status lines exist after a real create."""
     store = agent_tasks.get_store(repo)
     store.create("write the report")
-    assert _delfin_lines(repo) == [], store.path
+    assert store.path != repo / ".delfin" / "session_tasks.json", (
+        "RED ON BASE: the store lives inside the repository")
+    assert _delfin_lines(repo) == [], (
+        "RED ON BASE: git status --ignored --porcelain reports .delfin/")
 
 
-def test_two_workspaces_keep_separate_task_state(repo: Path, tmp_path: Path):
+def test_two_workspaces_keep_separate_state_and_clean_status(
+        repo: Path, tmp_path: Path):
     """Two workspaces, two stores: what one writes, the other does not
-    see — by PATH, not by repository. RED on the base for the same
-    in-repository reason as above; on the branch the state directories
-    are keyed by workspace path."""
+    see — and neither repository shows a .delfin line. RED on the base:
+    both stores write inside their repositories, so both statuses are
+    dirty."""
     other = tmp_path / "other"
     other.mkdir()
     _git("init", "-q", str(other), cwd=other)
@@ -79,12 +85,14 @@ def test_two_workspaces_keep_separate_task_state(repo: Path, tmp_path: Path):
     assert first.path != second.path
     assert first.list(session_id=None)
     assert not second.list(session_id=None)
+    assert _delfin_lines(repo) == [] and _delfin_lines(other) == [], (
+        "RED ON BASE: both repositories are dirty with .delfin state")
 
 
 def test_an_old_store_is_migrated_once_by_move(repo: Path):
-    """An old ``<repo>/.delfin/session_tasks.json`` is READ back from the
-    new place and the old file is GONE — a move, not a copy. RED on the
-    base: the store reads the in-repository file and it remains."""
+    """An old ``<repo>/.delfin/session_tasks.json`` is READ back through
+    ``get_store`` and the old file is GONE — a move, not a copy. RED on
+    the base: the store reads the in-repository file and it remains."""
     old = repo / ".delfin" / "session_tasks.json"
     old.parent.mkdir(parents=True, exist_ok=True)
     old.write_text(json.dumps({"tasks": [{"id": 1, "seq": 1,
@@ -92,49 +100,52 @@ def test_an_old_store_is_migrated_once_by_move(repo: Path):
                                           "status": "pending"}]}))
     store = agent_tasks.get_store(repo)
     tasks = store.list(session_id=None)
-    assert tasks, "the carried-over task must be readable at the new place"
-    assert not old.exists(), "migration is a MOVE: the old file must be gone"
-    assert state_file(repo, "session_tasks.json").exists()
+    assert tasks, "the carried-over task must be readable through the store"
+    assert not old.exists(), (
+        "RED ON BASE: the old store stays in the repository (copied, "
+        "never moved)")
+    assert _delfin_lines(repo) == []
 
 
 def test_loop_files_leave_the_repository(repo: Path):
-    """``loops.write_template`` writes through ``project_dir``, which now
-    resolves to the workspace's state directory — the loop file must lie
-    outside the repository, and the old ``.delfin/loops`` directory is
-    migrated once. RED on the base: the template lands in the repo."""
+    """``loops.write_template`` writes through ``project_dir``, which
+    must resolve OUTSIDE the repository, and the old ``.delfin/loops``
+    directory moves once. RED on the base: ``project_dir`` answers
+    ``<repo>/.delfin/loops`` and the template lands there."""
     loops.write_template(repo, "daily", goal="tick",
                          iterations=1, first_step="start")
-    migrated = repo / ".delfin" / "loops"
-    assert not migrated.exists(), "loops migrate once by move"
-    assert state_dir(repo, "loops").is_dir()
+    folder = loops.project_dir(repo)
+    assert not folder.resolve().is_relative_to(
+        (repo / ".delfin").resolve()), (
+        "RED ON BASE: the loops folder lives under the repository's "
+        ".delfin")
+    assert not (repo / ".delfin" / "loops").exists(), (
+        "RED ON BASE: loops stay in the repository")
+    assert _delfin_lines(repo) == []
 
 
-def test_handover_lives_outside_and_worktrees_agree(repo: Path,
-                                                    tmp_path: Path):
-    """``exchange.directory_for`` answers the state directory of the
-    repository OWNER, so two worktrees of one repository get the SAME
-    shared root, and the old in-repository directory moves once."""
+def test_handover_leaves_the_repository(repo: Path):
+    """``exchange.directory_for`` answers the shared root OUTSIDE the
+    checkout, and the old ``<repo>/.delfin/handover`` moves once. RED on
+    the base: the answer is ``<repo>/.delfin/handover`` and the old
+    directory stays."""
     old = repo / ".delfin" / "handover"
     old.mkdir(parents=True, exist_ok=True)
     (old / "note.txt").write_text("carry\n")
-    room = exchange.directory_for(repo)
+    room = exchange.directory_for(repo, create=False)
     assert room is not None
-    # The state dir lives under ~/.delfin/workspace_state (the fixture
-    # redirects HOME inside the repo, so the string ".delfin" appears) —
-    # the acceptance claim is that the handover no longer sits in the
-    # repository's own .delfin: <repo>/.delfin/handover is gone and the
-    # room is not under it.
-    assert not room.resolve().is_relative_to((repo / ".delfin").resolve()), \
-        f"handover still lives under the repository's .delfin: {room}"
-    assert not old.exists(), "handover migrates once by move"
-    assert exchange.directory_for(repo) == room
+    assert not room.resolve().is_relative_to(
+        (repo / ".delfin").resolve()), (
+        "RED ON BASE: the handover lives under the repository's .delfin")
+    assert not old.exists(), (
+        "RED ON BASE: the old handover directory stays in the repository")
 
 
-def test_worktree_sidecar_lives_outside_and_reader_finds_it(repo: Path):
-    """The sidecar writer and the repository's own reader go through the
-    same state file, and an old in-tree sidecar is migrated once. RED on
-    the base: the reader walks the tree and finds the legacy file —
-    which is the contract the change replaces."""
+def test_worktree_sidecar_leaves_the_repository(repo: Path):
+    """``write_worktree_sidecar`` records the session OUTSIDE the
+    worktree, and the repository's own reader finds it there; an old
+    in-tree sidecar is migrated once. RED on the base: the sidecar is
+    written into ``<repo>/.delfin/`` and stays there."""
     from delfin.agent import session_worktree
     from delfin.dashboard import agent_sessions
 
@@ -147,7 +158,9 @@ def test_worktree_sidecar_lives_outside_and_reader_finds_it(repo: Path):
 
     session_worktree.write_worktree_sidecar(Info())
     legacy = repo / ".delfin" / "session_worktree.json"
-    assert not legacy.exists(), "the in-tree sidecar is migrated once"
+    assert not legacy.exists(), (
+        "RED ON BASE: the sidecar is written into the repository and "
+        "never migrated")
     data = agent_sessions.read_worktree_sidecar(repo)
     assert data and data["branch"] == "wave/x"
 
