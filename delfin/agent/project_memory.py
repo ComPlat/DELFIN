@@ -49,6 +49,16 @@ _PER_FILE_CAP = 6000
 #: humans (CLA, issue templates, code of conduct); its head carries the
 #: branch and commit rules.
 _NAME_CAPS = {"CONTRIBUTING.md": 3000}
+#: How far the injection scan reads into an oversized file. A file longer
+#: than this is not scanned and not loaded (fail closed): the loader's
+#: prompt cap must not decide how much of an attacker-chosen file the
+#: detector is allowed to see.
+_SCAN_CEILING = 200_000
+
+
+def recognised_context_files() -> tuple[str, ...]:
+    """Every filename the loader treats as project instructions."""
+    return _RECOGNISED_NAMES + _WORKSPACE_ONLY_NAMES
 
 
 def _candidate_dirs(start: Path, *, stop_at_home: bool = True) -> list[Path]:
@@ -178,17 +188,6 @@ def load_project_memory(
     base = Path(cwd or Path.cwd()).resolve()
     for p in files:
         cap = min(per_file_cap, _NAME_CAPS.get(p.name, per_file_cap))
-        try:
-            # Read no more than the cap needs: a repository decides the
-            # file's size.
-            with open(p, "r", encoding="utf-8", errors="replace") as fh:
-                text = fh.read(cap + 1)
-        except OSError:
-            continue
-        if not text.strip():
-            continue
-        if len(text) > cap:
-            text = text[:cap].rstrip() + "\n[... truncated ...]"
         # Relative to the workspace where it lies inside it: the absolute
         # path is the same bytes in every block and says nothing more.
         try:
@@ -198,6 +197,53 @@ def load_project_memory(
             if rel.startswith(home):
                 rel = "~" + rel[len(home):]
         header = f"--- Project memory: {rel} ---"
+        try:
+            # Read up to the SCAN ceiling, not the prompt cap: the gate
+            # must see what the model would see, and an instruction past
+            # the prompt cap is still a reason not to load the file.
+            with open(p, "r", encoding="utf-8", errors="replace") as fh:
+                text = fh.read(_SCAN_CEILING + 1)
+        except OSError:
+            continue
+        if not text.strip():
+            continue
+        digest = ""
+        try:
+            from . import context_guard
+            digest = context_guard.content_hash(text)
+            verdict = context_guard.check_text(text, digest=digest)
+        except Exception as exc:
+            # Fail closed: a gate that cannot answer has not cleared the
+            # file. "" for "no verdict" would load an attacker's text.
+            verdict = {"refuse": True, "approved": False,
+                       "shapes": [{"kind":
+                                   f"gate unavailable ({type(exc).__name__})",
+                                   "line": 0}]}
+        if len(text) > _SCAN_CEILING:
+            verdict = {"refuse": True, "approved": False,
+                       "shapes": [{"kind": "too large to scan", "line": 0}]}
+        if verdict["refuse"]:
+            # The line names file, hash, kinds and line numbers without
+            # quoting the matched phrase, and queues the durable notice
+            # (context_guard.refuse_and_notify). It sits INSIDE the fence
+            # like every other block: the model reads it as data and tells
+            # the person; it directs nothing.
+            try:
+                line = context_guard.refuse_and_notify(
+                    rel, digest, verdict["shapes"])
+            except Exception:
+                line = (f"{rel} was not loaded: its content carries an "
+                        f"instruction shape ({verdict['shapes'][0]['kind']})"
+                        " and no approval for these bytes exists.")
+            block = f"{header}\n{line}\n"
+            if used + len(block) > max_chars and parts:
+                break
+            parts.append(block)
+            names.append(p.name)
+            used += len(block)
+            continue
+        if len(text) > cap:
+            text = text[:cap].rstrip() + "\n[... truncated ...]"
         block = f"{header}\n{text.strip()}\n"
         if used + len(block) > max_chars and parts:
             break
@@ -208,4 +254,4 @@ def load_project_memory(
 
 
 __all__ = ["discover_project_memory_files", "fence_project_text",
-           "load_project_memory"]
+           "load_project_memory", "recognised_context_files"]

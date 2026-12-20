@@ -740,7 +740,8 @@ def test_a_wave_is_composed_in_the_shape_every_wave_had():
                             lander=_M["ds"], reviewer=_M["glm"], fixer=_M["ds"])
     ids = [t["id"] for t in tasks]
     assert ids == ["p1-a1", "p1-a2", "p1-int", "p2-a1", "p2-a2", "p2-int", "zz-land",
-                   "zz-rev-behaviour", "zz-rev-tests", "zz-rev-safety", "zz-rev-claims", "zz-fix"]
+                   "zz-rev-behaviour", "zz-rev-tests", "zz-rev-safety", "zz-rev-claims",
+                   "zz-rev-adversary", "zz-fix"]
     by = {t["id"]: t for t in tasks}
     assert by["p1-a1"]["model"] != by["p1-a2"]["model"] and by["p1-a1"]["no_realrun"]
     assert by["p1-int"]["after"] == ["w/p1-a1", "w/p1-a2"] == by["p1-int"]["collect"]

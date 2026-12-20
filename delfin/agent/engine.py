@@ -2173,17 +2173,17 @@ class AgentEngine:
                     "This work was not done; start it again or do it here.")
                 continue
             report = str(ev.get("final_text") or "").strip()
+            try:  # marked by its producer; cut the prose, then mark once
+                from .untrusted import unwrap
+                report = unwrap(report).strip()
+            except ValueError:
+                pass
             if len(report) > self._SUBAGENT_REPORT_CHARS:
                 report = (report[:self._SUBAGENT_REPORT_CHARS]
                           + f"\n  […] full report: subagent_result(sa_id="
                             f"'{sa_id}')")
             if report:
-                # The second route the same prose takes into this context.
-                # A background delegate's report is pushed here rather than
-                # returned through the tool result, so marking only the
-                # tool path would leave the push unmarked — and the push is
-                # the one that arrives unasked, between rounds, while the
-                # parent is in the middle of something else.
+                # The push route of the same prose: marked like the tool's.
                 from .subagents import mark_delegate_text
                 report = mark_delegate_text(report)
             err = str(ev.get("error") or "").strip()
