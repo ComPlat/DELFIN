@@ -1254,7 +1254,7 @@ def save_typed_memory(text: str, **kwargs):
     """
     text = scrub_for_keeping(text, store="typed memory")
     if kwargs.get("title"):
-        kwargs["title"] = scrub_for_keeping(kwargs["title"], "typed memory")
+        kwargs["title"] = scrub_for_keeping(kwargs["title"], store="typed memory")
     # A note the model wrote may not carry an instruction channel. Checked
     # here, in front of every agent-sourced writer (the remember tool, the
     # distill pass), so a write path added later is covered too. The
