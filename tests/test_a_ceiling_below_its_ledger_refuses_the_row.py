@@ -147,7 +147,9 @@ def test_the_real_tree_measures_within_the_ceiling():
     row = commit_metrics.reachability(ROOT)
     assert row["ceiling"] == 13, row
     assert row["within_ceiling"] is True, row
-    assert row["unmounted"] == 13, row
+    # At most the ceiling, not exactly it: wiring one of the 13 names in
+    # (paying the ratchet down) must not turn this test red.
+    assert isinstance(row["unmounted"], int) and row["unmounted"] <= 13, row
     assert row["newly_unreachable"] == [], row
     assert row["stale_in_baseline"] == [], row
 
