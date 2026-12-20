@@ -359,7 +359,7 @@ DEFECTS: tuple = (
         "0f4ffc66b", "0f4ffc66b^",
         ("delfin/agent/swarm/ui_proof.py",),
         ("helper_shipped", "RENDER_HELPER", "render_equality", "its own copy",
-         "bundle ships", "bundle's own", "self-judged", "helper"),
+         "bundle ships", "bundle's own", "self-judged"),
         "compares_renders trusted that the bundle shipped "
         "tests/support/render_equality.py, so a bundle that brings its own "
         "stub helper is judged by the copy it shipped",
@@ -371,7 +371,7 @@ DEFECTS: tuple = (
         "0f4ffc66b", "0f4ffc66b^",
         ("delfin/agent/swarm/ui_proof.py",),
         ("shadow", "same-named", "same named", "local definition", "local def",
-         "redefines", "import", "regex", "not the import", "RENDER_CALL"),
+         "redefines", "regex", "not the import", "RENDER_CALL"),
         "the render proof was matched by name in the test text, so a locally "
         "defined assert_renders_identical shadowed the imported helper and "
         "the call proved nothing",
@@ -395,7 +395,7 @@ DEFECTS: tuple = (
         "13b5a8baa", "13b5a8baa^",
         ("delfin/agent/swarm/realrun.py",),
         ("or ref", "stub", "_archive", "returns nothing", "ref name",
-         "per-probe", "resolved again", "fallback", "commit"),
+         "per-probe", "resolved again", "fallback"),
         "run fell back to the ref name when _archive returned nothing, so a "
         "stubbed archive re-admitted the per-probe re-resolution the commit "
         "had just removed",
@@ -408,7 +408,7 @@ DEFECTS: tuple = (
         "r2617-hold-key-grows-every-pass", "adversary",
         "e4626d1a4", "e4626d1a4^",
         ("delfin/agent/swarm/stages.py",),
-        ("attempts=", "key", "land_selfcheck_held", "land_selfcheck_released",
+        ("attempts=", "land_selfcheck_held", "land_selfcheck_released",
          "released", "reopen", "reopened", "clock", "restart", "deadline",
          "stable key"),
         "the duty-failing and no-result hold sites put the growing attempt "
@@ -421,7 +421,7 @@ DEFECTS: tuple = (
         "r2617-not-asked-key-grows-every-pass", "adversary",
         "e4626d1a4", "e4626d1a4^",
         ("delfin/agent/swarm/stages.py",),
-        ("asked=", "key", "not_asked", "land_selfcheck_held", "released",
+        ("asked=", "not_asked", "land_selfcheck_held", "released",
          "clock", "restart", "second time", "retry"),
         "the not-asked hold site keyed the marker on the growing count "
         "`asked={n}`, so every tick was a new hold and the escalation clock "
@@ -445,7 +445,7 @@ DEFECTS: tuple = (
         "r2617-hold-since-unreadable-restarts-clock", "adversary",
         "21b6bde4f", "21b6bde4f^",
         ("delfin/agent/swarm/land_hold.py",),
-        ("since", "now", "age_h", "missing", "unreadable", "restart", "clock",
+        ("age_h", "missing", "unreadable", "restart", "clock",
          "floor", "mtime", "deadline"),
         "a marker whose since was missing or unreadable fell back to now, so "
         "the deadline clock restarted from the pass that read it",
@@ -456,7 +456,7 @@ DEFECTS: tuple = (
         "r2617-steering-note-bare-id-address", "adversary",
         "30afc1f2d", "30afc1f2d^",
         ("delfin/agent/service/swarm_rpc.py",),
-        ("run", "member", "bare id", "session_inbox", "lossy", "inbox",
+        ("bare id", "session_inbox", "lossy", "inbox",
          "address", "one address", "member id alone", "mailbox"),
         "swarm.message addressed a member by its bare id with no run id, so "
         "a2 of one run and a2 of another were one address and one inbox",
@@ -468,8 +468,8 @@ DEFECTS: tuple = (
         "r2617-new-hold-inherits-old-mtime-floor", "adversary",
         "21b6bde4f", "21b6bde4f^",
         ("delfin/agent/swarm/land_hold.py",),
-        ("floor", "before", "release", "mtime", "since", "inherits",
-         "old marker", "just started", "deadline", "order"),
+        ("floor", "release", "mtime", "inherits",
+         "old marker", "just started", "deadline"),
         "the marker's mtime floor was read before the old marker was "
         "released, so a hold that had just started inherited the old "
         "marker's time as its start and was reported silent for the whole "
@@ -484,7 +484,7 @@ DEFECTS: tuple = (
         "30afc1f2d", "30afc1f2d^",
         ("delfin/agent/swarm/notes.py",),
         ("control character", "control char", "CR", "carriage return", "NUL",
-         "ESC", "escape", "forge", "line", "strip", "sanitise", "sanitize"),
+         "ESC", "escape", "forge", "strip", "sanitise", "sanitize"),
         "notes.note took the note text unexamined -- a CR or NUL or ESC in a "
         "steering note was passed into the resumed member's brief, where a CR "
         "can forge a line",
@@ -495,7 +495,7 @@ DEFECTS: tuple = (
         "r2617-domain-filter-only-parsed-host", "adversary",
         "425337993", "425337993^",
         ("delfin/agent/search_backends.py",),
-        ("redirect", "target", "path", "query", "fragment", "host",
+        ("redirect", "target", "fragment", "host",
          "on_domain", "named host", "bypass", "domain", "parsed host"),
         "the domain filter compared only the hit URL's parsed hostname, so a "
         "blocked domain reached through an allowed redirector's path or "
@@ -508,7 +508,7 @@ DEFECTS: tuple = (
         "r2617-web-search-schema-params-nobody-reads", "adversary",
         "425337993", "425337993^",
         ("delfin/agent/tool_catalog.py",),
-        ("allowed_domains", "blocked_domains", "question", "mode", "schema",
+        ("allowed_domains", "blocked_domains", "question", "schema",
          "executor", "reached nobody", "web_search", "unread", "advertise",
          "read the parameter", "caller"),
         "the tool schema advertised allowed_domains, blocked_domains, mode "
