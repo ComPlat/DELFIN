@@ -56,10 +56,14 @@ _DOMAIN_WORDS = (
 )
 
 #: What a core module may import: the standard library, its own package, and
-#: the one exception class it shares with the lab kernel's unit table. A core
-#: that imports a domain pack -- or any other DELFIN module -- depends on
-#: something a second domain would have to carry along.
-_CORE_MAY_IMPORT = ("delfin.ontology.core", "delfin.lab.units")
+#: the leaf that holds the refusal class and conversion arithmetic it shares
+#: with the lab kernel's unit table. A core that imports a domain pack -- or
+#: any other DELFIN module -- depends on something a second domain would have
+#: to carry along. The shared helpers used to live in ``delfin.lab.units`` and
+#: the core imported them from there; that made the neutral core depend on one
+#: domain, so they live in ``delfin.common.units`` (a leaf importing nothing
+#: from ``delfin``) and the allow-list names that leaf, not the lab.
+_CORE_MAY_IMPORT = ("delfin.ontology.core", "delfin.common.units")
 
 #: Words that LOOK like one science's and are in fact general. Each needs its
 #: reason, because an allowance without one is how the list stops meaning

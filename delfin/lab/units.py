@@ -19,11 +19,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from delfin.common.units import affine, ratio
-
-
-class UnitError(ValueError):
-    """A unit that is missing, unknown, ambiguous or of the wrong dimension."""
+from delfin.common.units import UnitError, affine, ratio
 
 
 @dataclass(frozen=True)
