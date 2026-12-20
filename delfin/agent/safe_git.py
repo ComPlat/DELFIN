@@ -325,13 +325,13 @@ def branch_name_ok(name: str, cwd=None) -> bool:
     ``git worktree add -b``:
 
     * a name beginning with ``-`` is read as an OPTION by both, and refused;
-    * a name that is ``HEAD`` or ends a ``/`` component in ``HEAD`` is
-      refused for ``git branch`` (``x/HEAD`` is still accepted by
-      ``git worktree add -b``, measured -- the caller decides which rule
-      bites).
+    * a name that is exactly ``HEAD`` is refused. A ``HEAD`` component
+      inside a longer name (``x/HEAD``, ``HEAD/x``) is accepted by
+      ``check-ref-format --branch`` and by ``git branch`` alike (git 2.x,
+      measured 2026-12-20), so it is not refused here.
 
-    Both are checked here rather than left to the caller, because the call
-    that creates the ref is what pays for them.
+    Both are answered by ``check-ref-format --branch`` itself, which is why
+    the caller does not repeat them.
 
     Fails CLOSED: a git that is missing, that cannot start, that times out
     or that answers anything but 0 is a name this function does not vouch
