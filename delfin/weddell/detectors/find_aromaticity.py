@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import random
 import sys
 from pathlib import Path
@@ -40,6 +41,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 # Reuse XYZ parser
 from delfin.weddell.detectors.find_triangle_h import parse_multiframe_xyz  # noqa: E402
+from delfin.weddell.detectors._frame_invariant import invariant_plane_fit as _frame_invariant_plane  # noqa: E402
 from delfin.weddell.detectors.calibration_framework import load_runtime_thresholds_for  # noqa: E402
 
 
@@ -137,6 +139,13 @@ def _least_squares_plane(points: Sequence[Vec3]) -> Optional[Tuple[Vec3, Vec3]]:
     """
     if len(points) < 3:
         return None
+    if os.environ.get("WEDDELL2_ORIENT_INVARIANT", "0") == "1":
+        # WEDDELL2 W29: the invariant centred-SVD fit; the seed-vector selection
+        # below is anchored to the frame's axes and re-ties under a rigid transform.
+        centroid, normal = _frame_invariant_plane(points)
+        if centroid is None or normal is None:
+            return None
+        return centroid, tuple(normal)
     c = _centroid(points)
     # Build covariance matrix
     m00 = m01 = m02 = m11 = m12 = m22 = 0.0
