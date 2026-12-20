@@ -127,8 +127,21 @@ def funnel_plan(config: Mapping[str, Any], converter: str, smiles: str = "") -> 
         # AUTO means "WEDDELL picks"; an explicit SELECTION=NONE still wins.
         sel.mode = "WEDDELL"
     plan.selection = sel
-    order = _key_text(config, "MANTA_SCREEN_ORDER").lower() or "energy"
-    plan.screen_order = order if order in ("energy", "weddell") else "energy"
+    order = _key_text(config, "MANTA_SCREEN_ORDER").lower()
+    if order:
+        plan.screen_order = order if order in ("energy", "weddell") else "energy"
+    else:
+        # Unset: the selection decides.  WEDDELL ranked the isomers, and the
+        # measured basis says GFN2 does not pick the crystal isomer (lowest
+        # GFN2 58.8 % vs WEDDELL top-1 60.4 %), so the screen keeps WEDDELL's
+        # order and ranks only inside one isomer.  An explicit
+        # MANTA_SCREEN_ORDER=ENERGY still wins.
+        plan.screen_order = "weddell" if sel.is_weddell else "energy"
+        if sel.is_weddell:
+            plan.notes.append("MANTA_SCREEN_ORDER unset: the screen keeps WEDDELL's "
+                              "isomer order and orders by energy only inside one "
+                              "isomer -- GFN2 does not pick the crystal isomer "
+                              "(lowest GFN2 58.8 % vs WEDDELL top-1 60.4 %)")
     if plan.screen_order == "weddell" and not sel.is_weddell:
         plan.notes.append("MANTA_SCREEN_ORDER=WEDDELL needs SELECTION=WEDDELL for an "
                           "isomer order; the screen orders by energy")
