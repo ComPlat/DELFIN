@@ -138,7 +138,7 @@ def test_commit_date_model_flags_are_recorded_verbatim(redirected_store,
 
     ws = tmp_path / "runws"
     ws.mkdir()
-    tr = _write_transcript(tmp_path, _transcript())
+    tr = _write_transcript(tmp_path, _transcript(with_model=False))
     rc = runner.main(["lh-code-change-fact", str(tr), str(ws),
                       "--commit", "0" * 40, "--date", "2026-11-02",
                       "--model", "backfill.model-x"])
@@ -147,6 +147,14 @@ def test_commit_date_model_flags_are_recorded_verbatim(redirected_store,
     assert prov.get("commit") == "0" * 40
     assert prov.get("date") == "2026-11-02"
     assert prov.get("models") == ["backfill.model-x"]
+    # A transcript that records its model keeps it: the flag fills a gap,
+    # it does not relabel a measured run as another model's.
+    ws2 = tmp_path / "runws2"
+    ws2.mkdir()
+    tr2 = _write_transcript(tmp_path, _transcript())
+    runner.main(["lh-code-change-fact", str(tr2), str(ws2),
+                 "--model", "backfill.model-x"])
+    assert _metrics_json(ws2)["provenance"].get("models") == [MODEL]
 
 
 def test_accept_contract_keys_survive(redirected_store, tmp_path):

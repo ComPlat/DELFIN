@@ -235,7 +235,10 @@ def _provenance(turns: List[Dict[str, Any]], *, commit: str = "",
     models = sorted({str(t.get("model")) for t in turns if t.get("model")})
     providers = sorted({str(t.get("provider")) for t in turns
                         if t.get("provider")})
-    if model:
+    if model and not models:
+        # Only a run whose records carry no model id takes the stated one:
+        # a recorded id is the measurement, and relabelling it would credit
+        # one model's numbers to another in the baseline.
         models = [model]
     return {"models": models, "providers": providers,
             "commit": (commit or _git_commit() or None),

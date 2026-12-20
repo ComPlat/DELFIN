@@ -132,12 +132,17 @@ def collect_runs(runs_dir: Path,
                             "reason": "model_unrecorded",
                             "detail": "provenance names no model id"})
             continue
+        if not str((prov or {}).get("commit") or "").strip():
+            skipped.append({"folder": folder.name,
+                            "reason": "commit_unrecorded",
+                            "detail": "provenance names no commit"})
+            continue
         metrics = data.get("metrics") or {}
         runs.append({
             "folder": folder.name,
             "task_id": str(data.get("task_id") or ""),
             "model": ",".join(str(m) for m in models),
-            "commit": str((prov or {}).get("commit") or "unknown"),
+            "commit": str(prov["commit"]),
             "date": str((prov or {}).get("date") or "unknown"),
             "accept": bool(accept),
             "verdict": verdict,

@@ -376,3 +376,20 @@ def test_control_accept_script_grades_the_contract_artifact(tmp_path):
     bad = subprocess.run([sys.executable, str(script), str(ws)],
                          capture_output=True, text=True)
     assert bad.returncode == 1 and "turns" in bad.stdout
+
+
+def test_a_run_that_names_no_commit_is_skipped(tmp_path):
+    """A baseline row names its commit: a run whose provenance carries none
+    is skipped with a reason, never grouped under a placeholder commit."""
+    from delfin.agent.longhorizon import baseline
+    for i in range(3):
+        ws = tmp_path / f"r{i}"
+        ws.mkdir()
+        (ws / baseline.METRICS_FILE).write_text(json.dumps({
+            "task_id": "t", "metrics": {"turns": 120}, "thresholds": {},
+            "provenance": {"models": ["m"], "commit": None,
+                           "date": "2026-12-01"}}), "utf-8")
+    runs, skipped = baseline.collect_runs(tmp_path,
+                                          grade=lambda f: (True, "ACCEPT"))
+    assert runs == []
+    assert [s["reason"] for s in skipped] == ["commit_unrecorded"] * 3
