@@ -661,9 +661,9 @@ The gates are the one deliberate difference between a CONTROL run and `delfin-ma
 | `MANTA_SCREEN` | (empty) | Single-point method: `none`, `clash`, `gfnff`, `gfn0`, `gfn1`, `gfn2`, `gxtb` |
 | `MANTA_SCREEN_ABOVE` | `30` | Screen first only above this many frames |
 | `MANTA_SCREEN_KEEP` | `all` | How many survivors go on to the optimisation |
-| `MANTA_OPT` | `xtb` | Optimise the survivors: `none` or `xtb` |
+| `MANTA_OPT` | `xtb` | Optimise the survivors: `none`, `xtb`, or `xtb_held_shell` (metal and donor atoms held in place) |
 | `MANTA_OPT_METHOD` | (empty) | Override the xTB method used there |
-| `MANTA_MULTIPLICITIES` | `auto` | Which multiplicities are ranked; the ranked unit is a (frame, multiplicity) pair |
+| `MANTA_MULTIPLICITIES` | `auto` | Which multiplicities every frame is screened and optimised at. Frames are ranked within each multiplicity, never across; the job continues with the best frame at the `auto` multiplicity (else the lowest listed), and `GUPPY/best_coordniation_M<m>.xyz` holds the best frame of each |
 | `MANTA_REFINE` | `goat` | Refine the best: `none`, `goat`, `crest` |
 | `MANTA_REFINE_TOPK` | `0` | How many of the best go into the refinement (ceiling 10) |
 | `MANTA_RMSD_CUTOFF` | `0.3` | Deduplication distance in Å |
@@ -676,6 +676,21 @@ written before the rename keeps working and means the same thing. Still read:
 `GUPPY_RUNS` (`20`), `GUPPY_SEED` (`31`), `GUPPY_GOAT` (the refinement top-k, not a
 number of runs), `GUPPY_PARALLEL_JOBS`, and the bare `GUPPY=yes`, which means
 `smiles_converter=MANTA`.
+
+The same funnel, with a WEDDELL selection in front, runs behind every
+constructor and behind `smiles_converter=AUTO` / `BEST` when a CONTROL file asks
+for it (`SELECTION`, `PRESET`, `MANTA_SCREEN_ORDER`, `MANTA_SPIN_CARRY`,
+`MANTA_SPIN_WINDOW`, `MANTA_BRANCHES`, `AUTO_THOROUGH`): see
+[CONSTRUCTOR_FUNNEL.md](CONSTRUCTOR_FUNNEL.md).
+
+**GUPPY = geometry, OCCUPIER = spin.** The funnel hands the pipeline
+coordinates and nothing else: no multiplicity list, order, pruning or
+broken-symmetry hint reaches OCCUPIER, which keeps its own parity-based
+sequences and selection rules. Plain GFN2 is not trusted with spin states (a
+too-low multiplicity first in 53 % of 300 archived OCCUPIER systems, median
+gap error 34 kcal/mol), so with several `MANTA_MULTIPLICITIES` it only orders
+frames within one multiplicity. `MANTA_SPIN_CARRY` is advisory: it writes
+`GUPPY/spin_carry.json` for the report, and OCCUPIER does not read it.
 
 ### Error Recovery
 
@@ -837,8 +852,6 @@ delfin doctor --scratch /path/to/scratch
 |---------|-------------|
 | `delfin-voila` | Launch dashboard as a standalone web app via Voila |
 | `delfin-build INPUT` | Build metal complex stepwise using ORCA XTB DOCKER |
-| `delfin-guppy INPUT` | Multi-start sampling with ranked xTB structures (the MANTA builder under its old name) |
-| `delfin-guppy-batch FILE` | The same over every SMILES in a batch file (`--row` for SLURM arrays) |
 | `delfin-manta` | MANTA on its own: the isomer–conformer ensemble of a metal SMILES |
 | `delfin-fukui` | Atomic Fukui indices from three ORCA single points |
 | `delfin-step` | Run a single registered step |
@@ -927,24 +940,6 @@ delfin-build [INPUT] [OPTIONS]
 | `--step-goat-preoptimized` | — | Use preoptimized trajectory for GOAT steps |
 | `--step-goat-swarm` | — | Use swarm trajectory for GOAT steps |
 | `-v`, `--verbose` | — | Verbose output |
-
-### delfin-guppy
-
-Multi-start SMILES sampling with parallel xTB optimisation and energy ranking.
-
-```bash
-delfin-guppy [INPUT] [OPTIONS]
-```
-
-Key options:
-
-| Option | Description |
-|--------|-------------|
-| `--runs N` | Number of sampling runs |
-| `--parallel-jobs M` | How many run at once; they share the core budget |
-| `--pal P` | **Total** core budget for all runs together, not per job |
-| `--screen` / `--optimise` / `--refine` | The funnel stages, as in the `MANTA_*` keys |
-| `--max-isomers` / `--rmsd-cutoff` / `--energy-window-kcal` | How much of the ensemble survives |
 
 ### delfin-step
 
@@ -1151,24 +1146,46 @@ If MANTA's refinement already produced a GOAT-optimised winner, the separate
 
 ### In the dashboard
 
-| Button | What it does | Best for |
+The Submit tab builds the 3D structure in its step ② with one **Method** dropdown and one
+**BUILD** button; only the settings of the chosen method are shown. MANTA always builds the
+best MANTA DELFIN ships (today MANTA2: every isomer and conformer, deterministic; the same as
+`delfin-manta SMILES` with no option) and asks only three things: *Sort by energy* (GFN2-xTB
+single point, the structures unchanged), *Optimise* (No, Best 5 or All, with GFN2-xTB) and,
+when either is on, the *Spin*. Quality, seeds, isomer cap, construction and determinism stay
+on the command line (`delfin-manta --help`).
+
+| Method | What it does | Best for |
 |--------|--------------|----------|
-| `CONVERT SMILES` | Isomer and conformer search (RDKit; deterministic by default) | Thorough exploration |
-| `QUICK CONVERT SMILES` | One conformer | Quick previews |
-| `CONVERT SMILES + UFF` | The same search with force-field refinement | Refined geometries |
-| `MANTA` | The isomer–conformer ensemble, ranked by GFN2 energy, with isomer navigation in the viewer | Metal complexes |
-| `BUILD COMPLEX` | Stepwise assembly with ORCA's `%DOCKER` | Metal complexes (submitted as a job) |
-| `ARCHITECTOR` | Every isomer Architector builds, lowest energy first, with isomer navigation | Metal complexes |
-| `MOLSIMPLIFY` | One molSimplify structure per geometry of the coordination number | Metal complexes |
-| `MACE` | Every epic-MACE stereomer of every geometry that fits the donor sites, ten conformers each, geometry by geometry, lowest energy first | Metal complexes, hapto ligands |
-| `SUBMIT GUPPY` | MANTA's sampling funnel as a submitted job | Robust start structures |
-| `WEDDELL CHECK` | The WEDDELL judge on the structure on screen (realism score, findings with the atoms named) and, for a built ensemble with a SMILES, the isomers built vs. the Pólya count; read-only ([delfin/weddell/README.md](../delfin/weddell/README.md#in-the-dashboard-and-for-the-agent)) | Checking any built or loaded structure |
+| Quick | One conformer | Quick previews |
+| Convert | Isomer and conformer search (RDKit; deterministic by default) | Thorough exploration |
+| Convert + UFF | The same search with force-field refinement | Refined geometries |
+| MANTA | The isomer–conformer ensemble, with isomer navigation in the viewer | Metal complexes |
+| Architector | Every isomer Architector builds, lowest energy first, with isomer navigation | Metal complexes |
+| molSimplify | One molSimplify structure per geometry of the coordination number | Metal complexes |
+| MACE | Every epic-MACE stereomer of every geometry that fits the donor sites, ten conformers each, geometry by geometry, lowest energy first | Metal complexes, hapto ligands |
+| rxembed, Molassembler, MetalloGen, MeCoBi | Every frame the tool returns, with isomer navigation | Metal complexes |
 
-`CONVERT SMILES` through `MANTA`, `ARCHITECTOR`, `MOLSIMPLIFY` and `MACE` live in the structure
-editor, which the Submit and ORCA Builder tabs both embed (in the ORCA Builder every
-frame becomes a named block); `BUILD COMPLEX` and `SUBMIT GUPPY` belong to the Submit tab.
+On a login node the metal-complex constructors offer **Build it in the job**: it sets
+`smiles_converter` in the CONTROL to the chosen method, and the submitted job builds the
+SMILES itself on the cluster.
 
-Batch construction of many SMILES with any of these builders (`delfin cluster`, Slurm array or workstation, resumable, one archive): [CONSTRUCTION_BATCH.md](CONSTRUCTION_BATCH.md). In the Submit tab the **Construction batch** panel under the Batch SMILES field does the same: choose Builder and Mode, optionally a Run name (empty = automatic) and a list file (empty = the Batch SMILES field), then Prepare (a one-line summary with molecules, shards, cost and wall time), Submit, Status/Refresh (one progress line per set) and Collect (where the archive is, how many molecules have frames); the rarely needed options are under Advanced, each with its default shown.
+**WEDDELL** appears under the build as soon as a structure is on screen -- built by any
+method, pasted or uploaded as XYZ (one frame or many), edited, or handed over from a
+calculation. `WEDDELL CHECK` judges it with the best judge configuration DELFIN ships
+(read-only; [delfin/weddell/README.md](../delfin/weddell/README.md#in-the-dashboard-and-for-the-agent)):
+the verdict in words (looks realistic, points to check, problems to fix), the score (lower
+is better) and the findings in plain words -- pointing at a finding marks its atoms in the
+viewer. Every frame of a multi-frame XYZ is judged. With a built ensemble **SORT FRAMES**
+judges every frame and puts them in order, most realistic first (fewest hard findings, then
+the lowest score), so the isomer stepper -- in the ORCA Builder, the first named block, the
+one the input reads -- starts on the best one. A SMILES field appears beside the button only
+when no SMILES of the structure is known; without one the geometry is judged alone and the
+panel says what a SMILES would add.
+
+The methods live in the structure editor, which the Submit and ORCA Builder tabs both embed
+(in the ORCA Builder every frame becomes a named block).
+
+Batch construction of many SMILES with any of these builders (`delfin cluster`, Slurm array or workstation, resumable, one archive): [CONSTRUCTION_BATCH.md](CONSTRUCTION_BATCH.md). The **Batch builds** tab does the same (off by default; switch it on in Settings > Dashboard Tabs): choose Builder and Mode, optionally a Run name (empty = automatic) and a list file (empty = the tab's list field), then Prepare (a one-line summary with molecules, shards, cost and wall time), Submit, Status/Refresh (one progress line per set) and Collect (where the archive is, how many molecules have frames); the rarely needed options are under Advanced, each with its default shown.
 
 ### delfin-build (ORCA/XTB DOCKER)
 
@@ -1178,15 +1195,13 @@ Stepwise metal-complex assembly using ORCA's XTB DOCKER workflow. Ligands are do
 delfin-build input.txt --goat --pal 16
 ```
 
-### delfin-guppy
+### delfin-manta
 
-MANTA's sampling funnel on the command line, under its old name: it builds the
-ensemble, optimises the survivors in parallel with xTB and ranks them by energy.
+MANTA on the command line: the isomer–conformer ensemble of a metal SMILES.
+In a run, `smiles_converter=MANTA` in CONTROL.txt does the same.
 
 ```bash
-delfin-guppy input.txt --runs 20 --parallel-jobs 4
-delfin-guppy-batch batch.txt            # every SMILES in a file
-delfin-manta "[Co](N)(N)(N)(N)(Cl)Cl"   # the builder alone, without the funnel
+delfin-manta "[Co](N)(N)(N)(N)(Cl)Cl"
 ```
 
 ### CREST / XTB-GOAT
@@ -1228,7 +1243,7 @@ delfin-voila --port 9000 --dark
 
 | Tab | Purpose |
 |-----|---------|
-| **Submit Job** | SMILES/XYZ input, 3D preview, SMILES conversion buttons, job submission |
+| **Submit Job** | Four steps: ① the molecule (job name suggested from its formula; SMILES, Draw or Batch), ② its 3D structure (one method, one BUILD; WEDDELL), ③ CONTROL.txt (checked while you type), ④ the run (DELFIN workflow, global optimisation only or Fukui indices; PAL, MaxCore, time limit; VALIDATE and SUBMIT, which checks first) |
 | **Recalc** | Edit and resubmit existing CONTROL.txt (smart recalc: what the edit changes is computed) |
 | **ORCA Builder** | Interactive ORCA input generation with geometry preview |
 | **TURBOMOLE Builder** | Turbomole define workflow (SLURM backends) |
@@ -1347,6 +1362,31 @@ User settings are stored in `~/.delfin_settings.json` (outside the git repo, not
 - Local CPU / RAM limits
 - SLURM submit template directory
 - Site profile (e.g., `bwunicluster3`)
+
+**Web search** (how the agent's `web_search` searches, as other agents do it):
+- **Search engine:** *Automatic* asks the first engine that is set up, in the
+  order Tavily, Google (Custom Search, until it ends on 2027-01-01), Brave,
+  SearXNG, DDGS; or name one; or *DELFIN's own reader only*. The program
+  manuals, OpenAlex and Wikipedia are always behind every engine.
+- **Tavily key:** free, 1,000 searches a month, no card (app.tavily.com).
+  **Brave key:** a monthly credit (api-dashboard.search.brave.com).
+  **Google key and engine ID:** a Custom Search JSON API key and the ID (cx)
+  of a Programmable Search Engine set to the whole web. Keys go to the
+  credential store and are never shown again.
+- **SearXNG:** the address of a SearXNG instance with its JSON output on. A
+  localhost or private-network address is refused at Save: every search is
+  checked against the network deny-list, so such an instance is never asked.
+- **Keyless metasearch (DDGS):** Bing, Brave, DuckDuckGo, Mojeek and Wikipedia
+  without a key; needs `pip install "delfin-complat[web]"` and stays off until
+  switched on here.
+- **Deeper search:** the engine's deeper mode (Tavily's advanced search,
+  Brave's extra snippets), and Europe PMC and arXiv asked beside it, for every
+  search. Slower; off by default.
+- **Test search** asks one public question and says which engine answered.
+
+Whatever is set up, private parts of a question (paths, sample codes, host
+names) are removed before any engine is asked. The agent can limit a search to
+some domains or leave some out, and read PDFs with `web_fetch`.
 
 ### Setup buttons
 
@@ -2145,7 +2185,7 @@ A tool reached through MCP runs in a process DELFIN did not start a command line
 
 A stdio server and a hook start with the environment DELFIN's shell commands get: no model provider key, no `GH_TOKEN`/`GITHUB_TOKEN`, no AWS or other cloud secret, and no variable whose name ends in a credential marker such as `_TOKEN`, `_SECRET` or `_API_KEY`. A server or hook that needs one names it in its own entry: `"env": {"GH_TOKEN": "${GH_TOKEN}", "MODE": "ci"}` passes `GH_TOKEN` from your environment and sets `MODE`; `"env": ["GH_TOKEN"]` is the short form for passing names unchanged. For a hook, `env` goes on the command entry beside `command`.
 
-DELFIN ships three servers of its own: `delfin-tools-server` (the tool platform), `delfin-docs-server` (literature and calculation search) and `delfin-ops-server` (typed runtime actions). They can take their roots from your settings with `agent.mcp_isolation: "builtin"`. Among the `delfin-ops` tools is `weddell_judge`, the read-only WEDDELL structure judge of an `.xyz` file or xyz text ([delfin/weddell/README.md](../delfin/weddell/README.md#in-the-dashboard-and-for-the-agent)).
+DELFIN ships three servers of its own: `delfin-tools-server` (the tool platform), `delfin-docs-server` (literature and calculation search) and `delfin-ops-server` (typed runtime actions). They can take their roots from your settings with `agent.mcp_isolation: "builtin"`. The tools that change state or start a calculation act only when the process that starts the server grants it in its environment, never through a tool argument: `DELFIN_OPS_ALLOW_MUTATE` for `delfin-ops`; `DELFIN_TOOLS_ALLOW_MUTATE` (`register_module`, `save_application`, which are not even listed without it) and `DELFIN_TOOLS_ALLOW_COMPUTE` (`run_application`, `submit_application`, `cancel_run`) for `delfin-tools`. With `DELFIN_TOOLS_ALLOW_COMPUTE=1` a run starts only when calc_policy admits it, and accepts only the inputs its application declares and the ones calc_policy judges; a runner key such as `work_dir`, `backend`, `slurm_time` or `maxcore` in `inputs` is refused by name. DELFIN's agent, whose own gate shows you the whole call and applies calc_policy, starts its server with `host-gated`: there runner keys pass, and the audit record names each one with its value. Every call to these five tools, refused or allowed, is written to `~/.delfin/audit.log` with the client name the MCP handshake gave. The record is best-effort: a failed write does not block the call and is reported as an `audit_write_failed` security event. Among the `delfin-ops` tools is `weddell_judge`, the read-only WEDDELL structure judge of an `.xyz` file or xyz text ([delfin/weddell/README.md](../delfin/weddell/README.md#in-the-dashboard-and-for-the-agent)).
 
 A server's tool descriptions are pinned the first time the server is seen: a hash of each tool's description and parameters, kept in `~/.delfin/trust_store` (no agent tool can read or write it). If the server later changes a description or its parameters, or offers a new tool, the model is not shown that tool until you accept it. In a session with an approval dialog you are asked once, with the new text; with nobody to ask the tool is withheld and the attention inbox names it. From your own shell:
 
@@ -2178,9 +2218,18 @@ delfin-agent where               # which node the dashboard runs on, and how to 
 delfin-agent jobs                # watched cluster jobs
 delfin-agent ops status          # checkouts, dashboard servers, session locks, leftovers; changes nothing
 delfin-agent audit verify        # is the audit log intact (no edited, removed or cut-off record); exit 1 if not
+delfin-agent audit restart --reason "..." [--continues PATH]   # after a break you can explain: start a new chain
 ```
 
 `audit verify` checks `~/.delfin/audit.log` and every rotated week (`--log PATH` for one file, `--json` for the reports). Each record carries the hash of the one before it and a head file holds the last one, so an edited, removed or inserted record, a cut tail and a torn line are named with their line number; records written before the chain existed are counted as legacy. Each record is also signed with a key of your account (in `~/.delfin/trust_store`, which no agent tool reaches), and the trust store notes where the log ended at its last write: a program of your account that rewrites the whole log consistently, strips the signatures, or cuts the end and puts an older head file back, is found as well. Records from before the signatures existed are counted as unsigned and are not an error; an unsigned record after a signed one is. Keep the trust store with the log: without its key, earlier signatures can no longer be checked. If the log cannot be written at all (a full disk, a link in its place), the containment panel and the attention inbox say so once.
+
+**After a break you can explain** -- the log was renamed, moved or cut by hand, or `audit verify` names `head_at_write` -- an unattended start (a swarm, a schedule) is refused until the chain is restarted. Do not edit, rename or move the log yourself; run, in your own terminal:
+
+```bash
+delfin-agent audit restart --reason "renamed audit.log by hand at 13:13" --continues ~/.delfin/audit-2026-W51-cut-1812.log
+```
+
+`--continues` names the log that was moved away, if one was. The command shows the verdict on both logs and asks you to type `restart` (`--yes` skips the question; without a terminal and without `--yes` it refuses). It moves the broken active log aside to `audit-YYYY-Www-closed-<time>.log` (nothing is deleted) and starts a new log whose first record says, signed, why, who and when, and which logs it closed in which state. `audit verify` then reports the new log as intact with a note naming the restart; the closed logs keep their own verdicts -- a restart never makes an edited or cut log look intact, and if the moved log's tail was cut, it is named for that file. It is refused inside an agent session or a swarm member, without `--reason`, and on an intact log (`--force` restarts one anyway, with the reason recorded). If the active log has been renamed and nothing has been restarted yet, DELFIN keeps recording into a new log whose first record marks the gap; unattended starts stay refused until the restart.
 
 `ops status` is the first thing to run when the dashboard or the agent behaves oddly around git or sessions (a branch switch that fails, a save that is refused, a git command that reports a lock). It lists:
 
@@ -2586,8 +2635,28 @@ since those results could not come back.
 | "login required", or a login item in NEEDS YOU | Nobody is logged in to that cluster: enter on it in `/clusters`. |
 | The cluster is "refused": no pinned host key | Enter on its row shows the key; compare and press `y`. |
 | "no ORCA where DELFIN looks" | Put your ORCA into the cluster's home (see above). |
-| An install reported as "stopped" | The login node's guard (hpc_guard) paused it because your processes there used more than their share of cores. Nothing resumes it by itself; the batch waiting for it is not submitted, and NEEDS YOU says so. |
+| An install reported as "stopped" | The login node's guard (hpc_guard) paused it because DELFIN's processes there, with what they started, used more than their share (4 cores or 12 GB for a minute). Nothing resumes it by itself; the batch waiting for it is not submitted, and NEEDS YOU says so. |
 | A job's results did not come back yet | DELFIN looks once a minute while its agent service runs, and tries a failed fetch again over about a day. |
+
+### What runs on a login node
+
+A login node is shared by everybody on the cluster, so DELFIN keeps its own
+load there within a budget instead of forbidding things outright:
+
+- **Allowed, watched:** the dashboard, an agent session, structure builds,
+  installs, and a small test run — at most 20 named test files
+  (`pytest tests/test_a.py tests/test_b.py`), no parallel workers (`-n`). A
+  test run there is niced, kept to one thread, leaves out the slow tests
+  unless `-m` says otherwise, and ends after 20 minutes.
+- **Stopped when it draws a lot:** DELFIN's load watcher (`hpc_guard`)
+  counts DELFIN's processes together with everything they started (xtb,
+  make, pip, …). When they keep more than 4 cores or 12 GB busy for about a
+  minute, the busiest one is paused (SIGSTOP), with its process group when
+  an agent's command started one; the log says which. Your editor and shell
+  never count.
+- **On a compute node from the start:** the whole test suite or a test
+  directory (`delfin-agent test-on-slurm`), swarms and waves, the schedule
+  daemon, the pre-PR check and benchmarks.
 
 ### SLURM backend
 
@@ -2842,20 +2911,13 @@ delfin --define          # writes a CONTROL.txt template; an existing input.txt 
 `charge`, `solvent`, `method` and `smiles_converter` before running `delfin`, or the
 run stops with `Missing required CONTROL values for: …`.
 
-In the dashboard: Submit → paste the SMILES → `QUICK CONVERT SMILES`.
+In the dashboard: Submit → paste the SMILES → Method *Quick* → `BUILD`.
 
 ### Build metal complex from SMILES
 
 ```bash
 echo "[Fe+2]([N]1=CC=CC=C1)([N]2=CC=CC=C2)([N]3=CC=CC=C3)([N]4=CC=CC=C4)([N]5=CC=CC=C5)[N]6=CC=CC=C6" > input.txt
 delfin-build input.txt --goat --pal 16 --maxcore 1000
-```
-
-### Multi-start sampling with GUPPY
-
-```bash
-echo "[Ru+2](N1=CC=CC=C1)(N2=CC=CC=C2)(N3=CC=CC=C3)(N4=CC=CC=C4)(Cl)(Cl)" > input.txt
-delfin-guppy input.txt --runs 20 --parallel-jobs 4
 ```
 
 ### Generate reports from completed run

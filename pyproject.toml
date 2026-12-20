@@ -150,7 +150,7 @@ dependencies = [
 # A general web metasearch for web_search (delfin/agent/search_sources.py),
 # OFF unless the person switches it on by name: the setting
 # ``agent.web_metasearch`` in the settings file, or ``DELFIN_WEB_METASEARCH=on``
-# for a scripted run. There is no control for it in the dashboard. ddgs asks
+# for a scripted run; in the dashboard, Settings > Web search. ddgs asks
 # third-party engines under a
 # browser identity of its own and chooses its engines per call, which is why
 # an installed copy is not consent and why the engines are named explicitly
@@ -418,8 +418,6 @@ delfin-build = "delfin.build_up_complex:main"
 delfin-manta = "delfin.cli_manta:main"
 delfin-weddell = "delfin.weddell.eye:main"
 delfin-cluster = "delfin.cluster_bench.cli:main"
-delfin-guppy = "delfin.guppy_sampling:main"
-delfin-guppy-batch = "delfin.guppy_batch:main"
 delfin-fukui = "delfin.cli_fukui:main"
 delfin-voila = "delfin.cli_voila:main"
 delfin-step = "delfin.cli_step:main"
@@ -494,6 +492,9 @@ include = ["delfin*"]
 # known, the instrument a reviewer is measured with before it is trusted.
 "delfin.agent.swarm" = ["review_corpus.tar.gz"]
 "delfin.manta" = ["*.md", "data/*.tsv", "data/*.json"]
+# The shipped COD ranking table and the published checksums of the
+# crystal-tables folder (docs/crystal_tables.md).
+"delfin.crystaltables" = ["data/*.tsv", "CHECKSUMS"]
 "delfin.voila_assets" = ["login_templates/*.html", "jupyter_data/nbconvert/templates/delfin/*"]
 
 # Whatever an installer left in the source tree stays out of the wheel even
