@@ -2365,6 +2365,14 @@ def _dragged_apart(part, begin, far=2.0):
 
     Absolute coordinates, the way the browser sends them: its model is where
     the cursor has taken the atom, not where the last answer put it.
+
+    Each answer's real wall-clock cost is recorded in ``gfn_follow_took``
+    (``_hand_answered_in``), and the hand share is priced from it -- so on a
+    loaded machine the answers come late, the share falls towards the floor,
+    and the drag physics change without anything in the test having moved.
+    Pinning ``gfn_follow_take`` to :data:`_HAND_FOLLOWS_AT` after every
+    answer keeps the share at :data:`_HAND_FOLLOWS`, the rate the hand was
+    calibrated at, so the drag measures the temperature and not the box.
     """
     part._begin_gfn_follow()
     part._arm_thermal_leash()
@@ -2374,9 +2382,16 @@ def _dragged_apart(part, begin, far=2.0):
         part.submit_manip_sync.value = _drag_message(
             _shifted(begin, methyl, step * n), "DELFIN drag-follow held=1,5,6,7")
         _quiet(part.state)
+        # The hand share is priced from how long the answer took (see
+        # ``_hand_share`` in the editor): a loaded box answers late and the
+        # share collapses to the floor, changing the drag without anything
+        # here having asked for it.  Pin the window to the rate the share
+        # was calibrated at so the drag tests the temperature, not the host.
+        part.state["gfn_follow_took"] = structure_editor._HAND_FOLLOWS_AT
     part.submit_manip_sync.value = _drag_message(
         _shifted(begin, methyl, far), "DELFIN drag-end")
     _quiet(part.state)
+    part.state["gfn_follow_took"] = structure_editor._HAND_FOLLOWS_AT
     return part.coords_widget.value
 
 
