@@ -36,7 +36,6 @@ CLI (``cli_swarm.py``) all ask it.
 
 from __future__ import annotations
 
-import hashlib
 from pathlib import Path
 
 #: The land line, in landing order. The last one a run HAS and has FINISHED
@@ -248,11 +247,6 @@ def member_notes(wt, sha: str) -> list[str]:
     if got.returncode != 0:
         return []
     return [ln.strip() for ln in (got.stdout or "").splitlines() if ln.strip()]
-
-
-def why_key(why: str) -> str:
-    """A short stable key for one refusal reason (once-per-reason events)."""
-    return hashlib.sha256((why or "").encode()).hexdigest()[:16]
 
 
 def park_final(run: str, tid: str, *, d=None) -> str:
