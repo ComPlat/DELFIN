@@ -329,10 +329,3 @@ def test_floor_is_a_tuple_of_suite_names():
     assert "tests/test_a_tool_reaches_the_function_behind_it.py" \
         in pre_pr_check.INVARIANT_SUITES
     assert sr.CATALOGUE_REACHABILITY in sr.pre_floor()
-
-
-def test_floor_shape_holds_on_both_trees():
-    """CONTROL, passes on BOTH trees: the floor exists and is well-shaped."""
-    assert isinstance(pre_pr_check.INVARIANT_SUITES, tuple)
-    for entry in pre_pr_check.INVARIANT_SUITES:
-        assert isinstance(entry, str) and entry.startswith("tests/"), entry
