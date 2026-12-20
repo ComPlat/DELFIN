@@ -35,3 +35,17 @@ def test_the_written_date_survives():
     head = _memory_entry_header("note", "notes/a.md", _note(created, created + 99))
     assert time.strftime("%Y-%m-%d", time.localtime(created)) in head
     assert "notes/a.md" in head and head.startswith("# note")
+
+
+def test_a_zero_stamp_adds_no_date_to_the_header():
+    """``created_at: 0`` is "not recorded", not 1970-01-01.
+
+    The header only carries a date the store actually recorded; a zero stamp
+    must add nothing, or every note without dates would show the epoch as its
+    written date.
+    """
+    raw = ("---\nsource: user\ncreated_at: 0\nupdated_at: 0\n---\n"
+           "User prefers short answers.\n")
+    head = _memory_entry_header("note", "notes/a.md", raw)
+    assert head == "# note (notes/a.md) — the user stated", head
+    assert "1970" not in head

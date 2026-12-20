@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 
 from delfin.agent import subagents as SA
+from delfin.agent import untrusted as U
 
 
 def _payload(text: str, calls=None, **extra) -> dict:
@@ -313,7 +314,7 @@ def test_collected_background_result_is_verified_too(tmp_path, monkeypatch):
     }), encoding="utf-8")
     out = SA.get_subagent_result("bg01")
     assert out["status"] == "finished"
-    assert out["final_text"] == "Done — all tests pass."
+    assert U.unwrap(out["final_text"]).strip() == "Done — all tests pass."
     assert "[subagent-verify]" in out["verification_notice"]
     assert any(u["kind"] == "test_result"
                for u in out["verification"]["unsupported"])
