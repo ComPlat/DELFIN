@@ -86,7 +86,11 @@ def best_config() -> str:
     better than it on crystal structures and built frames -- the polyhedron of a
     four-coordinate d8/d10 centre against its d-electron count
     (``WEDDELL2_DCOUNT_POLY``) and methyl groups read from the SMILES graph
-    (``WEDDELL_METHYL_BY_GRAPH``). ``default`` leaves most of its checks off,
+    (``WEDDELL_METHYL_BY_GRAPH``) -- and two switches that leave every crystal
+    finding as it is: one bond graph per frame shared by the checks
+    (``WEDDELL2_FAST_PREFILTER``, same verdicts, faster) and plane fits that do
+    not depend on the frame's orientation (``WEDDELL2_ORIENT_INVARIANT``).
+    ``default`` leaves most of its checks off,
     only so that an unconfigured run stays byte-identical to the historical
     defaults; on the shipped examples ``paper_2026`` finds defects ``default``
     misses (a thiolate linear at the metal, H atoms 1.97 A from a non-bonded Se).
