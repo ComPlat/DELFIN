@@ -170,7 +170,7 @@ def ez_descriptors(syms, P) -> List[dict]:
     (not a flag): the descriptor + measured dihedral between the highest-priority
     heavy substituents.  Feeds a future enumerated-isomer comparison axis."""
     P = np.asarray(P, dtype=float)
-    bonds = bd._geometric_bonds(syms, P)
+    bonds = bd._geometric_bonds_frame(syms, P)
     adj = _all_adj(syms, P, bonds)
     ringb = _ring_bonds(adj)
     out = []
