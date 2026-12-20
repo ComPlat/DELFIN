@@ -17,11 +17,11 @@ content_with_image_note, wire_row_from_history, history_rows_with_notes,
 view_image_rows). On ``origin/main`` those functions do not exist, so every
 test is RED on the base with ``ImportError`` at its function-level import --
 a real failure, never a skip and never an xfail. On this branch HEAD they
-are GREEN. The wiring that calls the module from the client and the engine
-lives in the two tracked patches (``patches/api_client.images-text-only.patch``,
-``patches/engine.images-text-only.patch``); a person lands those in the same
-PR, and the strict-xfail markers that named them were REMOVED here because a
-test that cannot run red on the base measures nothing.
+are GREEN. The wiring that calls the module from the client
+(``api_client.supports_images`` and the history/view rows) and from the
+engine's row builder was applied in this PR from the two patches the
+member could not apply to those protected files; a test that cannot run
+red on the base measures nothing, so no strict-xfail marker remains.
 """
 
 from __future__ import annotations

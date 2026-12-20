@@ -6714,14 +6714,13 @@ class AgentEngine:
         if not images:
             return {"role": "user", "content": text}
         try:
-            if not getattr(self.client, "accepts_image_parts", False):
-                return {"role": "user", "content": text}
-            from .image_input import (
-                load_image, model_supports_vision, to_openai_content)
-            model = getattr(self.client, "model", "") or ""
+            from .image_input import (client_supports_images, load_image,
+                                      text_image_note, to_openai_content)
             caps = getattr(self, "_active_capabilities", None)
-            if not model_supports_vision(model, caps):
-                return {"role": "user", "content": text}
+            model = getattr(self.client, "model", "") or ""
+            if not client_supports_images(self.client, caps):
+                return {"role": "user", "content": text_image_note(
+                    text, [Path(x).name for x in images])}
             loaded = []
             for p in images:
                 try:
