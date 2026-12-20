@@ -45,11 +45,11 @@ _ABCS = (
 
 
 def _codes(crits):
-    return {c.code for c in crits}
+    return {c.rule for c in crits}
 
 
 def _flag(crits, code):
-    return next(c for c in crits if c.code == code)
+    return next(c for c in crits if c.rule == code)
 
 
 def _write(tmp_path, name, content) -> Path:
@@ -74,8 +74,8 @@ def test_roots_below_requested_is_flagged(tmp_path):
         "0-1A -> 2-1A    4.900000  39522.0    253.04   0.5000  0.0000"))
     crits = rc.critique_output(out)
     flag = _flag(crits, "uv-few-roots")
-    assert flag.level == "warn"
-    assert "2" in flag.message and "3" in flag.message
+    assert rc.finding_level(flag) == "warn"
+    assert "2" in flag.reason and "3" in flag.reason
 
 
 def test_roots_matching_request_do_not_fire(tmp_path):
@@ -99,8 +99,8 @@ def test_spin_contaminated_excited_state_is_flagged(tmp_path):
         "0-1A -> 1-1A    4.100000  33068.0    302.06   0.0335  1.0000"))
     crits = rc.critique_output(out)
     flag = _flag(crits, "uv-spin-contamination")
-    assert flag.level == "error"
-    assert "S^2" in flag.message or "S²" in flag.message
+    assert rc.finding_level(flag) == "error"
+    assert "S^2" in flag.reason or "S²" in flag.reason
 
 
 def test_mild_spin_deviation_is_a_warning(tmp_path):
@@ -108,7 +108,7 @@ def test_mild_spin_deviation_is_a_warning(tmp_path):
     out = _write(tmp_path, "mild.out", _td(
         "0-1A -> 1-1A    4.100000  33068.0    302.06   0.0335  0.3500"))
     crits = rc.critique_output(out)
-    assert _flag(crits, "uv-spin-contamination").level == "warn"
+    assert rc.finding_level(_flag(crits, "uv-spin-contamination")) == "warn"
 
 
 def test_clean_excited_state_spins_do_not_fire(tmp_path):
@@ -127,8 +127,8 @@ def test_triplet_state_in_singlet_spectrum_is_flagged(tmp_path):
         "0-1A -> 1-1A    4.100000  33068.0    302.06   0.0335  0.0000"))
     crits = rc.critique_output(out)
     flag = _flag(crits, "uv-triplet-in-singlet")
-    assert flag.level == "error"
-    assert "1-3A" in flag.message
+    assert rc.finding_level(flag) == "error"
+    assert "1-3A" in flag.reason
 
 
 def test_singlet_only_spectrum_does_not_fire(tmp_path):
@@ -145,7 +145,7 @@ def test_missing_broadening_width_gets_an_ok_note(tmp_path):
     out = _write(tmp_path, "nobroad.out", _td())
     crits = rc.critique_output(out)
     flag = _flag(crits, "uv-no-broadening")
-    assert flag.level == "ok"
+    assert rc.finding_level(flag) == "ok"
 
 
 def test_stated_broadening_width_silences_the_note(tmp_path):
