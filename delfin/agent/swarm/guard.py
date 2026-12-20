@@ -885,7 +885,9 @@ def release_hold(model: str, reason: str) -> dict:
                     model=model, hold_kind=row.get("kind"),
                     reason=str(reason)[:200], members=members)
     resumed = holdscan.resume_through_queue(
-        holdscan.endpoint_failed_members(model), _AFTER_A_RELEASED_HOLD)
+        holdscan.endpoint_failed_members(
+            model, since=float(row.get("since") or 0) - MASS_FAILURE_WINDOW_S),
+        _AFTER_A_RELEASED_HOLD)
     _attention("session_state", f"Swarm hold on {model} released by a person",
                f"released ({row.get('kind')}, {len(members)} members) by a "
                f"person's decision: {str(reason)[:160]}. The failures before "

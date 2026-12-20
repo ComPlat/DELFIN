@@ -115,25 +115,33 @@ def host_guard_stopped() -> list[str]:
     return pairs
 
 
-def endpoint_failed_members(model: str) -> list[str]:
+def endpoint_failed_members(model: str, since: float = 0.0) -> list[str]:
     """``"run/tid"`` for every member of ``model`` still sitting under its
     ``endpoint_failed`` marker -- the members an outage left behind, wherever
     they are (the hold row names only those alive when it was raised, and
     members that failed while the hold stood are the same case). A hold
     another verdict wrote (``no_deliverable``, ``dirty``, ...) is not this
     verb's to lift. ``guard.release_hold`` calls this, then queues the pairs
-    through :func:`resume_through_queue`."""
+    through :func:`resume_through_queue`. Only markers written at or after
+    ``since`` (the outage's window) count, and a run whose land stage a
+    person closed is skipped: a marker days old in another run is a member
+    nobody meant to relaunch with this release."""
     pairs: list[str] = []
     for run in wave.runs():
         try:
             agents = wave.load_state(run)["agents"]
+            if wave.land_closed(run):
+                continue
         except wave.WaveError:
             continue
         d = wave.run_dir(run)
         for tid, a in agents.items():
             if str(((a.get("task") or {}).get("model")) or "") != model:
                 continue
-            if not (d / f"{tid}.endpoint_failed").exists():
+            try:
+                if (d / f"{tid}.endpoint_failed").stat().st_mtime < since:
+                    continue
+            except OSError:
                 continue
             pairs.append(f"{run}/{tid}")
     return pairs

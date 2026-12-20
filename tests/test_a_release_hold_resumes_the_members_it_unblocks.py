@@ -82,3 +82,24 @@ def test_clear_stop_still_queues_the_members_its_stop_held(waves):
     guard.clear_stop()
     assert ("c4", "m1") in _queued()
     assert (d / "events.jsonl").exists()
+
+
+def test_the_release_leaves_old_and_closed_runs_alone(waves):
+    """A marker from an earlier outage (older than the hold's window) and a
+    member of a run whose land stage a person closed are not relaunched by
+    this release; the members of the current outage are."""
+    import os
+    _plant(waves, "o1", ["m1"])
+    old = wave.run_dir("o1") / "m1.endpoint_failed"
+    old.write_text("")
+    os.utime(old, (1.0e9, 1.0e9))
+    _plant(waves, "o2", ["m1"])
+    (wave.run_dir("o2") / "m1.endpoint_failed").write_text("")
+    (wave.run_dir("o2") / "zz-land.closed").write_text("closed by hand\n")
+    _plant(waves, "o3", ["m1", "m2"])
+    guard.tick()
+    assert MODEL in guard.model_holds()
+    _release(MODEL, "new key installed and verified")
+    q = _queued()
+    assert ("o3", "m1") in q and ("o3", "m2") in q, q
+    assert ("o1", "m1") not in q and ("o2", "m1") not in q, q
