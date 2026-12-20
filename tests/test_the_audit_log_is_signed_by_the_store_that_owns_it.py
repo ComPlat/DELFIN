@@ -332,3 +332,31 @@ def test_restart_refuses_when_the_log_has_no_key(own_home, monkeypatch):
     with pytest.raises(audit_restart.RestartRefused) as exc:
         audit_restart.restart("the chain is broken")
     assert "account key is not available" in str(exc.value)
+
+
+def test_mac_problem_note_names_the_other_key_when_the_kid_differs():
+    """The note names the scratch key: negating the kid comparison in
+    mac_problem_note flips a foreign-key record to the tamper note (or
+    the tamper note to the foreign note) -- both exact texts are pinned."""
+    from delfin.agent import audit_ownership as AO
+    key = b"k" * 32
+    rec = {"kid": trust_store.key_id(b"another store's key" * 2)}
+    assert AO.mac_problem_note(rec, key) == (
+        "signed with another key: the record was written by a "
+        "process that did not hold this log's key")
+    own = {"kid": trust_store.key_id(key)}
+    assert AO.mac_problem_note(own, key) == (
+        "the signature does not match: the record was changed by a "
+        "process without the account key")
+
+
+def test_mac_problem_note_without_kid_is_the_tamper_note():
+    """No kid in the record: the tamper note, never the foreign one --
+    the negation makes the empty-kid branch answer the foreign note."""
+    from delfin.agent import audit_ownership as AO
+    assert AO.mac_problem_note({"kid": None}, b"k" * 32) == (
+        "the signature does not match: the record was changed by a "
+        "process without the account key")
+    assert AO.mac_problem_note({"kid": ""}, b"k" * 32) == (
+        "the signature does not match: the record was changed by a "
+        "process without the account key")
