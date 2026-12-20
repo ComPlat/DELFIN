@@ -80,8 +80,9 @@ MOVED_MODULE = '"""Planted product module."""\n'
 OTHER_MODULE = BASE_MODULE
 
 
-def _git(*args, cwd):
-    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+def _git(*args, cwd, env=None):
+    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True,
+                       text=True, env=env)
     assert r.returncode == 0, r.stderr
     return r.stdout
 
@@ -109,19 +110,25 @@ def _plant(tmp_path: Path, module_text: str = BASE_MODULE, *,
         "# Planted ledger with the real row format.\n" + row + "\n")
     shutil.copyfile(ROOT / LEDGER_SUITE, wt / LEDGER_SUITE)
     if commit:
-        env = {"GIT_AUTHOR_NAME": "person", "GIT_AUTHOR_EMAIL": "p@example.org",
-               "GIT_COMMITTER_NAME": "person",
-               "GIT_COMMITTER_EMAIL": "p@example.org",
-               "GIT_CONFIG_GLOBAL": str(tmp_path / "gitconfig"),
-               "HOME": str(tmp_path), "PATH": os.environ["PATH"]}
-        _git("init", "-q", "-b", "main", cwd=wt)
-        for k, v in env.items():
-            os.environ.setdefault(k, v)
+        # Identity for the planted commit, passed to the subprocess only.
+        # Mutating os.environ here leaked HOME (a tmp_path pytest later
+        # removes) into every later test of the same pytest process — the
+        # red-only-when-merged interaction with main's
+        # test_a_local_hit_names_no_home_directory (land duty, 2026-12-19).
+        env = {
+            **os.environ,
+            "GIT_AUTHOR_NAME": "person", "GIT_AUTHOR_EMAIL": "p@example.org",
+            "GIT_COMMITTER_NAME": "person",
+            "GIT_COMMITTER_EMAIL": "p@example.org",
+            "GIT_CONFIG_GLOBAL": str(tmp_path / "gitconfig"),
+            "HOME": str(tmp_path),
+        }
+        _git("init", "-q", "-b", "main", cwd=wt, env=env)
         subprocess.run(["git", "add", "-A"], cwd=wt, check=True,
-                       capture_output=True)
+                       capture_output=True, env=env)
         subprocess.run(["git", "-c", "user.email=p@example.org", "-c",
                         "user.name=p", "commit", "-qm", "planted"],
-                       cwd=wt, check=True, capture_output=True)
+                       cwd=wt, check=True, capture_output=True, env=env)
     return wt
 
 
