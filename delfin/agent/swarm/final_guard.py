@@ -143,6 +143,8 @@ def reopen_final(run: str, tid: str, note: str) -> None:
     final that satisfies any of them is the jam itself.
     """
     d = wave.run_dir(run)
+    if not (d / f"{tid}.final").exists():
+        return
     (d / f"{tid}.final").unlink(missing_ok=True)
     (d / f"{tid}.resume_note").write_text(note)
     (d / f"{tid}.resume_head").write_text(_branch_head(run, tid))
@@ -204,8 +206,8 @@ def _commits_since(run: str, tid: str, start: str) -> int | None:
     try:
         state = wave.load_state(run)
         wt = Path((state["agents"].get(tid) or {}).get("worktree") or ".")
-        return int(wave._git(wt, "rev-list", "--count", f"{start}..HEAD") or 0)
-    except (wave.WaveError, subprocess.CalledProcessError, OSError, KeyError):
+        return gitrefs.count_ahead(wave._git, wt, start, "HEAD")
+    except (wave.WaveError, KeyError, *gitrefs.GIT_ERRORS):
         return None
 
 
@@ -261,12 +263,3 @@ def rework_step(run: str, tid: str) -> dict | None:
     return {"id": tid, "did": "rework retry", "why": stop[:120]}
 
 
-def stall_row(run: str, tid: str) -> tuple[str, str] | None:
-    """The jam report's ``rework`` row for a member the hold keeps: the kind
-    and why ``stall_reader._stall_kind`` reports, or None when the hold is
-    not standing. Read from the marker the hold wrote, the way ``wave.status``
-    reads it -- the jam report is the stage's own words, not a re-derivation."""
-    why = (wave.run_dir(run) / f"{tid}.rework_not_done")
-    if not why.exists():
-        return None
-    return "rework", f"rework not done: {why.read_text().strip()}"

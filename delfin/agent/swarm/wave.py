@@ -1893,14 +1893,8 @@ def resume(run: str, tid: str, note: str = "", *, fresh: bool = False,
             (run_dir(run) / f"{tid}.{_hold}").unlink()
         except FileNotFoundError:
             pass
-    # A resume of a member whose FINAL stands is the rework case: the final
-    # is reopened (taken away -- ``stages.advance`` skips a final member and
-    # ``after: [run/tid.final]`` waits on it), and the resume note and the
-    # head it started from are recorded, so the stage can ask
-    # ``final_guard.resume_produced_work`` whether the resume delivered.
-    if (run_dir(run) / f"{tid}.final").exists():
-        from .final_guard import reopen_final
-        reopen_final(run, tid, note)
+    from .final_guard import reopen_final
+    reopen_final(run, tid, note)
     if via_queue:
         return _queue_resume(run, tid, note=note, fresh=fresh,
                              after_stop=after_stop, why="queued by its caller")
@@ -2144,7 +2138,6 @@ def status(run: str) -> dict:
         # decides. Its reason is the marker's own text, shown like the other
         # holds' are.
         ud = (d / f"{tid}.undelivered").exists()
-        rn = (d / f"{tid}.rework_not_done").exists()
         # A dirty hold (ended twice with work its worktree still carried and
         # its branch did not -- package dty) says the same: the work exists,
         # nobody has taken it, and the row names the files. Read from the
@@ -2158,7 +2151,7 @@ def status(run: str) -> dict:
                  "start-failed" if sf else
                  "no-deliverable" if nd else
                  "undelivered" if ud else
-                 "rework-not-done" if rn else
+                 "rework-not-done" if (d / f"{tid}.rework_not_done").exists() else
                  "dirty" if dy else
                  "running" if member_alive(a) else "ended")
         row = {"id": tid, "state": state,
@@ -2171,9 +2164,7 @@ def status(run: str) -> dict:
                "stop_reason": res.get("stop_reason"), "error": (res.get("error") or "")[:200],
                "resumes": a.get("resumes", 0), "marks": marks, "idle_min": idle_min,
                "provider": t.get("provider"), "model": t.get("model")}
-        if rn:
-            row["rework_not_done"] = (
-                d / f"{tid}.rework_not_done").read_text().strip()[:200]
+        if (d / f"{tid}.rework_not_done").exists(): row["rework_not_done"] = (d / f"{tid}.rework_not_done").read_text().strip()[:200]  # noqa: E701
         if dy:
             row["uncommitted"] = [p for p in
                                   (d / f"{tid}.dirty").read_text(errors="replace").splitlines()
