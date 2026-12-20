@@ -203,6 +203,40 @@ def test_bundle_defs_get_exact_findings(tmp_path):
                    for ln in lines), lines
 
 
+def test_def_line_skip_distinguishes_self_reference_from_caller(tmp_path):
+    """Kills the negate_condition mutant at selfreview.py:261.
+
+    ``def_lines(p, name)`` returns the definition's own line numbers so
+    ``referenced`` can exclude them; the guard ``if t is None: return
+    set()`` separates the parseable path from the unparseable one.
+    Negating that guard empties ``skip`` for a parseable module -- the
+    def's own lines then count as references.
+
+    The fixture flips exactly that branch: ``delfin/dup.py`` DEFINES
+    ``lone_func`` again and self-references inside its own def. With the
+    skip working, that self-reference is excluded and ``lone_func``'s
+    finding STANDS; under the mutant the self-reference counts as a
+    caller and the finding disappears. Red on origin/main (guard above).
+    """
+    sr = _require_selfreview()
+    dup_src = ('def lone_func():\n'
+               '    return lone_func() + 1\n')
+    repo, base = _bundle_repo(tmp_path, BASE_FILES, BUNDLE_FILES)
+    sources = {"delfin/orphan.py": ORPHAN_SRC,
+               "delfin/caller.py": CALLER_SRC,
+               "delfin/dup.py": dup_src}
+    uncalled = sr.uncalled_definitions(repo, base, "HEAD", sources=sources)
+    by_name = {d["name"]: d for d in uncalled}
+    # the exact branch the mutant flips: the skip keeps lone_func's
+    # finding despite dup.py's self-reference.
+    assert "lone_func" in by_name, sorted(by_name)
+    assert by_name["lone_func"]["file"].endswith("orphan.py")
+    assert "helper" not in by_name, sorted(by_name)
+    assert "attr_only" not in by_name, sorted(by_name)
+    assert "LoneClass" in by_name, sorted(by_name)
+    assert "LONE_CONST" in by_name, sorted(by_name)
+
+
 def test_unparseable_module_is_scanned_as_words(tmp_path):
     """A module whose source does not parse still counts as a reference.
 
@@ -282,13 +316,23 @@ def test_stage_serve_path_reaches_serve_findings():
 
 
 def test_floor_is_a_tuple_of_suite_names():
-    """CONTROL, passes on BOTH trees: the floor exists and is well-shaped.
+    """RED on origin/main: the floor there lacks the catalogue suite.
 
-    This one asserts only what origin/main and the branch both guarantee
-    (``pre_pr_check`` and its hand-kept tuple), so the proof run has a case
-    that passes on both sides -- the gap between the trees stays exactly the
-    final-tier question the other tests name.
+    The bundle's class-3 wiring adds
+    ``tests/test_a_tool_reaches_the_function_behind_it.py`` to
+    ``pre_pr_check.INVARIANT_SUITES``; origin/main's hand-kept tuple does
+    not carry it, so this assertion fails there -- that is the change,
+    measured. The both-trees contract (a tuple of ``tests/`` strings)
+    stays in ``test_floor_shape_holds_on_both_trees``.
     """
+    sr = _require_selfreview()
+    assert "tests/test_a_tool_reaches_the_function_behind_it.py" \
+        in pre_pr_check.INVARIANT_SUITES
+    assert sr.CATALOGUE_REACHABILITY in sr.pre_floor()
+
+
+def test_floor_shape_holds_on_both_trees():
+    """CONTROL, passes on BOTH trees: the floor exists and is well-shaped."""
     assert isinstance(pre_pr_check.INVARIANT_SUITES, tuple)
     for entry in pre_pr_check.INVARIANT_SUITES:
         assert isinstance(entry, str) and entry.startswith("tests/"), entry
