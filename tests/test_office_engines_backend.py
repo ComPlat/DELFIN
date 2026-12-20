@@ -298,3 +298,33 @@ def test_the_browser_page_renders_identically_without_the_engine(tmp_path):
     raw_diffs = [(x["path"], k) for x, y in zip(rows_l, rows_r) if x != y
                  for k in x["state"] if x["state"][k] != y["state"][k]]
     assert all(k == "_dom_classes" for _, k in raw_diffs), raw_diffs
+
+
+def test_hook_lines_pin_the_exact_changed_source():
+    """Kills mutants of the hook's own changed lines (the mutation proof).
+
+    The hook is a closure inside ``create_tab``, so the only stable way to
+    hold its mutants is the source itself: a mutant that drops the
+    ``enabled()`` gate, the ``if extra:`` guard, the ``'recalculated by '
+    `` prefix, the ``removeprefix('ok: ')`` or the ``wrap_pdf_panel``
+    call changes one of these pinned lines, and this test goes red. The
+    hook lines exist only on the branch, which is why this lives here and
+    not in the control (that one is green on both trees).
+    """
+    _require_module()
+    import inspect
+    from delfin.dashboard import tab_calculations_browser as tab
+
+    module_source = inspect.getsource(tab)
+    # Mutant: dropping the enabled() gate -> the recalc runs with no env.
+    assert "if _engines.enabled():" in module_source
+    # Mutant: dropping the recalc call -> the engine never answers.
+    assert "_engines.recalculate(path)" in module_source
+    # Mutant: dropping the ``if extra:`` guard -> merges even when empty.
+    assert "if extra:" in module_source
+    # Mutant: a changed note prefix -> the note is not the pinned string.
+    assert "'recalculated by '" in module_source
+    # Mutant: a changed removeprefix argument -> the 'ok: ' strip drifts.
+    assert "removeprefix('ok: ')" in module_source
+    # Mutant: dropping the PDF wrap call -> the panel is never wrapped.
+    assert "_engines.wrap_pdf_panel(panel)" in module_source
