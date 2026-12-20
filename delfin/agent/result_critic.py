@@ -13,6 +13,14 @@ DELFIN's own parsers (``imag``, ``parser``, ``energies``) rather than
 re-implementing output parsing — the agent learns from DELFIN, it does
 not rebuild it. Model-agnostic, deterministic, never raises.
 
+Each flag is an ontology :class:`~delfin.ontology.core.rules.Finding`
+(rule, severity, reason, evidence) — there is no second finding type —
+and every finding carries the values its verdict was made from
+(``evidence``). The gate's own report and :func:`worst_level` keep the
+public verdict words (``ok`` / ``warn`` / ``error``) byte-identical; the
+ontology severity vocabulary (``ok`` / ``warning`` / ``error``) is what
+the findings themselves carry (docs/ONTOLOGY.md, step 3).
+
 The critic NEVER edits anything and NEVER weakens convergence — it only
 reports. Acting on a flag (re-running tighter, reviewing the method) is
 a separate, human-confirmed decision.
@@ -20,9 +28,15 @@ a separate, human-confirmed decision.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+
+from delfin.ontology.core.rules import (
+    ERROR,
+    OK,
+    WARNING,
+    Finding,
+    worst as ontology_worst,
+)
 
 
 # Spin-contamination deviation thresholds (|<S^2> - S(S+1)|).
@@ -33,15 +47,56 @@ _SPIN_ERROR = 1.0
 _IMAG_NOISE_CM = 50.0
 
 
-@dataclass
-class Critique:
-    level: str        # "error" | "warn" | "ok"
-    code: str         # short machine label
-    message: str      # human-readable, English
+#: The gate's public verdict words mapped onto the ontology severities
+#: (docs/ONTOLOGY.md E3) and back. Reports and :func:`worst_level` keep
+#: answering with the words the agent and the dashboards already see; the
+#: findings themselves are ontology Findings.
+_LEVEL_TO_SEVERITY = {"ok": OK, "warn": WARNING, "error": ERROR}
+_SEVERITY_TO_LEVEL = {OK: "ok", WARNING: "warn", ERROR: "error"}
 
-    def __str__(self) -> str:
-        icon = {"error": "❌", "warn": "⚠️", "ok": "✅"}.get(self.level, "•")
-        return f"{icon} {self.message}"
+#: Report icons per severity; "warn" stays mapped for callers holding the
+#: gate's public word instead of the severity.
+_ICON = {OK: "✅", WARNING: "⚠️", ERROR: "❌", "warn": "⚠️"}
+
+
+def _finding(level: str, code: str, message: str,
+             evidence: tuple = ()) -> Finding:
+    """Build one ontology Finding from the gate's (level, code, message).
+
+    ``level`` is the gate's word ("ok"/"warn"/"error") and maps onto the
+    ontology severity. Every finding the gate emits carries non-empty
+    ``evidence``: the values the verdict was made from, so a reader can
+    check the rule rather than trust it. Fail-closed: an empty evidence
+    tuple or an unknown verdict word raises instead of emitting a finding
+    nobody can check.
+    """
+    if not evidence:
+        raise ValueError(
+            f"finding {code!r} ({level}) carries no evidence; every finding "
+            "must record the values its verdict was made from")
+    if level not in _LEVEL_TO_SEVERITY:
+        raise ValueError(
+            f"unknown verdict level {level!r} for finding {code!r}; "
+            f"expected one of {sorted(_LEVEL_TO_SEVERITY)}")
+    return Finding(code, _LEVEL_TO_SEVERITY[level], message, tuple(evidence))
+
+
+def finding_level(finding: Finding) -> str:
+    """The gate's verdict word ("ok"/"warn"/"error") for a Finding."""
+    return _SEVERITY_TO_LEVEL.get(finding.severity, finding.severity)
+
+
+def _icon(severity: str) -> str:
+    return _ICON.get(severity, "•")
+
+
+def finding_text(finding: Finding) -> str:
+    """The line the gate shows for a finding: icon plus reason.
+
+    The report and the evidence messages both render findings with this,
+    so the words a user sees stay one wording.
+    """
+    return f"{_icon(finding.severity)} {finding.reason}"
 
 
 def _read(out_path: Path, limit: int = 2_000_000) -> str:
@@ -65,28 +120,36 @@ def _job_kind(content: str) -> set[str]:
     return kinds
 
 
-def _check_termination(content: str) -> list[Critique]:
-    out: list[Critique] = []
+def _check_termination(content: str) -> list[Finding]:
+    out: list[Finding] = []
     if "ORCA TERMINATED NORMALLY" in content:
-        out.append(Critique("ok", "termination", "ORCA terminated normally."))
+        out.append(_finding(
+            "ok", "termination", "ORCA terminated normally.",
+            (("marker", "ORCA TERMINATED NORMALLY"), ("found", True))))
     else:
-        out.append(Critique(
+        out.append(_finding(
             "error", "no-termination",
             "No 'ORCA TERMINATED NORMALLY' — the run did not finish cleanly; "
-            "any numbers below may be from an incomplete calculation."))
+            "any numbers below may be from an incomplete calculation.",
+            (("marker", "ORCA TERMINATED NORMALLY"), ("found", False))))
     if "SCF NOT CONVERGED" in content or "SCF not converged" in content:
-        out.append(Critique(
+        out.append(_finding(
             "error", "scf-not-converged",
             "SCF did not converge — the wavefunction is not valid; do NOT "
             "trust energies/properties. Investigate the method, not the "
-            "convergence thresholds."))
+            "convergence thresholds.",
+            (("marker", "SCF NOT CONVERGED"), ("found", True))))
     elif _has_soft_scf_warning(content):
-        out.append(Critique(
+        marker = ("SCF iterations did not converge"
+                  if "SCF iterations did not converge" in content
+                  else "The SCF procedure does not converge")
+        out.append(_finding(
             "warn", "scf-not-fully-converged",
             "SCF did not fully converge (soft warning in the output) — the "
             "run may still report itself green; treat energies/properties "
             "with caution. Loosening convergence thresholds is not the fix; "
-            "reconsider the method or SCF settings."))
+            "reconsider the method or SCF settings.",
+            (("marker", marker), ("found", True))))
     return out
 
 
@@ -103,33 +166,37 @@ def _has_soft_scf_warning(content: str) -> bool:
             or "The SCF procedure does not converge" in content)
 
 
-def _check_geometry(content: str, kinds: set[str]) -> list[Critique]:
+def _check_geometry(content: str, kinds: set[str]) -> list[Finding]:
     if "opt" not in kinds:
         return []
     low = content.lower()
     converged = ("the optimization has converged" in low
                  or "optimization converged" in low or "hurray" in low)
     if converged:
-        findings = [Critique("ok", "geom-converged",
-                             "Geometry optimization converged.")]
+        findings = [_finding(
+            "ok", "geom-converged",
+            "Geometry optimization converged.",
+            (("banner_found", True), ("kinds", ",".join(sorted(kinds)))))]
         # Wave-10/s1: a converged optimization WITHOUT a frequency
         # calculation has not confirmed its structure to be a minimum.
         # The freq check below only runs when a freq block exists, so
         # without this the run scored a clean 'ok' on the geometry.
         if "freq" not in kinds:
-            findings.append(Critique(
+            findings.append(_finding(
                 "warn", "opt-no-freq",
                 "Optimization converged but no frequencies were computed — "
                 "the structure is not confirmed to be a stationary point "
-                "(minimum). Run a Freq calculation on this geometry."))
+                "(minimum). Run a Freq calculation on this geometry.",
+                (("kinds", ",".join(sorted(kinds))), ("freq_seen", False))))
         return findings
-    return [Critique(
+    return [_finding(
         "warn", "geom-not-converged",
         "Optimization run detected but no convergence banner found — the "
-        "geometry may not be a true stationary point yet.")]
+        "geometry may not be a true stationary point yet.",
+        (("banner_found", False), ("kinds", ",".join(sorted(kinds)))))]
 
 
-def _check_frequencies(out_path: Path, kinds: set[str]) -> list[Critique]:
+def _check_frequencies(out_path: Path, kinds: set[str]) -> list[Finding]:
     if "freq" not in kinds:
         return []
     try:
@@ -140,35 +207,41 @@ def _check_frequencies(out_path: Path, kinds: set[str]) -> list[Critique]:
     n = len(modes)
     if n == 0:
         if "ts" in kinds:
-            return [Critique(
+            return [_finding(
                 "warn", "ts-no-imag",
                 "Transition-state search but NO imaginary frequency — this is "
-                "not a first-order saddle point; the TS was not located.")]
-        return [Critique("ok", "no-imag",
-                         "No imaginary frequencies — a genuine minimum.")]
+                "not a first-order saddle point; the TS was not located.",
+                (("n_imag", 0), ("kinds", ",".join(sorted(kinds)))))]
+        return [_finding("ok", "no-imag",
+                         "No imaginary frequencies — a genuine minimum.",
+                         (("n_imag", 0),))]
     worst = min(f for _i, f in modes)        # most negative
     small = abs(worst) < _IMAG_NOISE_CM
     if "ts" in kinds:
         if n == 1:
-            return [Critique("ok", "ts-one-imag",
+            return [_finding("ok", "ts-one-imag",
                              f"Exactly one imaginary mode ({worst:.0f} cm^-1) — "
-                             f"correct for a transition state.")]
-        return [Critique(
+                             f"correct for a transition state.",
+                             (("n_imag", n), ("worst_cm", worst)))]
+        return [_finding(
             "error", "ts-many-imag",
             f"{n} imaginary modes ({worst:.0f} cm^-1 worst) — a transition "
-            f"state must have exactly one; this is a higher-order saddle.")]
+            f"state must have exactly one; this is a higher-order saddle.",
+            (("n_imag", n), ("worst_cm", worst)))]
     # Intended (or assumed) minimum with imaginary modes present.
     level = "warn" if small else "error"
     noise = (" (small magnitude — likely numerical: try a finer integration "
              "grid or tighter opt, not looser convergence)" if small else "")
-    return [Critique(
+    return [_finding(
         level, "min-has-imag",
         f"{n} imaginary frequency(ies) ({worst:.0f} cm^-1 worst) on a "
         f"structure expected to be a minimum — it is a saddle point, not a "
-        f"true minimum{noise}.")]
+        f"true minimum{noise}.",
+        (("n_imag", n), ("worst_cm", worst),
+         ("noise_threshold_cm", _IMAG_NOISE_CM)))]
 
 
-def _check_spin(out_path: Path) -> list[Critique]:
+def _check_spin(out_path: Path) -> list[Finding]:
     try:
         from delfin.parser import extract_last_uhf_deviation
         dev = extract_last_uhf_deviation(str(out_path))
@@ -177,22 +250,26 @@ def _check_spin(out_path: Path) -> list[Critique]:
     if dev is None:
         return []
     dev = abs(dev)
+    ev = (("s2_deviation", round(dev, 4)), ("warn_threshold", _SPIN_WARN),
+          ("error_threshold", _SPIN_ERROR))
     if dev >= _SPIN_ERROR:
-        return [Critique(
+        return [_finding(
             "error", "spin-contamination",
             f"Severe spin contamination (<S^2> deviation {dev:.2f}) — the "
             f"UHF/UKS state is heavily mixed; energies are unreliable. "
-            f"Reconsider the spin state / broken-symmetry setup.")]
+            f"Reconsider the spin state / broken-symmetry setup.", ev)]
     if dev >= _SPIN_WARN:
-        return [Critique(
+        return [_finding(
             "warn", "spin-contamination",
             f"Notable spin contamination (<S^2> deviation {dev:.2f}) — check "
-            f"the multiplicity and whether the radical character is physical.")]
-    return [Critique("ok", "spin-clean",
-                     f"Spin contamination negligible (<S^2> deviation {dev:.2f}).")]
+            f"the multiplicity and whether the radical character is physical.",
+            ev)]
+    return [_finding("ok", "spin-clean",
+                     f"Spin contamination negligible (<S^2> deviation {dev:.2f}).",
+                     ev)]
 
 
-def _check_energy(out_path: Path) -> list[Critique]:
+def _check_energy(out_path: Path) -> list[Finding]:
     try:
         from delfin.energies import find_electronic_energy
         from delfin import orca_read
@@ -210,13 +287,14 @@ def _check_energy(out_path: Path) -> list[Critique]:
         return []
     if e is None:
         return []
+    ev = (("energy_eh", e),)
     if e >= 0:
-        return [Critique(
+        return [_finding(
             "warn", "energy-nonneg",
             f"Final electronic energy is not negative ({e:.6f} Eh) — "
-            f"molecular electronic energies should be < 0; suspicious.")]
-    return [Critique("ok", "energy-ok",
-                     f"Final electronic energy {e:.6f} Eh.")]
+            f"molecular electronic energies should be < 0; suspicious.", ev)]
+    return [_finding("ok", "energy-ok",
+                     f"Final electronic energy {e:.6f} Eh.", ev)]
 
 
 def _is_largest_out(out_path: Path) -> bool:
@@ -263,7 +341,7 @@ def _is_linear(content: str) -> bool:
     return False
 
 
-def _check_mode_count(content: str, modes) -> list[Critique]:
+def _check_mode_count(content: str, modes) -> list[Finding]:
     """Real-mode count vs 3N-6 (non-linear) / 3N-5 (linear rotor).
 
     Source: standard vibrational analysis; ORCA manual 6.1.1 section
@@ -287,15 +365,17 @@ def _check_mode_count(content: str, modes) -> list[Critique]:
     expected = 3 * n - 5 if linear else 3 * n - 6
     if len(real) == expected:
         return []
-    return [Critique(
+    return [_finding(
         "error", "freq-count-mismatch",
         f"{len(real)} real vibrational modes for {n} atoms"
         f"{' (linear)' if linear else ''} — expected 3N-{'5' if linear else '6'}"
         f" = {expected}; the Hessian is likely incomplete or the run "
-        f"finished partially. Do not trust this spectrum.")]
+        f"finished partially. Do not trust this spectrum.",
+        (("n_atoms", n), ("n_real_modes", len(real)),
+         ("expected", expected), ("linear", linear)))]
 
 
-def _check_ir_intensities(modes) -> list[Critique]:
+def _check_ir_intensities(modes) -> list[Finding]:
     """Negative IR intensity is unphysical for an absorption spectrum.
 
     Beer-Lambert law: the absorption cross-section (and hence the
@@ -305,24 +385,28 @@ def _check_ir_intensities(modes) -> list[Critique]:
     A zero intensity is physical (symmetry-forbidden mode) and is
     reported as an ok-level note, never as a warning or error.
     """
-    out: list[Critique] = []
+    out: list[Finding] = []
     neg = [m for m in modes if m.ir_intensity is not None and m.ir_intensity < 0]
     for m in neg:
-        out.append(Critique(
+        out.append(_finding(
             "error", "ir-neg-intensity",
             f"Mode {m.mode_index} at {m.frequency_cm:.2f} cm^-1 reports a "
             f"negative IR intensity ({m.ir_intensity:g} km/mol) — "
             f"absorption intensities are physically non-negative "
-            f"(Beer-Lambert); the spectrum table is unreliable."))
+            f"(Beer-Lambert); the spectrum table is unreliable.",
+            (("mode_index", m.mode_index), ("frequency_cm", m.frequency_cm),
+             ("ir_intensity", m.ir_intensity))))
     if any(m.ir_intensity == 0.0 for m in modes):
-        out.append(Critique(
+        out.append(_finding(
             "ok", "ir-zero-intensity",
             "At least one mode has zero IR intensity — physical for a "
-            "symmetry-forbidden mode."))
+            "symmetry-forbidden mode.",
+            (("n_zero_intensity",
+              sum(1 for m in modes if m.ir_intensity == 0.0)),)))
     return out
 
 
-def _check_ir_imaginary_peaks(content: str, modes) -> list[Critique]:
+def _check_ir_imaginary_peaks(content: str, modes) -> list[Finding]:
     """An imaginary mode listed as a spectrum peak is not a physical line.
 
     ORCA lists imaginary modes with a NEGATIVE frequency in the IR
@@ -347,11 +431,12 @@ def _check_ir_imaginary_peaks(content: str, modes) -> list[Critique]:
     if not neg:
         return []
     worst = min(f for _i, f in neg)
-    return [Critique(
+    return [_finding(
         "error", "ir-imaginary-as-peak",
         f"{len(neg)} imaginary mode(s) (down to {worst:.0f} cm^-1) appear "
         f"as IR spectrum peaks — imaginary frequencies are not physical "
-        f"absorption lines; exclude them or fix the structure first.")]
+        f"absorption lines; exclude them or fix the structure first.",
+        (("n_negative_rows", len(neg)), ("worst_cm", worst)))]
 
 
 def _largest_out_name(out_path: Path) -> str:
@@ -379,7 +464,7 @@ def _s2_is_last_header_column(table_text: str) -> bool:
     return True  # no State header line: keep the named-column rule
 
 
-def _check_uvvis(content: str, out_path: Path) -> list[Critique]:
+def _check_uvvis(content: str, out_path: Path) -> list[Finding]:
     """UV-Vis/TDDFT plausibility checks, reusing DELFIN's excited-state
     parser (delfin.api.extract_excited_states).
 
@@ -412,31 +497,34 @@ def _check_uvvis(content: str, out_path: Path) -> list[Critique]:
     note only.
     """
     import re as _re
-    findings: list[Critique] = []
+    findings: list[Finding] = []
     res_valid = False
     try:
         from delfin.api import extract_excited_states
         res = extract_excited_states(str(out_path.parent))
         res_valid = res.error is None and bool(res.transitions)
-    except Exception:
+    except Exception as exc:
         res = None  # s17 F3: keep the name bound; the triplet block
         # below reads res.transitions at function level.
-        findings.append(Critique(
+        findings.append(_finding(
             "warn", "uv-parser-error",
             "UV-Vis/TDDFT check could not run (parser error); the "
-            "spectrum was NOT verified."))
+            "spectrum was NOT verified.",
+            (("parser", "extract_excited_states"),
+             ("exception", type(exc).__name__))))
     if res_valid:
         # Fewer roots than the user's echoed request.
         m = _re.search(r"Number of roots\s+\.{2,}\s+(\d+)", content)
         if m:
             requested = int(m.group(1))
             if res.n_states < requested:
-                findings.append(Critique(
+                findings.append(_finding(
                     "warn", "uv-few-roots",
                     f"{res.n_states} excited states computed but {requested} "
                     f"roots were requested — the requested spectrum range is "
                     f"truncated; raise nroots or state the covered range when "
-                    f"reporting this spectrum."))
+                    f"reporting this spectrum.",
+                    (("n_states", res.n_states), ("requested", requested))))
     # Per-state spin contamination from the table's <S^2> column.
     # The <S^2> column must be NAMED in the table header ("S^2",
     # "S**2", "<S**2>" or "<S^2>"); without a header the value is
@@ -488,20 +576,22 @@ def _check_uvvis(content: str, out_path: Path) -> list[Critique]:
             if dev >= _SPIN_ERROR or dev >= _SPIN_WARN:
                 contaminated.append((state, dev))
         if not contaminated and (unparsable or n_parsed == 0):
-            findings.append(Critique(
+            findings.append(_finding(
                 "warn", "uv-s2-unparsed",
                 "The TDDFT table names an S^2 column but none of its "
                 "state rows could be parsed as numbers — the "
                 "spin-contamination check could not read them. Check "
                 "the table shape manually; the check stays silent "
-                "rather than guess."))
+                "rather than guess.",
+                (("n_parsed", n_parsed), ("unparsable", unparsable))))
         elif not contaminated and not _s2_is_last_header_column(table_text):
-            findings.append(Critique(
+            findings.append(_finding(
                 "warn", "uv-s2-unparsed",
                 "The TDDFT table names S^2 but it is not the last "
                 "column of the header — the per-state read assumes "
                 "S^2 last and would misattribute other columns. "
-                "Check the S^2 values manually."))
+                "Check the S^2 values manually.",
+                (("s2_is_last_header_column", False),)))
     elif rows_m and not contaminated:
         # A TDDFT table without a named S^2 column: silence by design
         # (QS ruling — an unnamed last column is never attributed).
@@ -509,12 +599,15 @@ def _check_uvvis(content: str, out_path: Path) -> list[Critique]:
     if contaminated:
         worst_state, worst_dev = max(contaminated, key=lambda t: t[1])
         level = "error" if worst_dev >= _SPIN_ERROR else "warn"
-        findings.append(Critique(
+        findings.append(_finding(
             level, "uv-spin-contamination",
             f"{len(contaminated)} excited state(s) with <S^2> deviation up "
             f"to {worst_dev:.2f} (worst: {worst_state}) — the states are "
             f"spin-contaminated; energies and oscillator strengths of "
-            f"these states are unreliable."))
+            f"these states are unreliable.",
+            (("n_contaminated", len(contaminated)),
+             ("worst_state", worst_state), ("worst_deviation", worst_dev),
+             ("ideal_s2", ideal))))
     # Triplet states inside a SINGLET spectrum (state labels like
     # 1-3A). F2 (s4): a triplet-REFERENCE calculation (Multiplicity
     # ... 3 in the echo) legitimately lists triplet excitations — only
@@ -524,23 +617,26 @@ def _check_uvvis(content: str, out_path: Path) -> list[Critique]:
         triplets = [t.state_to for t in res.transitions
                     if _re.search(r"\d+-3[A']|\d+3[A']", t.state_to or "")]
     if triplets:
-        findings.append(Critique(
+        findings.append(_finding(
             "error", "uv-triplet-in-singlet",
             f"Triplet state(s) ({', '.join(sorted(set(triplets)))}) inside "
             f"a singlet absorption spectrum — a spin-flip/ST mixture is "
             f"leaking into the singlet table; these are not singlet "
-            f"excitations."))
+            f"excitations.",
+            (("states", ",".join(sorted(set(triplets)))),
+             ("multiplicity", mult))))
     # Broadening width must be stated for an experiment comparison.
     if not _re.search(r"broadening|FWHM|fwhm", content):
-        findings.append(Critique(
+        findings.append(_finding(
             "ok", "uv-no-broadening",
             "No broadening width (FWHM) stated for this spectrum — a "
             "spectrum compared with experiment must state the Gaussian "
-            "broadening used."))
+            "broadening used.",
+            (("broadening_stated", False),)))
     return findings
 
 
-def _check_spectra(out_path: Path, content: str) -> list[Critique]:
+def _check_spectra(out_path: Path, content: str) -> list[Finding]:
     """Spectrum plausibility checks, reusing DELFIN's own parsers.
 
     Reuses delfin.api.extract_vibrational_modes (folder-level, reads
@@ -550,13 +646,15 @@ def _check_spectra(out_path: Path, content: str) -> list[Critique]:
     parsed' from diverging silently.
     """
     if not _is_largest_out(out_path):
-        return [Critique(
+        return [_finding(
             "warn", "spectra-skipped",
             f"Spectrum checks skipped: the folder's largest .out is "
             f"{_largest_out_name(out_path)}, not {out_path.name}, so "
             f"DELFIN's folder-level parsers would read a different file "
-            f"than the one critiqued.")]
-    findings: list[Critique] = []
+            f"than the one critiqued.",
+            (("largest_out", _largest_out_name(out_path)),
+             ("critiqued", out_path.name)))]
+    findings: list[Finding] = []
     try:
         from delfin.api import extract_vibrational_modes
         res = extract_vibrational_modes(str(out_path.parent))
@@ -564,24 +662,31 @@ def _check_spectra(out_path: Path, content: str) -> list[Critique]:
             findings += _check_mode_count(content, res.modes)
             findings += _check_ir_intensities(res.modes)
             findings += _check_ir_imaginary_peaks(content, res.modes)
-    except Exception:
-        findings.append(Critique(
+    except Exception as exc:
+        findings.append(_finding(
             "warn", "spectra-parser-error",
             "Vibrational-spectrum check could not run (parser error); "
-            "the spectrum was NOT verified."))
+            "the spectrum was NOT verified.",
+            (("parser", "extract_vibrational_modes"),
+             ("exception", type(exc).__name__))))
     findings += _check_uvvis(content, out_path)
     return findings
 
 
-def critique_output(out_path) -> list[Critique]:
-    """Scan ONE ORCA ``.out`` for scientific red flags. Never raises."""
+def critique_output(out_path) -> list[Finding]:
+    """Scan ONE ORCA ``.out`` for scientific red flags. Never raises.
+
+    Returns ontology :class:`~delfin.ontology.core.rules.Finding` records,
+    each carrying non-empty ``evidence``.
+    """
     try:
         p = Path(out_path)
         content = _read(p)
         if not content:
-            return [Critique("warn", "empty", f"{p.name}: unreadable/empty.")]
+            return [_finding("warn", "empty", f"{p.name}: unreadable/empty.",
+                             (("path", str(p)), ("readable", False)))]
         kinds = _job_kind(content)
-        findings: list[Critique] = []
+        findings: list[Finding] = []
         findings += _check_termination(content)
         findings += _check_geometry(content, kinds)
         findings += _check_frequencies(p, kinds)
@@ -590,12 +695,13 @@ def critique_output(out_path) -> list[Critique]:
         findings += _check_spectra(p, content)
         return findings
     except Exception as exc:
-        return [Critique("warn", "critic-error",
-                         f"correctness scan failed: {exc}")]
+        return [_finding("warn", "critic-error",
+                         f"correctness scan failed: {exc}",
+                         (("exception", type(exc).__name__),))]
 
 
 def critique_folder(folder) -> dict:
-    """Critique every ``.out`` in ``folder``. Returns {filename: [Critique]}."""
+    """Critique every ``.out`` in ``folder``. Returns {filename: [Finding]}."""
     try:
         d = Path(folder)
         if not d.is_dir():
@@ -605,13 +711,15 @@ def critique_folder(folder) -> dict:
         return {}
 
 
-def worst_level(critiques: list[Critique]) -> str:
-    levels = {c.level for c in critiques}
-    if "error" in levels:
-        return "error"
-    if "warn" in levels:
-        return "warn"
-    return "ok"
+def worst_level(critiques: list[Finding]) -> str:
+    """The gate's verdict word for a set of findings: worst severity wins.
+
+    The ranking itself is the ontology core's :func:`worst` — one ranking,
+    not a second copy here; only the public word differs (``warn`` where
+    the severity is ``warning``), and callers of the gate keep seeing the
+    words they always saw.
+    """
+    return _SEVERITY_TO_LEVEL[ontology_worst(critiques)]
 
 
 def format_report(by_file: dict) -> str:
@@ -625,7 +733,7 @@ def format_report(by_file: dict) -> str:
                 "ok": "✅ looks sound"}.get(wl, "•")
         lines.append(f"\n{fname} — {head}")
         for c in crits:
-            lines.append(f"  {c}")
+            lines.append(f"  {finding_text(c)}")
     lines.append(
         "\nThe critic only reports — it never edits results or weakens "
         "convergence. Act on ❌/⚠️ by reviewing the method or re-running "
