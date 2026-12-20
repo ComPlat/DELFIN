@@ -911,10 +911,8 @@ def _launch_resume(run: str, tid: str, *, note: str = "", fresh: bool = False,
         cur = st["agents"][tid]
         if member_alive(cur):
             return {"run": run, "id": tid, "resumed": False, "why": "started meanwhile"}
-        # A finalled member is resumed only into a re-measurement: the mark
-        # moves aside (landline.park_final) so the next tick sees the member
-        # again. Here, with the launch, not in resume(): a resume refused or
-        # queued for room must leave the member final.
+        # A finalled member's mark moves aside only with the launch: a resume
+        # refused or queued for room leaves it final (landline.park_final).
         landline.park_final(run, tid)
         info = _launch(run, task, repo, session=sid)
         info["resumes"] = int(cur.get("resumes", 0)) + 1
