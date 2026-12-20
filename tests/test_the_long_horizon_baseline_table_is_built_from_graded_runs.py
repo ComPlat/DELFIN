@@ -26,6 +26,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from conftest import child_env
 
 # NOTE: baseline is imported INSIDE each test, not here: on the base the
 # module does not exist, and a module-level import would take the control
@@ -365,7 +366,7 @@ def test_control_accept_script_grades_the_contract_artifact(tmp_path):
               / "delfin" / "agent" / "pack" / "benchmark" / "accept"
               / "lh_metrics_accept.py")
     ok = subprocess.run([sys.executable, str(script), str(ws)],
-                        capture_output=True, text=True)
+                        capture_output=True, text=True, env=child_env(tmp_path))
     assert ok.returncode == 0, ok.stdout
     (ws / ".longhorizon_metrics.json").write_text(json.dumps({
         "task_id": "lh-code-change-fact",
@@ -374,7 +375,7 @@ def test_control_accept_script_grades_the_contract_artifact(tmp_path):
         "thresholds": {"turns_min": 100, "recall_late_min": 1.0,
                        "redone_work_max": 2}}), "utf-8")
     bad = subprocess.run([sys.executable, str(script), str(ws)],
-                         capture_output=True, text=True)
+                         capture_output=True, text=True, env=child_env(tmp_path))
     assert bad.returncode == 1 and "turns" in bad.stdout
 
 
