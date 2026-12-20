@@ -70,16 +70,26 @@ def test_the_named_proof_still_builds_a_second_domain():
     assert "register_unit" in source
 
 
-def test_the_ontology_is_still_unmounted_outside_its_own_package():
-    """The claim the entry makes, measured. Named input: any
-    ``from delfin.ontology import ...`` in a product module -- which is what
-    step 3 will add, deliberately, and this test is then updated WITH it."""
+def test_the_ontology_is_mounted_only_by_the_result_gate():
+    """The claim the entry makes, measured. Step 3 (docs/ONTOLOGY.md) mounted
+    the ontology into the result gate on purpose: ``delfin/agent/
+    result_critic.py`` builds its findings as ``ontology.core.rules.Finding``.
+    Any product module OTHER than the gate importing the ontology is still a
+    finding -- the mount was scoped to step 3's one consumer, so a second one
+    has to be declared here first.
+    """
     assert PACKAGE.is_dir(), f"the ontology package is not in this tree: {PACKAGE}"
     pattern = re.compile(r"(?:from|import)\s+delfin\.ontology\b")
+    gate = "delfin/agent/result_critic.py"
     importers = [str(path.relative_to(ROOT))
                  for path in sorted((ROOT / "delfin").rglob("*.py"))
                  if PACKAGE not in path.parents
                  and pattern.search(path.read_text(encoding="utf-8", errors="replace"))]
-    assert not importers, (
-        "the ontology is mounted outside its own package, so the step-1 record "
-        f"is stale: {importers}")
+    unexpected = [m for m in importers if m != gate]
+    assert not unexpected, (
+        "modules other than the result gate mount the ontology, which step 3 "
+        f"did not scope: {unexpected}. Declared importers: {importers}")
+    assert gate in importers, (
+        f"the result gate no longer imports the ontology: {gate} absent from "
+        f"{importers} -- if step 3 was rolled back, restore the foundation "
+        "row above to the unmounted record")
