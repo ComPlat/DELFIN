@@ -216,3 +216,119 @@ def test_signing_key_refuses_a_store_that_is_not_the_logs_own(own_home,
     monkeypatch.setattr(trust_store, "store_for_log",
                         lambda path: own_home / "elsewhere")
     assert AO.signing_key(log, "audit_log") is None
+
+
+# ---- Mutation proof, round 2: each surviving mutant negates one
+# condition; the test naming it fails when that flip happens. ----
+
+def test_refused_records_the_event_and_none_keeps_it_silent(
+        own_home, monkeypatch):
+    """Kills the mutant at ``audit_ownership`` line 81 (``if note:`` negated).
+
+    Negated, ``refused`` skips ``security_events_record`` when a refusal
+    fires -- a refusal with no blocked ``audit_write_failed`` event. The
+    assertion is the event's presence with its exact fields, so the flip
+    leaves ``kinds`` empty and fails. The control half calls ``refused``
+    with the log's own store: no note, and no event -- the negation also
+    fires there (an event on every clean call), so both flips fail.
+    """
+    from delfin.agent import audit_ownership as AO
+
+    log = own_home / ".delfin" / "audit.log"
+    # Refusal half: another store, so ``refusal_note`` answers a note.
+    monkeypatch.setattr(trust_store, "store_for_log",
+                        lambda p: own_home / "elsewhere")
+    note = AO.refused(log)
+    assert note is not None
+    kinds = [e.kind for e in security_events.recent(50)]
+    assert kinds == ["audit_write_failed"], kinds
+    events = security_events.recent(50)
+    assert events[0].blocked is True
+    # ``detail`` carries a truncated view of the note, so the assertion is
+    # on the stable head of the note (the path) -- present in both.
+    assert events[0].detail.startswith(str(log)), (note, events[0].detail)
+
+    # Clean half: the log's own store -- no note, no event at all. The
+    # ring is cleared first so the assertion reads only this call's
+    # doing: negated, the clean call records an event and fails here.
+    monkeypatch.setattr(trust_store, "store_for_log",
+                        lambda p: own_home / ".delfin" / "trust_store")
+    trust_store.forget_cached_keys()
+    security_events.clear()
+    assert AO.refused(log) is None
+    assert security_events.recent(50) == []
+
+
+def test_mac_problem_kind_is_not_foreign_without_a_kid_or_key(own_home):
+    """Kills the mutant at ``audit_ownership`` line 115 (kid check negated).
+
+    Negated, ``mac_problem_kind`` answers ``foreign_key`` for exactly the
+    records that do NOT carry a kid -- and for a record whose kid MATCHES
+    the reader's key. Both are ``mac``: the edited-record control asserts
+    ``mac`` on both trees, so the flip breaks it. These assert the exact
+    answer for each input the negation flips.
+    """
+    from delfin.agent import audit_ownership as AO
+
+    # No kid at all: not foreign -- there is no key id to compare.
+    assert AO.mac_problem_kind({"command": "x"}, b"a-key") == "mac"
+    # Empty kid: falsy, same answer.
+    assert AO.mac_problem_kind({"command": "x", "kid": ""}, b"a-key") == "mac"
+    # No key to compare against: cannot name a foreign key.
+    assert AO.mac_problem_kind({"command": "x"}, None) == "mac"
+
+
+def test_mac_problem_kind_is_mac_when_the_kid_matches_the_key(own_home):
+    """Kills the mutant at ``audit_ownership`` line 115, other half.
+
+    Negated, a record signed with THIS log's own key is reported
+    ``foreign_key`` -- the opposite of the truth. ``key_id`` derives the
+    same ``kid`` the writer stamped, so the exact comparison decides:
+    a record whose kid is the reader's own key id is ``mac``.
+    """
+    from delfin.agent import audit_ownership as AO
+
+    key = trust_store.key_for_store(own_home / ".delfin" / "trust_store",
+                                    "audit_log")
+    kid = trust_store.key_id(key)
+    assert AO.mac_problem_kind({"command": "x", "kid": kid}, key) == "mac"
+
+
+def test_key_id_none_is_empty_and_a_key_is_its_hash_prefix(own_home):
+    """Kills the mutant at ``trust_store`` line 428 (``key is None`` negated).
+
+    Negated, ``key_id(None)`` hashes ``None`` -- a constant kid any record
+    can carry instead of naming no key. Asserting BOTH sides of the branch
+    kills it: None answers the empty string, and a real key answers the
+    16-hex-digit SHA-256 prefix, which None does not produce.
+    """
+    import hashlib
+
+    assert trust_store.key_id(None) == ""
+    key = trust_store.key_for_store(own_home / ".delfin" / "trust_store",
+                                    "audit_log")
+    kid = trust_store.key_id(key)
+    assert len(kid) == 16
+    assert kid == hashlib.sha256(key).hexdigest()[:16]
+
+
+def test_restart_refuses_when_the_log_has_no_key(own_home, monkeypatch):
+    """Kills the mutant at ``audit_restart`` line 149 (``is None`` negated).
+
+    Negated, ``restart`` raises when the key EXISTS and writes an unsigned
+    restart record when it is None -- an unsigned record is one any process
+    of the account can write, the exact defect the guard names. The
+    observable: with no reachable key, ``restart`` refuses and the message
+    names the trust store (``account key is not available``).
+    """
+    import pytest
+
+    from delfin.agent import audit_restart as audit_restart
+
+    monkeypatch.setattr(trust_store, "store_for_log",
+                        lambda p: own_home / "unreachable-store")
+    monkeypatch.setattr(AL, "_default_log_path",
+                        lambda: own_home / ".delfin" / "audit.log")
+    with pytest.raises(audit_restart.RestartRefused) as exc:
+        audit_restart.restart("the chain is broken")
+    assert "account key is not available" in str(exc.value)

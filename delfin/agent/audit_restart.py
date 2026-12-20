@@ -47,6 +47,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import audit_log as _al
+from . import audit_ownership
 
 #: The ``tool`` of the record that starts a restarted chain.
 KIND = "audit_chain_restarted"
