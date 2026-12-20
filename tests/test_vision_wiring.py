@@ -67,8 +67,11 @@ def test_non_vision_model_text_fallback(tmp_path, monkeypatch):
     """
     from delfin.agent.image_input import content_with_image_note
     eng = _engine(tmp_path, monkeypatch, supports_vision=False)
-    msg = eng._build_user_message("hi", [])
-    assert msg["content"] == "hi"          # no images: plain text
+    # The engine's own row builder, WITH an image: text only, no pixels
+    # (holds with and without the engine wiring patch applied).
+    msg = eng._build_user_message("hi", [_img(tmp_path)])
+    assert isinstance(msg["content"], str) and msg["content"].startswith("hi")
+    assert "data:image" not in msg["content"]
     parts = [
         {"type": "text", "text": "hi"},
         {"type": "image_url", "image_url":
@@ -112,8 +115,9 @@ def test_a_client_without_image_parts_gets_text(tmp_path, monkeypatch):
     eng.client.model = "qwen3-vl:4b"
     assert eng.client.accepts_image_parts is False      # the wire half
     assert client_supports_images(eng.client, eng._active_capabilities) is False
-    note = "[image omitted: x.png, model takes text only]"
-    assert "[image omitted:" in note and "x.png" in note
+    msg = eng._build_user_message("hi", [_img(tmp_path)])
+    assert isinstance(msg["content"], str) and msg["content"].startswith("hi")
+    assert "data:image" not in msg["content"]
 
 
 def test_only_the_openai_compatible_client_declares_image_parts():
