@@ -265,6 +265,13 @@ def lab_env_fixture(tmp_path, monkeypatch):
     monkeypatch.setenv("DELFIN_PERSON", "conformance")
     monkeypatch.delenv("DELFIN_AGENT_SESSION", raising=False)
     monkeypatch.delenv("DELFIN_LAB_MANIFEST", raising=False)
+    # The builders below swap module-level hooks (gpio's iglob, the plug
+    # driver's TRANSPORT); register their originals so each is restored
+    # after the test instead of leaking into the rest of the session.
+    import delfin.lab.drivers.gpio as _gpio
+    import delfin.lab.drivers.shelly_tasmota as _st
+    monkeypatch.setattr(_gpio, "iglob", _gpio.iglob)
+    monkeypatch.setattr(_st, "TRANSPORT", _st.TRANSPORT)
     from delfin.agent import trust_store
     trust_store.forget_cached_keys()
     return tmp_path
@@ -410,6 +417,26 @@ def test_every_view_reports_exactly_the_declaration():
         assert name not in _pkg.REGISTRY, f"{name} is planned but buildable"
 
 
+def test_no_view_module_spells_a_driver_name_itself():
+    """The views are computed, not a second hand-kept list.
+
+    The one-row test below re-derives each view by hand, so it cannot see
+    a view module that went back to a literal tuple with the same names.
+    This reads the two view modules' string constants: none may be a
+    declared driver name.
+    """
+    import ast
+    root = Path(__file__).resolve().parents[1] / "delfin" / "lab"
+    declared = set(_declared.names())
+    for rel in ("manifest.py", "drivers/__init__.py"):
+        tree = ast.parse((root / rel).read_text(encoding="utf-8"))
+        spelled = sorted({n.value for n in ast.walk(tree)
+                          if isinstance(n, ast.Constant)
+                          and isinstance(n.value, str)
+                          and n.value in declared})
+        assert spelled == [], f"{rel} spells driver names itself: {spelled}"
+
+
 def test_a_driver_added_by_one_row_appears_in_all_three_views(monkeypatch):
     """The acceptance claim, driven the way an author adds a driver.
 
@@ -530,6 +557,11 @@ def test_build(lab_env, driver_name):
     row = _declared.by_name(driver_name)
     assert isinstance(driver, Driver), (driver_name, type(driver))
     assert driver.name == device.driver == row.name
+    # The row's own module/factory names the class the double built: a row
+    # pointing at the wrong module or class is caught here, not at first use.
+    from importlib import import_module
+    module = import_module(row.module, _declared.__package__)
+    assert getattr(module, row.factory) is type(driver), (driver_name, row)
     assert isinstance(driver.capabilities.device_watchdog, bool)
 
 
