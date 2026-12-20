@@ -7906,8 +7906,8 @@ def build_parser() -> argparse.ArgumentParser:
                              "is not a terminal")
     doctor.set_defaults(func=cmd_doctor)
 
-    # audit verify|last|rotate -- the audit log's hash chain; the parser
-    # and the command live with the audit family (audit_cmd).
+    # audit verify|last|rotate|restart -- the audit log's hash chain; the
+    # parser and the command live with the audit family (audit_cmd).
     from .audit_cmd import add_audit_parser
     add_audit_parser(sub, handler=cmd_audit)
 

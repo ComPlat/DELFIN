@@ -32,7 +32,13 @@ _STATE = {"libc": None, "warm": False, "failed": False}
 
 
 def ob_rng_enabled() -> bool:
-    return os.environ.get("DELFIN_OB_DETERMINISTIC_RNG", "0") == "1"
+    """On when DELFIN_OB_DETERMINISTIC_RNG=1, or -- unset -- whenever the build is deterministic
+    (DELFIN_DETERMINISTIC=1, set by smiles_to_xyz_isomers(deterministic=True), the
+    library default).  An explicit 0 keeps the clock-seeded behaviour."""
+    v = os.environ.get("DELFIN_OB_DETERMINISTIC_RNG")
+    if v is not None:
+        return v == "1"
+    return os.environ.get("DELFIN_DETERMINISTIC", "0") == "1"
 
 
 def reseed_ob_rng(pybel_module) -> bool:

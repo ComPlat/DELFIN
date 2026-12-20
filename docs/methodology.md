@@ -104,8 +104,8 @@ SMILES processing for coordination complexes combines RDKit and Open Babel:
 
 The dashboard exposes this via `CONVERT SMILES`, `QUICK CONVERT SMILES`, and
 `CONVERT SMILES + UFF`.  
-`delfin-guppy` reuses the same conversion core to generate multiple chemically
-distinct start structures for repeated XTB optimization and energy ranking.
+`smiles_converter=MANTA` reuses the same conversion core to generate multiple
+chemically distinct start structures for xTB optimization and energy ranking.
 
 ### 2. Basis Set Selection Policy
 

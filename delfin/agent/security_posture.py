@@ -70,6 +70,7 @@ import hashlib
 import hmac
 import json
 import os
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Optional
@@ -159,6 +160,11 @@ _CHAIN_SCAN_LIMIT = 4_000_000
 
 #: At most this many chain problems are listed; the total is always printed.
 _PROBLEMS_SHOWN = 2
+
+#: Pause before the one retry of a verify whose lock was busy. The reader's
+#: own wait is ``audit_snapshot.READ_LOCK_TIMEOUT_S``; this only separates
+#: the two attempts.
+_BUSY_RETRY_S = 0.2
 
 
 @dataclass(frozen=True)
@@ -336,7 +342,7 @@ def _audit_log() -> Layer:
         # this is the import or the interpreter): fall through to the full
         # read, whose own failure is reported below.
     try:
-        report = audit_log.verify(path)
+        report = _verify(path, bounded=False)
     except Exception as exc:                     # noqa: BLE001
         # F9: an exception from verify() left the chain unread, and
         # reporting "active" here let an unattended start run with its
@@ -360,8 +366,7 @@ def _bounded_report(path: Path) -> Optional[dict]:
     same answer, but the reason would be lost.
     """
     try:
-        from . import audit_log
-        return audit_log.verify(path, bounded=True)
+        return _verify(path, bounded=True)
     except Exception:                            # noqa: BLE001
         # None (not {}) so the caller falls through to the full verify and
         # whatever it says, rather than reading this as "verified, no
@@ -514,6 +519,22 @@ def _seal_acceptance(rotated: Path, report: dict) -> tuple[bool, str]:
         return False, ""
 
 
+def _verify(path: Path, *, bounded: bool) -> dict:
+    """``audit_log.verify``, retried ONCE when the log's lock was busy.
+
+    Busy means another process held the lock past the reader's deadline, so
+    nothing was read: one retry lets an append in flight finish. A second
+    busy stays busy, and ``_chain_layer`` refuses it with its own reason.
+    """
+    from . import audit_log
+    kw = {"bounded": True} if bounded else {}
+    report = audit_log.verify(path, **kw)
+    if report.get("busy"):
+        time.sleep(_BUSY_RETRY_S)
+        report = audit_log.verify(path, **kw)
+    return report
+
+
 def _chain_layer(where: str, report: dict, *, bounded: bool) -> Layer:
     """The audit layer for a verify report, in the words the report supports.
 
@@ -535,6 +556,15 @@ def _chain_layer(where: str, report: dict, *, bounded: bool) -> Layer:
         return Layer("audit_log", "audit log", DEGRADED,
                      f"{where} is writable, chain intact ({records} record(s)); "
                      f"{accepted}")
+    if report.get("busy"):
+        # UNAVAILABLE, not TAMPERED: the lock was held on both attempts, so
+        # nothing was read and nothing was found. Still refused: an
+        # unattended start does not run on a chain nobody could check.
+        return Layer("audit_log", "audit log", UNAVAILABLE,
+                     f"{where} is writable; the chain is BUSY, not verified "
+                     "-- its lock was held by another process on both "
+                     "attempts. This is not evidence of an edit; "
+                     "`delfin-agent audit verify` reads it again")
     if problems:
         shown = "; ".join(
             f"{where_of.get(p.get('file'), '')}"
@@ -588,8 +618,14 @@ def _chain_layer(where: str, report: dict, *, bounded: bool) -> Layer:
                      f"byte {since} ({records} record(s) after it); the bytes "
                      "before it are covered by the checkpoint's signature, "
                      "not re-read -- `delfin-agent audit verify` checks all")
+    # A chain a person restarted holds, and says so: who, when and why
+    # (audit_restart's note), not a bare "intact" over a known break.
+    restarted = next((str(n).split(": ", 1)[-1].split("; closes")[0]
+                      for n in report.get("notes") or []
+                      if "audit chain restarted" in str(n)), "")
     return Layer("audit_log", "audit log", ACTIVE,
-                 f"{where} is writable, chain intact ({records} record(s))")
+                 f"{where} is writable, chain intact ({records} record(s))"
+                 + (f"; {restarted}" if restarted else ""))
 
 
 def _writable(path: Path) -> tuple[bool, str]:
@@ -910,7 +946,10 @@ def _fix_for(layer: Layer) -> str:
                 f"accept the gap for this account in the settings "
                 f"(agent.{SETTING}.allow_missing). Either way: do not edit "
                 "it back, and note that rotating no longer hides a finding "
-                "-- the file beside the active log is read too")
+                "-- the file beside the active log is read too; a known "
+                "break after a hand edit is restarted with `delfin-agent "
+                "audit restart --reason \"<why>\" [--continues <the log "
+                "moved away>]`")
     return _FIXES.get(layer.key, "see `delfin-agent security posture`")
 
 

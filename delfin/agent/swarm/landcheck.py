@@ -53,7 +53,22 @@ import tempfile
 from pathlib import Path
 
 from ..state_file import write_json_atomic
+#: Item 7's rule -- what proves a claim about a page -- lives in its own module
+#: and these names come FROM there: one definition, so the check cannot drift
+#: between the two places a lander reads it. See ``ui_proof``.
+from .ui_proof import (PAGE_DRIVERS, UI_PATHS, UI_WORDS,  # noqa: F401
+                       drives_a_page, findings as ui_findings, is_ui_path,
+                       ui_claims)
 from .junit_cases import _file_of, cases, subtree_case  # noqa: F401  (re-exported)
+# The base-ref machinery (_operator_git, base_commit, refresh_base and the
+# new local_branch_tip / configured_remotes) lives in :mod:`.base_ref` --
+# extracted from this module, which sits at its size-budget ceiling.
+# Re-exported so every existing caller and test (``landcheck.refresh_base``,
+# ``landcheck.base_commit``, monkeypatching either name) keeps working
+# unchanged; ``landcheck.refresh_base IS base_ref.refresh_base``.
+from .base_ref import (  # noqa: F401  (re-exported for callers + tests)
+    _operator_git, base_commit, configured_remotes, local_branch_tip,
+    refresh_base)
 
 #: The request a member writes to ask the land stage for the duty. The whole
 #: content is one optional key: the selection is the stage's, not the member's.
@@ -92,31 +107,6 @@ CONFIG_NAMES = frozenset({"conftest.py", "pytest.ini", ".pytest.ini",
                           "setup.cfg", "pyproject.toml"})
 CONFIG_SUFFIXES = (".pth",)
 CONFIG_DIRS = frozenset({"sitecustomize"})
-#: Files read by a person on a screen: the dashboard (which builds its pages
-#: in Python -- components and injected JavaScript -- so a panel's module is
-#: as much a UI path as a static asset), the terminal UI, and the page-check
-#: driver that measures either. A change under one of these is a change to
-#: what somebody sees, which is why a claim about it needs a test that drives
-#: a page and not only one that builds the object (item 7, 2026-12-07).
-UI_PATHS = ("delfin/dashboard/", "delfin/voila_assets/", "tui/",
-            "scripts/page_check.py")
-
-#: The words a report uses when it claims what a PERSON sees or does. Taken
-#: from this repository's own page tests, which say "measured in the real
-#: page", name "the agent tab"/"the sidebar"/"the button", and check what
-#: "the terminal" shows. Matched as whole words, so "day" is not "page".
-UI_WORDS = ("page", "pages", "browser", "tab", "tabs", "sidebar", "button",
-            "menu", "widget", "dashboard", "click", "clicks", "screen",
-            "terminal", "panel", "dialog", "window")
-
-#: How a test drives a page or a TUI rather than calling the code behind it:
-#: the repository's own driver, a browser automation library, or the terminal
-#: session's own channel. A test that imports a dashboard module and builds a
-#: widget matches none of these, which is exactly the gap: the object exists,
-#: and nothing paints it.
-PAGE_DRIVERS = (r"page_check", r"\bplaywright\b", r"\bselenium\b",
-                r"\bchromium\b", r"\badbrowser\b", r"pyppeteer",
-                r"\bpty\b", r"\bpexpect\b", r"tmux", r"\bxdotool\b")
 
 #: Every run also gets these, so the tree's own ``addopts`` cannot narrow the
 #: selection. ``--continue-on-collection-errors``: without it one file that
@@ -247,7 +237,7 @@ SECURITY_RELEVANT_MODULES: tuple[str, ...] = (
     "delfin/agent/scrub.py",                # child env and tool-result redaction
     "delfin/agent/watcher_floor.py",        # the watcher with no verdict
     "delfin/agent/web_tools.py",            # egress, the untrusted text path
-    "delfin/agent/swarm/branch_cage.py",    # the cage's arguments and env
+    "delfin/agent/swarm/branch_cage.py", "delfin/agent/swarm/branch_cage_spread.py",  # the cage's arguments and env; its forwarder's spread search
     "delfin/agent/swarm/member_files.py",   # the walk that refuses links
     "delfin/agent/swarm/realrun.py",        # secret redaction of the logs
     "delfin/agent/swarm/guard.py",          # the guard's load and memory caps
@@ -673,111 +663,24 @@ def _new_paths(wt, base: str, rev: str = "HEAD") -> frozenset[str]:
     return frozenset(changed_paths(wt, base, rev, diff_filter="A"))
 
 
-def operator_repo(run: str, wt) -> Path:
-    """The repository the HARNESS owns for ``run``: ``state["repo"]``.
-
-    Never derived from the member's worktree: its ``.git`` file and its
+def operator_repo(run: str, wt, *, strict: bool = False) -> Path:
+    """The repository the HARNESS owns for ``run``: ``state["repo"]``. Never
+    derived from the member's worktree: its ``.git`` file and its
     ``config.worktree`` are the member's to write (``wave._launch`` turns on
     ``extensions.worktreeConfig``, and the member's gitdir is writable in its
-    cage). A caller that names no run (a person's own checkout, a test) gets
-    ``wt`` itself, which is then that person's repository.
-    """
+    cage). No run (a person's checkout, a test): ``wt``; ``strict``: a run
+    whose state names no repository raises ``ValueError``, never ``wt``."""
     if run:
         try:
             from . import wave
             repo = (wave.load_state(run) or {}).get("repo")
         except Exception:
             repo = None
+        if strict and not repo:
+            raise ValueError(f"the run {run!r} names no repository in its state")
         if repo:
             return Path(str(repo)).expanduser()
     return Path(wt)
-
-
-def _operator_git(args, repo, *, timeout: int = 120):
-    """git on the operator's repository, with no worktree's configuration.
-
-    ``GIT_DIR`` is the repository's COMMON directory, so git reads the
-    repository's own ``config`` (and the main worktree's ``config.worktree``)
-    and never a linked worktree's ``worktrees/<id>/config.worktree``. Measured
-    2026-12-06: a member that wrote ``url.<its own>.insteadOf <origin's url>``
-    into its ``config.worktree`` had the per-land fetch, run in its worktree,
-    fetch ITS "main" and fast-forward the shared ``refs/remotes/origin/main``
-    to the bundle's commit; the bundle then measured clean against itself.
-    """
-    from delfin.agent import safe_git
-    got = safe_git.run(["rev-parse", "--path-format=absolute", "--git-common-dir"],
-                       str(repo), timeout=timeout)
-    common = (got.stdout or "").strip() if got.returncode == 0 else ""
-    if not common:
-        said = " ".join((got.stderr or "").split())[:200]
-        return subprocess.CompletedProcess(
-            list(args), got.returncode or 1, "",
-            f"{repo} is not a git repository the harness can read ({said})")
-    return safe_git.run(list(args), common, timeout=timeout, env={"GIT_DIR": common})
-
-
-def refresh_base(repo, base: str = "origin/main", *, timeout: int = 120) -> dict:
-    """Bring ``base`` up to date with its remote, and say whether it worked.
-
-    Input: the OPERATOR's repository (:func:`operator_repo`, never a member's
-    worktree) and the ref to merge in (``origin/main``). Output: ``{"ok",
-    "ref", "remote", "before", "after", "sha", "why"}`` -- ``sha`` the commit
-    the base resolves to after the fetch (or as it stood, when the fetch
-    failed), which is what every later git call of the duty is handed.
-
-    ``origin/main`` is a remote-tracking ref: it names main as of the last
-    ``git fetch``, not as it is now. The wave fetches once when it starts
-    (``wave.refresh_harness``), so a lander that runs the next day compares
-    against an old base -- the stale-base comparison w62 was refused for, in
-    the very check meant to replace it. The ref is therefore fetched here,
-    per land, before it is merged: a ref copied by hand (a test, a bundle with
-    no remote) keeps its value and is reported as not refreshed, never as
-    current.
-
-    Only the remote's own refspec is fetched -- no ``--tags``, no refspec the
-    caller names -- and a failure to reach the remote is a RESULT, not an
-    exception: the merge still runs, on the ref as it stands, and
-    ``refreshed["ok"] is False`` says so. The fetch runs in the operator's
-    repository through :func:`_operator_git`, so no member's configuration
-    chooses where "main" comes from.
-    """
-    out = {"ok": False, "ref": base, "remote": "", "before": "", "after": "",
-           "sha": "", "why": ""}
-
-    def resolve() -> str:
-        return base_commit(repo, base)
-
-    out["before"] = resolve()
-    remote, _, branch = base.partition("/")
-    if not branch:
-        out["why"] = f"{base} names no remote-tracking branch to refresh"
-        out["sha"] = out["before"]
-        return out
-    out["remote"] = remote
-    r = _operator_git(["fetch", "--quiet", "--no-tags", remote,
-                       f"refs/heads/{branch}:refs/remotes/{base}"], repo, timeout=timeout)
-    if r.returncode != 0:
-        said = " ".join(((r.stderr or "") or (r.stdout or "")).split())[:200]
-        out["why"] = (f"the base could not be refreshed from {remote}"
-                      + (f" ({said})" if said else "")
-                      + "; it is the ref as of the last fetch")
-        out["after"] = out["sha"] = out["before"]
-        return out
-    out["after"] = out["sha"] = resolve()
-    out["ok"] = bool(out["after"])
-    if not out["ok"]:
-        out["why"] = f"{remote} answered but {base} still does not resolve"
-    return out
-
-
-def base_commit(repo, base: str) -> str:
-    """The commit ``base`` names in the operator's repository, or ``""``.
-
-    As of the last fetch -- nothing is fetched here. Through
-    :func:`_operator_git`, so no worktree's configuration decides it.
-    """
-    got = _operator_git(["rev-parse", "--verify", "-q", f"{base}^{{commit}}"], repo)
-    return (got.stdout or "").strip() if got.returncode == 0 else ""
 
 
 def merged_tree(wt, base: str = "origin/main", rev: str = "HEAD", *,
@@ -2229,7 +2132,7 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
         result["prior_art_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
     try:
         _measure(wt, base_sha, result, timeout=timeout, cap=cap, started=started,
-                 caged_pytest=caged_pytest)
+                 caged_pytest=caged_pytest, run=run)
     except Exception as exc:
         # Any exception from the measurement is a measurement NOT MADE -- the
         # reasoning below holds for every cause, not only the ``RuntimeError``
@@ -2301,102 +2204,8 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
     return result
 
 
-def ui_claims(text: str) -> list[str]:
-    """The UI behaviours a ``scratch/PR.md`` claims, one phrase each.
-
-    Input: the text of PR.md. Output: the sentences that say what a PERSON
-    SEES or DOES on a dashboard page or in the terminal UI -- the words this
-    repository's own page tests use for that claim ("on the page", "in the
-    real page", "the agent tab", "the button", "the sidebar", "the terminal").
-    A sentence with no such word is not a UI claim and is not returned.
-
-    Why a text rule and not a diff rule: whether a change reaches a page is
-    measured by DRIVING the page, and only the branch's own report says what
-    it claims about one. A lander answered "SHOULD LAND: YES" for a bundle
-    whose central functions were missing while every test it ran passed on
-    the Python side alone (2026-12-07); the claim was in the report and no
-    test drove it.
-    """
-    out: list[str] = []
-    for sentence in re.split(r"(?<=[.!?])\s+|\n{1,}", text or ""):
-        s = sentence.strip(" \t*-#>|")
-        if len(s) < 12:
-            continue
-        if any(re.search(rf"(?<!\w){re.escape(w)}(?!\w)", s, re.I) for w in UI_WORDS):
-            out.append(s)
-    return out
-
-
-def drives_a_page(text: str) -> bool:
-    """Whether the source of a test file drives a page or a TUI, not just code.
-
-    Input: the text of one test file. Output: True when it names the driver
-    this repository measures UI behaviour with (``scripts/page_check.py`` or a
-    browser automation library) or a terminal session's own channel. A test
-    that only imports the module builds the widget and never paints it, which
-    is the gap this check exists for.
-    """
-    return any(re.search(p, text or "", re.I) for p in PAGE_DRIVERS)
-
-
-def ui_findings(wt, base: str, *, rev: str = "HEAD") -> tuple[list[str], str]:
-    """The UI claims this bundle's PR.md makes and no test drives.
-
-    Input: the member's worktree, its base. Output: ``(lines, why)`` where
-    ``lines`` is one sentence per claim nothing drives (the sentence itself,
-    so a person can see what was claimed) and ``why`` is "" or the reason the
-    question could not be answered -- in which case ``lines`` is empty and the
-    caller reports the failed measurement, never a clean answer.
-
-    Nothing is claimed when the bundle changes no UI path: the claim needs a
-    change behind it, and a bundle that only writes prose owes no page. A
-    bundle that changes a UI path AND claims a UI behaviour must ship a test
-    that drives one -- the text of every test the bundle adds or changes is
-    searched, because that is where such a test would live.
-    """
-    from . import land, member_files
-    try:
-        changed = changed_paths(wt, base, rev)
-    except RuntimeError as exc:
-        return [], f"the bundle's changed paths cannot be read ({exc})"
-    ui_paths = [p for p in changed if is_ui_path(p)]
-    if not ui_paths:
-        return [], ""
-    try:
-        text = member_files.read_text(wt, "scratch/PR.md", limit=1 << 20)
-    except OSError as exc:
-        return [], f"scratch/PR.md cannot be read ({exc})"
-    claims = ui_claims(text)
-    if not claims:
-        return [], ""
-    tests = [p for p in changed
-             if p.startswith("tests/") and p.endswith(".py")]
-    for path in tests:
-        try:
-            if drives_a_page(member_files.read_text(wt, path, limit=1 << 22)):
-                return [], ""
-        except OSError as exc:
-            return [], f"{path} cannot be read ({exc})"
-    return [f"PR.md claims a UI behaviour and no test drives it: "
-            f"{claim!r} -- the bundle changes {', '.join(ui_paths[:3])}"
-            for claim in claims], ""
-
-
-def is_ui_path(path: str) -> bool:
-    """Whether *path* (repository-relative) is read by a person on a screen.
-
-    Input: a path. Output: True for a file of the dashboard, the terminal UI
-    or the page-check driver -- the places a UI behaviour would be changed.
-    The Python modules of the dashboard are UI paths as much as its static
-    assets: this dashboard builds its pages in Python (``h``/``vuetify``
-    components and injected JavaScript), so a change to a panel's module is a
-    change to what a person sees.
-    """
-    return any(path == p or path.startswith(p) for p in UI_PATHS)
-
-
 def run_caged(python: str, tree, tests, *, tag: str, limit: float,
-              **_) -> dict[str, str]:
+              **cage) -> dict[str, str]:
     """Run ``tests`` in ``tree`` through the cage; ``{case: ok|fail|skip}``.
 
     The only execution path in the product: ``land.run_branch_code`` is the
@@ -2425,7 +2234,7 @@ def run_caged(python: str, tree, tests, *, tag: str, limit: float,
                  "-p", "no:cacheprovider", "-p", "no:randomly",
                  f"--junitxml={report}",
                  *[str(t) for t in tests]],
-                tree, timeout=max(30, int(min(limit, 7200))), write=[report_dir])
+                tree, timeout=max(30, int(min(limit, 7200))), write=[report_dir], **cage)
         except subprocess.TimeoutExpired:
             raise RuntimeError(f"{tag}: the run did not finish within its "
                                f"{max(30, int(min(limit, 7200)))} s")
@@ -2497,7 +2306,7 @@ def _record(run: str, tid: str, result: dict) -> None:
 
 
 def _measure(wt, base: str, result: dict, *, timeout: int, cap: float,
-             started: float, caged_pytest=None) -> None:
+             started: float, run: str, caged_pytest=None) -> None:
     """Fill ``result`` in place; the temporary trees are removed by the caller.
 
     ``base`` is the base COMMIT :func:`run` resolved once, never a ref name.
@@ -2542,8 +2351,8 @@ def _measure(wt, base: str, result: dict, *, timeout: int, cap: float,
         """
         if not tests:
             return {}
-        got = caged_pytest(land.test_python(wt), Path(tree), list(tests), tag=tag,
-                           limit=limit)
+        got = caged_pytest(land.test_python(wt, run), Path(tree), list(tests), tag=tag,
+                           limit=limit, **land.test_cage(wt, run))
         missing = [n for n in expect if not subtree_case(got, n)]
         if missing:
             raise RuntimeError(
@@ -2794,6 +2603,9 @@ def _mutate(wt, base: str, result: dict, chosen: list[dict],
     tree = tree_home / "wt"
     dirs.append(str(tree_home))
     worktree_of_tree(Path(wt), result["merged"]["tree"], tree, _merged_parents(result))
+    from . import mutation_proof  # the control a timeout kill needs
+    mutation_proof.measure_control(result, lambda lim: pytest_dir(
+        tree, tests, "mutant-control", limit=lim, expect=tests), left)
     for mutation in chosen:
         if left() <= 0:
             result["truncated"] = True
@@ -2811,19 +2623,14 @@ def _mutate(wt, base: str, result: dict, chosen: list[dict],
         try:
             target.write_bytes(mutated)
             result["mutants_applied"] = result.get("mutants_applied", 0) + 1
-            got = pytest_dir(tree, tests, "mutant", limit=min(left(), 300),
-                             expect=tests)
+            limit = min(left(), mutation_proof.MUTANT_LIMIT_S)
+            got = pytest_dir(tree, tests, "mutant", limit=limit, expect=tests)
         except RuntimeError as exc:
             from .branch_cage import CageUnavailable
-            from .mutation_proof import collection_kill
             if isinstance(exc, CageUnavailable):
                 raise
-            # No verdict under this mutant: a kill only when the tests no longer
-            # COLLECT and ran green without it; otherwise NOT measured.
-            entry["why"] = str(exc)[:300]
-            key = "killed" if collection_kill(str(exc), result) else "mutants_unmeasured"
-            result.setdefault(key, []).append({**entry, "by": "collection"}
-                                              if key == "killed" else entry)
+            # No verdict: killed by collection or by timeout, else NOT measured.
+            mutation_proof.no_verdict(result, entry, str(exc), limit=limit)
             continue
         finally:
             target.write_bytes(data)

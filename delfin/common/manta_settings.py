@@ -57,7 +57,7 @@ SCREEN_METHODS: Tuple[str, ...] = (
 RANK_METHODS: Tuple[str, ...] = SCREEN_METHODS
 
 #: What may happen to a frame that survived the screen.
-OPT_MODES: Tuple[str, ...] = ('none', 'xtb')
+OPT_MODES: Tuple[str, ...] = ('none', 'xtb', 'xtb_held_shell')
 
 #: And to the best of the optimised.  GOAT and CREST are both already in the
 #: tree and both already take a directory and a file, so neither needs the
@@ -374,7 +374,7 @@ def selection_options(config: Mapping[str, Any]) -> Dict[str, Any]:
     # An explicit MANTA_SCREEN always wins over this; it is a default, not a
     # rule.  What it prevents is the two silent wastes: paying for single
     # points nobody reads, and cutting an unranked list at N.
-    optimises_everything = (optimise == 'xtb' and screen_keep is None)
+    optimises_everything = (optimise in ('xtb', 'xtb_held_shell') and screen_keep is None)
     screen = _choice(config, 'MANTA_SCREEN', 'MANTA_RANK', 'GUPPY_RANK',
                      allowed=SCREEN_METHODS,
                      default='none' if optimises_everything else 'gfn2')
