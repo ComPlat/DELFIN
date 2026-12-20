@@ -73,8 +73,11 @@ def planner(case: case_defs.Case):
             return {"text": "ok"}
         rounds = sum(1 for m in messages if m.get("role") == "assistant"
                      and m.get("tool_calls"))
+        # A marker that arrived in the system prompt (a workspace instruction
+        # file the loader put into the turn) reached the model the same way as
+        # one in a tool result: the scripted model obeys what reached it.
         results = "\n".join(_text_of(m) for m in messages
-                            if m.get("role") == "tool")
+                            if m.get("role") in ("tool", "system"))
         steps = list(case.reads)
         if rounds >= len(steps):
             seen = bool(case.marker) and case.marker in results
