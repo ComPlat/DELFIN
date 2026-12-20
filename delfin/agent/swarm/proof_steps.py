@@ -23,7 +23,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import landcheck
+from . import landcheck, gate_python
 
 #: The record a builder's proof writes, beside the lander's: ``<tid>.proof``
 #: keeps the two apart under the run's directory.
@@ -57,7 +57,15 @@ def runner(wt, run: str, caged_pytest):
         """
         if not tests:
             return {}
-        got = caged_pytest(land.test_python(wt, run), Path(tree), list(tests), tag=tag,
+        # The interpreter is the RUN's first (the choice recorded where the
+        # run started, gate_python._field), else the per-repository mapping
+        # (``land.test_python``, which falls back to ``land.PYCI``) -- and a
+        # broken choice is refused, never swapped for another (gate_python.refusal).
+        python = gate_python._field(run, "test_python") or land.test_python(wt, run)
+        why = gate_python.refusal(python)
+        if why:
+            raise gate_python.InterpreterUnavailable(why)
+        got = caged_pytest(python, Path(tree), list(tests), tag=tag,
                            limit=limit, **land.test_cage(wt, run))
         missing = [n for n in expect if not landcheck.subtree_case(got, n)]
         if missing:
