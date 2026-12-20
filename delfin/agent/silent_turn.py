@@ -99,23 +99,31 @@ def why_sentence(retries: int, detail: str = "") -> str:
         f"answers on the reasoning channel only produces exactly this.")
 
 
-def resolve_continuations() -> int:
-    """How many re-sends this run allows. Never raises; 0 disables."""
+def count_setting(env_var: str, key: str, default: int) -> int:
+    """A non-negative count: env ``env_var`` over ``agent.<key>`` over
+    ``default``. Never raises; an unreadable or negative setting keeps the
+    default. Shared with the CLI's announced-work continuation count."""
     try:
         import os
-        env = str(os.environ.get("DELFIN_SILENT_ROUND_CONTINUATIONS") or "")
-        if env.strip():
-            return max(0, int(env.strip()))
+        env = str(os.environ.get(env_var) or "").strip()
+        if env:
+            return max(0, int(env))
     except (TypeError, ValueError):
         pass
     try:
         from delfin.user_settings import load_settings
         raw = (load_settings() or {}).get("agent", {}) or {}
-        val = int(raw.get("silent_round_continuations",
-                          SILENT_ROUND_CONTINUATIONS_DEFAULT))
+        val = int(raw.get(key, default))
     except Exception:
-        val = SILENT_ROUND_CONTINUATIONS_DEFAULT
-    return val if val >= 0 else SILENT_ROUND_CONTINUATIONS_DEFAULT
+        val = default
+    return val if val >= 0 else default
+
+
+def resolve_continuations() -> int:
+    """How many re-sends this run allows. Never raises; 0 disables."""
+    return count_setting("DELFIN_SILENT_ROUND_CONTINUATIONS",
+                         "silent_round_continuations",
+                         SILENT_ROUND_CONTINUATIONS_DEFAULT)
 
 
 def answered_nothing(engine: Any, out: Any = None) -> bool:

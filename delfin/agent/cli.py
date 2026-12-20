@@ -908,20 +908,10 @@ _ANNOUNCE_CONTINUATIONS_DEFAULT = 5
 
 
 def _resolve_announce_continuations() -> int:
-    try:
-        env = str(os.environ.get("DELFIN_ANNOUNCE_CONTINUATIONS") or "").strip()
-        if env:
-            return max(0, int(env))
-    except (TypeError, ValueError):
-        pass
-    try:
-        from delfin.user_settings import load_settings
-        raw = (load_settings() or {}).get("agent", {}) or {}
-        val = int(raw.get("announce_continuations",
-                          _ANNOUNCE_CONTINUATIONS_DEFAULT))
-    except Exception:
-        val = _ANNOUNCE_CONTINUATIONS_DEFAULT
-    return val if val >= 0 else _ANNOUNCE_CONTINUATIONS_DEFAULT
+    from .silent_turn import count_setting
+    return count_setting("DELFIN_ANNOUNCE_CONTINUATIONS",
+                         "announce_continuations",
+                         _ANNOUNCE_CONTINUATIONS_DEFAULT)
 
 
 _ANNOUNCE_CONT_PROMPT = (
