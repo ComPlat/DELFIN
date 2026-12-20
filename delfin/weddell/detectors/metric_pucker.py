@@ -86,7 +86,7 @@ def _adjacency(syms: Sequence[str], P: np.ndarray) -> List[List[int]]:
     contacts (< COLLAPSE_BOND_MIN·Σcov) that are superimposed-atom artefacts."""
     n = len(syms)
     adj: List[List[int]] = [[] for _ in range(n)]
-    for i, j in bd._geometric_bonds(syms, P):
+    for i, j in bd._geometric_bonds_frame(syms, P):
         d = float(np.linalg.norm(P[i] - P[j]))
         if d < COLLAPSE_BOND_MIN * bd._ideal_bond(syms[i], syms[j]):
             continue  # disorder / superimposed-atom contact, not a bond
