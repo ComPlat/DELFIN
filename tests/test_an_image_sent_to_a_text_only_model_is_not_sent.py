@@ -139,6 +139,25 @@ def test_history_rows_stay_byte_identical_without_images():
     assert "image_url" not in json.dumps(seen)
 
 
+def test_a_bare_string_part_is_kept_when_the_image_is_dropped():
+    """A content list can hold a bare string part next to an image part;
+    the sanitizer keeps it in its text instead of dropping the whole part.
+
+    Red on the base: content_with_image_note does not exist (ImportError).
+    """
+    from delfin.agent.image_input import content_with_image_note
+    content = [
+        "the caption in words",
+        {"type": "image_url",
+         "image_url": {"url": "data:image/png;base64,AANA"}},
+    ]
+    out = content_with_image_note(content, False)
+    assert isinstance(out, str)
+    assert "the caption in words" in out
+    assert _NOTE_MARK in out
+    assert "image_url" not in out and "data:image" not in out
+
+
 def test_view_image_rows_serve_both_models_from_one_builder():
     """view_image_rows: labelled image_url rows for a vision model; for a
     text-only model ONE note row naming every opened file -- never an
