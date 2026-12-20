@@ -285,6 +285,11 @@ INVARIANT_SUITES = (
     # weaker selections; they read the whole tree, so no diff selects them.
     "tests/test_no_silent_fail_open_in_a_security_module.py",  # fail-open census
     "tests/test_a_test_is_bound_to_delfin_not_to_a_machine.py",  # host binding
+    # Final-tier class (3): a control or tool parameter that is advertised
+    # but read by nobody. On the floor since the lsr self-review landed, so
+    # every diff runs it on the merged tree (selfreview.final_tier confirms
+    # the floor was in force; selfreview.CATALOGUE_REACHABILITY names it).
+    "tests/test_a_tool_reaches_the_function_behind_it.py",
 )
 
 

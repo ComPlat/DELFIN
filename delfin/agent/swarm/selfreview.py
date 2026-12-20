@@ -132,6 +132,10 @@ def finding_lines(result: dict) -> list[str]:
         out.append(f"the revert check ran out of budget after "
                    f"{result.get('reverts_applied', 0)} revert(s); the hunks "
                    f"after it are NOT measured, not green")
+    if not result.get("catalogue_selected"):
+        out.append("the catalogue reachability suite was not on the floor: "
+                   + str(result.get("catalogue_error") or CATALOGUE_REACHABILITY)
+                   + " -- NOT selected, not clean")
     return out
 
 
@@ -506,3 +510,66 @@ def _head_tree(wt: Path) -> str:
     if got.returncode != 0:
         raise _refused(f"HEAD tree: {(got.stderr or '')[-160:]!r}")
     return (got.stdout or "").strip()
+
+
+def final_tier(wt, base: str, result: dict, pytest_dir, dirs: list,
+               left, sources=None) -> None:
+    """Run the three final-tier checks and fill ``result`` in place.
+
+    The one composer the land duty calls before a bundle finals: class (1)
+    the dead-code scan (:func:`uncalled_definitions`), class (2) the hunk
+    revert gate (:func:`run_reverts`), class (3) the catalogue reachability
+    suite, which rides the floor (``pre_pr_check.INVARIANT_SUITES``) onto
+    every diff and is only CONFIRMED here so the duty's record says whether
+    it was selected. Fail-closed: a check that raises fills its
+    ``..._measured = False`` and an ``..._error`` sentence -- never silence,
+    never an empty answer read as clean.
+
+    ``pytest_dir``, ``dirs`` and ``left`` are the duty's cage resources
+    (the same pytest_dir verdicts and ``left()`` budget the mutation gate
+    uses). ``sources`` is ``landcheck._sources_at``'s shape, passed through
+    so the dead-code scan reads the merged tree.
+    """
+    # Class (1): a definition the bundle touches that no product module calls.
+    try:
+        uncalled = uncalled_definitions(wt, base, sources=sources)
+        result["uncalled"] = uncalled
+        result["uncalled_measured"] = True
+    except Exception as exc:
+        result["uncalled_measured"] = False
+        result["uncalled_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+    # Class (2): a changed hunk whose reversion leaves every added test green.
+    try:
+        run_reverts(wt, base, result, pytest_dir, dirs, left)
+    except Exception as exc:
+        result["reverts_measured"] = False
+        result["reverts_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+    # Class (3): advertised-but-unread. The suite is on the floor, so the
+    # duty's own selection already runs it on the merged tree; the flag here
+    # says the floor was in force for this run (fail-closed: an unset flag
+    # is a NOT-measured line from :func:`finding_lines`, never "clean").
+    result["catalogue_selected"] = CATALOGUE_REACHABILITY in pre_floor()
+
+
+def pre_floor() -> tuple[str, ...]:
+    """The invariant floor, read live from ``pre_pr_check`` (not a copy)."""
+    from delfin.agent import pre_pr_check
+    return tuple(pre_pr_check.INVARIANT_SUITES)
+
+
+def serve_findings(wt, base: str, sources=None) -> list[str]:
+    """The final-tier lines the stage merges into the duty's own findings.
+
+    The wiring the land line runs before it finals: called from
+    ``stages._serve_land_test`` when the duty's record is served, so the
+    lander is resumed with these lines beside the duty's own findings -- one
+    self-check result, one resume. Classes (1) and (3) only: both are pure
+    reads of the bundle (diff + AST), so a host whose cage cannot be built
+    still answers them. Class (2) (the revert gate) needs the duty's cage
+    resources and runs inside ``landcheck.run`` through
+    :func:`final_tier`; landcheck.py sits at its size row, so that one-line
+    call is the operator's (package rule 13, ``scratch/selfreview-wiring.patch``).
+    """
+    result: dict = {}
+    final_tier(wt, base, result, None, [], lambda _b: 0, sources=sources)
+    return finding_lines(result)

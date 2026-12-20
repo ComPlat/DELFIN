@@ -52,6 +52,7 @@ from pathlib import Path
 from pathlib import PurePosixPath
 
 from . import builder_proof, gitrefs, landcheck, realrun, wave
+from . import selfreview  # the final-tier checks the serve path merges in
 
 MAX_PARALLEL_RUNS = 6
 #: A member whose session ended on an endpoint error (a 503, a quota, a
@@ -1850,6 +1851,17 @@ def _land_test_served(run: str, tid: str, wt: Path) -> dict | None:
     except Exception:
         pass
     findings = list(got.get("findings") or [])
+    # The final-tier self-review (lsr): the checks the land line runs before
+    # it finals, merged into the duty's findings so one resume carries every
+    # blocking line. Fail-closed: a check that could not run arrives as a
+    # NOT-measured line, never as silence. The base is the record's own --
+    # the one the duty measured against (``run()["base"]``).
+    try:
+        findings.extend(selfreview.serve_findings(wt, got.get("base") or "origin/main"))
+    except Exception as exc:
+        findings.append(f"the final-tier self-review could not run: "
+                        f"{type(exc).__name__}: {str(exc)[:200]}"
+                        " -- NOT measured, not clean")
     # Kept for a person reading the run dir (and for the stage's own history):
     # the marker holds the HEAD the harness measured. The VERDICT is read from
     # the record, never from this file.
