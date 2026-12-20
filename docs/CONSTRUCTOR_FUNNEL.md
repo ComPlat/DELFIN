@@ -69,7 +69,7 @@ Absent, every key below means what the run did before it existed.
 | `SELECTION_KEEP_HARD` | `no` | `yes`, `no` | Keep frames with a hard finding. With `no` they are dropped -- never all of them. |
 | `SELECTION_MAX_FRAMES` | `200` | positive integer | Upper bound for `ALL` and `ALL_ISOMERS`. |
 | `MANTA_OPT` | `xtb` | `none`, `xtb`, `xtb_held_shell` | `xtb_held_shell`: the metal and its donor atoms keep their positions, so every metal-donor distance stays as built. |
-| `MANTA_SCREEN_ORDER` | `ENERGY` | `ENERGY`, `WEDDELL` | `WEDDELL`: WEDDELL's isomer order stays; the energy orders only conformers inside an isomer and one multiplicity, and pairs the screen could not score are dropped. Needs `SELECTION=WEDDELL`. |
+| `MANTA_SCREEN_ORDER` | `ENERGY`, or `WEDDELL` when `SELECTION=WEDDELL` | `ENERGY`, `WEDDELL` | `WEDDELL`: WEDDELL's isomer order stays; the energy orders only conformers inside an isomer and one multiplicity, and pairs the screen could not score are dropped.  Without it the energy orders everything the screen hands on.  An explicit value wins over the default. |
 | `MANTA_SPIN_CARRY` | (no report) | 1-6 | Advisory, OCCUPIER does not read it: how many spin states of the winner's frame the report lists (GFN2 order, within `MANTA_SPIN_WINDOW`), in `GUPPY/spin_carry.json`. Nothing is handed on. |
 | `MANTA_SPIN_WINDOW` | `25` | kcal/mol | Window for the advisory `MANTA_SPIN_CARRY` list. Separate from `MANTA_ENERGY_WINDOW`. |
 | `MANTA_BRANCHES` | `1` | 1-50 | Above 1, the best survivors each get a ready-to-run job folder `BRANCH_NN_isoX_cY[_HARD]/`. |
