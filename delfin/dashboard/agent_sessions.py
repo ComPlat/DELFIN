@@ -488,10 +488,7 @@ def _folders_like(typed: str) -> list[str]:
 
 
 #: The sidecar a session worktree carries (delfin.agent.session_worktree,
-#: which makes the tree; read below by read_worktree_sidecar).
-from delfin.agent.session_worktree import (
-    WORKTREE_SIDECAR as _WORKTREE_SIDECAR,  # noqa: E402
-)
+#: which makes the tree; read through workspace_state.read_sidecar below).
 
 
 def _write_worktree_sidecar(info) -> None:
@@ -590,35 +587,11 @@ def read_worktree_sidecar(workspace) -> dict | None:
     record.
     """
     import json
-    try:
-        here = Path(workspace).expanduser().resolve()
-    except Exception:
-        return None
-    # FOUNDATION B5: the writer moved the sidecar OUT of the worktree, to
-    # the workspace state directory keyed by the repository — look there
-    # FIRST. The old walk (sidecar inside the tree) stays as the fallback
-    # for a record written before the move; the writer migrates such a
-    # sidecar once on its next write, so the legacy path drains.
-    from delfin.agent.workspace_state import state_file
-    try:
-        side = state_file(Path(workspace).expanduser().resolve(), "session_worktree.json")
-        if side.is_file():
-            data = json.loads(side.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else None
-    except (OSError, ValueError):
-        return None
-    except Exception:
-        pass
-    for candidate in (here, *here.parents):
-        side = candidate / _WORKTREE_SIDECAR
-        try:
-            if side.is_file():
-                data = json.loads(side.read_text(encoding="utf-8"))
-                return data if isinstance(data, dict) else None
-        except (OSError, ValueError):
-            return None
-    return None
-
+    # FOUNDATION B5: the whole lookup (state dir first, legacy walk as
+    # fallback) lives in workspace_state.read_sidecar — extracted so this
+    # module stays within its budget; writer and reader share one place.
+    from delfin.agent.workspace_state import read_sidecar
+    return read_sidecar(workspace)
 
 #: How many trees one sweep may remove. A pass that walks a whole
 #: worktrees directory after a crash should not turn into an unbounded

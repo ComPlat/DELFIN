@@ -72,3 +72,34 @@ def state_dir(workspace: Any, leaf: str, *, create: bool = False) -> Path:
     if create:
         target.mkdir(parents=True, exist_ok=True)
     return target
+
+
+def read_sidecar(workspace: Any, legacy_dir: Path = None) -> dict | None:
+    """Read the session worktree sidecar: the state dir FIRST, then the
+    legacy in-tree walk (``<worktree>/.delfin/session_worktree.json``
+    and its parents) that ``agent_sessions.read_worktree_sidecar`` used
+    before the move.
+
+    The whole lookup lives here so the dashboard module stays within its
+    size budget (the ratchet) and writer/reader share one place.
+    Returns the parsed dict, or None when no sidecar is readable.
+    """
+    import json
+    found = state_file(workspace, "session_worktree.json")
+    try:
+        if found.is_file():
+            data = json.loads(found.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except (OSError, ValueError):
+        return None
+    here = Path(workspace).expanduser().resolve()
+    for candidate in (here, *here.parents):
+        side = candidate / ".delfin" / "session_worktree.json"
+        try:
+            if side.is_file():
+                data = json.loads(side.read_text(encoding="utf-8"))
+                return data if isinstance(data, dict) else None
+        except (OSError, ValueError):
+            return None
+    return None
