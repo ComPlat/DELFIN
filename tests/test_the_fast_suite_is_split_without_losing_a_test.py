@@ -251,10 +251,13 @@ def _durations_cli(root: Path, tmp_path: Path):
 
     ``child_env(tmp_path)``: the child imports delfin's state paths like any
     ``sys.executable`` child and must resolve its sinks outside the real home.
+    ``--run-id`` because the command refuses to write an artifact it cannot
+    attribute to a measurement run (test_the_committed_durations_name_the_run_
+    they_came_from.py).
     """
     env = {**child_env(tmp_path), "GITHUB_STEP_SUMMARY": ""}
     return subprocess.run([sys.executable, str(CI_DIR / "ci_shards.py"),
-                           "durations", str(root)],
+                           "durations", str(root), "--run-id", "1"],
                           capture_output=True, text=True, env=env,
                           cwd=str(tmp_path))
 
