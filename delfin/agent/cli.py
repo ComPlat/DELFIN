@@ -6923,12 +6923,11 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("-v", "--verbose", action="store_true")
     run.set_defaults(func=cmd_run)
 
-    # init
-    init = sub.add_parser("init", help="Scaffold AGENTS.md + .delfin/")
-    init.add_argument("path", nargs="?", default=".")
-    init.add_argument("--force", action="store_true",
-                      help="Overwrite existing files")
-    init.set_defaults(func=cmd_init)
+    # init + context-files: the argument wiring and the context-files
+    # handler live in cli_context_files.py, tested there.
+    from .cli_context_files import configure_parser as _ctx_configure
+    _ctx_configure(sub.add_parser(
+        "init", help="Scaffold AGENTS.md + .delfin/"), sub, cmd_init)
 
     # new-adapter (WB3): the hook is exactly these two lines; everything
     # else lives in delfin/agent/cli_new_adapter.py.

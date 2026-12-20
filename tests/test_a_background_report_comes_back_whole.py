@@ -29,6 +29,7 @@ import json
 import pytest
 
 from delfin.agent import subagents as sa
+from delfin.agent import untrusted as U
 
 
 @pytest.fixture
@@ -60,7 +61,7 @@ def _save(sa_id: str, report: str) -> None:
 def test_a_long_report_is_not_cut_to_a_stub(sessions):
     _save("bg1", _LONG)
     out = sa.get_subagent_result("bg1")
-    assert out["final_text"] == _LONG
+    assert U.unwrap(out["final_text"]).strip() == _LONG.strip()
 
 
 def test_the_trim_marker_does_not_appear_in_the_report(sessions):
@@ -71,7 +72,7 @@ def test_the_trim_marker_does_not_appear_in_the_report(sessions):
 
 def test_a_short_report_is_unchanged(sessions):
     _save("bg2", "done, nothing to report")
-    assert sa.get_subagent_result("bg2")["final_text"] == \
+    assert U.unwrap(sa.get_subagent_result("bg2")["final_text"]).strip() == \
         "done, nothing to report"
 
 
@@ -86,7 +87,7 @@ def test_the_conversation_is_still_trimmed(sessions):
 def test_an_enormous_report_is_still_bounded(sessions):
     huge = "a line of findings\n" * (sa._MAX_STORED_REPORT_CHARS // 19 + 400)
     _save("bg4", huge)
-    got = sa.get_subagent_result("bg4")["final_text"]
+    got = U.unwrap(sa.get_subagent_result("bg4")["final_text"]).strip()
     assert len(got) <= sa._MAX_STORED_REPORT_CHARS + 200
     assert "truncated" in got.lower(), "a cut report has to say it was cut"
 
@@ -107,7 +108,8 @@ def test_a_session_without_the_field_still_reports(sessions):
     rec = json.loads((sessions / "legacy.json").read_text(encoding="utf-8"))
     rec.pop("final_report", None)
     (sessions / "legacy.json").write_text(json.dumps(rec), encoding="utf-8")
-    assert sa.get_subagent_result("legacy")["final_text"] == "the old way"
+    assert U.unwrap(sa.get_subagent_result("legacy")["final_text"]).strip() \
+        == "the old way"
 
 
 # ---------------------------------------------------------------------------
