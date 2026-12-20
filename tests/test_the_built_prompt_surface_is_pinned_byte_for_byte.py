@@ -41,6 +41,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from conftest import child_env  # noqa: F401 — the fixture is requested by name
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -74,6 +76,23 @@ def _run_surface_cli(env: dict, mode: str, target: Path) -> subprocess.Completed
     return subprocess.run(
         [sys.executable, "-m", "delfin.agent.prompt_surface", mode, str(target)],
         cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=300)
+
+
+@pytest.fixture
+def pinned_env(monkeypatch):
+    """Pin the fake environment in-process and restore it afterwards.
+
+    ``_pin_fake_environment`` rebinds ``project_memory._FENCE_KEY`` and
+    ``knowledge.dt``; registering both with monkeypatch first restores the
+    random key and the live clock for every later test in the worker.
+    """
+    from delfin.agent import knowledge, project_memory
+    from delfin.agent import prompt_surface as PS
+
+    monkeypatch.setattr(project_memory, "_FENCE_KEY", project_memory._FENCE_KEY)
+    monkeypatch.setattr(knowledge, "dt", knowledge.dt)
+    PS._pin_fake_environment()
+    return PS
 
 
 # ---------------------------------------------------------------------------
@@ -154,7 +173,19 @@ def test_check_mode_fails_closed_on_a_missing_fixture_set(tmp_path):
 # the comparison CAN fail: named falsifiers through the product builders
 # ---------------------------------------------------------------------------
 
-def test_deleting_one_prompt_rule_makes_the_snapshot_red(tmp_path):
+def test_check_mode_fails_on_one_changed_byte(tmp_path):
+    """``--check`` byte-compares: one altered byte in a copy exits nonzero."""
+    env = _fake_env(tmp_path)
+    copy_root = tmp_path / "fixtures"
+    shutil.copytree(FIXTURES, copy_root)
+    victim = copy_root / "subagent" / "prompt.txt"
+    victim.write_bytes(victim.read_bytes() + b" ")
+    proc = _run_surface_cli(env, "--check", copy_root)
+    assert proc.returncode != 0
+    assert "subagent/prompt.txt: built text differs" in proc.stderr
+
+
+def test_deleting_one_prompt_rule_makes_the_snapshot_red(tmp_path, pinned_env):
     """Drop one line from honesty_addendum.md -> the built prompt differs.
 
     Acceptance criterion "deleting one prompt rule turns the test red",
@@ -163,10 +194,8 @@ def test_deleting_one_prompt_rule_makes_the_snapshot_red(tmp_path):
     The input that would make THIS test fail is a builder that ignores
     the pack text; that is the defect it hunts.
     """
-    from delfin.agent import prompt_surface as PS
-
+    PS = pinned_env
     surface = PS.surfaces_by_name()["repl"]
-    PS._pin_fake_environment()
     baseline = PS.build_prompt(surface)
     assert baseline == (FIXTURES / "repl/prompt.txt").read_text(
         encoding="utf-8"), "in-process build no longer matches the fixture"
@@ -208,7 +237,7 @@ def test_editing_one_tool_description_makes_the_snapshot_red():
         "read the tool text it claims to pin")
 
 
-def test_adding_a_volatile_field_makes_the_snapshot_red():
+def test_adding_a_volatile_field_makes_the_snapshot_red(pinned_env):
     """A timestamp riding in live_state changes the built prompt.
 
     Acceptance criterion "adding a volatile field (a timestamp) turns the
@@ -218,10 +247,8 @@ def test_adding_a_volatile_field_makes_the_snapshot_red():
     pass a prompt-for-prompt equality check while the product leaked the
     field into every turn; this pins both halves.
     """
-    from delfin.agent import prompt_surface as PS
-
+    PS = pinned_env
     surface = PS.surfaces_by_name()["repl"]
-    PS._pin_fake_environment()
     with_stamp = PS.build_prompt(
         surface, live_state="timestamp: 2026-01-01T12:00:00Z")
     committed = (FIXTURES / "repl/prompt.txt").read_text(encoding="utf-8")
@@ -232,7 +259,7 @@ def test_adding_a_volatile_field_makes_the_snapshot_red():
     assert "2026-01-01T12:00:00Z" in with_stamp
 
 
-def test_check_reports_a_surface_that_cannot_render(monkeypatch, tmp_path):
+def test_check_reports_a_surface_that_cannot_render(monkeypatch, tmp_path, pinned_env):
     """A surface whose render raises is reported as drift, never skipped.
 
     The fail-closed claim covers the guard's own failure path: a render
@@ -241,7 +268,7 @@ def test_check_reports_a_surface_that_cannot_render(monkeypatch, tmp_path):
     exist — the REAL render path fails on it (build_subagent_prompt
     refuses an unregistered preset); only the spec list is swapped.
     """
-    from delfin.agent import prompt_surface as PS
+    PS = pinned_env
 
     def broken_specs():
         return [PS.Surface(name="ghost", kind="preset",
@@ -370,8 +397,6 @@ def test_build_tools_refuses_an_unregistered_subagent_preset():
     why. Red on origin/main: ``delfin.agent.prompt_surface`` does not exist
     there.
     """
-    import pytest
-
     from delfin.agent import prompt_surface as PS
 
     surface = PS.Surface(name="ghost", kind="preset", preset="no-such-preset")
