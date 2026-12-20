@@ -2353,6 +2353,10 @@ class PromptLoader:
             "im internet", "internet nach", "im netz", "im web",
             "webseite", "web-seite", "nachschlagen", "recherchier",
             "veröffentlichung", "publikation",
+            # Sources a chemist names: the compound database, a DOI, the
+            # literature (both languages; "literatur" covers "literature").
+            "pubchem", "crossref", "doi:", "doi.org", " doi ", " dois",
+            "cas-nummer", "cas number", "literatur", "zitier", "citation",
         ),
         "notebook": (
             ".ipynb", "jupyter", "notebook", "kernel",

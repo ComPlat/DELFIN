@@ -38,6 +38,31 @@ def main(argv: list[str] | None = None) -> int:
     return run_args(parser.parse_args(argv))
 
 
+def _add_recall_parser(wsub) -> None:
+    """The ``wave recall`` verb: one subparser, kept out of configure_parser
+    so the parser table stays inside its size budget."""
+    w = wsub.add_parser("recall", help="Measure each reviewer ROLE's recall",
+                        description="delfin/agent/swarm/review_recall.py: score every "
+                                    "zz-rev-<role> against the corpus under the brief "
+                                    "the wave hands that role, with exact bounds.")
+    w.add_argument("models", nargs="*", metavar="MODEL",
+                   help="Model ids to measure (required: recall is a property of a "
+                        "model answering a role's brief)")
+    w.add_argument("--check", action="store_true",
+                   help="Measure live: refuse without a model id, print the cost "
+                        "estimate, then call each named model on every case and "
+                        "record the result in the calibration store")
+    w.add_argument("--corpus-module", dest="corpus_module", metavar="MODULE",
+                   default=None,
+                   help="Populate the corpus from a Python module (e.g. "
+                        "review_defects) instead of the shipped directory")
+    w.add_argument("--repeats", type=int, metavar="N", default=None,
+                   help="Measure each role N times and report the spread "
+                        "(default: one measurement, as before); routes to "
+                        "delfin/agent/swarm/review_repeats.py and needs "
+                        "--check, the same opt-in as the one-shot scorer")
+
+
 def configure_parser(
         parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     """Give *parser* the swarm subcommands and route it to :func:`run_args`.
@@ -267,6 +292,9 @@ def configure_parser(
     w = wsub.add_parser("emergency-stop", help="Stop every member of every run and hold")
     w.add_argument("why")
     wsub.add_parser("clear-stop", help="Lift an emergency stop (a person's decision); members the host guard stopped are queued to resume")
+    w = wsub.add_parser("release-hold", help="Lift one model's hold after you fixed its cause (a person's decision)")
+    w.add_argument("model")
+    w.add_argument("--reason", required=True)
     w = wsub.add_parser("friction", help="What the members ran into, counted")
     w.add_argument("runs", nargs="*")
     wsub.add_parser(
@@ -293,6 +321,7 @@ def configure_parser(
                    help="Measure reviewers on the corpus (default: the KIT roster)")
     w.add_argument("--calibrate-pair", nargs="*", metavar="MODEL", default=None,
                    help="Score reviewer pairs from stored rows (default: every pair)")
+    _add_recall_parser(wsub)
     w = wsub.add_parser("land-test",
                         help="Run the lander's test duty: the tests that consume "
                              "the change, branch and base, compared test by test")
@@ -419,6 +448,25 @@ def _cmd_wave(args: argparse.Namespace) -> int:
         if args.calibrate is not None:
             return land.main(["--calibrate", *args.calibrate])
         return land.main([*args.runs, *(["--push"] if args.push else [])])
+    if verb == "recall":
+        if args.repeats is not None:
+            # --repeats was asked for BY NAME, so the repeated measurement is
+            # what runs; without the flag the verb stays exactly what it was,
+            # and every existing caller sees the one-shot scorer it did before.
+            # --check is FORWARDED, never judged here: it is the same opt-in the
+            # one-shot route needs, and review_repeats.main is the boundary that
+            # enforces it for every spelling of this act.
+            from .swarm import review_repeats
+            return review_repeats.main(
+                [*(["--check"] if args.check else []),
+                 "--models", *args.models, "--repeats", str(args.repeats),
+                 *(["--corpus-module", args.corpus_module]
+                   if args.corpus_module else [])])
+        from .swarm import review_recall
+        argv = [*([ "--check"] if args.check else []),
+                *(["--corpus-module", args.corpus_module] if args.corpus_module else []),
+                *args.models]
+        return review_recall.main(argv)
     if verb == "land-test":
         from .swarm import land
         return _cmd_land_test(args, land)
@@ -528,6 +576,8 @@ def _cmd_wave(args: argparse.Namespace) -> int:
         out = M.h_emergency_stop(args.why)
     elif verb == "clear-stop":
         out = M.h_clear_stop()
+    elif verb == "release-hold":
+        out = M.h_release_hold(args.model, args.reason)
     elif verb == "friction":
         out = M.h_friction(args.runs or None)
     elif verb == "capacity":
@@ -916,6 +966,10 @@ def _cmd_land_test(args: argparse.Namespace, land) -> int:
     runs the old duty alone (for a report of the consuming tests only).
     """
     from .swarm import wave
+    if wave.land_closed(args.run):
+        print(f"ERROR: {args.run} is closed (zz-land.closed): never measured "
+              "again", file=sys.stderr)
+        return 1
     try:
         st = wave.load_state(args.run)
     except Exception as exc:
@@ -989,7 +1043,8 @@ def _cmd_land_test(args: argparse.Namespace, land) -> int:
         print(f"  merged with current {args.base}: {merged.get('why')}")
     print(f"  self-check: {got.get('mutants_chosen', 0)} mutant(s), "
           f"{len(got.get('survived') or [])} survived; "
-          f"{len(got.get('not_red') or [])} added test(s) not red on the base; "
+          f"{len(got.get('not_red') or [])} added test(s) not red on the base "
+          f"(red on base: {got.get('red_on_base') or 'not judged'}); "
           f"{len(got.get('pins_lines') or [])} pinning line numbers; "
           f"{got.get('seconds')} s")
     for line in got.get("findings") or []:
@@ -1027,7 +1082,7 @@ def _cmd_land_pcov(args: argparse.Namespace) -> int:
     wt = Path(a["worktree"])
     started = time.monotonic()
     try:
-        block, why = patch_coverage.measure(wt, args.base, timeout=args.timeout)
+        block, why = patch_coverage.measure(wt, args.base, run=args.run, timeout=args.timeout)
     except Exception as exc:
         print(f"ERROR: the coverage step did not run: {exc}", file=sys.stderr)
         return 1

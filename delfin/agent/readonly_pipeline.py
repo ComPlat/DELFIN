@@ -33,6 +33,16 @@ from __future__ import annotations
 
 import re
 
+# One Solution, One Place: the git-subcommand question is
+# ``shell_words._git_subcommand``'s. This module had a copy of it (never
+# called) and an inline walk of the same options inside ``_git_line_safe``;
+# both are the same mechanism, and the copies disagreed about which options
+# carry a value. ``shell_words`` is the package's leaf parser by design (it
+# imports nothing else from ``delfin.agent``), so asking it here does not
+# widen this module's import graph.
+from .shell_words import _git_calls
+from .shell_words import READONLY, _has_ansi_c_quote, _scan_segments
+
 #: Commands that cannot write to a file or start a program on their own,
 #: so they are read-only for any flags/arguments once shell redirection
 #: to a file and command substitution are banned. ``env`` is excluded (it
@@ -177,49 +187,15 @@ def _strip_quotes(s: str) -> str:
 def _split_segments(cmd: str) -> list[str]:
     """Split on unquoted ``|``, ``;``, ``&&``, ``||`` and newlines.
 
-    A slower, standalone sibling of the gate's splitter -- this module
-    must not depend on api_client internals. Operators inside single or
-    double quotes (a grep pattern ``'a|b'``, ``git log -p ';'``) stay
-    intact. Empty segments are dropped.
+    The mechanism is ``shell_words._scan_segments`` -- this module was the
+    second copy of it (its own words: "a slower, standalone sibling of the
+    gate's splitter"). The policy is the one this function implemented:
+    operators inside single or double quotes (a grep pattern ``'a|b'``,
+    ``git log -p ';'``) stay intact, a ``;;`` case separator ends a segment,
+    a here-document is NOT consumed (this reader never did), and empty
+    segments are dropped.
     """
-    segs: list[str] = []
-    buf: list[str] = []
-    q: str | None = None
-    i, n = 0, len(cmd)
-    while i < n:
-        c = cmd[i]
-        if c == "\\" and q != "'" and i + 1 < n:
-            buf.append(cmd[i:i + 2])
-            i += 2
-            continue
-        if q is not None:
-            buf.append(c)
-            if c == q:
-                q = None
-            i += 1
-            continue
-        if c in ("'", '"'):
-            q = c
-            buf.append(c)
-            i += 1
-            continue
-        if cmd[i:i + 2] in ("||", "&&", ";;"):
-            if "".join(buf).strip():
-                segs.append("".join(buf))
-            buf = []
-            i += 2
-            continue
-        if c in ("|", ";", "\n"):
-            if "".join(buf).strip():
-                segs.append("".join(buf))
-            buf = []
-            i += 1
-            continue
-        buf.append(c)
-        i += 1
-    if "".join(buf).strip():
-        segs.append("".join(buf))
-    return segs
+    return _scan_segments(cmd, READONLY)
 
 
 def _command_of(segment: str) -> str:
@@ -238,61 +214,35 @@ def _is_env_assignment(word: str) -> bool:
     return bool(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=[^;|&\s]*", word))
 
 
-def _git_subcommand(segment: str) -> str:
-    """The first non-option subcommand after ``git`` ('' when none).
-
-    Options that carry a VALUE (``-C dir``, ``--git-dir=...``) are
-    stepped over whole so their value is not mistaken for the
-    subcommand.
-    """
-    stripped = _strip_quotes(segment)
-    m = _GIT_WORD.search(stripped)
-    if not m:
-        return ""
-    rest = stripped[m.end():].split()
-    i = 0
-    while i < len(rest):
-        w = rest[i]
-        if w in ("-C", "--git-dir", "--work-tree", "--exec-path"):
-            i += 2
-            continue
-        if w.startswith("-"):
-            i += 1
-            continue
-        return w
-    return ""
-
-
 def _git_line_safe(segment: str) -> bool:
     """Read-only git? A read-only subcommand, and for the ``branch``/``tag``
     subcommands (which ALSO carry every write) only the LIST form -- the
     line after the subcommand holds plain flags and none of them writes.
     ``git branch -d x``, ``git tag v1.0``, ``git branch -m a b`` are all
     refused because a True here skips the confirm dialog.
+
+    The subcommand comes from the ONE parser (``shell_words._git_calls``), so
+    ``git -C dir branch --list``, ``git -c a=b branch --list`` and ``git
+    --no-pager branch --list`` are one command here as they are to the shell.
+    The inline walk this replaced knew ``-C`` and ``--git-dir`` only, so it
+    answered ``--no-pager`` for the last one and refused a plain listing.
     """
     text = _strip_quotes(segment)
     m = _GIT_WORD.search(text)
     if not m:
         return False
-    rest = text[m.end():].split()
-    if any(w.startswith(_GIT_BANNED_PREFIX) for w in rest):
+    if any(w.startswith(_GIT_BANNED_PREFIX) for w in text[m.end():].split()):
         return False
-    i = 0
-    while i < len(rest):
-        w = rest[i]
-        if w in ("-C", "--git-dir", "--work-tree", "--exec-path"):
-            i += 2
-            continue
-        if w.startswith("-"):
-            i += 1
-            continue
-        sub = w
-        break
-    else:
+    calls = _git_calls(segment)
+    if not calls:
         return False
+    sub, after = calls[0]
     if sub not in _READONLY_GIT:
         return False
-    args = rest[i + 1:]
+    # The global options the parser hands back are the call's REACH, not the
+    # subcommand's arguments (``--no-pager``, ``--bare``; ``-C``'s value is
+    # already dropped), and none of them says what the subcommand writes.
+    args = [w for w in after if w not in ("--no-pager", "--bare")]
     if sub not in _GIT_LIST_ONLY:
         return True
     allowed = _GIT_LIST_FLAGS[sub]
@@ -398,6 +348,11 @@ def is_safe(cmd: str) -> bool:
     if not isinstance(cmd, str) or not cmd.strip():
         return False
     cmd2 = _SHELL_OPT_PREFIX.sub("", cmd)
+    # An ANSI-C word is judged by what bash DECODES, and every test below
+    # reads the literal text: `sort $'\x2do' out f` is `sort -o out f`, a
+    # write, and passed as read-only on the base. Not judged -> not safe.
+    if _has_ansi_c_quote(cmd2, READONLY):
+        return False
     segments = _split_segments(cmd2)
     if not segments:
         return False

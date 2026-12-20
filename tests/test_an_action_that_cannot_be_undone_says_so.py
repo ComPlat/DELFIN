@@ -96,7 +96,9 @@ def test_a_delete_nothing_keeps_names_the_file_its_size_and_the_trash(ws):
     said = IR.statement(cons)
     assert said.startswith(IR.HEAD_IRREVERSIBLE)
     assert "Deletes big.dat (2.0 MiB)" in said
-    assert "mv big.dat" in said and ".delfin-trash/" in said
+    from delfin.agent import trash_paths
+    assert "mv big.dat" in said and f"{trash_paths.day_dir(ws)}/" in said
+    assert ".delfin-trash" not in said
 
 
 def test_what_the_undo_journal_holds_is_reversible(ws):
@@ -254,7 +256,7 @@ def test_an_allow_rule_the_person_wrote_still_answers(ws, tmp_path, monkeypatch)
         # The command's own dialog ("$ ..."); the write-target question a
         # delete raises in the default mode is a separate site.
         return [p for _, _, p in perms.confirm_callback.asked
-                if "$ rm " in p]
+                if "$ rm " in p and "[SHELL WRITE]" not in p]
 
     # A rule the person wrote is their decision in their own words: it
     # answers the command dialog for what cannot be undone too.

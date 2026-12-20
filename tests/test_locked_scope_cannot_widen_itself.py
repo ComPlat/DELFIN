@@ -25,6 +25,7 @@ import tempfile
 import pytest
 
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 
 
 def _perms(locked: bool, ws=None):
@@ -254,11 +255,14 @@ def test_a_locked_session_without_bwrap_says_so(monkeypatch):
     """Silent degradation was the problem: the promise reads the same to
     the user whether or not anything is enforcing it."""
     recorded: list[tuple] = []
-    monkeypatch.setattr(A, "_bwrap_functional", lambda: False)
-    monkeypatch.setattr(A, "_landlock_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: False)
     monkeypatch.setattr(A, "_ISOLATION_GAP_ANNOUNCED", False)
     monkeypatch.setattr(
         A, "_record_security_event",
+        lambda *a, **kw: recorded.append((a, kw)))
+    monkeypatch.setattr(
+        shell_sandbox, "_record_security_event",
         lambda *a, **kw: recorded.append((a, kw)))
 
     ws = pathlib.Path(tempfile.mkdtemp(prefix="ws_"))
@@ -285,10 +289,11 @@ def test_a_locked_session_without_bwrap_says_so(monkeypatch):
 def test_a_locked_session_without_bwrap_is_held_by_landlock(monkeypatch):
     """Where bubblewrap cannot run but the kernel has Landlock, the folder
     is still the boundary: the command runs under the Landlock helper."""
-    monkeypatch.setattr(A, "_bwrap_functional", lambda: False)
-    monkeypatch.setattr(A, "_landlock_functional", lambda: True)
-    monkeypatch.setattr(A, "_process_cage_enabled", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_process_cage_enabled", lambda: False)
     monkeypatch.setattr(A, "_record_security_event", lambda *a, **kw: None)
+    monkeypatch.setattr(shell_sandbox, "_record_security_event", lambda *a, **kw: None)
     ws = pathlib.Path(tempfile.mkdtemp(prefix="ws_"))
     argv = A._bash_isolation_argv("ls", ws, _perms(locked=True, ws=ws))
     assert argv[1] == "-I" and argv[2].endswith("landlock_exec.py")
@@ -299,11 +304,13 @@ def test_a_locked_session_without_bwrap_is_held_by_landlock(monkeypatch):
 def test_the_announcement_fires_once(monkeypatch):
     """A line per bash command would bury the panel it is meant to inform."""
     recorded: list = []
-    monkeypatch.setattr(A, "_bwrap_functional", lambda: False)
-    monkeypatch.setattr(A, "_landlock_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: False)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: False)
     monkeypatch.setattr(A, "_ISOLATION_GAP_ANNOUNCED", False)
     monkeypatch.setattr(A, "_record_security_event",
                         lambda *a, **kw: recorded.append(a))
+    monkeypatch.setattr(shell_sandbox, "_record_security_event",
+                                    lambda *a, **kw: recorded.append(a))
     ws = pathlib.Path(tempfile.mkdtemp(prefix="ws_"))
     perms = _perms(locked=True, ws=ws)
     for _ in range(5):
@@ -312,7 +319,7 @@ def test_the_announcement_fires_once(monkeypatch):
 
 
 def test_a_working_bwrap_still_isolates_a_locked_session(monkeypatch):
-    monkeypatch.setattr(A, "_bwrap_functional", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: True)
     real_which = A.shutil.which
     monkeypatch.setattr(
         A.shutil, "which",

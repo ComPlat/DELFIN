@@ -319,6 +319,9 @@ _EXPECTED_READ_ONLY = {
     # trajectory_xyz (2026-11-03): ORCA output -> multi-frame xyz text;
     # pure parse, no write.
     "trajectory_xyz",
+    # weddell_judge (2026-12-11): xyz in, the WEDDELL verdict out; the judge
+    # runs in a child process, writes nothing and reads no crystal data.
+    "weddell_judge",
     "extract_energy_table", "find_calculation_extreme",
     "extract_imaginary_frequencies", "extract_orbital_energies",
     "extract_excited_states", "extract_dipole",

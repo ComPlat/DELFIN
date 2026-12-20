@@ -84,8 +84,10 @@ def test_mcp_bash_blocks_dangerous_allows_benign(workspace):
 
 def test_mcp_bash_blocked_in_plan_mode(workspace):
     perms = KitToolPermissions(workspace=workspace, mode="plan")
-    err = _mcp_gate(perms, "mcp__kit-coding__bash", {"command": "ls"})
+    err = _mcp_gate(perms, "mcp__kit-coding__bash", {"command": "touch x"})
     assert err is not None and "plan mode" in err.lower()
+    # A read-only form runs, as on the native path (plan_readonly.admits).
+    assert _mcp_gate(perms, "mcp__kit-coding__bash", {"command": "ls"}) is None
 
 
 def test_mcp_bash_deny_wins_in_bypass(workspace):

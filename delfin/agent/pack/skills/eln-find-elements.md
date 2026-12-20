@@ -12,6 +12,10 @@ product 5a?". One procedure, four steps; every step names the call it is.
 
 ## 1. Resolve the collection before you search it
 
+- "Which collections do I have?", or no collection named: `eln_find` with
+  `element: collections` and no `collection` lists the account's own and
+  shared collections with their ids. A search always needs a collection;
+  one without it is refused with that same list, so pick from it.
 - If the person named a collection, do not guess its id. `eln_find`
   resolves a collection LABEL server-side and reports the id and label it
   matched; call it with `element: samples` (the default) and
@@ -21,7 +25,7 @@ product 5a?". One procedure, four steps; every step names the call it is.
 
 ## 2. One search, the narrowest body that answers the question
 
-- `eln_find` takes `element` (`samples`, `reactions`), `collection`, a
+- `eln_find` takes `element` (`samples`, `reactions`, or `collections` to list them), `collection`, a
   `query` object (the search body the server gets), and `max_pages`.
 - "has no analysis" is NOT a query key: search the collection, then read
   each row's `has_analysis` (true/false) in the answer. The tool condenses

@@ -26,8 +26,11 @@ installer can read the list with any Python before DELFIN's venv exists::
 
 from __future__ import annotations
 
+import contextlib
 import os
+import re
 import shlex
+import shutil
 import subprocess
 import sys
 import threading
@@ -58,7 +61,10 @@ class Tool:
     ``own_env`` names the :mod:`delfin.common.external_builders` tool (or program) whose
     interpreter the package lives in, for a tool that cannot live in DELFIN's
     own environment (epic-MACE needs Python 3.7): its installer builds that
-    environment, and ``modules`` are looked for there, not here.
+    environment, and ``modules`` are looked for there, not here: every one of
+    them (a dotted one by its file), the first being what a build imports,
+    which a repair imports. MeCoBi's own package sat there without stk and
+    counted as installed while every build failed on importing it.
     ``dist`` is the distribution that proves the tool is in that environment
     when it is not the environment's own (an extra stack added to an
     environment that already exists, like orca-mlips' MACE). ``notice`` is
@@ -168,8 +174,11 @@ TOOLS: Tuple[Tool, ...] = (
          own_env="metallogen"),
     # MeCoBi (MIT, v0.1.1, pinned commit 1e6b047ec3db), in an environment of its own
     # (micromamba); its GFN2-xTB relaxation needs xtb beside its interpreter.
-    Tool("mecobi", "ai", "MeCoBi", switch="INSTALL_MECOBI", modules=("mecobi",),
-         own_env="mecobi"),
+    # Found by what a build imports (smiles_tools.run_mecobi: mecobi.pipeline,
+    # which imports stk, whose MCHammer optimiser imports mchammer) and the
+    # torch of its ligand perception; "mecobi" alone was there without them.
+    Tool("mecobi", "ai", "MeCoBi", switch="INSTALL_MECOBI",
+         modules=("mecobi.pipeline", "stk", "mchammer", "torch"), own_env="mecobi"),
     # orca-mlips, the ProgExt program of ORCA's ExtOpt (MLIP GOAT / Opt), in an
     # environment of its own (micromamba): a CUDA build of PyTorch and the
     # aimnet2 (MIT) and orb (Apache-2.0) plugins, whose pins DELFIN's own
@@ -328,10 +337,21 @@ _SCRIPTS: Dict[str, Tuple[str, str, Tuple[str, ...]]] = {
 
 
 def _stage(group: str) -> Path:
-    """The user's copy of a family's installer -- where the Settings buttons install."""
+    """The user's copy of a family's installer -- where the Settings buttons install.
+
+    The AI tools' at :func:`delfin.common.external_builders.ai_tools_root`
+    (``DELFIN_AI_TOOLS_ROOT`` when set): where DELFIN looks for their
+    environments and where their locks are, so an install with a root of its
+    own is the environment its lock guards.
+    """
     from delfin import runtime_setup
 
-    return Path(getattr(runtime_setup, _SCRIPTS[group][0])())
+    stage = getattr(runtime_setup, _SCRIPTS[group][0])
+    if group == "ai":
+        from delfin.common import external_builders
+
+        return Path(stage(external_builders.ai_tools_root()))
+    return Path(stage())
 
 
 def _run(command: List[str], *, cwd: Path, env: Dict[str, str],
@@ -392,6 +412,65 @@ def _core_constraints(root: Path) -> Optional[Path]:
     return target
 
 
+_COMPILER_VARS = (("CC", "gcc"), ("CXX", "g++"), ("FC", "gfortran"), ("F77", "gfortran"), ("F90", "gfortran"))
+_FLAG_VARS = ("CFLAGS", "CXXFLAGS", "FFLAGS", "FCFLAGS")
+# "gcc (GCC) 13", "GNU Fortran ...", and Debian/Ubuntu's "gcc (Ubuntu 13.3.0-...) 13.3.0".
+_GNU_BANNER = re.compile(r"GCC|GNU|^(gcc|g\+\+|cc|c\+\+) \(")
+_INTEL_FLAG = re.compile(r"(^|\s)-a?x[A-Z]")
+
+
+def _compiler_is_gnu(command: str) -> bool:
+    try:
+        done = subprocess.run([command.split()[0], "--version"], capture_output=True, text=True, timeout=20)
+    except (OSError, IndexError, subprocess.SubprocessError):
+        return False
+    first = (done.stdout or "").splitlines()[:1]
+    return bool(first) and bool(_GNU_BANNER.search(first[0]))
+
+
+def _has_foreign_toolchain(env: Dict[str, str]) -> bool:
+    if any(env.get(var) and not _compiler_is_gnu(env[var]) for var, _ in _COMPILER_VARS):
+        return True
+    return any(_INTEL_FLAG.search(env.get(var, "")) for var in _FLAG_VARS)
+
+
+def gnu_build_env(env: Dict[str, str]) -> Tuple[Dict[str, str], str]:
+    """The environment a tool build runs in, and what was set aside ('' if nothing).
+
+    The same rule install.sh applies (use_gnu_toolchain / use_own_openmpi), for
+    the two routes that do not go through it: the Settings tab's install
+    buttons and the install a calculation starts when it needs a tool. Beside a
+    compiler module that is not GNU (HAICORE loads Intel oneAPI: CC=icx,
+    CFLAGS=-xCORE-AVX2, MPICC at an icx-built OpenMPI 5.0) builds get the
+    system's gcc/g++/gfortran without the shell's flags, and MPI builds the
+    OpenMPI ~/.delfin_env.sh names. Anything else is returned unchanged;
+    DELFIN_KEEP_COMPILER_ENV=1 keeps it in any case.
+    """
+    if env.get("DELFIN_KEEP_COMPILER_ENV") == "1" or not _has_foreign_toolchain(env):
+        return env, ""
+    out = dict(env)
+    changed = [var for var in _FLAG_VARS if out.pop(var, "")]
+    for var, gnu in _COMPILER_VARS:
+        was = out.get(var, "")
+        if shutil.which(gnu, path=out.get("PATH")):
+            if was and was != gnu:
+                changed.append(var)
+            out[var] = gnu
+        elif was:
+            changed.append(var)
+            out.pop(var)
+    ompi = out.get("OPENMPI_PREFIX", "")
+    if ompi and os.access(os.path.join(ompi, "bin", "mpicc"), os.X_OK):
+        out.update(MPICC=os.path.join(ompi, "bin", "mpicc"), MPICXX=os.path.join(ompi, "bin", "mpicxx"),
+                   MPIFC=os.path.join(ompi, "bin", "mpifort"), MPIRUN=os.path.join(ompi, "bin", "mpirun"),
+                   MPI_ROOT=ompi)
+        out["PATH"] = os.path.join(ompi, "bin") + os.pathsep + out.get("PATH", "")
+        lib = os.path.join(ompi, "lib")
+        out["LD_LIBRARY_PATH"] = lib + (os.pathsep + out["LD_LIBRARY_PATH"] if out.get("LD_LIBRARY_PATH") else "")
+    return out, ("builds use the system GNU compilers; set aside from this shell: " + " ".join(changed)
+                 + " (DELFIN_KEEP_COMPILER_ENV=1 keeps them)")
+
+
 def _install_family(group: str, tools: List[Tool], *, on_line, env, timeout) -> Tuple[bool, List[str]]:
     import sysconfig
 
@@ -417,6 +496,9 @@ def _install_family(group: str, tools: List[Tool], *, on_line, env, timeout) -> 
         run_env.setdefault("INSTALL_STD2_FROM_SOURCE", "1")
     if env:
         run_env.update({str(key): str(value) for key, value in env.items()})
+    run_env, toolchain_note = gnu_build_env(run_env)
+    if toolchain_note:
+        _say(on_line, toolchain_note)
     command = ["bash", str(script)]
     if group == "qm":
         command.extend(tool.name for tool in tools)
@@ -491,6 +573,44 @@ _UPDATE_ENV: Dict[str, Dict[str, str]] = {
 }
 
 
+def _lock_environments(locks: "contextlib.ExitStack", tools: List[Tool],
+                       update: bool) -> Tuple[List[Tool], List[str], List[str]]:
+    """Take the lock of every environment of its own this run will build or
+    replace (:func:`delfin.common.external_builders.env_lock`), into *locks*.
+
+    An update replaces every one named; an install only builds what is not
+    there. Returns ``(busy, refused, held)``: the tools whose environment is in
+    use -- a build running from it, or an install or update in another kernel
+    or process --, why a lock could not be taken at all (its lock file cannot
+    be opened, or is a symbolic link), and the names of the environments whose
+    lock is held. With anything busy or refused nothing is held: the family's
+    installer is not run.
+    """
+    from delfin.common import external_builders
+
+    wanted = [tool for tool in tools if tool.own_env and (update or not present(tool))]
+    taken: Dict[str, Tool] = {}
+    busy: List[Tool] = []
+    refused: List[str] = []
+    held: List[str] = []
+    for tool in sorted(wanted, key=lambda t: str(external_builders.env_lock_path(t.own_env))):
+        path = str(external_builders.env_lock_path(tool.own_env))
+        if path in taken:
+            continue
+        try:
+            locks.enter_context(external_builders.env_lock(tool.own_env, exclusive=True))
+            taken[path] = tool
+            held.append(Path(external_builders.managed_python(tool.own_env)).parent.parent.name)
+        except external_builders.EnvBusy:
+            busy.append(tool)
+        except external_builders.EnvLockUnavailable as exc:
+            refused.append(f"{tool.label}: not updated or installed, no lock can be taken on its "
+                           f"environment -- {exc}")
+    if busy or refused:
+        locks.close()
+    return busy, refused, held
+
+
 def install(requested: Iterable[str], *, on_line: Optional[Callable[[str], None]] = None,
             env: Optional[Dict[str, str]] = None, timeout: Optional[float] = None,
             force: bool = False, update: bool = False) -> Dict[str, object]:
@@ -519,9 +639,30 @@ def install(requested: Iterable[str], *, on_line: Optional[Callable[[str], None]
         elif group == "py":
             ok, lines = _install_python_tools(tools, on_line=on_line, timeout=timeout)
         else:
-            group_env = dict(_UPDATE_ENV.get(group, {})) if update else {}
-            group_env.update(env or {})
-            ok, lines = _install_family(group, tools, on_line=on_line, env=group_env, timeout=timeout)
+            with contextlib.ExitStack() as locks:
+                busy, refused, held = _lock_environments(locks, tools, update)
+                if busy or refused:
+                    said = list(refused)
+                    if busy:
+                        said.append(f"{', '.join(tool.label for tool in busy)}: its environment is "
+                                    "in use (a build from it, or another install or update, is "
+                                    "running); try again when that has finished")
+                    for line in said:
+                        _say(on_line, line)
+                    entry = {"group": group, "tools": [tool.name for tool in tools],
+                             "ok": False, "missing": [], "lines": said}
+                    if busy:
+                        entry["busy"] = [tool.name for tool in busy]
+                    results.append(entry)
+                    continue
+                group_env = dict(_UPDATE_ENV.get(group, {})) if update else {}
+                group_env.update(env or {})
+                # The environments whose lock this process holds: install_ai_tools.sh
+                # takes the same lock when run by hand, and not these (it would wait
+                # on its own caller).
+                group_env["DELFIN_HELD_ENV_LOCKS"] = " ".join(held)
+                ok, lines = _install_family(group, tools, on_line=on_line, env=group_env,
+                                            timeout=timeout)
         # Asked afterwards, not taken from the exit code: these installers say
         # "Packmol installation requires conda" and still return 0.
         missing = [tool.name for tool in tools if not present(tool)]
@@ -568,7 +709,8 @@ def _own_env_has(tool: Tool, python: str) -> bool:
 
     By its distribution metadata when the environment's entry names the
     distribution (``dist``: orca-mlips, whose package is not named like it),
-    else by the module's files. Read from disk; that interpreter is not run.
+    else by the files of every one of its modules. Read from disk; that
+    interpreter is not run.
     """
     prefix = Path(python).resolve().parent.parent
     from delfin.common import external_builders
@@ -594,11 +736,12 @@ def _own_env_has(tool: Tool, python: str) -> bool:
                    for name in names):
                 return True
         return False
-    for module in tool.modules:
-        for site in prefix.glob("lib/python*/site-packages"):
-            if (site / module / "__init__.py").is_file() or (site / f"{module}.py").is_file():
-                return True
-    return False
+    def on_disk(site: Path, module: str) -> bool:
+        path = site.joinpath(*module.split("."))
+        return (path / "__init__.py").is_file() or path.with_name(path.name + ".py").is_file()
+
+    return any(tool.modules and all(on_disk(site, module) for module in tool.modules)
+               for site in prefix.glob("lib/python*/site-packages"))
 
 
 def _probe_name(tool: Tool) -> str:

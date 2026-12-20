@@ -165,31 +165,31 @@ class TestAnUnknownDirectory:
 
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("cmd", [
-    "cd $WORKDIR_T && python3 y.py",
-    'cd "$WORKDIR_T" && python3 y.py',
-    "cd ${WORKDIR_T} && ./y.py",
-    "cd $WORKDIR_T/../sub && bash y.sh",
+    "cd $DELFIN_WORKDIR_T && python3 y.py",
+    'cd "$DELFIN_WORKDIR_T" && python3 y.py',
+    "cd ${DELFIN_WORKDIR_T} && ./y.py",
+    "cd $DELFIN_WORKDIR_T/../sub && bash y.sh",
     "W=sub; cd $W && python3 y.py",
     'export W=sub && cd "$W" && python3 y.py',
     "B=sub; W=$B; cd $W && python3 y.py",
 ])
 def test_a_flagged_script_under_a_known_variable_is_refused_unasked(
         ws, mode, cmd, monkeypatch):
-    monkeypatch.setenv("WORKDIR_T", str(ws / "sub"))
+    monkeypatch.setenv("DELFIN_WORKDIR_T", str(ws / "sub"))
     out, asked = _run(ws, mode, cmd, answer=None)
     assert _scan_refused(out), out[:300]
 
 
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("cmd", [
-    "cd $WORKDIR_T && python3 clean.py",
-    'cd "${WORKDIR_T}" && python3 clean.py',
+    "cd $DELFIN_WORKDIR_T && python3 clean.py",
+    'cd "${DELFIN_WORKDIR_T}" && python3 clean.py',
     "W=sub; cd $W && python3 clean.py",
 ])
 def test_a_clean_script_under_a_known_variable_runs_unattended(
         ws, mode, cmd, monkeypatch):
     """The unattended case: no dialog is possible, and none is needed."""
-    monkeypatch.setenv("WORKDIR_T", str(ws / "sub"))
+    monkeypatch.setenv("DELFIN_WORKDIR_T", str(ws / "sub"))
     out, asked = _run(ws, mode, cmd, answer=True)
     assert "RAN-CLEAN" in out, out[:300]
     assert not any("UNKNOWN DIRECTORY" in a for a in asked), asked
@@ -213,10 +213,10 @@ def test_a_variable_set_opaquely_stays_unknown(ws, cmd, monkeypatch):
 
 
 def test_scanners_resolve_a_known_variable(monkeypatch):
-    monkeypatch.setenv("SRVDIR_T", "/srv/data")
+    monkeypatch.setenv("DELFIN_SRVDIR_T", "/srv/data")
     monkeypatch.delenv("UNSET_T", raising=False)
-    assert "/srv/data/x" in R("cd $SRVDIR_T && cat x", "/ws")
-    assert W("cd $SRVDIR_T && echo y > f") == ["/srv/data/f"]
+    assert "/srv/data/x" in R("cd $DELFIN_SRVDIR_T && cat x", "/ws")
+    assert W("cd $DELFIN_SRVDIR_T && echo y > f") == ["/srv/data/f"]
     (target,) = W("cd $UNSET_T && echo y > f")
     assert target.startswith("/<directory"), target
 
@@ -253,7 +253,8 @@ R = A._bash_outside_reads
 
 @pytest.mark.parametrize("cmd,want", [
     ("(cd /x && echo y > f)", ["/x/f"]),
-    ("( cd /x; echo y > f )", ["/x/f"]),
+    # /x does not exist: the cd fails, `;` runs echo where the shell stayed.
+    ("( cd /x; echo y > f )", [str(A._UNRESOLVED_DIR / "f")]),
     ("(cd /x) && echo y > f", ["f"]),
     ("pushd /x && pushd /y && popd && echo y > f", ["/x/f"]),
     ("pushd /x && popd && echo y > f", ["f"]),

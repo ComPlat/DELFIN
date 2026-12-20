@@ -1108,7 +1108,9 @@ def _as_global_optimizer(value: Any) -> str:
     what a template with both switches on "no" used to say.
     """
     text = str(value or "").strip()
-    if not text or text.lower() == "[goat|crest]":
+    if not text or (text.startswith("[") and text.endswith("]") and "|" in text):
+        # The template's list of choices ("[none|GOAT|CREST]", formerly
+        # "[GOAT|CREST]"), nothing chosen: no global search.
         return ""
     upper = text.upper()
     if upper in {"NONE", "NO", "OFF", "FALSE", "0"}:
@@ -1137,6 +1139,9 @@ def _as_global_opt_method(value: Any) -> str:
     """
     text = str(value or "").strip()
     if not text or text.lower() in {"none", "no", "off", "false", "0", "xtb"}:
+        return ""
+    if text.startswith("[") and text.endswith("]") and "|" in text:
+        # The template's list of choices, nothing chosen yet: the xTB GOAT.
         return ""
     low = text.lower().replace(" ", "")
     head, sep, plugin = low.partition(":")
@@ -1201,6 +1206,26 @@ def _as_goat_max_workers(value: Any) -> "int | None":
     if number <= 0 or number % 4:
         raise ValueError("must be a positive multiple of 4 (ORCA: one worker per GOAT temperature)")
     return number
+
+
+def _as_global_opt_gpu_stage(value: Any) -> str:
+    """yes (default): an MLIP GOAT runs in a GPU job of its own, the rest on CPUs; no: one GPU job."""
+    text = str(value or "").strip().lower()
+    if text in {"", "yes", "true", "1", "on"}:
+        return "yes"
+    if text in {"no", "false", "0", "off"}:
+        return "no"
+    raise ValueError("must be yes or no")
+
+
+def _as_global_opt_time_limit(value: Any) -> str:
+    """Time limit of an MLIP GOAT's GPU job; "" = 30 min (gpu_stage.DEFAULT_STAGE_TIME)."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    from delfin.slurm_submit import normalize_time_limit
+
+    return normalize_time_limit(text)
 
 
 def _as_mlip_fast_client(value: Any) -> "bool | None":
@@ -2091,6 +2116,14 @@ SMILES_CONVERTER_MODES = ("QUICK", "NORMAL", "MANTA", "ARCHITECTOR", "MOLSIMPLIF
 #: One source of truth for the accepted alias spellings of a mode.
 SMILES_CONVERTER_ALIASES = {"GUPPY": "MANTA"}
 
+#: Values of the CONTROL key smiles_converter that name no single builder but
+#: a choice of builders (delfin.workflows.constructor_funnel): AUTO, the
+#: measured MANTA2 + Molassembler pair that WEDDELL picks from, and BEST, what
+#: the best-version resolver names.  Kept apart from SMILES_CONVERTER_MODES on
+#: purpose: that tuple is the list of constructors every builder menu and
+#: batch offers, and these two are not constructors.
+SMILES_CONVERTER_ROUTES = ("AUTO", "BEST")
+
 # The private spellings stay as aliases; the validator and every CONTROL
 # reader below keep using them.
 _SMILES_CONVERTER_MODES = SMILES_CONVERTER_MODES
@@ -2196,8 +2229,8 @@ def _as_manta_opt(value: Any) -> str:
         return "none"
     if text in ("yes", "on", "true"):
         return "xtb"
-    if text not in ("none", "xtb"):
-        raise ValueError("must be none or xtb")
+    if text not in ("none", "xtb", "xtb_held_shell"):
+        raise ValueError("must be none, xtb or xtb_held_shell")
     return text
 
 
@@ -2278,8 +2311,20 @@ def _as_optional_positive_int(value: Any) -> Any:
 
 
 def _as_smiles_converter(value: Any) -> str:
-    """Coerce smiles_converter into one of the supported modes."""
-    return normalize_smiles_converter_mode(value)
+    """Coerce smiles_converter into one of the supported modes, or AUTO / BEST.
+
+    AUTO and BEST are accepted here, for the CONTROL key, and nowhere else:
+    ``normalize_smiles_converter_mode`` (the builder menus, the thermodynamics
+    converter, the connectivity switch) keeps its constructor list unchanged.
+    """
+    text = str(value or "").strip()
+    if text.upper() in SMILES_CONVERTER_ROUTES:
+        return text.upper()
+    try:
+        return normalize_smiles_converter_mode(value)
+    except ValueError:
+        raise ValueError("must be " + ", ".join(SMILES_CONVERTER_MODES) + ", "
+                         + " or ".join(SMILES_CONVERTER_ROUTES)) from None
 
 
 def normalize_smiles_converter_mode(value: Any) -> str:
@@ -2302,6 +2347,109 @@ def normalize_smiles_converter_mode(value: Any) -> str:
     return normalized
 
 
+def _as_upper_choice(value: Any, choices: tuple, name: str) -> str:
+    text = str(value or "").strip().upper()
+    if not text:
+        return ""
+    if text not in choices:
+        raise ValueError(f"{name} must be " + ", ".join(choices))
+    return text
+
+
+def _as_selection(value: Any) -> str:
+    """NONE (the old path) or WEDDELL (judge, rank, gate and keep the frames)."""
+    return _as_upper_choice(value, ("NONE", "WEDDELL"), "SELECTION")
+
+
+def _as_selection_ranking(value: Any) -> str:
+    """CRYSTAL (WEDDELL's crystal-frequency order, R2) or CLEAN (judge only)."""
+    return _as_upper_choice(value, ("CRYSTAL", "CLEAN"), "SELECTION_RANKING")
+
+
+def _as_selection_scope(value: Any) -> str:
+    """Which of the ranked frames go on."""
+    return _as_upper_choice(value, ("ONE", "BEST_ISOMER", "ALL_ISOMERS",
+                                    "ISOMERS_CONFORMERS", "ALL"), "SELECTION_SCOPE")
+
+
+def _as_screen_order(value: Any) -> str:
+    """ENERGY (today) or WEDDELL (energy orders conformers inside an isomer only)."""
+    return _as_upper_choice(value, ("ENERGY", "WEDDELL"), "MANTA_SCREEN_ORDER")
+
+
+def _as_preset(value: Any) -> str:
+    """FAST, STANDARD or THOROUGH; fills only the keys a CONTROL file leaves unset."""
+    return _as_upper_choice(value, tuple(FUNNEL_PRESETS), "PRESET")
+
+
+def _bounded_count(lo: int, hi: int, name: str):
+    def _coerce_bounded_count(value: Any) -> Any:
+        text = str(value if value is not None else "").strip()
+        if not text:
+            return ""
+        try:
+            number = int(float(text))
+        except (TypeError, ValueError):
+            raise ValueError(f"{name} must be an integer from {lo} to {hi}") from None
+        if not lo <= number <= hi:
+            raise ValueError(f"{name} must be an integer from {lo} to {hi}")
+        return number
+    _coerce_bounded_count.__name__ = f"_as_{name.lower()}"
+    return _coerce_bounded_count
+
+
+#: PRESET=FAST|STANDARD|THOROUGH: the values a preset writes into every key the
+#: CONTROL file leaves unset (absent, empty or a [placeholder]).  A key the file
+#: sets keeps the file's value.  STANDARD is the agreed default funnel; it goes
+#: into new templates only after the acceptance test on a fresh set.  THOROUGH
+#: is STANDARD with the larger numbers below.  The GOAT counts are not measured.
+FUNNEL_PRESETS = {
+    "FAST": {
+        "smiles_converter": "AUTO",
+        "SELECTION": "WEDDELL", "SELECTION_SCOPE": "ONE",
+        "MANTA_SCREEN": "none", "MANTA_OPT": "none", "MANTA_REFINE": "none",
+        "MANTA_BRANCHES": "1", "MANTA_SPIN_CARRY": "1",
+    },
+    "STANDARD": {
+        "smiles_converter": "AUTO",
+        "SELECTION": "WEDDELL", "SELECTION_RANKING": "CRYSTAL",
+        "SELECTION_SCOPE": "ISOMERS_CONFORMERS", "SELECTION_TOP_K": "10",
+        "SELECTION_CONFORMERS_PER_ISOMER": "1",
+        "MANTA_SCREEN": "gfn2", "MANTA_SCREEN_ORDER": "WEDDELL", "MANTA_SCREEN_KEEP": "10",
+        "MANTA_MULTIPLICITIES": "auto", "MANTA_OPT": "xtb_held_shell",
+        "MANTA_ENERGY_WINDOW": "15", "MANTA_SPIN_WINDOW": "25",
+        "MANTA_REFINE": "goat", "MANTA_REFINE_TOPK": "3",
+        "MANTA_BRANCHES": "1", "MANTA_SPIN_CARRY": "3",
+    },
+}
+FUNNEL_PRESETS["THOROUGH"] = dict(
+    FUNNEL_PRESETS["STANDARD"],
+    AUTO_THOROUGH="yes", SELECTION_TOP_K="20", SELECTION_CONFORMERS_PER_ISOMER="3",
+    MANTA_SCREEN_KEEP="20", MANTA_ENERGY_WINDOW="20", MANTA_SPIN_WINDOW="30",
+    MANTA_REFINE_TOPK="5", MANTA_BRANCHES="2", MANTA_SPIN_CARRY="4")
+
+
+def _unset_control_value(value: Any) -> bool:
+    if value is None:
+        return True
+    text = str(value).strip()
+    return not text or (text.startswith("[") and text.endswith("]"))
+
+
+def preset_fills(config: Mapping[str, Any]) -> dict:
+    """What PRESET writes: its value for every key *config* leaves unset.
+
+    Empty when there is no (valid) PRESET.  A preset never overrides a key the
+    CONTROL file sets.
+    """
+    name = str(config.get("PRESET") or "").strip().upper()
+    table = FUNNEL_PRESETS.get(name)
+    if not table:
+        return {}
+    return {key: value for key, value in table.items()
+            if _unset_control_value(config.get(key))}
+
+
 def _is_placeholder_literal(value: Any, literal: str) -> bool:
     return str(value or "").strip() == literal
 
@@ -2321,8 +2469,8 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
              help="Memory per core in MB that each ORCA process gets.  Total memory is roughly PAL x maxcore, and the SLURM --mem line is derived from it.  Defaults follow the job type when empty: the manual table says 4500; Fukui-style CLI runs fall back to 3000, ESD input generation to 6000.  Keep below the node's per-core share so PAL x maxcore fits in the allocation.",
              allowed="positive integer, MB per core (e.g. 1000-6000; must satisfy PAL x maxcore <= node memory)"),
     FieldSpec("smiles_converter", _as_smiles_converter, default="",
-             help="How a SMILES input becomes 3D coordinates: QUICK (one embedding, fast), NORMAL (multi-seed embedding with force-field refinement), MANTA (isomer-conformer ensemble of a metal complex), or the external constructors " + ", ".join(SMILES_CONVERTER_MODES[3:]) + ". Required for a SMILES run.",
-             allowed="one of: " + ", ".join(SMILES_CONVERTER_MODES) + " (empty = no SMILES input)"),
+             help="How a SMILES input becomes 3D coordinates: QUICK (one embedding, fast), NORMAL (multi-seed embedding with force-field refinement), MANTA (isomer-conformer ensemble of a metal complex), or the external constructors " + ", ".join(SMILES_CONVERTER_MODES[3:]) + ". AUTO builds with MANTA2 and Molassembler and lets WEDDELL pick (the measured pair; AUTO_THOROUGH adds rxembed for CN 7+ and hapto); BEST builds what the best-version resolver names (today MANTA2). Both run the selection and funnel (docs/CONSTRUCTOR_FUNNEL.md). Required for a SMILES run.",
+             allowed="one of: " + ", ".join(SMILES_CONVERTER_MODES + SMILES_CONVERTER_ROUTES) + " (empty = no SMILES input)"),
     FieldSpec("MECOBI_RELAX", _as_yes_no, default="yes",
              help="smiles_converter=MECOBI only: yes (default) delivers MeCoBi's end product as shipped, every structure relaxed with its own GFN2-xTB; no builds without that relaxation, for construction-only comparisons.",
              allowed="yes or no"),
@@ -2398,13 +2546,13 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("MANTA_SCREEN_ABOVE", _as_int, default="",
              help="Frame count above which the single-point screen runs even though MANTA_SCREEN is unset. Measured over 5810 builds at champion/extreme with max_isomers=0, the ensemble is p50 14 frames, p75 33, p90 64, p95 90, p99 190, max 399 -- so optimising everything is right for the median system and wrong for its tail, where every extra frame is an ORCA optimisation. Above this many, the run screens with gfn2 and optimises the best this many instead. An explicit MANTA_SCREEN always wins over it. 0 switches the rule off and optimises whatever the builder returned."),
     FieldSpec("MANTA_SCREEN_KEEP", _as_manta_keep, default="",
-             help="How many (frame, multiplicity) pairs survive the screen and get optimised. all optimises everything, which makes the screen pointless -- set a number here and the screen decides which ones deserve the cost. 10 is a reasonable starting point for a large ensemble."),
+             help="How many (frame, multiplicity) pairs survive the screen and get optimised. With several MANTA_MULTIPLICITIES they take turns -- the lowest frame of each multiplicity, then the second lowest of each, and so on -- so the screen never prunes one spin state in favour of another. all optimises everything, which makes the screen pointless -- set a number here and the screen decides which ones deserve the cost. 10 is a reasonable starting point for a large ensemble."),
     FieldSpec("MANTA_OPT", _as_manta_opt, default="",
-             help="Whether the surviving frames get a real geometry optimisation (xtb) or none at all. With none, the screen is the entire ranking: nothing is optimised and the winner is the lowest single point. That is a deliberate mode for a cheap first look at a large ensemble, not a way to skip work by accident."),
+             help="Whether the surviving frames get a real geometry optimisation (xtb), one with the metal and its donor atoms held in place (xtb_held_shell: every metal-donor distance stays as built; a free GFN2 optimisation measured MANTA2 frames with all M-L within 0.05 A drop from 20.9 to 12.6 %), or none at all. With none, the screen is the entire ranking: nothing is optimised and the winner is the lowest single point. That is a deliberate mode for a cheap first look at a large ensemble, not a way to skip work by accident."),
     FieldSpec("MANTA_OPT_METHOD", _as_str, default="",
              help="Override the xtb Hamiltonian for the optimisation stage. Empty follows xTB_method."),
     FieldSpec("MANTA_MULTIPLICITIES", _as_manta_multiplicities, default="",
-             help="The spin states every frame is built and ranked at, e.g. 1,3,5. Left at auto this is DELFIN's existing rule and nothing more: an even electron count is a singlet, an odd one a doublet. Naming several matters for metal complexes, because which coordination isomer lies lowest and which spin state lies lowest are not separable questions -- so the frames compete as (frame, multiplicity) pairs in one ranking, and the winner carries its own multiplicity into GOAT or CREST. This is not a spin-state prediction; OCCUPIER does that later and properly."),
+             help="The spin states every frame is built and ranked at, e.g. 1,3,5. Left at auto this is DELFIN's existing rule and nothing more: an even electron count is a singlet, an odd one a doublet. Naming several builds and optimises every frame at each of them, but frames are ranked only within one multiplicity, never across: plain GFN2 puts a too-low spin state first in about half of all metal complexes. The job continues with the best frame at the auto multiplicity (or MANTA_RANK_MULTIPLICITY) when it is listed, else at the lowest listed one; the best frame of every multiplicity is written as GUPPY/best_coordniation_M<m>.xyz, and a refinement runs each frame at its own multiplicity. GUPPY hands on geometry only; OCCUPIER decides the spin."),
     FieldSpec("MANTA_REFINE", _as_manta_refine, default="",
              help="What the best optimised frames are handed to: goat (search for the global minimum), crest (conformer ensemble), or none (stop after the optimisation). CREST runs in the CONTROL solvent via GBSA; GOAT does not use it."),
     FieldSpec("MANTA_REFINE_TOPK", _as_guppy_goat_topk, default="",
@@ -2431,6 +2579,48 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
              help="How many frames are worked on at once. auto follows PAL at about 4 cores per frame -- 8 jobs on PAL=32, 112 on PAL=450 -- which is where an xtb optimisation of a 40-100 atom complex stops scaling. Bounded at run time by the number of frames that exist. Total memory is PAL x maxcore however the split falls, so a wider split does not ask for more RAM. The pre-screen ignores this and uses the whole node, because its single points are one core each."),
     FieldSpec("MANTA_TIME_BUDGET", _as_non_negative_float, default=1800.0,
              help="Wall-clock budget in seconds for building one complex. It is enforced: the construction runs in an isolated subprocess and that subprocess is killed, together with the UFF workers it spawned. A cut build returns nothing at all, not a smaller answer, so this is a real decision -- measured over 2000 systems, 1800 s cut 9.6 percent of 51-80 atom complexes and 39.6 percent of those above 80 atoms, which is the band holding porphyrins, terpyridines and cyclams. 3600 costs 2.5 and 15.6 percent; nothing in that sample exceeded 7200. Set 0 for no limit, which is right for a full ensemble on a heavy macrocycle: that is a long deterministic construction, not a hang."),
+    # The constructor funnel (delfin.workflows.constructor_funnel,
+    # docs/CONSTRUCTOR_FUNNEL.md).  Every key below is new; absent, each one
+    # means what the run did before it existed.
+    FieldSpec("PRESET", _as_preset, default="",
+             help="FAST, STANDARD or THOROUGH: writes its values into every funnel key this file leaves unset (a key you set keeps your value). FAST: AUTO, WEDDELL picks one frame, nothing is screened, optimised or refined. STANDARD: AUTO, WEDDELL keeps the best 10 isomers, gfn2 screen in WEDDELL order, held-shell xTB optimisation, GOAT on the best 3, an advisory order of 3 spin states in the report. THOROUGH: STANDARD with AUTO_THOROUGH, 20 isomers x 3 conformers, 2 branches. smiles_converter stays a required key for a SMILES run.",
+             allowed="FAST, STANDARD or THOROUGH (empty = no preset)"),
+    FieldSpec("AUTO_THOROUGH", _as_yes_no, default="",
+             help="smiles_converter=AUTO only: yes adds rxembed (when installed) for a metal with coordination number 7 or more or a hapto ligand. Measured CN7+ 20.0 -> 28.6 % first frame = crystal isomer on n = 54, at about 15x the build time; not validated on held-out data yet.",
+             allowed="yes or no (empty = no)"),
+    FieldSpec("SELECTION", _as_selection, default="",
+             help="WEDDELL judges every built frame, puts them in WEDDELL's order, drops frames with a hard finding (never all of them) and keeps the frames SELECTION_SCOPE asks for; that is the ensemble MANTA_SCREEN sees. Every decision is written to SELECT/selection_report.json. NONE (or empty) keeps the old path. AUTO and BEST select with WEDDELL unless this says NONE.",
+             allowed="NONE or WEDDELL (empty = NONE; WEDDELL under AUTO/BEST)"),
+    FieldSpec("SELECTION_RANKING", _as_selection_ranking, default="",
+             help="CRYSTAL: frames without a hard finding first, then WEDDELL's crystal-frequency order of the arrangements (R2), then clean frames first -- about 10 points more first-frame crystal isomers than the judge alone with the shipped COD table (MANTA2 + Molassembler 45.7 -> 55.8 %), about 15 with a CSD table. The table is the crystal-tables folder's, else the shipped COD table; a coordination pattern without a row keeps the CLEAN order, and only without any table does the run use CLEAN (the report says so). CLEAN: clean frames first, then the builder's order, MANTA2 first among equals.",
+             allowed="CRYSTAL or CLEAN (empty = CRYSTAL)"),
+    FieldSpec("SELECTION_SCOPE", _as_selection_scope, default="",
+             help="Which ranked frames go on: ONE (the best frame), BEST_ISOMER (the best isomer, up to SELECTION_CONFORMERS_PER_ISOMER conformers), ALL_ISOMERS (the best frame of every isomer), ISOMERS_CONFORMERS (the best SELECTION_TOP_K isomers x SELECTION_CONFORMERS_PER_ISOMER conformers, isomer-stratified), ALL (every frame, up to SELECTION_MAX_FRAMES).",
+             allowed="ONE, BEST_ISOMER, ALL_ISOMERS, ISOMERS_CONFORMERS or ALL (empty = ISOMERS_CONFORMERS)"),
+    FieldSpec("SELECTION_TOP_K", _bounded_count(1, 200, "SELECTION_TOP_K"), default="",
+             help="How many isomers go on under ISOMERS_CONFORMERS, isomer-stratified (the best frame of each isomer before any second conformer). Measured for the MANTA2 + Molassembler pair: the crystal isomer is among the first 10 stratified frames in 85.7 % of systems (plain order: 79.1 %).",
+             allowed="1-200 (empty = 10)"),
+    FieldSpec("SELECTION_CONFORMERS_PER_ISOMER", _bounded_count(1, 50, "SELECTION_CONFORMERS_PER_ISOMER"), default="",
+             help="Conformers kept per isomer under ISOMERS_CONFORMERS and BEST_ISOMER.",
+             allowed="1-50 (empty = 1)"),
+    FieldSpec("SELECTION_KEEP_HARD", _as_yes_no, default="",
+             help="yes keeps frames with a hard WEDDELL finding. no (default) drops them -- but never all: when every frame has one, all are kept, and the report says so. Every dropped frame is listed in SELECT/selection_report.json.",
+             allowed="yes or no (empty = no)"),
+    FieldSpec("SELECTION_MAX_FRAMES", _bounded_count(1, 100000, "SELECTION_MAX_FRAMES"), default="",
+             help="Upper bound on the frames the selection hands on (SELECTION_SCOPE=ALL and ALL_ISOMERS).",
+             allowed="positive integer (empty = 200)"),
+    FieldSpec("MANTA_SCREEN_ORDER", _as_screen_order, default="",
+             help="ENERGY (default, as before): the screen orders the (frame, multiplicity) pairs by single-point energy. WEDDELL: WEDDELL's isomer order stays; the energy orders only the conformers inside one isomer and one multiplicity (several multiplicities take turns), and a pair the screen could not score is dropped. Needs SELECTION=WEDDELL. Measured: the GFN2 energy does not move the crystal isomer up (lowest GFN2 58.8 % vs WEDDELL top-1 60.4 %).",
+             allowed="ENERGY or WEDDELL (empty = ENERGY)"),
+    FieldSpec("MANTA_SPIN_CARRY", _bounded_count(1, 6, "MANTA_SPIN_CARRY"), default="",
+             help="Advisory, OCCUPIER does not read it. How many spin states of the winning structure the report lists: the lowest ones under GFN2 within MANTA_SPIN_WINDOW among the multiplicities the funnel tried (MANTA_MULTIPLICITIES). Written to GUPPY/spin_carry.json only; nothing is handed on and OCCUPIER keeps its own spin sequences and selection rules (GUPPY = geometry, OCCUPIER = spin). Plain GFN2 orders spin states badly, so read the list as a hint, not a decision. With MANTA_MULTIPLICITIES=auto only one state is tried, so only one can be listed.",
+             allowed="1-6 (empty = no spin_carry.json); advisory, OCCUPIER does not read it"),
+    FieldSpec("MANTA_SPIN_WINDOW", _as_non_negative_float, default="",
+             help="Advisory, OCCUPIER does not read it. kcal/mol above the lowest spin state within which MANTA_SPIN_CARRY lists a state in GUPPY/spin_carry.json. Separate from MANTA_ENERGY_WINDOW, which drops frames.",
+             allowed="non-negative number (empty = 25)"),
+    FieldSpec("MANTA_BRANCHES", _bounded_count(1, 50, "MANTA_BRANCHES"), default="",
+             help="How many of the best survivors become branches. Above 1, each gets a ready-to-run job folder BRANCH_NN_isoX_cY[_HARD]/ (the same CONTROL, charge unchanged, its geometry as input.txt); the job folder itself continues with branch 01, as with one branch.",
+             allowed="1-50 (empty = 1)"),
     FieldSpec("number_explicit_solv_molecules", _as_int, default=0,
              help="Number of explicit solvent molecules the xTB solvator (XTB_SOLVATOR=yes) adds."),
     FieldSpec("method", _as_method, required=True,
@@ -2751,6 +2941,18 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
                    "model per worker), orca-external-tools W workers on one "
                    "server with W model processes (%pal nprocs W).",
               allowed="a positive multiple of 4, since ORCA runs one worker per GOAT temperature; empty = DELFIN's measured default"),
+    FieldSpec("global_opt_gpu_stage", _as_global_opt_gpu_stage, default="yes",
+              help="yes (default): a cluster run with an MLIP GOAT on cuda is sent "
+                   "as two jobs, GOAT alone on a GPU and the rest of the workflow "
+                   "on CPU partitions after it (--dependency=afterok); the GPU is "
+                   "held only while GOAT runs. no: one job on a GPU node runs it all.",
+              allowed="yes (default) or no (also true/false, on/off, 1/0)"),
+    FieldSpec("global_opt_time_limit", _as_global_opt_time_limit, default="",
+              help="Time limit of that GPU job (HH:MM:SS, D-HH:MM:SS, or 45min, 2h). "
+                   "Empty: 30 min (or the workflow's limit when shorter), which the "
+                   "short GPU partitions start soonest. GOAT is not restartable, so it "
+                   "must hold the whole GOAT; a larger molecule needs a longer one.",
+              allowed="empty (30 min), or a time SLURM understands: HH:MM:SS, D-HH:MM:SS, or a duration such as 45min or 2h"),
     FieldSpec("mlip_fast_client", _as_mlip_fast_client, default=None, allow_none=True,
               help="orca-external-tools client of an MLIP GOAT: auto (DELFIN's "
                    "measured default), yes (the same request sent with curl, no "
@@ -2941,9 +3143,21 @@ def _manta_funnel_notes(validated: Mapping[str, Any]) -> list[str]:
     notes: list[str] = []
 
     screens_nothing = screen in ('none', 'clash')
-    optimises_everything = optimise == 'xtb' and keep is None
+    optimises_everything = optimise in ('xtb', 'xtb_held_shell') and keep is None
+    # With a WEDDELL selection (SELECTION=WEDDELL, or AUTO/BEST without
+    # SELECTION=NONE) the frames are ranked before the screen: WEDDELL's first
+    # frame is a measured choice, not the builder's first frame.
+    selection = str(validated.get('SELECTION') or '').strip().upper()
+    converter = str(validated.get('smiles_converter') or '').strip().upper()
+    weddell_ranks = selection == 'WEDDELL' or (
+        converter in SMILES_CONVERTER_ROUTES and selection != 'NONE')
 
-    if screens_nothing and optimise == 'none':
+    if screens_nothing and optimise == 'none' and weddell_ranks:
+        notes.append(
+            "MANTA_SCREEN=none and MANTA_OPT=none: no energy is computed; "
+            "WEDDELL's first frame (SELECT/selection_report.json) goes on as "
+            "the structure. It is ranked by WEDDELL, not by any energy.")
+    elif screens_nothing and optimise == 'none':
         notes.append(
             "MANTA ranks nothing: MANTA_SCREEN=none means no single point and "
             "MANTA_OPT=none means no optimisation, so there is no energy to "
@@ -2976,6 +3190,11 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
 
     errors: list[str] = []
     explanations: list[tuple[str, str]] = []
+    # PRESET fills only what the file leaves unset; recorded as _preset_fills
+    # so the pipeline can restore it after the template defaults are merged.
+    filled_by_preset = preset_fills(config)
+    for key, value in filled_by_preset.items():
+        config[key] = value
     validated: dict[str, Any] = dict(config)
 
     if "OCCUPIER_method" in config and str(config.get("OCCUPIER_method", "")).strip() == "":
@@ -3248,5 +3467,10 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
 
     if errors:
         raise ValueError("; ".join(errors))
+
+    if filled_by_preset:
+        validated["_preset_fills"] = {key: validated.get(key) for key in filled_by_preset}
+        logger.info("CONTROL PRESET=%s filled %d unset key(s): %s", validated.get("PRESET"),
+                    len(filled_by_preset), ", ".join(sorted(filled_by_preset)))
 
     return validated

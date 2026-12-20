@@ -98,9 +98,14 @@ def test_the_resume_note_names_a_repository_the_member_made(repo, resumed):
     assert "baserepo/" in note, note
     # The sentence says WHAT it is and what NOT to do with it -- the generic
     # note's "git add the files" is precisely the repair that turns the copy
-    # into a gitlink nobody can review.
-    assert "REPOSITORY inside your worktree" in note, note
-    assert "pointer to a commit, not the files" in note, note
+    # into a gitlink nobody can review -- and names the act that clears the
+    # hold (move it out of the worktree).
+    assert "SECOND REPOSITORY in" in note, note
+    assert "do not `git add` it" in note, note
+    assert "move each one out of the worktree" in note, note
+    # And the repository is not ALSO handed the commit advice: a note that
+    # says both leaves the member to pick the repair that gets it refused.
+    assert "commit the work that belongs" not in note.lower(), note
 
 
 def test_an_ordinary_dirty_worktree_gets_the_generic_note(repo, resumed):
@@ -114,7 +119,7 @@ def test_an_ordinary_dirty_worktree_gets_the_generic_note(repo, resumed):
     assert resumed, "the member was not resumed"
     note = resumed[0]
     assert "loose.txt" in note, note
-    assert "REPOSITORY inside your worktree" not in note, note
+    assert "SECOND REPOSITORY" not in note, note
 
 
 def test_a_second_worktree_counts_as_a_repository_too(repo, resumed):
@@ -130,7 +135,8 @@ def test_a_second_worktree_counts_as_a_repository_too(repo, resumed):
     _advance()
     assert resumed, "the member was not resumed"
     assert "basecopy/" in resumed[0], resumed[0]
-    assert "REPOSITORY inside your worktree" in resumed[0], resumed[0]
+    assert "SECOND REPOSITORY in" in resumed[0], resumed[0]
+    assert "do not `git add` it" in resumed[0], resumed[0]
 
 
 def test_the_note_is_the_one_a_member_actually_receives(repo, resumed):

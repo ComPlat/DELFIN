@@ -4626,6 +4626,10 @@ def cmd_credentials(args: argparse.Namespace) -> int:
             bad += row["action"] in ("failed", "differs")
         return 1 if bad else 0
 
+    if action == "take-exported":
+        from .process_guard import take_exported_keys
+        return take_exported_keys()
+
     name = (getattr(args, "name", "") or "").strip()
     if not name:
         print("ERROR: credential name required.", file=sys.stderr)
@@ -5657,7 +5661,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
             print(f"{ts}  {tool:<14} {decision:<8} {sid:<12} {target[:70]}")
         return 0
     if action != "verify":
-        print("usage: delfin-agent audit verify [--log PATH] [--json]",
+        print("usage: delfin-agent audit verify|last|restart",
               file=sys.stderr)
         return 2
     log = str(getattr(args, "log", "") or "")
@@ -7452,9 +7456,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     cred_sub = cred.add_subparsers(dest="cred_action", required=False)
 
-    cred_ls = cred_sub.add_parser(
+    cred_sub.add_parser(   # the sub-command's name is its cred_action
         "list", help="List stored credentials (masked) and their store")
-    cred_ls.set_defaults(cred_action="list")
 
     cred_mig = cred_sub.add_parser(
         "migrate",
@@ -7471,6 +7474,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     cred_del = cred_sub.add_parser("delete", help="Remove a stored credential")
     cred_del.add_argument("name")
+    cred_sub.add_parser("take-exported", help="Move exported keys into the store")
 
     cred.set_defaults(func=cmd_credentials, cred_action="list")
 
@@ -7942,21 +7946,18 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.set_defaults(func=cmd_doctor)
 
     # audit verify -- the audit log's hash chain (audit_log.verify)
-    audit_p = sub.add_parser(
-        "audit", help="Check the audit log for edited, removed or cut-off "
-                      "records")
+    audit_p = sub.add_parser("audit", help="Check the audit log for edited, "
+                             "removed or cut-off records")
     audit_sub = audit_p.add_subparsers(dest="audit_action")
-    audit_verify = audit_sub.add_parser(
-        "verify", help="Verify the hash chain of the audit log and its "
-                       "rotated weeks; exit 1 when one is not intact")
+    audit_verify = audit_sub.add_parser("verify", help="Verify the hash chain "
+        "of the audit log and its rotated weeks; exit 1 when one is not intact")
     audit_verify.add_argument("--log", default="",
                               help="One log file (default: ~/.delfin/"
                                    "audit.log and every rotated week)")
     audit_verify.add_argument("--json", action="store_true",
                               help="Emit the reports as JSON")
-    # audit last [N] -- the newest N records through read_last_n (the
-    # one reader); the verdict on those bytes is printed first, so a
-    # tampered log is named before its records are shown.
+    # audit last [N] -- the newest N records through read_last_n (the one
+    # reader); the verdict on those bytes first, so a tampered log is named.
     audit_last = audit_sub.add_parser(
         "last", help="Show the newest audit records (default 20; the "
                      "log's integrity verdict is printed first)")
@@ -7965,6 +7966,9 @@ def build_parser() -> argparse.ArgumentParser:
     audit_last.add_argument("--log", default="",
                             help="One log file (default: ~/.delfin/audit.log)")
     audit_p.set_defaults(func=cmd_audit)
+    from .audit_restart import add_arguments as _restart_arguments
+    _restart_arguments(audit_sub.add_parser("restart", help=(  # a person's act
+        "A person restarts the audit hash chain after a known break")))
 
     # capabilities / gate explain -- the boundary, read before a session
     # starts. Both read only; see delfin/agent/boundaries.py.
@@ -9144,14 +9148,8 @@ def main(argv: list[str] | None = None) -> int:
         _process_guard.protect("terminal agent")
         _show_security_notices()
         _exported = _process_guard.exported_provider_keys()
-        # Unconditional, because the environment is not where the worst
-        # case lives: an alias sets a key for one command and leaves the
-        # line in a shell file for good, so nothing ever exports it and
-        # the old `if _exported:` never looked.
-        #
-        # Do it rather than ask for it: an exported key goes into the
-        # 0600 store and the export is commented out, with a copy of the
-        # file kept. Only what could not be decided is left to say.
+        # One line and no question (a question here took the task typed
+        # ahead as its answer); unconditional, for a key only a file holds.
         _done = _process_guard.put_exported_keys_away(_exported)
         if _done:
             print(_done, file=sys.stderr)
