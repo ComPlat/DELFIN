@@ -234,6 +234,25 @@ def write_bytes_atomic(path: str | Path, payload: bytes, *,
         _fsync_dir(p.parent)
 
 
+def copytree_atomic(src: str | Path, dst: str | Path) -> None:
+    """Copy the directory *src* to *dst* so *dst* appears whole or not at
+    all: the copy is staged in a sibling temp directory and renamed into
+    place. A failed copy leaves no partial *dst* and never touches *src*;
+    symlinks are copied as links. *dst* must not exist."""
+    import shutil
+    d = Path(dst)
+    d.parent.mkdir(parents=True, exist_ok=True)
+    stage = Path(tempfile.mkdtemp(prefix=f".{d.name}.", suffix=".tmp",
+                                  dir=str(d.parent)))
+    try:
+        stage.rmdir()               # copytree creates it
+        shutil.copytree(src, stage, symlinks=True)
+        os.replace(stage, d)
+    except BaseException:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
+
+
 def _unlink_quietly(path: Path) -> None:
     """Remove *path*, never raising: it is a temp file on a failure path."""
     try:

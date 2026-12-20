@@ -99,3 +99,26 @@ def test_one_uff_worker_builds_what_many_workers_build(monkeypatch, tmp_path):
         built.append(_manifold(out))
     assert built[0] and all(lines for _label, lines in built[0])
     assert built[0] == built[1]
+
+
+@pytest.mark.parametrize("value, deterministic, expected", [
+    (None, "1", True),   # a deterministic build without the switch: on
+    (None, None, False),  # neither set: Open Babel's own behaviour
+    ("0", "1", False),   # an explicit 0 keeps the shortcut and the clock seed
+    ("1", None, True),
+])
+def test_a_deterministic_build_gets_the_full_setup_and_the_fixed_seed(
+        monkeypatch, value, deterministic, expected):
+    """A bare deterministic call (no construction preset) must not depend on
+    the order in which UFF worker processes receive their inputs: both Open
+    Babel switches follow DELFIN_DETERMINISTIC unless set explicitly."""
+    from delfin.manta import _ob_rng, openbabel_optimize
+    for name, val in (("DELFIN_OB_FULL_SETUP", value),
+                      ("DELFIN_OB_DETERMINISTIC_RNG", value),
+                      ("DELFIN_DETERMINISTIC", deterministic)):
+        if val is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, val)
+    assert openbabel_optimize._ob_full_setup_enabled() is expected
+    assert _ob_rng.ob_rng_enabled() is expected

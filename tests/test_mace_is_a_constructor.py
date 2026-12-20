@@ -328,8 +328,11 @@ def test_the_ai_installer_builds_a_python37_environment_and_installs_the_commit(
     (fake / "micromamba").write_text(
         '#!/bin/sh\n'
         'echo "micromamba $*" >> "$LOGDIR/calls.log"\n'
+        # every package asked for is recorded in conda-meta, as micromamba does
+        'metas=""; for a in "$@"; do case "$a" in -*|*/*|create|conda-forge) ;; *) metas="$metas ${a%%=*}" ;; esac; done\n'
         'prefix=""; while [ $# -gt 0 ]; do [ "$1" = "-p" ] && prefix="$2"; shift; done\n'
-        'mkdir -p "$prefix/bin"\n'
+        'mkdir -p "$prefix/bin" "$prefix/conda-meta"\n'
+        'for m in $metas; do : > "$prefix/conda-meta/$m-1.0-0.json"; done\n'
         'cat > "$prefix/bin/python" <<EOS\n'
         '#!/bin/sh\n'
         'echo "python \\$*" >> "$LOGDIR/calls.log"\n'

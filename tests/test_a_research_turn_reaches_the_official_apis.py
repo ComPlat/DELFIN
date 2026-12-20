@@ -35,8 +35,9 @@ def test_web_fetch_reads_json_and_xml(fetched, ctype):
     assert '"a": 1' in out["text"]
 
 
-@pytest.mark.parametrize("ctype", ["application/pdf",
-                                   "application/octet-stream",
+# application/pdf is read since 2026-12-16 (web_fetch reads PDFs through
+# pypdf; tests/test_web_search_works_like_the_other_agents.py).
+@pytest.mark.parametrize("ctype", ["application/octet-stream",
                                    "application/jsonp"])
 def test_web_fetch_still_refuses_binaries(fetched, ctype):
     assert "unsupported content type" in fetched(ctype).get("error", "")
