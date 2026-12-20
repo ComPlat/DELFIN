@@ -500,3 +500,33 @@ def test_best_follows_the_resolver(monkeypatch):
     plan = cf.funnel_plan({}, "BEST", "X")
     assert plan.tools == ["manta2"] and plan.selection.is_weddell
     assert cf.funnel_plan({"SELECTION": "NONE"}, "BEST", "X").selection.is_weddell is False
+
+
+# --------------------------------------------------------------------------
+# The screen order follows the selection (GFN2 does not pick the isomer)
+# --------------------------------------------------------------------------
+
+def test_a_weddell_selection_defaults_the_screen_order_to_weddell():
+    # (a) SELECTION=WEDDELL alone, no MANTA_SCREEN_ORDER: WEDDELL's isomer
+    # order stays; the GFN2 screen ranks only inside one isomer.  Measured:
+    # GFN2 does not move the crystal isomer up (lowest GFN2 58.8 % vs WEDDELL
+    # top-1 60.4 %), so the default under WEDDELL is no longer ENERGY.
+    from delfin.workflows import constructor_funnel as cf
+    assert cf.funnel_plan({"SELECTION": "WEDDELL"}, "MANTA", "X").screen_order == "weddell"
+
+
+def test_an_explicit_screen_order_energy_beats_the_weddell_default():
+    # (b) an explicit MANTA_SCREEN_ORDER=ENERGY still wins.
+    from delfin.workflows import constructor_funnel as cf
+    assert cf.funnel_plan({"SELECTION": "WEDDELL", "MANTA_SCREEN_ORDER": "ENERGY"},
+                          "MANTA", "X").screen_order == "energy"
+
+
+def test_without_a_selection_the_screen_order_stays_energy():
+    # (c) no SELECTION: energy as before -- a CONTROL file written from the
+    # template keeps its behaviour byte for byte.
+    from delfin.workflows import constructor_funnel as cf
+    assert cf.funnel_plan({}, "MANTA", "X").screen_order == "energy"
+    assert cf.funnel_plan({"SELECTION": "NONE"}, "MANTA", "X").screen_order == "energy"
+    assert cf.funnel_plan({"MANTA_SCREEN_ORDER": "ENERGY"}, "MANTA", "X").screen_order \
+        == "energy"
