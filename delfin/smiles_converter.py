@@ -2696,7 +2696,15 @@ def _smiles_to_xyz_isomers_impl(
                 except Exception:
                     return []
 
-            _t61_race_fix_on = _delfin_env_int("DELFIN_5G_T6_1_RACE_FIX", 0) > 0
+            # Determinism contract (same pattern 0c01fe706 set for the OB
+            # flags): when the master determinism switch is on the race fix
+            # follows it.  The legacy shared-mol submission is a data race
+            # (RDKit embedding mutates the shared mol), and a determinism
+            # run must never take it.
+            _t61_race_fix_on = (
+                _delfin_env_int("DELFIN_5G_T6_1_RACE_FIX", 0) > 0
+                or _deterministic_mode()
+            )
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=_n_extra) as _xp:
                 if _t61_race_fix_on:
