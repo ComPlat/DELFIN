@@ -13,14 +13,14 @@ accounting measured against its own scrape could not see a tool that
 arrived advertised and unreachable -- the very thing it says it exists to
 prevent.
 
-WHAT THIS FILE DOES. It takes the advertised set from the PRODUCT --
-``advertisable_tools``, the executor's own gate applied to the declared
-schemas, plus the deferred names the request still lists by name -- and
-drives every one of them through the SAME dispatcher the turn loop calls
-(``api_client._doc_executor.execute``: the call sites are ``engine.py``
-and the request loop in ``api_client.py``). The narrow claim a caller can
-rely on, and that a stub cannot fake: the call returns, the message is
-non-empty, is not a traceback, and is not ``Unknown tool``.
+WHAT THIS FILE DOES. The sweep over every declared tool lives in ONE
+place, ``tests/test_every_tool_is_driven_once.py``, which drives each name
+through the SAME dispatcher the turn loop calls
+(``api_client._doc_executor.execute``) and now also refuses an
+``Unknown tool`` answer. This file holds the two things that sweep does not:
+the proof that it can fail on a planted unreachable name, and the
+advertised ``enter_worktree`` driven through the dispatch on a prefix of
+the shape callers write.
 
 WHY THE ASSERTIONS CAN FAIL. Two named inputs make them fail, and both are
 exercised here or stated: a planted name the dispatcher does not know
@@ -35,7 +35,6 @@ advertised ``enter_worktree`` failed on a name of the shape callers write
 from __future__ import annotations
 
 import json
-import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -43,123 +42,7 @@ from pathlib import Path
 import pytest
 
 from delfin.agent import api_client as A
-
-
-def advertised_names() -> set[str]:
-    """Every name the model can be offered, taken from the product.
-
-    Both halves of the surface: the schemas the gate lets through, and the
-    deferred tools whose schemas are withheld but whose NAMES the request
-    still lists -- a deferred name is offered as a capability the model is
-    told it may call, so it has to be reachable too.
-    """
-    ctx = A.ToolSurfaceContext()
-    from_schemas = {t["function"]["name"]
-                    for t in A.advertisable_tools(A._DOC_TOOLS_OPENAI, ctx,
-                                                  defer=False)}
-    listed = set(re.findall(r"\b([a-z_][a-z0-9_]{2,})\b",
-                            A.deferred_tool_listing())) & from_schemas
-    return from_schemas | listed
-
-
-def _schema_for(name: str) -> dict:
-    for entry in A._DOC_TOOLS_OPENAI:
-        fn = entry.get("function") or entry
-        if fn.get("name") == name:
-            return fn.get("parameters") or {}
-    return {}
-
-
-def _value(key: str, spec: dict):
-    """What a model would put here, from the schema and the name."""
-    if spec.get("enum"):
-        return spec["enum"][0]
-    kind = spec.get("type")
-    if kind in ("integer", "number"):
-        return 1
-    if kind == "boolean":
-        return False
-    if kind == "array":
-        item = spec.get("items") or {}
-        return [_value(key + "_item", item)] if item else []
-    if kind == "object":
-        return {}
-    low = key.lower()
-    for needle, val in (("path", "hello.py"), ("command", "echo probe"),
-                        ("old_string", "return 1"),
-                        ("new_string", "return 2"), ("pattern", "def "),
-                        ("query", "energy"), ("content", "probe\n"),
-                        ("id", "0")):
-        if needle in low:
-            return val
-    return "probe"
-
-
-def _arguments(schema: dict) -> dict:
-    props = (schema or {}).get("properties") or {}
-    return {k: _value(k, props.get(k) or {})
-            for k in (schema or {}).get("required") or []}
-
-
-#: Reaches beyond this process, or runs the suite inside itself; the far
-#: end has to be a fake, so its own tests drive it. A name here is excused
-#: from the SWEEP only, never from the accounting, and the minority guard
-#: in the last test keeps the excuses from eating the coverage.
-OFF_MACHINE = {
-    "web_search": "the network",
-    "web_fetch": "the network",
-    "push_notification": "reaches a person",
-    "draft_email": "reaches a person",
-    "remote_trigger": "reaches another machine",
-    "cron_create": "schedules future work",
-    "cron_delete": "schedules future work",
-    "schedule_wakeup": "arms a future callback",
-    "watch_job": "arms a future callback",
-    "subagent": "spawns a model",
-    "orchestrate": "spawns models",
-    "session_message": "writes into another session",
-    "publish_report": "leaves the workspace",
-    "ask_user_question": "needs a human at the other end",
-    "exit_plan_mode": "needs a human at the other end",
-    "run_tests": "would run the suite inside the suite",
-}
-
-
-def _sweep(names, workspace):
-    """Drive *names* through the real dispatcher; report what misled.
-
-    One entry per name that would mislead a caller: no message at all, a
-    traceback, or ``Unknown tool`` -- a name the model was offered and the
-    dispatcher does not run.
-    """
-    perms = A.KitToolPermissions(workspace=str(workspace),
-                                 mode="bypassPermissions")
-    bad = {}
-    for name in sorted(names):
-        try:
-            got = A._doc_executor.execute(name, _arguments(_schema_for(name)),
-                                          perms)
-        except Exception as exc:                       # noqa: BLE001
-            bad[name] = f"raised {type(exc).__name__}: {exc}"
-            continue
-        text = "" if got is None else str(got)
-        if not text.strip():
-            bad[name] = "answered with nothing"
-        elif "traceback (most recent call last)" in text.lower():
-            bad[name] = f"answered with a traceback: {text[:120]}"
-        elif re.search(r"Unknown tool", text):
-            bad[name] = f"advertised but unreachable: {text[:120]}"
-    return bad
-
-
-@pytest.fixture()
-def workspace(tmp_path):
-    ws = tmp_path / "ws"
-    (ws / "sub").mkdir(parents=True)
-    (ws / "hello.py").write_text("def main():\n    return 1\n",
-                                 encoding="utf-8")
-    (ws / "notes.md").write_text("# Notes\n\ntext\n", encoding="utf-8")
-    return ws
+from test_every_tool_is_driven_once import sweep as _sweep
 
 
 def _git_init(path: Path) -> None:
@@ -231,28 +114,8 @@ def test_the_advertised_worktree_tool_works_through_the_dispatch(tmp_path):
                     permissions=perms)
 
 
-def test_every_advertised_tool_is_reachable_through_the_dispatch(workspace):
-    """Each offered name, driven through the dispatcher the turn loop uses.
-
-    Nothing here calls a tool's helper: a predicate passing is not the gate
-    passing, and the record this file was written against had nine helper
-    cases green while the real gate refused six of seven things it must.
-    Green on the base and on the branch -- a control that pins the surface
-    is not the same thing as a control that only decorates it: the count
-    assertion fails if the surface shrinks below three quarters driven, and
-    the sweep's ability to catch a real refusal is pinned next door.
-    """
-    driven = advertised_names() - set(OFF_MACHINE)
-    assert len(driven) > 60, (
-        f"the sweep covers only {len(driven)} of "
-        f"{len(advertised_names())} advertised tools")
-    bad = _sweep(driven, workspace)
-    assert not bad, ("advertised, offered to the model, not runnable:\n"
-                     + "\n".join(f"  {n}: {why}" for n, why in bad.items()))
-
-
 def test_the_sweep_notices_a_tool_that_is_advertised_but_unreachable(
-        workspace):
+        tmp_path):
     """The sweep must be able to fail, or the sweep proves nothing.
 
     A planted name the dispatcher does not know goes through the SAME
@@ -262,6 +125,9 @@ def test_the_sweep_notices_a_tool_that_is_advertised_but_unreachable(
     change removes. If the sweep reported nothing here, every green sweep
     would be ceremony.
     """
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "hello.py").write_text("def main():\n    return 1\n")
     bad = _sweep({"mcp_read_resource"}, workspace)
     assert "mcp_read_resource" in bad, (
         "the sweep reported nothing for a name the dispatcher answers "
@@ -271,13 +137,3 @@ def test_the_sweep_notices_a_tool_that_is_advertised_but_unreachable(
     # And the same sweep over a name the dispatch really does run comes
     # back clean, so the finding above is not simply every call failing.
     assert not _sweep({"read_file"}, workspace)
-
-
-def test_the_excused_names_are_real_names_and_a_minority_of_the_surface():
-    """Excusing tools is how a coverage test stops covering anything."""
-    names = advertised_names()
-    stale = sorted(set(OFF_MACHINE) - names)
-    assert not stale, f"excused names the surface does not offer: {stale}"
-    driven = len(names) - len(set(OFF_MACHINE) & names)
-    assert driven >= int(len(names) * 0.75), (
-        f"only {driven} of {len(names)} advertised tools are driven here")
