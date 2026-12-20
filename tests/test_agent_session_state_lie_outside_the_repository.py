@@ -172,3 +172,63 @@ def test_control_relative_base_is_still_refused():
     change."""
     with pytest.raises(ValueError):
         agent_tasks.TaskStore(Path("relative/base"))
+
+
+def test_export_surface_is_exactly_the_three_helpers():
+    """MUTANT KILL for workspace_state.py:31 (drop_constant_element on
+    ``__all__``). Dropping a name from ``__all__`` changes the module's
+    public surface; a caller doing ``from workspace_state import *``
+    loses it. The exact set is asserted so ANY dropped element fails."""
+    from delfin.agent import workspace_state
+    assert sorted(workspace_state.__all__) == [
+        "migrate_once", "state_dir", "state_file"]
+    for name in workspace_state.__all__:
+        assert callable(getattr(workspace_state, name)), name
+
+
+def test_legacy_sidecar_walk_returns_the_record(tmp_path):
+    """MUTANT KILL for workspace_state.py:100 (negate_condition on the
+    legacy walk's ``if side.is_file()``). When no state-dir sidecar
+    exists, the reader must answer the LEGACY record with its exact
+    content; negating the guard skips every legacy candidate and returns
+    None, which would drop a worktree's release record."""
+    from delfin.agent.workspace_state import read_sidecar
+    repo = tmp_path / "repo"
+    (repo / ".delfin" / "worktrees" / "wt-deep").mkdir(parents=True)
+    legacy = repo / ".delfin" / "session_worktree.json"
+    legacy.write_text('{"branch": "wave/legacy-1", "pid": 4242}',
+                      encoding="utf-8")
+    deep = repo / ".delfin" / "worktrees" / "wt-deep"
+    data = read_sidecar(deep)
+    assert data == {"branch": "wave/legacy-1", "pid": 4242}
+    # And the state-dir answer wins when it exists: write the sidecar
+    # through the writer's own resolver, not a guessed path.
+    from delfin.agent.workspace_state import state_file
+    planted = state_file(deep, "session_worktree.json")
+    planted.parent.mkdir(parents=True, exist_ok=True)
+    planted.write_text('{"branch": "wave/state-1"}', encoding="utf-8")
+    assert read_sidecar(deep) == {"branch": "wave/state-1"}
+
+
+def test_measure_skips_the_agents_own_state_files(tmp_path):
+    """MUTANT KILL for auto_mode.py:1081 (negate_condition on
+    ``if path.startswith(".delfin/"): continue`` in ``_changes``). The
+    measure must SKIP the agent's own ``.delfin/`` state paths (moved
+    out of the measure by FOUNDATION B5) and still report a normal
+    path; negating the guard either drops the normal path or adds the
+    state path, and both break the iteration's report."""
+    from delfin.agent.auto_mode import AutoController, _Iteration
+    repo = tmp_path / "repo"
+    (repo / ".delfin").mkdir(parents=True)
+    _git("init", cwd=repo)
+    (repo / "results.txt").write_text("base", encoding="utf-8")
+    (repo / ".gitignore").write_text(".delfin/\n", encoding="utf-8")
+    _git("add", "results.txt", ".gitignore", cwd=repo)
+    _git("commit", "-m", "base", cwd=repo)
+    (repo / ".delfin" / "session_tasks.json").write_text("{}", encoding="utf-8")
+    (repo / "results.txt").write_text("ok", encoding="utf-8")
+    ctrl = AutoController(repo, session_id="t")
+    it = _Iteration(n=1, started_at=0.0, head=ctrl.git.head(), before={})
+    out = ctrl._changes(it)
+    assert "results.txt" in out, out
+    assert not any(p.startswith(".delfin/") for p in out), sorted(out)
