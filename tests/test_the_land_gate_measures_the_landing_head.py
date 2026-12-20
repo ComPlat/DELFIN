@@ -181,3 +181,185 @@ def test_control_gate_on_a_line_without_a_fixer(repo):
     task = {"id": TID, "base": repo.base}
     row = stages._land_test_gate(RUN, TID, Path(repo.wt), task, start=start)
     assert row["did"] == "land-test clean", row
+
+
+# --- Mutation-proof killers (proof round 1: 9 survivors) -----------------
+# Each test asserts the exact branch/value a surviving mutant flips. Every
+# one is red on origin/main: `landline` is new on this branch, so the lazy
+# import fails there (ModuleNotFoundError), and the gate killer's serve can
+# only happen with the landing-head logic.
+
+
+def test_contains_is_false_when_a_head_is_missing(repo, monkeypatch):
+    """Kills landline.py:79 flip_return (empty-argument guard).
+
+    The guard returns False when either side of the containment is unknown;
+    flipped, it answers True -- "the line contains it" -- which would let a
+    landing head that misses a finished stage be measured. The exact
+    contract: an unanswerable containment is False, never True.
+    """
+    from delfin.agent.swarm import landline
+    head = _head(repo.wt)
+    assert landline.contains(repo.wt, "", head) is False
+    assert landline.contains(repo.wt, head, "") is False
+
+
+def test_contains_fails_closed_when_git_raises(repo, monkeypatch):
+    """Kills landline.py:84 flip_return (the except arm).
+
+    A git that cannot answer must say False (fail closed), never True --
+    a flipped mutant turns every git failure into "the line contains it".
+    """
+    import delfin.agent.swarm.landline as landline
+
+    def boom(args, wt, timeout=120):
+        raise RuntimeError("injected git failure")
+
+    monkeypatch.setattr(landline, "_git", boom)
+    assert landline.contains(repo.wt, _head(repo.wt), _head(repo.wt)) is False
+
+
+def test_annotate_members_empty_range_says_no_commit(repo):
+    """Kills landline.py:224 negate_condition (`if not shas:`).
+
+    Empty range (HEAD == base): the reason must be named -- a flipped guard
+    returns ``{"annotated": [], "why": ""}``, the silent empty answer. Real
+    range: the commit is annotated -- a flipped guard refuses a real one.
+    """
+    import delfin.agent.swarm.landline as landline
+    out = landline.annotate_members(repo.wt, repo.base, RUN, TID)
+    assert out["annotated"] == [], out
+    assert "no commit to attribute" in out["why"], out
+    # The other direction: a real commit IS annotated (the flip would refuse).
+    repo.change("delfin/mod.py", "X = 1\n")
+    sha = repo.commit("the bundle's commit")
+    out = landline.annotate_members(repo.wt, repo.base, RUN, TID)
+    assert out["annotated"] == [sha], out
+    assert out["why"] == "", out
+
+
+def test_annotate_members_refused_note_is_never_recorded_as_annotated(repo, monkeypatch):
+    """Kills landline.py:236 negate_condition (`if rc != 0:`) and :237
+    (`if not out["why"]:`).
+
+    The note write is refused (exit 1, no exception): the commit must stay
+    out of ``annotated`` (236 -- a flip records a refused write as done) and
+    the reason must be filled (237 -- a flip writes it only when it is
+    already non-empty, i.e. never here)."""
+    import subprocess
+
+    import delfin.agent.swarm.landline as landline
+    repo.change("delfin/mod.py", "X = 2\n")
+    sha = repo.commit("the bundle's second commit")
+    real = landline._git
+
+    def refuse_notes(args, wt, timeout=120):
+        if args[:1] == ["notes"]:
+            return subprocess.CompletedProcess(args, 1, "", "refused")
+        return real(args, wt, timeout=timeout)
+
+    monkeypatch.setattr(landline, "_git", refuse_notes)
+    out = landline.annotate_members(repo.wt, repo.base, RUN, TID)
+    assert out["annotated"] == [], out
+    assert "refused" in out["why"], out
+
+
+def test_annotate_members_raised_git_failure_is_never_annotated(repo, monkeypatch):
+    """Kills landline.py:236 negate_condition, the except-arm spelling.
+
+    When the note write RAISES, the except arm sets ``rc = -1`` so the
+    commit is refused, never recorded as annotated. Flipped to ``rc = 0``,
+    the raised failure falls through to ``annotated.append`` -- authorship
+    recorded for a commit whose note could not be written. The same test
+    also pins the reason text the except arm writes (the 237 guard reads
+    it as already-set)."""
+    import delfin.agent.swarm.landline as landline
+    repo.change("delfin/mod.py", "X = 4\n")
+    sha = repo.commit("the bundle's fourth commit")
+    real = landline._git
+
+    def raise_notes(args, wt, timeout=120):
+        if args[:1] == ["notes"]:
+            raise RuntimeError("injected: the note write failed")
+        return real(args, wt, timeout=timeout)
+
+    monkeypatch.setattr(landline, "_git", raise_notes)
+    out = landline.annotate_members(repo.wt, repo.base, RUN, TID)
+    assert out["annotated"] == [], out
+    assert "could not be written" in out["why"], out
+
+
+def test_member_notes_reads_the_note_back(repo):
+    """Kills landline.py:248 negate_condition (`if got.returncode != 0`).
+
+    Acceptance (d): the model is recoverable from the note. A flipped guard
+    answers [] for a note that EXISTS -- the attribution is unreadable.
+    """
+    import delfin.agent.swarm.landline as landline
+    repo.change("delfin/mod.py", "X = 3\n")
+    sha = repo.commit("the bundle's third commit")
+    landline.annotate_members(repo.wt, repo.base, RUN, TID)
+    got = landline.member_notes(repo.wt, sha)
+    assert got != [], got
+    assert "agent: r140/zz-land" in got, got
+
+
+def test_park_final_counts_existing_parked_marks(repo):
+    """Kills landline.py:281 negate_condition (`if tail.isdigit():`).
+
+    Two parked marks exist, so the next park is ``pre-resume-3``; a flipped
+    guard skips the max() and parks as ``pre-resume-1``, silently
+    overwriting the older parked mark."""
+    import delfin.agent.swarm.landline as landline
+    run = repo.root / RUN
+    run.mkdir(exist_ok=True)
+    (run / f"{TID}.final.pre-resume-1").write_text("older\n")
+    (run / f"{TID}.final.pre-resume-2").write_text("oldest\n")
+    (run / f"{TID}.final").write_text("ended\n")
+    parked = landline.park_final(RUN, TID, d=run)
+    assert parked == f"{TID}.final.pre-resume-3", parked
+    assert (run / f"{TID}.final.pre-resume-1").read_text() == "older\n"
+    assert not (run / f"{TID}.final").exists()
+
+
+def test_park_final_raises_when_the_mark_cannot_move(repo, monkeypatch):
+    """Kills landline.py:287 drop_raise (the OSError arm).
+
+    A mark that cannot be renamed must raise ``wave.WaveError`` -- the
+    resume is refused rather than half-applied. Dropped, the OSError
+    escapes raw and the caller never hears the refusal."""
+    import delfin.agent.swarm.landline as landline
+    run = repo.root / RUN
+    run.mkdir(exist_ok=True)
+    (run / f"{TID}.final").write_text("ended\n")
+
+    def boom(*a, **kw):
+        raise OSError("injected: the mark cannot move")
+
+    monkeypatch.setattr(Path, "rename", boom)
+    with pytest.raises(wave.WaveError):
+        landline.park_final(RUN, TID, d=run)
+
+
+def test_gate_serves_the_inline_starter_record_for_the_landing_head(repo):
+    """Kills stages.py:1826 negate_condition.
+
+    The inline starter finishes inside the call, so its record for the
+    landing head is served THIS tick -- the served marker is written. A
+    flipped condition skips the serve and no marker appears."""
+    fixer_wt, fixer_head = _add_fixer(repo)
+    _finish_line(repo)
+    started = []
+
+    def start(run, tid, wt, base):
+        started.append((wt, base))
+        _record_for(repo, fixer_head)
+        return {"id": tid, "did": "land-test started (inline)", "why": "inline"}
+
+    task = {"id": TID, "base": repo.base}
+    stages._land_test_gate(RUN, TID, Path(repo.wt), task, start=start)
+    served = wave.run_dir(RUN) / f"{TID}.landtest_served"
+    assert served.exists(), "the inline starter's record was never served"
+    assert started != [], started
+    assert str(landcheck.read_record(RUN, TID).get("head")) == fixer_head
+
