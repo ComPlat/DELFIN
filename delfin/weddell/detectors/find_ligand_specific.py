@@ -83,6 +83,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 # Reuse XYZ multi-frame parser
 from delfin.weddell.detectors.find_triangle_h import parse_multiframe_xyz  # noqa: E402
+from delfin.weddell.detectors._frame_invariant import invariant_plane_fit as _frame_invariant_plane  # noqa: E402
 
 # --- Calibration-YAML wiring (canonical: config/detector_thresholds.yaml) ----
 # Detector name: "ligand_specific"
@@ -261,6 +262,13 @@ def least_squares_plane(points: Sequence[Vec3]) -> Optional[Tuple[Vec3, Vec3]]:
     n = len(points)
     if n < 3:
         return None
+    if os.environ.get("WEDDELL2_ORIENT_INVARIANT", "0") == "1":
+        # WEDDELL2 W29: the invariant centred-SVD fit; the row-cross candidate set
+        # below re-ties under a rigid transform and falls back to the absolute axis.
+        centroid, normal = _frame_invariant_plane(points)
+        if centroid is None or normal is None:
+            return None
+        return centroid, tuple(normal)
     cx = sum(p[0] for p in points) / n
     cy = sum(p[1] for p in points) / n
     cz = sum(p[2] for p in points) / n
