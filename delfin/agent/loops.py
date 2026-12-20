@@ -572,7 +572,7 @@ def write_template(workspace: Path | str, name: str, *, goal: str = "",
     # aliasing.
     from .workspace_state import state_dir as _state_dir
     real = folder.resolve()
-    if real != _state_dir(workspace).resolve():
+    if real != _state_dir(workspace, "loops").resolve():
         raise ValueError(f"{folder} resolves to {real}, not the "
                          "workspace's state directory; a loop file is "
                          "not written there")
