@@ -25,6 +25,8 @@ from pathlib import Path
 
 import yaml
 
+import delfin.dev_precheck as dev_precheck
+
 ROOT = Path(__file__).resolve().parents[1]
 CI_DIR = ROOT / ".github" / "ci"
 DURATIONS = CI_DIR / "test-durations.json"
@@ -71,6 +73,10 @@ def test_the_durations_name_the_date_and_the_runs_they_were_measured_on():
     runs = data["run_ids"]
     assert runs and all(isinstance(r, int) and r > 0 for r in runs), runs
     assert runs == [49527979293], runs
+    # The product's own provenance check agrees with this artifact: the
+    # precheck plans a shard from it, so it must not report a problem.
+    assert dev_precheck.durations_provenance(DURATIONS) == [], (
+        dev_precheck.durations_provenance(DURATIONS))
 
 
 def test_every_measured_file_lands_in_exactly_one_shard():
@@ -95,6 +101,8 @@ def test_every_measured_file_lands_in_exactly_one_shard():
     assert set(plan) == set(files)
     assert set(plan.values()) <= set(range(1, n + 1))
     assert len(durations) == len(files)
+    assert dev_precheck.durations_provenance(DURATIONS) == [], (
+        dev_precheck.durations_provenance(DURATIONS))
 
 
 def test_the_committed_durations_balance_the_shards():
@@ -116,3 +124,5 @@ def test_the_committed_durations_balance_the_shards():
             for k in range(1, n + 1)]
     assert min(load) > 0
     assert max(load) <= 1.15 * min(load), load
+    assert dev_precheck.durations_provenance(DURATIONS) == [], (
+        dev_precheck.durations_provenance(DURATIONS))

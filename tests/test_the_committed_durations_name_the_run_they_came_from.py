@@ -24,6 +24,8 @@ import json
 import re
 from pathlib import Path
 
+import delfin.dev_precheck as dev_precheck
+
 ROOT = Path(__file__).resolve().parents[1]
 CI_DIR = ROOT / ".github" / "ci"
 COMMITTED = CI_DIR / "test-durations.json"
@@ -58,6 +60,10 @@ def test_the_committed_durations_name_their_measurement_run():
     data = _committed()
     assert data["date"], "no measurement date committed"
     assert data["run_ids"], "no measurement run committed"
+    # The product's own reader agrees: the precheck that plans a shard from
+    # this file reports no provenance problem.
+    assert dev_precheck.durations_provenance(COMMITTED) == [], (
+        dev_precheck.durations_provenance(COMMITTED))
 
 
 def test_the_committed_date_is_a_real_calendar_date():
@@ -70,6 +76,8 @@ def test_the_committed_date_is_a_real_calendar_date():
     when = _committed()["date"]
     parsed = _dt.date.fromisoformat(when)
     assert parsed == _dt.date(2026, 12, 15), when
+    assert dev_precheck.durations_provenance(COMMITTED) == [], (
+        dev_precheck.durations_provenance(COMMITTED))
 
 
 def test_the_committed_run_ids_are_actions_run_ids():
@@ -88,6 +96,8 @@ def test_the_committed_run_ids_are_actions_run_ids():
             f"run id {text!r} is not a GitHub Actions run id; the source "
             "must be re-downloadable with `gh run download <id>`")
     assert runs == [49527979293]
+    assert dev_precheck.durations_provenance(COMMITTED) == [], (
+        dev_precheck.durations_provenance(COMMITTED))
 
 
 # --------------------------------------------------------------------------
@@ -111,3 +121,5 @@ def test_the_committed_files_still_load_and_plan():
     assert durations, "the committed durations file is empty"
     plan = cs.plan(sorted(durations), durations, 7)
     assert set(plan) == set(durations)
+    assert dev_precheck.durations_provenance(COMMITTED) == [], (
+        dev_precheck.durations_provenance(COMMITTED))
