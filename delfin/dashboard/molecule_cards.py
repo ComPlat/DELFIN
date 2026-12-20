@@ -4,13 +4,11 @@ Input: a structure (XYZ/TRJ/CUBE/PDB path, RDKit Mol, or SMILES).
 Output: the HTML the chat embeds -- a bundled-3Dmol card (works on a node
 without outbound network), an RDKit SVG/PNG -- or None when the host
 lacks RDKit. Extracted VERBATIM from ``tab_agent.py`` (FOUNDATION B4,
-2026-12-19); behaviour is pinned by
-``tests/test_the_artifact_renderers_kept_their_behaviour.py``, which
-drives one case table through the frozen origin/main copy of the block
-and this module in the same process. RDKit stays a LAZY import exactly as
-it was in tab_agent. ``tab_agent`` re-imports every name below, so the
-chat's module surface is unchanged: what it calls through ``tab_agent``
-IS this module's object.
+2026-12-19); ``tests/test_the_artifact_renderers_kept_their_behaviour.py``
+pins that ``tab_agent`` still exposes every name as this module's
+object. RDKit stays a LAZY import exactly as it was in tab_agent.
+``tab_agent`` re-imports every name below, so the chat's module surface
+is unchanged: what it calls through ``tab_agent`` IS this module's object.
 """
 
 from __future__ import annotations

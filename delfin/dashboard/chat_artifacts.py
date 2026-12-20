@@ -5,10 +5,9 @@ the agent chat embeds -- an image box with the header-parsed size, a
 PDF/zip/office/eml preview, a download link -- or None when the file
 cannot be shown, plus the scan that finds the files an ANSWER names.
 Extracted VERBATIM from ``tab_agent.py`` (FOUNDATION B4, 2026-12-19);
-behaviour is pinned by
-``tests/test_the_artifact_renderers_kept_their_behaviour.py``, which
-drives one case table through the frozen origin/main copy of the block
-and this module in the same process. pymupdf/docx/openpyxl stay LAZY
+``tests/test_the_artifact_renderers_kept_their_behaviour.py`` pins that
+``tab_agent`` still exposes every name as this module's object.
+pymupdf/docx/openpyxl stay LAZY
 exactly as they were in tab_agent. ``tab_agent`` re-imports every name
 below; the molecule-card renderers it composes live in
 ``molecule_cards`` (same objects).
