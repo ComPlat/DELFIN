@@ -14,7 +14,7 @@ contain every finished stage of the line is refused, never measured and
 never served: a record for a head missing a finished stage is stale by
 construction, and serving it is what judged the three bundles twice.
 
-The three tools:
+The tools:
 
 * :func:`landing` -- ``(worktree, head, stage, why)`` for a member's run;
   ``why`` is the refusal, and the head is empty when there is nothing to
@@ -23,11 +23,7 @@ The three tools:
 * :func:`contains` -- ``git merge-base --is-ancestor`` over the run's own
   repository (through ``land.git``, i.e. ``safe_git``: the worktrees are the
   members' to write). Fails closed: a git that cannot answer says False.
-* :func:`annotate_members` + :func:`member_notes` -- the agent attribution
-  that used to ride in the commit message as an ``Agent:`` trailer (public
-  text on a pushed branch, refused by CI's ``pr_hygiene.py``, which forced a
-  history rewrite before every push) now rides in a git note under
-  ``refs/notes/agents``, written by the push route without touching history.
+* :func:`park_final` -- a resume moves a finalled member's mark aside.
 
 This module is the ONE place that names the run's landing head. The land
 test gate and the final hold (``stages.py``) ask it; the land verb
@@ -42,17 +38,11 @@ from pathlib import Path
 #: is the landing stage; an earlier one is a stage its successor must contain.
 STAGES: tuple[str, ...] = ("zz-land", "zz-fix")
 
-#: The ref the agent attribution lives in. A note is keyed by commit and
-#: lives outside history: pushing the branch needs no rewrite, and
-#: ``pr_hygiene.py`` keeps refusing an ``Agent:`` line in a message.
-NOTES_REF = "refs/notes/agents"
-
-
 def _git(args, wt, timeout: int = 120):
     """git in a member's worktree, through ``land.git`` (``safe_git``).
 
     Indirected through the module attribute so a caller that must observe
-    the git verbs (a test of what the attribution writes) sees them here;
+    the git verbs (a test that injects a failing git) sees them here;
     the execution is the product's own read-guarded path.
     """
     from . import land
@@ -189,74 +179,6 @@ def landing(wt, *, run: str = "", tid: str = "", d=None) -> tuple[Path, str, str
     if not head:
         return (Path(wt), "", "", "the worktree has no readable HEAD")
     return (Path(wt), head, "", "")
-
-
-def note_text(label: str) -> str:
-    """The note body for one commit, from the member label, or ""."""
-    lab = str(label or "").strip()
-    return f"agent: {lab}" if lab else ""
-
-
-def annotate_members(wt, base: str, run: str, tid: str) -> dict:
-    """Attribute every commit a member branch pushes, WITHOUT rewriting it.
-
-    The member's own bash turn carried ``DELFIN_AGENT_LABEL=<run>/<member>``
-    (``wave._launch``) and the commit trailer mounted the value as an
-    ``Agent:`` line -- public text on the pushed branch, refused by CI
-    (``.github/ci/pr_hygiene.py``), which could only be cleared by rewriting
-    history before the push. The note is the same fact in a place that is
-    not the message: keyed by commit, invisible to a checkout, its own ref.
-
-    Input: the member's worktree, the base the branch starts from, and the
-    run/member the commits belong to (the caller -- the land route -- holds
-    both from the run's state; the author name does not, and a harness
-    commit's author is a tool's, not a member's). Output: ``{"annotated":
-    [sha, ...], "why": str}`` -- and it fails closed: commits whose
-    authorship cannot be recorded answer with the reason and an empty list,
-    never a silent "nothing to attribute" (an ``except: return []`` here
-    would let a branch whose authorship is unknown reach main clean).
-
-    The model behind the commits is the caller's to add from
-    ``land.trailer_models`` (the ONE Co-Authored-By reader): the executor
-    still names it in the agent account's line, and the land route records
-    both facts -- the note per commit, the models in the run's event log.
-    """
-    out: dict = {"annotated": [], "why": ""}
-    rng = f"{base}..HEAD"
-    try:
-        body = _git(["rev-list", rng], wt).stdout or ""
-    except Exception as exc:
-        out["why"] = (f"the commits of {rng} could not be read "
-                      f"({type(exc).__name__}); authorship is not recorded")
-        return out
-    shas = [ln.strip() for ln in body.splitlines() if ln.strip()]
-    if not shas:
-        out["why"] = f"{rng} names no commit to attribute"
-        return out
-    text = note_text(f"{run}/{tid}")
-    for sha in shas:
-        try:
-            rc = _git(["notes", "--ref", NOTES_REF, "append", "-m", text,
-                       sha], wt).returncode
-        except Exception as exc:
-            rc = -1
-            out["why"] = (f"the note for {sha[:12]} could not be written "
-                          f"({type(exc).__name__})")
-        if rc != 0:
-            if not out["why"]:
-                out["why"] = f"the note for {sha[:12]} was refused (exit {rc})"
-            return out
-        out["annotated"].append(sha)
-    return out
-
-
-def member_notes(wt, sha: str) -> list[str]:
-    """The attribution lines recorded for ``sha`` ([] only when git says
-    there is no note and answered cleanly; a failed read is an exception)."""
-    got = _git(["notes", "--ref", NOTES_REF, "show", sha], wt)
-    if got.returncode != 0:
-        return []
-    return [ln.strip() for ln in (got.stdout or "").splitlines() if ln.strip()]
 
 
 def park_final(run: str, tid: str, *, d=None) -> str:

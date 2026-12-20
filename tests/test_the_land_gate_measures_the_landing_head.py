@@ -148,23 +148,48 @@ def test_gate_refuses_a_landing_head_missing_a_finished_stage(repo):
     assert started == [], started
 
 
+def _no_real_launch(monkeypatch):
+    """The resume runs for real up to the process start, which is faked."""
+    from delfin.agent.swarm import roster
+    monkeypatch.setattr(roster, "held_by_roster", lambda *a, **k: "")
+    monkeypatch.setattr(wave, "_launch",
+                        lambda run, task, repo, session="": {"pid": 1, "log": "x"})
+    state_p = wave.run_dir(RUN) / "state.json"
+    state = json.loads(state_p.read_text())
+    state["agents"][TID].setdefault("task", {}).setdefault("brief", "the task")
+    state_p.write_text(json.dumps(state))
+
+
 def test_resume_of_a_finalled_member_parks_the_final(repo, monkeypatch):
     """(c) Resume of a finalled member -> .final parked, the tick re-measures.
 
     Red on origin/main: ``wave.resume`` never moves the mark -- an operator
     renamed it by hand (the 2026-12-17 field case)."""
-
-    def launch(run, tid, *a, **kw):
-        return {"resumed": True}
-
-    monkeypatch.setattr(wave, "_launch_resume", launch)
+    _no_real_launch(monkeypatch)
+    monkeypatch.setattr(wave, "policy_cap", lambda *a, **k: (True, ""))
     run = repo.root / RUN
     run.mkdir(exist_ok=True)
     (run / f"{TID}.final").write_text("ended\n")
-    wave.resume(RUN, TID, wait_for_room=False)
+    got = wave.resume(RUN, TID, wait_for_room=False)
+    assert got.get("resumed") is True, got
     parked = run / f"{TID}.final.pre-resume-1"
     assert parked.exists(), "the .final was never parked"
     assert not (run / f"{TID}.final").exists()
+
+
+def test_a_resume_refused_for_room_keeps_the_final(repo, monkeypatch):
+    """A resume that does not launch (queued: the model's cap is full) must
+    leave the member final; parking before the room checks un-finalled a
+    member no session was started for."""
+    _no_real_launch(monkeypatch)
+    monkeypatch.setattr(wave, "policy_cap", lambda *a, **k: (False, "cap full"))
+    run = repo.root / RUN
+    run.mkdir(exist_ok=True)
+    (run / f"{TID}.final").write_text("ended\n")
+    got = wave.resume(RUN, TID, wait_for_room=False)
+    assert not got.get("resumed"), got
+    assert (run / f"{TID}.final").exists(), "a refused resume un-finalled the member"
+    assert not list(run.glob(f"{TID}.final.pre-resume-*"))
 
 
 def test_control_gate_on_a_line_without_a_fixer(repo):
@@ -217,91 +242,6 @@ def test_contains_fails_closed_when_git_raises(repo, monkeypatch):
 
     monkeypatch.setattr(landline, "_git", boom)
     assert landline.contains(repo.wt, _head(repo.wt), _head(repo.wt)) is False
-
-
-def test_annotate_members_empty_range_says_no_commit(repo):
-    """Kills landline.py:224 negate_condition (`if not shas:`).
-
-    Empty range (HEAD == base): the reason must be named -- a flipped guard
-    returns ``{"annotated": [], "why": ""}``, the silent empty answer. Real
-    range: the commit is annotated -- a flipped guard refuses a real one.
-    """
-    import delfin.agent.swarm.landline as landline
-    out = landline.annotate_members(repo.wt, repo.base, RUN, TID)
-    assert out["annotated"] == [], out
-    assert "no commit to attribute" in out["why"], out
-    # The other direction: a real commit IS annotated (the flip would refuse).
-    repo.change("delfin/mod.py", "X = 1\n")
-    sha = repo.commit("the bundle's commit")
-    out = landline.annotate_members(repo.wt, repo.base, RUN, TID)
-    assert out["annotated"] == [sha], out
-    assert out["why"] == "", out
-
-
-def test_annotate_members_refused_note_is_never_recorded_as_annotated(repo, monkeypatch):
-    """Kills landline.py:236 negate_condition (`if rc != 0:`) and :237
-    (`if not out["why"]:`).
-
-    The note write is refused (exit 1, no exception): the commit must stay
-    out of ``annotated`` (236 -- a flip records a refused write as done) and
-    the reason must be filled (237 -- a flip writes it only when it is
-    already non-empty, i.e. never here)."""
-    import subprocess
-
-    import delfin.agent.swarm.landline as landline
-    repo.change("delfin/mod.py", "X = 2\n")
-    sha = repo.commit("the bundle's second commit")
-    real = landline._git
-
-    def refuse_notes(args, wt, timeout=120):
-        if args[:1] == ["notes"]:
-            return subprocess.CompletedProcess(args, 1, "", "refused")
-        return real(args, wt, timeout=timeout)
-
-    monkeypatch.setattr(landline, "_git", refuse_notes)
-    out = landline.annotate_members(repo.wt, repo.base, RUN, TID)
-    assert out["annotated"] == [], out
-    assert "refused" in out["why"], out
-
-
-def test_annotate_members_raised_git_failure_is_never_annotated(repo, monkeypatch):
-    """Kills landline.py:236 negate_condition, the except-arm spelling.
-
-    When the note write RAISES, the except arm sets ``rc = -1`` so the
-    commit is refused, never recorded as annotated. Flipped to ``rc = 0``,
-    the raised failure falls through to ``annotated.append`` -- authorship
-    recorded for a commit whose note could not be written. The same test
-    also pins the reason text the except arm writes (the 237 guard reads
-    it as already-set)."""
-    import delfin.agent.swarm.landline as landline
-    repo.change("delfin/mod.py", "X = 4\n")
-    sha = repo.commit("the bundle's fourth commit")
-    real = landline._git
-
-    def raise_notes(args, wt, timeout=120):
-        if args[:1] == ["notes"]:
-            raise RuntimeError("injected: the note write failed")
-        return real(args, wt, timeout=timeout)
-
-    monkeypatch.setattr(landline, "_git", raise_notes)
-    out = landline.annotate_members(repo.wt, repo.base, RUN, TID)
-    assert out["annotated"] == [], out
-    assert "could not be written" in out["why"], out
-
-
-def test_member_notes_reads_the_note_back(repo):
-    """Kills landline.py:248 negate_condition (`if got.returncode != 0`).
-
-    Acceptance (d): the model is recoverable from the note. A flipped guard
-    answers [] for a note that EXISTS -- the attribution is unreadable.
-    """
-    import delfin.agent.swarm.landline as landline
-    repo.change("delfin/mod.py", "X = 3\n")
-    sha = repo.commit("the bundle's third commit")
-    landline.annotate_members(repo.wt, repo.base, RUN, TID)
-    got = landline.member_notes(repo.wt, sha)
-    assert got != [], got
-    assert "agent: r140/zz-land" in got, got
 
 
 def test_park_final_counts_existing_parked_marks(repo):

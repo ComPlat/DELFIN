@@ -911,6 +911,11 @@ def _launch_resume(run: str, tid: str, *, note: str = "", fresh: bool = False,
         cur = st["agents"][tid]
         if member_alive(cur):
             return {"run": run, "id": tid, "resumed": False, "why": "started meanwhile"}
+        # A finalled member is resumed only into a re-measurement: the mark
+        # moves aside (landline.park_final) so the next tick sees the member
+        # again. Here, with the launch, not in resume(): a resume refused or
+        # queued for room must leave the member final.
+        landline.park_final(run, tid)
         info = _launch(run, task, repo, session=sid)
         info["resumes"] = int(cur.get("resumes", 0)) + 1
         st["agents"][tid] = info
@@ -1893,10 +1898,6 @@ def resume(run: str, tid: str, note: str = "", *, fresh: bool = False,
             (run_dir(run) / f"{tid}.{_hold}").unlink()
         except FileNotFoundError:
             pass
-    # A finalled member is resumed only into a re-measurement: the mark moves
-    # aside (landline.park_final), so the next tick sees the member again and
-    # measures its newer head -- the operator's hand-rename, made automatic.
-    landline.park_final(run, tid)
     if via_queue:
         return _queue_resume(run, tid, note=note, fresh=fresh,
                              after_stop=after_stop, why="queued by its caller")
