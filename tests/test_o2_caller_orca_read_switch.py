@@ -36,8 +36,9 @@ def test_result_critic_energy_via_orca_read():
     mock_read.assert_called_once()
     args = mock_read.call_args.args
     assert args[2] == orca_read.Quantity.FINAL_SINGLE_POINT_ENERGY
-    assert critiques[0].level == "ok"
-    assert critiques[0].message.endswith("Eh.")
+    from delfin.agent.result_critic import finding_level as rc_level
+    assert rc_level(critiques[0]) == "ok"
+    assert critiques[0].reason.endswith("Eh.")
 
 
 def test_result_critic_falls_back_when_reading_is_none():
@@ -50,7 +51,7 @@ def test_result_critic_falls_back_when_reading_is_none():
                            return_value=_fake_reading(None)):
         critiques = result_critic._check_energy(out)
     assert critiques, "the critic still answers with the text value"
-    assert any("Eh" in c.message for c in critiques)
+    assert any("Eh" in c.reason for c in critiques)
 
 
 def test_claim_locator_reads_via_orca_read():
