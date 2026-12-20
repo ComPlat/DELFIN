@@ -384,7 +384,12 @@ def test_the_verb_reads_the_entry_back_and_reports_what_was_stored(
     # the summary: build the same percentage from the entry itself.
     entry = land._read_calibration()[review_recall.roles_key("alias-test")]
     assert entry["n"] == 3
-    role = "behaviour"
+    # The role the line reports is the entry's FIRST, which is ``roles()[0]``
+    # over the roles the wave runs -- not a fixed name. Pinning "behaviour"
+    # only held while four roles existed and behaviour sorted first; a fifth
+    # reviewer focus (adversary) sorts ahead of it, and the property under
+    # test is the store's order, not that particular name.
+    role = next(r for r in review_recall.roles() if r in entry["roles"])
     rate = entry["roles"][role]["recall"]
     assert f"mean {100 * rate['mean']:.1f}%" in said, (
         f"the verb printed a mean the store does not hold: {said!r} vs {rate!r}")
