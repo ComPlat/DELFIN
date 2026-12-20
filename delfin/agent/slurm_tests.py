@@ -391,7 +391,17 @@ def _node_visible(path: str | Path, repo: str) -> bool:
     p = Path(path).resolve()
     # Resolved like the path: a HOME that is a symlink (to the parallel
     # filesystem, as on bwUniCluster) is still HOME.
-    for root in (Path.home().resolve(), Path(repo).resolve(), Path.cwd().resolve()):
+    roots = [Path.home().resolve(), Path(repo).resolve(), Path.cwd().resolve()]
+    # FOUNDATION B5: a default run dir is placed inside this run's state
+    # root, which is where DELFIN writes every other record of the run;
+    # redirected outside $HOME (a probe, DELFIN_SCRATCH_STATE) it would
+    # otherwise be refused here.
+    try:
+        from . import state_paths as _sp
+        roots.append(Path(_sp.workspace_state_root()).resolve())
+    except Exception:
+        pass
+    for root in roots:
         try:
             p.relative_to(root)
             return True

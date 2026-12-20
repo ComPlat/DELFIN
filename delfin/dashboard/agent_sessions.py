@@ -489,6 +489,10 @@ def _folders_like(typed: str) -> list[str]:
 
 #: The sidecar a session worktree carries (delfin.agent.session_worktree,
 #: which makes the tree; read through workspace_state.read_sidecar below).
+from delfin.agent.session_worktree import (  # noqa: E402
+    WORKTREE_SIDECAR as _WORKTREE_SIDECAR,
+    sidecar_path as worktree_sidecar_path,
+)
 
 
 def _write_worktree_sidecar(info) -> None:
@@ -911,8 +915,11 @@ def release_session_worktree(workspace) -> dict:
     could not be tidied.
     """
     from delfin.agent import worktree as _wt
+    from delfin.agent import session_worktree as _sw
     side = read_worktree_sidecar(workspace)
-    if not side:
+    # A released tree left its record behind (the record lives outside the
+    # tree now): a second release answers "nothing to release".
+    if not side or not _sw.referring_tree_exists(side):
         return {"released": False, "kept": ""}
     try:
         info = _wt.WorktreeInfo(
@@ -933,6 +940,10 @@ def release_session_worktree(workspace) -> dict:
                 "kept": "background jobs are still running in it"}
     if done.had_changes:
         return {"released": False, "kept": "it has uncommitted changes"}
+    if done.cleaned_up:
+        # The record described this tree and the tree is gone; the removal
+        # the in-tree record used to get for free is now an explicit step.
+        _sw.discard_sidecar(side)
     return {"released": bool(done.cleaned_up), "kept": ""}
 
 

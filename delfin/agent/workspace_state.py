@@ -80,20 +80,28 @@ def read_sidecar(workspace: Any, legacy_dir: Path = None) -> dict | None:
     and its parents) that ``agent_sessions.read_worktree_sidecar`` used
     before the move.
 
+    Both lookups walk UPWARDS: a session worktree's workspace may be a
+    directory inside the tree, while the record is keyed to the tree's root
+    (the path the writer used). The state directory is keyed by path, so the
+    state file is looked for at each ancestor as well.
+
     The whole lookup lives here so the dashboard module stays within its
     size budget (the ratchet) and writer/reader share one place.
     Returns the parsed dict, or None when no sidecar is readable.
     """
     import json
-    found = state_file(workspace, "session_worktree.json")
     try:
-        if found.is_file():
-            data = json.loads(found.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                return data
-    except (OSError, ValueError):
+        here = Path(workspace).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError):
         return None
-    here = Path(workspace).expanduser().resolve()
+    for candidate in (here, *here.parents):
+        found = state_file(candidate, "session_worktree.json")
+        try:
+            if found.is_file():
+                data = json.loads(found.read_text(encoding="utf-8"))
+                return data if isinstance(data, dict) else None
+        except (OSError, ValueError):
+            return None
     for candidate in (here, *here.parents):
         side = candidate / ".delfin" / "session_worktree.json"
         try:

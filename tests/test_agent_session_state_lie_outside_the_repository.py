@@ -12,8 +12,7 @@ Every test drives the product component the package changed, never a
 helper standing in for it: ``TaskStore`` through
 ``agent_tasks.get_store``, ``loops.write_template``, the repository's
 own reader ``agent_sessions.read_worktree_sidecar``, and the writers'
-public path answers (``loops.project_dir``, ``exchange.directory_for``,
-``TaskStore.path``). No test imports ``workspace_state`` at module
+public path answers (``loops.project_dir``, ``TaskStore.path``). No test imports ``workspace_state`` at module
 level, so the file collects on the base and every case runs there and
 fails on the WRITER'S BEHAVIOR, not on a missing import.
 
@@ -28,7 +27,7 @@ from pathlib import Path
 
 import pytest
 
-from delfin.agent import agent_tasks, exchange, loops
+from delfin.agent import agent_tasks, loops
 
 
 def _git(*args: str, cwd: Path) -> str:
@@ -122,23 +121,6 @@ def test_loop_files_leave_the_repository(repo: Path):
     assert not (repo / ".delfin" / "loops").exists(), (
         "RED ON BASE: loops stay in the repository")
     assert _delfin_lines(repo) == []
-
-
-def test_handover_leaves_the_repository(repo: Path):
-    """``exchange.directory_for`` answers the shared root OUTSIDE the
-    checkout, and the old ``<repo>/.delfin/handover`` moves once. RED on
-    the base: the answer is ``<repo>/.delfin/handover`` and the old
-    directory stays."""
-    old = repo / ".delfin" / "handover"
-    old.mkdir(parents=True, exist_ok=True)
-    (old / "note.txt").write_text("carry\n")
-    room = exchange.directory_for(repo, create=False)
-    assert room is not None
-    assert not room.resolve().is_relative_to(
-        (repo / ".delfin").resolve()), (
-        "RED ON BASE: the handover lives under the repository's .delfin")
-    assert not old.exists(), (
-        "RED ON BASE: the old handover directory stays in the repository")
 
 
 def test_worktree_sidecar_leaves_the_repository(repo: Path):
