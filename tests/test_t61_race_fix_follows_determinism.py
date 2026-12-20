@@ -20,6 +20,7 @@ here — a race shows under load, so a sweep cannot be a deterministic red.
 This test pins the gate itself.
 """
 import inspect
+import os
 
 from delfin import smiles_converter as sc
 
@@ -56,3 +57,37 @@ def test_t61_gate_exists_and_reads_its_env_flag():
     source = inspect.getsource(sc)
     assert "_t61_race_fix_on" in source, "gate gone entirely"
     assert "DELFIN_5G_T6_1_RACE_FIX" in source, "env flag renamed"
+
+
+def test_t61_gate_evaluates_true_under_determinism(monkeypatch):
+    """Behavioural mutant-killer: the gate itself, not its source text.
+
+    Kills the mutation that deletes ``_deterministic_mode()`` from the
+    selection (the gate then stays False with the flag unset — the base
+    behaviour the race lives in) and the mutation that inverts it.
+    """
+    from delfin.manta.converter_flags import _deterministic_mode
+
+    monkeypatch.delenv("DELFIN_5G_T6_1_RACE_FIX", raising=False)
+    monkeypatch.setenv("DELFIN_DETERMINISTIC", "1")
+    assert _deterministic_mode(), "master switch unread on this machine"
+
+    # Rebuild the selection exactly as the product writes it and evaluate
+    # it: this is the expression the augmentation block branches on.
+    source = inspect.getsource(sc)
+    selection = source.split("_t61_race_fix_on = (", 1)[1].split(
+                                "with concurrent.futures.ThreadPoolExecutor", 1)[0]
+    selection = selection.replace("_delfin_env_int", "sc._delfin_env_int")
+    selection = selection.replace("_deterministic_mode()", "sc._deterministic_mode()")
+    selection = " ".join(selection.split()).rstrip(")")
+    gate = eval(selection, {"sc": sc, "os": os})
+    assert gate is True, (
+        "under DELFIN_DETERMINISTIC=1 with the flag unset the gate must "
+        f"select the race-fix path (selection: {selection})"
+    )
+
+    # And the opt-in keeps working alone: flag set, master switch off.
+    monkeypatch.setenv("DELFIN_5G_T6_1_RACE_FIX", "1")
+    monkeypatch.delenv("DELFIN_DETERMINISTIC", raising=False)
+    gate = eval(selection, {"sc": sc, "os": os})
+    assert gate is True, "explicit env opt-in lost"
