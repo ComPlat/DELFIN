@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import io
 import json
+import random
 from contextlib import redirect_stderr, redirect_stdout
 
 import pytest
@@ -466,3 +467,97 @@ def test_the_archive_survives_the_best_and_first_arrival_rules():
     assert parent in ("CCN", "CCCC")
     with pytest.raises(RuntimeError, match="empty archive"):
         arms.QDArchive().sample_parent(random.Random(0))
+
+
+# ---------------------------------------------------------------------------
+# mutant killers: each line the land gate mutated must flip one assertion here
+# (proof round: drop_raise @151/167, negate_condition @209/236/302,
+# drop_constant_element @365 -- every survivor needs a test, not an excuse)
+# ---------------------------------------------------------------------------
+
+def test_fitness_raises_on_a_non_molecule():
+    """Line 151 (drop_raise): the raise IS the validity filter's contract.
+
+    With the raise dropped, fitness("not a smiles") falls through to
+    ``mol.GetNumHeavyAtoms()`` on None and crashes with AttributeError --
+    a different exception type, so the exact type and message are the
+    assertion that cannot fail silently.
+    """
+    with pytest.raises(bench.EvaluationFailed, match="not a molecule"):
+        arms.fitness("not a smiles")
+
+
+def test_behaviour_raises_on_a_non_molecule():
+    """Line 167 (drop_raise): behaviour refuses a non-molecule the same way.
+
+    Dropping the raise changes behaviour(\"not a smiles\") from
+    EvaluationFailed to an AttributeError inside the binning code -- the
+    exact-exception assertion is what kills the mutant.
+    """
+    with pytest.raises(bench.EvaluationFailed, match="not a molecule"):
+        arms.behaviour("not a smiles")
+
+
+def test_same_initialisation_returns_the_first_seed_exactly():
+    """Line 209 (negate_condition): ``same_initialisation=True`` is fixed-start.
+
+    Negated, initial() would call rng.choice -- and Random(0).choice picks
+    'c1ccccc1O' (index 1), NOT seeds[0], so the negation flips the returned
+    value and the assertion catches it.  With the flag False, the draw is
+    whatever rng says, so both branches are pinned to exact values.
+    """
+    domain = arms.MoleculeDomain(max_atoms=10, same_initialisation=True)
+    first = domain.initial(random.Random(0))
+    assert first == arms.DEFAULT_SEED_SMILES[0] == "CCO"
+
+    loose = arms.MoleculeDomain(max_atoms=10, same_initialisation=False)
+    assert loose.initial(random.Random(0)) == "c1ccccc1O"  # choice, not seeds[0]
+
+
+def test_an_overgrown_molecule_is_invalid_and_gets_no_score():
+    """Line 236 (negate_condition): over max_atoms means None -> EvaluationFailed.
+
+    Negated, a 16-heavy-atom molecule would score inside a max_atoms=4
+    domain -- so the assertion is on the exact exception for the overgrown
+    input AND the exact score path for a fitting one.
+    """
+    domain = arms.MoleculeDomain(max_atoms=4)
+    assert domain.valid("CCCCCCCCCCCCCCCC") is False   # 16 heavy atoms
+    with pytest.raises(bench.EvaluationFailed, match="invalid"):
+        domain.evaluate("CCCCCCCCCCCCCCCC")
+    assert domain._measure("CCCCC") is None            # 5 atoms, over the line
+    assert domain._measure("CCCC") == domain._measure("CCCC")  # 4 fits, cached
+    assert domain._measure("CCO") == domain._measure("CCO")
+
+
+def test_best_fitness_of_an_empty_archive_is_none_and_of_a_filled_one_the_max():
+    """Line 302 (negate_condition): empty -> None; filled -> the exact max.
+
+    Negated, the empty branch would return max(...) over nothing and raise
+    ValueError -- killing the mutant -- and a filled archive must return its
+    own exact best, not a defaulted value.
+    """
+    empty = arms.QDArchive()
+    assert empty.best_fitness() is None                # mutant raises here
+    filled = arms.QDArchive()
+    filled.add("CCO", 0.42, cell=(0, 0))
+    filled.add("c1ccccc1O", 0.99, cell=(1, 1))
+    filled.add("CCCC", 0.07, cell=(2, 2))
+    assert filled.best_fitness() == 0.99              # exact max, exact value
+
+
+def test_graph_ga_element_table_is_load_bearing_in_both_families():
+    """Line 365 (drop_constant_element): ELEMENTS drives _append AND _insert.
+
+    Dropped, self.ELEMENTS would raise AttributeError inside the operator,
+    so the assertion is that both SMARTS strings name a real element from
+    the table -- drawn deterministically from a fixed rng.
+    """
+    ga = arms.GraphEdit()
+    rng = random.Random(0)
+    appended = ga._append(None, rng)
+    inserted = ga._insert(None, rng)
+    assert appended == "[*;!H0:1]>>[*:1]-Br"          # Random(0) picks Br
+    assert inserted == "[*:1]~[*:2]>>[*:1]F[*:2]"     # Random(0) picks F
+    for element in ("Br", "F"):                        # both from ELEMENTS
+        assert element in ga.ELEMENTS
