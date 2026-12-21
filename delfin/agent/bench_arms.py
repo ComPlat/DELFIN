@@ -460,9 +460,10 @@ def _execute_baseline_action(action: dict, workspace: Path) -> str:
 
     Paths a read/write names are resolved inside the workspace and
     refused when they escape it -- the arm runs an untrusted model, so
-    the cage is the control, not a text rule. bash runs with cwd set to
-    the workspace and a scrubbed environment (same env the external arm
-    gets: no provider keys).
+    the cage is the control, not a text rule. bash runs UNGATED with cwd
+    set to the workspace and a scrubbed environment (same env the
+    external arm gets: no provider keys); that containment is cwd plus
+    env only, NOT the agent's own bash gate.
     """
     verb = str(action.get("verb") or "")
     payload = str(action.get("arg") or "")
