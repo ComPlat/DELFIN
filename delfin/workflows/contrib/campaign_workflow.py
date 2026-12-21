@@ -48,14 +48,27 @@ class CampaignWorkflow:
 
     @staticmethod
     def _build(spec: dict, campaign_dir: Path) -> Any:
-        """Build the Campaign object from a validated spec."""
+        """Build the Campaign object from a validated spec.
+
+        The manifest's failure discipline is read HERE and fails closed:
+        a malformed ``halt_thresholds`` block refuses the run
+        (:class:`ThresholdError`) instead of silently running without a
+        gate, and ``halt_gate: false`` is the only way to turn it off.
+        """
         from delfin.agent.campaign import (
             Campaign,
             CampaignBudget,
             DecisionLog,
             TargetGap,
         )
+        from delfin.agent.campaign_failures import (
+            HaltThresholds,
+            calc_policy_gate,
+        )
 
+        gate_on = bool(spec.get("halt_gate", True))
+        thresholds = (HaltThresholds.from_manifest(
+            spec.get("halt_thresholds")) if gate_on else None)
         return Campaign(
             space=list(spec["space"]),
             target=TargetGap(spec.get("target_gap_eV")),
@@ -68,6 +81,12 @@ class CampaignWorkflow:
             stagnation_tolerance=float(spec.get("stagnation_tolerance",
                                                 0.01)),
             workspace=str(campaign_dir),
+            arm=str(spec.get("arm", "default")),
+            run_id=str(spec.get("run_id", "run")),
+            strata=dict(spec.get("strata") or {}),
+            halt_thresholds=thresholds,
+            launch_gate=(calc_policy_gate
+                         if spec.get("calc_policy_gate") else None),
         )
 
     # ------------------------------------------------------------------
@@ -96,6 +115,19 @@ class CampaignWorkflow:
         strategy = str(spec.get("strategy", "ei"))
         camp.evaluate_candidates(strategy=strategy)
 
+        # The archive boundary: before ANY score is written out, every
+        # observation is checked against the ledger (the score-integrity
+        # invariant — a failed or skipped measurement that became a
+        # score invalidates the affected comparison, so it must raise
+        # HERE, not be archived). Then the halt gate gets its final
+        # say over the complete table.
+        from delfin.agent.campaign_failures import check_score_trace
+
+        for idx, val in camp.observations.items():
+            check_score_trace(camp.ledger, str(camp.space[idx]), val)
+        table = camp.failure_table()
+        findings = camp.check_halt([table])
+
         # The loop is over: report the terminal condition to the
         # scheduler if one is wired and a wake reason exists.
         stopped_by = self._stopped_by(camp)
@@ -114,6 +146,12 @@ class CampaignWorkflow:
             "observations": {
                 str(k): v for k, v in camp.best_observations().items()},
             "decision_log": str(camp.log.path),
+            # The failure table with its denominators, and the gate's
+            # verdict, so the run's own record states how much of it is
+            # trustworthy (and why, when it is not).
+            "failure_table": table.as_dict(),
+            "halted": bool(findings),
+            "halt_findings": [f["message"] for f in findings],
         }
         (campaign_dir / "CAMPAIGN_summary.json").write_text(
             json.dumps(summary, indent=2), encoding="utf-8")
@@ -123,6 +161,11 @@ class CampaignWorkflow:
     def _stopped_by(camp: Any) -> str:
         from delfin.agent.campaign import DecisionReason
 
+        if camp.halted:
+            # The stop-and-investigate gate outranks every other reason:
+            # the run's data density dropped below what its own manifest
+            # declared trustworthy, and a person investigates now.
+            return DecisionReason.HALT
         if camp.budget.exhausted:
             return "budget"
         if camp._stagnated():
