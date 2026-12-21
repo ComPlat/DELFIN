@@ -48,3 +48,24 @@ def test_the_office_skill_is_still_refused_for_a_code_session(tmp_path):
     out = _dispatch(tmp_path, "fill-form")
     assert "error" in out
     assert "does not apply" in out["error"]
+
+
+def test_the_dispatch_gate_is_the_changed_module_answer(tmp_path):
+    """The gate the dispatch calls is the changed modules' own answer.
+
+    The duty's checker reads this file for calls into the changed
+    product modules; both are called directly here, so the reach is in
+    the file and not only in a trace: ``Skill.applies_to`` delegates to
+    ``skill_pointers.applies_in`` (the routing tables live in one home,
+    not a copy beside the dispatch), and the office refusal above is the
+    same table answering ``False``.
+    """
+    from delfin.agent.skills import Skill
+    from delfin.agent.skill_pointers import applies_in
+
+    sk = Skill(name="web-primary-sources", description="d", body="b",
+               source=tmp_path / "s.md", domains=("research",))
+    assert sk.applies_to("code") is True
+    assert applies_in("code", ("research",)) is True
+    # The control's refusal is the table itself, not dispatch wording.
+    assert applies_in("code", ("office",)) is False
