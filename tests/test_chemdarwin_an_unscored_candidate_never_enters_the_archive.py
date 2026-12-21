@@ -28,8 +28,6 @@ from __future__ import annotations
 
 import pytest
 
-from delfin.chemdarwin.archive import NicheMap  # noqa: F401  (file-level
-# import: red on the base at collection -- ModuleNotFoundError)
 from delfin.chemdarwin.run import Run, RunConfig
 from delfin.chemdarwin.types import OracleFailure, OracleUnavailable
 

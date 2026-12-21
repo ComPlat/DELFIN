@@ -30,9 +30,23 @@ from __future__ import annotations
 
 import pytest
 
-from delfin.chemdarwin.archive import (BINNED_REJECTION_CLASSES, NicheMap,
-                                       descriptor_axes)
-from delfin.chemdarwin.types import Candidate
+
+def _archive_imports():
+    """Import the archive INSIDE the test, not at module level.
+
+    On origin/main ``delfin.chemdarwin.archive`` does not exist; a module
+    level import would make the whole FILE fail to collect (pytest exit 4,
+    no finished run, no verdict for the land gate). Raised inside each test
+    it becomes a normal per-test failure: a finished run on the base, red
+    for the reason the module docstring names, with the control below
+    still passing there.
+    """
+    from delfin.chemdarwin.archive import (BINNED_REJECTION_CLASSES,
+                                          NicheMap, descriptor_axes)
+    return BINNED_REJECTION_CLASSES, NicheMap, descriptor_axes
+
+
+from delfin.chemdarwin.types import Candidate  # noqa: E402
 
 
 def test_control_the_registry_parser_still_builds():
@@ -46,13 +60,103 @@ def test_control_the_registry_parser_still_builds():
     assert isinstance(h._build_parser(), argparse.ArgumentParser)
 
 
+def test_the_modules_all_listing_is_exactly_the_public_surface():
+    """``__all__`` is the shipped public surface; dropping a name from it
+    (mutant ``drop_constant_element`` at archive.py:61) must fail here.
+    Reads ``__all__`` from the module itself: a dropped name (e.g. no
+    ``"descriptor_axes"``) makes the sorted comparison fail."""
+    import delfin.chemdarwin.archive as _archive_module
+    assert sorted(_archive_module.__all__) == sorted(
+        ["BINNED_REJECTION_CLASSES", "NicheMap", "descriptor_axes"])
+
+
+def test_bin_counts_must_match_axes():
+    """Mutant ``drop_raise`` at archive.py:140 (the bins/axes mismatch
+    ``ValueError``) must fail here: three bin counts for two axes raise."""
+    _, NicheMap, _ = _archive_imports()
+    with pytest.raises(ValueError, match="bin counts for .* descriptor axes"):
+        NicheMap(("heavy_atoms", "logp"), [4, 4, 4])
+
+
+def test_a_map_without_axes_is_refused():
+    """Mutant ``drop_raise`` at archive.py:134 (the empty-axes raise)
+    must fail here: ``NicheMap((), ...)`` must raise, not build a map
+    with no descriptor axes."""
+    _, NicheMap, _ = _archive_imports()
+    with pytest.raises(ValueError, match="at least one descriptor axis"):
+        NicheMap((), 8)
+
+
+def test_bin_counts_below_one_are_refused():
+    """Mutants at archive.py:142-145 die here: ``drop_raise`` at 143
+    removes the bins>=1 refusal (bins of 0 accepted); ``swap_operator``
+    at 142 flips ``b < 1`` to ``b <= 1``, so bins=1 would be refused and
+    the acceptance assert below fires; ``swap_operator`` at 144 flips
+    ``max_runners < 0`` to ``<= 0`` so ``max_runners=0`` would raise,
+    and ``drop_raise`` at 145 removes that refusal entirely."""
+    _, NicheMap, _ = _archive_imports()
+    with pytest.raises(ValueError, match="every bin count must be >= 1"):
+        NicheMap(("heavy_atoms",), 0)
+    with pytest.raises(ValueError, match="max_runners must be >= 0"):
+        NicheMap(("heavy_atoms",), 8, max_runners=-1)
+    # The acceptance half: each flipped mutant above would refuse these
+    # valid maps, and the construction then fails with ValueError.
+    m = NicheMap(("heavy_atoms",), 1, max_runners=0)
+    assert m.bins == (1,)
+    assert m.max_runners == 0
+    assert NicheMap(("heavy_atoms",), 4, max_runners=2).max_runners == 2
+
+
+def test_bin_widths_must_match_axes_and_be_positive():
+    """Mutants at archive.py:180/182/183 die here: ``drop_raise`` at 180
+    removes the widths/axes mismatch refusal; ``swap_operator`` at 182
+    flips ``w <= 0`` to ``w < 0``, so a width of EXACTLY 0 would be
+    accepted and the second assert fires; ``drop_raise`` at 183 removes
+    the positive-width refusal entirely."""
+    _, NicheMap, _ = _archive_imports()
+    m = NicheMap(("heavy_atoms", "logp"), [4, 8])
+    with pytest.raises(ValueError, match="bin widths for .* axes"):
+        m.set_bin_widths([1.0])
+    with pytest.raises(ValueError, match="every bin width must be > 0"):
+        m.set_bin_widths([1.0, 0.0])
+
+
+def test_grid_extent_boundaries_answer_no_cell():
+    """Mutants ``swap_operator`` at archive.py:205 die here: flipping
+    ``index < 0`` to ``index <= 0`` would name the origin cell
+    "no cell", and flipping ``index >= bins[axis]`` to ``>`` would take a
+    coordinate exactly at the grid extent into a nonexistent next cell
+    instead of answering -1. Each assert names the input that makes the
+    flipped branch answer differently."""
+    _, NicheMap, _ = _archive_imports()
+    m = NicheMap(("heavy_atoms",), 4)
+    m.set_bin_widths([1.0])
+    assert m.cell_of((0.0,)) == 0        # origin is cell 0, not "no cell"
+    assert m.cell_of((-0.5,)) == -1      # below the origin: no cell
+    assert m.cell_of((4.0,)) == -1       # exactly the extent: no cell
+    assert m.cell_of((3.999,)) == 3      # inside the extent: cell 3
+
+
+def test_default_widths_answers_the_shipped_table_per_axis():
+    """Mutant ``drop_raise`` at archive.py:180 (the ``default_widths``
+    body) must fail here: the shipped table answers per axis, and an
+    unknown axis gets exactly 1.0, not 0 or a missing-axis KeyError."""
+    _, NicheMap, _ = _archive_imports()
+    assert NicheMap.default_widths(("heavy_atoms", "logp")) == [
+                                 NicheMap._WIDTHS["heavy_atoms"],
+                                 NicheMap._WIDTHS["logp"]]
+    assert NicheMap.default_widths(("no_such_axis",)) == [1.0]
+
+
 def _map(bins=8):
+    _, NicheMap, _ = _archive_imports()
     m = NicheMap(("heavy_atoms",), bins)
     m.set_bin_widths(NicheMap.default_widths(m.axes))
     return m
 
 
 def test_descriptor_axes_reads_the_shipped_descriptors():
+    _, _, descriptor_axes = _archive_imports()
     assert descriptor_axes("CCO", ("heavy_atoms",)) == (3.0,)
     assert descriptor_axes("c1ccccc1", ("heavy_atoms",)) == (6.0,)
     # A bogus axis and a non-molecule both answer None, never a number.
@@ -144,6 +248,7 @@ def test_the_record_states_occupancy_and_what_emptiness_means():
 
 
 def test_binned_rejections_are_counted_per_cell_and_off_class_is_refused():
+    binned_classes, _, _ = _archive_imports()
     m = _map(bins=5)
     m.note_binned((4.0,), "duplicate")
     m.note_binned((4.0,), "duplicate")
@@ -154,8 +259,8 @@ def test_binned_rejections_are_counted_per_cell_and_off_class_is_refused():
         m.note_binned((4.0,), "operator_empty")   # not a binned class
     with pytest.raises(ValueError):
         m.note_binned(None, "duplicate")          # no coordinates, no cell
-    assert set(BINNED_REJECTION_CLASSES) == {"duplicate",
-                                             "describable_unselected"}
+    assert set(binned_classes) == {"duplicate",
+                                   "describable_unselected"}
 
 
 def test_the_continuous_coordinate_sits_beside_the_bin_and_shows_the_edge():

@@ -39,8 +39,6 @@ import random
 
 import pytest
 
-from delfin.chemdarwin.archive import NicheMap, descriptor_axes  # noqa: F401
-# (file-level import: red on the base at collection)
 from delfin.chemdarwin.oracles import BudgetedOracle
 from delfin.chemdarwin.registry import get_operator, get_oracle
 from delfin.chemdarwin.run import Run, RunConfig
@@ -63,7 +61,11 @@ def _project(scored: dict[str, float]) -> tuple[int, float]:
     """Project a {smiles: score} set onto the same grid: (occupancy, top10
     mean of the per-cell best). The per-cell-best step REUSES NicheMap --
     the same rules the archive mode itself uses, so all three arms are
-    measured by one yardstick."""
+    measured by one yardstick. The archive import lives inside this
+    helper: on the base (no ``delfin.chemdarwin.archive``) the tests that
+    call it FAIL with ModuleNotFoundError in a finished run, instead of
+    the whole file failing to collect (pytest exit 4, no verdict)."""
+    from delfin.chemdarwin.archive import NicheMap, descriptor_axes
     m = NicheMap(("heavy_atoms",), BINS)
     m.set_bin_widths(NicheMap.default_widths(m.axes))
     for smiles, score in scored.items():

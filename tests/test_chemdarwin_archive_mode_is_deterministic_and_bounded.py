@@ -30,9 +30,6 @@ from contextlib import redirect_stderr, redirect_stdout
 
 import pytest
 
-from delfin.chemdarwin.archive import NicheMap  # noqa: F401  (file-level
-# import of the new module keeps this whole file red on the base at
-# collection, not merely at run time: ModuleNotFoundError on the archive)
 from delfin.chemdarwin.run import Run, RunConfig
 from delfin.main import main as delfin_main
 
