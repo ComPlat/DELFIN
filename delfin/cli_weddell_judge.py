@@ -44,7 +44,8 @@ def judge_parser() -> argparse.ArgumentParser:
                    help="judge only the first N frames")
     p.add_argument("--json", action="store_true", help="print the whole record as JSON")
     p.add_argument("--cache-dir", default=None,
-                   help=f"keep readings in this folder and reuse them (or {CACHE_DIR_ENV})")
+                   help=f"keep readings in this folder and reuse them (or {CACHE_DIR_ENV}); "
+                        "a local disk such as $TMPDIR or ~/.cache, not Lustre or NFS")
     return p
 
 
@@ -96,6 +97,11 @@ def _judged_frames_table(record: dict) -> str:
     iso = ((coverage.get("coverage") or {}).get("isomers") or {})
     if coverage.get("error"):
         lines.append(f"isomer count: {coverage['error']}")
+    elif iso and iso.get("dedup_method") in ("kabsch_fallback", "none"):
+        lines.append(f"isomers: {iso.get('n_built_distinct')} different structures built, "
+                     "counted by geometry without barcodes (an upper bound: conformers of "
+                     f"one isomer may count as several); {iso.get('n_theory')} counted by "
+                     "the enumeration")
     elif iso:
         lines.append(f"isomers: {iso.get('n_built_distinct')} distinct built, "
                      f"{iso.get('n_theory')} counted by the enumeration (a mirror-image pair "
@@ -103,6 +109,19 @@ def _judged_frames_table(record: dict) -> str:
     for note in (full.get("notes") or []) + (coverage.get("notes") or []):
         lines.append(f"note: {note}")
     return "\n".join(lines)
+
+
+def _stop_on_sigterm() -> None:
+    """``kill`` (SIGTERM, as a batch system sends at its time limit) ends the
+    run like Ctrl-C: the judge children run in sessions of their own and are
+    stopped on the way out instead of judging on, unseen."""
+    import signal
+
+    def _raise(signum, _frame):
+        raise KeyboardInterrupt(f"signal {signum}")
+
+    if threading.current_thread() is threading.main_thread():
+        signal.signal(signal.SIGTERM, _raise)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -122,12 +141,23 @@ def main(argv: Optional[List[str]] = None) -> int:
     cache_dir = args.cache_dir or os.environ.get(CACHE_DIR_ENV)
     cache = (_wj.JudgeCache(path=Path(cache_dir).expanduser() / "weddell_readings.sqlite")
              if cache_dir else None)
+    if cache is not None and cache.warning:
+        print(f"note: {cache.warning}", file=sys.stderr)
     stop = threading.Event()
     smiles = args.smiles.strip() or None
+    progress = _ProgressLine(policy["workers"])
+
+    def _workers_started(n: int) -> None:
+        progress.workers = max(1, int(n or 0))
+
+    previous = None
     try:
+        import signal
+        previous = signal.getsignal(signal.SIGTERM)
+        _stop_on_sigterm()
         full = _wj.judge_xyz(text, smiles, mode="full", config=args.config, frames="all",
-                             workers=policy["workers"], progress=_ProgressLine(policy["workers"]),
-                             cancel=stop, cache=cache)
+                             workers=policy["workers"], progress=progress,
+                             cancel=stop, cache=cache, on_workers=_workers_started)
         coverage = None
         if smiles and n_frames > 1:
             coverage = _wj.judge_xyz(text, smiles, mode="coverage", config=args.config,
@@ -136,6 +166,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         stop.set()
         print("\nWEDDELL stopped.", file=sys.stderr)
         return 130
+    finally:
+        if previous is not None and threading.current_thread() is threading.main_thread():
+            signal.signal(signal.SIGTERM, previous)
+        if cache is not None:
+            cache.close_disk()
     record = {"file": str(path), "smiles": smiles, "full": full, "coverage": coverage}
     if args.json:
         print(json.dumps(record, indent=1, default=str))
