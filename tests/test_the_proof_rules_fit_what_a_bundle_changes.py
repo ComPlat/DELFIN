@@ -235,9 +235,9 @@ def test_a_conftest_change_is_still_held_beside_an_inert_pyproject(repo):
     assert landcheck.config_paths(repo.wt, repo.base) == ["tests/conftest.py"]
     result = _run(repo)
     held = [f for f in result["findings"] if "ships test-run configuration" in f]
-    assert held == [f"the bundle ships test-run configuration (tests/conftest.py): "
-                    f"it decides how its own failures are reported, so a person "
-                    f"reads it"], result["findings"]
+    assert held == ["the bundle ships test-run configuration (tests/conftest.py): "
+                    "it decides how its own failures are reported, so a person "
+                    "reads it"], result["findings"]
 
 
 def test_a_conftest_is_held_even_when_its_text_reads_as_toml(repo):
