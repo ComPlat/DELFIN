@@ -526,8 +526,13 @@ def test_an_overgrown_molecule_is_invalid_and_gets_no_score():
     with pytest.raises(bench.EvaluationFailed, match="invalid"):
         domain.evaluate("CCCCCCCCCCCCCCCC")
     assert domain._measure("CCCCC") is None            # 5 atoms, over the line
-    assert domain._measure("CCCC") == domain._measure("CCCC")  # 4 fits, cached
-    assert domain._measure("CCO") == domain._measure("CCO")
+    # swap_operator kill: the boundary is exact on BOTH sides, so flipping
+    # `>` to `<=` makes the fitting molecule return None and the overgrown
+    # one score -- either change breaks these pinned values.
+    assert domain._measure("CCO") == 0.12204238969661839   # 3 atoms, fits
+    assert domain._measure("CCCC") == 0.17240974306852364  # 4 atoms, fits
+    assert domain.valid("CCO") is True                 # small is accepted
+    assert domain.valid("CCCCCC") is False            # 6 atoms, rejected
 
 
 def test_best_fitness_of_an_empty_archive_is_none_and_of_a_filled_one_the_max():
