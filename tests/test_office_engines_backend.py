@@ -352,3 +352,17 @@ def test_unreadable_pins_file_is_refused_with_its_reason(tmp_path, monkeypatch):
     monkeypatch.setattr(oe, "PINS_FILE", tmp_path / "missing_pins.json")
     assert oe.detect("pdfcraft") is None
     assert "could not be read" in oe.describe_run("detect")
+
+def test_pins_file_that_holds_no_engines_is_refused(tmp_path, monkeypatch):
+    """A pins file with no engine records is refused, not read as empty pins.
+
+    Mutant: dropping the raise makes pins() answer {} and the refusal names
+    "not in the pins file" instead of "holds no engines".
+    """
+    pins = tmp_path / "pins.json"
+    pins.write_text(json.dumps({"engines": {}}), encoding="utf-8")
+    monkeypatch.setenv(oe.ENABLE_ENV, "1")
+    monkeypatch.setattr(oe, "_probe_cache", {})
+    monkeypatch.setattr(oe, "PINS_FILE", pins)
+    assert oe.detect("pdfcraft") is None
+    assert "holds no engines" in oe.describe_run("detect")
