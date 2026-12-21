@@ -276,13 +276,21 @@ def test_reverts_truncated_flag_line_is_exact():
                     for ln in sr.finding_lines(clean)), lines
 
 
-def test_uncalled_definition_is_a_serve_finding():
-    """A bundle adding an uncalled delfin/ function gets the finding."""
+def test_uncalled_definition_is_a_serve_finding(tmp_path):
+    """A bundle adding an uncalled delfin/ function gets the finding.
+
+    Drives the real scanner against a fixture repository (the same shape
+    ``uncalled_definitions`` diffs on a real bundle), so the run is fast
+    enough to finish inside the duty's per-mutant budget on a loaded host.
+    """
     sr = _require_selfreview()
-    wt = MINIMAL_WT
-    names = sr.changed_delfin_names(wt, "origin/main")
-    uncalled = sr.uncalled_definitions(wt, "origin/main")
+    repo, base = _bundle_repo(tmp_path, BASE_FILES, BUNDLE_FILES)
+    names = sr.changed_delfin_names(repo, base, "HEAD")
+    uncalled = sr.uncalled_definitions(repo, base, "HEAD")
     assert isinstance(names, list) and isinstance(uncalled, list)
+    # lone_func has no caller in any other module: the serve finding names
+    # it, with a real file and line.
+    assert any(d["name"] == "lone_func" and d["line"] > 0 for d in uncalled), uncalled
     for d in uncalled:
         assert d["file"] and d["line"] > 0, d
 
