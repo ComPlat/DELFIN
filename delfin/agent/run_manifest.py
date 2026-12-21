@@ -364,13 +364,14 @@ def _workspace(unresolved: list[str],
         return out
     try:
         from .change_journal import sha256_file
+        from .trash_paths import LEGACY as _LEGACY_TRASH
         root = Path(workspace)
         out["root"] = str(root)
         found = sorted(
             p for p in root.rglob("*")
             if p.is_file() and not p.is_symlink()
             and p.name.endswith(_EVIDENCE_SUFFIXES)
-            and ".delfin-trash" not in p.parts)
+            and _LEGACY_TRASH not in p.parts)
         kept = found[:_MAX_FILES]
         out["files"] = [
             {"path": p.relative_to(root).as_posix(),

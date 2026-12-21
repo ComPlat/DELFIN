@@ -395,7 +395,7 @@ install_conda_stack() {
   local failed=0
   install_conda_tool xtb "xtb>=${XTB_MINIMUM}" xtb || failed=1
   install_conda_tool crest crest crest || failed=1
-  install_conda_tool dftb+ dftbplus dftbplus "dftb+" || failed=1
+  install_conda_tool dftb+ "$(dftbplus_spec)" dftbplus "dftb+" || failed=1
   return "${failed}"
 }
 
@@ -541,6 +541,35 @@ install_crest() {
   install_managed_or_adopt crest "${CREST_SPEC}" crest
 }
 
+# conda-forge's dftbplus 26.1 needs libmvec from glibc 2.35 without saying so
+# (no __glibc constraint), so micromamba installs it on RHEL 9 (glibc 2.34),
+# where it stops at load: "/lib64/libmvec.so.1: version `GLIBC_2.35' not
+# found". 25.1 needs GLIBC_2.29 at most. Below 2.35 the spec keeps to it; a
+# newer glibc gets the newest dftbplus as before.
+host_glibc_below() {
+  local want="$1" have
+  have="$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '{print $2}')"
+  [[ -n "${have}" ]] || return 1
+  [[ "$(printf '%s\n%s\n' "${have}" "${want}" | sort -V | head -n 1)" == "${have}" && "${have}" != "${want}" ]]
+}
+
+dftbplus_spec() {
+  if host_glibc_below 2.35; then
+    printf '%s\n' "dftbplus<26"
+  else
+    printf '%s\n' "dftbplus"
+  fi
+}
+
+# A binary the loader refuses (a library or symbol version this system lacks).
+# Its output is read first: dftb+ --version exits 1 on a good build too, and
+# under pipefail that status, not grep's, would be the pipeline's.
+binary_fails_to_load() {
+  local said
+  said="$("$1" --version 2>&1 </dev/null || true)"
+  grep -q -E 'not found \(required by|error while loading shared libraries' <<<"${said}"
+}
+
 install_dftbplus() {
   if [[ "${PREFER_SYSTEM_TOOLS}" == "1" ]]; then
     local path
@@ -550,7 +579,12 @@ install_dftbplus() {
       return
     fi
   fi
-  install_managed_or_adopt dftb+ "dftbplus" dftbplus
+  local env_dir="${MAMBA_ENV}/dftbplus"
+  if [[ -x "${env_dir}/bin/dftb+" ]] && binary_fails_to_load "${env_dir}/bin/dftb+"; then
+    log "the dftb+ in ${env_dir} does not load on this system; it is installed again as $(dftbplus_spec)"
+    rm -rf "${env_dir}"
+  fi
+  install_managed_or_adopt dftb+ "$(dftbplus_spec)" dftbplus
 }
 
 install_xtb4stda_bundle() {

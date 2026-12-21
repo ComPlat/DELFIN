@@ -193,8 +193,11 @@ def test_the_ai_installer_builds_each_environment_with_its_pin(tmp_path):
     (fake / "micromamba").write_text(
         '#!/bin/sh\n'
         'echo "micromamba $*" >> "$LOGDIR/calls.log"\n'
+        # every package asked for is recorded in conda-meta, as micromamba does
+        'metas=""; for a in "$@"; do case "$a" in -*|*/*|create|conda-forge) ;; *) metas="$metas ${a%%=*}" ;; esac; done\n'
         'prefix=""; while [ $# -gt 0 ]; do [ "$1" = "-p" ] && prefix="$2"; shift; done\n'
-        'mkdir -p "$prefix/bin"\n'
+        'mkdir -p "$prefix/bin" "$prefix/conda-meta"\n'
+        'for m in $metas; do : > "$prefix/conda-meta/$m-1.0-0.json"; done\n'
         'cat > "$prefix/bin/python" <<EOS\n'
         '#!/bin/sh\n'
         'echo "python \\$*" >> "$LOGDIR/calls.log"\n'
@@ -498,16 +501,41 @@ def test_rxembed_builds_every_frame_with_the_formula_of_the_smiles(smiles, monke
 
 @pytest.mark.parametrize("smiles", [CISPLATIN_CHARGED, ZNCL4])
 def test_molassembler_builds_every_frame_with_the_formula_of_the_smiles(smiles, monkeypatch):
+    """shapes='default' is the old build: the shape Molassembler infers, one isomer, ten conformers."""
     monkeypatch.setenv("DELFIN_MOLASSEMBLER_PYTHON", _python_with("molassembler"))
-    frames, error = eb.build_frames("molassembler", smiles)
+    frames, error = eb.build_frames("molassembler", smiles, options={"shapes": "default"})
     assert error is None, error
     assert len(frames) == 10           # one stereoisomer, ten conformers
     want = _formula_of_smiles(smiles)
     for body, n_atoms, label in frames:
         assert _formula_of_xyz(body) == want and n_atoms == sum(want.values())
         assert label.startswith("Molassembler iso0-conf")
-    again, _ = eb.build_frames("molassembler", smiles)
+    again, _ = eb.build_frames("molassembler", smiles, options={"shapes": "default"})
     assert again == frames, "Molassembler is seeded: the same build twice is the same"
+
+
+def test_molassembler_builds_every_shape_of_a_square_planar_centre(monkeypatch):
+    """The rule's default: every shape of the site count, the inferred one first -- for
+    cisplatin the square with its cis and trans isomer, which the inferred tetrahedron misses."""
+    monkeypatch.setenv("DELFIN_MOLASSEMBLER_PYTHON", _python_with("molassembler"))
+    frames, error = eb.build_frames("molassembler", CISPLATIN_CHARGED)
+    assert error is None, error
+    want = _formula_of_smiles(CISPLATIN_CHARGED)
+    shapes = collections.Counter()
+    isomers = collections.defaultdict(set)
+    for body, n_atoms, label in frames:
+        assert _formula_of_xyz(body) == want and n_atoms == sum(want.values())
+        shape, iso, _conf = label.split()[1].split("-")
+        shapes[shape] += 1
+        isomers[shape].add(iso)
+    assert list(shapes)[0] == "tetrahedron"
+    assert len(isomers["square"]) == 2          # cis and trans
+    assert len(shapes) == 4                     # every shape of size 4
+    default, _ = eb.build_frames("molassembler", CISPLATIN_CHARGED, options={"shapes": "default"})
+    assert [b for b, _n, _l in frames[:10]] == [b for b, _n, _l in default], (
+        "the inferred shape comes first and is the old build")
+    again, _ = eb.build_frames("molassembler", CISPLATIN_CHARGED)
+    assert again == frames, "every shape is seeded: the same build twice is the same"
 
 
 def test_molassembler_counts_a_meso_form_once(monkeypatch):
@@ -518,10 +546,28 @@ def test_molassembler_counts_a_meso_form_once(monkeypatch):
     assert {label.split()[1].split("-")[0] for _b, _n, label in frames} == {"iso0", "iso1", "iso2"}
 
 
-def test_molassembler_through_its_environment_refuses_a_dative_smiles(monkeypatch):
+def test_molassembler_gets_a_dative_smiles_charge_separated(monkeypatch):
+    """Its reader has no dative bond; build_frames hands it the same molecule charge-separated."""
     monkeypatch.setenv("DELFIN_MOLASSEMBLER_PYTHON", _python_with("molassembler"))
     frames, error = eb.build_frames("molassembler", CISPLATIN_DATIVE)
-    assert frames == [] and "dative" in error
+    assert error is None, error
+    want = _formula_of_smiles(CISPLATIN_CHARGED)
+    assert frames and all(_formula_of_xyz(b) == want for b, _n, _l in frames)
+
+
+@pytest.mark.parametrize("smiles", [CISPLATIN, CISPLATIN_CHARGED])
+def test_rxembed_gets_the_dative_form_and_every_polyhedron(smiles, monkeypatch):
+    """Whatever form is drawn, rxembed builds the dative form on every polyhedron of CN 4."""
+    monkeypatch.setenv("DELFIN_RXEMBED_PYTHON", _python_with("rxembed"))
+    frames, error = eb.build_frames("rxembed", smiles)
+    assert error is None, error
+    want = _formula_of_smiles(CISPLATIN)
+    assert all(_formula_of_xyz(b) == want for b, _n, _l in frames)
+    codes = {label.split()[1].split("-")[0] for _b, _n, label in frames}
+    assert len(codes) >= 2, codes
+    default, error = eb.build_frames("rxembed", smiles, options={"geometries": "default"})
+    assert error is None, error
+    assert 0 < len(default) < len(frames)
 
 
 def test_metallogen_builds_cis_and_trans_platin_with_orca(monkeypatch):

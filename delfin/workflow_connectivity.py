@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from delfin.common.control_validator import SMILES_CONVERTER_MODES
 from delfin.config import _CONTROL_KEY_ALIASES, _canonicalize_control_key
 from delfin.define import TEMPLATE
 
@@ -88,8 +89,7 @@ CONTROL_MODULES: Tuple[ControlModule, ...] = (
     ControlModule(
         name="SMILES / structure construction",
         switch="smiles_converter",
-        switch_values=("QUICK", "NORMAL", "MANTA", "ARCHITECTOR", "MOLSIMPLIFY",
-                       "MACE", "RXEMBED", "MOLASSEMBLER", "METALLOGEN"),
+        switch_values=SMILES_CONVERTER_MODES,
         entry="delfin.workflows.pipeline:normalize_input_file",
         handed="the SMILES line in input.txt (or CONTROL's SMILES key)",
         produces="start.txt -- DELFIN coordinate format, the geometry every later step reads",
@@ -108,9 +108,13 @@ CONTROL_MODULES: Tuple[ControlModule, ...] = (
         produces="the optimised geometry written back to start.txt; XTB_OPT "
                  "and XTB_preOPT select the pre-optimisation instead",
         module_path="delfin/guppy_sampling.py",
-        keys=("xTB_method", "multiplicity_global_opt", "MANTA_*", "hyperpol_xTB_preopt"),
+        keys=("xTB_method", "multiplicity_global_opt", "global_opt_method",
+              "global_opt_mlip_model", "global_opt_time_limit", "MANTA_*",
+              "hyperpol_xTB_preopt"),
         notes="an empty global_optimizer means no global optimisation, which "
-              "is what the two keys it replaced (XTB_GOAT=no, CREST=no) said.",
+              "is what the two keys it replaced (XTB_GOAT=no, CREST=no) said. "
+              "global_opt_method=mlip:<plugin> runs GOAT on an orca-mlips MLIP; "
+              "the untouched list of choices is the xTB GOAT.",
     ),
     ControlModule(
         name="IMAG (imaginary-mode elimination)",

@@ -137,64 +137,76 @@ def answer_rooms() -> tuple[Path, ...]:
     """Every directory an answer or the CLI gate state lives in, resolved.
 
     Output: the redirected module locations and the canonical
-    ``~/.delfin/<name>`` for each, de-duplicated. Never raises; a
-    location that cannot be computed is left out.
+    ``~/.delfin/<name>`` for each, de-duplicated. Never raises. A location
+    that cannot be computed is closed, not left out: the whole
+    ``~/.delfin`` (which holds every canonical room, and which no write
+    tool needs) stands in for it, and when even that cannot be computed,
+    ``/`` does -- every path is then inside a room and refused.
     """
     found: list[Path] = []
+    unknown = False
 
-    def _add(p) -> None:
+    def _add(*paths) -> None:
+        nonlocal unknown
+        for p in paths:
+            try:
+                q = Path(p).expanduser()
+                try:
+                    q = q.resolve()
+                except (OSError, RuntimeError):
+                    q = Path(os.path.abspath(q))
+            except Exception as exc:
+                unknown = _closed(exc)
+                continue
+            if q not in found:
+                found.append(q)
+
+    def _room(get) -> None:
+        nonlocal unknown
         try:
-            q = Path(p).expanduser().resolve()
-        except Exception:
-            return
-        if q not in found:
-            found.append(q)
+            _add(*get())
+        except Exception as exc:
+            unknown = _closed(exc)
 
-    try:
-        from . import file_confirm as _fc
-        _add(_fc.requests_dir())
-    except Exception:
-        pass
-    try:
-        from . import terminal_confirm as _tc
-        _add(_tc._PENDING_DIR)
-    except Exception:
-        pass
-    try:
-        from . import cli_gate as _cg
-        _add(_cg.state_dir())
-    except Exception:
-        pass
-    try:
-        # Not an answer room but a code room: the deny globs and the cages
-        # keep it unreadable; here it is kept unwritable too.
-        from . import approval_code as _ac
-        _add(_ac.codes_dir())
-    except Exception:
-        pass
-    try:
-        home = Path.home()
-        for name in _ROOM_NAMES:
-            _add(home / ".delfin" / name)
-    except Exception:
-        pass
-    try:
-        # The lab directory: approvals, the manifest pin, locks and e-stop
-        # state. The kernel writes it in-process; no write tool may.
-        from delfin.lab.store import lab_dir as _lab_dir
-        _add(_lab_dir())
-        _add(Path.home() / ".delfin" / "lab")
-    except Exception:
-        pass
-    try:
-        # The agent service (delfin-agent tui): a window answers a session's
-        # approvals through its socket, found by its run files.
-        from .service import rundir as _rd
-        _add(_rd.runtime_dir())
-        _add(_rd.run_file().parent)
-    except Exception:
-        pass
+    from importlib import import_module
+
+    def _mod(name: str):
+        return import_module(f"{__package__}.{name}")
+
+    _room(lambda: [_mod("file_confirm").requests_dir()])
+    _room(lambda: [_mod("terminal_confirm")._PENDING_DIR])
+    _room(lambda: [_mod("cli_gate").state_dir()])
+    # Not an answer room but a code room: the deny globs and the cages
+    # keep it unreadable; here it is kept unwritable too.
+    _room(lambda: [_mod("approval_code").codes_dir()])
+    _room(lambda: [Path.home() / ".delfin" / n for n in _ROOM_NAMES])
+    # The lab directory: approvals, the manifest pin, locks and e-stop
+    # state. The kernel writes it in-process; no write tool may.
+    _room(lambda: [Path.home() / ".delfin" / "lab"])
+    _room(lambda: [import_module("delfin.lab.store").lab_dir()])
+    # The agent service (delfin-agent tui): a window answers a session's
+    # approvals through its socket, found by its run files.
+    _room(lambda: [_mod("service.rundir").runtime_dir(),
+                   _mod("service.rundir").run_file().parent])
+    if unknown:
+        try:
+            stand_in = Path.home() / ".delfin"
+        except Exception:
+            stand_in = Path("/")
+        if stand_in not in found:
+            found.append(stand_in)
     return tuple(found)
+
+
+def _closed(exc: BaseException) -> bool:
+    """A room location that raised: recorded, and the caller closes."""
+    try:
+        from .security_events import record
+        record("answer_room_unknown", "approval", type(exc).__name__,
+               blocked=True)
+    except Exception:  # best-effort: the room is closed either way
+        pass
+    return True
 
 
 def is_answer_room_path(path, base=None) -> bool:
@@ -204,8 +216,8 @@ def is_answer_room_path(path, base=None) -> bool:
     against *base*. Both the path as written and its resolved form are
     compared, so a symlink inside the workspace that points into a room
     is caught, and so is a room reached through a symlinked parent.
-    Unresolvable input fails closed only when its written form is inside
-    a room.
+    Unresolvable input fails closed when its written form is inside a
+    room; input that cannot be made a path at all fails closed.
     """
     try:
         p = Path(str(path)).expanduser()
@@ -217,7 +229,9 @@ def is_answer_room_path(path, base=None) -> bool:
         except Exception:
             pass
     except Exception:
-        return False
+        # A path that cannot even be built is not shown to be outside
+        # every room: refused, like a room that cannot be located.
+        return True
     for room in answer_rooms():
         for f in forms:
             if f == room or room in f.parents:
@@ -290,11 +304,14 @@ def answer_command(cmd: str) -> Optional[str]:
 _OPS_ACTS = frozenset({"send", "escalate", "pause"})
 #: The top-level subcommands that decide over another session.
 _TOP_ACTS = frozenset({"pause", "resume"})
-_OPERATOR_MODULE_RE = re.compile(r"\b(?:ops_interface|session_pause)\b")
-_OPERATOR_CALL_RE = re.compile(r"\b(?:send|escalate|pause|resume)\s*\(")
+_OPERATOR_MODULE_RE = re.compile(
+    r"\b(?:ops_interface|session_pause|audit_restart)\b")
+_OPERATOR_CALL_RE = re.compile(
+    r"\b(?:send|escalate|pause|resume|restart|cmd_restart)\s*\(")
 _CLI_MODULE_RE = re.compile(r"\bdelfin\.agent\.cli\b|\bdelfin\.agent\s+import\s+cli\b")
 _CLI_ACT_RE = re.compile(
-    r"\bops\b\W{0,8}(?:send|escalate|pause)\b|\bmain\s*\(\s*\[\W*(?:pause|resume)\b")
+    r"\bops\b\W{0,8}(?:send|escalate|pause)\b|\bmain\s*\(\s*\[\W*(?:pause|resume)\b"
+    r"|\baudit\b\W{0,8}restart\b")
 
 
 def _agent_args(words: list) -> Optional[list]:
@@ -345,6 +362,12 @@ def _acting_subcommand(args: list, xargs: bool) -> str:
             (len(rest) > 1 and rest[1] == "accept") or (len(rest) == 1
                                                         and xargs)):
         return "delfin-agent mcp-pins accept"
+    # Restarting the audit chain is the person's act (audit_restart): the
+    # agent-session marker can be unset on the command line, this cannot.
+    if rest[0] == "audit" and (
+            (len(rest) > 1 and rest[1] == "restart") or (len(rest) == 1
+                                                         and xargs)):
+        return "delfin-agent audit restart"
     return ""
 
 

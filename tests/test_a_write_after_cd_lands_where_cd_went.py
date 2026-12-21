@@ -31,7 +31,10 @@ W = A._bash_write_targets
 class TestTheScanner:
     def test_a_redirect_after_cd(self):
         assert W("cd /x && printf y > f") == ["/x/f"]
-        assert W("cd /x; echo y > f") == ["/x/f"]
+        # After ";" the write runs even when the cd failed, and /x does not
+        # exist here, so the place is unknown rather than /x.
+        from delfin.agent.shell_reach import UNRESOLVED_DIR
+        assert W("cd /x; echo y > f") == [str(UNRESOLVED_DIR / "f")]
 
     def test_a_copy_after_cd(self):
         assert W("cd /x && cp a b") == ["/x/b"]

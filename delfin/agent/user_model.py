@@ -43,6 +43,12 @@ from pathlib import Path
 from typing import Any
 
 from . import state_file as _state_file
+from . import state_paths as _state_paths
+# The refusal a store write raises when the value cannot be certified free of
+# credentials. Re-exported because it is this module's callers -- the panel,
+# the remember tool, the typed-message hook -- that have to answer for it, and
+# they import this module, not ``state_paths``.
+from .state_paths import SecretsUnscannable
 
 # The five fields of the user model. Order matters where a message could
 # plausibly match more than one: correction > role > expertise > working
@@ -82,9 +88,19 @@ _FRAME = ("(What the user said about themselves in earlier sessions. It "
 
 
 def _default_path() -> Path:
-    """This user's own store, resolved when asked (HOME may differ per
-    process, and a test must never reach the real file)."""
-    return Path.home() / ".delfin" / "user_model.json"
+    """This user's own store, resolved when asked.
+
+    Through ``state_paths.state_root()``, the one function that decides where
+    DELFIN's state lives, so ``DELFIN_STATE`` moves it with every other store
+    (measured on the base: it did not, and a run with the variable set still
+    wrote the real home). Resolved per call rather than at import, so a
+    redirected home, a test's own directory and a second HOME in this process
+    all move it. Registered in ``state_paths.USER_STATE_RESOLVERS`` under
+    this name, which is how the suite and a benchmark attempt point it at
+    their own copy.
+    """
+    from .state_paths import state_root
+    return state_root() / "user_model.json"
 
 
 def enabled() -> bool:
@@ -492,11 +508,30 @@ class UserModel:
 
     # -- write -------------------------------------------------------------------
 
-    def _persist(self, fields: dict[str, list[dict[str, Any]]]) -> None:
-        self._cache = {"schema": 1, "fields": fields}
+    def _persist(self, fields: dict[str, list[dict[str, Any]]]) -> dict:
+        """Write the fields; return the stored (redacted) ones.
+
+        Scrubbed on the way to the file, not on the way from the keyboard: a
+        credential can arrive inside a message that is also a fact about the
+        person ("I am a chemist and my key is ..."), and the entry is re-read
+        into every later prompt. Measured on the base with an isolated store:
+        the token was in the JSON.
+
+        This is the store's SINGLE write point, so every writer meets the
+        gate -- a new entry, one carried over from an older file, one
+        somebody edited into the JSON by hand -- and the cache and the return
+        value are the scrubbed form too. A caller that compares against what
+        it gets back must see what the file holds, not what was typed: on the
+        base the two differed, so a re-said fact appended a second copy of
+        its own redacted form.
+        """
+        from .state_paths import without_secrets_in
+        scrubbed = without_secrets_in(fields)
+        self._cache = {"schema": 1, "fields": scrubbed}
         _state_file.write_json_atomic(self._path,
-                                      {"schema": 1, "fields": fields},
+                                      {"schema": 1, "fields": scrubbed},
                                       mode=0o600)
+        return scrubbed
 
     def update_from_user_message(
         self,
@@ -524,11 +559,15 @@ class UserModel:
         model, moved = self._read_for_update()
         fields = model["fields"]
         # Said again is not a second fact: the entry moves to the newest
-        # place and keeps one line.
+        # place and keeps one line. The comparison is on the SCRUBBED value
+        # -- what the store actually holds -- so repeating a token-bearing
+        # sentence renews the entry instead of appending a second copy of
+        # its own redacted form.
+        value = _state_paths.without_secrets_in(body)
         bucket = [e for e in fields[field]
-                  if e.get("value", "").casefold() != body.casefold()]
+                  if e.get("value", "").casefold() != value.casefold()]
         bucket.append({
-            "value": body,
+            "value": value,
             "source_role": "user",
             "source_message": (_one_line(source_message)
                                or body)[:MAX_ENTRY_CHARS],
@@ -536,7 +575,7 @@ class UserModel:
             or time.strftime("%Y-%m-%d", time.localtime()),
         })
         fields[field] = bucket[-MAX_ENTRIES_PER_FIELD:]
-        self._persist(fields)
+        stored = self._persist(fields)
         if moved is not None:
             # The new entry IS stored; what could not be carried over is
             # whatever the damaged file held. Raised after the write so the
@@ -547,7 +586,7 @@ class UserModel:
                 f"the user model could not be read and was moved to "
                 f"{moved.name}; the new fact was stored, and any fact that "
                 "file held is in it and is no longer in use")
-        return {f: list(v) for f, v in fields.items()}
+        return {f: list(v) for f, v in stored.items()}
 
     def forget(self, field: str, index: int) -> bool:
         """Remove one entry; True when removed (from the persisted model).

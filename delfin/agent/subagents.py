@@ -72,6 +72,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from .state_paths import state_root
+from .stream_contract import checked_events
 from typing import Any, Optional, TYPE_CHECKING
 
 from . import german as _de
@@ -85,6 +86,66 @@ from .structured_output import (
     extract_json_object,
     schema_instruction as _schema_instruction,
     validate_json_schema,
+)
+
+# Delegate-report evidence and claim scanning moved to ``subagent_evidence``
+# -- the same move, on the same pattern, that ``structured_output`` above
+# records: re-imported under their old names so existing import paths and
+# monkeypatches stay valid. Only the three public names (``ReportClaim`` and
+# the scanners) are in ``__all__``; the rest were private before and still are.
+#
+# Three things deliberately did NOT move:
+#   * collect_report_evidence and verify_subagent_report: the tests patch them
+#     on THIS module, and a patch only bites where the caller looks the name
+#     up -- so the callers stay here with them.
+#   * _paths_in_grep_hits: it imports api_client._paths_in_grep_output inside
+#     the function because api_client imports this module. Moving it would give
+#     the new module an api_client import and a cycle.
+from .subagent_evidence import (  # noqa: F401
+    _VERIFY_MAX_TEXT,
+    _VERIFY_MAX_PER_KIND,
+    _VERIFY_MAX_UNSUPPORTED,
+    _VERIFY_MAX_SUPPORTED,
+    _VERIFY_MAX_NOTICE_ITEMS,
+    _VERIFY_CLAIM_CHARS,
+    _VERIFY_MAX_OUTPUT_CHARS,
+    _VERIFY_MAX_CALLS,
+    _VERIFY_LIMITS_NOTE,
+    _WRITE_TOOL_NAMES,
+    _READ_TOOL_NAMES,
+    _TEST_TOOL_NAMES,
+    _PATH_INPUT_KEYS,
+    _PATH_TOKEN_RE,
+    _BASH_WRITE_RE,
+    _EPHEMERAL_SINK_RE,
+    _writes_anything,
+    _TEST_FAILURE_RE,
+    _output_shows_failures,
+    _readable_output,
+    _FAILED_READ_MARKERS,
+    _output_saw_content,
+    _TEST_CLAIM_PATTERNS,
+    _COMPLETION_FAMILIES,
+    _FIRST_PERSON_RE,
+    _BULLET_PREFIX,
+    ReportClaim,
+    _vg,
+    _scrubbed,
+    _hedged,
+    _sentence_of,
+    _line_of,
+    _is_agentive,
+    _norm_tool_name,
+    _tool_args,
+    _declared_paths,
+    _paths_from_call,
+    scan_report_test_claims,
+    scan_report_completion_claims,
+    _report_text,
+    _unwritten_citation,
+    _did_work,
+    _inspected,
+    _verification_notice,
 )
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -537,11 +598,11 @@ def _stream_text_only(sub_client, messages: list[dict], system_prompt: str,
     in_tok = out_tok = 0
     err = ""
     try:
-        for event in sub_client.stream_message(
+        for event in checked_events(sub_client.stream_message(
             messages=messages,
             system=system_prompt,
             max_tokens=max_output_tokens,
-        ):
+        )):
             if time.monotonic() > deadline:
                 err = "wall-clock budget exhausted during schema correction"
                 break
@@ -3116,7 +3177,7 @@ _EXTRA_PROTECTED_PREFIXES: tuple[str, ...] = (
 # Kept for the name check below and for callers that read it; the write
 # scope is decided by _protected_write_prefixes().
 _PROTECTED_GLOB_PREFIXES: tuple[str, ...] = (
-    "delfin/agent/api_client",
+    "delfin/agent/api_client", "delfin/agent/shell_sandbox",
     "delfin/agent/engine",
     "delfin/agent/sandbox",
     "delfin/agent/permission_rules",
@@ -4723,12 +4784,9 @@ def run_subagent(
             except (TypeError, ValueError):
                 pass
 
-        for event in sub_client.stream_message(
-            messages=messages,
-            system=system_prompt,
-            max_tokens=max_output_tokens,
-            **_sub_kwargs,
-        ):
+        for event in checked_events(sub_client.stream_message(
+            messages=messages, system=system_prompt,
+            max_tokens=max_output_tokens, **_sub_kwargs)):
             if time.monotonic() - t0 > max_wall_s:
                 truncated = True
                 error = f"wall-clock budget exhausted ({max_wall_s:.0f}s)"

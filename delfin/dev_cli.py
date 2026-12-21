@@ -13,6 +13,12 @@ Subcommand groups:
 - ``imports`` -- the import-time module graph of ``delfin/``, its cycles
   and the cycle ratchet they are pinned against, delegated to
   :mod:`delfin.agent.import_map_cli`.
+- ``dup`` -- the duplication census, printed or re-recorded, delegated to
+  :mod:`delfin.agent.dup_census`. Deliberately NOT a RATCHET-MAINTENANCE
+  shortcut: ``--write`` re-records the fixture, which is how a merge
+  legitimately lowers the number, and the same act is what would erase a new
+  duplicate from the record; ``--write`` therefore refuses to raise it (see
+  ``tests/test_the_dup_command_is_the_door_beside_the_ratchet.py``).
 - ``sprawl`` -- the worktrees and branches one checkout leaves behind, and
   a plan of what is safe to remove, delegated to
   :mod:`delfin.agent.sprawl`. Report only unless a person passes
@@ -53,6 +59,11 @@ def main(argv: list[str] | None = None) -> int:
         "(see delfin-dev imports --help)",
     )
     sub.add_parser(
+        "dup", add_help=False,     # `delfin-dev dup --help` is dup_census's own
+        help="duplication census: clone clusters, same-purpose families "
+        "and provider forks (see delfin-dev dup --help)",
+    )
+    sub.add_parser(
         "sprawl", add_help=False,     # `delfin-dev sprawl --help` is sprawl's own
         help="read-only report of this repository's worktrees and branches, "
         "and a plan of what is safe to remove (see delfin-dev sprawl --help)",
@@ -74,6 +85,10 @@ def main(argv: list[str] | None = None) -> int:
         from delfin.agent.import_map_cli import main as imports_main
 
         return imports_main(rest)
+    if args.group == "dup":
+        from delfin.agent.dup_census import main as dup_main
+
+        return dup_main(rest)
     if args.group == "sprawl":
         from delfin.agent import sprawl
 

@@ -87,7 +87,7 @@ def test_a_shell_command_offers_the_patterns_the_terminal_offers(tmp_path):
     with WorkerClient(tmp_path, "--permission-mode", "default") as w:
         asked, at = _ask(w, "run the bash tests")
         keys = [o["key"] for o in asked["options"]]
-        assert keys[:3] == ["y", "n", "A"] and "a" in keys
+        assert keys[:4] == ["y", "n", "s", "A"] and "a" in keys
         assert asked["flags"]["shell"] is True
         w.request("permission.reply", {"requestId": asked["requestId"], "choice": "y"})
         w.wait_for("turn.ended", after=at)

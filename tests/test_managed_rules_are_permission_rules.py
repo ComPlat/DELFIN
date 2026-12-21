@@ -35,6 +35,7 @@ import pytest
 
 from delfin import user_settings as US
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 from delfin.agent import managed_policy as MP
 from delfin.agent import permission_rules as PR
 from delfin.agent import security_events
@@ -316,8 +317,8 @@ def _cage(monkeypatch):
     monkeypatch.setattr(A, "_caged_command_may_run_unasked", _REAL_CAGED)
     monkeypatch.setattr(A, "_bash_isolation_decision",
                         lambda perms, mode=None: ("bwrap", "auto"))
-    monkeypatch.setattr(A, "_process_cage_enabled", lambda: True)
-    monkeypatch.setattr(A, "_landlock_functional", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_process_cage_enabled", lambda: True)
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: True)
 
 
 def _gate(env, cmd, attended):

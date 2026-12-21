@@ -40,6 +40,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+from . import page_text as _page_text
+from . import search_backends as _backends
 from dataclasses import dataclass
 
 # Browser-shaped, and still says who is calling. The shape is the part that
@@ -402,7 +405,30 @@ class _GuardedRedirectHandler(urllib.request.HTTPRedirectHandler):
         if err is not None:
             raise urllib.error.HTTPError(
                 newurl, code, f"blocked redirect target: {err}", headers, fp)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and _origin_of(newurl) != _origin_of(req.full_url):
+            # urllib copies every request header onto the redirect; a search
+            # engine's key (Authorization, X-Subscription-Token, ...) must
+            # not reach another host, nor its own host over plain http. Only
+            # the plain request headers go on.
+            for name in list(new.headers):
+                if name.lower() not in _HEADERS_KEPT_ACROSS_HOSTS:
+                    del new.headers[name]
+        return new
+
+
+#: The request headers a redirect to another host or scheme keeps: none
+#: carries a key.
+_HEADERS_KEPT_ACROSS_HOSTS = frozenset({"user-agent", "accept", "accept-language"})
+
+
+def _origin_of(url: str) -> tuple[str, str]:
+    """``(scheme, host)`` of *url*, in the form two of them are compared in."""
+    try:
+        parsed = urllib.parse.urlparse(url)
+        return parsed.scheme.lower(), (parsed.hostname or "").rstrip(".").lower()
+    except ValueError:
+        return "", ""
 
 
 def _ip_refusal(ip_str: str, host: str) -> str | None:
@@ -514,6 +540,8 @@ def _fetch_bytes(url: str, timeout_s: int,
     with _guarded_opener().open(req, timeout=timeout_s) as resp:
         ctype = resp.headers.get("Content-Type", "")
         body = resp.read(_MAX_BYTES + 1)
+        if len(body) > _MAX_BYTES and _page_text.is_pdf(ctype, body):
+            body += resp.read(_page_text.PDF_MAX_BYTES - len(body) + 1)
         status = int(getattr(resp, "status", 0) or getattr(resp, "code", 0) or 0)
     if want_status:
         return body, ctype, status
@@ -648,6 +676,13 @@ def _from_section(body: bytes, fragment: str) -> tuple[bytes, bool | None]:
     return text[at:].encode("utf-8", errors="replace"), True
 
 
+#: Content types that are text although they do not start with ``text/``:
+#: JSON and XML, with their ``+json``/``+xml`` profiles. Refusing them sent
+#: an agent asking PubChem's REST API (``application/json``) through a
+#: third-party reader proxy for every value (2026-12-09).
+_STRUCTURED_TEXT = re.compile(
+    r"^application/(?:json|xml|x-ndjson|[\w.-]+\+(?:json|xml))(?:\s*;|\s*$)")
+
 def web_fetch(url: str, *, timeout_s: int = _DEFAULT_TIMEOUT_S) -> dict:
     """Download a URL, return text + metadata.
 
@@ -662,6 +697,8 @@ def web_fetch(url: str, *, timeout_s: int = _DEFAULT_TIMEOUT_S) -> dict:
     section the link named. ``section`` reports whether the anchor was
     found: ``True``, ``False`` (the page has no such anchor, so the whole
     page is read as before), or ``None`` when the URL had no anchor.
+
+    A PDF is read to text (``page_text``).
     """
     err = _check_url(url)
     if err:
@@ -675,6 +712,8 @@ def web_fetch(url: str, *, timeout_s: int = _DEFAULT_TIMEOUT_S) -> dict:
     except Exception as exc:
         return {"error": f"fetch failed: {exc}", "url": url}
 
+    if _page_text.is_pdf(ctype, body):
+        return _page_text.pdf_result(url, body, ctype)
     truncated = len(body) > _MAX_BYTES
     if truncated:
         body = body[:_MAX_BYTES]
@@ -689,7 +728,7 @@ def web_fetch(url: str, *, timeout_s: int = _DEFAULT_TIMEOUT_S) -> dict:
         if fragment:
             body, section = _from_section(body, fragment)
         text = _html_to_text(body)
-    elif ctype_lower.startswith("text/"):
+    elif ctype_lower.startswith("text/") or _STRUCTURED_TEXT.search(ctype_lower):
         fragment = urllib.parse.urlparse(url).fragment
         if fragment:
             body, section = _from_section(body, fragment)
@@ -698,26 +737,18 @@ def web_fetch(url: str, *, timeout_s: int = _DEFAULT_TIMEOUT_S) -> dict:
         return {
             "error": (
                 f"unsupported content type {ctype!r}; web_fetch returns "
-                "plain text only (HTML, text/*). PDFs / binaries must "
-                "be fetched via bash + downloaded to a local file."
+                "text only (HTML, text/*, JSON, XML, PDF). Another "
+                "binary is not read here; for compound data and DOIs "
+                "verify_source asks PubChem and Crossref directly."
             ),
             "url": url,
             "content_type": ctype,
         }
-    if len(text) > 50_000:
-        text = text[:50_000]
-        truncated = True
-    out = {
-        "url": url,
-        "status": "ok",
-        "content_type": ctype,
-        "text": text,
-        "truncated": truncated,
-        "bytes": fetched_bytes,
-    }
+    out = {"url": url, "status": "ok", "content_type": ctype, "text": text,
+           "truncated": truncated, "bytes": fetched_bytes}
     if section is not None:
         out["section"] = section
-    return out
+    return _page_text.capped(out)
 
 
 # ---------------------------------------------------------------------------
@@ -793,11 +824,20 @@ def _within_one_time_limit(search):
     return run
 
 
-def _openalex_search(query: str, max_results: int, timeout_s: int) -> list[dict]:
+def _openalex_search(query: str, max_results: int, timeout_s: int,
+                     accounting: dict | None = None) -> list[dict] | None:
     """Scholarly works from OpenAlex (key optional; mailto only if configured).
 
-    Returns [{title, url, snippet, source}] or [] on any failure -- a
+    Returns [{title, url, snippet, date, source}] or [] on any failure -- a
     fallback that raises is no fallback.
+
+    The exception is RETURNED as ``None`` when *accounting* is given, and the
+    failure is named in it. Before this, ``except Exception: return []`` made a
+    source that could not be reached the same answer as one that found
+    nothing, and the model was told "the literature has nothing" when OpenAlex
+    had not been read at all. ``None`` is the in-band signal ``_index_source``
+    turns into a named failure; the cheap paths of the fallback chain (a spent
+    time limit) keep answering ``[]`` because those are decisions, not faults.
     """
     try:
         params = {
@@ -819,7 +859,11 @@ def _openalex_search(query: str, max_results: int, timeout_s: int) -> list[dict]
             return []
         body = _fetch_bytes(url, t)[0]
         data = json.loads(body.decode("utf-8", errors="replace"))
-    except Exception:  # best-effort: one index in a chain whose caller reports its sources
+    except Exception as exc:  # best-effort: one index in a chain whose caller reports its sources
+        if accounting is not None:
+            accounting.setdefault("sources_failed", {})["openalex"] = (
+                _failure_kind(exc))
+            return None
         return []
     hits: list[dict] = []
     for w in (data.get("results") or []):
@@ -836,18 +880,29 @@ def _openalex_search(query: str, max_results: int, timeout_s: int) -> list[dict]
                    for a in (w.get("authorships") or [])[:3]]
         authors = [a for a in authors if a]
         snippet = ", ".join(x for x in (", ".join(authors), venue, str(year)) if x)
-        hits.append({"title": title, "url": link, "snippet": snippet[:300],
-                     "source": "openalex"})
+        hit = {"title": title, "url": link, "snippet": snippet[:300],
+               "source": "openalex"}
+        # The year as its own field, not only as prose inside the snippet: a
+        # model quoting a work must be able to tell a 2018 paper from a 2024
+        # one without parsing a citation line. Absent when OpenAlex states
+        # none -- a filled-in "unknown" would be an invention.
+        if str(year).strip():
+            hit["date"] = str(year).strip()
+        hits.append(hit)
     return hits
 
 
 def _wikipedia_fulltext(query: str, lang: str, max_results: int,
-                        timeout_s: int) -> list[dict]:
+                        timeout_s: int,
+                        accounting: dict | None = None) -> list[dict] | None:
     """Articles whose TEXT matches, from one Wikipedia's search API.
 
     The opensearch below matches title prefixes only: "Chemotion ELN" finds
     nothing there, while the full-text search finds the article that lists
-    Chemotion (measured from the Pi, 2026-12-04)."""
+    Chemotion (measured from the Pi, 2026-12-04).
+
+    Returns ``None`` on failure when *accounting* is given (the failure named
+    in it), [] when the answer was simply empty."""
     try:
         url = f"https://{lang}.wikipedia.org/w/api.php?" + urllib.parse.urlencode({
             "action": "query", "list": "search", "srsearch": query,
@@ -858,7 +913,11 @@ def _wikipedia_fulltext(query: str, lang: str, max_results: int,
             return []
         body = _fetch_bytes(url, t)[0]
         found = json.loads(body.decode("utf-8", errors="replace"))["query"]["search"]
-    except Exception:  # best-effort: one source of the same chain
+    except Exception as exc:  # best-effort: one source of the same chain
+        if accounting is not None:
+            accounting.setdefault("sources_failed", {})["wikipedia"] = (
+                _failure_kind(exc))
+            return None
         return []
     hits: list[dict] = []
     for item in found if isinstance(found, list) else []:
@@ -874,14 +933,27 @@ def _wikipedia_fulltext(query: str, lang: str, max_results: int,
     return hits
 
 
-def _wikipedia_search(query: str, max_results: int, timeout_s: int) -> list[dict]:
+def _wikipedia_search(query: str, max_results: int, timeout_s: int,
+                      accounting: dict | None = None) -> list[dict] | None:
     """Wikipedia articles for *query* (no key): full text in the English
-    and the German Wikipedia, then title prefixes."""
+    and the German Wikipedia, then title prefixes.
+
+    ``None`` when every lookup failed and *accounting* was given."""
+    failed = False
     for lang in ("en", "de"):
-        hits = _wikipedia_fulltext(query, lang, max_results, timeout_s)
+        hits = _wikipedia_fulltext(query, lang, max_results, timeout_s, accounting)
+        if hits is None:
+            failed = True
+            continue
         if hits:
             return hits
-    return _wikipedia_titles(query, max_results, timeout_s)
+    # The title lookup is the last resort and always asked: a failed full-text
+    # search must not hide it. Only when it found nothing too is the failure
+    # of the full-text lookups the answer.
+    titles = _wikipedia_titles(query, max_results, timeout_s)
+    if failed and not titles and accounting is not None:
+        return None
+    return titles
 
 
 #: Words a narrowed query leaves out: they find everything or nothing.
@@ -986,10 +1058,9 @@ _RESET_ATTEMPTS = 3
 # DuckDuckGo's HTML endpoint is scraped and challenged; OpenAlex and
 # Wikipedia are indexes, not the web. With a key the agent searches the way
 # an assistant with a search API does. Keys come from the credential store
-# (env var or ~/.delfin credential file): GOOGLE_CSE_API_KEY + GOOGLE_CSE_CX
-# for Google's Custom Search JSON API, BRAVE_SEARCH_API_KEY for Brave
-# Search. Absent keys cost nothing; a failing keyed engine falls through to
-# the keyless chain and is named in the error.
+# (env var or ~/.delfin credential file) and the engines from the settings;
+# ``search_backends`` holds them all. Absent keys cost nothing; a failing
+# engine falls through to the keyless chain and is named in the error.
 
 def _credential(name: str) -> str:
     try:
@@ -999,66 +1070,15 @@ def _credential(name: str) -> str:
         return ""
 
 
-def _google_cse_search(query: str, max_results: int, timeout_s: int) -> list[dict]:
-    key, cx = _credential("GOOGLE_CSE_API_KEY"), _credential("GOOGLE_CSE_CX")
-    if not key or not cx:
-        return []
-    url = ("https://www.googleapis.com/customsearch/v1?"
-           + urllib.parse.urlencode({"key": key, "cx": cx, "q": query,
-                                     "num": max(1, min(int(max_results), 10))}))
-    body, _ctype = _fetch_bytes(url, timeout_s)[:2]
-    data = json.loads(body.decode("utf-8", errors="replace"))
-    hits = []
-    for item in data.get("items") or []:
-        link = str(item.get("link") or "")
-        if link.startswith(("http://", "https://")):
-            hits.append({"title": str(item.get("title") or "").strip(),
-                         "url": link,
-                         "snippet": str(item.get("snippet") or "").strip()[:300],
-                         "index": "google"})
-    return hits[:max_results]
-
-
-def _brave_search(query: str, max_results: int, timeout_s: int) -> list[dict]:
-    key = _credential("BRAVE_SEARCH_API_KEY")
-    if not key:
-        return []
-    url = ("https://api.search.brave.com/res/v1/web/search?"
-           + urllib.parse.urlencode({"q": query, "count": max(1, min(int(max_results), 20))}))
-    body, _ctype = _fetch_bytes(url, timeout_s, headers={
-        "Accept": "application/json", "X-Subscription-Token": key})[:2]
-    data = json.loads(body.decode("utf-8", errors="replace"))
-    hits = []
-    for item in ((data.get("web") or {}).get("results") or []):
-        link = str(item.get("url") or "")
-        if link.startswith(("http://", "https://")):
-            hits.append({"title": str(item.get("title") or "").strip(),
-                         "url": link,
-                         "snippet": str(item.get("description") or "").strip()[:300],
-                         "index": "brave"})
-    return hits[:max_results]
-
-
-_KEYED_ENGINES = (("google", _google_cse_search), ("brave", _brave_search))
+#: The engines a person set up, in the order ``auto`` tries them: Tavily,
+#: Google, Brave, SearXNG, DDGS (``search_backends``, the Settings tab's
+#: "Web search" section). Each is ``(query, max_results, timeout_s) -> hits``.
+_KEYED_ENGINES = tuple(_backends.ENGINES.items())
 
 
 def keyed_engines_configured() -> list[str]:
-    """Which keyed engines have a key here, by name.
-
-    Restored in the combined tree. Two branches judged this name on the
-    same day and both were right on their own branch: one measured it
-    unreached and deleted it as test-only, the other mounted it in
-    ``_keyed_search`` below. Together the deletion loses -- a production
-    caller exists now, so the name is reached and removing it removes
-    something that is used. Caught by the F821 check over the merged
-    tree, which is the only place the contradiction is visible.
-    """
-    out = []
-    if _credential("GOOGLE_CSE_API_KEY") and _credential("GOOGLE_CSE_CX"):
-        out.append("google")
-    if _credential("BRAVE_SEARCH_API_KEY"):
-        out.append("brave")
-    return out
+    """Which engines are set up and chosen here, by name, in order."""
+    return _backends.configured()
 
 
 def _keyed_search(query: str, max_results: int, timeout_s: int) -> tuple[list[dict], str, str]:
@@ -1158,12 +1178,55 @@ def _declared_fetch(url: str, timeout_s: float, sources=None):
         REDIRECT_GATE.reset(token)
 
 
+def _failure_kind(exc: BaseException) -> str:
+    """The kind of a failed request, from the ONE definition of it.
+
+    ``search_sources._failure_kind`` already decides what may be said
+    about a failure -- the kind, never the message, which can carry a
+    host or a path. This module reports failures too, so it reuses that
+    rule instead of writing a second, weaker one.
+    """
+    from . import search_sources as _ss
+    return _ss._failure_kind(exc)
+
+
+def _index_source(name: str, accounting: dict, ask):
+    """Ask one index, naming it in *accounting* whether it answered or failed.
+
+    A source that was started is in ``sources_asked``; one that raised -- or
+    answered ``None``, which is how the indexes here say "I could not be read"
+    when they are given the accounting -- is in ``sources_failed`` under its
+    own name and by KIND, never by echoing the exception, whose text can carry
+    a host or a path. The failure is then an empty hit list, so the chain
+    continues as it always has.
+    """
+    accounting.setdefault("sources_asked", []).append(name)
+    try:
+        found = ask()
+    except Exception as exc:
+        accounting.setdefault("sources_failed", {})[name] = _failure_kind(exc)
+        return []
+    if found is None:
+        # The reader already named the kind it saw; record the name here so a
+        # reader that returned None without a reason still reads as failed.
+        accounting.setdefault("sources_failed", {}).setdefault(
+            name, "no answer")
+        return []
+    return found
+
+
 def _gather_and_rank(query: str, max_results: int, timeout_s: int):
     """Every keyless source for the whole *query* at once: the ones of
     ``search_sources`` and the two indexes. Returns (ranked hits, the kinds
-    of source joined by "+", (papers, articles)). When the new sources found
-    nothing, the hits are [] and the two indexes' own answers come back for
-    the step that has always handled them (their order and their narrowing).
+    of source joined by "+", (papers, articles), the accounting). When the new
+    sources found nothing, the hits are [] and the two indexes' own answers
+    come back for the step that has always handled them (their order and their
+    narrowing).
+
+    The accounting is ``sources_asked`` (every source started) and
+    ``sources_failed`` ({source: kind}); it is what ``web_search`` reports, so
+    a source that could not be reached is named instead of reading as "the
+    literature has nothing".
 
     DELFIN's own documentation is added here, read from the local checkout:
     a question about DELFIN's CONTROL keys or OCCUPIER must not need a
@@ -1184,26 +1247,39 @@ def _gather_and_rank(query: str, max_results: int, timeout_s: int):
     # that received a compound name and a batch number whole (2026-12-06).
     # The local documentation above is read from disk and is not narrowed.
     public = _ss.public_query(query)
-    extra = {"openalex": lambda t: _openalex_search(public, max_results, timeout_s),
+    # What the sources say about themselves is collected here, because this is
+    # where every source is started: a source that raised and one that found
+    # nothing are the same empty list otherwise.
+    accounting: dict = {}
+    extra = {"openalex": lambda t: _index_source(
+                 "openalex", accounting,
+                 lambda: _openalex_search(public, max_results, timeout_s,
+                                          accounting)),
              "wikipedia": lambda t: [{**h, "source": "wikipedia"} for h in
-                                     _wikipedia_search(public, max_results, timeout_s)]}
+                                     _index_source(
+                                         "wikipedia", accounting,
+                                         lambda: _wikipedia_search(
+                                             public, max_results, timeout_s,
+                                             accounting))]}
     found = _ss.gather(query, fetch, lambda: _request_timeout(timeout_s),
-                       max_results, extra=extra, always=always)
+                       max_results, extra=extra, always=always,
+                       metadata=accounting)
     papers = found.pop("openalex", [])
     articles = found.pop("wikipedia", [])
     pool = [h for hits in found.values() for h in hits]
     if not pool:
-        return [], "", (papers, articles)
+        return [], "", (papers, articles), accounting
     ranked = _ss.rank(query, pool + articles + papers, max_results)
     kinds: list[str] = []
     for h in ranked:
         k = str(h.get("source", "")).split(":", 1)[0]
         if k and k not in kinds:
             kinds.append(k)
-    return ranked, "+".join(kinds), (papers, articles)
+    return ranked, "+".join(kinds), (papers, articles), accounting
 
 
-def _manual_hits(query: str, timeout_s: int) -> list[dict]:
+def _manual_hits(query: str, timeout_s: int,
+                 accounting: dict | None = None) -> list[dict]:
     """The manual of the program *query* names, asked even if a web engine
     answered; [] when the question names none of them.
 
@@ -1252,15 +1328,31 @@ def _manual_hits(query: str, timeout_s: int) -> list[dict]:
         if not qterms & keys:
             continue
         if label.startswith("CREST"):
-            hits.extend(_ss.crest_docs_search(query, fetch, timeout_s, 2))
+            ask = lambda t=timeout_s: _ss.crest_docs_search(query, fetch, t, 2)
         elif label.startswith("CENSO"):
             continue          # same Sphinx index as the xtb docs, asked below
         else:
-            hits.extend(_ss.docs_search(query, label, base, fetch, timeout_s, 2))
+            ask = lambda t=timeout_s, label=label, base=base: _ss.docs_search(
+                query, label, base, fetch, t, 2)
+        # A manual that could not be read is a source that could not be
+        # asked, and it is NAMED as one rather than disappearing into an
+        # empty hit list.
+        try:
+            found = ask() or []
+        except Exception as exc:
+            if accounting is not None:
+                accounting.setdefault("sources_asked", []).append(label)
+                accounting.setdefault("sources_failed", {})[label] = (
+                    _ss._failure_kind(exc))
+            continue
+        if accounting is not None:
+            accounting.setdefault("sources_asked", []).append(label)
+        hits.extend(found)
     return _ss.rank(query, hits, 3)
 
 
-def _merge_manuals(query: str, hits: list[dict], timeout_s: int) -> list[dict]:
+def _merge_manuals(query: str, hits: list[dict], timeout_s: int,
+                   accounting: dict | None = None) -> list[dict]:
     """*hits* with the manual of the program the question names, merged in.
 
     Nothing happens when no docs hit is in the list AND the question names a
@@ -1274,7 +1366,7 @@ def _merge_manuals(query: str, hits: list[dict], timeout_s: int) -> list[dict]:
     if not set(_ss.terms(query)) & _ss.TOOL_WORDS:
         return hits
     try:
-        manual = _manual_hits(query, timeout_s)
+        manual = _manual_hits(query, timeout_s, accounting)
     except Exception:
         manual = []
     if not manual:
@@ -1346,6 +1438,10 @@ def _doi_answer(query: str, doi: str) -> dict:
     snippet = ", ".join(x for x in (venue, str(year)) if x)
     hit = {"title": title, "url": "https://doi.org/" + doi,
            "snippet": snippet[:300], "source": "crossref"}
+    # The resolver already parsed Crossref's issued date-parts; the year was
+    # folded into the snippet and nowhere else.
+    if str(year).strip():
+        hit["date"] = str(year).strip()
     return {"query": query, "doi": doi, "source": "crossref",
             "results": [hit], "result_count": 1}
 
@@ -1358,19 +1454,46 @@ def _doi_answer(query: str, doi: str) -> dict:
 #: route to a page.
 
 
-def _merged_manuals(query: str, hits: list[dict], timeout_s: int) -> dict:
+def _ss_accounting(accounting: dict) -> dict:
+    """The ``sources_asked`` / ``sources_failed`` fields for an answer.
+
+    Sent only when something was asked, so an answer from the general engine
+    alone keeps the shape it has always had. An empty ``sources_failed`` is
+    omitted rather than sent as ``{}``: a question about who failed is
+    answered by the key being absent when nobody did.
+
+    A source that was STARTED and could not answer is listed in both, which is
+    the point of having two lists: "it was asked" and "it did not answer" are
+    different facts, and ``COULD_NOT_CHECK`` needs the second to be said out
+    loud instead of reading as "nothing there".
+    """
+    if not accounting:
+        return {}
+    out: dict = {}
+    asked = list(accounting.get("sources_asked") or [])
+    if asked:
+        out["sources_asked"] = asked
+    failed = dict(accounting.get("sources_failed") or {})
+    if failed:
+        out["sources_failed"] = failed
+    return out
+
+
+def _merged_manuals(query: str, hits: list[dict], timeout_s: int,
+                    accounting: dict | None = None) -> dict:
     """The result fields a caller gets when the manual is merged in.
 
     Empty when nothing was merged, so the shape of the answer is the one it
     has always been in that case.
     """
-    merged = _merge_manuals(query, hits, timeout_s)
+    merged = _merge_manuals(query, hits, timeout_s, accounting)
     if merged is hits:
         return {}
     return {"results": merged, "result_count": len(merged)}
 
 
 @_within_one_time_limit
+@_backends.with_options
 def web_search(query: str, *, max_results: int = 8,
                timeout_s: int = _DEFAULT_TIMEOUT_S) -> dict:
     """DuckDuckGo search: HTML result list, with an Instant-Answer fallback
@@ -1389,7 +1512,7 @@ def web_search(query: str, *, max_results: int = 8,
     # A repeated query is answered from the cache: 0 requests sent. What was
     # stored is deep-copied, so a caller that edits the result list (a model
     # trimming or reordering it) cannot change what the next caller is served.
-    key = (query, max_results)
+    key = (query, max_results, _backends.options_key())
     with _CACHE_LOCK:
         hit = _QUERY_CACHE.get(key)
         if hit and hit[0] > time.monotonic():
@@ -1454,12 +1577,16 @@ def web_search(query: str, *, max_results: int = 8,
         doi = _sources.doi_subject(query)
         if doi:
             return _doi_answer(query, doi)
+    #: What ``_gather_and_rank`` and the manual merge reported about the
+    #: sources they started; empty when only the general engine was asked.
+    accounting: dict = {}
     keyed_hits, keyed_source, keyed_error = _keyed_search(public, max_results, timeout_s)
     if keyed_hits:
         return {"query": query, "results": keyed_hits, "source": keyed_source,
                 # A keyed engine answers from the whole web; when the question
                 # names a program DELFIN drives, its manual is merged in.
-                **_merged_manuals(query, keyed_hits, timeout_s)}
+                **_merged_manuals(query, keyed_hits, timeout_s, accounting),
+                **_ss_accounting(accounting)}
     # A configured engine that FAILED is news: the person's key is wrong,
     # expired or rate-limited, and until now nobody was told. The string
     # was built here and read by nothing (measured 2026-11-22: the only
@@ -1480,11 +1607,13 @@ def web_search(query: str, *, max_results: int = 8,
         # reply was the resolver's error and nothing else) hid a source
         # that was readable the whole time, so the failure is carried to the
         # reply instead of ending the search.
-        hits, gathered, whole = _gather_and_rank(query, max_results, timeout_s)
+        hits, gathered, whole, accounting = _gather_and_rank(
+            query, max_results, timeout_s)
         if hits:
             return {"query": query, "results": hits,
                     "result_count": len(hits),
                     "source": gathered or "offline",
+                    **_ss_accounting(accounting),
                     "note": f"The web search engine was not reachable ({err}); "
                             "these results were read locally."}
         return {"error": err}
@@ -1567,6 +1696,7 @@ def web_search(query: str, *, max_results: int = 8,
     source = "duckduckgo-html"
     narrowed = ""
     whole = None
+    accounting: dict = {}
     if not hits:
         ia = _ddg_instant_answer(public, timeout_s)
         if ia:
@@ -1576,7 +1706,7 @@ def web_search(query: str, *, max_results: int = 8,
         # The web engine answered, but a question about a program DELFIN
         # drives is answered better by that program's own manual: the manual
         # is merged in rather than left for the fallback that no longer runs.
-        extra_fields = _merged_manuals(query, hits, timeout_s)
+        extra_fields = _merged_manuals(query, hits, timeout_s, accounting)
         if extra_fields:
             hits = extra_fields["results"]
             source = source + "+docs" if "docs" not in source else source
@@ -1586,7 +1716,10 @@ def web_search(query: str, *, max_results: int = 8,
         # with OpenAlex and Wikipedia, and what they all found is ordered by
         # how much of the question each hit names. Only when none of it
         # names anything does the narrowing below begin.
-        hits, gathered, whole = _gather_and_rank(query, max_results, timeout_s)
+        hits, gathered, whole, gathered_accounting = _gather_and_rank(
+            query, max_results, timeout_s)
+        if gathered_accounting:
+            accounting = gathered_accounting
         source = gathered or source
     if not hits:
         # A second and a third backend, keyless and answering from here
@@ -1610,8 +1743,14 @@ def web_search(query: str, *, max_results: int = 8,
             if attempt == public and whole is not None:
                 papers, articles = whole          # asked already, at once
             else:
-                papers = _openalex_search(attempt, max_results, timeout_s)
-                articles = _wikipedia_search(attempt, max_results, timeout_s)
+                papers = _index_source(
+                    "openalex", accounting,
+                    lambda: _openalex_search(attempt, max_results, timeout_s,
+                                             accounting))
+                articles = _index_source(
+                    "wikipedia", accounting,
+                    lambda: _wikipedia_search(attempt, max_results, timeout_s,
+                                              accounting))
             if papers and articles:
                 take = max(1, (max_results + 1) // 2)
                 hits = (articles[:take] + papers)[:max_results]
@@ -1670,10 +1809,15 @@ def web_search(query: str, *, max_results: int = 8,
                 "that; otherwise tell the user the search could not run and "
                 f"ask them for a URL.{throttled}{limit_note}"),
                 "query": query, "results": [], "result_count": 0,
-                "source": "duckduckgo-unavailable", "http_status": status}
+                "source": "duckduckgo-unavailable", "http_status": status,
+                # A source that failed is news even when the answer is an
+                # error: which one could not be read is exactly what the
+                # caller needs to decide whether anything was checked at all.
+                **_ss_accounting(accounting)}
 
     out = {"query": query, "results": hits, "result_count": len(hits),
            "source": source}
+    out.update(_ss_accounting(accounting))
     if public != " ".join(query.split()):
         # The model is told what actually went out whenever that is not the
         # question it wrote: on the base the result said nothing about it, and

@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from delfin.agent import api_client as A
+from delfin.agent import shell_sandbox
 
 TRAILER = ("Co-Authored-By: DELFIN-Agent (kit.glm-5.3-flash) "
            "<330454853+delfin-agent@users.noreply.github.com>")
@@ -28,6 +29,7 @@ TRAILER = ("Co-Authored-By: DELFIN-Agent (kit.glm-5.3-flash) "
 def repo(tmp_path, monkeypatch):
     """A git repository and executor permissions pointing at it."""
     monkeypatch.setattr(A, "_record_security_event", lambda *a, **k: None)
+    monkeypatch.setattr(shell_sandbox, "_record_security_event", lambda *a, **k: None)
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
     monkeypatch.setenv("GIT_CONFIG_SYSTEM", "/dev/null")
     repo = tmp_path / "repo"

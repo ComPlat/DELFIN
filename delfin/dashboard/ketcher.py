@@ -569,31 +569,13 @@ def _charge_separate_dative(mol: Any) -> int:
     hypervalent is read as dative too.  So this is the one conversion that
     turns what a chemist draws into what the rest of DELFIN reads.
 
-    Returns how many bonds were converted.
+    Returns how many bonds were converted.  The conversion itself is defined
+    once, in :func:`delfin.common.constructor_inputs.charge_separate_dative`,
+    which also writes Molassembler's input when a SMILES carries arrows.
     """
-    from rdkit import Chem
+    from delfin.common.constructor_inputs import charge_separate_dative
 
-    editable = Chem.RWMol(mol)
-    moved = 0
-    for bond in editable.GetBonds():
-        if bond.GetBondType() != Chem.BondType.DATIVE:
-            continue
-        # The arrow points from the donor to what accepts it.
-        donor = bond.GetBeginAtom()
-        acceptor = bond.GetEndAtom()
-        bond.SetBondType(Chem.BondType.SINGLE)
-        donor.SetFormalCharge(donor.GetFormalCharge() + 1)
-        acceptor.SetFormalCharge(acceptor.GetFormalCharge() - 1)
-        # The hydrogens the drawing showed are the hydrogens meant.  They have
-        # to be written down before the count is frozen, or an ammonia donor
-        # comes back as a bare nitrogen: [NH3]->[Pt] became [N+][Pt-].
-        donor.SetNumExplicitHs(donor.GetTotalNumHs())
-        donor.SetNoImplicit(True)
-        moved += 1
-    if not moved:
-        return 0
-    mol.__init__(editable.GetMol())
-    return moved
+    return charge_separate_dative(mol)
 
 
 def smiles_from_molfile(molfile: str) -> Dict[str, Any]:
@@ -1572,7 +1554,7 @@ def wire_js(host_selector: str, sync_selector: str) -> str:
     )
 
 
-def load_js(host_selector: str, text: str) -> str:
+def load_js(host_selector: str, text: str, *, ask: bool = True) -> str:
     """Put a kept drawing back into the editor.
 
     ``setMolecule`` and not one call per format: Indigo reads what it is given,
@@ -1588,7 +1570,7 @@ def load_js(host_selector: str, text: str) -> str:
     which, for a drawing opened into a tab that is not on screen yet, or into
     an editor that is still folded away, is not the size it will be looked at.
     That is how a structure ends up at 10% zoom somewhere off the side.  Fitted
-    again a moment later, when the frame has the size it is going to keep.
+    again a moment later, when the frame has the size it is going to keep. ``ask=False``: no unsaved-changes question.
     """
     return (
         "(function(){\n"
@@ -1600,8 +1582,8 @@ def load_js(host_selector: str, text: str) -> str:
         "       Unknown means unknown, not dirty: an editor nobody has opened\n"
         "       anything into has nothing to warn about. */\n"
         "    var w=api.__delfinWindow||window;\n"
-        "    var clean=w.__delfinKetcherClean;\n"
-        "    if(clean===undefined||clean===null){ go(true); return; }\n"
+        "    var clean=w.__delfinKetcherClean;\n" + ("    go(true); return;\n" if not ask else "")
+        + "    if(clean===undefined||clean===null){ go(true); return; }\n"
         "    try{\n"
         "      Promise.resolve(api.getKet()).then(function(now){\n"
         "        if(now===clean){ go(true); return; }\n"

@@ -151,8 +151,28 @@ def _log_daemon_error(event):
     err = event.get('chatError') or event.get('agentError') or event.get('rcvFileError') or {}
     kind = (err.get('errorType') or {}).get('type') or err.get('type') or '?'
     text = str((err.get('errorType') or {}).get('message') or err.get('message') or '')
-    print(f"[gateway] daemon {event.get('type')}: {kind} {pairing.mask(text)[:300]}".rstrip(),
-          file=sys.stderr, flush=True)
+    detail = _agent_error_detail(err.get('agentError'))
+    print(f"[gateway] daemon {event.get('type')}: {kind} {detail} {pairing.mask(text)[:300]}".rstrip()
+          .replace('  ', ' '), file=sys.stderr, flush=True)
+
+
+def _agent_error_detail(agent_error):
+    """What an ``errorAgent`` is about, from the nested ``agentError``: its
+    type, the type of each nested error object (``BROKER`` ``TIMEOUT``,
+    ``SMP`` ``AUTH``, ``CONN`` ...) and the relay's host name. The log said
+    only "errorAgent", every few seconds, while a phone could not pair: the
+    kind that tells a dead relay from a refused queue was dropped."""
+    if not isinstance(agent_error, dict):
+        return ''
+    parts = [str(agent_error.get('type') or '?')]
+    for value in agent_error.values():
+        if isinstance(value, dict) and value.get('type'):
+            parts.append(str(value['type']))
+    address = str(agent_error.get('brokerAddress') or agent_error.get('serverAddress') or '')
+    host = re.search(r'@([A-Za-z0-9.-]+)', address) or re.search(r'//([A-Za-z0-9.-]+)', address)
+    if host:
+        parts.append(host.group(1))
+    return ' '.join(parts)[:120]
 
 
 def _log_media_failure(task):
@@ -1285,6 +1305,11 @@ class Rooms:
             if run in wanted and self.paired():
                 await self.send(chat, self.run_text(run))
             store.set_schedule_seq(int(run['seq']), owner=owner)
+
+    async def attention_news(self):
+        """Attention events due for the owner's phone (delfin.messenger.notices)."""
+        from . import notices
+        return await notices.attention_news(self)
 
     async def approvals_news(self):
         """Pending approvals of EVERY session of the service -- interactive,
@@ -2423,6 +2448,7 @@ class Rooms:
                         steps = [self.refresh, self.approvals_news]
                         if person == OWNER:
                             steps.insert(1, self.schedule_news)
+                            steps.insert(2, self.attention_news)
                         for step in steps:
                             try:
                                 await step()

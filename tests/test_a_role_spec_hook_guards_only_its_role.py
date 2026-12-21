@@ -370,7 +370,7 @@ def test_no_role_hook_runs_for_a_call_the_gate_refuses(world, tmp_path):
     assert not marker.exists(), "a role hook ran for a refused call"
     assert not (world.folder / "x.txt").exists()
     perms.mode = "plan"
-    AC._doc_executor.execute("bash", {"command": "true"}, perms)
+    AC._doc_executor.execute("bash", {"command": "touch made"}, perms)
     assert not marker.exists(), "a role hook ran for a plan-mode refusal"
     perms.mode = "acceptEdits"
     out = AC._doc_executor.execute("read_file", {"path": "index.md"}, perms)

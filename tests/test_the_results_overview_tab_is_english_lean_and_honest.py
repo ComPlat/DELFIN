@@ -22,6 +22,7 @@ Output:
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import threading
 import time
@@ -102,6 +103,20 @@ def test_the_texmf_tree_is_removed_after_the_pdf_run(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(argv, 0, b"", b"")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
+    # The export's PATH diagnosis (shutil.which) runs BEFORE subprocess.run
+    # and would walk out on a compute node without pdflatex -- the stub
+    # keeps the temp-tree contract testable regardless of the host.
+    monkeypatch.setattr(shutil, "which",
+                        lambda name: "/usr/bin/pdflatex" if name == "pdflatex" else None)
+    # Second host dependency: the format seed's kpsewhich probe goes through
+    # the same fake_run and finds nothing real on a compute node; fmt_problem
+    # would skip pdflatex and this temp-tree contract would never observe a
+    # run. Injectable candidates (see _seed_pdflatex_format) bind the test to
+    # the tree's lifecycle, not the host's TeX Live.
+    fmt_file = tmp_path / "pdflatex.fmt"
+    fmt_file.write_bytes(b"% dummy format for the seed\n")
+    monkeypatch.setattr(tab, "_pdflatex_format_candidates",
+                        lambda: [str(fmt_file)])
     panel = _panel(tmp_path)
     calc = tmp_path / "c"
     calc.mkdir()

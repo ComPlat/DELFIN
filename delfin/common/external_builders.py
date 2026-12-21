@@ -1,22 +1,26 @@
-"""Architector, molSimplify, epic-MACE, rxembed, Molassembler and MetalloGen as SMILES constructors.
+"""Architector, molSimplify, epic-MACE, rxembed, Molassembler, MetalloGen and MeCoBi as SMILES constructors.
 
 One definition per tool.  The dashboard (Submit Job and ORCA Builder, through
 the shared structure editor) and the CONTROL pipeline (``smiles_converter=
 ARCHITECTOR`` / ``MOLSIMPLIFY`` / ``MACE`` / ``RXEMBED`` / ``MOLASSEMBLER`` /
-``METALLOGEN``) all build through :func:`build_frames`, the same way the MANTA
+``METALLOGEN`` / ``MECOBI``) all build through :func:`build_frames`, the same way the MANTA
 entry points all build through :mod:`delfin.common.manta_build`.
 
-rxembed, Molassembler and MetalloGen run in environments of their own, too
+rxembed, Molassembler, MetalloGen and MeCoBi run in environments of their own
 (rxembed needs Python >= 3.12 and RDKit >= 2026.9.1, which DELFIN's RDKit is
 not); their builds are defined once in
 :mod:`delfin.cluster_bench.tool_workers.smiles_tools`, which the worker here
 and the cluster batch worker both import.  rxembed and Molassembler take the
-SMILES as written; MetalloGen takes DELFIN's split (cut here, like epic-MACE's)
-and only its ORCA calculator is used (GFN2-xTB through ORCA; its default
-calculator needs Gaussian).  ``python -m delfin.installer --install rxembed``
-(``molassembler``, ``metallogen``) builds the environment;
+SMILES as written; MetalloGen and MeCoBi take DELFIN's split (cut here, like
+epic-MACE's).  MetalloGen runs only its ORCA calculator (GFN2-xTB through
+ORCA; its default calculator needs Gaussian).  MeCoBi delivers its end product
+as shipped: the default build relaxes with its own GFN2-xTB
+(``relax=True``, ``xtb_bin`` beside its interpreter), ``relax=False`` is an
+option for construction-only comparisons.
+``python -m delfin.installer --install rxembed``
+(``molassembler``, ``metallogen``, ``mecobi``) builds the environment;
 ``DELFIN_RXEMBED_PYTHON`` / ``DELFIN_MOLASSEMBLER_PYTHON`` /
-``DELFIN_METALLOGEN_PYTHON`` point elsewhere.
+``DELFIN_METALLOGEN_PYTHON`` / ``DELFIN_MECOBI_PYTHON`` point elsewhere.
 
 epic-MACE (Chernyshov & Pidko, J. Chem. Theory Comput. 2024, 20, 2313;
 github.com/EPiCs-group/epic-mace, GPL-3.0) is called as an external program in
@@ -94,10 +98,12 @@ rdkit and the tool (and openbabel for Architector and molSimplify).
 from __future__ import annotations
 
 import json
+import multiprocessing
 import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 #: Tools this module knows, keyed by the name used everywhere in DELFIN.
@@ -163,6 +169,21 @@ TOOLS = {
         "timeout": 7200,
         "partial_frames": True,
     },
+    "mecobi": {
+        "display": "MeCoBi",
+        "module": "mecobi",
+        "python_env": "DELFIN_MECOBI_PYTHON",
+        # MIT, v0.1.1, pinned GitHub commit 1e6b047ec3db; xtb sits beside the
+        # interpreter (xtb_bin = <env>/bin/xtb) for its default GFN2 relaxation.
+        "managed_env": ".mamba_env/mecobi",
+        "install": "python -m delfin.installer --install mecobi",
+        "spec_in_caller": True,
+        "energy_unit": "Eh, GFN2-xTB (relax=True)",
+        # Every geometry is one build_complex call with its own GFN2 relaxation:
+        # minutes, not seconds.
+        "timeout": 7200,
+        "partial_frames": True,
+    },
 }
 
 #: Programs that live in an environment of their own the installer builds under
@@ -213,10 +234,47 @@ PROGRAMS = {
         "managed_env": ".mamba_env/oet",
         "install": "python -m delfin.installer --install orca-external-tools",
     },
+    # AI tools pip cannot put beside DELFIN, each built by install_ai_tools.sh
+    # in an environment of its own under the same root, the same way: REINVENT4
+    # and CDVAE are not on PyPI (pinned GitHub archives), MatterGen pins a
+    # CUDA 11.8 torch and numpy<2, AiZynthFinder Python < 3.13 and numpy<2, and
+    # CDVAE Python 3.8 with torch 1.8. Found by their distributions.
+    "reinvent": {
+        "display": "REINVENT4",
+        "module": "reinvent",
+        "dist": "reinvent",
+        "python_env": "DELFIN_REINVENT_PYTHON",
+        "managed_env": ".mamba_env/reinvent",
+        "install": "python -m delfin.installer --install reinvent",
+    },
+    "mattergen": {
+        "display": "MatterGen",
+        "module": "mattergen",
+        "dist": "mattergen",
+        "python_env": "DELFIN_MATTERGEN_PYTHON",
+        "managed_env": ".mamba_env/mattergen",
+        "install": "python -m delfin.installer --install mattergen",
+    },
+    "cdvae": {
+        "display": "CDVAE",
+        "module": "cdvae",
+        "dist": "cdvae",
+        "python_env": "DELFIN_CDVAE_PYTHON",
+        "managed_env": ".mamba_env/cdvae",
+        "install": "python -m delfin.installer --install cdvae",
+    },
+    "aizynthfinder": {
+        "display": "AiZynthFinder",
+        "module": "aizynthfinder",
+        "dist": "aizynthfinder",
+        "python_env": "DELFIN_AIZYNTHFINDER_PYTHON",
+        "managed_env": ".mamba_env/aizynthfinder",
+        "install": "python -m delfin.installer --install aizynthfinder",
+    },
 }
 
 #: Tools whose build is defined in delfin.cluster_bench.tool_workers.smiles_tools.
-SMILES_TOOLS = ("rxembed", "molassembler", "metallogen")
+SMILES_TOOLS = ("rxembed", "molassembler", "metallogen", "mecobi")
 
 #: epic-MACE settings, the same for the dashboard and for CONTROL.
 MACE_DEFAULTS = {"geometries": "extended", "num_confs": 10, "max_attempts": 10}
@@ -269,10 +327,17 @@ def managed_python(tool: str, environ=None):
     rel = own_env(tool).get("managed_env")
     if not rel:
         return None
+    return str(ai_tools_root(environ) / rel / "bin" / "python")
+
+
+def ai_tools_root(environ=None) -> Path:
+    """Where DELFIN's AI-tools installer runs and builds the environments of
+    their own: ``DELFIN_AI_TOOLS_ROOT``, else ``~/.delfin/ai_tools``. The one
+    root the install (:func:`delfin.installer.install`), the lookup
+    (:func:`managed_python`) and the lock (:func:`env_lock`) all use."""
     env = os.environ if environ is None else environ
     root = (env.get("DELFIN_AI_TOOLS_ROOT") or "").strip()
-    base = Path(root).expanduser() if root else Path.home() / ".delfin" / "ai_tools"
-    return str(base / rel / "bin" / "python")
+    return Path(root).expanduser() if root else Path.home() / ".delfin" / "ai_tools"
 
 
 def tool_python(tool: str, environ=None) -> str:
@@ -289,6 +354,96 @@ def tool_python(tool: str, environ=None) -> str:
     if managed and os.access(managed, os.X_OK):
         return managed
     return sys.executable
+
+
+class EnvBusy(RuntimeError):
+    """The environment of a tool is being installed or updated, or a build runs from it."""
+
+
+class EnvLockUnavailable(RuntimeError):
+    """No lock can be taken on the environment of a tool: its lock file cannot be
+    opened at all, or is a symbolic link. An install or update is refused then."""
+
+
+def env_lock_path(tool: str, environ=None):
+    """The lock file of the environment DELFIN's installer builds for *tool*:
+    ``<AI tools root>/.mamba_env/.<env>.lock``, beside it; None without one."""
+    managed = managed_python(tool, environ)
+    if not managed:
+        return None
+    env_dir = Path(managed).parent.parent
+    return env_dir.parent / f".{env_dir.name}.lock"
+
+
+def env_lock(tool: str, *, exclusive: bool, environ=None):
+    """Hold the lock of *tool*'s environment, or raise :class:`EnvBusy` at once.
+
+    An install or update holds it exclusively (:func:`delfin.installer.install`),
+    a build shared (:func:`build_frames`): two kernels, or an update while a
+    build runs, never work in the same environment at once. ``flock`` on a
+    file beside the environment, so it holds across processes and is let go
+    when its holder ends, however it ends. Without ``fcntl`` (Windows) nothing
+    is held: there DELFIN cannot build that environment either.
+
+    The lock file is opened without following a link, and for reading when it
+    cannot be written (a shared root: ``flock`` works on either). When it
+    cannot be opened at all, or is a link, an exclusive lock raises
+    :class:`EnvLockUnavailable` -- the install or update is refused rather
+    than run unlocked; a build, which changes nothing there, runs unlocked.
+    """
+    import contextlib
+
+    @contextlib.contextmanager
+    def held():
+        path = env_lock_path(tool, environ)
+        try:
+            import fcntl
+        except ImportError:
+            fcntl = None
+        fd = None
+        if path is not None and fcntl is not None:
+            fd, why = _open_lock_file(path)
+            if fd is None and exclusive:
+                raise EnvLockUnavailable(f"{path}: {why}")
+        try:
+            if fd is not None:
+                try:
+                    fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise EnvBusy(str(path)) from None
+            yield path if fd is not None else None
+        finally:
+            if fd is not None:
+                os.close(fd)
+
+    return held()
+
+
+def _open_lock_file(path: Path):
+    """``(fd, '')`` for the lock file at *path*, or ``(None, why)``.
+
+    Made readable by its owner only when it is not there; opened for writing,
+    else for reading, never through a symbolic link (``O_NOFOLLOW``).
+    """
+    import errno
+
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    try:
+        return os.open(str(path), os.O_RDWR | os.O_CREAT | nofollow, 0o600), ""
+    except OSError as exc:
+        if exc.errno == errno.ELOOP or path.is_symlink():
+            return None, "the lock file is a symbolic link, not the lock DELFIN made"
+        first = exc
+    try:
+        return os.open(str(path), os.O_RDONLY | nofollow), ""
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            return None, "the lock file is a symbolic link, not the lock DELFIN made"
+        return None, f"the lock file cannot be opened ({(first.strerror or str(first)).lower()})"
 
 
 def not_installed_message(tool: str, python: str) -> str:
@@ -755,32 +910,171 @@ def _run_architector(spec: dict, work: str, options: dict) -> tuple:
     return frames, {}
 
 
+def _molsimplify_child_runner(inputs: dict) -> None:
+    """startgen_pythonic of one molSimplify geometry, as the child sees it.
+
+    Module level (not a closure): a spawn child re-imports this module in a
+    fresh interpreter, and that import must not drag in anything beyond the
+    standard library -- see the module docstring.  A Python error that
+    startgen_pythonic raises is written to a small JSON file in the rundir
+    (``-errorjson``) before the exit, so the parent can record the exception
+    type and message instead of only "no structure written".
+    """
+    from molSimplify.Scripts.generator import startgen_pythonic
+    try:
+        startgen_pythonic(inputs, write=True)
+    except BaseException as exc:
+        path = inputs.get("-errorjson")
+        if path:
+            try:
+                with open(path, "w") as fh:
+                    json.dump({"type": type(exc).__name__, "message": str(exc)},
+                              fh)
+            except OSError:
+                pass
+        raise
+
+
+def _molsimplify_child_error(rundir: str):
+    """The (exception type, message) a failed child left in its rundir, else None."""
+    try:
+        data = json.loads((Path(rundir) / "delfin_error.json").read_text())
+    except (OSError, ValueError):
+        return None
+    t = data.get("type")
+    if not isinstance(t, str) or not t:
+        return None
+    m = data.get("message")
+    return (t, m if isinstance(m, str) else "")
+
+
+def _molsimplify_child(inputs: dict, timeout: float | None = None):
+    """One startgen_pythonic attempt in a fresh child; (exit_code, signal, timed_out).
+
+    A spawn context, not a fork: the child re-imports in a clean interpreter,
+    so nothing this process may hold (a Voila kernel, an old libstdc++)
+    reaches it, and a child that aborts can never take the caller down with it.
+    Each attempt is bounded by *timeout*, else DEFAULT_TIMEOUT
+    (DELFIN_EXTERNAL_BUILDER_TIMEOUT, like the other builder routes): a child
+    that hangs is terminated, killed if still alive, and reported as timed out,
+    with the exit code and signal left as None.  *timeout* lets a caller that
+    carries its own wall budget join each attempt with only what is left of it,
+    so the budget holds for the whole build, not per attempt.
+    """
+    ctx = multiprocessing.get_context("spawn")
+    proc = ctx.Process(target=_molsimplify_child_runner, args=(inputs,))
+    proc.start()
+    proc.join(timeout if timeout is not None else DEFAULT_TIMEOUT)
+    if proc.is_alive():
+        proc.terminate()
+        proc.join(5)
+        if proc.is_alive():
+            proc.kill()
+            proc.join(5)
+        return (None, None, True)
+    code = proc.exitcode
+    return (code, -code if isinstance(code, int) and code < 0 else None, False)
+
+
 def _run_molsimplify(spec: dict, work: str, options: dict) -> tuple:
     import glob
-    from molSimplify.Scripts.generator import startgen_pythonic
 
     frames, per_geo = [], {}
+    # The wall budget, when the caller gave one (build_frames gives molSimplify
+    # one by default, as it does Molassembler): every attempt joins with the
+    # smaller of DEFAULT_TIMEOUT and what is left of the budget, so the build
+    # cannot outgrow the interpreter limit and lose every geometry it built;
+    # a geometry the loop reaches after the deadline has already passed is
+    # skipped before its first attempt and recorded as 'not started: wall
+    # budget used' -- it is never attempted.
+    deadline = (time.time() + float(options["wall_s"])
+                if options.get("wall_s") else None)
     for geo, d in molsimplify_inputs(spec):
+        if deadline is not None and time.time() >= deadline:
+            per_geo[geo] = "not started: wall budget used"
+            continue
         rd = os.path.join(work, geo)
         name = f"delfin_{geo}"
-        d = dict(d, **{"-rundir": rd + "/", "-name": name})
-        try:
-            startgen_pythonic(d, write=True)
-        except (Exception, SystemExit) as exc:   # molSimplify also quit()s
-            # Its bond-length ANN (octahedral only) is a Keras 2.2 model that
-            # current Keras refuses to load; the build itself does not need it.
-            try:
-                import shutil
-                shutil.rmtree(rd, ignore_errors=True)
-                startgen_pythonic(dict(d, **{"-skipANN": "True"}), write=True)
-                per_geo[geo + "_ann"] = f"ANN skipped after {type(exc).__name__}"
-            except (Exception, SystemExit) as exc2:
-                per_geo[geo] = f"{type(exc2).__name__}: {str(exc2)[:160]}"
+        d = dict(d, **{"-rundir": rd + "/", "-name": name,
+                       "-errorjson": os.path.join(rd, "delfin_error.json")})
+
+        def attempt(dd):
+            """One child attempt: (exit_code, signal, timed_out, xyz files,
+            error text, join bound).  Bounded by DEFAULT_TIMEOUT, or by
+            whatever is left of the wall budget when there is one and less
+            than that; the bound the child actually joined with is returned
+            last, so a record can say the time that was really spent, not
+            just the per-attempt cap."""
+            if deadline is not None:
+                # min(DEFAULT_TIMEOUT, time left): the attempt never outlives
+                # the per-attempt cap, and never outlives the budget.
+                left = max(0.0, deadline - time.time())
+                bound = min(DEFAULT_TIMEOUT, left)
+                c, s, t = _molsimplify_child(dict(dd), bound)
+            else:
+                bound = DEFAULT_TIMEOUT
+                c, s, t = _molsimplify_child(dict(dd))
+            xs = sorted(glob.glob(os.path.join(rd, "**", name + ".xyz"),
+                                  recursive=True))
+            err = _molsimplify_child_error(rd)
+            return c, s, t, xs, err, bound
+
+        def timed_out_text(bound):
+            """The record for a hung attempt: the join bound it actually spent,
+            whole seconds (at least one), and '(wall budget)' when the budget,
+            not the per-attempt cap, set that bound."""
+            secs = max(1, round(bound))
+            text = f"{secs} s"
+            if deadline is not None and bound < DEFAULT_TIMEOUT:
+                text += " (wall budget)"
+            return text
+
+        code, sig, timed_out, xyzs, _first_err, bound = attempt(d)
+        if timed_out or sig is not None or code != 0 or not xyzs:
+            # A failed attempt, in every form the child can take: the
+            # bond-length ANN -- a Keras 2.2 model current Keras cannot
+            # load -- aborting it by signal with no exception to catch here,
+            # a Python error / quit() exiting it non-zero, or an exit (or a
+            # crash) that left no structure.  The build itself does not need
+            # the ANN, so retry it without.  A non-zero exit with a (partial)
+            # xyz is failed too: the xyz is discarded with the rundir.
+            per_geo[geo + "_ann"] = (f"ANN attempt timed out after {timed_out_text(bound)}"
+                                     if timed_out
+                                     else f"ANN attempt aborted by signal {sig}"
+                                     if sig is not None
+                                     else f"ANN attempt exited with code {code}"
+                                     if code != 0
+                                     else "ANN attempt wrote no structure")
+            import shutil
+            shutil.rmtree(rd, ignore_errors=True)
+            rcode, rsig, rtimeout, xyzs, rerr, rbound = attempt(dict(d, **{"-skipANN": "True"}))
+            if rtimeout or rsig is not None or rcode != 0 or not xyzs:
+                # The retry failed too.  Record its exit code / signal, and
+                # the exception it passed back through the rundir, if any;
+                # an attempt that ran out of time is recorded as timed out
+                # either way.  An exception passed back by a child that died
+                # by signal is recorded with that signal: the exception is
+                # what the child tried to say, the signal is how it ended.
+                if rtimeout:
+                    per_geo[geo] = f"timed out after {timed_out_text(rbound)}"
+                elif rerr is not None:
+                    # The exception the child left in its rundir, with how the
+                    # attempt ended: by signal, or with its exit code.  An
+                    # empty message is recorded without the colon, so no branch
+                    # can print a bare ": ".
+                    rtype, rmsg = rerr
+                    per_geo[geo] = ((f"{rtype}: {rmsg[:160]}"
+                                     if rmsg else f"{rtype}")
+                                    + (f" (aborted by signal {rsig})"
+                                       if rsig is not None
+                                       else f" (exit code {rcode})"))
+                elif rsig is not None:
+                    per_geo[geo] = f"aborted by signal {rsig}"
+                elif rcode != 0:
+                    per_geo[geo] = f"exited with code {rcode}"
+                else:
+                    per_geo[geo] = "no structure written"
                 continue
-        xyzs = sorted(glob.glob(os.path.join(rd, "**", name + ".xyz"), recursive=True))
-        if not xyzs:
-            per_geo[geo] = "no structure written"
-            continue
         per_geo[geo] = "ok"
         for f in xyzs:
             ln = Path(f).read_text().splitlines()
@@ -876,6 +1170,36 @@ def _smiles_tool_runner(key: str):
     return smiles_tools.RUNNERS[key], smiles_tools.NotExpressible
 
 
+def _missing_module(key: str) -> str:
+    """The first module a build of *key* needs that this interpreter cannot find, or ''.
+
+    Every module DELFIN's installer counts the tool by (:data:`delfin.installer.TOOLS`),
+    not only the tool's own package: MeCoBi's sat there without stk and every
+    build failed on importing it. Asked here, in the interpreter the build runs
+    in, rather than with ``installer.present`` -- that looks at the managed
+    environment on disk, and a build may run from another one
+    (``DELFIN_<TOOL>_PYTHON``, ``python=``).
+    """
+    import importlib.util
+
+    modules = [TOOLS[key]["module"]]
+    try:
+        from delfin import installer
+
+        tool = next((t for t in installer.TOOLS if t.own_env == key), None) or installer.find(key)
+        if tool is not None:
+            modules.extend(tool.modules)
+    except Exception:                                     # noqa: BLE001 - the tool's own module still counts
+        pass
+    for module in dict.fromkeys(modules):
+        try:
+            if importlib.util.find_spec(module) is None:
+                return module
+        except (ImportError, ValueError):
+            return module
+    return ""
+
+
 def _worker(tool: str, request_path: str, result_path: str) -> int:
     # rdkit before any tool: see the module docstring (libstdc++).  Only Molassembler's
     # environment has no rdkit, and it needs none; everywhere else a missing rdkit is an error.
@@ -893,8 +1217,7 @@ def _worker(tool: str, request_path: str, result_path: str) -> int:
             from rdkit import RDLogger  # noqa: F401
             RDLogger.DisableLog("rdApp.*")
         req = json.loads(Path(request_path).read_text())
-        import importlib.util
-        if importlib.util.find_spec(info["module"]) is None or not _is_the_tool(key):
+        if _missing_module(key) or not _is_the_tool(key):
             result["error"] = not_installed_message(key, sys.executable)
             result["not_installed"] = True
         elif key in SMILES_TOOLS:
@@ -945,6 +1268,39 @@ def _xyz_body(symbols, coords) -> str:
     return "\n".join(f"{s}  {x:.6f}  {y:.6f}  {z:.6f}" for s, (x, y, z) in zip(symbols, coords))
 
 
+class _Stopped(Exception):
+    """The builder was stopped or ended by the login-node guard
+    (delfin.hpc_guard); ``noted`` is what the guard noted, ``("", "")`` if
+    nothing."""
+
+    def __init__(self, noted=("", "")):
+        super().__init__(noted[1])
+        self.noted = noted
+
+
+def _wait_watching(proc, timeout):
+    """``proc.wait(timeout)`` that raises :class:`_Stopped` for a stopped one,
+    and for one the guard ended (its memory rule; otherwise only "exit -15")."""
+    import time as _time
+
+    from delfin import hpc_guard
+
+    started = _time.time()
+    deadline = _time.monotonic() + float(timeout)
+    while True:
+        try:
+            proc.wait(timeout=max(0.0, min(5.0, deadline - _time.monotonic())))
+            noted = hpc_guard.guard_note(proc.pid, since=started) if proc.returncode else ("", "")
+            if noted[1]:
+                raise _Stopped(noted)
+            return
+        except subprocess.TimeoutExpired:
+            if hpc_guard.is_stopped(proc.pid):
+                raise _Stopped(hpc_guard.guard_note(proc.pid, since=started)) from None
+            if _time.monotonic() >= deadline:
+                raise
+
+
 def build_frames(tool: str, smiles: str, *, options=None, python=None,
                  timeout=None, workdir=None, environ=None):
     """Build *smiles* with *tool*; ``([(xyz_body, n_atoms, label), ...], error)``.
@@ -967,6 +1323,17 @@ def build_frames(tool: str, smiles: str, *, options=None, python=None,
     """
     key = tool_key(tool)
     info = TOOLS[key]
+    # The one input rule (delfin.common.constructor_inputs.input_for): the form this
+    # tool builds best from and the worker options it asks for (rxembed: the dative
+    # form, every polyhedron; Molassembler: charge-separated, every shape
+    # combination).  Every entry point builds through here, so the dashboard's
+    # buttons, CONTROL and the pipeline block hand the same input; an option the
+    # caller passes wins over the rule's.
+    from delfin.common.constructor_inputs import input_for
+    best = input_for(key, smiles)
+    smiles = best["smiles"]
+    if best["options"]:
+        options = dict(best["options"], **(options or {}))
     python = python or tool_python(key, environ)
     if python == sys.executable:
         import importlib.util
@@ -1004,6 +1371,9 @@ def build_frames(tool: str, smiles: str, *, options=None, python=None,
     env["PYTHONHASHSEED"] = "0"
     for var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
         env.setdefault(var, "1")
+    # On a login node every builder keeps to one core (delfin.hpc_guard).
+    from delfin import hpc_guard
+    env.update(hpc_guard.login_build_env())
     env.setdefault("OMP_STACKSIZE", "1G")
     if timeout is None:
         named = (os.environ.get("DELFIN_EXTERNAL_BUILDER_TIMEOUT") or "").strip()
@@ -1020,11 +1390,30 @@ def build_frames(tool: str, smiles: str, *, options=None, python=None,
     run_options = dict(options or {})
     if info.get("partial_frames"):
         run_options.setdefault("partial_xyz", partial_path)
+    if key in ("molassembler", "molsimplify"):
+        # Each shape combination / each geometry gets its share of what is
+        # left before the limit: molSimplify may take two attempts per
+        # geometry, and the outer kill must not fire mid-retry and lose
+        # every geometry built so far.
+        run_options.setdefault("wall_s", max(30.0, timeout - 60.0))
     Path(request_path).write_text(json.dumps(
         {"smiles": str(smiles).strip(), "work": work, "options": run_options,
          "spec": spec}))
     cmd = [python, "-m", "delfin.common.external_builders", key, request_path, result_path]
     keep = os.environ.get("DELFIN_EXTERNAL_BUILDER_KEEP", "0") == "1"
+    # A build from the environment DELFIN's installer made holds that
+    # environment's lock shared: no update replaces it under the build, and
+    # while one is running (another kernel, another process) nothing starts.
+    import contextlib
+    lock = contextlib.ExitStack()
+    if info.get("managed_env") and python == managed_python(key, environ):
+        try:
+            lock.enter_context(env_lock(key, exclusive=False, environ=environ))
+        except EnvBusy:
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
+            return [], (f"{info['display']} is being installed or updated right now; "
+                        "build again when that has finished.")
     try:
         with open(log_path, "w") as log:
             try:
@@ -1032,8 +1421,14 @@ def build_frames(tool: str, smiles: str, *, options=None, python=None,
                                         cwd=work, env=env, start_new_session=True)
             except OSError as exc:
                 return [], f"{info['display']} could not be started with {python}: {exc}"
+            from delfin.common import build_registry
+            build_registry.started(proc)
             try:
-                proc.wait(timeout=timeout)
+                _wait_watching(proc, timeout)
+            except _Stopped as stop:
+                from delfin.common.manta_build import kill_process_group
+                kill_process_group(proc)
+                return [], hpc_guard.stopped_message(info['display'], stop.noted)
             except subprocess.TimeoutExpired:
                 from delfin.common.manta_build import kill_process_group
                 kill_process_group(proc)
@@ -1042,6 +1437,8 @@ def build_frames(tool: str, smiles: str, *, options=None, python=None,
                     return [], (f"{info['display']} did not finish within {int(timeout)} s; "
                                 f"the arrangements it finished are kept in {partial_path}")
                 return [], f"{info['display']} did not finish within {int(timeout)} s"
+            finally:
+                build_registry.finished(proc)
         if not os.path.exists(result_path):
             tail = Path(log_path).read_text(errors="replace")[-600:]
             keep = True
@@ -1068,6 +1465,7 @@ def build_frames(tool: str, smiles: str, *, options=None, python=None,
             out.append((_xyz_body(f["symbols"], f["coords"]), len(f["symbols"]), label))
         return out, None
     finally:
+        lock.close()
         if not keep:
             import shutil
             shutil.rmtree(tmp, ignore_errors=True)

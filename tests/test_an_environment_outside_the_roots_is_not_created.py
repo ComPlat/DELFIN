@@ -44,6 +44,7 @@ from pathlib import Path
 import pytest
 
 import delfin.agent.api_client as A
+from delfin.agent import shell_sandbox
 from delfin.agent import contained_run
 
 MODES = ("default", "acceptEdits", "bypassPermissions")
@@ -175,8 +176,8 @@ def _cage(monkeypatch, kind: str) -> None:
     """Pin the isolation decision; 'none' is a host that cannot isolate."""
     monkeypatch.setattr(A, "_bash_isolation_decision",
                         lambda perms, mode=None: (kind, "auto"))
-    monkeypatch.setattr(A, "_process_cage_enabled", lambda: kind == "bwrap")
-    monkeypatch.setattr(A, "_landlock_functional", lambda: kind == "bwrap")
+    monkeypatch.setattr(shell_sandbox, "_process_cage_enabled", lambda: kind == "bwrap")
+    monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: kind == "bwrap")
     monkeypatch.setattr(A, "_BWRAP_RUNTIME_FAILURE", None)
     from delfin.agent import egress_proxy as EP
     monkeypatch.setattr(EP, "network_mode", lambda: "proxy")

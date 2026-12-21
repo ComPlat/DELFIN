@@ -77,10 +77,10 @@ foreach ($kind in @('Copy')) {
     }
     Assert-That ($options -notcontains '-tt' -and $options -notcontains '-L') "$kind must not ask for a terminal or a tunnel."
 }
-Assert-That ((@(Get-SSHOptions 'Copy')) -notcontains '-T') 'scp reads -T differently; the copy must not carry it.'
+Assert-That ((@(Get-SSHOptions 'Copy')) -notcontains '-T') 'scp (the update download) reads -T differently; the Copy options must not carry it.'
 # The server half travels as two plain files into a content-addressed folder.
 $version = Get-ScriptVersion
-Assert-That ($version.Folder -match '^\.cache/delfin-launcher/[a-f0-9]{32}$') 'Script folder must be named by the scripts digests.'
+Assert-That ($version.Folder -match '^\.delfin-launcher/[a-f0-9]{32}$') 'Script folder must be named by the scripts digests, directly in the home folder.'
 $expectedBootstrap = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $PSScriptRoot 'remote_bootstrap.sh')).Hash.ToLowerInvariant()
 Assert-That ($version.Bootstrap -eq $expectedBootstrap -and $version.Folder.EndsWith($expectedBootstrap.Substring(0,16) + $version.Launcher.Substring(0,16))) 'Script version must come from both files.'
 $check = Get-ScriptCheckCommand $version
@@ -92,7 +92,13 @@ Assert-That ($remote.StartsWith($check + " && bash -ilc '. ~/" + $version.Folder
 Assert-That ($check.Contains('echo DELFIN_SCRIPTS_MISSING; exit 10')) 'A missing copy must be reported by marker and exit code 10.'
 Assert-That ($remote.Contains("'~/" + $version.Folder + "/remote_launcher.py' 'dashboard'")) 'The bootstrap must get the path of the copied launcher.'
 Assert-That (-not $remote.Contains('"') -and -not $remote.Contains('base64') -and -not $remote.Contains('eval')) 'The remote command must carry paths and data only.'
-Assert-Rejected { Get-RemoteCommand $commandProfile 'dashboard' '' '' ([pscustomobject]@{ Folder='.cache/delfin-launcher/../../x' }) }
+Assert-Rejected { Get-RemoteCommand $commandProfile 'dashboard' '' '' ([pscustomobject]@{ Folder='.delfin-launcher/../../x' }) }
+# The copy: one ssh login, the scripts on its standard input, bare words only.
+$install = Get-ScriptInstallCommand $version 1234
+Assert-That ($install.StartsWith("bash -c 'umask 077") -and $install.EndsWith(' delfin ' + $version.Folder + ' ' + $version.Bootstrap + ' ' + $version.Launcher + ' 1234')) 'The copy must pass the folder, digests and size as arguments.'
+Assert-That (-not $install.Contains('"') -and -not $install.Contains('scp')) 'The copy must carry no double quotes and use no scp.'
+Assert-Rejected { Get-ScriptInstallCommand ([pscustomobject]@{ Folder='.delfin-launcher/../../x' }) 1234 }
+Assert-Rejected { Get-ScriptInstallCommand $version 0 }
 
 $tunnelOptions = @(Get-SSHOptions 'Terminal' 8870 9000)
 Assert-That ($tunnelOptions -contains '127.0.0.1:8870:127.0.0.1:9000' -and $tunnelOptions -contains 'ExitOnForwardFailure=yes') 'Local and remote tunnel ports must be independent.'

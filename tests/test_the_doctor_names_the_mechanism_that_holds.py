@@ -32,10 +32,11 @@ from delfin.agent import doctor as AD
 def probes(monkeypatch):
     """Set what this host can do, one mechanism at a time."""
     import delfin.agent.api_client as A
+    from delfin.agent import shell_sandbox
 
     def _set(bwrap=False, landlock=False, seatbelt=False, mode="auto"):
-        monkeypatch.setattr(A, "_bwrap_functional", lambda: bwrap)
-        monkeypatch.setattr(A, "_landlock_functional", lambda: landlock)
+        monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: bwrap)
+        monkeypatch.setattr(shell_sandbox, "_landlock_functional", lambda: landlock)
         monkeypatch.setattr(A, "_seatbelt_functional", lambda: seatbelt)
         monkeypatch.setattr(
             "delfin.user_settings.load_settings",
