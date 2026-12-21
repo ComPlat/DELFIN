@@ -97,13 +97,13 @@ class _Counting:
         self.envs = []
         self.lock = threading.Lock()
 
-    def __call__(self, request, env, timeout, on_answer=None, cancel=None):
+    def __call__(self, request, env, timeout, on_answer=None, cancel=None, **_kw):
         with self.lock:
             self.launches += 1
             self.files += len(request["files"])
             self.envs.append(env)
         if self.fail_if and any(self.fail_if in p for p in request["files"]):
-            return [], f"the judge was stopped after {timeout:g} s"
+            return [], f"the judge was stopped after {timeout or wj.DEFAULT_TIMEOUT:g} s"
         if request["mode"] == "coverage":
             return [{"n_frames": 1, "n_distinct_coord_isomers": 1,
                      "group_theoretic": {"verdict": "no-theory"}}], None
@@ -232,7 +232,7 @@ def test_the_child_runs_under_nice_on_a_login_node(monkeypatch):
     monkeypatch.setattr(hg, "on_login_node", lambda env=None: True)
     seen = []
 
-    def child(request, env, timeout, on_answer=None, cancel=None):
+    def child(request, env, timeout, on_answer=None, cancel=None, **_kw):
         seen.append(request.get("nice"))
         return [{"realism_score": 0.0, "n_findings": 0, "n_hard": 0, "findings": []}
                 for _ in request["files"]], None
@@ -261,9 +261,13 @@ def test_a_failed_chunk_reports_its_own_frames_only(monkeypatch):
     assert any("not judged" in n for n in record["notes"])
 
 
-def test_the_time_limit_grows_with_the_chunk():
-    assert wj.chunk_timeout(200) > wj.chunk_timeout(20) > wj.chunk_timeout(1) > 0
-    assert wj.chunk_timeout(2128) > wj.DEFAULT_TIMEOUT
+def test_no_limit_is_shorter_than_ten_minutes():
+    """One frame, a small ensemble and the isomer count keep the 600 s floor."""
+    assert wj.DEFAULT_TIMEOUT == 600
+    assert wj.frame_timeout() >= 600 and wj.frame_timeout(1) >= 600
+    assert wj.frame_timeout(2000) == wj.CHUNK_BASE_SECONDS + 2000
+    assert wj.coverage_timeout(1) >= 600 and wj.coverage_timeout(40) >= 600
+    assert wj.coverage_timeout(2128) > wj.coverage_timeout(40) >= 600
 
 
 def test_one_frame_that_runs_out_of_time_is_still_a_judge_error(monkeypatch):
@@ -452,3 +456,446 @@ def test_delfin_weddell_judge_reaches_the_parallel_judge(monkeypatch, tmp_path, 
     out, err = capsys.readouterr()
     assert "18/18" in err and len(out.strip().splitlines()) >= 18
     assert (tmp_path / "cache" / "weddell_readings.sqlite").is_file()
+
+
+# ---------------------------------------------------------------------------
+# A frame that hangs: stopped after its own limit, the rest go on
+# ---------------------------------------------------------------------------
+
+_STUB_CHILD = '''
+import json, sys, time
+log = sys.argv[1]
+request = json.loads(sys.stdin.read())
+with open(log, "a") as fh:
+    fh.write(json.dumps(len(request["files"])) + "\\n")
+for path in request["files"]:
+    lines = open(path).read().splitlines()
+    if "HANG" in lines[1]:
+        time.sleep(300)
+    score = round(sum(float(r.split()[1]) for r in lines[2:]), 4)
+    answer = {"realism_score": score, "gate_score": score, "n_findings": 0,
+              "n_hard": 0, "findings": []}
+    sys.stdout.write("\\n" + ONE + json.dumps(answer) + "\\n")
+    sys.stdout.flush()
+sys.stdout.write("\\n" + DONE + "\\n")
+sys.stdout.flush()
+'''
+
+
+@pytest.fixture
+def stub_child(tmp_path, monkeypatch):
+    """A judge child that answers at once, except on a frame whose comment
+    says HANG: there it sleeps. Returns the log of the frames per launch."""
+    script = tmp_path / "stub_child.py"
+    script.write_text(f"ONE = {wj._ONE!r}\nDONE = {wj._DONE!r}\n" + _STUB_CHILD)
+    log = tmp_path / "launches.log"
+    import sys
+    monkeypatch.setattr(wj, "_child_command", lambda: [sys.executable, str(script), str(log)])
+
+    def launches():
+        return [json.loads(x) for x in log.read_text().split()] if log.exists() else []
+    return launches
+
+
+def _frames_text(comments):
+    return "".join(f"3\n{c}\nO {k}.0 0.0 0.0\nH {k}.9 0.0 0.0\nH {k}.0 0.9 0.0\n"
+                   for k, c in enumerate(comments))
+
+
+def _quick_limits(monkeypatch, idle=3.0):
+    monkeypatch.setattr(wj, "DEFAULT_TIMEOUT", idle)
+    monkeypatch.setattr(wj, "CHUNK_BASE_SECONDS", idle)
+    monkeypatch.setattr(wj, "SECONDS_PER_FRAME", 0.0)
+
+
+def _my_judge_children():
+    """Live processes this test process started that run a judge child."""
+    import os
+    out = []
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            stat = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()
+            cmd = open(f"/proc/{pid}/cmdline").read()
+        except OSError:
+            continue
+        if int(stat[1]) == os.getpid() and ("weddell_judge" in cmd or "stub_child" in cmd):
+            out.append(int(pid))
+    return out
+
+
+def test_a_hanging_frame_is_stopped_and_the_rest_go_on_in_a_fresh_child(
+        monkeypatch, stub_child):
+    import time
+    _quick_limits(monkeypatch)
+    comments = [f"frame {k}" if k != 3 else "HANG 3" for k in range(10)]
+    t0 = time.monotonic()
+    record = wj.judge_xyz(_frames_text(comments), "O", frames="all", workers=1)
+    took = time.monotonic() - t0
+    frames = record["frames"]
+    assert not record.get("error") and len(frames) == 10
+    assert "no answer" in frames[3]["error"]
+    assert all(frames[k].get("realism_score") is not None for k in range(10) if k != 3)
+    # one child up to the hanging frame, a fresh one for the frames after it
+    assert stub_child() == [10, 6]
+    assert any("1 of 10 frames were not judged" in n for n in record["notes"])
+    assert took < 60 and not _my_judge_children()
+
+
+def test_a_child_that_never_answers_gives_up_on_its_chunk(monkeypatch, stub_child):
+    _quick_limits(monkeypatch)
+    comments = ["HANG 0", "HANG 1"] + [f"frame {k}" for k in range(2, 6)]
+    record = wj.judge_xyz(_frames_text(comments), "O", frames="all", workers=1)
+    # two children in a row without any answer: the chunk is given up, said per frame
+    assert len(stub_child()) == 2
+    assert record.get("error") and "no answer" in record["error"]
+
+
+def test_a_chunk_holds_at_most_chunk_frames(monkeypatch):
+    child = _Counting()
+    sizes = []
+
+    def counting(request, env, timeout, **kw):
+        sizes.append(len(request["files"]))
+        return child(request, env, timeout, **kw)
+
+    monkeypatch.setattr(wj, "_run_judge_child", counting)
+    wj.judge_xyz(_ensemble(ETHANOL, 300, seed=30), SMILES_ETHANOL, frames="all", workers=2)
+    assert wj.CHUNK_FRAMES == 64 and max(sizes) <= 64 and sum(sizes) == 300
+
+
+@pytest.mark.parametrize("how", ["cancel", "timeout"])
+def test_answers_already_written_survive_a_stop(monkeypatch, stub_child, tmp_path, how):
+    """The child wrote three answers, then hangs: a stop or the time limit
+    keeps those three."""
+    import os
+    paths = []
+    for k, c in enumerate(["frame 0", "frame 1", "frame 2", "HANG 3", "frame 4"]):
+        p = tmp_path / f"f{k}.xyz"
+        p.write_text(_frames_text([c]))
+        paths.append(str(p))
+    stop = threading.Event()
+    if how == "cancel":
+        threading.Timer(2.0, stop.set).start()
+    answers, error = wj._run_judge_child({"mode": "full", "files": paths}, dict(os.environ),
+                                         2.0 if how == "timeout" else None, cancel=stop)
+    assert len(answers) == 3
+    assert error == wj.STOPPED if how == "cancel" else "stopped after" in error
+    assert not _my_judge_children()
+
+
+# ---------------------------------------------------------------------------
+# The cache never serves a reading of other code, other libraries, other files
+# ---------------------------------------------------------------------------
+
+def _child_modules(request, env):
+    import subprocess
+    import sys
+    run = subprocess.run([sys.executable, "-m", "delfin.common.weddell_judge"],
+                         input=json.dumps(dict(request, report_modules=True)), env=env,
+                         capture_output=True, text=True, timeout=900)
+    for line in run.stdout.splitlines():
+        if line.startswith(wj._MODULES):
+            return json.loads(line[len(wj._MODULES):])
+    raise AssertionError(run.stderr[-2000:])
+
+
+def test_every_module_the_judge_child_loads_is_in_the_cache_key(tmp_path):
+    """The real child, best configuration, full and coverage: each delfin
+    source it loaded is one the cache key hashes."""
+    from pathlib import Path
+    listed = {str(p) for p in wj._judge_source_files()}
+    env = wj._judge_child_env("best")
+    env.update(wj._THREAD_ENV)
+    token = wj._write_pool(tmp_path, SMILES_CISPLATIN, env)
+    one = tmp_path / "one.xyz"
+    many = tmp_path / "many.xyz"
+    frames = wj.xyz_frames(_ensemble(CISPLATIN, 4, seed=31))
+    one.write_text(wj._xyz_block_text(*frames[0]))
+    many.write_text("".join(wj._xyz_block_text(c, r) for c, r in frames))
+    repo = Path(wj.__file__).resolve().parents[2]
+    example = repo / "examples" / "manta_constructions" / "structures" / "ex_0002.xyz"
+    loaded = set()
+    loaded.update(_child_modules({"mode": "full", "smiles": token, "files": [str(one)]}, env))
+    loaded.update(_child_modules({"mode": "coverage", "smiles": token,
+                                  "files": [str(many)]}, env))
+    loaded.update(_child_modules({"mode": "full", "smiles": None,
+                                  "files": [str(example)]}, env))
+    assert loaded and not sorted(loaded - listed)
+
+
+def test_every_module_an_import_in_the_judge_names_is_in_the_cache_key():
+    """Read, not run: an import in delfin/weddell (one inside a function too)
+    of a delfin module outside the list fails here."""
+    root = wj._delfin_root()
+    listed = set(wj._judge_source_files())
+    missing = set()
+    for path in sorted((root / "weddell").rglob("*.py")):
+        for name in wj._imports_of(root, path):
+            parts = name.split(".")
+            for k in range(1, len(parts) + 1):
+                hit = wj._module_path(root, ".".join(parts[:k]))
+                if hit is not None and hit not in listed:
+                    missing.add(f"{path.relative_to(root)} -> {hit.relative_to(root)}")
+    assert not missing, sorted(missing)
+
+
+@pytest.fixture
+def small_judge_tree(tmp_path, monkeypatch):
+    """A stand-in delfin package for the fingerprint: the listed files only."""
+    root = tmp_path / "delfin"
+    for rel in wj._JUDGE_FILES:
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(f"# {rel}\n")
+    for rel in wj._JUDGE_TREES:
+        (root / rel).mkdir(parents=True, exist_ok=True)
+        (root / rel / "__init__.py").write_text(f"# {rel}\n")
+    monkeypatch.setattr(wj, "_delfin_root", lambda: root)
+    monkeypatch.setattr(wj, "_FINGERPRINT", {"stats": None, "files": None, "digest": None,
+                                             "libraries": None, "libraries_at": 0.0})
+    return root
+
+
+def test_the_fingerprint_follows_the_files_without_a_restart(small_judge_tree):
+    import os
+    first = wj._code_fingerprint()
+    assert wj._code_fingerprint() == first
+    target = small_judge_tree / "common" / "units.py"
+    target.write_text("# units, changed\n")
+    st = target.stat()
+    os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+    second = wj._code_fingerprint()
+    assert second != first
+    (small_judge_tree / "weddell" / "new_check.py").write_text("# a new check\n")
+    assert wj._code_fingerprint() != second
+
+
+def test_the_fingerprint_holds_the_library_versions(small_judge_tree, monkeypatch):
+    versions = wj._library_versions()
+    assert {"rdkit", "numpy"} <= set(versions)
+    first = wj._code_fingerprint()
+    monkeypatch.setattr(wj, "_library_versions", lambda: dict(versions, numpy="0.0.1"))
+    monkeypatch.setitem(wj._FINGERPRINT, "libraries", None)
+    assert wj._code_fingerprint() != first
+
+
+def test_the_memory_cache_does_not_serve_a_reading_of_other_code(monkeypatch):
+    child = _Counting()
+    monkeypatch.setattr(wj, "_run_judge_child", child)
+    cache = wj.JudgeCache()
+    text = _ensemble(ETHANOL, 5, seed=32)
+    monkeypatch.setattr(wj, "_code_fingerprint", lambda: "code A")
+    wj.judge_xyz(text, SMILES_ETHANOL, frames="all", cache=cache)
+    wj.judge_xyz(text, SMILES_ETHANOL, frames="all", cache=cache)
+    assert child.files == 5
+    monkeypatch.setattr(wj, "_code_fingerprint", lambda: "code B")
+    wj.judge_xyz(text, SMILES_ETHANOL, frames="all", cache=cache)
+    assert child.files == 10
+
+
+def test_the_disk_cache_is_bounded_uses_wal_and_closes(tmp_path):
+    import sqlite3
+    path = tmp_path / "cache.sqlite"
+    cache = wj.JudgeCache(max_entries=100, path=path, max_disk_entries=5)
+    assert cache.warning is None
+    for k in range(12):
+        cache.put(f"k{k}", {"v": k})
+    assert cache.disk_entries() == 5
+    cache.close_disk()
+    assert cache.get("k11") == {"v": 11}          # the memory stays usable
+    with wj.JudgeCache(path=path) as again:
+        assert again.get("k0") is None and again.get("k11") == {"v": 11}
+        assert again.get("k7") == {"v": 7}
+    db = sqlite3.connect(str(path))
+    assert db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    db.close()
+
+
+def test_a_cache_on_a_network_file_system_says_so(tmp_path, monkeypatch):
+    import sqlite3
+    monkeypatch.setattr(wj, "_network_fs_of", lambda path: "lustre")
+    path = tmp_path / "cache.sqlite"
+    cache = wj.JudgeCache(path=path)
+    assert cache.warning and "lustre" in cache.warning and "local disk" in cache.warning
+    cache.put("k", {"v": 1})
+    cache.close_disk()
+    db = sqlite3.connect(str(path))
+    assert db.execute("PRAGMA journal_mode").fetchone()[0] != "wal"
+    db.close()
+
+
+def test_the_network_file_system_is_read_from_the_mounts():
+    assert wj._network_fs_of(wj._delfin_root()) in (None, *wj._NETWORK_FS)
+
+
+def test_a_reading_keeps_all_findings_in_the_cache_and_shows_max_findings(monkeypatch):
+    def child(request, env, timeout, on_answer=None, **_kw):
+        return [{"realism_score": 1.0, "n_findings": 5, "n_hard": 0,
+                 "findings": [{"type": f"t{k}"} for k in range(5)]}
+                for _ in request["files"]], None
+
+    monkeypatch.setattr(wj, "_run_judge_child", child)
+    cache = wj.JudgeCache()
+    text = _ensemble(ETHANOL, 3, seed=33)
+    short = wj.judge_xyz(text, SMILES_ETHANOL, frames="all", cache=cache, max_findings=2)
+    assert all(len(f["findings"]) == 2 and f["findings_not_shown"] == 3
+               for f in short["frames"])
+    whole = wj.judge_xyz(text, SMILES_ETHANOL, frames="all", cache=cache)
+    assert all(len(f["findings"]) == 5 for f in whole["frames"])
+
+
+def test_the_isomer_count_key_holds_the_comments(monkeypatch):
+    child = _Counting()
+    monkeypatch.setattr(wj, "_run_judge_child", child)
+    cache = wj.JudgeCache()
+    frames = wj.xyz_frames(_ensemble(CISPLATIN, 4, seed=34))
+    plain = "".join(wj._xyz_block_text(f"frame {k}", r) for k, (_c, r) in enumerate(frames))
+    named = "".join(wj._xyz_block_text(f"isomer {k}", r) for k, (_c, r) in enumerate(frames))
+    wj.judge_xyz(plain, SMILES_CISPLATIN, mode="coverage", cache=cache)
+    wj.judge_xyz(plain, SMILES_CISPLATIN, mode="coverage", cache=cache)
+    assert child.launches == 1
+    wj.judge_xyz(named, SMILES_CISPLATIN, mode="coverage", cache=cache)
+    assert child.launches == 2
+
+
+# ---------------------------------------------------------------------------
+# A login node that cannot be recognised counts as one
+# ---------------------------------------------------------------------------
+
+def test_a_login_node_check_that_fails_counts_as_a_login_node(monkeypatch):
+    import delfin.hpc_guard as hg
+
+    def broken(env=None):
+        raise OSError("no host information")
+
+    monkeypatch.setattr(hg, "on_login_node", broken)
+    monkeypatch.setattr(wj, "_cpu_count", lambda: 384)
+    policy = wj.worker_policy(5000)
+    assert policy["login_node"] and policy["workers"] == 2 and policy["nice"] > 0
+
+
+# ---------------------------------------------------------------------------
+# The funnel: readings found by label, the wrapper's notes in the report
+# ---------------------------------------------------------------------------
+
+def test_a_malformed_candidate_does_not_shift_the_others(monkeypatch):
+    from delfin.workflows import selection as sel
+    monkeypatch.setattr(wj, "_run_judge_child", _Counting())
+    frames = wj.xyz_frames(_ensemble(ETHANOL, 5, seed=35))
+    cands = [sel.Candidate(index=k, coords=list(r), label=f"f{k}", tool="test",
+                           tool_rank=0, emitted=k) for k, (_c, r) in enumerate(frames)]
+    cands[2].coords[1] = "C 1.0 not-a-number 0.0"
+    notes = sel.judge_candidates(cands, SMILES_ETHANOL, config_name="default", workers=2)
+    assert "could not be read" in cands[2].judge["error"]
+    for k in (0, 1, 3, 4):
+        # _Counting scores a frame by the sum of its x coordinates
+        expected = round(sum(float(r.split()[1]) for r in cands[k].coords), 4)
+        assert cands[k].judge["realism_score"] == expected
+    assert any("1 frame(s) could not be read" in n for n in notes)
+
+
+def test_the_selection_report_says_how_many_frames_were_not_judged(monkeypatch, tmp_path):
+    from delfin.workflows import selection as sel
+    monkeypatch.setattr(wj, "_run_judge_child", _Counting(fail_if="frame00001"))
+    frames = wj.xyz_frames(_ensemble(ETHANOL, 4, seed=36))
+    cands = [sel.Candidate(index=k, coords=list(r), label=f"f{k}", tool="test",
+                           tool_rank=0, emitted=k) for k, (_c, r) in enumerate(frames)]
+    previous = sel.isomer_identity()
+    sel.set_isomer_identity(lambda coords: "one", "test")
+    try:
+        settings = sel.SelectionSettings(mode="WEDDELL", ranking="CLEAN", scope="ONE",
+                                         judge_workers=4)
+        result = sel.run_selection(cands, smiles=SMILES_ETHANOL, settings=settings,
+                                   workdir=tmp_path)
+    finally:
+        sel.set_isomer_identity(*previous)
+    report = json.loads((tmp_path / "selection_report.json").read_text())
+    assert any(n.startswith("WEDDELL judge:") and "not judged" in n for n in report["notes"])
+    assert any("not judged" in n for n in result.notes)
+
+
+# ---------------------------------------------------------------------------
+# The isomer count by geometry is an upper bound, and said so
+# ---------------------------------------------------------------------------
+
+def test_isomers_counted_by_geometry_are_an_upper_bound():
+    iso = {"verdict": "complete", "n_frames": 40, "n_built_distinct": 24, "n_theory": 7,
+           "gap": 0, "dedup_method": "kabsch_fallback", "metal": "Pt", "cn": 4}
+    line = wc._isomer_line(iso)
+    assert "upper bound" in line and "by geometry" in line
+    assert "barcode keeps apart" not in line and "24 distinct isomers" not in line
+    assert "complete" not in line.replace("incomplete", "")
+    fewer = dict(iso, n_built_distinct=3, verdict="INCOMPLETE-MANIFOLD", gap=4)
+    line = wc._isomer_line(fewer)
+    assert "at most 3 of 7" in line and "upper bound" in line
+
+
+# ---------------------------------------------------------------------------
+# The real judge: a stop keeps what was judged and leaves no child behind
+# ---------------------------------------------------------------------------
+
+def test_a_stop_keeps_what_was_judged_and_leaves_no_child():
+    stop = threading.Event()
+
+    def progress(done, total):
+        if done >= 3:
+            stop.set()
+
+    record = wj.judge_xyz(_ensemble(CISPLATIN, 300, seed=37), SMILES_CISPLATIN,
+                          frames="all", workers=2, progress=progress, cancel=stop)
+    frames = record["frames"]
+    judged = [f for f in frames if not f.get("error")]
+    assert len(judged) >= 3 and all(f.get("realism_score") is not None for f in judged)
+    assert any(f.get("error") == wj.STOPPED for f in frames)
+    assert not _my_judge_children()
+
+
+@pytest.mark.parametrize("signame", ["SIGTERM", "SIGINT"])
+def test_the_command_line_leaves_no_judge_child_when_it_is_killed(tmp_path, signame):
+    import os
+    import signal
+    import subprocess
+    import sys
+    import time
+    from pathlib import Path
+    repo = Path(wj.__file__).resolve().parents[2]
+    path = tmp_path / "ensemble.xyz"
+    path.write_text(_ensemble(CISPLATIN, 600, seed=38))
+    env = dict(os.environ, PYTHONPATH=str(repo), OMP_NUM_THREADS="1")
+    err = tmp_path / "err.txt"
+    with open(err, "w") as err_fh:
+        cli = subprocess.Popen([sys.executable, "-m", "delfin.cli_weddell_judge", str(path),
+                                "--smiles", SMILES_CISPLATIN, "--workers", "2"],
+                               cwd=str(repo), env=env, stdout=subprocess.DEVNULL,
+                               stderr=err_fh)
+        try:
+            deadline = time.monotonic() + 300
+            while time.monotonic() < deadline and "WEDDELL judging" not in err.read_text():
+                time.sleep(0.5)
+            assert "WEDDELL judging" in err.read_text()
+            kids = []
+            for pid in os.listdir("/proc"):
+                try:
+                    stat = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()
+                except (OSError, ValueError):
+                    continue
+                if pid.isdigit() and int(stat[1]) == cli.pid:
+                    kids.append(int(pid))
+            assert kids
+            cli.send_signal(getattr(signal, signame))
+            assert cli.wait(timeout=120) == 130
+        finally:
+            if cli.poll() is None:
+                cli.kill()
+    time.sleep(2)
+    alive = []
+    for pid in kids:
+        try:
+            os.kill(pid, 0)
+            state = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0]
+            if state != "Z":
+                alive.append(pid)
+        except (OSError, ProcessLookupError):
+            pass
+    assert not alive and "stopped" in err.read_text()
