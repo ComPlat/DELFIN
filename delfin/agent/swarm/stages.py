@@ -1049,13 +1049,8 @@ def _in_flight(run: str, tid: str) -> bool:
     a timer is a process of its own, and its in-memory ``busy`` is gone by
     the next one. The marker holds the starter's pid, and only a process
     that began before the marker was written can be that starter: a pid
-    handed out again later is not a run in flight."""
-    p = wave.run_dir(run) / f"{tid}.realrun_running"
-    try:
-        who = int(p.read_text().strip())
-        return wave.alive(who) and wave.began_by(who, p.stat().st_mtime)
-    except (OSError, ValueError):
-        return False
+    handed out again later is not a run in flight (``in_flight_pid``)."""
+    return builder_proof.in_flight_pid(wave.run_dir(run) / f"{tid}.realrun_running")
 
 
 def _mark(run: str, tid: str, kind: str, text: str = "") -> None:
@@ -1787,10 +1782,6 @@ def _land_test_gate(run: str, tid: str, wt: Path, task: dict, *,
             return row
         if not _remeasure_due(run, tid, wt, got):
             return None
-        # Re-measured on the new main; counted per HEAD.
-        log = d / f"{tid}.landtest_remeasured"
-        done = log.read_text().split() if log.exists() else []
-        log.write_text(" ".join(done[-20:] + [str(got.get("head") or "")]) + "\n")
     # A request that IS there and cannot be read is a person's problem: refuse
     # loudly (fail closed) instead of measuring a bundle whose request nobody
     # could parse. An absent request is NOT an error -- P3: for a lander the
@@ -1809,6 +1800,14 @@ def _land_test_gate(run: str, tid: str, wt: Path, task: dict, *,
         base = _harness_base(task, wt)
     except wave.WaveError as exc:
         return {"id": tid, "did": "land-test refused", "why": str(exc)}
+    wait = builder_proof.duty_wait(run, tid)   # first, new-head and re-measure alike
+    if wait is not None:
+        return wait
+    if got is not None and str(got.get("head") or "") == _head_of(wt):
+        # Re-measured on the new main (it started); counted per HEAD.
+        log = d / f"{tid}.landtest_remeasured"
+        done = log.read_text().split() if log.exists() else []
+        log.write_text(" ".join(done[-20:] + [str(got.get("head") or "")]) + "\n")
     row = (start or _start_land_test)(run, tid, wt, base)
     # The starter may have finished inside this call (a test's inline starter, or
     # a duty that ends before the tick returns): serve that record now instead of
@@ -2082,9 +2081,6 @@ def _main_can_change(got: dict) -> bool:
         and "changes nothing beyond its base" not in said
 
 
-_duties_in_flight = builder_proof.duties_in_flight
-
-
 def _remeasure_due(run: str, tid: str, wt: Path, got: dict) -> bool:
     """Whether a SERVED, held result is measured again because main moved.
 
@@ -2100,9 +2096,10 @@ def _remeasure_due(run: str, tid: str, wt: Path, got: dict) -> bool:
     * the operator repository's base is no longer the record's ``base_sha``
       (as of the last fetch: every duty's ``refresh_base`` fetches; with no
       duty running a move is not seen, which is the safe direction);
-    * this HEAD was re-measured fewer than ``MAX_RESUMES`` times;
-    * fewer than ``land_check_max_parallel`` duties run in the swarm (8), so
-      one merge does not start a duty for every held lander at once.
+    * this HEAD was re-measured fewer than ``MAX_RESUMES`` times.
+
+    The cap (``land_check_max_parallel``) is asked where the duty starts,
+    ``builder_proof.duty_wait``, as for every other duty.
     """
     if not got.get("findings") or not _main_can_change(got):
         return False
@@ -2117,9 +2114,7 @@ def _remeasure_due(run: str, tid: str, wt: Path, got: dict) -> bool:
         return False
     head = str(got.get("head") or "")
     log = d / f"{tid}.landtest_remeasured"
-    if (log.read_text().split() if log.exists() else []).count(head) >= MAX_RESUMES:
-        return False
-    return _duties_in_flight(run) < builder_proof.duty_cap()
+    return (log.read_text().split() if log.exists() else []).count(head) < MAX_RESUMES
 
 
 def _self_check_hold(run: str, tid: str, wt: Path) -> dict | None:
