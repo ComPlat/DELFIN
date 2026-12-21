@@ -404,3 +404,24 @@ def test_cage_probe_with_network_namespace_reports_fs_plus_net(monkeypatch):
     monkeypatch.setattr(oe.subprocess, "run", fake_run)
     assert oe._probe_bwrap() == ("fs+net", "")
     assert any("--unshare-net" in r for r in runs)
+
+def test_cage_argv_blanks_every_home_and_never_the_root(tmp_path, monkeypatch):
+    """The cage mounts an empty tmpfs over home, never over / or an empty path.
+
+    Mutant: negating the home-blank condition omits home and mounts tmpfs
+    over / and over an empty mount target.
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    binary = tmp_path / "engine" / "pdfcraft-cli"
+    binary.parent.mkdir(parents=True)
+    binary.write_text("#!/bin/sh\n", encoding="utf-8")
+    step = tmp_path / "step"
+    (step / "in").mkdir(parents=True)
+    (step / "out").mkdir()
+    argv = oe._cage_argv(binary, ["--version"], step, "fs")
+    pairs = list(zip(argv, argv[1:]))
+    assert ("--tmpfs", str(home)) in pairs
+    assert ("--tmpfs", "/") not in pairs
+    assert ("--tmpfs", "") not in pairs
