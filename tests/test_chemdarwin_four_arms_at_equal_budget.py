@@ -38,8 +38,26 @@ from contextlib import redirect_stderr, redirect_stdout
 import pytest
 
 from delfin.agent import cli
-from delfin.agent.chemdarwin import arms
 from delfin.agent.chemdarwin import benchmark as bench
+
+try:                                   # branch: the module exists
+    from delfin.agent.chemdarwin import arms
+except ImportError:            # base (origin/main): it does not
+    arms = None
+# On the base `arms` is None and every test that touches it fails at
+# runtime with a clear marker -- a finished red verdict, not the
+# collection crash (pytest exit 4) a missing module otherwise gives.
+
+
+@pytest.fixture(autouse=True)
+def _fail_upfront_if_arms_missing():
+    """On origin/main the arms module does not exist; fail each test at
+    runtime with an explicit message instead of crashing at collection."""
+    if arms is None:
+        pytest.fail(
+            "delfin.agent.chemdarwin.arms does not exist on this tree: "
+            "the four-arm benchmark is what this wave adds")
+
 
 
 def _run(argv: list[str]) -> tuple[int, str, str]:
