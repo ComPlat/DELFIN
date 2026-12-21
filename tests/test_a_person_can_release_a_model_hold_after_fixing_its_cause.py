@@ -35,7 +35,17 @@ brief = sys.argv[sys.argv.index("-p") + 1]
 calls = []
 err = ("Error code: 401 - {"
        "\"error\": \"Your API key has been revoked. Please rotate your key.\"}")
-if "error" in brief:
+# The endpoint this stand-in member talks to is switchable: the fixture
+# starts it broken (every first request dies on the 401 below), and a test
+# that models the operator having FIXED the cause flips DELFIN_TEST_ENDPOINT_OK
+# to 1 (item 4 of #1293: a release resumes the held members, so the resumed
+# member's ending depends on whether the endpoint was repaired -- the release
+# row's own promise). The env passes through the launch like a real key does.
+if os.environ.get("DELFIN_TEST_ENDPOINT_OK") == "1":
+    print(json.dumps({"type": "result", "stop_reason": "done",
+                      "session_id": "s" + str(os.getpid()),
+                      "tool_calls": [{"name": "bash"}], "text": "ok"}))
+elif "error" in brief:
     print(json.dumps({"type": "result", "stop_reason": "error",
                       "session_id": "s" + str(os.getpid()),
                       "tool_calls": calls, "text": "", "resumed_from": "",
@@ -131,12 +141,16 @@ def test_hand_editing_the_store_under_the_tick_resurrects_the_hold(waves):
 
 # -- the door ----------------------------------------------------------------
 
-def test_the_verb_releases_the_hold_and_the_tick_never_resurrects_it(waves, capsys):
+def test_the_verb_releases_the_hold_and_the_tick_never_resurrects_it(waves, capsys,
+                                                                     monkeypatch):
     """RED ON MAIN: the verb does not exist there (argparse exits 2, so this
     test errors on the FIRST assertion). On the branch: release-hold lifts
     the mass-failure hold, and two later ticks -- with the very same
     endpoint errors still sitting on disk, still inside the hour -- do not
-    bring the hold back."""
+    bring the hold back. The release also queues the held members (item 4),
+    and the two ticks drain that queue: the run models the operator's own
+    world (the cause FIXED), so the resumed members answer now -- which is
+    exactly why the hold does not come back."""
     _plant(waves, "r2", ["m1", "m2"])
     guard.tick()
     assert MODEL in _held()
@@ -145,6 +159,7 @@ def test_the_verb_releases_the_hold_and_the_tick_never_resurrects_it(waves, caps
     assert res.get("released") is True, res
     assert code == 0
     assert MODEL not in _held()
+    monkeypatch.setenv("DELFIN_TEST_ENDPOINT_OK", "1")   # the cause is fixed
     guard.tick()
     guard.tick()
     assert MODEL not in _held(), "a tick resurrected a hold a person released"
@@ -181,9 +196,19 @@ def test_a_release_of_a_model_that_is_not_held_is_refused(waves, capsys):
 
 
 def test_a_release_waits_for_the_tick_and_survives_its_next_save(waves):
-    """The race, made deterministic: while a tick pass holds the tick's lock,
-    release_hold must WAIT (same lock, no second writer), then its write
-    lands; the tick's next save carries the release, never the old hold."""
+    """The race, made deterministic: a tick pass holds the tick's lock for its
+    WHOLE load-sleep-save of a STALE copy -- exactly what ``_tick`` does
+    (``tick`` takes ``.tick.lock`` non-waiting and holds it through its
+    ``_load`` ... ``_save(st)``) -- and release_hold must WAIT for that lock,
+    then its write lands AFTER the pass's stale save, never under it.
+
+    The pass must save stale state inside the lock, not merely sleep holding
+    it (follow-up item 3 of #1293's final review): with only a sleep, a
+    release_hold that forgot the lock would still pass, because nothing wrote
+    over it. With the stale ``_save`` the lost-lock mutant is caught twice
+    over: the release does not wait (the timing assert), and the pass's stale
+    save resurrects the hold and drops the release record (the state asserts).
+    The next tick then re-raises the hold from the failures still on disk."""
     _plant(waves, "r4", ["m1", "m2"])
     guard.tick()
     assert MODEL in _held()
@@ -191,8 +216,10 @@ def test_a_release_waits_for_the_tick_and_survives_its_next_save(waves):
 
     def fake_tick_pass():
         with wave._flock(wave.root() / ".tick.lock"):
+            st = guard._load()                  # the pass's read (stale by design)
             gate.set()
             time.sleep(1.2)                     # a pass mid-write
+            guard._save(st)                     # stale copy, written at the end
 
     t = threading.Thread(target=fake_tick_pass)
     t.start()
@@ -204,7 +231,8 @@ def test_a_release_waits_for_the_tick_and_survives_its_next_save(waves):
     assert res["released"] is True, res
     assert waited >= 0.9, "the release did not wait for the tick's lock"
     st = json.loads(guard._state_file().read_text())
-    assert MODEL not in st["model_holds"] and MODEL in st["hold_releases"]
+    assert MODEL not in st["model_holds"] and MODEL in st["hold_releases"], \
+        "the pass's stale save resurrected the hold / lost the release"
     guard.tick()
     assert MODEL not in _held()
 
@@ -216,6 +244,12 @@ def test_a_failure_newer_than_the_release_re_earns_the_hold(waves, capsys):
     guard.tick()
     _release(MODEL, "--reason", "key fixed", capsys=capsys)
     assert MODEL not in _held()
+    # One tick drains the queue the release wrote (item 4): its held members
+    # go back onto the endpoint. Here the fix did not take -- the outage
+    # never really ended -- so their relaunched sessions die on the same 401
+    # again, and the queue that claims the provider's place is empty before
+    # the next run starts.
+    guard.tick()
     # a THIRD member dies now, and the old two logs are touched to now as
     # if they died after the fix too (the outage never really ended).
     _plant(waves, "r6", ["m1"])

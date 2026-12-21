@@ -461,8 +461,13 @@ def create_branch_from_main(repo, name: str) -> tuple[bool, str, str]:
     ``origin/main`` is fetched first when the network allows; the branch is
     created with ``--no-track`` so a later push goes to its own name."""
     name = (name or "").strip()
-    check = _git(repo, "check-ref-format", "--branch", name)
-    if not valid_ref(name) or check.returncode != 0:
+    # The one branch-name rule (``agent.worktree`` asks the same helper for
+    # the prefix it joins its suffix to). ``valid_ref`` stays in the
+    # conjunction because it also refuses an option-shaped name, and
+    # ``git branch`` below takes the name as an argument, not through
+    # ``--branch``.
+    from delfin.agent import safe_git
+    if not safe_git.branch_name_ok(name, repo) or not valid_ref(name):
         return False, f"Not a valid branch name: {name!r}", ""
     if _git(repo, "show-ref", "--verify", "--quiet",
             f"refs/heads/{name}").returncode == 0:
