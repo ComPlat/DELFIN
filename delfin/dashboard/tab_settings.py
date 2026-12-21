@@ -2860,6 +2860,7 @@ def create_tab(ctx, calc_refs=None, archive_refs=None, office_refs=None):
                 'nglview':  ('nglview', 'nglview', ''),
                 'Packmol':  ('', '', 'packmol'),             # conda only
                 'xtb-python': ('', '', 'xtb-python'),        # conda only
+                'tblite':   ('tblite', 'tblite', ''),
             }
 
             rows = []

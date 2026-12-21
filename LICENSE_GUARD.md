@@ -251,6 +251,19 @@ combined work's licence. A test that needs one skips by naming that
 package; the skip is legitimate on a machine that does not have it, and the
 test must not silently depend on anything else.
 
+## In-process quantum-chemistry libraries
+
+- `tblite` — **LGPL-3.0-or-later** (metadata and upstream
+  <https://github.com/tblite/tblite>). GFN2-xTB and GFN1-xTB energies and
+  gradients, imported in process by `delfin/dashboard/climb.py` where xtb's
+  own Python module is missing. Installed by the standard install
+  (`install_analysis_tools.sh`, `INSTALL_TBLITE`) as a PyPI wheel; no
+  tblite code is vendored into this repository, and no parametrisation file
+  or computed data of it is committed. LGPL-3.0 is this repository's own
+  licence, so importing it does not move the combined work's licence; a
+  machine without it computes through the xtb program instead, and the
+  tests that need it skip by naming it.
+
 ## The optional web metasearch: why it is pinned exactly
 
 `ddgs` (`pyproject.toml`, extra `web`) is a **metasearch** library: one call

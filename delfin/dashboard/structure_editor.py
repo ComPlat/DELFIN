@@ -5792,6 +5792,12 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             return None
         return max(0.5, share * _gfn.A_BOND_HOLDS)
 
+    #: What the live hand's follower has learnt about this structure's
+    #: curvature, kept between the answers of a drag.  It checks for itself
+    #: that an answer continues the walk it was learnt on and starts afresh
+    #: otherwise, so one per editor is enough -- see climb.SteerMemory.
+    steer_memory = _climb.SteerMemory()
+
     def _live_force():
         """How hard the live hand may pull, in Hartree/Bohr for the steered step.
 
@@ -7556,7 +7562,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             return _climb.steer(
                 start, current, holding, method=method, charge=charge,
                 uhf=uhf, solvent=wet, cores=cores, etemp=etemp,
-                max_force=pull_cap, should_stop=_gone)
+                max_force=pull_cap, should_stop=_gone, memory=steer_memory)
 
         out = _steer(warmth)
         # A gradient that will not run at a closed gap is the same failure
