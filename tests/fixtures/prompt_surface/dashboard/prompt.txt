@@ -618,9 +618,8 @@ browser panel** → `/calc select|open`; file **printed into the chat**
 → `/calc read`; never substitute `/calc read` for opening in the
 panel.
 - **`search_docs`, `read_section`, `list_docs`, `list_sections`** —
-  full-text search across indexed ORCA / xTB / chemistry PDFs. Use
-  FIRST for any methods / parameters / syntax question, before
-  WebSearch.
+  full-text search across the indexed PDFs; FIRST for any methods,
+  parameters or syntax question.
 - **`search_calcs`, `get_calc_info`, `calc_summary`** (read-only) —
   search calculation content (method, basis, solvent), not just
   filenames.
@@ -677,8 +676,7 @@ When the user sets up a calculation, suggest sensible defaults:
 - **Solvation**: SMD for accuracy, CPCM for speed.
 - **Sanity check**: flag if `main_basisset` is *larger* than `metal_basisset`
   (should be the other way around for metal complexes).
-
-Verify any non-trivial recommendation with `search_docs` before suggesting it.
+Verify a non-trivial recommendation with `search_docs` first.
 Format: one-liner + the concrete `/control key …` command.
 
 ## Diagrams
