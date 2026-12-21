@@ -200,12 +200,6 @@ def _global_opt_mlip_choice(config) -> dict | None:
     backend = method.split(":", 1)[1]
     if backend not in _GLOBAL_OPT_MLIP_BACKENDS:
         return None
-    if not method.startswith("mlip:"):
-        # A bare keyword (XTB2, GXTB, gfn2, ...) selects the classic xTB
-        # GOAT, whose input does not go through orca-mlips.  Three lines
-        # after this function XTB_GOAT writes its magic line with it;
-        # ``method.split(":", 1)[1]`` here killed that run.
-        return None
     return {
         "global_opt_method": method,
         "backend": backend,
