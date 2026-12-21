@@ -1,51 +1,35 @@
 """Device drivers. Implemented: simulator, Shelly Gen2 RPC, Tasmota, MQTT,
-OPC UA, GPIO (libgpiod)."""
+OPC UA, GPIO (libgpiod).
+
+Each driver is declared ONCE, in :mod:`delfin.lab.drivers.declared`; the three
+views this package serves — :data:`REGISTRY` (name -> builder),
+:data:`DEVICE_WATCHDOG_SUPPORT` (name -> what the device itself can do) and the
+manifest's ``DRIVERS_IMPLEMENTED`` / ``DRIVERS_PLANNED`` — are derived from that
+one table, so adding a driver is one row and cannot land in two views only.
+"""
 
 from __future__ import annotations
 
+from . import declared as _declared
 from .base import (Driver, DriverCapabilities, DriverError, Health,  # noqa: F401
                    Reading)
 
-#: driver name -> class. Real drivers register here when they exist.
-REGISTRY: dict = {}
-
-
-def _register_builtin() -> None:
-    from .gpio import GpioDriver
-    from .mqtt import MqttDriver
-    from .opcua_lads import OpcUaLadsDriver
-    from .simulator import SimulatorDriver
-    from .shelly_tasmota import ShellyDriver, TasmotaDriver
-    REGISTRY.setdefault("simulator", SimulatorDriver)
-    REGISTRY.setdefault("shelly_rpc", ShellyDriver)
-    REGISTRY.setdefault("tasmota", TasmotaDriver)
-    REGISTRY.setdefault("mqtt", MqttDriver)
-    REGISTRY.setdefault("opcua_lads", OpcUaLadsDriver)
-    REGISTRY.setdefault("gpiod", GpioDriver)
+#: driver name -> a zero-argument builder for it. Derived from
+#: :data:`delfin.lab.drivers.declared.DECLARED`; a driver module is imported
+#: only when its builder is called. A test may replace an entry (the OPC UA
+#: suite injects its fake transport this way), so read the live dict.
+REGISTRY: dict = _declared.factories()
 
 
 def make(name: str) -> Driver:
-    _register_builtin()
-    cls = REGISTRY.get(name)
-    if cls is None:
+    # The live dict, not the declaration: a test replaces an entry to inject a
+    # fake transport (tests/test_lab_opcua_lads.py), and that must keep working.
+    factory = REGISTRY.get(name)
+    if factory is None:
         raise DriverError(f"no driver {name!r} on this node")
-    return cls()
+    return factory()
 
 
-#: What each driver class can do on the device itself (design doc table).
-DEVICE_WATCHDOG_SUPPORT = {
-    "simulator": "yes (deadline in the simulated device)",
-    "shelly_rpc": "yes: Switch.Set toggle_after",
-    "tasmota": "yes: PulseTime",
-    "mqtt": "yes when the firmware has a timer (Tasmota PulseTime reached "
-            "via address.arm_topic); generic Zigbee plugs mostly no (use the "
-            "kernel dead-man and a hardware watchdog relay)",
-    "home_assistant": "no: HA automations run on the HA host, not on the "
-                      "device (planned)",
-    "gpiod": "no: a line keeps its value while the chip is powered; use a "
-             "hardware watchdog relay",
-    "sila2": "lock timeout yes; safe state on timeout depends on the "
-             "server (planned)",
-    "opcua_lads": "yes when the FunctionalUnit has a WatchdogTimeout variable "
-                  "(a server-side deadline)",
-}
+#: What each driver class can do on the device itself (design doc, §5).
+#: Derived from the same single declaration.
+DEVICE_WATCHDOG_SUPPORT = _declared.watchdog_support()

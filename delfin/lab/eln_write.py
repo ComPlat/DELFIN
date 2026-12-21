@@ -45,6 +45,7 @@ import secrets
 from typing import Any, Callable, Optional
 
 from . import eln_api
+from .chemotion import root_container
 
 #: The key purpose the grant is signed under. One purpose, separate from
 #: ``lab_approval``, so a grant for one cannot verify as the other.
@@ -66,6 +67,26 @@ DRAFT_ELEMENTS = ("reaction", "sample")
 _CREATE_PATH = {
     "reaction": "/api/v1/reactions",
     "sample": "/api/v1/samples",
+}
+
+#: The attributes ``POST /api/v1/samples`` declares ``requires``, with the
+#: neutral value a draft carries when the caller passed none. The route's
+#: ``params`` block (``sample_api.rb`` @3657b15, lines 433-480) marks these
+#: required and Grape's presence validator refuses a body without them --
+#: measured against a test instance 2026-12-09 as HTTP 400
+#: "target_amount_value, target_amount_unit, description, purity, location,
+#: is_top_secret, container are missing". The values are the ones the
+#: server's own schema defaults to (``db/schema.rb``: ``target_amount_value``
+#: 0.0, ``target_amount_unit`` 'g', ``description`` '', ``purity`` 1.0,
+#: ``location`` '', ``is_top_secret`` false), so a draft says what a sample
+#: created by hand would say and nothing about a quantity nobody measured.
+SAMPLE_DEFAULTS = {
+    "target_amount_value": 0,
+    "target_amount_unit": "g",
+    "description": "",
+    "purity": 1.0,
+    "location": "",
+    "is_top_secret": False,
 }
 
 
@@ -150,6 +171,17 @@ def draft_body(element: str, fields: dict) -> dict:
         # A reaction with no materials is still a legal draft on the
         # server (its materials are an empty list); it is NOT treated as
         # an error, because a person may want the empty vessel first.
+    # ``container`` is REQUIRED by both create routes and was the other
+    # half of the same 400 ("container is missing"). It is the same root
+    # container the exporter's run sample carries, empty: an element needs
+    # a root to hang its analyses on, and a draft has none yet.
+    # ``fresh_id=False``: this body is digested for a person's approval, so it
+    # must be byte-identical between filing and approving. The server creates
+    # the root itself from ``is_new`` (``update_datamodel.rb`` resolve_root).
+    out.setdefault("container", root_container(fresh_id=False))
+    if kind == "sample":
+        for key, value in SAMPLE_DEFAULTS.items():
+            out.setdefault(key, value)
     out.update(data)
     return out
 
