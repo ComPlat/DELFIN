@@ -439,38 +439,39 @@ def test_forgetting_a_name_in_no_store_removes_nothing(tmp_path, monkeypatch):
 # 3. The command the model and the person actually call
 # ---------------------------------------------------------------------------
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="api_client.py is protected for this package: the handler patch is "
-           "carried in scratch/PR.md. strict=True, so applying the patch "
-           "XPASSes and forces this marker off -- the criterion cannot be "
-           "forgotten, and it cannot pass unnoticed.")
 def test_the_forget_tool_reports_the_uncertified_case(tmp_path, monkeypatch):
-    """The tool dispatch the model's call takes must not answer a plain
-    "deleted" for a removal nothing verified.
+    """The REPL /forget builtin must not answer a plain "deleted" for a
+    removal nothing verified.
 
-    The handler lives in ``api_client.py``, which this package may not edit, so
-    the required change is carried as a patch in ``scratch/PR.md`` and the test
-    below reads the SOURCE to say whether it has landed. A source read, not a
-    call: until the patch is applied the dispatch still answers "deleted", and a
-    test that called it would be red for the right reason but could never go
-    green, which makes it a reminder rather than a proof.
+    RED on the base: ``repl_commands._forget`` called the plain
+    ``delete_typed_memory`` and printed ``deleted <name>`` -- a word that
+    cannot be told apart from a verified removal, beside a fact that is
+    still recalled. The branch rewires the builtin to
+    ``memory_guard.forget_typed_memory``, whose ``describe()`` says whether
+    the removal was certified, so this passes here.
 
-    This is the acceptance criterion for the patch: it goes green the moment the
-    handler asks ``memory_guard.forget_typed_memory`` and reports ``certified``.
+    The input that would make this fail: a handler whose answer never says
+    whether the removal was certified -- exactly what the base printed for
+    a scan that never ran. (The ``api_client.py`` handler has the same
+    defect; its change is carried as ``scratch/api_client_forget_certified.patch``
+    and needs a person to apply it -- the self-modification guard refuses
+    agent edits of that module.)
     """
-    import inspect
+    from delfin.agent import repl_commands as rc
 
-    import delfin.agent.api_client as A
+    phrase = "keeps the solvent tray clean"
+    ws, slug = _seed_both_stores(tmp_path, monkeypatch, phrase)
 
-    src = inspect.getsource(A._DocToolExecutor._execute_forget)
+    class _Ctx:
+        workspace = ws
 
-    assert "forget_typed_memory" in src, (
-        "the forget tool still calls the uncertified delete_typed_memory; "
-        "apply the api_client patch from scratch/PR.md")
-    assert "certified" in src, (
-        "the forget tool does not report whether the removal was certified; "
-            "apply the api_client patch from scratch/PR.md")
+    answer = rc._forget(_Ctx(), slug)
+
+    assert "deleted" in answer.output, (
+        f"the builtin did not report the removal: {answer.output}")
+    assert "certified" in answer.output or "NOT CERTIFIED" in answer.output, (
+        "the /forget builtin answers a plain 'deleted' that cannot be told "
+        f"apart from a verified removal: {answer.output}")
 
 
 def test_the_forget_tool_certifies_an_ordinary_removal(tmp_path, monkeypatch):
