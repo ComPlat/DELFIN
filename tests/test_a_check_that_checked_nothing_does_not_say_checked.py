@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import pytest
 
-from delfin.agent import subagent_verify as sv
 from delfin.agent import subagents as sa
 
 # The verification cluster moved from ``subagents`` to ``subagent_verify``,
@@ -40,7 +39,6 @@ from delfin.agent import subagents as sa
 # reaches it -- and the verifier catches the exception either way, so the
 # patch would stop biting SILENTLY. These tests are about the crash path;
 # they patch the module that defines the name.
-sa_verify = sv
 
 
 _TRACE = [{"name": "read_file", "input": {"path": "a.py"}, "output": "x = 1"}]

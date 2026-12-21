@@ -11,7 +11,6 @@ the control case is new here.
 """
 from __future__ import annotations
 
-from delfin.agent import subagent_verify as sv
 from delfin.agent import subagents as sa
 
 

@@ -32,11 +32,25 @@ GOLDEN = FIX / "subagent_verify_golden.json"
 
 
 def _corpus() -> list[dict]:
-    return json.loads(CORPUS.read_text(encoding="utf-8"))
+    path = FIX / "subagent_verify_corpus.json"
+    if not path.exists():
+        # The duty runs the bundle's test files on origin/main's product
+        # code, where these fixtures do not exist: the corpus is
+        # bundle-side. Returning an empty list makes collection succeed
+        # there (no exit-4), and the coverage test below then fails with
+        # a named reason -- a real verdict -- instead of the whole file
+        # erroring before any test runs.
+        return []
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def _golden() -> dict[str, dict]:
-    rows = json.loads(GOLDEN.read_text(encoding="utf-8"))
+    path = FIX / "subagent_verify_golden.json"
+    if not path.exists():
+        # Bundle-side fixture: absent on origin/main. Only reached when a
+        # test body calls it, so the guard keeps collection safe there.
+        return {}
+    rows = json.loads(path.read_text(encoding="utf-8"))
     return {r["name"]: r["result"] for r in rows}
 
 
