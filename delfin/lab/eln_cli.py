@@ -181,8 +181,11 @@ def _probe(args) -> int:
         confirm=_confirm if args.test_instance else None)
     for line in eln_probe.summary_lines(record):
         print(line)
+    # A shape this server version does not serve (``absent``, recorded with
+    # its reason) is not a shape that failed: it was measured and the answer
+    # was "no such route". Everything else unverified is a failure.
     bad = [s for s, row in (record.get("shapes") or {}).items()
-           if not row.get("verified")]
+           if not row.get("verified") and not row.get("absent")]
     # A run that established nothing is a failed probe, not a quiet success:
     # the exit code is what a script (and the operator reading the log) sees.
     return 0 if (record.get("shapes") and not bad) else 1
