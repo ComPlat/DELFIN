@@ -66,6 +66,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from . import german as _de
+from .office_steer import paging_note
 
 # Reading caps. A spreadsheet can be a million rows; the point of the
 # read path is to let the model see the shape and the region it asked
@@ -1272,9 +1273,7 @@ def _read_csv(
             "spreadsheet program on Windows. Anything you write back should "
             "keep the accented characters intact.")
     if total_rows > begin + len(window):
-        notes.append(
-            f"showing rows {begin + 1}-{begin + len(window)} of {total_rows} "
-            f"— pass start_row to page further")
+        notes.append(paging_note(begin + 1, begin + len(window), total_rows))
     notes.extend(_window_notes(
         window, total_cols=total_cols, start_col=start_col, max_cols=max_cols))
     # Rows that do not have the header's width. An unquoted separator
@@ -1620,9 +1619,8 @@ def _read_ods(
     if len(names) > 1:
         notes.append(f"sheets in this workbook: {', '.join(names)}")
     if total_rows > start_row + len(window) - 1:
-        notes.append(
-            f"showing rows {start_row}-{start_row + len(window) - 1} of "
-            f"{total_rows} — pass start_row to page further")
+        notes.append(paging_note(
+            start_row, start_row + len(window) - 1, total_rows))
     notes.extend(_window_notes(
         window, total_cols=total_cols, start_col=start_col,
         max_cols=max_cols))
@@ -1796,9 +1794,8 @@ def read_sheet(
         if len(names) > 1:
             notes.append(f"sheets in this workbook: {', '.join(names)}")
         if total_rows > start_row + len(window) - 1:
-            notes.append(
-                f"showing rows {start_row}-{start_row + len(window) - 1} of "
-                f"{total_rows} — pass start_row to page further")
+            notes.append(paging_note(
+                start_row, start_row + len(window) - 1, total_rows))
         notes.extend(_window_notes(
             window, total_cols=total_cols, start_col=start_col,
             max_cols=max_cols))
