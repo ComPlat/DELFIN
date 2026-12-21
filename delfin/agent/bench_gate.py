@@ -663,7 +663,7 @@ class GateReport:
 
         2 for a refused pair or an all-abstained run: a comparison that never
         happened must not look like a pass to a script. Same stance as
-        ``_cmd_bench_ab`` (cli.py:3611), one layer up.
+        ``_cmd_bench_ab`` (cli_bench.py), one layer up.
 
         A row whose question was never put is 1, not 2 and not 0: it is a
         measurement that is broken in the gate's own hands — the gate's own

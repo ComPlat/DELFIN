@@ -3456,8 +3456,8 @@ def cmd_init(args: argparse.Namespace) -> int:
 # of these names on THIS module (``monkeypatch.setattr(agent_cli,
 # "_cmd_bench_ab", ...)``) still changes what the moved bodies do, because
 # cli_bench resolves every intra-family call through ``_bench_symbol``,
-# which prefers a same-named attribute set here over its own. A plain
-# ``from new import X`` would have unbound those patches silently
+# which honours a patch on either path (old path first when both are set).
+# A plain ``from new import X`` would have unbound those patches silently
 # (delfin/agent/dev_map_docs.py, the rule a move obeys).
 from .cli_bench import (  # noqa: F401  re-exported: old import paths
     _BENCH_SCHEDULE_HINT,

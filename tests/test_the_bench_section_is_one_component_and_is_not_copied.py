@@ -58,6 +58,10 @@ def _valueless_body(node: ast.AST) -> str:
     Two copies of one function differ in names -- a rename is the cheapest
     disguise -- but share their statement structure. This is a conservative
     fingerprint on purpose: it can only miss a copy, never invent one.
+
+    It is exercised only by the declared control
+    :func:`test_the_component_fingerprint_sees_a_seeded_copy`; the real
+    "no second copy" oracle below is ``delfin/agent/dup_census.py``.
     """
     parts = []
     for child in ast.walk(node):
@@ -207,10 +211,13 @@ def test_a_severed_dispatch_edge_splits_the_group():
 
 
 def test_the_component_fingerprint_sees_a_seeded_copy():
-    """Positive control: the fingerprint this file uses can detect a copy.
+    """Positive control: the fingerprint helper this file defines can detect a
+    copy.
 
-    Without this, the "no copy left behind" assertions above could pass by
-    the fingerprint matching nothing at all.
+    The helper ``_valueless_body`` is used only here, to prove the
+    fingerprint logic works on a rename-only copy; it guards no "no copy left
+    behind" assertion. The real oracle for that is the clone-detector test
+    below, which uses ``delfin/agent/dup_census.py``.
     """
     original = "def outer(flags):\n" + "".join(
         f"    if flags[{i}]:\n        step_{i}()\n    else:\n        other_{i}()\n"
