@@ -24,8 +24,10 @@ split into chunks, judged apart and put back in their order: the record is
 the serial run's, frame for frame. What needs every frame together -- the
 isomer count of ``coverage`` -- stays one child over the whole ensemble. A
 geometry that repeats is judged once; with a :class:`JudgeCache` a frame
-judged before is not judged again. Each chunk has its own time limit that
-grows with its frames, and a chunk that fails costs its own frames only.
+judged before is not judged again. A child that gives no answer on a frame
+within its limit (never under 600 s) is stopped, that frame is reported and
+the rest of its chunk goes on in a fresh child; a chunk that fails costs its
+own frames only.
 How many workers: :func:`worker_policy` (at most two, under ``nice``, on a
 cluster login node).
 """
@@ -34,11 +36,11 @@ from __future__ import annotations
 
 import collections
 import hashlib
-import inspect
 import json
 import math
 import os
 import queue
+import re
 import subprocess
 import sys
 import tempfile
@@ -59,7 +61,8 @@ __all__ = [
     "compact_record",
     "JudgeCache",
     "worker_policy",
-    "chunk_timeout",
+    "frame_timeout",
+    "coverage_timeout",
     "STOPPED",
 ]
 
@@ -73,17 +76,18 @@ MODES: Tuple[str, ...] = ("full", "coverage")
 #: better than it (delfin/weddell/configs/best_2026_12.env).
 #: ``best`` is whichever of them :func:`best_config` names.
 CONFIGS: Tuple[str, ...] = ("best", "default", "paper_2026", "best_2026_12")
-#: Seconds one child run may take when a caller names this fixed limit (the
-#: agent tool names its own). Without a limit named, each chunk gets
-#: :func:`chunk_timeout` of its frames instead.
+#: The least time one frame, or the isomer count of an ensemble, is given
+#: before its child is stopped: what one child had before the frames were
+#: judged in parallel. A fixed limit a caller names (the agent tool names its
+#: own) is one child's limit instead.
 DEFAULT_TIMEOUT = 600
 
 #: Fewest frames worth a worker of their own: a child spends about five
 #: seconds importing the judge before it judges anything.
 MIN_CHUNK = 16
-#: Frames a chunk is cut to when there are many: each chunk is a child that
-#: spends seconds importing the judge, so fewer, larger chunks -- never fewer
-#: than the workers, at most three per worker for an even finish.
+#: Most frames one chunk (one child) holds: enough that the seconds a child
+#: spends importing the judge are paid rarely, few enough that the chunks
+#: share out evenly over the workers.
 CHUNK_FRAMES = 64
 #: Most workers chosen without being asked (a setting may ask for more).
 MAX_DEFAULT_WORKERS = 16
@@ -94,15 +98,19 @@ LOGIN_NODE_WORKERS = 2
 LOGIN_NODE_NICE = 10
 #: The setting that names the number of workers.
 WORKERS_ENV = "DELFIN_WEDDELL_WORKERS"
-#: A chunk may take this long to start plus this long per frame it holds; the
-#: isomer count of ``coverage`` this long per frame of the ensemble.
+#: A child may go this long to start plus this long per frame without an
+#: answer (never less than DEFAULT_TIMEOUT) before its frame counts as stuck:
+#: the child is stopped, that frame is reported as not judged and the rest of
+#: its chunk goes on in a fresh child. The isomer count of ``coverage`` may
+#: take this long to start plus this long per frame of the ensemble.
 CHUNK_BASE_SECONDS = 120.0
 SECONDS_PER_FRAME = 30.0
 COVERAGE_SECONDS_PER_FRAME = 2.0
 #: What a frame not judged because the run was stopped says.
 STOPPED = "stopped on request"
-#: Readings a :class:`JudgeCache` keeps in memory by default.
+#: Readings a :class:`JudgeCache` keeps in memory, and on disk, by default.
 CACHE_ENTRIES = 20000
+DISK_CACHE_ENTRIES = 200000
 #: Every worker computes on one thread: N workers are N cores, not N x all.
 _THREAD_ENV = {"OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1",
                "OPENBLAS_NUM_THREADS": "1", "NUMEXPR_NUM_THREADS": "1",
@@ -115,6 +123,8 @@ _MARKER = "__WEDDELL_RESULT__"
 _ONE = "__WEDDELL_ONE__"
 #: The child has judged every file it was given.
 _DONE = "__WEDDELL_DONE__"
+#: The delfin source files the child loaded (asked for by a test of the cache key).
+_MODULES = "__WEDDELL_MODULES__"
 #: The id under which the given SMILES reaches the judge. The eye reads a
 #: token without any of ``=#()[]`` as a reference id, so a plain SMILES such
 #: as ``CCO`` handed over literally would be looked up and lost; handed over
@@ -371,11 +381,13 @@ def _cpu_count() -> int:
 
 
 def _on_login_node() -> bool:
+    """Whether this is a cluster login node. Without an answer: yes -- a shared
+    login node judged with a machine's worth of workers is the harm to avoid."""
     try:
         from delfin import hpc_guard
         return bool(hpc_guard.on_login_node())
-    except Exception:  # noqa: BLE001 - no answer is no reason to stop a reading
-        return False
+    except Exception:  # noqa: BLE001 - fail closed: two workers under nice
+        return True
 
 
 def worker_policy(n_frames: int, requested: Optional[int] = None,
@@ -385,7 +397,8 @@ def worker_policy(n_frames: int, requested: Optional[int] = None,
     *requested* (a dashboard or command-line option), else the setting
     ``DELFIN_WEDDELL_WORKERS``, else ``min(16, cores // 4)`` and no more than
     the frames fill with :data:`MIN_CHUNK` each. Never more than the frames.
-    On a cluster login node (``delfin.hpc_guard.on_login_node``) at most
+    On a cluster login node (``delfin.hpc_guard.on_login_node``; when that
+    cannot tell, the machine counts as one) at most
     :data:`LOGIN_NODE_WORKERS`, whatever is asked, at niceness
     :data:`LOGIN_NODE_NICE`.
     """
@@ -410,37 +423,112 @@ def worker_policy(n_frames: int, requested: Optional[int] = None,
             "nice": LOGIN_NODE_NICE if login else 0, "login_node": login}
 
 
-def chunk_timeout(n_frames: int, seconds_per_frame: Optional[float] = None) -> float:
-    """The time limit of one child that judges *n_frames* frames."""
+def frame_timeout(seconds_per_frame: Optional[float] = None) -> float:
+    """How long a child may go without an answer before its frame counts as stuck."""
     per = SECONDS_PER_FRAME if seconds_per_frame is None else float(seconds_per_frame)
-    return CHUNK_BASE_SECONDS + per * max(1, int(n_frames))
+    return max(float(DEFAULT_TIMEOUT), CHUNK_BASE_SECONDS + per)
+
+
+def coverage_timeout(n_frames: int, seconds_per_frame: Optional[float] = None) -> float:
+    """The time limit of the isomer count over *n_frames* frames."""
+    per = COVERAGE_SECONDS_PER_FRAME if seconds_per_frame is None else float(seconds_per_frame)
+    return max(float(DEFAULT_TIMEOUT), CHUNK_BASE_SECONDS + per * max(1, int(n_frames)))
+
+
+#: File systems a cache file should not live on: SQLite's locking (and its
+#: write-ahead log) is not reliable there, and every write is a metadata
+#: operation on a shared server.
+_NETWORK_FS = frozenset({"nfs", "nfs4", "lustre", "cifs", "smb3", "smbfs", "gpfs",
+                         "beegfs", "ceph", "fuse.ceph", "glusterfs", "fuse.glusterfs",
+                         "fuse.sshfs", "afs", "panfs", "wekafs"})
+
+
+def _network_fs_of(path: Path) -> Optional[str]:
+    """The network file system *path* lies on (from /proc/mounts), or ``None``."""
+    try:
+        target = str(Path(path).resolve())
+        best, kind = "", None
+        for line in Path("/proc/mounts").read_text().splitlines():
+            parts = line.split()
+            if len(parts) < 3:
+                continue
+            point = parts[1].replace("\\040", " ")
+            inside = target == point or target.startswith(point.rstrip("/") + "/")
+            if inside and len(point) > len(best):
+                best, kind = point, parts[2]
+        return kind if kind in _NETWORK_FS else None
+    except OSError:
+        return None
 
 
 class JudgeCache:
-    """Readings already made, by frame, SMILES and judge configuration.
+    """Readings already made, by frame, SMILES, judge configuration and code.
 
     In memory, the most recent *max_entries* (the dashboard keeps one per
     editor, so WEDDELL CHECK pressed again, SORT FRAMES after it or a step to
     a frame judged before judges nothing again); with *path* also in an
-    SQLite file (the command line's ``--cache-dir``). Only readings are kept,
-    never a failure: a time limit hit once may not be hit again.
+    SQLite file (the command line's ``--cache-dir``), at most
+    *max_disk_entries* readings, the oldest dropped first. Put that file on a
+    local disk (``$TMPDIR``, ``~/.cache``), not on Lustre or NFS: a network
+    file system is detected from /proc/mounts and said in :attr:`warning`
+    (and the write-ahead log is not used there). Only readings are kept, never
+    a failure: a time limit hit once may not be hit again. The key holds the
+    judge's code, its settings and its libraries, so a reading made by other
+    code is never served (:func:`_code_fingerprint`).
     """
 
-    def __init__(self, max_entries: int = CACHE_ENTRIES, path: Optional[Path] = None):
+    def __init__(self, max_entries: int = CACHE_ENTRIES, path: Optional[Path] = None,
+                 max_disk_entries: int = DISK_CACHE_ENTRIES):
         self.max_entries = max(1, int(max_entries))
+        self.max_disk_entries = max(1, int(max_disk_entries))
         self._memory: "collections.OrderedDict[str, str]" = collections.OrderedDict()
         self._lock = threading.Lock()
         self._db = None
+        self.warning: Optional[str] = None
         if path is not None:
             import sqlite3
-            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            path = Path(path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            network = _network_fs_of(path.parent)
+            if network:
+                self.warning = (f"the WEDDELL cache {path} is on a network file system "
+                                f"({network}); keep it on a local disk ($TMPDIR, ~/.cache)")
             self._db = sqlite3.connect(str(path), timeout=30, check_same_thread=False)
+            if not network:
+                self._db.execute("PRAGMA journal_mode=WAL")
             self._db.execute("CREATE TABLE IF NOT EXISTS readings "
                              "(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
             self._db.commit()
 
     def __len__(self) -> int:
         return len(self._memory)
+
+    def __enter__(self) -> "JudgeCache":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close_disk()
+
+    def close_disk(self) -> None:
+        """Close the cache file (the memory stays usable)."""
+        with self._lock:
+            if self._db is not None:
+                try:
+                    self._db.close()
+                finally:
+                    self._db = None
+
+    def __del__(self):
+        try:
+            self.close_disk()
+        except Exception:  # noqa: BLE001 - at interpreter exit anything goes
+            pass
+
+    def disk_entries(self) -> int:
+        with self._lock:
+            if self._db is None:
+                return 0
+            return int(self._db.execute("SELECT COUNT(*) FROM readings").fetchone()[0])
 
     def _remember(self, key: str, text: str) -> None:
         self._memory[key] = text
@@ -467,30 +555,173 @@ class JudgeCache:
             for key, text in texts:
                 self._remember(key, text)
             if self._db is not None and texts:
+                # INSERT OR REPLACE gives the row a new, highest rowid: the
+                # lowest rowids are the oldest readings.
                 self._db.executemany("INSERT OR REPLACE INTO readings VALUES (?, ?)", texts)
+                n = int(self._db.execute("SELECT COUNT(*) FROM readings").fetchone()[0])
+                if n > self.max_disk_entries:
+                    self._db.execute("DELETE FROM readings WHERE rowid IN (SELECT rowid FROM "
+                                     "readings ORDER BY rowid LIMIT ?)",
+                                     (n - self.max_disk_entries,))
                 self._db.commit()
 
     def put(self, key: str, value: Dict[str, Any]) -> None:
         self.put_many([(key, value)])
 
 
-_CODE_FINGERPRINT: Optional[str] = None
+# ----------------------------------------------------------------------
+# What a reading depends on besides the frame: the judge's code and data
+# (the delfin files the judge child loads or reads), the libraries it
+# computes with, the question and the settings. Checked against the files'
+# modification times on every use, so code changed under a running dashboard
+# (a git pull) is never mixed with readings made by the code before it.
+#
+# The list is explicit; two tests hold it to the judge
+# (tests/test_weddell_judges_large_ensembles_in_parallel.py): every delfin
+# module a real judge child loads is in it, and so is every delfin module an
+# import in delfin/weddell names (an import inside a function too). A new
+# import of the judge outside the list fails them.
+
+#: Folders whose every file counts (code, tables and settings).
+_JUDGE_TREES = ("weddell", "manta", "fffree")
+#: Single files that count, relative to the delfin package.
+_JUDGE_FILES = ("__init__.py", "smiles_converter.py", "common/__init__.py",
+                "common/units.py", "common/weddell_judge.py", "common/logging.py",
+                "common/banners.py", "common/progress_display.py",
+                "crystaltables/__init__.py")
+#: The libraries whose version counts.
+_JUDGE_LIBRARIES = ("rdkit", "numpy", "scipy", "molbar", "networkx")
+_IMPORT_RE = re.compile(r"^[ \t]*(?:from[ \t]+(\.*[\w.]*)[ \t]+import[ \t]+(\([^)]*\)|[^\n#;]+)"
+                        r"|import[ \t]+([^\n#;]+))", re.M)
+_DOTTED_RE = re.compile(r"[\"'](delfin(?:\.\w+)+)[\"']")
+
+
+def _delfin_root() -> Path:
+    return Path(__file__).resolve().parents[1]
+
+
+def _module_path(root: Path, dotted: str) -> Optional[Path]:
+    """The file of the delfin module *dotted*, or ``None``."""
+    parts = dotted.split(".")
+    if not parts or parts[0] != "delfin":
+        return None
+    base = root.joinpath(*parts[1:]) if len(parts) > 1 else root
+    if (base / "__init__.py").is_file():
+        return base / "__init__.py"
+    if len(parts) > 1 and base.with_suffix(".py").is_file():
+        return base.with_suffix(".py")
+    return None
+
+
+def _dotted_of(root: Path, path: Path) -> str:
+    parts = list(path.relative_to(root.parent).with_suffix("").parts)
+    if parts[-1] == "__init__":
+        parts = parts[:-1]
+    return ".".join(parts)
+
+
+def _imports_of(root: Path, path: Path) -> List[str]:
+    """The delfin modules *path* names: import statements (also inside
+    functions, also relative) and dotted names in strings."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    package = _dotted_of(root, path)
+    if path.name != "__init__.py":
+        package = package.rpartition(".")[0]
+    names: List[str] = []
+    for m in _IMPORT_RE.finditer(text):
+        source, imported, plain = m.group(1), m.group(2), m.group(3)
+        if plain is not None:
+            names += [p.split()[0] for p in plain.split(",") if p.split()]
+            continue
+        level = len(source) - len(source.lstrip("."))
+        base = source.lstrip(".")
+        if level:
+            up = package.split(".")
+            up = up[:len(up) - (level - 1)] if level > 1 else up
+            base = ".".join([p for p in up if p] + ([base] if base else []))
+        names.append(base)
+        for item in re.split(r"[,\s()]+", imported or ""):
+            if item and item.isidentifier() and item != "as":
+                names.append(f"{base}.{item}")
+    names += _DOTTED_RE.findall(text)
+    return [n for n in names if n == "delfin" or n.startswith("delfin.")]
+
+
+def _judge_source_files() -> List[Path]:
+    """The delfin files the judge child loads or reads (:data:`_JUDGE_TREES`,
+    :data:`_JUDGE_FILES`)."""
+    root = _delfin_root()
+    files = {root / rel for rel in _JUDGE_FILES if (root / rel).is_file()}
+    for rel in _JUDGE_TREES:
+        files.update(p for p in (root / rel).rglob("*")
+                     if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc")
+    return sorted(files)
+
+
+_FINGERPRINT_LOCK = threading.Lock()
+_FINGERPRINT: Dict[str, Any] = {"stats": None, "files": None, "digest": None,
+                                "libraries": None, "libraries_at": 0.0}
+
+
+def _stats_of(paths: Sequence[Path]) -> Tuple:
+    out = []
+    for p in paths:
+        try:
+            st = p.stat()
+            out.append((str(p), st.st_mtime_ns, st.st_size))
+        except OSError:
+            out.append((str(p), None, None))
+    return tuple(out)
+
+
+def _folders_in(folder: Path) -> List[Path]:
+    return [folder] + sorted(p for p in folder.rglob("*")
+                             if p.is_dir() and p.name != "__pycache__")
+
+
+def _library_versions() -> Dict[str, Optional[str]]:
+    from importlib import metadata
+    out: Dict[str, Optional[str]] = {"python": sys.version}
+    for name in _JUDGE_LIBRARIES:
+        try:
+            out[name] = metadata.version(name)
+        except Exception:  # noqa: BLE001 - not installed is a value too
+            out[name] = None
+    return out
 
 
 def _code_fingerprint() -> str:
-    """The judge's code and tables, as one hash: a disk cache outlives a DELFIN."""
-    global _CODE_FINGERPRINT
-    if _CODE_FINGERPRINT is None:
-        import delfin.weddell as _weddell
-        digest = hashlib.sha256()
-        root = Path(_weddell.__file__).resolve().parent
-        files = sorted(p for p in root.rglob("*")
-                       if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc")
-        for path in files + [Path(__file__).resolve()]:
-            digest.update(str(path.relative_to(path.parents[1])).encode())
-            digest.update(path.read_bytes())
-        _CODE_FINGERPRINT = digest.hexdigest()
-    return _CODE_FINGERPRINT
+    """The judge's code, data and libraries as one hash, rechecked on every use.
+
+    The files' modification times and sizes are compared with those of the
+    last hash; any change (a git pull under a running dashboard) hashes
+    again, and so does a folder of the judge that gained or lost a file.
+    Library versions are read again after a minute.
+    """
+    root = _delfin_root()
+    folders = [d for rel in _JUDGE_TREES for d in _folders_in(root / rel)]
+    with _FINGERPRINT_LOCK:
+        state = _FINGERPRINT
+        now = time.monotonic()
+        if state["libraries"] is None or now - state["libraries_at"] > 60:
+            state["libraries"], state["libraries_at"] = _library_versions(), now
+        if state["files"] is None or _stats_of(state["files"] + folders) != state["stats"]:
+            files = _judge_source_files()
+            digest = hashlib.sha256()
+            for path in files:
+                digest.update(str(path.relative_to(root)).encode())
+                try:
+                    digest.update(path.read_bytes())
+                except OSError:
+                    digest.update(b"<missing>")
+            state["files"] = files
+            state["stats"] = _stats_of(files + folders)
+            state["digest"] = digest.hexdigest()
+        return hashlib.sha256((state["digest"] + json.dumps(
+            state["libraries"], sort_keys=True)).encode()).hexdigest()
 
 
 def _judge_fingerprint(mode: str, smiles: Optional[str], config: str,
@@ -516,21 +747,32 @@ def _reading_cache_key(fingerprint: str, *parts: str) -> str:
     return hashlib.sha256("|".join((fingerprint,) + parts).encode()).hexdigest()
 
 
+class _Stuck(str):
+    """The error of a child stopped because one frame gave no answer in time."""
+
+
+def _child_command() -> List[str]:
+    return [sys.executable, "-m", "delfin.common.weddell_judge"]
+
+
 def _run_judge_child(request: Dict[str, Any], env: Dict[str, str],
                      timeout: Optional[float],
                      on_answer: Optional[Callable[[int], None]] = None,
                      cancel: Optional[threading.Event] = None,
+                     idle: Optional[float] = None,
                      ) -> Tuple[List[Dict[str, Any]], Optional[str]]:
     """Run :func:`_child_main` in a fresh process group; ``(answers, error)``.
 
     The child writes each answer as soon as it has it; *on_answer* hears the
-    count so far. At the time limit, or when *cancel* is set, the child and
-    everything it started are stopped and the answers so far come back with
-    the error.
+    count so far. The child and everything it started are stopped at the
+    time limit *timeout* (the whole run), after *idle* seconds without an
+    answer (the error is then a :class:`_Stuck`), when *cancel* is set or
+    when this thread is interrupted; the answers it had already written
+    still come back, with the error.
     """
     from delfin.common.manta_build import kill_process_group
     proc = subprocess.Popen(
-        [sys.executable, "-m", "delfin.common.weddell_judge"],
+        _child_command(),
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, env=env, start_new_session=True)
     lines: "queue.Queue[Optional[str]]" = queue.Queue()
@@ -549,44 +791,69 @@ def _run_judge_child(request: Dict[str, Any], env: Dict[str, str],
                threading.Thread(target=_read_err, daemon=True)]
     for reader in readers:
         reader.start()
+    answers: List[Dict[str, Any]] = []
+    finished = [False]
+
+    def _take(line: str) -> None:
+        idx = line.find(_ONE)
+        if idx >= 0:
+            answers.append(json.loads(line[idx + len(_ONE):]))
+            if on_answer is not None:
+                on_answer(len(answers))
+        elif line.find(_DONE) >= 0:
+            finished[0] = True
+        else:
+            idx = line.find(_MARKER)
+            if idx >= 0:
+                answers[:] = json.loads(line[idx + len(_MARKER):])
+                finished[0] = True
+
+    def _stop_and_drain():
+        """Stop the child, then keep every answer it had already written."""
+        kill_process_group(proc)
+        readers[0].join(timeout=5)
+        while True:
+            try:
+                line = lines.get_nowait()
+            except queue.Empty:
+                break
+            if line is not None:
+                _take(line)
+
     try:
         proc.stdin.write(json.dumps(dict(request, stream=True)))
         proc.stdin.close()
     except OSError:
         pass                                   # the child ended early; said below
-    deadline = None if timeout is None else time.monotonic() + float(timeout)
-    answers: List[Dict[str, Any]] = []
-    final: Optional[List[Dict[str, Any]]] = None
+    start = last = time.monotonic()
     try:
         while True:
             if cancel is not None and cancel.is_set():
-                kill_process_group(proc)
+                _stop_and_drain()
                 return answers, STOPPED
+            now = time.monotonic()
             wait = 0.2
-            if deadline is not None:
-                left = deadline - time.monotonic()
-                if left <= 0:
-                    kill_process_group(proc)
+            if timeout is not None:
+                if now - start >= float(timeout):
+                    _stop_and_drain()
                     return answers, f"the judge was stopped after {timeout:g} s"
-                wait = min(wait, left)
+                wait = min(wait, float(timeout) - (now - start))
+            if idle is not None:
+                if now - last >= float(idle):
+                    _stop_and_drain()
+                    return answers, _Stuck(f"the judge gave no answer on this frame for "
+                                           f"{idle:g} s and was stopped")
+                wait = min(wait, float(idle) - (now - last))
             try:
-                line = lines.get(timeout=wait)
+                line = lines.get(timeout=max(0.01, wait))
             except queue.Empty:
                 continue
             if line is None:
                 break
-            idx = line.find(_ONE)
-            if idx >= 0:
-                answers.append(json.loads(line[idx + len(_ONE):]))
-                if on_answer is not None:
-                    on_answer(len(answers))
-                continue
-            if line.find(_DONE) >= 0:
-                final = answers
-                continue
-            idx = line.find(_MARKER)
-            if idx >= 0:
-                final = json.loads(line[idx + len(_MARKER):])
+            n_before = len(answers)
+            _take(line)
+            if len(answers) != n_before:
+                last = time.monotonic()
     except BaseException:
         # Ctrl-C or anything else: the child is in a session of its own and
         # would judge on, unseen, after this process has gone.
@@ -597,26 +864,10 @@ def _run_judge_child(request: Dict[str, Any], env: Dict[str, str],
     except subprocess.TimeoutExpired:
         kill_process_group(proc)
     readers[1].join(timeout=5)
-    if final is not None:
-        return final, None
+    if finished[0]:
+        return answers, None
     tail = " | ".join(list(err_tail)[-5:])
     return answers, f"the judge ended without an answer (exit {proc.returncode}): {tail}"
-
-
-def _call_child(request: Dict[str, Any], env: Dict[str, str], timeout: Optional[float],
-                on_answer: Optional[Callable[[int], None]],
-                cancel: Optional[threading.Event]) -> Tuple[List[Dict[str, Any]], Optional[str]]:
-    """:func:`_run_judge_child` -- with progress and stop when it takes them."""
-    run = _run_judge_child
-    try:
-        params = inspect.signature(run).parameters
-        streams = "on_answer" in params or any(
-            p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
-    except (TypeError, ValueError):
-        streams = False
-    if streams:
-        return run(request, env, timeout, on_answer=on_answer, cancel=cancel)
-    return run(request, env, timeout)
 
 
 def _limit_findings(rec: Dict[str, Any], max_findings: Optional[int]) -> Dict[str, Any]:
@@ -665,7 +916,8 @@ def judge_xyz(xyz_text: str, smiles: Optional[str] = None, *, mode: str = "full"
               progress: Optional[Callable[[int, int], None]] = None,
               cancel: Optional[threading.Event] = None,
               cache: Optional[JudgeCache] = None,
-              seconds_per_frame: Optional[float] = None) -> Dict[str, Any]:
+              seconds_per_frame: Optional[float] = None,
+              on_workers: Optional[Callable[[int], None]] = None) -> Dict[str, Any]:
     """Judge xyz text with WEDDELL in child processes; a JSON-ready record.
 
     *mode* ``full`` judges each selected frame with the whole battery
@@ -676,15 +928,19 @@ def judge_xyz(xyz_text: str, smiles: Optional[str] = None, *, mode: str = "full"
     has ``error``.
 
     ``full`` over many frames runs in *workers* children side by side
-    (:func:`worker_policy` when not given) and gives the record of one child
+    (:func:`worker_policy` when not given; *on_workers* hears how many were
+    started, after repeated and remembered frames are taken out), at most
+    :data:`CHUNK_FRAMES` frames per child, and gives the record of one child
     judging them in order. A repeated geometry is judged once; *cache* (a
-    :class:`JudgeCache`) keeps readings between calls. *timeout* is the
-    limit of one child; without it each child gets :func:`chunk_timeout`
-    of its frames (*seconds_per_frame* each). A child that fails or runs out
-    of time leaves ``error`` on its own frames and a note; only when no frame
-    is judged at all does the record carry ``error`` itself. *progress* hears
-    ``(frames judged, frames)`` as answers come in; *cancel* (an event) stops
-    every child.
+    :class:`JudgeCache`) keeps readings between calls. A child that gives no
+    answer for :func:`frame_timeout` seconds (*seconds_per_frame*; never less
+    than :data:`DEFAULT_TIMEOUT`) is stopped, that frame is reported as not
+    judged and the rest go on in a fresh child; *timeout*, when given, is
+    instead the limit of one child's whole run. A frame not judged carries
+    ``error`` and a note says how many; only when no frame is judged at all
+    does the record carry ``error`` itself. *progress* hears ``(frames
+    judged, frames)`` as answers come in; *cancel* (an event) stops every
+    child, keeping what was judged.
 
     Record: ``{mode, config, smiles_given, n_frames, frames: [{index, label,
     ...compact full record}]}`` for ``full``, ``{mode, config, smiles_given,
@@ -729,33 +985,34 @@ def judge_xyz(xyz_text: str, smiles: Optional[str] = None, *, mode: str = "full"
     return _judge_frames(record, chosen, smiles, env, timeout=timeout, cache=cache,
                          fingerprint=fingerprint, cancel=cancel, workers=workers,
                          seconds_per_frame=seconds_per_frame, progress=progress,
-                         max_findings=max_findings)
+                         max_findings=max_findings, on_workers=on_workers)
 
 
 def _judge_coverage(record, chosen, smiles, env, *, timeout, cache, fingerprint, cancel,
                     workers, seconds_per_frame) -> Dict[str, Any]:
     """The isomer count needs every frame at once: one child over the whole ensemble."""
-    key = _reading_cache_key(fingerprint, "coverage",
-                             *(_judged_geometry_key(rows) for _c, rows in chosen))
+    # One key per ensemble: its frames in order, their comments too (one
+    # reading per ensemble, so being strict costs nothing).
+    key = _reading_cache_key(fingerprint, "coverage", *(
+        _judged_geometry_key(rows) + hashlib.sha256(comment.encode()).hexdigest()[:16]
+        for comment, rows in chosen))
     hit = cache.get(key) if cache is not None else None
     if hit is not None:
         record["coverage"] = hit
         return record
     nice = worker_policy(1, requested=workers)["nice"]
-    limit = timeout if timeout is not None else chunk_timeout(
-        len(chosen), COVERAGE_SECONDS_PER_FRAME if seconds_per_frame is None
-        else seconds_per_frame)
+    limit = timeout if timeout is not None else coverage_timeout(len(chosen), seconds_per_frame)
     with tempfile.TemporaryDirectory(prefix="weddell_judge_") as tmp:
         paths = _write_frames(Path(tmp), chosen, one_file=True)
         token = _write_pool(Path(tmp), smiles, env)
         request = {"mode": "coverage", "smiles": token, "files": [str(p) for p in paths],
                    "nice": nice}
         try:
-            answers, error = _call_child(request, env, limit, None, cancel)
+            answers, error = _run_judge_child(request, env, limit, cancel=cancel)
         except Exception as exc:                       # noqa: BLE001 - reported
             answers, error = [], f"{type(exc).__name__}: {exc}"
     if error or not answers:
-        record["error"] = error or "the judge gave no answer"
+        record["error"] = str(error or "the judge gave no answer")
         return record
     record["coverage"] = compact_record(answers[0], "coverage")
     if cache is not None and not answers[0].get("error"):
@@ -764,7 +1021,8 @@ def _judge_coverage(record, chosen, smiles, env, *, timeout, cache, fingerprint,
 
 
 def _judge_frames(record, chosen, smiles, env, *, timeout, cache, fingerprint, cancel,
-                  workers, seconds_per_frame, progress, max_findings) -> Dict[str, Any]:
+                  workers, seconds_per_frame, progress, max_findings,
+                  on_workers=None) -> Dict[str, Any]:
     """Each frame's full reading, in chunks side by side, put back in order."""
     cancel = cancel if cancel is not None else threading.Event()
     geometry = [_judged_geometry_key(rows) for _c, rows in chosen]
@@ -783,15 +1041,18 @@ def _judge_frames(record, chosen, smiles, env, *, timeout, cache, fingerprint, c
     ticker = _Progress(progress, len(chosen))
     ticker.add(sum(copies[key] for key in readings))
     todo = [key for key in first_of if key not in readings]
+    policy = worker_policy(len(todo), requested=workers) if todo else None
+    if on_workers is not None:
+        try:
+            on_workers(policy["workers"] if policy else 0)
+        except Exception:                              # noqa: BLE001 - a display only
+            pass
     fresh: List[Tuple[str, Dict[str, Any]]] = []
     if todo:
-        policy = worker_policy(len(todo), requested=workers)
         n_workers = policy["workers"]
-        # One, two or three rounds of chunks, every round filling every worker.
-        rounds = min(3, max(1, math.ceil(len(todo) / (CHUNK_FRAMES * n_workers))))
-        n_chunks = 1 if n_workers == 1 else min(len(todo), rounds * n_workers)
-        size = math.ceil(len(todo) / n_chunks)
+        size = max(1, min(CHUNK_FRAMES, math.ceil(len(todo) / n_workers)))
         chunks = [todo[i:i + size] for i in range(0, len(todo), size)]
+        idle = None if timeout is not None else frame_timeout(seconds_per_frame)
         with tempfile.TemporaryDirectory(prefix="weddell_judge_") as tmp:
             folder = Path(tmp)
             token = _write_pool(folder, smiles, env)
@@ -804,27 +1065,54 @@ def _judge_frames(record, chosen, smiles, env, *, timeout, cache, fingerprint, c
                 paths[key] = str(path)
 
             def _run_chunk(chunk: List[str]):
-                told = [0]
+                """One chunk: a child for its frames; a frame that hangs is
+                reported and the frames after it go on in a fresh child."""
+                got: Dict[str, Dict[str, Any]] = {}
+                lost: Dict[str, str] = {}
+                ticked = [0]
 
-                def _heard(n: int) -> None:
+                def _tick_to(n: int) -> None:
                     n = min(n, len(chunk))
-                    ticker.add(sum(copies[key] for key in chunk[told[0]:n]))
-                    told[0] = max(told[0], n)
+                    if n > ticked[0]:
+                        ticker.add(sum(copies[key] for key in chunk[ticked[0]:n]))
+                        ticked[0] = n
 
-                if cancel is not None and cancel.is_set():
-                    answers, error = [], STOPPED
-                else:
+                pos, silent = 0, 0
+                while pos < len(chunk):
+                    if cancel.is_set():
+                        lost.update({key: STOPPED for key in chunk[pos:]})
+                        break
+                    part, base = chunk[pos:], pos
                     request = {"mode": "full", "smiles": token,
-                               "files": [paths[key] for key in chunk], "nice": policy["nice"]}
-                    limit = timeout if timeout is not None else chunk_timeout(
-                        len(chunk), seconds_per_frame)
+                               "files": [paths[key] for key in part], "nice": policy["nice"]}
                     try:
-                        answers, error = _call_child(request, env, limit, _heard, cancel)
+                        answers, error = _run_judge_child(
+                            request, env, timeout, on_answer=lambda n: _tick_to(base + n),
+                            cancel=cancel, idle=idle)
                     except Exception as exc:           # noqa: BLE001 - reported
                         answers, error = [], f"{type(exc).__name__}: {exc}"
-                answers = list(answers or [])[:len(chunk)]
-                _heard(len(chunk))                     # the rest is done too: judged or failed
-                return chunk, answers, error
+                    answers = list(answers or [])[:len(part)]
+                    for j, answer in enumerate(answers):
+                        got[part[j]] = answer
+                    pos += len(answers)
+                    _tick_to(pos)
+                    if error is None and pos >= len(chunk):
+                        break
+                    if isinstance(error, _Stuck) and pos < len(chunk):
+                        # The frame at pos hung: it is reported, the rest go on.
+                        silent = 0 if answers else silent + 1
+                        lost[chunk[pos]] = str(error)
+                        pos += 1
+                        _tick_to(pos)
+                        if silent >= 2:            # children that never answer at all
+                            lost.update({key: str(error) for key in chunk[pos:]})
+                            break
+                        continue
+                    lost.update({key: str(error or "the judge gave no answer for this frame")
+                                 for key in chunk[pos:]})
+                    break
+                _tick_to(len(chunk))               # the rest is done too: judged or failed
+                return chunk, got, lost
 
             if len(chunks) == 1:
                 outcomes = [_run_chunk(chunks[0])]
@@ -838,17 +1126,17 @@ def _judge_frames(record, chosen, smiles, env, *, timeout, cache, fingerprint, c
                     raise
                 finally:
                     pool.shutdown(wait=True)
-        for chunk, answers, error in outcomes:
-            for j, key in enumerate(chunk):
-                if j < len(answers):
+        for chunk, got, lost in outcomes:
+            for key in chunk:
+                if key in got:
                     rows = chosen[first_of[key]][1]
-                    reading = compact_record(answers[j], "full", [r.split()[0] for r in rows])
+                    reading = compact_record(got[key], "full", [r.split()[0] for r in rows])
                     readings[key] = reading
                     if not reading.get("error"):
                         fresh.append((_reading_cache_key(fingerprint, "full",
                                                          geometry[first_of[key]]), reading))
                 else:
-                    failed[key] = error or "the judge gave no answer for this frame"
+                    failed[key] = lost.get(key) or "the judge gave no answer for this frame"
     if cache is not None and fresh:
         cache.put_many(fresh)
     if failed and not readings:
@@ -893,6 +1181,12 @@ def _child_main() -> int:
             sys.stdout.flush()
         else:
             answers.append(answer)
+    if request.get("report_modules"):
+        # Which delfin sources this child loaded: a test holds them against
+        # the cache key's list (_judge_source_files).
+        loaded = sorted({str(Path(m.__file__).resolve()) for name, m in list(sys.modules.items())
+                         if name.split(".")[0] == "delfin" and getattr(m, "__file__", None)})
+        sys.stdout.write("\n" + _MODULES + json.dumps(loaded) + "\n")
     if stream:
         sys.stdout.write("\n" + _DONE + "\n")
     else:
