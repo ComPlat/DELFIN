@@ -74,6 +74,23 @@ def test_the_verdict_is_what_it_was_before_the_move(case, tmp_path):
     assert json.dumps(got, sort_keys=True) == json.dumps(want, sort_keys=True)
 
 
+def test_the_verdict_corpus_is_available_and_agrees(tmp_path):
+    """RED on origin/main: the corpus fixture is bundle-side.
+
+    The parametrised test above is skipped when the corpus is absent
+    (zero cases), which gives the duty no verdict there. This companion
+    runs everywhere and states the reason: on origin/main the fixture
+    files do not exist, so the corpus is empty and the assertion fails
+    with that reason; on the branch it passes and pins the size the
+    task asked for.
+    """
+    assert len(_corpus()) == 25, (
+        "corpus fixture missing or truncated: the bundle's "
+        "subagent_verify_corpus.json is absent on this tree "
+        f"(got {len(_corpus())} cases)"
+    )
+
+
 def test_the_corpus_covers_every_status_and_both_modules():
     """Twenty-five cases that all said the same thing would prove nothing."""
     statuses = {_golden()[c["name"]].get("status") for c in _corpus()}
