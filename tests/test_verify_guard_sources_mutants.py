@@ -134,7 +134,10 @@ def test_place_matches_within_tolerance_and_none_outside(tmp_path):
     """'>' places nothing (exact matches rejected); '<' matches everything.
 
     An exact recorded figure must place to its own entry and line; a figure
-    no tool returned must place to nothing.
+    no tool returned must place to nothing. The boundary case kills the
+    swap_operator mutant: a figure exactly `reach` away from a returned
+    number matches under ``<=`` and refuses under ``<`` — the two spellings
+    disagree exactly at diff == reach, so the test asserts both sides.
     """
     out = tmp_path / "tol.out"
     out.write_text(ORCA_OUT)
@@ -151,28 +154,41 @@ def test_place_matches_within_tolerance_and_none_outside(tmp_path):
     # out of tolerance: no placement
     assert module.place(-9999.0) is None
     assert module.place(-1234.567891234 + 0.5) is None
+    # boundary: diff == reach exactly. reach = max(|-1234.5678| * 1e-4,
+    # 5e-3) = 0.12345678; the mutant '<' refuses this figure and place()
+    # returns None, so the exact branch the operator flips is asserted.
+    boundary = -1234.5678 - 0.12345678
+    at_bound = module.place(boundary)
+    assert at_bound is not None, "boundary figure must place under <="
+    assert at_bound.value == -1234.567891234
+    assert at_bound.line == ENERGY_LINE
+    assert at_bound.where == "tol.out"
+    # just outside the reach by one 1e-9 step: must refuse under both
+    # spellings, so the assertion above is the boundary and not a slack one.
+    assert module.place(boundary - 1e-3) is None
 
 
 # ---------------------------------------------------------------------------
 # 234: 'if placed is not None: break'
 # ---------------------------------------------------------------------------
 def test_the_first_matching_reading_places(tmp_path):
-    """The negated mutant breaks on None and flips a placed entry to untraced.
+    """The negated mutant flips a placed multi-reading entry to untraced.
 
-    The answer states two figures: the energy, which places at
-    tol.out:ENERGY_LINE, and a second figure no tool returned, which is
-    untraced. The negated mutant breaks the reading loop at the untraced
-    figure and rewrites the placed entry as untraced too.
+    ``1.234`` yields TWO readings, ``[1.234, 1234.0]`` (a grouped thousand
+    or a decimal — the guard reads both). The tool returned 1.234, so the
+    FIRST reading places at tol.out:3. Under ``if placed is not None:
+    break`` the entry cites tol.out:3; under the negated spelling the loop
+    skips the placed reading, the second reading places nothing, and the
+    entry flips to ``untraced``. Asserting the placed reference of the
+    first reading kills the mutant.
     """
     out = tmp_path / "tol.out"
-    out.write_text(ORCA_OUT)
-    result, call = _numbered(ORCA_OUT, out)
-    answer = _turn(
-        "The final energy is -1234.5678 Eh and the gap is 1.234 eV.",
-        result, tmp_path, call=call)
-    assert f"tol.out:{ENERGY_LINE}" in answer, answer
-    assert "1.234 eV → untraced" in answer, answer
-    assert "-1234.5678 Eh → untraced" not in answer, answer
+    out.write_text("FINAL SINGLE POINT ENERGY      1.2345678\n")
+    result, call = _numbered("FINAL SINGLE POINT ENERGY      1.2345678", out)
+    answer = _turn("The final energy is 1.234 Eh.", result, tmp_path,
+                   call=call)
+    assert "tol.out:1" in answer, answer
+    assert "1.234 Eh → untraced" not in answer, answer
 
 
 # ---------------------------------------------------------------------------

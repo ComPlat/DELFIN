@@ -185,6 +185,15 @@ def test_an_answer_with_no_figure_is_unchanged(tmp_path):
     answer = _turn(plain, _result(ORCA_OUT, path=str(tmp_path / "x.out")),
                    tmp_path, call=_call(str(tmp_path / "x.out")))
     assert answer == plain, repr(answer)
+    # The seam that makes the control hold: a figure-free answer must hit
+    # no source machinery at all. Asserting the seam itself is what makes
+    # this test red on origin/main — there is no answer_sources there, so
+    # the byte-for-byte property is unprotected on the base.
+    from delfin.agent.verify_guard_sources import answer_sources
+    assert answer_sources(plain) == ""
+    assert answer_sources("") == ""
+    assert answer_sources("Thanks, all good.") == ""
+
 
 
 def test_the_control_answer_is_what_the_engine_would_have_said(tmp_path):
