@@ -546,6 +546,31 @@ def test_a_task_with_setup_gets_its_fixture_built(tmp_path):
     assert seen == {"todo": True}, seen
 
 
+def test_a_failed_setup_is_unmeasured_and_the_arm_never_runs(tmp_path):
+    """A setup that cannot run means the question was never put: the row
+    names 'engine init failed' (is_unmeasured's phrase) and the arm runner
+    is not called -- bench_arms.py:286's raise is the guard."""
+    from delfin.agent.bench_arms import run_task_repeats
+    from delfin.agent.benchmark import BenchmarkResult, Task
+
+    task = Task(id="arms_setup_fails", task_class="terminal", mode="solo",
+                prompt="x", setup="arms_fixture_repo.py")
+    called = []
+
+    def runner(t, ws, root):
+        called.append(t.id)
+        return BenchmarkResult(task_id=t.id, task_class=t.task_class,
+                               model="fake", success=True, quality_0_100=100)
+
+    rows = run_task_repeats(task, {"arm": runner},
+                            workspace_base=tmp_path / "ws",
+                            root=tmp_path / "no_such_root")
+    assert len(rows) == 1
+    assert not rows[0].passed
+    assert "engine init failed" in rows[0].error, rows[0].error
+    assert called == [], called
+
+
 # ------------------------------------------------------------------
 # CONTROL (passes on origin/main AND the branch): the pieces this
 # harness stands on already behaved this way on main -- a number with
