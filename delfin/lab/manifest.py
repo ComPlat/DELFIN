@@ -58,16 +58,17 @@ from typing import Any, Optional
 
 from . import expr as _expr
 from . import units as _units
+from .drivers import declared as _declared
 
 LEVELS = ("benign", "hazardous", "forbidden")
 _LEVEL_RANK = {"free": 0, "benign": 1, "hazardous": 2, "forbidden": 3}
 _ID = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 _SECRET_KEY = re.compile(r"(pass|secret|token|key|auth|cred)", re.I)
 _SECRET_REF = re.compile(r"^cred:[A-Za-z0-9_.-]{1,64}$")
-DRIVERS_IMPLEMENTED = ("simulator", "shelly_rpc", "tasmota", "mqtt",
-                       "opcua_lads", "gpiod")
+#: Derived from the single driver declaration, never a second list.
+DRIVERS_IMPLEMENTED = _declared.implemented()
 #: Named in the interface and the design doc; refused until written.
-DRIVERS_PLANNED = ("home_assistant", "sila2", "serial", "modbus")
+DRIVERS_PLANNED = _declared.planned()
 
 
 def state_str(v: Any) -> str:
