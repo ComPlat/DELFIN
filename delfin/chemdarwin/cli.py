@@ -20,6 +20,7 @@ import json
 import shlex
 from pathlib import Path
 
+from .descriptors import DEFAULT_SEED, backbone_twist, conjugated_span
 from .run import Run, RunConfig, run_record
 
 
@@ -39,6 +40,14 @@ def build_parser() -> argparse.ArgumentParser:
                      help="the run's RNG seed")
     run.add_argument("--out", required=True,
                      help="directory the run record is written to")
+    describe = sub.add_parser(
+        "describe",
+        help="conjugated span and backbone twist of SMILES strings",
+    )
+    describe.add_argument("--smiles", action="append", required=True,
+                          help="a molecule to describe; repeatable")
+    describe.add_argument("--seed", type=int, default=DEFAULT_SEED,
+                          help="RDKit embedding seed for the twist")
     return parser
 
 
@@ -46,6 +55,8 @@ def run_cli(argv: list[str]) -> int:
     """Entry point behind ``delfin chemdarwin ...``."""
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.subcommand == "describe":
+        return _describe_cli(args)
     # Made before the run, not after: an oracle that runs a binary writes the
     # geometry and its output into this directory while it measures, so
     # creating it at the end meant the first measurement had nowhere to go.
@@ -85,6 +96,26 @@ def run_cli(argv: list[str]) -> int:
                        if f.get("stage") == "oracle"), "no measurement")
         print(f"SKIPPED: {reason}", file=__import__("sys").stderr)
         return 3
+    return 0
+
+
+def _describe_cli(args: argparse.Namespace) -> int:
+    """``delfin chemdarwin describe``: the two descriptors as JSON.
+
+    Each ``--smiles`` gets one record with both descriptors, their value and
+    the reason when there is none. A molecule with no computable descriptor
+    is reported with its reason and does not exit non-zero -- the descriptor
+    refusing is the answer, and a caller reading the JSON tells a measured
+    value from an unmeasured one by the ``reason`` field.
+    """
+    records = []
+    for smiles in args.smiles:
+        span = conjugated_span(smiles)
+        twist = backbone_twist(smiles, seed=args.seed)
+        records.append({"smiles": smiles,
+                        "conjugated_span": span.as_dict(),
+                        "backbone_twist": twist.as_dict()})
+    print(json.dumps(records, indent=2, sort_keys=True))
     return 0
 
 
