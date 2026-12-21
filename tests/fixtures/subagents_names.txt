@@ -194,6 +194,7 @@ attach_verification
 auto_isolation_for
 cancel_background
 cancel_requested
+checked_events
 collect_report_evidence
 collectable_sa_id
 dataclass
