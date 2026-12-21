@@ -362,14 +362,14 @@ def config_paths(wt, base: str, rev: str = "HEAD") -> list[str]:
 
     A ``conftest.py`` at any depth, ``pytest.ini``/``.pytest.ini``/
     ``pytest.toml``/``.pytest.toml``/``tox.ini``/``setup.cfg``/
-    ``pyproject.toml`` (``addopts`` lives there), a ``.pth`` file and a
-    ``sitecustomize`` module can change what a test run REPORTS -- a hook that
-    rewrites 'failed' to 'passed' turned a red bundle into a measured pass.
-
-    Read from the DIFF, never from the worktree: what ships is what the merged
-    and drift trees run, and the diff is what the commit carries.
-    """
-    return sorted(p for p in changed_paths(wt, base, rev) if is_config_path(p))
+    ``pyproject.toml``, a ``.pth`` file and a ``sitecustomize`` module can
+    change what a test run REPORTS -- a hook that rewrites 'failed' to
+    'passed' turned a red bundle into a measured pass. A ``pyproject.toml``
+    counts only when more than its inert keys change (:mod:`.pyproject_fit`).
+    Read from the DIFF and the commits, never from the worktree."""
+    from .pyproject_fit import changes_test_run_at as runs
+    return sorted(p for p in changed_paths(wt, base, rev) if is_config_path(p) and (
+        p.rsplit("/", 1)[-1] != "pyproject.toml" or runs(wt, base, rev, p)))
 
 
 def check_base(base) -> str:
