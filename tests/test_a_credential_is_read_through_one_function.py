@@ -312,3 +312,29 @@ def test_a_child_process_reads_the_same_value(tmp_path):
                          capture_output=True, text=True, timeout=120)
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip() == FAKE, (out.stdout, out.stderr)
+
+
+def test_a_caller_who_refused_the_environment_gets_no_environment_value(store,
+                                                                       monkeypatch):
+    """``env_fallback=False`` means the environment is never the answer.
+
+    The ``except`` branch decides where "the store failed" reads its spare
+    value from: with ``env_fallback`` the call site keeps its old answer (the
+    environment), without it the site means "absent". A call site that
+    *refused* the fallback is a promise to the audit paths -- doctor's
+    ``_stored_key`` among them -- that a broken store cannot be quietly
+    papered over by whatever the environment carries. If the branch were
+    flipped (``if env_fallback:`` answering the environment for ``False``),
+    a refusal would turn into a silent environment read. Asserted through
+    ``read_credential`` with the store broken and an environment value
+    waiting: ``True`` keeps the environment, ``False`` answers empty.
+    """
+    read_credential = _reader()
+    monkeypatch.setattr(cred, "load_credential",
+                        lambda *a, **k: (_ for _ in ()).throw(OSError("broken store")))
+    monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "from-the-environment")
+
+    assert read_credential("BRAVE_SEARCH_API_KEY",
+                           env_fallback=True) == "from-the-environment"
+    assert read_credential("BRAVE_SEARCH_API_KEY",
+                           env_fallback=False) == ""
